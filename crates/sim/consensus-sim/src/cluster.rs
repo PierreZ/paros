@@ -181,7 +181,7 @@ pub mod reach {
     pub const REPLICA_REPLIED: &str = "cluster: the replica of a slot answered a client";
     /// A result batch named an unbatcher after the first: the turn moved.
     pub const LATER_UNBATCHER: &str = "cluster: a result batch went to a later unbatcher";
-    /// A disk lost the value of a chosen record.
+    /// A disk lost the value of a learned record: a chosen one.
     pub const ROT_CHOSEN: &str = "cluster: a disk rotted a chosen record";
     /// A disk lost the value of a record that a peer already trimmed and
     /// that a third node lacks.
@@ -843,13 +843,15 @@ impl Model for Cluster {
                 self.ledger
                     .learned(&format!("node {}", site.id.0), slot, command);
             }
+            // A node holds its votes and, apart from them, its learned log.
             crate::oracle::memory::retained(
                 &format!("node {}", site.id.0),
                 node.retained_bytes(),
                 node.acceptor()
                     .records()
                     .values()
-                    .map(|(_, command)| command),
+                    .map(|(_, command)| command)
+                    .chain(node.chosen_commands().map(|(_, command)| command)),
             );
         }
         for site in &self.replicas {
@@ -1307,8 +1309,14 @@ impl Cluster {
                 .hard_state()
                 .chosen_index
                 .map_or(Slot(0), |ci| Slot(ci.0 + 1));
-            let faulty = paros_consensus::Storage::faulty_entries(&self.node(id).disk);
-            for event in self.tracer.restart(id, upto, &faulty) {
+            let crash_lost = self.node_mut(id).take_lost_learned();
+            let disk = &self.node(id).disk;
+            let faulty = paros_consensus::Storage::faulty_entries(disk);
+            let learned_faulty = paros_consensus::Storage::learned_faulty(disk);
+            for event in self
+                .tracer
+                .restart(id, upto, &faulty, &learned_faulty, &crash_lost)
+            {
                 cx.record(event);
             }
         }

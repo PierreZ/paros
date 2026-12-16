@@ -29,7 +29,7 @@ fn same_slot_same_ballot_different_command_trips_the_acceptor() {
 /// `Commit` that regresses the ballot with a different command is a broken
 /// decision, not a stale message.
 #[test]
-#[should_panic(expected = "an accept at or below the recorded ballot carries the recorded command")]
+#[should_panic(expected = "a decision at or below this node's vote carries the voted command")]
 fn a_lower_ballot_decision_with_a_different_command_trips_the_acceptor() {
     let mut n = node(0, &[0, 1, 2]);
     n.step(accept(1, ballot(2, 1), 0, ucmd(1, 1, 10)));
@@ -212,12 +212,12 @@ fn an_empty_recovery_page_fails_the_invariants() {
 fn a_fold_past_a_faulty_slot_fails_the_invariants() {
     let nodes = cluster_with_three_chosen();
     let mut storage = MemStorage::from_node(&nodes[1]);
-    storage.rot(Slot(1));
+    storage.rot_learned(Slot(1));
     let mut n = ColocatedNode::new(&storage, Limits::DEFAULT);
     assert_eq!(n.replica.fold_hole(), Some(Slot(1)));
-    // A log that holds slot 1, unlike this node's acceptor: only a bug
+    // A log that holds slot 1, unlike this node's learned log: only a bug
     // hands the replica a slot its own records cannot read.
-    let mut log = n.acceptor.records().clone();
+    let mut log = n.learned.records().clone();
     log.insert(Slot(1), (ballot(1, 1), ucmd(1, 2, 20)));
     n.replica.learn(&log, Slot(1), &ucmd(1, 2, 20));
     n.assert_invariants();
@@ -364,11 +364,13 @@ fn a_batch_that_repeats_a_trim_point_fails_its_check() {
 
 /// A durable log with a silent hole under its chosen index refuses to boot.
 #[test]
-#[should_panic(expected = "every retained slot below the chosen prefix has a durable record")]
+#[should_panic(
+    expected = "every retained slot below the chosen prefix has a durable learned record"
+)]
 fn a_silent_hole_under_the_chosen_index_refuses_to_boot() {
     let nodes = cluster_with_three_chosen();
     let mut storage = MemStorage::from_node(&nodes[1]);
-    storage.accepted.remove(&Slot(1));
+    storage.learned.remove(&Slot(1));
     let _ = ColocatedNode::new(&storage, Limits::DEFAULT);
 }
 
@@ -477,15 +479,15 @@ fn an_accept_for_a_chosen_slot_with_the_chosen_command_lands() {
 }
 
 /// The read side of the chosen/record pair: a chosen slot that lost its
-/// record breaks the check (the record is the node's one copy).
+/// learned record breaks the check.
 #[test]
-#[should_panic(expected = "a chosen slot holds its authoritative accepted record")]
+#[should_panic(expected = "a chosen slot holds its learned record")]
 fn a_chosen_slot_with_no_record_breaks_the_check() {
     let mut nodes = cluster_with_three_chosen();
     let n = &mut nodes[1];
-    // A log that holds slot 5, unlike this node's acceptor: only a bug
+    // A log that holds slot 5, unlike this node's learned log: only a bug
     // hands the replica a slot its own records cannot read.
-    let mut log = n.acceptor.records().clone();
+    let mut log = n.learned.records().clone();
     log.insert(Slot(5), (ballot(1, 1), ucmd(1, 9, 99)));
     n.replica.learn(&log, Slot(5), &ucmd(1, 9, 99));
     n.assert_invariants();
@@ -629,8 +631,7 @@ fn a_landed_flight_lets_the_node_take_inputs() {
 }
 
 /// Agreement on the node's own write path: a write of another command at a
-/// chosen slot is a detected safety violation, whatever path makes it (the
-/// record is the one copy of the chosen command).
+/// chosen slot is a detected safety violation, whatever path makes it.
 #[test]
 #[should_panic(expected = "a write at a chosen slot carries the chosen command")]
 fn an_own_write_of_another_command_at_a_chosen_slot_trips_the_node() {

@@ -196,7 +196,7 @@ multi-paxos)). The index of the models is #1020 (the models of the rework).
 | Truncation: the compaction floor as a fold of the journal, the trim-point jump, the retry of a laggard, the gap fill, and the faulty entries of CTRL with the repair probe, on plain Multi-Paxos | `acceptor/retention.rs`, `node/catch_up.rs`, `node/acceptor.rs`, `node.rs` (`compact`), `replica.rs` (`compaction_target`), `proposer.rs` (`slot_decidable`), `proposer/probe.rs` | `truncation/` | #1017 (truncation model), #1216 (truncation model, part 2), done |
 | Truncation across a reconfiguration onto empty stores: the GC of the old configuration only once a Phase-2 quorum of the new one holds the prefix up to the election fence, a new member that gets its floor from `TrimmedTo` or catches up | `node/gc.rs`, `collector.rs` (`covered`), `node/learn.rs` (`mark_chosen`), `node/reconfigure.rs` | `truncation-reconfig/` | #1218 (truncation model, part 3), done |
 | The retries of a write across a compaction: a compaction and a trim-point jump land on a floor that keeps the record each retry above it reads | `replica.rs` (`compaction_floor`, `kept_from`), `node.rs` (`compact`), `node/catch_up.rs` | `truncation-retries/` | #1565 (compact clamp), done |
-| Acceptors that only vote (Compartmentalized Paxos §3.1, §3.3): a `Commit` to the replicas only, the acceptor floor on the watermark of `f + 1` replicas, a campaign from a reported watermark, a replica that heals from the replicas | designed, not built (#1791 builds it in `acceptor/retention.rs`, `replica_node.rs`, `node/catch_up.rs`, `node/election.rs`, `node/recover.rs`) | `replica-watermark/`, `replica-watermark-ballots/`, `replica-watermark-live/` | #1786 (Compartmentalized C0e), done for one configuration on a majority (`losses_two_ballots` is a bounded run); the code is #1791; the GC fence on the replicas' watermark is #1781 (Matchmaker Paxos GC scenario 3), on top of the same report |
+| Acceptors that only vote (Compartmentalized Paxos §3.1, §3.3): a `Commit` to the replicas only, the acceptor floor on the watermark of `f + 1` replicas, a campaign from a reported watermark, a replica that heals from the replicas | part built: a node keeps a learned log apart from its votes, and serves catch-up from it (`replica/learned.rs`, `node/learn.rs`, `node/catch_up.rs`; `node/` checks it); #1791 builds the rest in `acceptor/retention.rs`, `replica_node.rs`, `node/election.rs`, `node/recover.rs` | `replica-watermark/`, `replica-watermark-ballots/`, `replica-watermark-live/` | #1786 (Compartmentalized C0e), done for one configuration on a majority (`losses_two_ballots` is a bounded run); the code is #1791; the GC fence on the replicas' watermark is #1781 (Matchmaker Paxos GC scenario 3), on top of the same report |
 | CTRL on a grid: the tri-state tally on a grid and across the configurations of `H_b`, a scrub and a boot that give one faulty record, the repair of a chosen value in one write | `proposer.rs` (`slot_decidable`), `acceptor.rs`; the scrub and the repair are designed, not built | `ctrl-grid/`, `ctrl-grid-restart/`, `ctrl-grid-majority/` | #1263 (CTRL recovery in the journal), done |
 | CheckQuorum | `proposer/authority.rs`, `node/authority.rs` | `check-quorum/` | #1136 (rework 6.7), done |
 
@@ -1165,9 +1165,11 @@ the code, and a preempted ballot only stops. The model has:
 - **Commit and catch-up.** The leader learns a slot at a Phase-2 quorum of its ballot
   (`node/learn.rs`). A node learns it from the leader's `Commit`, or catches up from any peer
   that learned it (`node/catch_up.rs`; the answer carries the peer's record of each slot).
-- **A learn is a record** (`mark_chosen`): the node raises its promise to the ballot that chose
+- **A learn is a record**: the node raises its promise to the ballot that chose
   the slot, and keeps the chosen value as its vote, unless it holds that value at a ballot at or
-  above. A promise raised past the ballot of a campaign of the node ends the campaign.
+  above. A promise raised past the ballot of a campaign of the node ends the campaign. This is
+  the rule of the code before #1791 (C5 code); the code now writes a learned log apart from the
+  votes and moves no promise, and `node/` checks it.
 - **A restart that keeps only durable state**: the promise and the votes on disk, and a prefix
   of what the node learned. The code rebuilds the chosen prefix up to its chosen index, and a
   relaxed write of the chosen index (`MustSync::Relaxed`) can be lost, so the kept prefix can
@@ -1792,9 +1794,9 @@ each of them:
   asks at or above the floor of the peer gets what the peer learned.
 - **A restart** keeps the promise and the votes (on disk before the node answers) and the floor
   (dropped records and the new floor are one write, `WriteOp::Truncate`). It keeps a prefix of
-  what the node learned, at or above its floor: the chosen index is a relaxed write
-  (`SetChosenIndex` is not in `WriteOp::needs_sync`), so a boot can come back with a lower first
-  unchosen slot (`node/boot.rs`).
+  what the node learned, at or above its floor: the learned records and the chosen index are
+  relaxed writes (`Learned` and `SetChosenIndex` are not in `WriteOp::needs_sync`), so a boot can
+  come back with a lower first unchosen slot and fewer learned records (`node/boot.rs`).
 - **The vote watermark** (`Acceptor::vote_watermark`): the last vote, faulty votes too, or the
   floor minus 1 when the acceptor holds no vote above its floor.
 - **The faulty entries of CTRL** (`Acceptor::faulty`, `read_back_log` in `node/boot.rs`). A boot
@@ -1956,11 +1958,12 @@ The model has these rules of `paros-consensus`:
   configurations of the registered ballots below its own, from the GC watermark up. Phase 1
   needs a Phase-1 quorum of each configuration of `H_b` and of its own. Phase 2 uses its own
   configuration only.
-- **Learning writes a record** (`mark_chosen` in `node/learn.rs`). A node that learns a slot
+- **Learning writes a record**. A node that learns a slot
   records the chosen value as its accepted record, at the choosing ballot, and raises its
   promise to that ballot. A held record of the same value at a ballot at or above it stays. A
   catch-up copies the record of the peer. This is what lets a new member answer Phase 1 for
-  slots that it never voted.
+  slots that it never voted. It is the rule of the code before #1791 (C5 code); `node/` checks
+  the code, where a learn writes a learned log and no vote.
 - **The GC** (`node/gc.rs`, `Collector::covered`). The leader of ballot `b` raises the
   watermark of the matchmakers to `b`, and every later candidate forgets the configurations
   below `b`. The code raises it only once a Phase-2 quorum of `C_b` reports a chosen index at

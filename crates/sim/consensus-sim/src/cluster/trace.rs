@@ -223,14 +223,6 @@ pub enum ClusterEvent {
         cmd: Cmd,
         own: bool,
     },
-    /// `node` learned `cmd` chosen at `ballot` and `slot`, and wrote it as
-    /// its accepted record, below its promise (`mark_chosen`).
-    Record {
-        node: NodeId,
-        ballot: Ballot,
-        slot: Slot,
-        cmd: Cmd,
-    },
     /// `node`'s disk holds `cmd` chosen at `slot`.
     Learn { node: NodeId, slot: Slot, cmd: Cmd },
     /// `node` booted again from its disk (`Restart`). `upto` is the first
@@ -238,11 +230,15 @@ pub enum ClusterEvent {
     /// `SetChosenIndex` that no fsync covered (`MustSync::Relaxed`), so the
     /// node may boot knowing a shorter prefix than it learned. `led` is the
     /// ballot the node led at when it went down: the leadership that the
-    /// restart ends (the model ends every leadership of the node).
+    /// restart ends (the model ends every leadership of the node). `lost`:
+    /// the learned records above `upto` that the boot read faulty
+    /// (`LearnedLog::boot`) or that a crash lost (relaxed writes no fsync
+    /// covered), so the node no longer knows their slots chosen.
     Restart {
         node: NodeId,
         upto: Slot,
         led: Option<Ballot>,
+        lost: Vec<Slot>,
     },
     /// `node` led and stopped leading: a step down, a higher promise or a
     /// beat.
@@ -359,13 +355,16 @@ pub enum ClusterEvent {
     /// prefix): a slot of its prefix whose value a boot lost, until a
     /// catch-up brings it back (`Replica::fold_hole`).
     Hole { node: NodeId, slot: Option<Slot> },
-    /// The boot of `node` read its record of `slot` faulty: the record
-    /// keeps `ballot` and lost its value (CTRL's faulty entry, `Rot`).
+    /// The boot of `node` read its vote of `slot` faulty: the vote keeps
+    /// `ballot` and lost its value (CTRL's faulty entry, `Rot`).
     Rot {
         node: NodeId,
         slot: Slot,
         ballot: Ballot,
     },
+    /// The boot of `node` read its learned record of `slot` faulty, inside
+    /// the prefix it boots on: its fold stops there (`RotLearned`).
+    RotLearned { node: NodeId, slot: Slot },
     /// The read replica `replica` holds `cmd`, chosen at `slot` at
     /// `ballot` (`WriteOp::Learned`).
     ReplicaLearn {
@@ -457,6 +456,8 @@ pub(super) struct Tracer {
     holes: BTreeMap<NodeId, Slot>,
     /// The ballot of each node's move whose fence is open.
     fences: BTreeMap<NodeId, Ballot>,
+    /// The slots each node learned, as the tracer recorded them (`Learn`).
+    learned: BTreeMap<NodeId, BTreeSet<Slot>>,
 }
 
 impl Tracer {
@@ -489,6 +490,7 @@ impl Tracer {
         }
         Self::trims(batch, &mut events);
         for &(slot, cmd) in &batch.learned {
+            self.learned.entry(batch.id).or_default().insert(slot);
             events.push(ClusterEvent::Learn {
                 node: batch.id,
                 slot,
@@ -606,27 +608,55 @@ impl Tracer {
     }
 
     /// Node `id` booted again with the chosen prefix below `upto`: it
-    /// leads nothing, holds no read basis, and its boot read the records
-    /// of `faulty` faulty, each with its ballot.
+    /// leads nothing, holds no read basis, and its boot read the votes of
+    /// `faulty` faulty, each with its ballot, and its learned records of
+    /// `learned_faulty`. Its crashes lost the learned records of
+    /// `crash_lost`, relaxed writes that no fsync covered.
     pub(super) fn restart(
         &mut self,
         id: NodeId,
         upto: Slot,
         faulty: &[(Slot, Ballot)],
+        learned_faulty: &[Slot],
+        crash_lost: &[Slot],
     ) -> Vec<ClusterEvent> {
         let led = self.leads.remove(&id);
         self.fences.remove(&id);
         self.basis.remove(&id);
         self.holes.remove(&id);
+        // A learned record comes before the chosen index that covers it, so
+        // a crash loses only records above the durable prefix.
+        assert!(
+            crash_lost.iter().all(|slot| *slot >= upto),
+            "node {}: a crash lost a learned record of its durable prefix",
+            id.0
+        );
+        let (kept, faulty_lost): (Vec<Slot>, Vec<Slot>) =
+            learned_faulty.iter().partition(|slot| **slot < upto);
+        // A record above the chosen prefix that the node held but had not
+        // applied is no `Learn` of the model: only a learned slot is lost.
+        let learned = self.learned.entry(id).or_default();
+        let lost: Vec<Slot> = faulty_lost
+            .into_iter()
+            .chain(crash_lost.iter().copied())
+            .filter(|slot| learned.remove(slot))
+            .collect::<BTreeSet<Slot>>()
+            .into_iter()
+            .collect();
         let mut events = vec![ClusterEvent::Restart {
             node: id,
             upto,
             led,
+            lost,
         }];
         events.extend(
             faulty
                 .iter()
                 .map(|(slot, ballot)| self.rot(id, *slot, *ballot)),
+        );
+        events.extend(
+            kept.into_iter()
+                .map(|slot| ClusterEvent::RotLearned { node: id, slot }),
         );
         events
     }
@@ -722,24 +752,20 @@ impl Tracer {
         if self.votes.insert((id, slot), vote) == Some(vote) {
             return;
         }
-        if self.promise.get(&id).is_some_and(|p| *p > ballot) {
-            // No acceptor votes below its promise: this is a learn.
-            events.push(ClusterEvent::Record {
-                node: id,
-                ballot,
-                slot,
-                cmd,
-            });
-        } else {
-            self.raise(id, ballot);
-            events.push(ClusterEvent::Accept {
-                acceptor: id,
-                ballot,
-                slot,
-                cmd,
-                own: leads == Some(ballot),
-            });
-        }
+        // An acceptor only votes, at or above its promise: a learn goes to
+        // the learned log, never to a vote.
+        assert!(
+            self.promise.get(&id).is_none_or(|p| *p <= ballot),
+            "node {id}: no vote lies below its promise"
+        );
+        self.raise(id, ballot);
+        events.push(ClusterEvent::Accept {
+            acceptor: id,
+            ballot,
+            slot,
+            cmd,
+            own: leads == Some(ballot),
+        });
     }
 
     /// The events of one batch that proxy `id` sends: a round it opened,

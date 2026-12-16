@@ -10,7 +10,7 @@
 //!
 //! 1. `ready()`, copy every bucket out, `advance()` — the guard is never held
 //!    across a disk write or a recorded action.
-//! 2. Persist the batch's writes, `Truncate` held back.
+//! 2. Persist the batch's writes, `Truncate` and `AcceptorFloor` held back.
 //! 3. Send: one wire entry per resolved addressee.
 //! 4. Apply `committed` to the application log, then flush the held-back
 //!    truncates.
@@ -218,11 +218,9 @@ impl World {
                     // truncates go with the half that was lost, not the half
                     // that survived — a floor is pure space reclamation, and
                     // the next decided `Truncate` raises it again.
-                    for write in batch
-                        .writes
-                        .iter()
-                        .filter(|write| !matches!(write, WriteOp::Truncate { .. }))
-                    {
+                    for write in batch.writes.iter().filter(|write| {
+                        !matches!(write, WriteOp::Truncate { .. } | WriteOp::AcceptorFloor(_))
+                    }) {
                         self.disks[index].apply(write);
                     }
                 }
@@ -239,10 +237,10 @@ impl World {
         let id = self.pool[index];
         // `Truncate` waits until after the application apply: see the module
         // doc, and `paros::roles::node::ready`.
-        let (truncates, writes): (Vec<WriteOp>, Vec<WriteOp>) = batch
-            .writes
-            .into_iter()
-            .partition(|write| matches!(write, WriteOp::Truncate { .. }));
+        let (truncates, writes): (Vec<WriteOp>, Vec<WriteOp>) =
+            batch.writes.into_iter().partition(|write| {
+                matches!(write, WriteOp::Truncate { .. } | WriteOp::AcceptorFloor(_))
+            });
         for write in &writes {
             self.disks[index].apply(write);
         }

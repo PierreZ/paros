@@ -27,10 +27,12 @@ fn promise() -> WriteOp {
 }
 
 #[test]
-fn promise_and_accept_need_fsync_chosen_index_does_not() {
+fn promise_and_accept_need_fsync_learning_does_not() {
     assert!(promise().needs_sync());
     assert!(append(0).needs_sync());
+    assert!(WriteOp::AcceptorFloor(Slot(1)).needs_sync());
     assert!(!WriteOp::SetChosenIndex(Slot(0)).needs_sync());
+    assert!(!learned(0).needs_sync());
     assert!(
         WriteOp::Truncate {
             first: Slot(1),
@@ -55,14 +57,16 @@ fn trimmed_to(point: u64) -> WriteOp {
     }
 }
 
-/// A batch that only moves the chosen index, or that writes nothing,
-/// carries no promise and no vote. It can use a relaxed write.
+/// A batch that only learns and moves the chosen index, or that writes
+/// nothing, carries no promise and no vote. It can use a relaxed write.
 #[test]
-fn a_batch_without_a_durable_record_is_relaxed() {
+fn a_batch_without_a_vote_or_a_floor_is_relaxed() {
     assert_eq!(MustSync::for_batch(&[]), MustSync::Relaxed);
     assert_eq!(
         MustSync::for_batch(&[
+            learned(1),
             WriteOp::SetChosenIndex(Slot(1)),
+            learned(2),
             WriteOp::SetChosenIndex(Slot(2)),
         ]),
         MustSync::Relaxed
@@ -73,7 +77,7 @@ fn a_batch_without_a_durable_record_is_relaxed() {
 /// position in the batch.
 #[test]
 fn one_synced_op_makes_the_batch_synced() {
-    for op in [promise(), append(3), learned(3), trimmed_to(4)] {
+    for op in [promise(), append(3), trimmed_to(4)] {
         let first = [op.clone(), WriteOp::SetChosenIndex(Slot(3))];
         let last = [WriteOp::SetChosenIndex(Slot(3)), op];
         assert_eq!(MustSync::for_batch(&first), MustSync::Sync);

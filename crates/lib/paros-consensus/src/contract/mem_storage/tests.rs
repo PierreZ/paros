@@ -34,12 +34,37 @@ fn a_raised_floor_keeps_the_faulty_entries_above_it() {
     let mut disk = store(6);
     disk.rot(Slot(1));
     let kept = disk.rot(Slot(4));
+    disk.apply(&[WriteOp::AcceptorFloor(Slot(3))]);
+    assert_eq!(disk.faulty_entries(), vec![(Slot(4), kept)]);
+    assert_eq!(disk.first_slot(), Slot(3));
+}
+
+/// The two logs are apart: a truncation moves the learned log only, and a
+/// raise of the acceptor floor moves the votes only.
+#[test]
+fn the_learned_log_and_the_votes_have_their_own_floors() {
+    let mut disk = store(4);
+    disk.apply(&[WriteOp::Learned {
+        slot: Slot(2),
+        ballot: Ballot::zero(),
+        command: Command::Noop,
+    }]);
+    disk.rot_learned(Slot(2));
+    assert_eq!(disk.learned_faulty(), vec![Slot(2)]);
     disk.apply(&[WriteOp::Truncate {
         first: Slot(3),
         sealed: JournalState::default(),
     }]);
-    assert_eq!(disk.faulty_entries(), vec![(Slot(4), kept)]);
-    assert_eq!(disk.first_slot(), Slot(3));
+    assert_eq!(disk.learned_first(), Slot(3));
+    assert!(
+        disk.learned_faulty().is_empty(),
+        "the faulty learned record is dropped"
+    );
+    assert_eq!(disk.first_slot(), Slot(0), "a truncation keeps the votes");
+    assert!(disk.accepted(Slot(1)).is_some());
+    disk.apply(&[WriteOp::AcceptorFloor(Slot(2))]);
+    assert_eq!(disk.first_slot(), Slot(2));
+    assert!(disk.accepted(Slot(1)).is_none());
 }
 
 /// A trim-point jump raises the chosen index to the slot below the point,

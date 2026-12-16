@@ -17,7 +17,6 @@ pub(super) fn keeps(event: &ClusterEvent) -> bool {
             | ClusterEvent::Win { .. }
             | ClusterEvent::Propose { .. }
             | ClusterEvent::Accept { .. }
-            | ClusterEvent::Record { .. }
             | ClusterEvent::Learn { .. }
             | ClusterEvent::Restart { .. }
             | ClusterEvent::GcAsk { .. }

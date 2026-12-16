@@ -36,10 +36,9 @@ fn acceptor_rejects_below_promised_ballot() {
 /// SDD regression for the "stale chosen value resurrected on restart" bug, first
 /// proven as a DST safety-oracle violation under crash/restart chaos. A node holds
 /// a stale lower-ballot accept from a failed earlier ballot, then learns via
-/// `Commit` that a *different* value was chosen for that slot. `mark_chosen` must
-/// record the chosen value as the authoritative accepted entry, because a restart
-/// rebuilds `chosen` from `accepted`; keeping the stale entry would resurrect a
-/// value the cluster never chose for the slot.
+/// `Commit` that a *different* value was chosen for that slot. A restart
+/// rebuilds `chosen` from the learned log, never from the votes, so the stale
+/// vote stays a vote (an acceptor only votes) and the chosen value comes back.
 #[test]
 fn chosen_value_survives_restart_over_a_stale_accept() {
     let mut n = node(0, &[0, 1, 2]);
@@ -74,8 +73,13 @@ fn chosen_value_survives_restart_over_a_stale_accept() {
     );
     assert_eq!(
         n.retained_bytes(),
-        1,
-        "the one record held weighs its one byte"
+        2,
+        "the stale vote and the learned record weigh one byte each"
+    );
+    assert_eq!(
+        restarted.acceptor().record(Slot(0)).map(|(b, _)| *b),
+        Some(ballot(1, 1)),
+        "the acceptor keeps its own vote: it never learns"
     );
 }
 

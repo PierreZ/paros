@@ -25,9 +25,11 @@ struct NodeMeta {
     config: Config,
     /// The promise and the chosen index.
     hard: HardState,
-    /// The floor: the first slot still kept.
+    /// The acceptor's floor: the first slot whose vote is still kept.
     first: Slot,
-    /// What the slots below the floor folded to.
+    /// The replica's floor: the first slot the learned log still keeps.
+    learned_first: Slot,
+    /// What the slots below the replica's floor folded to.
     sealed: JournalState,
     /// The registration fence.
     fence: Ballot,
@@ -46,6 +48,7 @@ impl NodeMeta {
             config,
             hard: HardState::default(),
             first: Slot(0),
+            learned_first: Slot(0),
             sealed: JournalState::default(),
             fence: Ballot::zero(),
             won: Ballot::zero(),
@@ -63,6 +66,18 @@ impl NodeMeta {
         postcard::from_bytes(bytes)
             .map_err(|e| refused("the metainfo of a node does not decode", e))
     }
+}
+
+/// The first key of the learned log. The votes sit at their slot, below
+/// it; the record the replica learned at slot `s` sits at `LEARNED + s`. The
+/// acceptor's floor is the journal's floor, and the replica's floor clears
+/// its own range.
+const LEARNED: u64 = 1 << 63;
+
+/// The key of the learned record at `slot`.
+fn learned_key(slot: Slot) -> u64 {
+    assert!(slot.0 < LEARNED, "a slot fits below the learned log's keys");
+    LEARNED + slot.0
 }
 
 /// The id of an entry: the ballot of the record, its round, its node and
@@ -93,13 +108,15 @@ pub(super) fn id_ballot(id: &Id) -> Ballot {
     }
 }
 
-/// What a node boots from: the scalars of the metainfo and the records of
-/// the log, read back from the journal.
+/// What a node boots from: the scalars of the metainfo, the votes and the
+/// learned log, read back from the journal.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NodeImage {
     meta: NodeMeta,
     log: BTreeMap<Slot, (Ballot, Command)>,
     faulty: Vec<(Slot, Ballot)>,
+    learned: BTreeMap<Slot, (Ballot, Command)>,
+    learned_faulty: Vec<Slot>,
 }
 
 impl NodeImage {
@@ -138,6 +155,23 @@ impl CoreStorage for NodeImage {
         readable.max(faulty)
     }
 
+    fn learned(&self, slot: Slot) -> Option<(Ballot, Command)> {
+        self.learned.get(&slot).cloned()
+    }
+
+    fn learned_first(&self) -> Slot {
+        self.meta.learned_first
+    }
+
+    fn learned_last(&self) -> Option<Slot> {
+        let readable = self.learned.keys().next_back().copied();
+        readable.max(self.learned_faulty.iter().max().copied())
+    }
+
+    fn learned_faulty(&self) -> Vec<Slot> {
+        self.learned_faulty.clone()
+    }
+
     fn sealed_state(&self) -> JournalState {
         self.meta.sealed.clone()
     }
@@ -165,9 +199,10 @@ impl CoreStorage for NodeImage {
 
 /// The store of a node on a moonpool journal in directory `dir`.
 ///
-/// Each record of the log is an entry at its slot, whose id is its ballot
-/// (`ballot_id`) and whose stamp (moonpool-journal keeps a `u64` with
-/// every put) is the round of that ballot: the Paxos time of the vote.
+/// Each vote is an entry at its slot, whose id is its ballot (`ballot_id`)
+/// and whose stamp (moonpool-journal keeps a `u64` with every put) is the
+/// round of that ballot: the Paxos time of the vote. Each learned record is
+/// an entry at `LEARNED` plus its slot, with the same id and stamp.
 pub struct NodeStore<P: LocalStorageProvider> {
     provider: P,
     dir: String,
@@ -239,20 +274,41 @@ impl<P: LocalStorageProvider> Storage for NodeStore<P> {
         let meta = NodeMeta::decode(journal.meta())?;
         let mut log = BTreeMap::new();
         let mut faulty = Vec::new();
-        let replayed = journal
-            .replay(meta.first.0..)
+        let mut learned = BTreeMap::new();
+        let mut learned_faulty = Vec::new();
+        let votes = journal
+            .replay(meta.first.0..LEARNED)
             .await
             .map_err(|e| failed("the log of a node does not read", e))?;
-        for (position, read) in replayed {
+        let records = journal
+            .replay(learned_key(meta.learned_first)..)
+            .await
+            .map_err(|e| failed("the learned log of a node does not read", e))?;
+        for (position, read) in votes.into_iter().chain(records) {
+            let (slot, is_learned) = if position >= LEARNED {
+                (Slot(position - LEARNED), true)
+            } else {
+                (Slot(position), false)
+            };
             match read {
                 Ok(entry) => {
                     let command: Command = postcard::from_bytes(&entry.payload)
                         .map_err(|e| refused("a record of a node does not decode", e))?;
-                    log.insert(Slot(position), (id_ballot(&entry.id), command));
+                    let record = (id_ballot(&entry.id), command);
+                    if is_learned {
+                        learned.insert(slot, record);
+                    } else {
+                        log.insert(slot, record);
+                    }
                 }
-                // The value is lost and the ballot is not: a faulty entry.
+                // The value is lost and the ballot is not: a faulty vote,
+                // or a learned record the replica pulls again.
                 Err(ReadError::Damaged { id, .. }) => {
-                    faulty.push((Slot(position), id_ballot(&id)));
+                    if is_learned {
+                        learned_faulty.push(slot);
+                    } else {
+                        faulty.push((slot, id_ballot(&id)));
+                    }
                 }
                 Err(failed) => return Err(read_failed("a record of a node does not read", failed)),
             }
@@ -261,6 +317,8 @@ impl<P: LocalStorageProvider> Storage for NodeStore<P> {
             meta: meta.clone(),
             log,
             faulty,
+            learned,
+            learned_faulty,
         };
         image.raise_promise();
         self.open = Some((journal, image.meta.clone()));
@@ -274,6 +332,7 @@ impl<P: LocalStorageProvider> Storage for NodeStore<P> {
         let before = meta.clone();
         let mut next = meta.clone();
         let mut puts: BTreeMap<Slot, (Ballot, &Command)> = BTreeMap::new();
+        let mut learned: BTreeMap<Slot, (Ballot, &Command)> = BTreeMap::new();
         for write in writes {
             match write {
                 WriteOp::Acceptor(AcceptorWrite::SetPromise(ballot)) => {
@@ -283,30 +342,40 @@ impl<P: LocalStorageProvider> Storage for NodeStore<P> {
                     slot,
                     ballot,
                     value: command,
-                })
-                | WriteOp::Learned {
+                }) => {
+                    // The core keeps no record below its floor, so it never
+                    // writes one: a record there would vanish at the next
+                    // load, where the reference store keeps it.
+                    assert!(*slot >= next.first, "no vote is written below the floor");
+                    puts.insert(*slot, (*ballot, command));
+                }
+                WriteOp::Learned {
                     slot,
                     ballot,
                     command,
                 } => {
-                    // The core keeps no record below its floor, so it never
-                    // writes one: a record there would vanish at the next
-                    // load, where the reference store keeps it.
-                    assert!(*slot >= next.first, "no record is written below the floor");
-                    puts.insert(*slot, (*ballot, command));
+                    assert!(
+                        *slot >= next.learned_first,
+                        "no learned record is written below the replica's floor"
+                    );
+                    learned.insert(*slot, (*ballot, command));
+                }
+                WriteOp::AcceptorFloor(first) => {
+                    next.first = next.first.max(*first);
+                    puts = puts.split_off(&next.first);
                 }
                 WriteOp::SetChosenIndex(slot) => next.hard.chosen_index = Some(*slot),
                 WriteOp::Truncate { first, sealed } => {
                     next.sealed = sealed.clone();
-                    next.first = next.first.max(*first);
-                    puts = puts.split_off(&next.first);
+                    next.learned_first = next.learned_first.max(*first);
+                    learned = learned.split_off(&next.learned_first);
                 }
                 WriteOp::TrimmedTo { point, state } => {
                     next.sealed = state.clone();
                     let boundary = Slot(point.0 - 1);
                     next.hard.chosen_index = next.hard.chosen_index.max(Some(boundary));
-                    next.first = next.first.max(*point);
-                    puts = puts.split_off(&next.first);
+                    next.learned_first = next.learned_first.max(*point);
+                    learned = learned.split_off(&next.learned_first);
                 }
                 WriteOp::RegistrationFence(ballot) => next.fence = *ballot,
                 WriteOp::Phase2Opened(ballot) => next.won = *ballot,
@@ -315,11 +384,24 @@ impl<P: LocalStorageProvider> Storage for NodeStore<P> {
             }
         }
         let mut batch = Batch::new();
+        if next.learned_first > before.learned_first {
+            // The replica's floor clears its range; the stamp is the round
+            // of the promise, the Paxos time of the batch.
+            batch.clear(
+                learned_key(before.learned_first)..learned_key(next.learned_first),
+                next.hard.max_promised_ballot.round,
+            );
+        }
         // A record that a later floor of the batch drops is already gone.
-        for (slot, (ballot, command)) in &puts {
+        let keyed = puts.iter().map(|(slot, record)| (slot.0, record)).chain(
+            learned
+                .iter()
+                .map(|(slot, record)| (learned_key(*slot), record)),
+        );
+        for (key, (ballot, command)) in keyed {
             let payload = postcard::to_allocvec(command)
                 .map_err(|e| refused("a record of a node does not encode", e))?;
-            batch.put(slot.0, ballot.round, ballot_id(*ballot), payload);
+            batch.put(key, ballot.round, ballot_id(*ballot), payload);
         }
         if next.first > before.first {
             batch.truncate_prefix(next.first.0);
@@ -329,7 +411,7 @@ impl<P: LocalStorageProvider> Storage for NodeStore<P> {
         // hints are damaged, and a vote that `persist` returned for would be
         // lost in silence. Witnessed, a double fault of it is a refusal at
         // every load.
-        if next != before || !puts.is_empty() {
+        if next != before || !puts.is_empty() || !learned.is_empty() {
             batch.set_meta(next.encode()?);
         }
         if batch.is_empty() {

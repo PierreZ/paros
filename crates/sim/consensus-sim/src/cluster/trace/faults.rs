@@ -24,7 +24,10 @@ use super::{ClusterEvent, Cmd, Tracer};
 pub(super) fn keeps(event: &ClusterEvent) -> bool {
     matches!(
         event,
-        ClusterEvent::Page { .. } | ClusterEvent::Rot { .. } | ClusterEvent::Hole { .. }
+        ClusterEvent::Page { .. }
+            | ClusterEvent::Rot { .. }
+            | ClusterEvent::RotLearned { .. }
+            | ClusterEvent::Hole { .. }
     )
 }
 

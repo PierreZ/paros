@@ -38,11 +38,15 @@ use crate::types::{Ballot, Slot};
 pub struct MemStorage {
     pub(crate) config: Config,
     pub(crate) hard_state: HardState,
+    /// The acceptor's records, its floor and its faulty entries (Stage 8).
     pub(crate) accepted: BTreeMap<Slot, (Ballot, Command)>,
     pub(crate) first_slot: Slot,
-    /// Recoverable faulty entries a boot scan would classify (Stage 8).
     pub(crate) faulty: Vec<(Slot, Ballot)>,
-    /// The journal state sealed at the floor (#204).
+    /// The replica's learned log, its floor and its faulty records.
+    pub(crate) learned: BTreeMap<Slot, (Ballot, Command)>,
+    pub(crate) learned_first: Slot,
+    pub(crate) learned_faulty: Vec<Slot>,
+    /// The journal state sealed at the learned log's floor (#204).
     pub(crate) sealed: JournalState,
     /// The registration fence (#1002 (retire fence gaps)).
     pub(crate) registration_fence: Ballot,
@@ -66,6 +70,9 @@ impl MemStorage {
             accepted: BTreeMap::new(),
             first_slot: Slot(0),
             faulty: Vec::new(),
+            learned: BTreeMap::new(),
+            learned_first: Slot(0),
+            learned_faulty: Vec::new(),
             sealed: JournalState::default(),
             registration_fence: Ballot::zero(),
             phase2_opened: Ballot::zero(),
@@ -99,27 +106,31 @@ impl MemStorage {
                 slot,
                 ballot,
                 value: command,
-            })
-            | WriteOp::Learned {
-                slot,
-                ballot,
-                command,
-            } => {
+            }) => {
                 // A write at a slot replaces a damaged copy there: the
                 // record is whole again.
                 self.faulty.retain(|(at, _)| at != slot);
                 self.accepted.insert(*slot, (*ballot, command.clone()));
             }
+            WriteOp::AcceptorFloor(first) => self.raise_floor(*first),
+            WriteOp::Learned {
+                slot,
+                ballot,
+                command,
+            } => {
+                self.learned_faulty.retain(|at| at != slot);
+                self.learned.insert(*slot, (*ballot, command.clone()));
+            }
             WriteOp::SetChosenIndex(slot) => self.hard_state.chosen_index = Some(*slot),
             WriteOp::Truncate { first, sealed } => {
                 self.sealed = sealed.clone();
-                self.raise_floor(*first);
+                self.raise_learned_floor(*first);
             }
             WriteOp::TrimmedTo { point, state } => {
                 self.sealed = state.clone();
                 let boundary = Slot(point.0 - 1);
                 self.hard_state.chosen_index = self.hard_state.chosen_index.max(Some(boundary));
-                self.raise_floor(*point);
+                self.raise_learned_floor(*point);
             }
             WriteOp::RegistrationFence(ballot) => {
                 // Write half of the fence pair: the core only ever raises it.
@@ -168,6 +179,27 @@ impl MemStorage {
         );
     }
 
+    fn raise_learned_floor(&mut self, first: Slot) {
+        let floor = self.learned_first.max(first);
+        self.learned = self.learned.split_off(&floor);
+        self.learned_faulty.retain(|slot| *slot >= floor);
+        self.learned_first = floor;
+    }
+
+    /// Rot the learned record at `slot`: its value is lost, and the replica
+    /// pulls it again ([`Storage::learned_faulty`]). A later learn at `slot`
+    /// makes it whole.
+    ///
+    /// # Panics
+    ///
+    /// If the store holds no learned record at `slot`.
+    pub fn rot_learned(&mut self, slot: Slot) {
+        self.learned
+            .remove(&slot)
+            .expect("rot targets a learned record");
+        self.learned_faulty.push(slot);
+    }
+
     /// Rot the accepted record at `slot`: its value is lost and its
     /// identity `(slot, ballot)` survives, the record a boot scan classifies
     /// as recoverable faulty ([`Storage::faulty_entries`]). Returns the
@@ -214,6 +246,18 @@ impl Storage for MemStorage {
     }
     fn last_slot(&self) -> Option<Slot> {
         self.accepted.keys().next_back().copied()
+    }
+    fn learned(&self, slot: Slot) -> Option<(Ballot, Command)> {
+        self.learned.get(&slot).cloned()
+    }
+    fn learned_first(&self) -> Slot {
+        self.learned_first
+    }
+    fn learned_last(&self) -> Option<Slot> {
+        self.learned.keys().next_back().copied()
+    }
+    fn learned_faulty(&self) -> Vec<Slot> {
+        self.learned_faulty.clone()
     }
     fn sealed_state(&self) -> JournalState {
         self.sealed.clone()

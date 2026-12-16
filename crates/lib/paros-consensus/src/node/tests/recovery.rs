@@ -271,7 +271,7 @@ fn recovery_timeout_steps_the_leader_down() {
 fn faulty_chosen_slot_heals_via_catchup() {
     let nodes = cluster_with_three_chosen();
     let mut storage = MemStorage::from_node(&nodes[1]);
-    storage.rot(Slot(1));
+    storage.rot_learned(Slot(1));
     let mut n = ColocatedNode::new(&storage, Limits::DEFAULT);
     // The fold stops at the rotted slot: it is chosen, its value is not
     // here, and folding past it would judge slot 2 against the wrong state.
@@ -300,7 +300,7 @@ fn faulty_chosen_slot_heals_via_catchup() {
     let mut entries = BTreeMap::new();
     for s in 1..=2u64 {
         let (b, c) = nodes[0]
-            .acceptor()
+            .learned()
             .records()
             .get(&Slot(s))
             .cloned()
@@ -312,7 +312,7 @@ fn faulty_chosen_slot_heals_via_catchup() {
         entries,
     });
     assert!(
-        n.acceptor().faulty().is_empty(),
+        n.learned().faulty().is_empty(),
         "the faulty record was healed"
     );
     assert_eq!(n.replica().fold_hole(), None, "the fold runs to the end");
@@ -330,10 +330,10 @@ fn a_fresh_leader_heals_a_faulty_chosen_slot_from_its_promises() {
     let mut nodes = cluster_with_three_chosen();
     let expected = nodes[0].replica().journal();
     let mut storage = MemStorage::from_node(&nodes[1]);
-    storage.rot(Slot(1));
+    storage.rot_learned(Slot(1));
     nodes[1] = ColocatedNode::new(&storage, Limits::DEFAULT);
     assert_eq!(nodes[1].replica().fold_hole(), Some(Slot(1)));
-    assert_eq!(nodes[1].acceptor().faulty().len(), 1);
+    assert_eq!(nodes[1].learned().faulty().len(), 1);
 
     campaign(&mut nodes[1]);
     let q = drain(&mut nodes[1]);
@@ -361,12 +361,12 @@ fn a_fresh_leader_heals_a_faulty_chosen_slot_from_its_promises() {
 fn a_faulty_chosen_record_holds_the_walk_until_the_fold_heals() {
     let nodes = cluster_with_three_chosen();
     let mut storage = MemStorage::from_node(&nodes[1]);
-    storage.rot(Slot(1));
+    storage.rot_learned(Slot(1));
     let mut n = ColocatedNode::new(&storage, Limits::DEFAULT);
     let _ = drain(&mut n);
     let record = |s: u64| {
         nodes[0]
-            .acceptor()
+            .learned()
             .records()
             .get(&Slot(s))
             .cloned()
@@ -393,7 +393,7 @@ fn a_faulty_chosen_record_holds_the_walk_until_the_fold_heals() {
         from: NodeId(0),
         entries: BTreeMap::from([(Slot(1), record(1))]),
     });
-    assert!(n.acceptor().faulty().is_empty(), "the record healed");
+    assert!(n.learned().faulty().is_empty(), "the record healed");
     assert_eq!(n.replica().chosen_index(), Some(Slot(3)));
     assert_eq!(n.replica().folded(), Slot(4));
     let (_, committed) = drain_with(&mut n, |r| {
@@ -415,7 +415,7 @@ fn a_faulty_chosen_record_holds_the_walk_until_the_fold_heals() {
 fn serve_catchup_stops_at_the_servers_own_faulty_hole() {
     let nodes = cluster_with_three_chosen();
     let mut storage = MemStorage::from_node(&nodes[1]);
-    storage.rot(Slot(1));
+    storage.rot_learned(Slot(1));
     let mut n = ColocatedNode::new(&storage, Limits::DEFAULT);
     n.step(Message::CatchUpRequest {
         from: NodeId(2),
@@ -441,9 +441,9 @@ fn serve_catchup_stops_at_the_servers_own_faulty_hole() {
 fn a_trim_point_jump_drops_a_faulty_record_below_it() {
     let nodes = cluster_with_three_chosen();
     let mut storage = MemStorage::from_node(&nodes[1]);
-    storage.rot(Slot(1));
+    storage.rot_learned(Slot(1));
     let mut n = ColocatedNode::new(&storage, Limits::DEFAULT);
-    assert!(!n.acceptor().faulty().is_empty());
+    assert!(!n.learned().faulty().is_empty());
     let chosen = n.hard_state().chosen_index;
 
     // A trim point is taken only as the answer to an open request: the node
@@ -460,9 +460,10 @@ fn a_trim_point_jump_drops_a_faulty_record_below_it() {
         state: crate::journal::JournalState::default(),
     });
     assert!(
-        n.acceptor().faulty().is_empty(),
+        n.learned().faulty().is_empty(),
         "the rotted copy went with the prefix"
     );
+    assert_eq!(n.learned().floor(), Slot(2));
     assert_eq!(n.acceptor().first_slot(), Slot(2));
     assert_eq!(
         n.hard_state().chosen_index,
@@ -773,10 +774,7 @@ fn a_leadership_a_higher_ballot_passed_decides_no_repair() {
         command: ucmd(9, 5, 5),
     });
     let _ = drain(&mut n);
-    assert!(
-        n.ballot() < n.acceptor().promised(),
-        "the promise passed the ballot"
-    );
+    assert!(!n.is_leader(), "a higher decision ends the leadership");
     let repairs = n.counters().repair;
     n.step(promise_page(1, won, BTreeMap::new(), BTreeMap::new(), None));
     let out = drain(&mut n);

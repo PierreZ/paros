@@ -3462,7 +3462,6 @@
           "says": "Node 2 learns that slot 0 = alpha is chosen.",
           "notes": [
             "Node 2 receives a Commit: slot 0 is chosen as alpha at ballot 1.0. It held nothing there.",
-            "Node 2 records slot 0 = alpha at ballot 1.0. The vote is durable before the Accepted that reports it leaves.",
             "Node 2 learns that slot 0 is chosen as alpha at ballot 1.0.",
             "Node 2 applies slot 0 = alpha. Its contiguous prefix now ends at slot 0."
           ],
@@ -3619,7 +3618,6 @@
           "says": "Node 3 learns that slot 0 = alpha is chosen.",
           "notes": [
             "Node 3 receives a Commit: slot 0 is chosen as alpha at ballot 1.0. It held nothing there.",
-            "Node 3 records slot 0 = alpha at ballot 1.0. The vote is durable before the Accepted that reports it leaves.",
             "Node 3 learns that slot 0 is chosen as alpha at ballot 1.0.",
             "Node 3 applies slot 0 = alpha. Its contiguous prefix now ends at slot 0."
           ],
@@ -3917,7 +3915,6 @@
           "says": "Node 5 learns that slot 0 = alpha is chosen.",
           "notes": [
             "Node 5 receives a Commit: slot 0 is chosen as alpha at ballot 1.0. It held nothing there.",
-            "Node 5 records slot 0 = alpha at ballot 1.0. The vote is durable before the Accepted that reports it leaves.",
             "Node 5 learns that slot 0 is chosen as alpha at ballot 1.0.",
             "Node 5 applies slot 0 = alpha. Its contiguous prefix now ends at slot 0."
           ],
@@ -4934,7 +4931,6 @@
           "says": "Node 1 learns that slot 1 = bravo is chosen.",
           "notes": [
             "Node 1 receives a Commit: slot 1 is chosen as bravo at ballot 1.0. It held nothing there.",
-            "Node 1 records slot 1 = bravo at ballot 1.0. The vote is durable before the Accepted that reports it leaves.",
             "Node 1 learns that slot 1 is chosen as bravo at ballot 1.0.",
             "Node 1 applies slot 1 = bravo. Its contiguous prefix now ends at slot 1."
           ],
@@ -5318,7 +5314,6 @@
           "says": "Node 3 learns that slot 1 = bravo is chosen.",
           "notes": [
             "Node 3 receives a Commit: slot 1 is chosen as bravo at ballot 1.0. It held nothing there.",
-            "Node 3 records slot 1 = bravo at ballot 1.0. The vote is durable before the Accepted that reports it leaves.",
             "Node 3 learns that slot 1 is chosen as bravo at ballot 1.0.",
             "Node 3 applies slot 1 = bravo. Its contiguous prefix now ends at slot 1."
           ],
@@ -5505,7 +5500,6 @@
           "says": "Node 4 learns that slot 1 = bravo is chosen.",
           "notes": [
             "Node 4 receives a Commit: slot 1 is chosen as bravo at ballot 1.0. It held nothing there.",
-            "Node 4 records slot 1 = bravo at ballot 1.0. The vote is durable before the Accepted that reports it leaves.",
             "Node 4 learns that slot 1 is chosen as bravo at ballot 1.0.",
             "Node 4 applies slot 1 = bravo. Its contiguous prefix now ends at slot 1."
           ],
@@ -19140,7 +19134,6 @@
           "says": "Node 1 learns that slot 1 = bravo is chosen.",
           "notes": [
             "Node 1 receives a Commit: slot 1 is chosen as bravo at ballot 1.0. It held nothing there.",
-            "Node 1 records slot 1 = bravo at ballot 1.0. The vote is durable before the Accepted that reports it leaves.",
             "Node 1 learns that slot 1 is chosen as bravo at ballot 1.0.",
             "Node 1 now knows slot 1 is chosen while slot 0 is not. Its applied prefix stops below the hole. No catch-up can help, because nobody holds slot 0 to replay."
           ],
@@ -19486,7 +19479,6 @@
           "says": "Node 3 learns that slot 1 = bravo is chosen.",
           "notes": [
             "Node 3 receives a Commit: slot 1 is chosen as bravo at ballot 1.0. It held nothing there.",
-            "Node 3 records slot 1 = bravo at ballot 1.0. The vote is durable before the Accepted that reports it leaves.",
             "Node 3 learns that slot 1 is chosen as bravo at ballot 1.0.",
             "Node 3 now knows slot 1 is chosen while slot 0 is not. Its applied prefix stops below the hole. No catch-up can help, because nobody holds slot 0 to replay."
           ],
@@ -26212,7 +26204,6 @@
           "says": "Node 1 learns that slot 0 = alpha is chosen.",
           "notes": [
             "Node 1 receives a Commit: slot 0 is chosen as alpha at ballot 2.0. It held alpha at 1.0 there.",
-            "Node 1 replaces its record for slot 0. It held alpha at ballot 1.0, and it now holds alpha at ballot 2.0. The record at the higher ballot replaces the record at the lower one, and that rule makes a restart safe.",
             "Node 1 learns that slot 0 is chosen as alpha at ballot 2.0.",
             "Node 1 applies slot 0 = alpha. Its contiguous prefix now ends at slot 0."
           ],
@@ -26526,7 +26517,6 @@
           "says": "Node 3 learns that slot 0 = alpha is chosen.",
           "notes": [
             "Node 3 receives a Commit: slot 0 is chosen as alpha at ballot 2.0. It held nothing there.",
-            "Node 3 records slot 0 = alpha at ballot 2.0. The vote is durable before the Accepted that reports it leaves.",
             "Node 3 learns that slot 0 is chosen as alpha at ballot 2.0.",
             "Node 3 applies slot 0 = alpha. Its contiguous prefix now ends at slot 0."
           ],
@@ -34239,7 +34229,6 @@
           "says": "Node 1 learns that slot 0 = alpha is chosen.",
           "notes": [
             "Node 1 receives a Commit: slot 0 is chosen as alpha at ballot 2.3. It held alpha at 1.0 there.",
-            "Node 1 replaces its record for slot 0. It held alpha at ballot 1.0, and it now holds alpha at ballot 2.3. The record at the higher ballot replaces the record at the lower one, and that rule makes a restart safe.",
             "Node 1 learns that slot 0 is chosen as alpha at ballot 2.3.",
             "Node 1 applies slot 0 = alpha. Its contiguous prefix now ends at slot 0."
           ],
@@ -34549,7 +34538,6 @@
           "says": "Node 4 learns that slot 0 = alpha is chosen.",
           "notes": [
             "Node 4 receives a Commit: slot 0 is chosen as alpha at ballot 2.3. It held alpha at 1.0 there.",
-            "Node 4 replaces its record for slot 0. It held alpha at ballot 1.0, and it now holds alpha at ballot 2.3. The record at the higher ballot replaces the record at the lower one, and that rule makes a restart safe.",
             "Node 4 learns that slot 0 is chosen as alpha at ballot 2.3.",
             "Node 4 applies slot 0 = alpha. Its contiguous prefix now ends at slot 0."
           ],
@@ -39894,7 +39882,7 @@
           "says": "Node 4 gets the chosen slots that it did not have from Node 2.",
           "notes": [
             "Node 4 receives a catch-up from node 2 carrying 1 decided slot(s). Its applied prefix ends at nothing.",
-            "Slot 0 is chosen. 2 of the 5 acceptors voted for alpha at ballot 1.4. A Phase-2 quorum here is 3 of 5. This decision is final. No later ballot can decide this slot differently.",
+            "Slot 0 is chosen. 2 of the 5 acceptors voted for alpha at ballot 1.0. A Phase-2 quorum here is 3 of 5. This decision is final. No later ballot can decide this slot differently.",
             "Node 4 applies slot 0 = alpha. Its contiguous prefix now ends at slot 0."
           ],
           "fields": [
@@ -42721,7 +42709,7 @@
               {
                 "slot": 1,
                 "value": "bravo",
-                "state": "accepted"
+                "state": "chosen"
               }
             ],
             [
@@ -42842,7 +42830,7 @@
               {
                 "slot": 1,
                 "value": "bravo",
-                "state": "accepted"
+                "state": "chosen"
               }
             ],
             [
@@ -43037,7 +43025,7 @@
               {
                 "slot": 1,
                 "value": "bravo",
-                "state": "accepted"
+                "state": "chosen"
               }
             ],
             [
@@ -43222,7 +43210,7 @@
               {
                 "slot": 1,
                 "value": "bravo",
-                "state": "accepted"
+                "state": "chosen"
               }
             ],
             [
@@ -43400,7 +43388,7 @@
               {
                 "slot": 1,
                 "value": "bravo",
-                "state": "accepted"
+                "state": "chosen"
               }
             ],
             [
@@ -43581,7 +43569,7 @@
               {
                 "slot": 1,
                 "value": "bravo",
-                "state": "accepted"
+                "state": "chosen"
               }
             ],
             [
@@ -43757,7 +43745,7 @@
               {
                 "slot": 1,
                 "value": "bravo",
-                "state": "accepted"
+                "state": "chosen"
               }
             ],
             [
@@ -43922,7 +43910,7 @@
               {
                 "slot": 1,
                 "value": "bravo",
-                "state": "accepted"
+                "state": "chosen"
               }
             ],
             [
@@ -44079,7 +44067,7 @@
               {
                 "slot": 1,
                 "value": "bravo",
-                "state": "accepted"
+                "state": "chosen"
               }
             ],
             [
@@ -44228,7 +44216,7 @@
               {
                 "slot": 1,
                 "value": "bravo",
-                "state": "accepted"
+                "state": "chosen"
               }
             ],
             [
@@ -44388,7 +44376,7 @@
               {
                 "slot": 1,
                 "value": "bravo",
-                "state": "accepted"
+                "state": "chosen"
               }
             ],
             [
@@ -44544,7 +44532,7 @@
               {
                 "slot": 1,
                 "value": "bravo",
-                "state": "accepted"
+                "state": "chosen"
               }
             ],
             [
@@ -44712,7 +44700,7 @@
               {
                 "slot": 1,
                 "value": "bravo",
-                "state": "accepted"
+                "state": "chosen"
               }
             ],
             [
@@ -44869,7 +44857,7 @@
               {
                 "slot": 1,
                 "value": "bravo",
-                "state": "accepted"
+                "state": "chosen"
               }
             ],
             [
@@ -45019,7 +45007,7 @@
               {
                 "slot": 1,
                 "value": "bravo",
-                "state": "accepted"
+                "state": "chosen"
               }
             ],
             [
@@ -45172,7 +45160,7 @@
               {
                 "slot": 1,
                 "value": "bravo",
-                "state": "accepted"
+                "state": "chosen"
               },
               {
                 "slot": 2,
@@ -45337,7 +45325,7 @@
               {
                 "slot": 1,
                 "value": "bravo",
-                "state": "accepted"
+                "state": "chosen"
               },
               {
                 "slot": 2,
@@ -45495,7 +45483,7 @@
               {
                 "slot": 1,
                 "value": "bravo",
-                "state": "accepted"
+                "state": "chosen"
               },
               {
                 "slot": 2,
@@ -45666,7 +45654,7 @@
               {
                 "slot": 1,
                 "value": "bravo",
-                "state": "accepted"
+                "state": "chosen"
               },
               {
                 "slot": 2,
@@ -45829,7 +45817,7 @@
               {
                 "slot": 1,
                 "value": "bravo",
-                "state": "accepted"
+                "state": "chosen"
               },
               {
                 "slot": 2,
@@ -45986,7 +45974,7 @@
               {
                 "slot": 1,
                 "value": "bravo",
-                "state": "accepted"
+                "state": "chosen"
               },
               {
                 "slot": 2,
@@ -46066,8 +46054,7 @@
           "says": "Node 3 learns that slot 2 = charlie is chosen.",
           "notes": [
             "Node 3 receives a Commit: slot 2 is chosen as charlie at ballot 2.4. It held charlie at 2.4 there.",
-            "Node 3 learns that slot 2 is chosen as charlie at ballot 2.4.",
-            "Node 3 now knows slot 2 is chosen while slot 0 is not. Its applied prefix stops below the hole. No catch-up can help, because nobody holds slot 0 to replay."
+            "Node 3 learns that slot 2 is chosen as charlie at ballot 2.4."
           ],
           "fields": [
             {
@@ -46135,7 +46122,7 @@
               {
                 "slot": 1,
                 "value": "bravo",
-                "state": "accepted"
+                "state": "chosen"
               },
               {
                 "slot": 2,
@@ -46335,7 +46322,7 @@
           "at": 62
         }
       ],
-      "outcome": "Nodes 2, 4: slot 0 = alpha, slot 1 = bravo, slot 2 = charlie. Node 3: slot 2 = charlie.",
+      "outcome": "Nodes 2, 4: slot 0 = alpha, slot 1 = bravo, slot 2 = charlie. Node 3: slot 1 = bravo, slot 2 = charlie.",
       "tour": {
         "chapter": "majority",
         "title": "Who must answer"
@@ -49044,7 +49031,6 @@
           "says": "Node 2 learns that slot 0 = alpha is chosen.",
           "notes": [
             "Node 2 receives a Commit: slot 0 is chosen as alpha at ballot 1.0. It held nothing there.",
-            "Node 2 records slot 0 = alpha at ballot 1.0. The vote is durable before the Accepted that reports it leaves.",
             "Node 2 learns that slot 0 is chosen as alpha at ballot 1.0.",
             "Node 2 applies slot 0 = alpha. Its contiguous prefix now ends at slot 0."
           ],
@@ -49199,8 +49185,6 @@
           "says": "Node 3 learns that slot 0 = alpha is chosen.",
           "notes": [
             "Node 3 receives a Commit: slot 0 is chosen as alpha at ballot 1.0. It held nothing there.",
-            "Node 3 raises its durable promise from 0.0 to 1.0. The promise is durable before anything leaves.",
-            "Node 3 records slot 0 = alpha at ballot 1.0. The vote is durable before the Accepted that reports it leaves.",
             "Node 3 learns that slot 0 is chosen as alpha at ballot 1.0.",
             "Node 3 applies slot 0 = alpha. Its contiguous prefix now ends at slot 0."
           ],
@@ -49230,7 +49214,7 @@
               "promise 1.0"
             ],
             [
-              "promise 1.0"
+              "no promise"
             ],
             [
               "promise 1.0"
@@ -49322,9 +49306,7 @@
               "alive": true,
               "role": "follower",
               "ballot": "0.0",
-              "promise": "1.0",
               "writes": [
-                "promise 1.0",
                 "slot 0: chosen alpha at 1.0"
               ]
             },
@@ -49384,7 +49366,7 @@
               "promise 1.0"
             ],
             [
-              "promise 1.0"
+              "no promise"
             ],
             [
               "promise 1.0"
@@ -49467,8 +49449,7 @@
             {
               "alive": true,
               "role": "follower",
-              "ballot": "0.0",
-              "promise": "1.0"
+              "ballot": "0.0"
             },
             {
               "alive": true,
@@ -49497,8 +49478,6 @@
           "says": "Node 5 learns that slot 0 = alpha is chosen.",
           "notes": [
             "Node 5 receives a Commit: slot 0 is chosen as alpha at ballot 1.0. It held nothing there.",
-            "Node 5 raises its durable promise from 0.0 to 1.0. The promise is durable before anything leaves.",
-            "Node 5 records slot 0 = alpha at ballot 1.0. The vote is durable before the Accepted that reports it leaves.",
             "Node 5 learns that slot 0 is chosen as alpha at ballot 1.0.",
             "Node 5 applies slot 0 = alpha. Its contiguous prefix now ends at slot 0."
           ],
@@ -49528,13 +49507,13 @@
               "promise 1.0"
             ],
             [
-              "promise 1.0"
+              "no promise"
             ],
             [
               "promise 1.0"
             ],
             [
-              "promise 1.0"
+              "no promise"
             ]
           ],
           "chosen": [
@@ -49607,8 +49586,7 @@
             {
               "alive": true,
               "role": "follower",
-              "ballot": "0.0",
-              "promise": "1.0"
+              "ballot": "0.0"
             },
             {
               "alive": true,
@@ -49620,9 +49598,7 @@
               "alive": true,
               "role": "follower",
               "ballot": "0.0",
-              "promise": "1.0",
               "writes": [
-                "promise 1.0",
                 "slot 0: chosen alpha at 1.0"
               ]
             }
@@ -49641,7 +49617,7 @@
           },
           "says": "Node 5 crashes. The disk of Node 5 keeps its promise and its votes. It forgets the rest.",
           "notes": [
-            "Node 5 crashes. Its disk keeps promise 1.0 and 1 accepted record. Its role, its open rounds, its read rounds and its election timer are gone. Leadership is entirely volatile here, so a crash *is* an abdication and needs no durable fence. Nobody re-sends the Phase-2 rounds that were lost with it."
+            "Node 5 crashes. Its disk keeps promise 0.0 and 0 accepted records. Its role, its open rounds, its read rounds and its election timer are gone. Leadership is entirely volatile here, so a crash *is* an abdication and needs no durable fence. Nobody re-sends the Phase-2 rounds that were lost with it."
           ],
           "fields": [],
           "voice": "",
@@ -49656,7 +49632,7 @@
               "promise 1.0"
             ],
             [
-              "promise 1.0"
+              "no promise"
             ],
             [
               "promise 1.0"
@@ -49728,8 +49704,7 @@
             {
               "alive": true,
               "role": "follower",
-              "ballot": "0.0",
-              "promise": "1.0"
+              "ballot": "0.0"
             },
             {
               "alive": true,
@@ -49738,8 +49713,7 @@
               "promise": "1.0"
             },
             {
-              "alive": false,
-              "promise": "1.0"
+              "alive": false
             }
           ]
         },
@@ -49773,7 +49747,7 @@
               "promise 1.0"
             ],
             [
-              "promise 1.0"
+              "no promise"
             ],
             [
               "promise 1.0"
@@ -49871,8 +49845,7 @@
             {
               "alive": true,
               "role": "follower",
-              "ballot": "0.0",
-              "promise": "1.0"
+              "ballot": "0.0"
             },
             {
               "alive": true,
@@ -49881,8 +49854,7 @@
               "promise": "1.0"
             },
             {
-              "alive": false,
-              "promise": "1.0"
+              "alive": false
             }
           ]
         },
@@ -49928,7 +49900,7 @@
               "promise 1.0"
             ],
             [
-              "promise 1.0"
+              "no promise"
             ],
             [
               "promise 1.0"
@@ -50032,8 +50004,7 @@
             {
               "alive": true,
               "role": "follower",
-              "ballot": "0.0",
-              "promise": "1.0"
+              "ballot": "0.0"
             },
             {
               "alive": true,
@@ -50042,8 +50013,7 @@
               "promise": "1.0"
             },
             {
-              "alive": false,
-              "promise": "1.0"
+              "alive": false
             }
           ]
         },
@@ -50088,7 +50058,7 @@
               "promise 1.0"
             ],
             [
-              "promise 1.0"
+              "no promise"
             ],
             [
               "promise 1.0"
@@ -50181,8 +50151,7 @@
             {
               "alive": true,
               "role": "follower",
-              "ballot": "0.0",
-              "promise": "1.0"
+              "ballot": "0.0"
             },
             {
               "alive": true,
@@ -50191,8 +50160,7 @@
               "promise": "1.0"
             },
             {
-              "alive": false,
-              "promise": "1.0"
+              "alive": false
             }
           ]
         },
@@ -50233,7 +50201,7 @@
               "promise 1.0"
             ],
             [
-              "promise 1.0"
+              "no promise"
             ],
             [
               "promise 1.0"
@@ -50328,8 +50296,7 @@
             {
               "alive": true,
               "role": "follower",
-              "ballot": "0.0",
-              "promise": "1.0"
+              "ballot": "0.0"
             },
             {
               "alive": true,
@@ -50338,8 +50305,7 @@
               "promise": "1.0"
             },
             {
-              "alive": false,
-              "promise": "1.0"
+              "alive": false
             }
           ]
         },
@@ -50375,7 +50341,7 @@
               "promise 1.0"
             ],
             [
-              "promise 1.0"
+              "no promise"
             ],
             [
               "promise 1.0"
@@ -50542,8 +50508,7 @@
             {
               "alive": true,
               "role": "follower",
-              "ballot": "0.0",
-              "promise": "1.0"
+              "ballot": "0.0"
             },
             {
               "alive": true,
@@ -50552,8 +50517,7 @@
               "promise": "1.0"
             },
             {
-              "alive": false,
-              "promise": "1.0"
+              "alive": false
             }
           ]
         },
@@ -50595,7 +50559,7 @@
               "promise 1.0"
             ],
             [
-              "promise 1.0"
+              "no promise"
             ],
             [
               "promise 1.0"
@@ -50763,8 +50727,7 @@
             {
               "alive": true,
               "role": "follower",
-              "ballot": "0.0",
-              "promise": "1.0"
+              "ballot": "0.0"
             },
             {
               "alive": true,
@@ -50773,8 +50736,7 @@
               "promise": "1.0"
             },
             {
-              "alive": false,
-              "promise": "1.0"
+              "alive": false
             }
           ]
         },
@@ -50791,7 +50753,7 @@
           },
           "says": "Node 2 promises ballot 2.0. From now on, it refuses every lower ballot.",
           "notes": [
-            "Node 2 receives Prepare 2.0 for every slot from 1. Its promise was 1.0. It holds 2 accepted records to report.",
+            "Node 2 receives Prepare 2.0 for every slot from 1. Its promise was 1.0. It holds 1 accepted record to report.",
             "Node 2 raises its durable promise from 1.0 to 2.0, and reports the 1 value it accepted. A new leader must re-propose that report. It must not overwrite it."
           ],
           "fields": [
@@ -50816,7 +50778,7 @@
               "promise 2.0"
             ],
             [
-              "promise 1.0"
+              "no promise"
             ],
             [
               "promise 1.0"
@@ -50984,8 +50946,7 @@
             {
               "alive": true,
               "role": "follower",
-              "ballot": "0.0",
-              "promise": "1.0"
+              "ballot": "0.0"
             },
             {
               "alive": true,
@@ -50994,8 +50955,7 @@
               "promise": "1.0"
             },
             {
-              "alive": false,
-              "promise": "1.0"
+              "alive": false
             }
           ]
         },
@@ -51012,8 +50972,8 @@
           },
           "says": "Node 3 promises ballot 2.0. From now on, it refuses every lower ballot.",
           "notes": [
-            "Node 3 receives Prepare 2.0 for every slot from 1. Its promise was 1.0. It holds 1 accepted record to report.",
-            "Node 3 raises its durable promise from 1.0 to 2.0, and reports what it accepted: nothing. Every ballot below 2.0 is fenced out here from now on."
+            "Node 3 receives Prepare 2.0 for every slot from 1. Its promise was 0.0. It holds 0 accepted records to report.",
+            "Node 3 raises its durable promise from 0.0 to 2.0, and reports what it accepted: nothing. Every ballot below 2.0 is fenced out here from now on."
           ],
           "fields": [
             {
@@ -51215,8 +51175,7 @@
               "promise": "1.0"
             },
             {
-              "alive": false,
-              "promise": "1.0"
+              "alive": false
             }
           ]
         },
@@ -51436,8 +51395,7 @@
               ]
             },
             {
-              "alive": false,
-              "promise": "1.0"
+              "alive": false
             }
           ]
         },
@@ -51645,8 +51603,7 @@
               "promise": "2.0"
             },
             {
-              "alive": false,
-              "promise": "1.0"
+              "alive": false
             }
           ]
         },
@@ -51842,8 +51799,7 @@
               "promise": "2.0"
             },
             {
-              "alive": false,
-              "promise": "1.0"
+              "alive": false
             }
           ]
         },
@@ -52031,8 +51987,7 @@
               "promise": "2.0"
             },
             {
-              "alive": false,
-              "promise": "1.0"
+              "alive": false
             }
           ]
         },
@@ -52212,8 +52167,7 @@
               "promise": "2.0"
             },
             {
-              "alive": false,
-              "promise": "1.0"
+              "alive": false
             }
           ]
         },
@@ -52385,8 +52339,7 @@
               "promise": "2.0"
             },
             {
-              "alive": false,
-              "promise": "1.0"
+              "alive": false
             }
           ]
         },
@@ -52550,8 +52503,7 @@
               "promise": "2.0"
             },
             {
-              "alive": false,
-              "promise": "1.0"
+              "alive": false
             }
           ]
         },
@@ -52726,8 +52678,7 @@
               "promise": "2.0"
             },
             {
-              "alive": false,
-              "promise": "1.0"
+              "alive": false
             }
           ]
         },
@@ -52913,8 +52864,7 @@
               "promise": "2.0"
             },
             {
-              "alive": false,
-              "promise": "1.0"
+              "alive": false
             }
           ]
         },
@@ -53087,8 +53037,7 @@
               "promise": "2.0"
             },
             {
-              "alive": false,
-              "promise": "1.0"
+              "alive": false
             }
           ]
         },
@@ -53254,8 +53203,7 @@
               "promise": "2.0"
             },
             {
-              "alive": false,
-              "promise": "1.0"
+              "alive": false
             }
           ]
         },
@@ -53412,8 +53360,7 @@
               "promise": "2.0"
             },
             {
-              "alive": false,
-              "promise": "1.0"
+              "alive": false
             }
           ]
         },
@@ -53613,8 +53560,7 @@
               "promise": "2.0"
             },
             {
-              "alive": false,
-              "promise": "1.0"
+              "alive": false
             }
           ]
         },
@@ -53632,7 +53578,6 @@
           "says": "Node 1 learns that slot 1 = bravo is chosen.",
           "notes": [
             "Node 1 receives a Commit: slot 1 is chosen as bravo at ballot 2.0. It held nothing there.",
-            "Node 1 records slot 1 = bravo at ballot 2.0. The vote is durable before the Accepted that reports it leaves.",
             "Node 1 learns that slot 1 is chosen as bravo at ballot 2.0.",
             "Node 1 applies slot 1 = bravo. Its contiguous prefix now ends at slot 1."
           ],
@@ -53803,8 +53748,7 @@
               "promise": "2.0"
             },
             {
-              "alive": false,
-              "promise": "1.0"
+              "alive": false
             }
           ]
         },
@@ -53822,7 +53766,6 @@
           "says": "Node 2 learns that slot 1 = bravo is chosen.",
           "notes": [
             "Node 2 receives a Commit: slot 1 is chosen as bravo at ballot 2.0. It held bravo at 1.0 there.",
-            "Node 2 replaces its record for slot 1. It held bravo at ballot 1.0, and it now holds bravo at ballot 2.0. The record at the higher ballot replaces the record at the lower one, and that rule makes a restart safe.",
             "Node 2 learns that slot 1 is chosen as bravo at ballot 2.0.",
             "Node 2 applies slot 1 = bravo. Its contiguous prefix now ends at slot 1."
           ],
@@ -53985,8 +53928,7 @@
               "promise": "2.0"
             },
             {
-              "alive": false,
-              "promise": "1.0"
+              "alive": false
             }
           ]
         },
@@ -54155,8 +54097,7 @@
               "promise": "2.0"
             },
             {
-              "alive": false,
-              "promise": "1.0"
+              "alive": false
             }
           ]
         },
@@ -54174,7 +54115,6 @@
           "says": "Node 4 learns that slot 1 = bravo is chosen.",
           "notes": [
             "Node 4 receives a Commit: slot 1 is chosen as bravo at ballot 2.0. It held nothing there.",
-            "Node 4 records slot 1 = bravo at ballot 2.0. The vote is durable before the Accepted that reports it leaves.",
             "Node 4 learns that slot 1 is chosen as bravo at ballot 2.0.",
             "Node 4 applies slot 1 = bravo. Its contiguous prefix now ends at slot 1."
           ],
@@ -54326,8 +54266,7 @@
               ]
             },
             {
-              "alive": false,
-              "promise": "1.0"
+              "alive": false
             }
           ]
         },
@@ -54481,8 +54420,7 @@
               "promise": "2.0"
             },
             {
-              "alive": false,
-              "promise": "1.0"
+              "alive": false
             }
           ]
         }

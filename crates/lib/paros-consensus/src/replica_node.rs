@@ -34,9 +34,10 @@
 //!   ([`crate::reader::Reader`]): it sends `Read<x, i>` here, and
 //!   [`ReplicaReady::read_states`] surfaces the read once *this replica's*
 //!   prefix covers `i`.
-//! - **Durable:** the chosen log through the same record surface a node
-//!   uses — [`WriteOp::Learned`] where a node writes an accepted record, the
-//!   relaxed [`WriteOp::SetChosenIndex`] from the walk, and the floor-moving
+//! - **Durable:** the learned log, as the replica half of a node keeps it —
+//!   the relaxed [`WriteOp::Learned`] and [`WriteOp::SetChosenIndex`]
+//!   (a crash may lose what no fsync covered, and the replica learns it
+//!   again), and the floor-moving
 //!   [`WriteOp::Truncate`] / [`WriteOp::TrimmedTo`] — never an
 //!   [`WriteOp::Acceptor`] op. A boot scan reads it back through the same
 //!   [`Storage`] port and `Replica::from_boot` rebuilds the prefix and
@@ -53,47 +54,45 @@
 //!   replier answers it. A `ReplicaNode` also serves leaderless reads
 //!   on the chosen log (§3.4).
 //!
-//! # The couplings: what forces an acceptor to keep a chosen index?
+//! # The couplings: what still ties an acceptor to a chosen index?
 //!
 //! #144 introduced the *bare acceptor*, an acceptor that shed the
 //! application and stayed a learner; #186 made every acceptor one, since
-//! paros runs no application at all. That an acceptor must stay a learner
-//! is a claim about the code, so here it is derived from the code, coupling
-//! by coupling — every place `ColocatedNode` lets its acceptor half read the
-//! replica half, or the other way round.
+//! paros runs no application at all. Compartmentalized Paxos §3.3 asks for
+//! less: an acceptor only votes (#1791 (C5 code)). Here is each place where
+//! `ColocatedNode` lets its acceptor half read the replica half, or the
+//! other way round, and what is left of it.
 //!
-//! **Load-bearing — an acceptor must keep them, so a bare acceptor keeps a
-//! chosen index and a chosen prefix:**
+//! **Gone:** a learn no longer writes a vote. `mark_chosen`
+//! (`node/learn.rs`) writes the replica's learned log
+//! ([`WriteOp::Learned`]), the boot rebuilds the chosen prefix from it, and
+//! the promise and the votes do not move. Catch-up is served from the
+//! learned log (`serve_catchup`, `node/catch_up.rs`), so a node serves what
+//! its replica learned, as a `ReplicaNode` does.
 //!
-//! 1. **A chosen value becomes the authoritative record before the chosen
-//!    index advances** (`mark_chosen`, `node/learn.rs`). This is the P2c
-//!    chain the boot rebuild trusts (`Replica::from_boot` reads the chosen
-//!    prefix out of the accepted records) and the upsert that overwrites a
-//!    stale lower-ballot accept. The acceptor only knows *which* record to
-//!    overwrite because the learner half told it the slot is chosen.
-//! 2. **The compaction floor moves only inside the chosen prefix.** A
+//! **Still load-bearing, until the leader carries the replicas' watermark
+//! (`specs/tla/replica-watermark/`):**
+//!
+//! 1. **The compaction floor moves only inside the chosen prefix.** A
 //!    decided `Truncate` is executed when the contiguous walk *applies* it
 //!    (`ColocatedNode::compact`, "compaction never drops an undecided
 //!    slot"), and the acceptor's below-floor `Nack` of a `Prepare` is sound
 //!    only because every slot below the floor is chosen — the paper's
 //!    acceptor-side persisted watermark. Without a chosen index an acceptor
-//!    could never truncate, and its log would grow without bound.
-//! 3. **The CTRL repair probe and the election recovery skip chosen slots**
+//!    could never truncate, and its log would grow without bound. The
+//!    acceptor's floor follows the replica's: a compaction or a jump of the
+//!    node raises it in the same batch ([`WriteOp::AcceptorFloor`]).
+//! 2. **The CTRL repair probe and the election recovery skip chosen slots**
 //!    (`close_phase1(|slot| replica.is_chosen(slot))` and the recovery
 //!    pump, `node/election.rs`): a faulty-reported slot already chosen
 //!    re-replicates through commit and catch-up instead of blocking the
 //!    leadership, and a recovered slot chosen underneath a page is not
 //!    re-proposed.
-//! 4. **The GC fence counts chosen indices** (`HeartbeatAck.chosen`,
+//! 3. **The GC fence counts chosen indices** (`HeartbeatAck.chosen`,
 //!    `node/gc.rs`): the condition that lets a configuration be forgotten
 //!    is a Phase-2 quorum of `C_b` whose chosen index covers the election
 //!    fence. An acceptor without one could never let GC complete.
-//! 5. **Catch-up is served from the chosen prefix and the records beside
-//!    it** (`serve_catchup`, `node/catch_up.rs`): the entries a
-//!    lagging node — or a replica — learns are read from `chosen`, each
-//!    with the choosing ballot its accepted record holds. The acceptors are
-//!    the durable tier; a replica tier is healed *from* them.
-//! 6. **The journal fold** (#204, `Replica::truncate`, the `state` of a
+//! 4. **The journal fold** (#204, `Replica::truncate`, the `state` of a
 //!    `TrimmedTo`): the journal state machine is judged at apply by the
 //!    walk, on every node and every replica alike; a truncation seals the
 //!    state the slots it drops folded to and a trim-point jump hands it on.
@@ -111,8 +110,6 @@
 
 pub mod ready;
 
-use std::collections::{BTreeMap, BTreeSet};
-
 use crate::belief::{Belief, Judgement};
 use crate::contract::config::Config;
 use crate::contract::limits::{CATCHUP_BATCH, Limits, READ_BATCH, READ_TTL_TICKS};
@@ -125,8 +122,9 @@ use crate::journal::{Command, Seq};
 use crate::membership::{AcceptorConfig, MAX_ROLE_COUNT, ReplicaId};
 use crate::quorum_read::{HeldReads, ReadBasis};
 use crate::replica::catch_up::CatchUp;
+use crate::replica::learned::{LearnedBoot, LearnedLog};
 use crate::replica::{Replica, UnbatcherTurn};
-use crate::types::{Ballot, NodeId, Slot, Weigh};
+use crate::types::{Ballot, NodeId, Slot};
 
 /// Monotone counters this incarnation, for the driver's audit report and
 /// the examples: what a replica did, never what it decided.
@@ -167,25 +165,11 @@ pub struct ReplicaNode {
     config: Config,
     /// The chosen prefix, the walk, the journal fold.
     replica: Replica,
-    /// The compaction floor: the first slot whose record is still retained.
-    floor: Slot,
-    /// Retained chosen slots whose durable record the boot scan found
-    /// unreadable (value lost, identity kept): pulled from the acceptors on
-    /// the tick until a catch-up replay heals them.
-    faulty: BTreeSet<Slot>,
-    /// Every retained record this replica holds, with the ballot it was
-    /// learned at: the replica's one copy of the retained log. Its
-    /// [`Replica`] reads the commands through the
-    /// [`ChosenLog`](crate::replica::ChosenLog) port, and the walk hands
-    /// each ballot on with its slot ([`ReplicaReady::committed`]). Exactly
-    /// the slots the replica knows chosen (#1101 (one copy of the retained
-    /// log)).
-    records: BTreeMap<Slot, (Ballot, Command)>,
-    /// The sum of the weights of `records` ([`Weigh`]): the retained bytes a
-    /// driver reads to bound the memory of the retained log (#1153 (retained
-    /// log memory)). Kept by [`Self::hold`] and [`Self::drop_below`], the only
-    /// writers of `records` after boot.
-    retained_bytes: u64,
+    /// The learned log: the replica's one copy of the retained log, its
+    /// floor and the records a boot read faulty (pulled again on the tick
+    /// until a catch-up replay heals them). Its [`Replica`] reads the
+    /// commands through the [`ChosenLog`](crate::replica::ChosenLog) port.
+    log: LearnedLog,
     /// The node whose beat this replica heard last — where it pulls from.
     leader: Option<NodeId>,
     /// The belief ([`Belief`]): the acceptor configuration this replica
@@ -243,50 +227,16 @@ impl ReplicaNode {
         limits.assert_valid();
         let (hard_state, config) = storage.initial_state();
         assert_replica_config_shape(&config);
-        let floor = storage.first_slot();
         let chosen_index = hard_state.chosen_index;
         let first_unchosen = chosen_index.map_or(Slot(0), |ci| Slot(ci.0 + 1));
-        assert!(
-            floor <= first_unchosen,
-            "the durable floor never outruns the durable chosen index"
-        );
-        let mut below: BTreeMap<Slot, (Ballot, Command)> = BTreeMap::new();
-        let mut above: BTreeMap<Slot, (Ballot, Command)> = BTreeMap::new();
-        let scan = storage
-            .last_slot()
-            .into_iter()
-            .flat_map(|last| floor.0..=last.0);
-        for s in scan {
-            if let Some(record) = storage.accepted(Slot(s)) {
-                if Slot(s) < first_unchosen {
-                    below.insert(Slot(s), record);
-                } else {
-                    above.insert(Slot(s), record);
-                }
-            }
-        }
-        let faulty: BTreeSet<Slot> = storage
-            .faulty_entries()
-            .into_iter()
-            .map(|(slot, _)| slot)
-            .filter(|slot| *slot >= floor && *slot < first_unchosen)
-            .collect();
-        // The node's completeness check, restated for a replica: every
-        // retained slot below the chosen prefix reads back as a record —
-        // readable, or faulty with its identity — so the prefix a restart
-        // resumes from has no silent hole.
-        for s in floor.0..first_unchosen.0 {
-            assert!(
-                below.contains_key(&Slot(s)) || faulty.contains(&Slot(s)),
-                "every retained slot below a replica's chosen prefix has a durable record"
-            );
-        }
+        let LearnedBoot { log, above } = LearnedLog::boot(storage, first_unchosen);
+        let floor = log.floor();
         let mut replica = Replica::from_boot(
             config.writer_mode,
             chosen_index,
             floor,
             storage.sealed_state(),
-            &below,
+            log.records(),
         );
         replica.set_apply_page(limits.apply_page);
         let belief = Belief::new(config.bootstrap(), config.has_matchmakers());
@@ -294,10 +244,7 @@ impl ReplicaNode {
             id,
             config,
             replica,
-            floor,
-            faulty,
-            retained_bytes: below.values().map(|(_, command)| command.weight()).sum(),
-            records: below,
+            log,
             leader: None,
             belief,
             held_reads: HeldReads::new(),
@@ -312,8 +259,8 @@ impl ReplicaNode {
         };
         for (slot, record) in above {
             let command = record.1.clone();
-            node.hold(slot, record);
-            node.replica.learn(&node.records, slot, &command);
+            node.log.hold(slot, record);
+            node.replica.learn(&node.log, slot, &command);
         }
         node.advance();
         // The boot read-back of the learner's durable writes: the prefix
@@ -323,7 +270,7 @@ impl ReplicaNode {
             "a replica's boot never rewinds the durable chosen index"
         );
         assert!(
-            node.faulty.iter().all(|s| *s >= floor),
+            node.log.faulty().iter().all(|s| *s >= floor),
             "a replica's faulty records lie above its floor"
         );
         node.assert_invariants();
@@ -333,7 +280,7 @@ impl ReplicaNode {
     /// The learner's durable watermarks, captured at an entry point and
     /// compared at its exit: the chosen index and the floor only rise.
     fn marks(&self) -> (Option<Slot>, Slot) {
-        let marks = (self.replica.chosen_index(), self.floor);
+        let marks = (self.replica.chosen_index(), self.log.floor());
         assert!(
             marks.1 <= self.replica.first_unchosen(),
             "a replica's floor never outruns its chosen prefix"
@@ -347,7 +294,10 @@ impl ReplicaNode {
             self.replica.chosen_index() >= before.0,
             "a replica's chosen index never decreases"
         );
-        assert!(self.floor >= before.1, "a replica's floor never decreases");
+        assert!(
+            self.log.floor() >= before.1,
+            "a replica's floor never decreases"
+        );
     }
 
     // ---- inputs ---------------------------------------------------------------
@@ -379,7 +329,7 @@ impl ReplicaNode {
                 if self.is_party_addressable(from) {
                     self.learn(slot, ballot, &command);
                     assert!(
-                        slot < self.floor || self.replica.is_chosen(slot),
+                        slot < self.log.floor() || self.replica.is_chosen(slot),
                         "a taught decision is held chosen or lies below the floor"
                     );
                 } else {
@@ -435,7 +385,7 @@ impl ReplicaNode {
         self.tick_count += 1;
         self.held_reads.expire(self.tick_count, READ_TTL_TICKS);
         self.serve_held_reads();
-        let first_faulty = self.faulty.first().copied();
+        let first_faulty = self.log.faulty().first().copied();
         if let Some(from_slot) = first_faulty {
             let targets: Vec<NodeId> = match self.leader {
                 Some(leader) => vec![leader],
@@ -654,7 +604,7 @@ impl ReplicaNode {
     /// a request of this replica below the point. An unasked point (a peer
     /// that pushes its prefix) makes the replica ask that peer.
     fn on_trimmed_to(&mut self, from: NodeId, point: Slot, state: JournalState) {
-        if !self.in_pool(from) || point <= self.floor {
+        if !self.in_pool(from) || point <= self.log.floor() {
             self.counters.ignored += 1;
             return;
         }
@@ -665,7 +615,7 @@ impl ReplicaNode {
         self.trim_to(point, state);
         self.catch_up.answered();
         // The walk after the jump may apply a `Truncate` above the point.
-        assert!(self.floor >= point, "an asked trim point is taken");
+        assert!(self.log.floor() >= point, "an asked trim point is taken");
     }
 
     /// Admit `nodes` to the pool this replica learns from (#189: the
@@ -722,7 +672,8 @@ impl ReplicaNode {
     fn catch_up_need(&self) -> Slot {
         let first_unchosen = self.replica.first_unchosen();
         let need = self
-            .faulty
+            .log
+            .faulty()
             .first()
             .map_or(first_unchosen, |faulty| (*faulty).min(first_unchosen));
         assert!(
@@ -730,7 +681,7 @@ impl ReplicaNode {
             "the need is at or below the first unchosen slot"
         );
         assert!(
-            need >= self.floor,
+            need >= self.log.floor(),
             "a replica never misses a slot below its floor"
         );
         need
@@ -757,10 +708,10 @@ impl ReplicaNode {
     fn learn(&mut self, slot: Slot, ballot: Ballot, command: &Command) {
         // Chosen, applied and truncated here: its effect is in the
         // application's state and its record is gone on purpose.
-        if slot < self.floor {
+        if slot < self.log.floor() {
             return;
         }
-        if let Some(known) = self.replica.chosen_at(&self.records, slot) {
+        if let Some(known) = self.replica.chosen_at(&self.log, slot) {
             assert!(
                 known == command,
                 "a slot already chosen at a replica is relearned with the same value"
@@ -772,25 +723,20 @@ impl ReplicaNode {
             self.advance();
             return;
         }
-        self.pending_writes.push(WriteOp::Learned {
-            slot,
-            ballot,
-            command: command.clone(),
-        });
-        self.hold(slot, (ballot, command.clone()));
-        self.replica.learn(&self.records, slot, command);
-        self.faulty.remove(&slot);
+        self.log
+            .learn(slot, ballot, command, &mut self.pending_writes);
+        self.replica.learn(&self.log, slot, command);
         self.counters.learned += 1;
         self.advance();
         // A learned slot is held chosen, or folded away below a truncation.
-        if slot >= self.floor {
+        if slot >= self.log.floor() {
             assert!(
-                self.replica.chosen_at(&self.records, slot) == Some(command),
+                self.replica.chosen_at(&self.log, slot) == Some(command),
                 "a learned slot is chosen with its value"
             );
         }
         assert!(
-            !self.faulty.contains(&slot),
+            !self.log.faulty().contains(&slot),
             "a learned slot is no longer faulty"
         );
     }
@@ -808,14 +754,12 @@ impl ReplicaNode {
         // reads the prefix back from those records.
         let chosen = self.replica.chosen_index();
         let walked = self.replica.committed().len();
-        let truncate_up_to = self
-            .replica
-            .advance(&self.records, &mut self.pending_writes);
+        let truncate_up_to = self.replica.advance(&self.log, &mut self.pending_writes);
         self.answer_clients(walked);
         if let Some(up_to) = truncate_up_to {
             self.compact(up_to);
         }
-        self.replica.assert_compacted(&self.records);
+        self.replica.assert_compacted(&self.log);
         assert!(
             self.replica.chosen_index() >= chosen,
             "a replica's walk never retreats"
@@ -851,26 +795,24 @@ impl ReplicaNode {
     /// `compact` does: clamped to what the journal fold lets go, sealing the
     /// state the dropped slots folded to.
     fn compact(&mut self, up_to: Slot) {
-        let Some(highest_drop) = self.replica.compaction_floor(&self.records, up_to) else {
+        let Some(highest_drop) = self.replica.compaction_floor(&self.log, up_to) else {
             return;
         };
-        let first = Slot(highest_drop.0 + 1).max(self.floor);
-        if first <= self.floor {
+        let first = Slot(highest_drop.0 + 1).max(self.log.floor());
+        if first <= self.log.floor() {
             return;
         }
         let writes = self.pending_writes.len();
-        let sealed = self.replica.truncate(&self.records, first);
-        self.drop_below(first);
+        let sealed = self.replica.truncate(&self.log, first);
+        self.log.drop_below(first);
         self.pending_writes
             .push(WriteOp::Truncate { first, sealed });
         assert!(
             self.pending_writes.len() == writes + 1,
             "a truncation is one durable write"
         );
-        self.floor = first;
-        self.faulty = self.faulty.split_off(&first);
         assert!(
-            self.floor <= self.replica.first_unchosen(),
+            self.log.floor() <= self.replica.first_unchosen(),
             "a replica's compaction never drops an undecided slot"
         );
     }
@@ -881,21 +823,19 @@ impl ReplicaNode {
     /// take the journal state the peer's log folded to below it. A replica
     /// holds no promise, so there is nothing else to leave alone.
     fn trim_to(&mut self, point: Slot, state: JournalState) {
-        if point <= self.floor {
+        if point <= self.log.floor() {
             return;
         }
         let old_chosen_index = self.replica.chosen_index();
-        self.drop_below(point);
-        let sealed = self.replica.trim_to(&self.records, point, state);
-        self.floor = point;
-        self.faulty = self.faulty.split_off(&point);
+        self.log.drop_below(point);
+        let sealed = self.replica.trim_to(&self.log, point, state);
         self.pending_writes.push(WriteOp::TrimmedTo {
             point,
             state: sealed,
         });
         self.counters.trim_jumps += 1;
         assert!(
-            self.floor == point,
+            self.log.floor() == point,
             "a replica's trim jump lands its floor on the point"
         );
         assert!(
@@ -903,7 +843,7 @@ impl ReplicaNode {
             "a replica's trim-point jump never rewinds its chosen index"
         );
         assert!(
-            self.floor <= self.replica.first_unchosen(),
+            self.log.floor() <= self.replica.first_unchosen(),
             "a replica's trim-point jump keeps its floor inside the prefix"
         );
         // A `Commit` learned out of order may sit just above the point.
@@ -922,35 +862,45 @@ impl ReplicaNode {
     pub(crate) fn assert_invariants(&self) {
         self.belief.assert_invariants(self.config.pool());
         assert!(
-            self.floor <= self.replica.first_unchosen(),
+            self.log.floor() <= self.replica.first_unchosen(),
             "a replica's floor never outruns its chosen prefix"
         );
-        self.replica.assert_invariants(self.floor);
+        self.replica.assert_invariants(self.log.floor());
         // The records are exactly the slots the replica knows chosen: one
         // copy of the retained log. Compared at both ends, so the check
         // stays O(log n) at every entry point (#619 (O(n) invariants)).
         assert!(
-            self.records.keys().next() == self.replica.chosen().first(),
+            self.log.records().keys().next() == self.replica.chosen().first(),
             "a replica's lowest record is its lowest chosen slot"
         );
         assert!(
-            self.records.keys().next_back() == self.replica.chosen().last(),
+            self.log.records().keys().next_back() == self.replica.chosen().last(),
             "a replica's highest record is its highest chosen slot"
         );
         assert!(
-            self.records.len() == self.replica.chosen().len(),
+            self.log.records().len() == self.replica.chosen().len(),
             "a replica holds one record per chosen slot"
         );
         assert!(
-            self.records.keys().next().is_none_or(|s| *s >= self.floor),
+            self.log
+                .records()
+                .keys()
+                .next()
+                .is_none_or(|s| *s >= self.log.floor()),
             "no record survives below a replica's floor"
         );
         assert!(
-            self.faulty.first().is_none_or(|s| *s >= self.floor),
+            self.log
+                .faulty()
+                .first()
+                .is_none_or(|s| *s >= self.log.floor()),
             "no faulty record survives below a replica's floor"
         );
         assert!(
-            self.faulty.iter().all(|s| !self.replica.is_chosen(*s)),
+            self.log
+                .faulty()
+                .iter()
+                .all(|s| !self.replica.is_chosen(*s)),
             "a faulty record is one whose chosen value this replica cannot read"
         );
         // The negative space of "never votes": nothing this replica emits
@@ -997,7 +947,7 @@ impl ReplicaNode {
     pub fn replica(&self) -> &Replica {
         assert_eq!(
             self.replica.chosen().len(),
-            self.records.len(),
+            self.log.records().len(),
             "a replica holds one record per chosen slot"
         );
         &self.replica
@@ -1011,9 +961,9 @@ impl ReplicaNode {
     /// If an assertion on its own invariants fails: a programmer error,
     /// never an operating condition.
     pub fn chosen_commands(&self) -> impl Iterator<Item = (Slot, &Command)> + '_ {
-        self.records.iter().map(|(slot, (_, command))| {
+        self.log.records().iter().map(|(slot, (_, command))| {
             assert!(
-                *slot >= self.floor,
+                *slot >= self.log.floor(),
                 "a replica holds no record below its floor"
             );
             (*slot, command)
@@ -1030,14 +980,14 @@ impl ReplicaNode {
     /// never an operating condition.
     #[must_use]
     pub fn chosen_at(&self, slot: Slot) -> Option<&Command> {
-        let command = self.replica.chosen_at(&self.records, slot);
+        let command = self.replica.chosen_at(&self.log, slot);
         assert_eq!(
             command.is_some(),
             self.replica.is_chosen(slot),
             "a replica reads a command exactly at a slot it knows chosen"
         );
         assert!(
-            command.is_none() || slot >= self.floor,
+            command.is_none() || slot >= self.log.floor(),
             "a replica reads a chosen command at or above its floor"
         );
         command
@@ -1068,10 +1018,14 @@ impl ReplicaNode {
     #[must_use]
     pub fn first_slot(&self) -> Slot {
         assert!(
-            self.records.keys().next().is_none_or(|s| *s >= self.floor),
+            self.log
+                .records()
+                .keys()
+                .next()
+                .is_none_or(|s| *s >= self.log.floor()),
             "a replica holds no record below its floor"
         );
-        self.floor
+        self.log.floor()
     }
 
     /// A **journal read** (#204) from this replica's journal fold — read
@@ -1083,7 +1037,7 @@ impl ReplicaNode {
     /// fails: a programmer error, never an operating condition.
     #[must_use]
     pub fn read_log(&self, from: Seq, limit: usize, max_bytes: usize) -> crate::replica::LogRead {
-        let read = self.replica.read(&self.records, from, limit, max_bytes);
+        let read = self.replica.read(&self.log, from, limit, max_bytes);
         if let crate::replica::LogRead::Page(page) = &read {
             assert!(
                 page.state == self.replica.journal().view(),
@@ -1115,7 +1069,7 @@ impl ReplicaNode {
     }
 
     /// The bytes of the records this replica holds in memory, from its
-    /// compaction floor up: the sum of their [`Weigh::weight`]. A driver
+    /// compaction floor up: the sum of their [`crate::types::Weigh::weight`]. A driver
     /// reads it to bound the memory of the retained log, as on a node
     /// (`ColocatedNode::retained_bytes`; #1153 (retained log memory)).
     ///
@@ -1125,54 +1079,12 @@ impl ReplicaNode {
     /// never an operating condition.
     #[must_use]
     pub fn retained_bytes(&self) -> u64 {
+        let bytes = self.log.retained_bytes();
         assert!(
-            !self.records.is_empty() || self.retained_bytes == 0,
+            !self.log.records().is_empty() || bytes == 0,
             "a replica with no record retains no byte"
         );
-        assert!(
-            self.records
-                .last_key_value()
-                .is_none_or(|(_, (_, command))| command.weight() <= self.retained_bytes),
-            "the retained bytes bound the newest record's weight"
-        );
-        self.retained_bytes
-    }
-
-    /// Hold the record learned at `slot`, and count its bytes. A replica
-    /// holds a slot once: `learn` returns early on a slot already chosen,
-    /// and the boot's records below and above the prefix are disjoint.
-    fn hold(&mut self, slot: Slot, record: (Ballot, Command)) {
-        let added = record.1.weight();
-        let before = self.retained_bytes;
-        let replaced = self.records.insert(slot, record);
-        assert!(replaced.is_none(), "a replica never holds a slot twice");
-        self.retained_bytes = before + added;
-        assert!(
-            self.retained_bytes >= added,
-            "the retained bytes hold the record just learned"
-        );
-    }
-
-    /// Drop every record below `first`, and their bytes.
-    fn drop_below(&mut self, first: Slot) {
-        let kept = self.records.split_off(&first);
-        let dropped: u64 = self
-            .records
-            .values()
-            .map(|(_, command)| command.weight())
-            .sum();
-        assert!(
-            dropped <= self.retained_bytes,
-            "the retained bytes hold the weight of every record a prefix drops"
-        );
-        self.retained_bytes -= dropped;
-        self.records = kept;
-        assert!(
-            self.records
-                .first_key_value()
-                .is_none_or(|(s, _)| *s >= first),
-            "no record survives below a dropped prefix"
-        );
+        bytes
     }
 
     fn clear_pending(&mut self) {

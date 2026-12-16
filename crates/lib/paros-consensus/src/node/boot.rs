@@ -20,6 +20,7 @@ use crate::membership::{MatchmakerGeneration, MatchmakerSet};
 use crate::quorum_read::HeldReads;
 use crate::replica::UnbatcherTurn;
 use crate::replica::catch_up::CatchUp;
+use crate::replica::learned::{LearnedBoot, LearnedLog};
 use crate::types::NodeId;
 
 impl ColocatedNode {
@@ -86,32 +87,37 @@ impl ColocatedNode {
 
         let (first_slot, accepted, faulty) =
             read_back_log(storage, config.id, hard_state.max_promised_ballot);
+        // The replica half reads its own learned log: the acceptor half
+        // only votes (Compartmentalized Paxos §3.3).
+        let first_unchosen = hard_state.chosen_index.map_or(Slot(0), |ci| Slot(ci.0 + 1));
+        let LearnedBoot {
+            log: learned,
+            above: learned_above,
+        } = LearnedLog::boot(storage, first_unchosen);
         let mut replica = Replica::from_boot(
             config.writer_mode,
             hard_state.chosen_index,
-            first_slot,
+            learned.floor(),
             storage.sealed_state(),
-            &accepted,
+            learned.records(),
         );
         replica.set_apply_page(limits.apply_page);
 
         // Next free slot: one past the highest accepted entry (readable or
-        // faulty), or (when the log is empty, e.g. fully truncated) one past
-        // the durable chosen index.
-        let first_unchosen = hard_state.chosen_index.map_or(Slot(0), |ci| Slot(ci.0 + 1));
+        // faulty) or learned record, or (when both logs are empty, e.g.
+        // fully truncated) one past the durable chosen index.
         let next_slot = accepted
             .keys()
             .chain(faulty.keys())
+            .chain(learned_above.keys())
             .max()
             .map_or(first_unchosen, |s| Slot(s.0 + 1))
             .max(first_unchosen);
-        assert_read_back(
-            config.id,
-            first_slot,
-            first_unchosen,
-            next_slot,
-            &accepted,
-            &faulty,
+        assert!(
+            next_slot >= first_unchosen,
+            "node {}: the rebuilt next slot never falls inside the chosen prefix \
+             (next slot {next_slot}, first unchosen slot {first_unchosen})",
+            config.id
         );
 
         let pool = config.pool().to_vec();
@@ -138,6 +144,7 @@ impl ColocatedNode {
             gc_floor_heard: None,
             pool,
             acceptor: Acceptor::new(hard_state.max_promised_ballot, accepted, first_slot, faulty),
+            learned,
             replica,
             pending_writes: Vec::new(),
             pending_messages: Vec::new(),
@@ -180,8 +187,20 @@ impl ColocatedNode {
         if let Some(stored) = stored {
             node.restore_stored(stored);
         }
+        node.learn_again(learned_above);
         node.finish_boot();
         node
+    }
+
+    /// The learned records above the durable chosen index were learned
+    /// chosen before the restart: the replica learns them again in slot
+    /// order, and its walk moves over the ones that are contiguous.
+    fn learn_again(&mut self, above: BTreeMap<Slot, (Ballot, Command)>) {
+        for (slot, (ballot, command)) in above {
+            self.learned.hold(slot, (ballot, command.clone()));
+            self.replica.learn(&self.learned, slot, &command);
+        }
+        self.advance_chosen_index();
     }
 
     /// The last step of a boot, once every field is read back: check the
@@ -266,48 +285,6 @@ fn read_retire_mark<S: Storage>(storage: &S, config: &Config) -> RetireMark {
         );
     }
     mark
-}
-
-/// The read-back log against the durable write ordering, asserted once at
-/// boot.
-fn assert_read_back<A, F>(
-    node: NodeId,
-    first_slot: Slot,
-    first_unchosen: Slot,
-    next_slot: Slot,
-    accepted: &BTreeMap<Slot, A>,
-    faulty: &BTreeMap<Slot, F>,
-) {
-    // Trust-boundary re-assertion of the durable write ordering: a flushed
-    // floor never outruns the flushed chosen index (only chosen slots are
-    // truncated), and a durable chosen index implies its accept was flushed
-    // in the same or an earlier sync, so the rebuilt `next_slot` sits at or
-    // past the first unchosen slot.
-    assert!(
-        first_slot <= first_unchosen,
-        "node {node}: the durable floor never outruns the durable chosen index \
-         (floor {first_slot}, first unchosen slot {first_unchosen})"
-    );
-    assert!(
-        next_slot >= first_unchosen,
-        "node {node}: the rebuilt next slot never falls inside the chosen prefix \
-         (next slot {next_slot}, first unchosen slot {first_unchosen})"
-    );
-    // Completeness of the retained chosen prefix: every slot between the
-    // floor and the first unchosen slot must read back as *some* durable
-    // record — readable, or faulty-with-identity. A silent hole (record
-    // fully lost, identity too) boots into a permanent wedge: catch-up
-    // replay stops at the hole it cannot attribute, and campaigns start at
-    // `min(first_faulty, first_unchosen)`, which never covers a slot no
-    // record names. The boot scan is already O(N), so this stays a hard
-    // per-slot assert — crash beats corruption.
-    for s in first_slot.0..first_unchosen.0 {
-        assert!(
-            accepted.contains_key(&Slot(s)) || faulty.contains_key(&Slot(s)),
-            "node {node}: every retained slot below the chosen prefix has a durable record \
-             (slot {s} has none; floor {first_slot}, first unchosen slot {first_unchosen})"
-        );
-    }
 }
 
 /// The node's own place in the configuration, asserted once at boot after

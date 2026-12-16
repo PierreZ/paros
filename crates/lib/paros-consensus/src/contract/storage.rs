@@ -25,7 +25,7 @@ use crate::types::{Ballot, Slot};
 /// the storage layer's job (its boot scan), done before the core reads
 /// anything back through this port.
 ///
-/// Six methods are required. Four more serve only a deployment with
+/// Ten methods are required. Four more serve only a deployment with
 /// matchmakers, and their defaults fit a deployment without them: no
 /// registration fence, the retire mark of a node that never retired, no
 /// stored configuration and no won ballot. A deployment with matchmakers
@@ -44,18 +44,37 @@ pub trait Storage {
     /// with. Called once, at construction.
     fn initial_state(&self) -> (HardState, Config);
 
-    /// The `(ballot, command)` accepted for `slot`, if any.
+    /// The `(ballot, command)` the acceptor accepted for `slot`, if any.
     fn accepted(&self, slot: Slot) -> Option<(Ballot, Command)>;
 
-    /// The first slot still available (slots below it have been compacted away).
+    /// The acceptor's floor: the first slot whose vote is still kept
+    /// ([`WriteOp::AcceptorFloor`](crate::WriteOp::AcceptorFloor)).
     fn first_slot(&self) -> Slot;
 
-    /// The last slot present in storage, or `None` when the log holds no
-    /// record. No slot is a sentinel: `Slot(0)` is a real slot (#56).
+    /// The last slot that holds an accepted record, or `None` when the
+    /// acceptor holds none. No slot is a sentinel: `Slot(0)` is a real slot (#56).
     fn last_slot(&self) -> Option<Slot>;
 
+    /// The `(ballot, command)` the replica learned chosen at `slot`, if any
+    /// ([`WriteOp::Learned`](crate::WriteOp::Learned)). The learned log is
+    /// apart from the acceptor's records: an acceptor only votes, a replica
+    /// learns (Compartmentalized Paxos §3.3).
+    fn learned(&self, slot: Slot) -> Option<(Ballot, Command)>;
+
+    /// The replica's floor: the first slot the learned log still keeps
+    /// ([`WriteOp::Truncate`](crate::WriteOp::Truncate),
+    /// [`WriteOp::TrimmedTo`](crate::WriteOp::TrimmedTo)).
+    fn learned_first(&self) -> Slot;
+
+    /// The last slot of the learned log, or `None` when it holds no record.
+    fn learned_last(&self) -> Option<Slot>;
+
+    /// The learned records whose value a boot scan found lost: the replica
+    /// pulls them again from a peer. A storage that cannot rot has none.
+    fn learned_faulty(&self) -> Vec<Slot>;
+
     /// The **sealed** journal state (#204): what the slots below
-    /// [`Storage::first_slot`] folded to, persisted when truncation (or a
+    /// [`Storage::learned_first`] folded to, persisted when truncation (or a
     /// trim-point jump) dropped them. Read once at construction: the journal
     /// fold starts from it at the floor and replays the retained log, so a
     /// restart after truncation reaches the state of a node that never
@@ -64,7 +83,7 @@ pub trait Storage {
     fn sealed_state(&self) -> JournalState;
 
     /// The **recoverable faulty entries** the boot scan classified (Stage 8,
-    /// CTRL): retained log slots whose accepted *value* is lost but whose
+    /// CTRL): the acceptor's retained slots whose accepted *value* is lost but whose
     /// identity — `(slot, accepted_ballot)` — survived (the identifier, or the
     /// entry's own checksummed identity region). Read once at construction; the
     /// core reports each as `faulty(ballot)` in its Promise tri-state (never as

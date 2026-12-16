@@ -13,6 +13,7 @@ use super::{Ballot, BeliefSource, ColocatedNode, NodeRole, Slot};
 use crate::contract::write::RetireMark;
 use crate::membership::AcceptorConfig;
 use crate::proposer::Round;
+use crate::replica::ChosenLog;
 use crate::types::Weigh;
 
 /// The three durable watermarks a node only ever raises: the promise, the
@@ -133,7 +134,7 @@ impl ColocatedNode {
         // The replica's and the proposer's own maps against the acceptor's
         // floor.
         self.acceptor.assert_invariants();
-        self.replica.assert_invariants(self.acceptor.first_slot());
+        self.replica.assert_invariants(self.learned.floor());
         self.proposer.assert_invariants();
         // The recovery page size stays inside its tunable range (#330).
         assert!(
@@ -300,24 +301,20 @@ impl ColocatedNode {
     }
 
     /// The read side of the pair that `mark_chosen` asserts at the write: a
-    /// slot the replica holds chosen, at or above the floor, has its
-    /// authoritative accepted record, which is the node's one copy of the
-    /// chosen command (the replica reads it through its `ChosenLog` port).
-    /// The check reads the lowest and the highest chosen slot, so it stays
-    /// O(log n) at every entry point.
+    /// slot the replica holds chosen, at or above its floor, has its learned
+    /// record (the replica reads it through its `ChosenLog` port). The check
+    /// reads the lowest and the highest chosen slot, so it stays O(log n) at
+    /// every entry point.
     fn assert_chosen_records(&self) {
-        let floor = self.acceptor.first_slot();
+        let floor = self.learned.floor();
         let chosen = self.replica.chosen();
         let ends = [
             chosen.range(floor..).next(),
             chosen.range(floor..).next_back(),
         ];
         for slot in ends.into_iter().flatten() {
-            let record = self.acceptor.record(*slot);
-            assert!(
-                record.is_some(),
-                "a chosen slot holds its authoritative accepted record"
-            );
+            let record = self.learned.record(*slot);
+            assert!(record.is_some(), "a chosen slot holds its learned record");
         }
         // The retained bytes bound the last chosen record's weight: a slip
         // of the byte count on a middle record, which the acceptor's own
@@ -325,8 +322,8 @@ impl ColocatedNode {
         assert!(
             self.replica
                 .chosen_index()
-                .and_then(|slot| self.replica.chosen_at(&self.acceptor, slot))
-                .is_none_or(|command| command.weight() <= self.acceptor.retained_bytes()),
+                .and_then(|slot| self.replica.chosen_at(&self.learned, slot))
+                .is_none_or(|command| command.weight() <= self.learned.retained_bytes()),
             "the retained bytes bound the last chosen record's weight"
         );
     }
@@ -341,17 +338,17 @@ impl ColocatedNode {
         );
     }
 
-    /// The repair hole (#343): a faulty record under the chosen prefix is a
-    /// chosen slot whose value this node does not hold, so the fold stops at
+    /// The repair hole (#343): a faulty learned record under the chosen
+    /// prefix is a chosen slot whose value this node does not hold, so the fold stops at
     /// or below it. The fold's hole alone then starts both a campaign's
     /// recovery range and the per-tick repair pull.
     fn assert_hole_invariants(&self) {
         let first_unchosen = self.first_unchosen();
         let hole = self.replica.fold_hole();
         if let Some(faulty) = self
-            .acceptor
+            .learned
             .faulty()
-            .keys()
+            .iter()
             .next()
             .filter(|s| **s < first_unchosen)
         {
@@ -673,20 +670,15 @@ impl ColocatedNode {
             self.ballot.node == self.config.id,
             "an elected leader's ballot names its own node"
         );
-        // The #67/#88 allocator bound, gated exactly like the note
-        // above: a still-Leader that learned a higher-ballot `Commit`
-        // (or replayed catch-up decided past it) can see the chosen
-        // prefix pass its allocator before any deposing message
-        // arrives — but while its ballot still covers its own promise,
-        // quorum intersection guarantees the winning Phase 1 reported
-        // everything decided, so the allocator sits at or past the
+        // The #67/#88 allocator bound: the winning Phase 1 reported
+        // everything decided at or below this ballot (quorum
+        // intersection), and a slot learned chosen above it ends the
+        // leadership (`mark_chosen`), so the allocator sits at or past the
         // prefix.
-        if self.ballot >= self.acceptor.promised() {
-            assert!(
-                self.proposer.next_slot() >= self.first_unchosen(),
-                "a leader's next slot never falls inside the chosen prefix"
-            );
-        }
+        assert!(
+            self.proposer.next_slot() >= self.first_unchosen(),
+            "a leader's next slot never falls inside the chosen prefix"
+        );
         assert!(
             self.proposer
                 .rounds()

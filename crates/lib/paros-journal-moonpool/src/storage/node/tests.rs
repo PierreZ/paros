@@ -75,6 +75,14 @@ fn accept(slot: u64, at: Ballot, command: Command) -> WriteOp {
     })
 }
 
+fn learn(slot: u64, at: Ballot, command: Command) -> WriteOp {
+    WriteOp::Learned {
+        slot: Slot(slot),
+        ballot: at,
+        command,
+    }
+}
+
 async fn formatted(dir: &Dir, journal: JournalConfig) -> NodeStore<TokioStorageProvider> {
     let provider = TokioStorageProvider::new();
     NodeStore::format(provider.clone(), dir.path(), ID, journal.clone(), config())
@@ -90,6 +98,9 @@ fn same_as(image: &NodeImage, reference: &MemStorage) {
     assert_eq!(image.last_slot(), reference.last_slot());
     assert_eq!(image.sealed_state(), reference.sealed_state());
     assert_eq!(image.faulty_entries(), reference.faulty_entries());
+    assert_eq!(image.learned_first(), reference.learned_first());
+    assert_eq!(image.learned_last(), reference.learned_last());
+    assert_eq!(image.learned_faulty(), reference.learned_faulty());
     assert_eq!(image.registration_fence(), reference.registration_fence());
     assert_eq!(image.phase2_opened(), reference.phase2_opened());
     assert_eq!(image.retire_mark(), reference.retire_mark());
@@ -99,6 +110,15 @@ fn same_as(image: &NodeImage, reference: &MemStorage) {
                 image.accepted(Slot(slot)),
                 reference.accepted(Slot(slot)),
                 "slot {slot}"
+            );
+        }
+    }
+    if let Some(last) = reference.learned_last() {
+        for slot in 0..=last.0 + 1 {
+            assert_eq!(
+                image.learned(Slot(slot)),
+                reference.learned(Slot(slot)),
+                "learned slot {slot}"
             );
         }
     }
@@ -180,6 +200,8 @@ fn every_write_reads_back_as_the_reference_store_holds_it() {
         ],
         vec![
             accept(1, ballot(1, 2), Command::Noop),
+            learn(0, ballot(1, 2), write(0, b"zero")),
+            learn(1, ballot(1, 2), Command::Noop),
             WriteOp::SetChosenIndex(Slot(1)),
         ],
         // An overwrite of a slot, a fence and a won ballot.
@@ -189,21 +211,29 @@ fn every_write_reads_back_as_the_reference_store_holds_it() {
             WriteOp::RegistrationFence(ballot(2, 3)),
             WriteOp::Phase2Opened(ballot(2, 3)),
         ],
-        // A floor that drops a record of its own batch.
+        // A floor that drops a record of its own batch: the replica's floor,
+        // then the acceptor's, each over its own log.
         vec![
             accept(3, ballot(2, 3), write(3, b"three")),
             accept(5, ballot(2, 3), write(5, b"five")),
+            learn(2, ballot(2, 3), write(2, b"two again")),
+            learn(3, ballot(2, 3), write(3, b"three")),
+            learn(4, ballot(2, 3), Command::Noop),
             WriteOp::SetChosenIndex(Slot(3)),
             WriteOp::Truncate {
                 first: Slot(4),
                 sealed: sealed.clone(),
             },
         ],
+        vec![WriteOp::AcceptorFloor(Slot(3))],
         // A jump below a trim point, then the retire mark.
-        vec![WriteOp::TrimmedTo {
-            point: Slot(5),
-            state: sealed,
-        }],
+        vec![
+            WriteOp::TrimmedTo {
+                point: Slot(5),
+                state: sealed,
+            },
+            WriteOp::AcceptorFloor(Slot(5)),
+        ],
         vec![WriteOp::RetireMark(RetireMark { checked: true })],
     ];
     run(async {
@@ -268,6 +298,43 @@ fn a_damaged_record_reads_as_faulty_until_a_write_repairs_it() {
         assert_eq!(image.faulty_entries(), vec![(Slot(0), ballot(1, 2))]);
         assert_eq!(image.last_slot(), Some(Slot(1)));
         let repair = vec![accept(0, ballot(1, 2), write(0, b"whole again"))];
+        store.persist(&repair).await.expect("persist");
+        let image = store.load().await.expect("load").expect("a mark");
+        let mut reference = MemStorage::new(config());
+        reference.apply(&first);
+        reference.apply(&repair);
+        same_as(&image, &reference);
+    });
+}
+
+/// A learned record whose bytes rot reads back as a faulty learned slot,
+/// apart from the vote of the same slot, and a later learn makes it whole.
+#[test]
+fn a_damaged_learned_record_reads_as_faulty_until_a_learn_repairs_it() {
+    let dir = Dir::new("node-damaged-learned");
+    run(async {
+        let mut store = formatted(&dir, JournalConfig::small()).await;
+        store.load().await.expect("load");
+        let first = vec![
+            WriteOp::Acceptor(AcceptorWrite::SetPromise(ballot(1, 2))),
+            accept(0, ballot(1, 2), write(0, b"the vote")),
+            learn(0, ballot(1, 2), write(0, b"rotten-learned-bytes")),
+            WriteOp::SetChosenIndex(Slot(0)),
+        ];
+        store.persist(&first).await.expect("persist");
+        drop(store);
+        damage(&dir, b"rotten-learned-bytes");
+        let mut store = NodeStore::new(
+            TokioStorageProvider::new(),
+            dir.path(),
+            ID,
+            JournalConfig::small(),
+        );
+        let image = store.load().await.expect("load").expect("a mark");
+        assert_eq!(image.learned_faulty(), vec![Slot(0)]);
+        assert_eq!(image.learned_last(), Some(Slot(0)));
+        assert!(image.faulty_entries().is_empty(), "the vote is whole");
+        let repair = vec![learn(0, ballot(1, 2), write(0, b"whole again"))];
         store.persist(&repair).await.expect("persist");
         let image = store.load().await.expect("load").expect("a mark");
         let mut reference = MemStorage::new(config());

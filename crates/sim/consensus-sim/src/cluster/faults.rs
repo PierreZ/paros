@@ -1,9 +1,10 @@
 //! The disk faults of a walk ([`Action::Rot`](super::Action::Rot)): a disk
-//! loses the value of one record and keeps its identity, the recoverable
-//! faulty entry of CTRL (Stage 8). A node that runs may find the damage by
-//! a scrub and write the record again from its own copy
+//! loses the value of one record. A vote keeps its identity, the
+//! recoverable faulty entry of CTRL (Stage 8): a node that runs may find
+//! the damage by a scrub and write the vote again from its own copy
 //! (`ColocatedNode::repair_record`); a node that boots on the disk reports
-//! the slot faulty and repairs it from its peers.
+//! the slot faulty and repairs it from its peers. A learned record is a
+//! hole in the replica's log: the node pulls it again from its peers.
 
 use moonpool_walk::{Cx, sometimes};
 use paros_consensus::{NodeId, Slot, Storage, WriteOp};
@@ -25,8 +26,10 @@ impl Cluster {
         let faulty: Vec<Slot> = self
             .nodes
             .iter()
-            .flat_map(|site| site.disk.faulty_entries())
-            .map(|(slot, _)| slot)
+            .flat_map(|site| {
+                let votes = site.disk.faulty_entries().into_iter().map(|(slot, _)| slot);
+                votes.chain(site.disk.learned_faulty())
+            })
             .collect();
         // Half the rots aim at the split floor, when the cluster has one.
         let split = self.split_floor();
@@ -40,19 +43,31 @@ impl Cluster {
             return;
         };
         let disk = &self.node(id).disk;
-        let first = disk.first_slot().0;
-        let readable: Vec<Slot> = disk
+        // A record is a vote (`false`) or a learned record (`true`).
+        let votes = disk
             .last_slot()
             .into_iter()
-            .flat_map(|last| first..=last.0)
-            .map(Slot)
-            .filter(|slot| disk.accepted(*slot).is_some() && !faulty.contains(slot))
+            .flat_map(|last| disk.first_slot().0..=last.0)
+            .map(|slot| (Slot(slot), false))
+            .filter(|(slot, _)| disk.accepted(*slot).is_some());
+        let learned = disk
+            .learned_last()
+            .into_iter()
+            .flat_map(|last| disk.learned_first().0..=last.0)
+            .map(|slot| (Slot(slot), true))
+            .filter(|(slot, _)| disk.learned(*slot).is_some());
+        let readable: Vec<(Slot, bool)> = votes
+            .chain(learned)
+            .filter(|(slot, _)| !faulty.contains(slot))
             .collect();
-        let Some(&slot) = cx.rng().pick(&readable) else {
+        let Some(&(slot, is_learned)) = cx.rng().pick(&readable) else {
             return;
         };
-        let chosen = disk.hard_state().chosen_index.is_some_and(|c| slot <= c);
-        sometimes!(chosen, reach::ROT_CHOSEN);
+        sometimes!(is_learned, reach::ROT_CHOSEN);
+        if is_learned {
+            self.node_mut(id).rot_learned(slot);
+            return;
+        }
         self.node_mut(id).rot(slot);
         // A scrub finds the damage while the node runs, or it stays latent
         // until the next boot reads the disk.
@@ -121,6 +136,10 @@ impl Cluster {
         sometimes!(true, reach::ROT_SPLIT_FLOOR);
         for &id in &holders {
             self.node_mut(id).rot(slot);
+            // The learned copy goes too: only the trim point is left.
+            if self.node(id).disk.learned(slot).is_some() {
+                self.node_mut(id).rot_learned(slot);
+            }
         }
         // The nodes that trimmed the slot stop too, so the nodes that lag
         // can elect a leader among themselves: its repair blocks on the

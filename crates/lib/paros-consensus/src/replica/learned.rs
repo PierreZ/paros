@@ -1,0 +1,197 @@
+//! The replica's **learned log** ([`LearnedLog`]): the records of the slots a
+//! replica learned chosen, apart from any acceptor's votes. Compartmentalized
+//! Paxos §3.3: an acceptor only votes, a replica learns. A
+//! [`ReplicaNode`](crate::ReplicaNode) keeps one, and so does the replica half
+//! of a [`ColocatedNode`](crate::ColocatedNode); no rule of the acceptor half
+//! reads it.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use super::ChosenLog;
+use crate::contract::storage::Storage;
+use crate::contract::write::WriteOp;
+use crate::journal::Command;
+use crate::types::{Ballot, Slot, Weigh};
+
+/// The learned records a replica retains, their weight, the records a boot
+/// read faulty, and the floor below which the log was compacted.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct LearnedLog {
+    /// Each retained learned record, with the ballot it was learned at.
+    records: BTreeMap<Slot, (Ballot, Command)>,
+    /// The sum of the weights of `records` ([`Weigh`], #1153 (retained log
+    /// memory)).
+    retained_bytes: u64,
+    /// Retained slots whose durable record a boot read faulty: the replica
+    /// pulls them again until a learn heals them.
+    faulty: BTreeSet<Slot>,
+    /// The first slot still retained.
+    floor: Slot,
+}
+
+/// What a boot read back: the learned log, and the records at or above the
+/// durable first unchosen slot, which the replica learns again in slot order
+/// once its prefix is rebuilt.
+pub(crate) struct LearnedBoot {
+    /// The log with every record below the first unchosen slot.
+    pub(crate) log: LearnedLog,
+    /// The records at or above it.
+    pub(crate) above: BTreeMap<Slot, (Ballot, Command)>,
+}
+
+impl ChosenLog for LearnedLog {
+    fn record(&self, slot: Slot) -> Option<(Ballot, &Command)> {
+        self.records.record(slot)
+    }
+}
+
+impl LearnedLog {
+    /// Read the learned log back from `storage`, split at `first_unchosen`.
+    ///
+    /// # Panics
+    ///
+    /// If a retained slot below `first_unchosen` has no durable record,
+    /// readable or faulty: the prefix a restart resumes from would have a
+    /// silent hole. Or if the floor is above `first_unchosen`.
+    pub(crate) fn boot<S: Storage>(storage: &S, first_unchosen: Slot) -> LearnedBoot {
+        let floor = storage.learned_first();
+        assert!(
+            floor <= first_unchosen,
+            "the durable floor never outruns the durable chosen index"
+        );
+        let mut below = BTreeMap::new();
+        let mut above = BTreeMap::new();
+        let scan = storage
+            .learned_last()
+            .into_iter()
+            .flat_map(|last| floor.0..=last.0);
+        for s in scan {
+            if let Some(record) = storage.learned(Slot(s)) {
+                if Slot(s) < first_unchosen {
+                    below.insert(Slot(s), record);
+                } else {
+                    above.insert(Slot(s), record);
+                }
+            }
+        }
+        let faulty: BTreeSet<Slot> = storage
+            .learned_faulty()
+            .into_iter()
+            .filter(|slot| *slot >= floor && *slot < first_unchosen)
+            .collect();
+        for s in floor.0..first_unchosen.0 {
+            assert!(
+                below.contains_key(&Slot(s)) || faulty.contains(&Slot(s)),
+                "every retained slot below the chosen prefix has a durable learned record"
+            );
+        }
+        let retained_bytes = below.values().map(|(_, command)| command.weight()).sum();
+        LearnedBoot {
+            log: Self {
+                records: below,
+                retained_bytes,
+                faulty,
+                floor,
+            },
+            above,
+        }
+    }
+
+    /// The records, for the replica's boot rebuild.
+    pub(crate) fn records(&self) -> &BTreeMap<Slot, (Ballot, Command)> {
+        &self.records
+    }
+
+    /// The first slot still retained.
+    pub(crate) fn floor(&self) -> Slot {
+        self.floor
+    }
+
+    /// Move the floor by hand, to test the checks that catch a wrong one.
+    #[cfg(test)]
+    pub(crate) fn set_floor(&mut self, floor: Slot) {
+        self.floor = floor;
+    }
+
+    /// The retained slots a boot read faulty and no learn healed yet.
+    pub(crate) fn faulty(&self) -> &BTreeSet<Slot> {
+        &self.faulty
+    }
+
+    /// The bytes of the retained records.
+    pub(crate) fn retained_bytes(&self) -> u64 {
+        self.retained_bytes
+    }
+
+    /// Hold the record of `slot`, learned chosen at `ballot`, and emit its
+    /// durable [`WriteOp::Learned`]. The slot is no longer faulty.
+    ///
+    /// # Panics
+    ///
+    /// If `slot` is below the floor or already held: a replica holds a slot
+    /// once.
+    pub(crate) fn learn(
+        &mut self,
+        slot: Slot,
+        ballot: Ballot,
+        command: &Command,
+        writes: &mut Vec<WriteOp>,
+    ) {
+        assert!(
+            slot >= self.floor,
+            "a learned slot lies at or above the floor"
+        );
+        writes.push(WriteOp::Learned {
+            slot,
+            ballot,
+            command: command.clone(),
+        });
+        self.hold(slot, (ballot, command.clone()));
+        self.faulty.remove(&slot);
+        assert!(
+            !self.faulty.contains(&slot),
+            "a learned slot is no longer faulty"
+        );
+    }
+
+    /// Hold a record read back at boot (its write is already durable).
+    pub(crate) fn hold(&mut self, slot: Slot, record: (Ballot, Command)) {
+        let added = record.1.weight();
+        let replaced = self.records.insert(slot, record);
+        assert!(replaced.is_none(), "a replica never holds a slot twice");
+        self.retained_bytes += added;
+    }
+
+    /// Drop every record and faulty slot below `first`, and raise the floor
+    /// to it. The floor never moves backward.
+    ///
+    /// # Panics
+    ///
+    /// If `first` is below the floor.
+    pub(crate) fn drop_below(&mut self, first: Slot) {
+        assert!(
+            first >= self.floor,
+            "the learned floor never moves backward"
+        );
+        let kept = self.records.split_off(&first);
+        let dropped: u64 = self
+            .records
+            .values()
+            .map(|(_, command)| command.weight())
+            .sum();
+        assert!(
+            dropped <= self.retained_bytes,
+            "the retained bytes hold the weight of every record a prefix drops"
+        );
+        self.retained_bytes -= dropped;
+        self.records = kept;
+        self.faulty = self.faulty.split_off(&first);
+        self.floor = first;
+        assert!(
+            self.records
+                .first_key_value()
+                .is_none_or(|(s, _)| *s >= first),
+            "no record survives below a dropped prefix"
+        );
+    }
+}

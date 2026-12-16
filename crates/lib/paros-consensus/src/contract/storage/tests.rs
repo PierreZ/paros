@@ -1,4 +1,4 @@
-//! The defaults of [`Storage`]: a store of a plain deployment implements six
+//! The defaults of [`Storage`]: a store of a plain deployment implements ten
 //! methods, and a store of a deployment with matchmakers that forgot one of
 //! the other three stops the boot.
 
@@ -14,11 +14,11 @@ use crate::node::ColocatedNode;
 use crate::types::{Ballot, NodeId, Slot};
 
 /// An empty store that implements only the required methods.
-struct SixMethods {
+struct TenMethods {
     config: Config,
 }
 
-impl SixMethods {
+impl TenMethods {
     fn plain() -> Self {
         let ids = [NodeId(1), NodeId(2), NodeId(3)];
         Self {
@@ -33,7 +33,7 @@ impl SixMethods {
     }
 }
 
-impl Storage for SixMethods {
+impl Storage for TenMethods {
     fn initial_state(&self) -> (HardState, Config) {
         (HardState::default(), self.config.clone())
     }
@@ -52,11 +52,23 @@ impl Storage for SixMethods {
     fn faulty_entries(&self) -> Vec<(Slot, Ballot)> {
         Vec::new()
     }
+    fn learned(&self, _: Slot) -> Option<(Ballot, Command)> {
+        None
+    }
+    fn learned_first(&self) -> Slot {
+        Slot(0)
+    }
+    fn learned_last(&self) -> Option<Slot> {
+        None
+    }
+    fn learned_faulty(&self) -> Vec<Slot> {
+        Vec::new()
+    }
 }
 
 #[test]
 fn a_plain_store_boots_on_the_defaults() {
-    let store = SixMethods::plain();
+    let store = TenMethods::plain();
     assert_eq!(store.registration_fence(), Ballot::zero());
     assert_eq!(store.retire_mark(), RetireMark::default());
     assert_eq!(store.stored_config(), None);
@@ -70,23 +82,23 @@ fn a_plain_store_boots_on_the_defaults() {
 #[test]
 #[should_panic(expected = "implements Storage::registration_fence")]
 fn a_matchmaker_store_without_its_fence_stops_the_boot() {
-    let _ = ColocatedNode::new(&SixMethods::with_matchmakers(), Limits::DEFAULT);
+    let _ = ColocatedNode::new(&TenMethods::with_matchmakers(), Limits::DEFAULT);
 }
 
 #[test]
 #[should_panic(expected = "implements Storage::retire_mark")]
 fn a_matchmaker_store_without_its_retire_mark_is_refused() {
-    let _ = SixMethods::with_matchmakers().retire_mark();
+    let _ = TenMethods::with_matchmakers().retire_mark();
 }
 
 #[test]
 #[should_panic(expected = "implements Storage::stored_config")]
 fn a_matchmaker_store_without_its_stored_configuration_is_refused() {
-    let _ = SixMethods::with_matchmakers().stored_config();
+    let _ = TenMethods::with_matchmakers().stored_config();
 }
 
 #[test]
 #[should_panic(expected = "implements Storage::phase2_opened")]
 fn a_matchmaker_store_without_its_won_ballot_is_refused() {
-    let _ = SixMethods::with_matchmakers().phase2_opened();
+    let _ = TenMethods::with_matchmakers().phase2_opened();
 }

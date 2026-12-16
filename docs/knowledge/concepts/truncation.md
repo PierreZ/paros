@@ -126,7 +126,7 @@ The compaction floor and the GC watermark never wait on each other: one is per n
 |---|---|
 | The judgment at apply | `paros-consensus/src/journal/state.rs`: `Control::Truncate`, `Outcome::Trimmed`, `Outcome::TruncateRefused` |
 | The lazy compaction | `paros-consensus/src/node/learn.rs`: `advance_chosen_index`; `paros-consensus/src/replica.rs`: `compaction_target` |
-| The floor ops | `paros-consensus/src/acceptor/retention.rs`: `Acceptor::truncate`, `Acceptor::trim_to` |
+| The floor ops | `paros-consensus/src/replica/learned.rs`: `LearnedLog::drop_below` (the replica's floor, `WriteOp::Truncate`, `WriteOp::TrimmedTo`); `paros-consensus/src/acceptor/retention.rs`: `Acceptor::raise_floor` (the acceptor's floor, `WriteOp::AcceptorFloor`) |
 | The jump | `paros-consensus/src/node/catch_up.rs`: `serve_catchup`, `on_trimmed_to` |
 | The client | `paros-client/src/lib.rs`: `truncate`; `paros-client/src/checkpoint.rs`: `Checkpointer`, `truncate_to` |
 | The decision | [`docs/journal/02-data-plane.md` at 1c225fd](https://github.com/PierreZ/paros/blob/1c225fd1f3b5ac57846a92bba8f8a375225fb071/docs/journal/02-data-plane.md) §J2 |

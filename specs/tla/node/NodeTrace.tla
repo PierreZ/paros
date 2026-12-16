@@ -48,7 +48,11 @@ e == Trace[l]
 Events(kind) == {i \in 1..Len(Trace) : Trace[i].event = kind}
 
 RunRestarts == Cardinality(Events("restart"))
-RunFaults == Cardinality(Events("rot"))
+\* Each rotten vote, and each learned record of a prefix that a boot read
+\* faulty. A learned record above the prefix that a restart lost is no fault:
+\* a crash may lose it.
+RunFaults ==
+  Cardinality(Events("rot")) + Cardinality(Events("rotlearned"))
 RunPaged == \E i \in Events("promise") : "upto" \in DOMAIN Trace[i]
 RunFloors == Events("compact") \cup Events("trim") \cup Events("fold") # {}
 RunCrashes == Cardinality(Events("crash"))
@@ -232,14 +236,11 @@ Step ==
   \/ e.event = "cover" /\ IsBallot /\ Cover(e.bal)
   \/ TPropose
   \/ TAccept
-  \/ e.event = "record" /\ IsNode("node") /\ IsBallot /\ IsSlot /\ IsValue
-       /\ vote[e.node][e.slot] # [bal |-> e.bal, val |-> e.val]
-       /\ Record(e.node, e.bal, e.slot, e.val)
   \/ TLearn
   \/ e.event = "restart" /\ IsNode("node") /\ Has("upto") /\ e.upto \in 0..NS
        /\ Has("led") /\ e.led = leads[e.node]
-       /\ (\A s \in Slots : s < e.upto => Holds(e.node, s))
-       /\ Restart(e.node, e.upto)
+       /\ Has("lost") /\ e.lost \subseteq Slots
+       /\ Restart(e.node, e.upto, e.lost)
   \/ e.event = "stepdown" /\ IsNode("node") /\ leads[e.node] # 0 /\ StepDown(e.node)
   \/ e.event = "direct" /\ IsBallot /\ IsSlot /\ IsValue /\ Direct(e.bal, e.slot, e.val)
   \/ e.event = "delegate" /\ IsBallot /\ IsSlot /\ IsValue /\ IsProxy
@@ -269,6 +270,7 @@ Step ==
        /\ Compact(e.node, e.floor)
   \/ e.event = "trim" /\ IsNode("node") /\ IsFloor /\ Trim(e.node, e.floor)
   \/ e.event = "rot" /\ IsNode("node") /\ IsSlot /\ IsBallot /\ Rot(e.node, e.slot, e.bal)
+  \/ e.event = "rotlearned" /\ IsNode("node") /\ IsSlot /\ RotLearned(e.node, e.slot)
   \/ e.event = "hole" /\ IsNode("node") /\ Has("slot") /\ e.slot \in -1..(NS - 1)
        /\ Hole(e.node, e.slot)
   \/ e.event = "rlearn" /\ IsRep /\ IsBallot /\ IsSlot /\ IsValue

@@ -145,8 +145,25 @@ impl<'a> Ready<'a> {
         assert!(
             floors
                 .last()
-                .is_none_or(|floor| *floor == self.node.acceptor().first_slot()),
+                .is_none_or(|floor| *floor == self.node.learned.floor()),
             "a batch's last floor is the floor in memory"
+        );
+        let acceptor_floors: Vec<Slot> = writes
+            .iter()
+            .filter_map(|op| match op {
+                WriteOp::AcceptorFloor(first) => Some(*first),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            acceptor_floors.windows(2).all(|w| w[0] < w[1]),
+            "a batch only ever raises the acceptor's floor"
+        );
+        assert!(
+            acceptor_floors
+                .last()
+                .is_none_or(|floor| *floor == self.node.acceptor().first_slot()),
+            "a batch's last acceptor floor is the acceptor's floor in memory"
         );
         writes
     }

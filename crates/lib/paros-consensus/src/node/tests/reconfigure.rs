@@ -518,29 +518,30 @@ fn a_retired_node_never_campaigns() {
 }
 
 /// Node 0 leads `deployed_cluster`, then learns slot 40 chosen at a ballot
-/// above its own through a `Commit`: it still leads, with its promise past
-/// its ballot, until a deposing message arrives.
-fn passed_leader() -> ([ColocatedNode; 5], Ballot) {
+/// above its own through a `Commit`: its leadership ends, its promise does
+/// not move, and its next reconfiguration is refused as a follower's. A
+/// later campaign opens above the learned round.
+#[test]
+fn a_leader_that_learns_a_higher_decision_reconfigures_nothing() {
     let (mut nodes, _) = deployed_cluster();
     let mine = nodes[0].ballot();
-    nodes[0].step(commit(1, ballot(mine.round + 5, 1), 40, ucmd(1, 1, 9)));
+    let learned = ballot(mine.round + 5, 1);
+    nodes[0].step(commit(1, learned, 40, ucmd(1, 1, 9)));
     nodes[0].ready().advance();
-    assert!(nodes[0].is_leader(), "a Commit does not depose the leader");
-    assert!(nodes[0].hard_state().max_promised_ballot > mine);
-    assert_eq!(nodes[0].ballot(), mine);
-    (nodes, mine)
-}
-
-/// The leader simply advances (MMP §4.3): a leader whose promise a later
-/// ballot passed still reconfigures, at a ballot above that promise.
-#[test]
-fn a_leader_whose_promise_was_passed_advances_above_it() {
-    let (mut nodes, _) = passed_leader();
-    let passed = nodes[0].hard_state().max_promised_ballot;
-    let ReconfigureResult::Started(fresh) = nodes[0].reconfigure(&cfg(&[0, 1])) else {
-        panic!("a passed leader still advances");
-    };
-    assert!(fresh > passed, "the fresh ballot is above the promise");
+    assert!(
+        !nodes[0].is_leader(),
+        "a higher decision ends the leadership"
+    );
+    assert_eq!(nodes[0].hard_state().max_promised_ballot, mine);
+    assert!(
+        !matches!(
+            nodes[0].reconfigure(&cfg(&[0, 1])),
+            ReconfigureResult::Started(_)
+        ),
+        "a follower starts no reconfiguration"
+    );
+    campaign(&mut nodes[0]);
+    assert!(nodes[0].ballot().round > learned.round);
 }
 
 /// On a full grid of 2 x 2 a `CheckQuorum` window holds on one column, a

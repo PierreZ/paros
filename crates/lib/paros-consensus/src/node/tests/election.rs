@@ -339,21 +339,21 @@ fn a_promise_page_past_the_batch_is_ignored() {
     assert_eq!(n.role(), NodeRole::Leader);
 }
 
+/// A leader that learns a slot chosen above its ballot steps down (a
+/// campaign closes the same way, `mark_chosen`), and its promise does not
+/// move; the `Prepare` of the higher ballot then gets a `Promise`.
 #[test]
-fn a_same_ballot_continuation_closes_a_different_stale_leadership() {
+fn a_leader_that_learns_a_higher_decision_steps_down() {
     let mut nodes = cluster::<3>();
     make_leader(&mut nodes, 0);
     let [mut n, _, _] = nodes;
     let stale = n.ballot();
     let _ = drain(&mut n);
-    // A leader that learns a higher-ballot commit stays a leader until a
-    // deposing message arrives (a campaign would close here instead,
-    // `mark_chosen`): the promise rises, the role does not move.
     let learned = ballot(stale.round + 1, 1);
     n.step(commit(1, learned, 0, ucmd(5, 1, 9)));
     let _ = drain(&mut n);
-    assert_eq!(n.role(), NodeRole::Leader);
-    assert_eq!(n.hard_state().max_promised_ballot, learned);
+    assert_eq!(n.role(), NodeRole::Follower);
+    assert_eq!(n.hard_state().max_promised_ballot, stale);
 
     n.step(prepare(1, learned).first_slot(Slot(1)));
 
@@ -658,14 +658,15 @@ fn a_candidate_that_learns_a_higher_ballot_commit_closes_its_campaign() {
     let _ = drain(&mut x);
 
     // A `Commit` at `b'` arrives: some other proposer won `b'` with a quorum X
-    // was not part of, and decided slot 0. X learns it as a *learner*: the
-    // promise rises to `b'`, so the campaign at `b` is over.
+    // was not part of, and decided slot 0. X learns it as a *learner*, and
+    // its proposer reads the ballot of the decision: the campaign at `b` is
+    // over. The promise does not move: an acceptor never learns.
     x.step(commit(2, b_prime, 0, Command::Noop));
     let _ = drain(&mut x);
     assert_eq!(
         x.hard_state().max_promised_ballot,
-        b_prime,
-        "`mark_chosen` raised the promise to the choosing ballot"
+        b,
+        "a learn moves no promise"
     );
     assert_eq!(x.role, NodeRole::Follower, "the campaign is closed");
     assert!(x.proposer.election().is_none());
@@ -1016,7 +1017,11 @@ fn a_replayed_slot_chosen_above_a_phase_one_campaign_closes_it() {
         entries: BTreeMap::from([(Slot(0), (above, ucmd(7, 7, 2)))]),
     });
     assert_eq!(chosen_at(&n, 0), Some(val(2)), "the slot is learned chosen");
-    assert_eq!(n.hard_state().max_promised_ballot, above);
+    assert_eq!(
+        n.hard_state().max_promised_ballot,
+        b,
+        "a learn moves no promise"
+    );
     assert_eq!(n.role(), NodeRole::Follower, "the campaign is closed");
     n.step(promise(2, b));
     assert_eq!(n.role(), NodeRole::Follower, "a late promise elects nobody");
@@ -1139,10 +1144,9 @@ fn a_node_without_an_election_timeout_counts_its_silent_ticks() {
     );
 }
 
-/// A leadership that a higher ballot passed pumps no more recovery: its
-/// promise moved on a learned `Commit` above its ballot, so a round it
-/// opened could not be recorded and could not be chosen. The pages left
-/// wait for the next leader.
+/// A leadership that a higher ballot passed pumps no more recovery: a
+/// learned `Commit` above its ballot ends it, so the pages left wait for
+/// the next leader.
 #[test]
 fn a_leadership_a_higher_ballot_passed_pumps_no_recovery() {
     let mut n = recovering_leader(1);
@@ -1156,10 +1160,9 @@ fn a_leadership_a_higher_ballot_passed_pumps_no_recovery() {
         command: ucmd(9, 0, 0),
     });
     let _ = drain(&mut n);
-    assert!(n.is_leader(), "a Commit does not demote the leader");
     assert!(
-        n.ballot() < n.acceptor().promised(),
-        "the promise passed the ballot"
+        !n.is_leader(),
+        "a Commit above the ballot ends the leadership"
     );
     let opened = n.proposer().rounds().by_slot().len();
     n.advance_recovery();

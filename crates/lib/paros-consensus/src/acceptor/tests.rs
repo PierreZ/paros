@@ -1,6 +1,5 @@
 use super::*;
 use crate::contract::write::WriteOp;
-use crate::journal::state::JournalState;
 use crate::journal::{Command, Entry, LeaderUuid, Seq};
 use crate::types::{NodeId, Value};
 
@@ -54,12 +53,12 @@ fn the_vote_watermark_is_the_highest_slot_voted_and_survives_truncation() {
     acceptor.record_accepted(Slot(1), ballot(1), command(1), &mut writes);
     assert_eq!(acceptor.vote_watermark(), Some(Slot(3)));
     // Truncating past every record: the floor stands in for the votes.
-    acceptor.truncate(Slot(4), JournalState::default(), &mut writes);
+    acceptor.raise_floor(Slot(4), &mut writes);
     assert!(acceptor.records().is_empty());
     assert_eq!(acceptor.vote_watermark(), Some(Slot(3)));
     // Truncating to a floor above the old watermark raises it: every
     // slot below the floor was chosen, hence voted.
-    acceptor.truncate(Slot(6), JournalState::default(), &mut writes);
+    acceptor.raise_floor(Slot(6), &mut writes);
     assert_eq!(acceptor.vote_watermark(), Some(Slot(5)));
     // A faulty entry — identity known, value lost — was voted too.
     let mut faulty = BTreeMap::new();
@@ -70,8 +69,7 @@ fn the_vote_watermark_is_the_highest_slot_voted_and_survives_truncation() {
 
 /// The role classification `write.rs` states: every durable change an
 /// acceptor makes is emitted by the acceptor itself, and every op it
-/// emits needs an fsync. `truncate` and `install` used to change the
-/// floor and emit nothing, leaving the wiring to remember the write.
+/// emits needs an fsync.
 #[test]
 fn every_acceptor_mutation_emits_its_own_fsynced_write() {
     let mut acceptor = Acceptor::new(Ballot::zero(), BTreeMap::new(), Slot(0), BTreeMap::new());
@@ -79,26 +77,22 @@ fn every_acceptor_mutation_emits_its_own_fsynced_write() {
     acceptor.set_promise(ballot(1), &mut writes);
     acceptor.record_accepted(Slot(0), ballot(1), command(0), &mut writes);
     acceptor.record_accepted(Slot(1), ballot(1), command(1), &mut writes);
-    acceptor.truncate(Slot(1), JournalState::default(), &mut writes);
+    acceptor.raise_floor(Slot(1), &mut writes);
     assert_eq!(acceptor.first_slot(), Slot(1));
     assert!(
-        matches!(writes.last(), Some(WriteOp::Truncate { first, .. }) if *first == Slot(1)),
-        "the truncation is durable"
+        matches!(
+            writes.last(),
+            Some(WriteOp::AcceptorFloor(first)) if *first == Slot(1)
+        ),
+        "the floor raise is durable"
     );
-    acceptor.trim_to(Slot(5), JournalState::default(), &mut writes);
+    acceptor.raise_floor(Slot(5), &mut writes);
     assert_eq!(acceptor.first_slot(), Slot(5));
     assert!(acceptor.records().is_empty(), "the dropped prefix is gone");
     assert_eq!(
         acceptor.promised(),
         ballot(1),
-        "a trim-point jump never moves the promise"
-    );
-    assert!(
-        matches!(
-            writes.last(),
-            Some(WriteOp::TrimmedTo { point, .. }) if *point == Slot(5)
-        ),
-        "the jump is durable"
+        "a floor raise never moves the promise"
     );
     assert!(
         writes.iter().all(WriteOp::needs_sync),
@@ -158,98 +152,6 @@ fn a_slot_both_readable_and_faulty_breaks_the_check() {
 /// held record of the command at or above the choosing ballot stays with no
 /// write, a lower or foreign record is replaced at the choosing ballot, and
 /// the promise rises ahead of the record in the same batch.
-#[test]
-fn a_learn_keeps_a_higher_record_and_replaces_a_lower_one() {
-    let mut records = BTreeMap::new();
-    records.insert(Slot(1), (ballot(5), command(1)));
-    records.insert(Slot(2), (ballot(1), command(9)));
-    let mut acceptor = Acceptor::new(ballot(5), records, Slot(0), BTreeMap::new());
-    let mut writes: Vec<WriteOp> = Vec::new();
-
-    // Chosen at 3, held at 5: the record stays at 5, nothing is written.
-    assert_eq!(
-        acceptor.learn_chosen(Slot(1), ballot(3), &command(1), &mut writes),
-        ballot(5)
-    );
-    assert!(writes.is_empty(), "a held higher record writes nothing");
-
-    // Chosen at 4 with another command than the stale vote at 1: replaced.
-    assert_eq!(
-        acceptor.learn_chosen(Slot(2), ballot(4), &command(2), &mut writes),
-        ballot(4)
-    );
-    assert_eq!(acceptor.record(Slot(2)), Some(&(ballot(4), command(2))));
-    assert!(
-        matches!(
-            writes.as_slice(),
-            [WriteOp::Acceptor(AcceptorWrite::AppendAccepted { slot, ballot: b, .. })]
-                if *slot == Slot(2) && *b == ballot(4)
-        ),
-        "one record, no promise move under the promise"
-    );
-    writes.clear();
-
-    // Chosen above the promise: the promise rises first, then the record.
-    assert_eq!(
-        acceptor.learn_chosen(Slot(3), ballot(7), &command(3), &mut writes),
-        ballot(7)
-    );
-    assert_eq!(acceptor.promised(), ballot(7));
-    assert!(
-        matches!(
-            writes.as_slice(),
-            [
-                WriteOp::Acceptor(AcceptorWrite::SetPromise(p)),
-                WriteOp::Acceptor(AcceptorWrite::AppendAccepted { slot, .. }),
-            ] if *p == ballot(7) && *slot == Slot(3)
-        ),
-        "the promise rides ahead of the record"
-    );
-}
-
-/// A faulty entry above the choosing ballot is repaired at its own ballot:
-/// the acceptor voted there, and a vote above the choosing ballot carries
-/// the chosen command. Repairing it at the choosing ballot would hide the
-/// vote from every later Phase 1 and CTRL threshold.
-#[test]
-fn a_learn_repairs_a_faulty_entry_at_its_own_ballot() {
-    let mut faulty = BTreeMap::new();
-    faulty.insert(Slot(1), ballot(6));
-    faulty.insert(Slot(2), ballot(2));
-    let mut acceptor = Acceptor::new(ballot(6), BTreeMap::new(), Slot(0), faulty);
-    let mut writes: Vec<WriteOp> = Vec::new();
-
-    assert_eq!(
-        acceptor.learn_chosen(Slot(1), ballot(3), &command(1), &mut writes),
-        ballot(6),
-        "the lost vote's ballot is kept"
-    );
-    assert_eq!(acceptor.record(Slot(1)), Some(&(ballot(6), command(1))));
-    // Below the choosing ballot, the faulty vote gives way to it.
-    assert_eq!(
-        acceptor.learn_chosen(Slot(2), ballot(4), &command(2), &mut writes),
-        ballot(4)
-    );
-    assert!(acceptor.faulty().is_empty(), "both faulty entries healed");
-    assert_eq!(acceptor.faulty_repaired(), 2);
-    assert_eq!(acceptor.promised(), ballot(6), "no promise moved");
-}
-
-/// A learn below the floor is the caller's error: a truncated slot is
-/// never learned again.
-#[test]
-#[should_panic(expected = "a learned slot lies at or above the compaction floor")]
-fn a_learn_below_the_floor_is_a_programmer_error() {
-    let mut acceptor: Acceptor<Command> =
-        Acceptor::new(ballot(1), BTreeMap::new(), Slot(2), BTreeMap::new());
-    let mut writes: Vec<WriteOp> = Vec::new();
-    let _ = acceptor.learn_chosen(Slot(1), ballot(1), &command(1), &mut writes);
-}
-
-/// `prepare` at the role (#907 (core unit tests)): a higher ballot raises
-/// the promise with one write, the same ballot re-affirms it with none, a
-/// lower ballot is refused, and a range below the floor is refused without
-/// a move of the promise, whatever the ballot.
 #[test]
 fn prepare_raises_reaffirms_refuses_and_guards_the_floor() {
     let mut acceptor: Acceptor<Command> =
@@ -432,19 +334,19 @@ fn the_retained_bytes_follow_every_record_written_and_dropped() {
         12,
         "a control command weighs nothing"
     );
-    acceptor.truncate(Slot(1), JournalState::default(), &mut writes);
+    acceptor.raise_floor(Slot(1), &mut writes);
     assert_eq!(
         acceptor.retained_bytes(),
         9,
-        "a truncation drops the bytes below the floor"
+        "a floor raise drops the bytes below the floor"
     );
-    acceptor.trim_to(Slot(3), JournalState::default(), &mut writes);
+    acceptor.raise_floor(Slot(3), &mut writes);
     assert_eq!(
         acceptor.retained_bytes(),
         0,
-        "a trim-point jump drops the bytes below its point"
+        "a floor raise drops the bytes below its slot"
     );
-    acceptor.trim_to(Slot(4), JournalState::default(), &mut writes);
+    acceptor.raise_floor(Slot(4), &mut writes);
     assert!(acceptor.records().is_empty());
     assert_eq!(acceptor.retained_bytes(), 0, "no record, no byte");
 }

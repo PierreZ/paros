@@ -2987,8 +2987,6 @@
           "says": "Node 3 learns that slot 0 = alpha is chosen.",
           "notes": [
             "Node 3 receives a Commit: slot 0 is chosen as alpha at ballot 1.0. It held nothing there.",
-            "Node 3 raises its durable promise from 0.0 to 1.0. The promise is durable before anything leaves.",
-            "Node 3 records slot 0 = alpha at ballot 1.0. The vote is durable before the Accepted that reports it leaves.",
             "Node 3 learns that slot 0 is chosen as alpha at ballot 1.0.",
             "Node 3 applies slot 0 = alpha. Its contiguous prefix now ends at slot 0."
           ],
@@ -3018,7 +3016,7 @@
               "promise 1.0"
             ],
             [
-              "promise 1.0"
+              "no promise"
             ],
             [
               "1.0 → 0,1,2",
@@ -3088,9 +3086,7 @@
               "alive": true,
               "role": "follower",
               "ballot": "0.0",
-              "promise": "1.0",
               "writes": [
-                "promise 1.0",
                 "slot 0: chosen alpha at 1.0"
               ]
             },
@@ -3130,7 +3126,7 @@
               "promise 1.0"
             ],
             [
-              "promise 1.0"
+              "no promise"
             ],
             [
               "1.0 → 0,1,2",
@@ -3216,8 +3212,7 @@
             {
               "alive": true,
               "role": "follower",
-              "ballot": "0.0",
-              "promise": "1.0"
+              "ballot": "0.0"
             },
             {
               "alive": true
@@ -3272,7 +3267,7 @@
               "promise 1.0"
             ],
             [
-              "promise 1.0"
+              "no promise"
             ],
             [
               "1.0 → 0,1,2",
@@ -3360,8 +3355,7 @@
             {
               "alive": true,
               "role": "follower",
-              "ballot": "0.0",
-              "promise": "1.0"
+              "ballot": "0.0"
             },
             {
               "alive": true,
@@ -3419,7 +3413,7 @@
               "promise 1.0"
             ],
             [
-              "promise 1.0"
+              "no promise"
             ],
             [
               "1.0 → 0,1,2",
@@ -3508,8 +3502,7 @@
             {
               "alive": true,
               "role": "follower",
-              "ballot": "0.0",
-              "promise": "1.0"
+              "ballot": "0.0"
             },
             {
               "alive": true
@@ -3563,7 +3556,7 @@
               "promise 1.0"
             ],
             [
-              "promise 1.0"
+              "no promise"
             ],
             [
               "1.0 → 0,1,2",
@@ -3644,8 +3637,7 @@
             {
               "alive": true,
               "role": "follower",
-              "ballot": "0.0",
-              "promise": "1.0"
+              "ballot": "0.0"
             },
             {
               "alive": true
@@ -3698,7 +3690,7 @@
               "promise 1.0"
             ],
             [
-              "promise 1.0"
+              "no promise"
             ],
             [
               "1.0 → 0,1,2",
@@ -3790,8 +3782,7 @@
             {
               "alive": true,
               "role": "follower",
-              "ballot": "0.0",
-              "promise": "1.0"
+              "ballot": "0.0"
             },
             {
               "alive": true
@@ -3839,7 +3830,7 @@
               "promise 1.0"
             ],
             [
-              "promise 1.0"
+              "no promise"
             ],
             [
               "1.0 → 0,1,2",
@@ -3931,8 +3922,7 @@
             {
               "alive": true,
               "role": "follower",
-              "ballot": "0.0",
-              "promise": "1.0"
+              "ballot": "0.0"
             },
             {
               "alive": true
@@ -3980,7 +3970,7 @@
               "promise 1.0.1"
             ],
             [
-              "promise 1.0"
+              "no promise"
             ],
             [
               "1.0 → 0,1,2",
@@ -4072,8 +4062,7 @@
             {
               "alive": true,
               "role": "follower",
-              "ballot": "0.0",
-              "promise": "1.0"
+              "ballot": "0.0"
             },
             {
               "alive": true
@@ -4124,7 +4113,7 @@
               "promise 1.0.1"
             ],
             [
-              "promise 1.0"
+              "no promise"
             ],
             [
               "1.0 → 0,1,2",
@@ -4216,8 +4205,7 @@
             {
               "alive": true,
               "role": "follower",
-              "ballot": "0.0",
-              "promise": "1.0"
+              "ballot": "0.0"
             },
             {
               "alive": true
@@ -4268,7 +4256,7 @@
               "promise 1.0.1"
             ],
             [
-              "promise 1.0"
+              "no promise"
             ],
             [
               "1.0 → 0,1,2",
@@ -4351,8 +4339,7 @@
             {
               "alive": true,
               "role": "follower",
-              "ballot": "0.0",
-              "promise": "1.0"
+              "ballot": "0.0"
             },
             {
               "alive": true
@@ -4392,7 +4379,7 @@
               "promise 1.0.1"
             ],
             [
-              "promise 1.0"
+              "no promise"
             ],
             [
               "1.0 → 0,1,2",
@@ -4496,8 +4483,7 @@
             {
               "alive": true,
               "role": "follower",
-              "ballot": "0.0",
-              "promise": "1.0"
+              "ballot": "0.0"
             },
             {
               "alive": true
@@ -4549,7 +4535,7 @@
               "promise 1.0.1"
             ],
             [
-              "promise 1.0"
+              "no promise"
             ],
             [
               "1.0 → 0,1,2",
@@ -4659,8 +4645,7 @@
             {
               "alive": true,
               "role": "follower",
-              "ballot": "0.0",
-              "promise": "1.0"
+              "ballot": "0.0"
             },
             {
               "alive": true
@@ -4712,7 +4697,7 @@
               "promise 1.0.1"
             ],
             [
-              "promise 1.0"
+              "no promise"
             ],
             [
               "1.0 → 0,1,2",
@@ -4827,8 +4812,7 @@
             {
               "alive": true,
               "role": "follower",
-              "ballot": "0.0",
-              "promise": "1.0"
+              "ballot": "0.0"
             },
             {
               "alive": true
@@ -4851,8 +4835,8 @@
           },
           "says": "Node 3 votes for bravo in slot 1 at ballot 1.0.1.",
           "notes": [
-            "Node 3 receives Accept 1.0.1 for slot 1, carrying bravo. Its promise was 1.0. It holds nothing at slot 1.",
-            "Node 3 raises its durable promise from 1.0 to 1.0.1. The promise is durable before anything leaves.",
+            "Node 3 receives Accept 1.0.1 for slot 1, carrying bravo. Its promise was 0.0. It holds nothing at slot 1.",
+            "Node 3 raises its durable promise from 0.0 to 1.0.1. The promise is durable before anything leaves.",
             "Node 3 records slot 1 = bravo at ballot 1.0.1. The vote is durable before the Accepted that reports it leaves."
           ],
           "fields": [
@@ -9076,8 +9060,6 @@
           "says": "Node 3 learns that slot 0 = alpha is chosen.",
           "notes": [
             "Node 3 receives a Commit: slot 0 is chosen as alpha at ballot 1.0. It held nothing there.",
-            "Node 3 raises its durable promise from 0.0 to 1.0. The promise is durable before anything leaves.",
-            "Node 3 records slot 0 = alpha at ballot 1.0. The vote is durable before the Accepted that reports it leaves.",
             "Node 3 learns that slot 0 is chosen as alpha at ballot 1.0.",
             "Node 3 applies slot 0 = alpha. Its contiguous prefix now ends at slot 0."
           ],
@@ -9107,7 +9089,7 @@
               "promise 1.0"
             ],
             [
-              "promise 1.0"
+              "no promise"
             ],
             [
               "1.0 → 0,1,2",
@@ -9177,9 +9159,7 @@
               "alive": true,
               "role": "follower",
               "ballot": "0.0",
-              "promise": "1.0",
               "writes": [
-                "promise 1.0",
                 "slot 0: chosen alpha at 1.0"
               ]
             },
@@ -9219,7 +9199,7 @@
               "promise 1.0"
             ],
             [
-              "promise 1.0"
+              "no promise"
             ],
             [
               "1.0 → 0,1,2",
@@ -9279,8 +9259,7 @@
             {
               "alive": true,
               "role": "follower",
-              "ballot": "0.0",
-              "promise": "1.0"
+              "ballot": "0.0"
             },
             {
               "alive": true
@@ -9320,7 +9299,7 @@
               "promise 1.0"
             ],
             [
-              "promise 1.0"
+              "no promise"
             ],
             [
               "1.0 → 0,1,2",
@@ -9401,8 +9380,7 @@
             {
               "alive": true,
               "role": "follower",
-              "ballot": "0.0",
-              "promise": "1.0"
+              "ballot": "0.0"
             },
             {
               "alive": true
@@ -9457,7 +9435,7 @@
               "promise 1.0"
             ],
             [
-              "promise 1.0"
+              "no promise"
             ],
             [
               "1.0 → 0,1,2",
@@ -9537,8 +9515,7 @@
             {
               "alive": true,
               "role": "follower",
-              "ballot": "0.0",
-              "promise": "1.0"
+              "ballot": "0.0"
             },
             {
               "alive": true,
@@ -9596,7 +9573,7 @@
               "promise 1.0"
             ],
             [
-              "promise 1.0"
+              "no promise"
             ],
             [
               "1.0 → 0,1,2",
@@ -9677,8 +9654,7 @@
             {
               "alive": true,
               "role": "follower",
-              "ballot": "0.0",
-              "promise": "1.0"
+              "ballot": "0.0"
             },
             {
               "alive": true
@@ -9732,7 +9708,7 @@
               "promise 1.0"
             ],
             [
-              "promise 1.0"
+              "no promise"
             ],
             [
               "1.0 → 0,1,2",
@@ -9805,8 +9781,7 @@
             {
               "alive": true,
               "role": "follower",
-              "ballot": "0.0",
-              "promise": "1.0"
+              "ballot": "0.0"
             },
             {
               "alive": true
@@ -9859,7 +9834,7 @@
               "promise 1.0"
             ],
             [
-              "promise 1.0"
+              "no promise"
             ],
             [
               "1.0 → 0,1,2",
@@ -9964,8 +9939,7 @@
             {
               "alive": true,
               "role": "follower",
-              "ballot": "0.0",
-              "promise": "1.0"
+              "ballot": "0.0"
             },
             {
               "alive": true
@@ -10012,7 +9986,7 @@
               "promise 1.0"
             ],
             [
-              "promise 1.0"
+              "no promise"
             ],
             [
               "1.0 → 0,1,2",
@@ -10109,8 +10083,7 @@
             {
               "alive": true,
               "role": "follower",
-              "ballot": "0.0",
-              "promise": "1.0"
+              "ballot": "0.0"
             },
             {
               "alive": true
@@ -10158,7 +10131,7 @@
               "promise 2.1"
             ],
             [
-              "promise 1.0"
+              "no promise"
             ],
             [
               "1.0 → 0,1,2",
@@ -10258,8 +10231,7 @@
             {
               "alive": true,
               "role": "follower",
-              "ballot": "0.0",
-              "promise": "1.0"
+              "ballot": "0.0"
             },
             {
               "alive": true
@@ -10302,7 +10274,7 @@
               "promise 2.1"
             ],
             [
-              "promise 1.0"
+              "no promise"
             ],
             [
               "1.0 → 0,1,2",
@@ -10391,8 +10363,7 @@
             {
               "alive": true,
               "role": "follower",
-              "ballot": "0.0",
-              "promise": "1.0"
+              "ballot": "0.0"
             },
             {
               "alive": true
@@ -10435,7 +10406,7 @@
               "promise 2.1"
             ],
             [
-              "promise 1.0"
+              "no promise"
             ],
             [
               "1.0 → 0,1,2",
@@ -10516,8 +10487,7 @@
             {
               "alive": true,
               "role": "follower",
-              "ballot": "0.0",
-              "promise": "1.0"
+              "ballot": "0.0"
             },
             {
               "alive": true
@@ -10560,7 +10530,7 @@
               "promise 2.1"
             ],
             [
-              "promise 1.0"
+              "no promise"
             ],
             [
               "1.0 → 0,1,2",
@@ -10633,8 +10603,7 @@
             {
               "alive": true,
               "role": "follower",
-              "ballot": "0.0",
-              "promise": "1.0"
+              "ballot": "0.0"
             },
             {
               "alive": true
@@ -10686,7 +10655,7 @@
               "promise 2.1"
             ],
             [
-              "promise 1.0"
+              "no promise"
             ],
             [
               "1.0 → 0,1,2",
@@ -10760,8 +10729,7 @@
             {
               "alive": true,
               "role": "follower",
-              "ballot": "0.0",
-              "promise": "1.0"
+              "ballot": "0.0"
             },
             {
               "alive": true
@@ -10801,7 +10769,7 @@
               "promise 2.1"
             ],
             [
-              "promise 1.0"
+              "no promise"
             ],
             [
               "1.0 → 0,1,2",
@@ -10889,8 +10857,7 @@
             {
               "alive": true,
               "role": "follower",
-              "ballot": "0.0",
-              "promise": "1.0"
+              "ballot": "0.0"
             },
             {
               "alive": true
@@ -10941,7 +10908,7 @@
               "promise 2.1"
             ],
             [
-              "promise 1.0"
+              "no promise"
             ],
             [
               "1.0 → 0,1,2",
@@ -11019,8 +10986,7 @@
             {
               "alive": true,
               "role": "follower",
-              "ballot": "0.0",
-              "promise": "1.0"
+              "ballot": "0.0"
             },
             {
               "alive": true
@@ -11072,7 +11038,7 @@
               "promise 2.1"
             ],
             [
-              "promise 1.0"
+              "no promise"
             ],
             [
               "1.0 → 0,1,2",
@@ -11158,8 +11124,7 @@
             {
               "alive": true,
               "role": "follower",
-              "ballot": "0.0",
-              "promise": "1.0"
+              "ballot": "0.0"
             },
             {
               "alive": true
@@ -11208,7 +11173,7 @@
               "promise 2.1"
             ],
             [
-              "promise 1.0"
+              "no promise"
             ],
             [
               "1.0 → 0,1,2",
@@ -11320,8 +11285,7 @@
             {
               "alive": true,
               "role": "follower",
-              "ballot": "0.0",
-              "promise": "1.0"
+              "ballot": "0.0"
             },
             {
               "alive": true
@@ -11372,7 +11336,7 @@
               "promise 2.1"
             ],
             [
-              "promise 1.0"
+              "no promise"
             ],
             [
               "1.0 → 0,1,2",
@@ -11464,8 +11428,7 @@
             {
               "alive": true,
               "role": "follower",
-              "ballot": "0.0",
-              "promise": "1.0"
+              "ballot": "0.0"
             },
             {
               "alive": true
@@ -11518,7 +11481,7 @@
               "promise 2.1"
             ],
             [
-              "promise 1.0"
+              "no promise"
             ],
             [
               "1.0 → 0,1,2",
@@ -11602,8 +11565,7 @@
             {
               "alive": true,
               "role": "follower",
-              "ballot": "0.0",
-              "promise": "1.0"
+              "ballot": "0.0"
             },
             {
               "alive": true
@@ -11627,8 +11589,6 @@
           "says": "Node 3 learns that slot 1 = bravo is chosen.",
           "notes": [
             "Node 3 receives a Commit: slot 1 is chosen as bravo at ballot 2.1. It held nothing there.",
-            "Node 3 raises its durable promise from 1.0 to 2.1. The promise is durable before anything leaves.",
-            "Node 3 records slot 1 = bravo at ballot 2.1. The vote is durable before the Accepted that reports it leaves.",
             "Node 3 learns that slot 1 is chosen as bravo at ballot 2.1.",
             "Node 3 applies slot 1 = bravo. Its contiguous prefix now ends at slot 1."
           ],
@@ -11658,7 +11618,7 @@
               "promise 2.1"
             ],
             [
-              "promise 2.1"
+              "no promise"
             ],
             [
               "1.0 → 0,1,2",
@@ -11738,9 +11698,7 @@
               "alive": true,
               "role": "follower",
               "ballot": "0.0",
-              "promise": "2.1",
               "writes": [
-                "promise 2.1",
                 "slot 1: chosen bravo at 2.1"
               ]
             },
@@ -14770,8 +14728,6 @@
           "says": "Node 3 learns that slot 0 = alpha is chosen.",
           "notes": [
             "Node 3 receives a Commit: slot 0 is chosen as alpha at ballot 1.0. It held nothing there.",
-            "Node 3 raises its durable promise from 0.0 to 1.0. The promise is durable before anything leaves.",
-            "Node 3 records slot 0 = alpha at ballot 1.0. The vote is durable before the Accepted that reports it leaves.",
             "Node 3 learns that slot 0 is chosen as alpha at ballot 1.0.",
             "Node 3 applies slot 0 = alpha. Its contiguous prefix now ends at slot 0."
           ],
@@ -14801,7 +14757,7 @@
               "promise 1.0"
             ],
             [
-              "promise 1.0"
+              "no promise"
             ],
             [
               "1.0 → 0,1,2",
@@ -14871,9 +14827,7 @@
               "alive": true,
               "role": "follower",
               "ballot": "0.0",
-              "promise": "1.0",
               "writes": [
-                "promise 1.0",
                 "slot 0: chosen alpha at 1.0"
               ]
             },
@@ -14913,7 +14867,7 @@
               "promise 1.0"
             ],
             [
-              "promise 1.0"
+              "no promise"
             ],
             [
               "1.0 → 0,1,2",
@@ -14999,8 +14953,7 @@
             {
               "alive": true,
               "role": "follower",
-              "ballot": "0.0",
-              "promise": "1.0"
+              "ballot": "0.0"
             },
             {
               "alive": true
@@ -15055,7 +15008,7 @@
               "promise 1.0"
             ],
             [
-              "promise 1.0"
+              "no promise"
             ],
             [
               "1.0 → 0,1,2",
@@ -15143,8 +15096,7 @@
             {
               "alive": true,
               "role": "follower",
-              "ballot": "0.0",
-              "promise": "1.0"
+              "ballot": "0.0"
             },
             {
               "alive": true,
@@ -15202,7 +15154,7 @@
               "promise 1.0"
             ],
             [
-              "promise 1.0"
+              "no promise"
             ],
             [
               "1.0 → 0,1,2",
@@ -15291,8 +15243,7 @@
             {
               "alive": true,
               "role": "follower",
-              "ballot": "0.0",
-              "promise": "1.0"
+              "ballot": "0.0"
             },
             {
               "alive": true
@@ -15346,7 +15297,7 @@
               "promise 1.0"
             ],
             [
-              "promise 1.0"
+              "no promise"
             ],
             [
               "1.0 → 0,1,2",
@@ -15427,8 +15378,7 @@
             {
               "alive": true,
               "role": "follower",
-              "ballot": "0.0",
-              "promise": "1.0"
+              "ballot": "0.0"
             },
             {
               "alive": true
@@ -15481,7 +15431,7 @@
               "promise 1.0"
             ],
             [
-              "promise 1.0"
+              "no promise"
             ],
             [
               "1.0 → 0,1,2",
@@ -15573,8 +15523,7 @@
             {
               "alive": true,
               "role": "follower",
-              "ballot": "0.0",
-              "promise": "1.0"
+              "ballot": "0.0"
             },
             {
               "alive": true
@@ -15612,7 +15561,7 @@
               "promise 1.0"
             ],
             [
-              "promise 1.0"
+              "no promise"
             ],
             [
               "1.0 → 0,1,2",
@@ -15692,8 +15641,7 @@
             {
               "alive": true,
               "role": "follower",
-              "ballot": "0.0",
-              "promise": "1.0"
+              "ballot": "0.0"
             },
             {
               "alive": true
@@ -15718,7 +15666,7 @@
           "notes": [
             "Node 3's election timeout fires. It waited long enough without hearing from a leader. A timeout is not a safety decision. A timeout costs one round and nothing more.",
             "Node 3 becomes a candidate at ballot 2.3: it wants the whole log suffix.",
-            "Node 3 raises its durable promise from 1.0 to 2.3. The promise is durable before anything leaves."
+            "Node 3 raises its durable promise from 0.0 to 2.3. The promise is durable before anything leaves."
           ],
           "fields": [],
           "voice": "",
@@ -32510,8 +32458,6 @@
           "says": "Node 3 learns that slot 0 = alpha is chosen.",
           "notes": [
             "Node 3 receives a Commit: slot 0 is chosen as alpha at ballot 1.0. It held nothing there.",
-            "Node 3 raises its durable promise from 0.0 to 1.0. The promise is durable before anything leaves.",
-            "Node 3 records slot 0 = alpha at ballot 1.0. The vote is durable before the Accepted that reports it leaves.",
             "Node 3 learns that slot 0 is chosen as alpha at ballot 1.0.",
             "Node 3 applies slot 0 = alpha. Its contiguous prefix now ends at slot 0."
           ],
@@ -32541,7 +32487,7 @@
               "promise 1.0"
             ],
             [
-              "promise 1.0"
+              "no promise"
             ],
             [
               "1.0 → 0,1,2",
@@ -32611,9 +32557,7 @@
               "alive": true,
               "role": "follower",
               "ballot": "0.0",
-              "promise": "1.0",
               "writes": [
-                "promise 1.0",
                 "slot 0: chosen alpha at 1.0"
               ]
             },
@@ -32653,7 +32597,7 @@
               "promise 1.0"
             ],
             [
-              "promise 1.0"
+              "no promise"
             ],
             [
               "1.0 → 0,1,2",
@@ -32739,8 +32683,7 @@
             {
               "alive": true,
               "role": "follower",
-              "ballot": "0.0",
-              "promise": "1.0"
+              "ballot": "0.0"
             },
             {
               "alive": true
@@ -32795,7 +32738,7 @@
               "promise 1.0"
             ],
             [
-              "promise 1.0"
+              "no promise"
             ],
             [
               "1.0 → 0,1,2",
@@ -32883,8 +32826,7 @@
             {
               "alive": true,
               "role": "follower",
-              "ballot": "0.0",
-              "promise": "1.0"
+              "ballot": "0.0"
             },
             {
               "alive": true,
@@ -32942,7 +32884,7 @@
               "promise 1.0"
             ],
             [
-              "promise 1.0"
+              "no promise"
             ],
             [
               "1.0 → 0,1,2",
@@ -33031,8 +32973,7 @@
             {
               "alive": true,
               "role": "follower",
-              "ballot": "0.0",
-              "promise": "1.0"
+              "ballot": "0.0"
             },
             {
               "alive": true
@@ -33086,7 +33027,7 @@
               "promise 1.0"
             ],
             [
-              "promise 1.0"
+              "no promise"
             ],
             [
               "1.0 → 0,1,2",
@@ -33167,8 +33108,7 @@
             {
               "alive": true,
               "role": "follower",
-              "ballot": "0.0",
-              "promise": "1.0"
+              "ballot": "0.0"
             },
             {
               "alive": true
@@ -33221,7 +33161,7 @@
               "promise 1.0"
             ],
             [
-              "promise 1.0"
+              "no promise"
             ],
             [
               "1.0 → 0,1,2",
@@ -33313,8 +33253,7 @@
             {
               "alive": true,
               "role": "follower",
-              "ballot": "0.0",
-              "promise": "1.0"
+              "ballot": "0.0"
             },
             {
               "alive": true
@@ -33362,7 +33301,7 @@
               "promise 1.0"
             ],
             [
-              "promise 1.0"
+              "no promise"
             ],
             [
               "1.0 → 0,1,2",
@@ -33454,8 +33393,7 @@
             {
               "alive": true,
               "role": "follower",
-              "ballot": "0.0",
-              "promise": "1.0"
+              "ballot": "0.0"
             },
             {
               "alive": true
@@ -33503,7 +33441,7 @@
               "promise 1.0.1"
             ],
             [
-              "promise 1.0"
+              "no promise"
             ],
             [
               "1.0 → 0,1,2",
@@ -33595,8 +33533,7 @@
             {
               "alive": true,
               "role": "follower",
-              "ballot": "0.0",
-              "promise": "1.0"
+              "ballot": "0.0"
             },
             {
               "alive": true
@@ -33647,7 +33584,7 @@
               "promise 1.0.1"
             ],
             [
-              "promise 1.0"
+              "no promise"
             ],
             [
               "1.0 → 0,1,2",
@@ -33739,8 +33676,7 @@
             {
               "alive": true,
               "role": "follower",
-              "ballot": "0.0",
-              "promise": "1.0"
+              "ballot": "0.0"
             },
             {
               "alive": true
@@ -33791,7 +33727,7 @@
               "promise 1.0.1"
             ],
             [
-              "promise 1.0"
+              "no promise"
             ],
             [
               "1.0 → 0,1,2",
@@ -33874,8 +33810,7 @@
             {
               "alive": true,
               "role": "follower",
-              "ballot": "0.0",
-              "promise": "1.0"
+              "ballot": "0.0"
             },
             {
               "alive": true
@@ -33915,7 +33850,7 @@
               "promise 1.0.1"
             ],
             [
-              "promise 1.0"
+              "no promise"
             ],
             [
               "1.0 → 0,1,2",
@@ -34011,8 +33946,7 @@
             {
               "alive": true,
               "role": "follower",
-              "ballot": "0.0",
-              "promise": "1.0"
+              "ballot": "0.0"
             },
             {
               "alive": true
@@ -34064,7 +33998,7 @@
               "promise 1.0.1"
             ],
             [
-              "promise 1.0"
+              "no promise"
             ],
             [
               "1.0 → 0,1,2",
@@ -34166,8 +34100,7 @@
             {
               "alive": true,
               "role": "follower",
-              "ballot": "0.0",
-              "promise": "1.0"
+              "ballot": "0.0"
             },
             {
               "alive": true
@@ -34190,8 +34123,8 @@
           },
           "says": "Node 3 votes for bravo in slot 1 at ballot 1.0.1.",
           "notes": [
-            "Node 3 receives Accept 1.0.1 for slot 1, carrying bravo. Its promise was 1.0. It holds nothing at slot 1.",
-            "Node 3 raises its durable promise from 1.0 to 1.0.1. The promise is durable before anything leaves.",
+            "Node 3 receives Accept 1.0.1 for slot 1, carrying bravo. Its promise was 0.0. It holds nothing at slot 1.",
+            "Node 3 raises its durable promise from 0.0 to 1.0.1. The promise is durable before anything leaves.",
             "Node 3 records slot 1 = bravo at ballot 1.0.1. The vote is durable before the Accepted that reports it leaves."
           ],
           "fields": [
@@ -34869,7 +34802,6 @@
           "says": "Node 2 learns that slot 1 = bravo is chosen.",
           "notes": [
             "Node 2 receives a Commit: slot 1 is chosen as bravo at ballot 1.0.1. It held nothing there.",
-            "Node 2 records slot 1 = bravo at ballot 1.0.1. The vote is durable before the Accepted that reports it leaves.",
             "Node 2 learns that slot 1 is chosen as bravo at ballot 1.0.1.",
             "Node 2 applies slot 1 = bravo. Its contiguous prefix now ends at slot 1."
           ],
@@ -36245,7 +36177,7 @@
           },
           "says": "Node 2 promises ballot 2.1. From now on, it refuses every lower ballot.",
           "notes": [
-            "Node 2 receives Prepare 2.1 for every slot from 2. Its promise was 1.0.1. It holds 2 accepted records to report.",
+            "Node 2 receives Prepare 2.1 for every slot from 2. Its promise was 1.0.1. It holds 1 accepted record to report.",
             "Node 2 raises its durable promise from 1.0.1 to 2.1, and reports what it accepted: nothing. Every ballot below 2.1 is fenced out here from now on."
           ],
           "fields": [
@@ -36420,7 +36352,7 @@
           },
           "says": "Node 3 promises ballot 2.1. From now on, it refuses every lower ballot.",
           "notes": [
-            "Node 3 receives Prepare 2.1 for every slot from 2. Its promise was 1.0.1. It holds 2 accepted records to report.",
+            "Node 3 receives Prepare 2.1 for every slot from 2. Its promise was 1.0.1. It holds 1 accepted record to report.",
             "Node 3 raises its durable promise from 1.0.1 to 2.1, and reports what it accepted: nothing. Every ballot below 2.1 is fenced out here from now on."
           ],
           "fields": [

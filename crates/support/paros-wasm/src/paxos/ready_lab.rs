@@ -467,6 +467,10 @@ fn write_view(op: &WriteOp) -> WriteView {
             ("SetChosenIndex", format!("chosen up to slot {}", slot.0))
         }
         WriteOp::Learned { slot, .. } => ("Learned", format!("slot {}", slot.0)),
+        WriteOp::AcceptorFloor(first) => (
+            "AcceptorFloor",
+            format!("drop votes below slot {}", first.0),
+        ),
         WriteOp::Truncate { first, .. } => ("Truncate", format!("drop below slot {}", first.0)),
         WriteOp::TrimmedTo { point, .. } => ("TrimmedTo", format!("jump to slot {}", point.0)),
         WriteOp::RegistrationFence(ballot) => (

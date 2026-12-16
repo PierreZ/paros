@@ -402,8 +402,8 @@ fn a_replica_executes_a_decided_truncate_and_seals_its_journal_state() {
     tier.deliver(q, |_, _| true);
     for r in 0..REPLICAS.len() {
         assert_eq!(tier.replicas[r].first_slot(), Slot(3));
-        assert_eq!(tier.disks[r].first_slot, Slot(3));
-        assert!(!tier.disks[r].accepted.contains_key(&Slot(2)));
+        assert_eq!(tier.disks[r].learned_first, Slot(3));
+        assert!(!tier.disks[r].learned.contains_key(&Slot(2)));
         assert_eq!(
             tier.disks[r].sealed.next_seq,
             Seq(2),
@@ -672,7 +672,7 @@ fn tier_with_a_rotted_replica() -> Tier {
         tier.propose(seq, |_, _| true);
     }
     assert_eq!(tier.applied_slots(0), vec![0, 1, 2]);
-    tier.disks[0].rot(Slot(1));
+    tier.disks[0].rot_learned(Slot(1));
     tier.replicas[0] = ReplicaNode::new(
         crate::membership::ReplicaId(0),
         &tier.disks[0],
@@ -705,7 +705,7 @@ fn a_replica_with_a_faulty_record_pulls_from_every_acceptor_until_healed() {
         "the reply heals the record"
     );
     assert_eq!(
-        tier.disks[0].accepted.get(&Slot(1)).map(|(_, c)| c.clone()),
+        tier.disks[0].learned.get(&Slot(1)).map(|(_, c)| c.clone()),
         healed,
         "the healed record is durable"
     );
@@ -1043,9 +1043,9 @@ fn a_late_hole_fill_that_crosses_a_truncation_keeps_nothing_below_the_floor() {
     );
     assert_eq!(tier.applied_slots(0), vec![0, 1, 2, 3, 4]);
     assert_eq!(tier.replicas[0].first_slot(), Slot(3));
-    assert_eq!(tier.disks[0].first_slot, Slot(3));
+    assert_eq!(tier.disks[0].learned_first, Slot(3));
     assert!(
-        tier.disks[0].accepted.keys().all(|s| *s >= Slot(3)),
+        tier.disks[0].learned.keys().all(|s| *s >= Slot(3)),
         "no record below the floor"
     );
     assert_eq!(
@@ -1231,9 +1231,9 @@ fn a_floor_that_moves_back_fails_the_marks() {
     for slot in 0..3 {
         tier.replicas[0].step(commit(slot));
     }
-    tier.replicas[0].floor = Slot(2);
+    tier.replicas[0].log.set_floor(Slot(2));
     let marks = tier.replicas[0].marks();
-    tier.replicas[0].floor = Slot(1);
+    tier.replicas[0].log.set_floor(Slot(1));
     tier.replicas[0].assert_marks_monotone(marks);
 }
 
@@ -1243,7 +1243,7 @@ fn a_floor_that_moves_back_fails_the_marks() {
 fn a_floor_above_the_prefix_fails_the_invariants() {
     let mut tier = Tier::new();
     tier.replicas[0].step(commit(0));
-    tier.replicas[0].floor = Slot(9);
+    tier.replicas[0].log.set_floor(Slot(9));
     tier.replicas[0].assert_invariants();
 }
 

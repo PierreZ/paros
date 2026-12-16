@@ -1,5 +1,7 @@
 use super::{BTreeMap, Ballot, ColocatedNode, Command, Message, NodeId, Slot};
+use crate::contract::write::WriteOp;
 use crate::journal::state::JournalState;
+use crate::replica::ChosenLog;
 
 use crate::contract::limits::CATCHUP_BATCH;
 use crate::types::Weigh;
@@ -47,7 +49,7 @@ impl ColocatedNode {
         // the journal state our log folded to below it (#204), and asks again
         // from there. No bytes (paros runs no application) and no ballot (the
         // peer's promise does not move, #180).
-        let point = self.acceptor.first_slot();
+        let point = self.learned.floor();
         if from_slot < point {
             self.send(
                 to,
@@ -66,7 +68,7 @@ impl ColocatedNode {
         // our floor (entries below it are truncated) and reaches at most our
         // contiguous chosen prefix (everything served is decided).
         assert!(
-            from_slot >= self.acceptor.first_slot(),
+            from_slot >= self.learned.floor(),
             "catch-up is served from at or above the floor"
         );
         assert!(
@@ -96,15 +98,13 @@ impl ColocatedNode {
                 break;
             }
             expected = Slot(slot.0 + 1);
-            // The command and its choosing ballot are the record of this
-            // slot in the accepted log, the node's one copy: a chosen slot
-            // always holds its authoritative record (`mark_chosen` asserts
-            // the coupling), and the receiver raises its durable promise to
-            // this ballot, so it is never invented.
+            // The command and the ballot it was learned at are the record
+            // of this slot in the replica's learned log: a slot known chosen
+            // holds its learned record.
             let (ballot, command) = self
-                .acceptor
+                .learned
                 .record(*slot)
-                .expect("a chosen slot holds its authoritative accepted record");
+                .expect("a chosen slot holds its learned record");
             // The byte budget (`Limits::page_bytes`): a page always holds
             // its first entry, so a command above the budget still crosses.
             let weight = command.weight();
@@ -117,7 +117,7 @@ impl ColocatedNode {
                 break;
             }
             bytes = bytes.saturating_add(weight);
-            entries.insert(*slot, (*ballot, command.clone()));
+            entries.insert(*slot, (ballot, command.clone()));
         }
         if entries.is_empty() {
             return;
@@ -208,7 +208,7 @@ impl ColocatedNode {
     pub(super) fn on_trimmed_to(&mut self, from: NodeId, point: Slot, state: JournalState) {
         // Wire hygiene: a jump drops every record below `point`, so only a
         // pooled peer's trim point moves the floor.
-        if !self.in_pool(from) || point <= self.acceptor.first_slot() {
+        if !self.in_pool(from) || point <= self.learned.floor() {
             return;
         }
         // A jump is taken only as the answer to an open request of this node
@@ -223,11 +223,19 @@ impl ColocatedNode {
             return;
         }
         let promised = self.acceptor.promised();
-        let old_floor = self.acceptor.first_slot();
+        let old_floor = self.learned.floor();
         let old_chosen_index = self.replica.chosen_index();
-        let sealed = self.replica.trim_to(&self.acceptor, point, state);
-        self.acceptor
-            .trim_to(point, sealed, &mut self.pending_writes);
+        self.learned.drop_below(point);
+        let sealed = self.replica.trim_to(&self.learned, point, state);
+        self.pending_writes.push(WriteOp::TrimmedTo {
+            point,
+            state: sealed,
+        });
+        // The acceptor floor follows the fold of this node's replica (#1791
+        // part 2 moves it to the floor point of `f + 1` replicas).
+        if point > self.acceptor.first_slot() {
+            self.acceptor.raise_floor(point, &mut self.pending_writes);
+        }
         // The jump answers every request open below the point.
         self.catch_up.answered();
         // A probe blocked below the point is resolved by the jump as well:
@@ -247,7 +255,7 @@ impl ColocatedNode {
         // regresses, the chosen index covers everything below it and never
         // rewinds, and the promise did not move.
         assert!(
-            self.acceptor.first_slot() == point,
+            self.learned.floor() == point,
             "a trim-point jump raises the floor to the point"
         );
         assert!(

@@ -30,7 +30,7 @@ env:
   # runs COVERAGE (`--test coverage`).
   COVERAGE: package(consensus-sim) & binary(coverage)
   TRACES: package(consensus-sim) & binary(traces)
-  EDITS: package(consensus-sim) & binary(traces) & (test(edited) | test(no_record) | test(driver_mutants))
+  EDITS: package(consensus-sim) & binary(traces) & (test(edited) | test(driver_mutants))
   REFUSALS: package(consensus-sim) & binary(traces) & test(/^tlc_refuses_/)
   # The tests of the journal crates: all that the `test` job runs when a pull
   # request changes only journal crates (`consensus` of `scope`). Keep in step
