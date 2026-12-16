@@ -23,13 +23,19 @@ impl Cluster {
     /// fault on every copy that is left loses nothing: a node recovers the
     /// slot with the trim-point jump.
     pub(super) fn rot(&mut self, cx: &mut Cx<'_, Self>) {
+        // Each kind of copy keeps its own rule: at most one disk holds a
+        // faulty vote of a slot, and at most one disk a faulty learned
+        // record of it.
         let faulty: Vec<Slot> = self
             .nodes
             .iter()
-            .flat_map(|site| {
-                let votes = site.disk.faulty_entries().into_iter().map(|(slot, _)| slot);
-                votes.chain(site.disk.learned_faulty())
-            })
+            .flat_map(|site| site.disk.faulty_entries())
+            .map(|(slot, _)| slot)
+            .collect();
+        let learned_faulty: Vec<Slot> = self
+            .nodes
+            .iter()
+            .flat_map(|site| site.disk.learned_faulty())
             .collect();
         // Half the rots aim at the split floor, when the cluster has one.
         let split = self.split_floor();
@@ -42,21 +48,20 @@ impl Cluster {
         let Some(&id) = cx.rng().pick(&ids) else {
             return;
         };
-        let mut faulty = faulty;
         // A learned record rots beside the vote: the replica pulls it again
-        // from its peers. The rot of a vote below keeps its own odds.
+        // from its peers. The rot of a vote below keeps the odds and the
+        // candidates of a walk with no learned log.
         let disk = &self.node(id).disk;
         let learned: Vec<Slot> = disk
             .learned_last()
             .into_iter()
             .flat_map(|last| disk.learned_first().0..=last.0)
             .map(Slot)
-            .filter(|slot| disk.learned(*slot).is_some() && !faulty.contains(slot))
+            .filter(|slot| disk.learned(*slot).is_some() && !learned_faulty.contains(slot))
             .collect();
         if let Some(&slot) = cx.rng().pick(&learned) {
             sometimes!(true, reach::ROT_LEARNED);
             self.node_mut(id).rot_learned(slot);
-            faulty.push(slot);
         }
         let disk = &self.node(id).disk;
         let first = disk.first_slot().0;

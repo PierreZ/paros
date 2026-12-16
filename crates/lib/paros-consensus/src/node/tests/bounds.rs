@@ -148,9 +148,7 @@ fn promise_suffix_and_leader_recovery_are_paged() {
 
 /// A gap fill can unlock a long suffix the node already learned chosen out of
 /// order. That contiguous release is recovery work too: it must not turn one
-/// Accepted ack into an unbounded Ready write batch. The node voted for each
-/// slot of the suffix (its own acceptor reports them in the next Phase 1),
-/// and its replica learned each one chosen.
+/// Accepted ack into an unbounded Ready write batch.
 #[test]
 fn gap_fill_releases_the_chosen_prefix_in_bounded_chunks() {
     let mut gapped = node(0, &[0, 1, 2]);
@@ -160,8 +158,6 @@ fn gap_fill_releases_the_chosen_prefix_in_bounded_chunks() {
         step: 0,
     };
     for slot in 1..SUFFIX_LEN {
-        gapped.step(accept(1, prior, slot, command(slot)));
-        let _ = take_ready(&mut gapped);
         gapped.step(commit(1, prior, slot, command(slot)));
         let _ = take_ready(&mut gapped);
     }

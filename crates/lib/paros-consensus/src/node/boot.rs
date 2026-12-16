@@ -93,7 +93,7 @@ impl ColocatedNode {
         let LearnedBoot {
             log: learned,
             above: learned_above,
-        } = LearnedLog::boot(storage, first_unchosen);
+        } = LearnedLog::boot(storage, format_args!("node {}", config.id), first_unchosen);
         let mut replica = Replica::from_boot(
             config.writer_mode,
             hard_state.chosen_index,
@@ -183,12 +183,7 @@ impl ColocatedNode {
             node.restore_stored(stored);
         }
         node.learn_again(learned_above);
-        // The acceptor floor follows the replica's floor (a compaction or a
-        // jump writes both in one batch), so it never passes the prefix.
-        assert!(
-            node.acceptor.first_slot() <= node.first_unchosen(),
-            "the acceptor floor sits inside the chosen prefix at boot"
-        );
+        node.heal_faulty_votes();
         node.finish_boot();
         node
     }
@@ -202,6 +197,31 @@ impl ColocatedNode {
             self.replica.learn(&self.learned, slot, &command);
         }
         self.advance_chosen_index();
+    }
+
+    /// A faulty vote inside the learned prefix is written again from the
+    /// learned record of its slot (`Acceptor::learn_chosen`), as a learn of
+    /// the slot writes it: the chosen value at the choosing ballot, or at
+    /// the faulty ballot when that is higher. The vote of a chosen slot
+    /// carries the chosen value (P2c), so this is the vote the disk lost.
+    /// Left faulty, a scrub finds it again at every beat.
+    fn heal_faulty_votes(&mut self) {
+        let faulty: Vec<Slot> = self
+            .acceptor
+            .faulty()
+            .range(..self.first_unchosen())
+            .map(|(slot, _)| *slot)
+            .collect();
+        for slot in faulty {
+            if let Some((ballot, command)) = self.learned.records().get(&slot).cloned() {
+                probe!(
+                    reachable,
+                    "boot: a faulty vote inside the learned prefix heals from its learned record"
+                );
+                self.acceptor
+                    .learn_chosen(slot, ballot, &command, &mut self.pending_writes);
+            }
+        }
     }
 
     /// The last step of a boot, once every field is read back: check the

@@ -130,6 +130,18 @@ impl<'a> Ready<'a> {
                 .is_none_or(|ci| Some(*ci) <= self.node.replica().chosen_index()),
             "a batch persists no chosen index past the one in memory"
         );
+        // A relaxed write may be lost only as a suffix, so a learned record
+        // comes before every chosen index that covers it: a lost suffix never
+        // leaves a durable chosen index above a missing record.
+        assert!(
+            writes.iter().enumerate().all(|(at, op)| match op {
+                WriteOp::Learned { slot, .. } => writes[..at].iter().all(|earlier| {
+                    !matches!(earlier, WriteOp::SetChosenIndex(ci) if *ci >= *slot)
+                }),
+                _ => true,
+            }),
+            "a learned record comes before the chosen index that covers it"
+        );
         let floors: Vec<Slot> = writes
             .iter()
             .filter_map(|op| match op {

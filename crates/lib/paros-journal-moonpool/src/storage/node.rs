@@ -70,8 +70,8 @@ impl NodeMeta {
 
 /// The first key of the learned log. The votes sit at their slot, below
 /// it; the record the replica learned at slot `s` sits at `LEARNED + s`. The
-/// acceptor's floor is the journal's floor, and the replica's floor clears
-/// its own range.
+/// acceptor's floor is the journal's floor, and a durable floor of the
+/// replica clears its own range (`NodeStore::cleared`).
 const LEARNED: u64 = 1 << 63;
 
 /// The key of the learned record at `slot`.
@@ -210,6 +210,12 @@ pub struct NodeStore<P: LocalStorageProvider> {
     config: JournalConfig,
     /// The open journal and the metainfo it holds, from the last load.
     open: Option<(Journal<P>, NodeMeta)>,
+    /// The learned slot below which this store cleared the learned log's
+    /// keys. A clear may land without the metainfo of its batch, so the
+    /// store clears a range only once a metainfo that raised the replica's
+    /// floor above it is durable: a load reads the learned log from that
+    /// floor and never sees the keys left below it.
+    cleared: Slot,
     /// The beats since the store was created ([`Storage::scrub`]).
     beats: u64,
 }
@@ -225,6 +231,7 @@ impl<P: LocalStorageProvider> NodeStore<P> {
             id,
             config,
             open: None,
+            cleared: Slot(0),
             beats: 0,
         }
     }
@@ -322,6 +329,7 @@ impl<P: LocalStorageProvider> Storage for NodeStore<P> {
         };
         image.raise_promise();
         self.open = Some((journal, image.meta.clone()));
+        self.cleared = Slot(0);
         Ok(Some(image))
     }
 
@@ -384,11 +392,12 @@ impl<P: LocalStorageProvider> Storage for NodeStore<P> {
             }
         }
         let mut batch = Batch::new();
-        if next.learned_first > before.learned_first {
-            // The replica's floor clears its range; the stamp is the round
-            // of the promise, the Paxos time of the batch.
+        let cleared = before.learned_first;
+        if cleared > self.cleared {
+            // A durable floor of the replica clears its range; the stamp is
+            // the round of the promise, the Paxos time of the batch.
             batch.clear(
-                learned_key(before.learned_first)..learned_key(next.learned_first),
+                learned_key(self.cleared)..learned_key(cleared),
                 next.hard.max_promised_ballot.round,
             );
         }
@@ -424,6 +433,7 @@ impl<P: LocalStorageProvider> Storage for NodeStore<P> {
         match committed {
             Ok(()) => {
                 *meta = next;
+                self.cleared = cleared;
                 Ok(())
             }
             Err(failed) => {

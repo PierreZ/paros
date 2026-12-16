@@ -47,6 +47,16 @@ impl ColocatedNode {
             marks.2 <= self.first_unchosen(),
             "the compaction floor never outruns the chosen prefix"
         );
+        // An acceptor drops a vote only where its replica holds the slot or
+        // dropped it at a fold (the replica-watermark model).
+        assert!(
+            self.acceptor.first_slot() <= self.learned.floor(),
+            "node {}: the acceptor floor never passes the learned floor \
+             (acceptor floor {}, learned floor {})",
+            self.config.id,
+            self.acceptor.first_slot(),
+            self.learned.floor()
+        );
         marks
     }
 

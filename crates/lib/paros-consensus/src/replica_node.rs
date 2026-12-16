@@ -235,7 +235,8 @@ impl ReplicaNode {
         assert_replica_config_shape(&config);
         let chosen_index = hard_state.chosen_index;
         let first_unchosen = chosen_index.map_or(Slot(0), |ci| Slot(ci.0 + 1));
-        let LearnedBoot { log, above } = LearnedLog::boot(storage, first_unchosen);
+        let LearnedBoot { log, above } =
+            LearnedLog::boot(storage, format_args!("replica {}", id.0), first_unchosen);
         let floor = log.floor();
         let mut replica = Replica::from_boot(
             config.writer_mode,
@@ -915,7 +916,7 @@ impl ReplicaNode {
             !self
                 .pending_writes
                 .iter()
-                .any(|w| matches!(w, WriteOp::Acceptor(_))),
+                .any(|w| matches!(w, WriteOp::Acceptor(_) | WriteOp::AcceptorFloor(_))),
             "a replica never emits an acceptor write"
         );
         assert!(

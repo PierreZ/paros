@@ -18,13 +18,16 @@ fn keep_slot3_undecided(to: NodeId, m: &Message, isolate_node2: bool) -> bool {
 }
 
 /// Build a 3-node cluster with slots 0..=2 chosen everywhere, then reboot
-/// `victim` with the accepted records in `rotted` classified faulty (value
+/// `victim` with the votes and learned records in `rotted` classified faulty (value
 /// lost, identity kept).
 fn rebooted_with_rot(rotted: &[u64]) -> ColocatedNode {
     let nodes = cluster_with_three_chosen();
     let mut storage = MemStorage::from_node(&nodes[1]);
     for &slot in rotted {
+        // Both copies of the slot rot: a readable learned record heals the
+        // vote at boot.
         storage.rot(Slot(slot));
+        storage.rot_learned(Slot(slot));
     }
     ColocatedNode::new(&storage, Limits::DEFAULT)
 }
@@ -787,4 +790,81 @@ fn a_leadership_a_higher_ballot_passed_decides_no_repair() {
             .any(|(_, m)| matches!(m, Message::Accept { slot: Slot(0), .. })),
         "a passed leadership sends no repair Accept"
     );
+}
+
+/// A faulty vote inside the learned prefix is no hole of the chosen log:
+/// the replica reads the slot from its learned record, so the fold runs on
+/// and no catch-up is pulled. The boot writes the vote again from that
+/// record, at the ballot the disk kept.
+#[test]
+fn a_faulty_vote_inside_the_learned_prefix_heals_at_boot() {
+    let nodes = cluster_with_three_chosen();
+    let mut storage = MemStorage::from_node(&nodes[1]);
+    let lost = storage.rot(Slot(1));
+    let mut n = ColocatedNode::new(&storage, Limits::DEFAULT);
+    assert!(n.acceptor().faulty().is_empty(), "the vote healed");
+    assert_eq!(
+        n.acceptor().record(Slot(1)),
+        nodes[1].acceptor().record(Slot(1)),
+        "the healed vote is the vote the disk lost"
+    );
+    assert_eq!(n.acceptor().record(Slot(1)).map(|(b, _)| *b), Some(lost));
+    assert_eq!(n.replica().fold_hole(), None, "the fold runs to the end");
+    assert_eq!(n.replica().folded(), Slot(3));
+    assert_eq!(n.replica().journal(), nodes[0].replica().journal());
+    let writes = n.ready().writes().to_vec();
+    assert!(
+        writes.iter().any(|op| matches!(
+            op,
+            WriteOp::Acceptor(AcceptorWrite::AppendAccepted { slot: Slot(1), .. })
+        )),
+        "the boot writes the vote again"
+    );
+}
+
+/// A learn is a relaxed write, and the chosen index after it too. A crash
+/// that keeps the learned records and loses the chosen index boots a node
+/// that learns those records again: its walk passes them, and the first
+/// batch writes the chosen index back and no learned record. A crash that
+/// loses a learned suffix with the chosen index over it boots a node that
+/// lacks the slot until a later learn brings it.
+#[test]
+fn a_boot_learns_again_the_records_above_its_chosen_index() {
+    let nodes = cluster_with_three_chosen();
+    let mut kept = MemStorage::from_node(&nodes[1]);
+    kept.hard_state.chosen_index = Some(Slot(0));
+    let mut n = ColocatedNode::new(&kept, Limits::DEFAULT);
+    assert_eq!(n.replica().chosen_index(), Some(Slot(2)));
+    assert_eq!(n.replica().folded(), Slot(3));
+    assert_eq!(n.replica().journal(), nodes[0].replica().journal());
+    let writes = n.ready().writes().to_vec();
+    assert!(
+        writes.contains(&WriteOp::SetChosenIndex(Slot(2))),
+        "the first batch writes the chosen index back"
+    );
+    assert!(
+        !writes
+            .iter()
+            .any(|op| matches!(op, WriteOp::Learned { .. })),
+        "a record read back is not written again"
+    );
+
+    let mut lost = MemStorage::from_node(&nodes[1]);
+    lost.hard_state.chosen_index = Some(Slot(1));
+    lost.learned.remove(&Slot(2));
+    let mut m = ColocatedNode::new(&lost, Limits::DEFAULT);
+    assert_eq!(m.replica().chosen_index(), Some(Slot(1)));
+    assert!(!m.replica().is_chosen(Slot(2)));
+    let (ballot, command) = nodes[0]
+        .learned()
+        .records()
+        .get(&Slot(2))
+        .cloned()
+        .expect("chosen");
+    m.step(Message::CatchUpResponse {
+        from: NodeId(0),
+        entries: BTreeMap::from([(Slot(2), (ballot, command))]),
+    });
+    assert_eq!(m.replica().chosen_index(), Some(Slot(2)));
+    assert_eq!(m.replica().journal(), nodes[0].replica().journal());
 }

@@ -53,11 +53,16 @@ impl LearnedLog {
     /// If a retained slot below `first_unchosen` has no durable record,
     /// readable or faulty: the prefix a restart resumes from would have a
     /// silent hole. Or if the floor is above `first_unchosen`.
-    pub(crate) fn boot<S: Storage>(storage: &S, first_unchosen: Slot) -> LearnedBoot {
+    pub(crate) fn boot<S: Storage>(
+        storage: &S,
+        owner: impl core::fmt::Display,
+        first_unchosen: Slot,
+    ) -> LearnedBoot {
         let floor = storage.learned_first();
         assert!(
             floor <= first_unchosen,
-            "the durable floor never outruns the durable chosen index"
+            "{owner}: the durable floor never outruns the durable chosen index \
+             (learned floor {floor}, first unchosen slot {first_unchosen})"
         );
         let mut below = BTreeMap::new();
         let mut above = BTreeMap::new();
@@ -82,7 +87,9 @@ impl LearnedLog {
         for s in floor.0..first_unchosen.0 {
             assert!(
                 below.contains_key(&Slot(s)) || faulty.contains(&Slot(s)),
-                "every retained slot below the chosen prefix has a durable learned record"
+                "{owner}: every retained slot below the chosen prefix has a durable \
+                 learned record (slot {s}, learned floor {floor}, first unchosen slot \
+                 {first_unchosen})"
             );
         }
         let retained_bytes = below.values().map(|(_, command)| command.weight()).sum();

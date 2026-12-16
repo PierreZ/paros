@@ -24,8 +24,7 @@
 //! method of this role because the role that moves the floor emits the write
 //! that makes it durable. A learn reaches the acceptor only as a record of
 //! the chosen value (`Acceptor::learn_chosen`): the matchmaker GC fence
-//! counts a learned prefix as votes of `C_b` (`node/gc.rs`) until replicas
-//! carry that prefix (Matchmaker Paxos §3.5, scenario 3).
+//! counts a learned prefix as votes of `C_b` (`node/gc.rs`).
 //!
 //! It knows nothing about leadership, elections, replicas, matchmakers, the
 //! network, timers, randomness, or *why* a `Prepare` arrived — the

@@ -448,7 +448,7 @@ impl ColocatedNode {
             "the need is at or below the first unchosen slot"
         );
         assert!(
-            need >= self.acceptor.first_slot(),
+            need >= self.learned.floor(),
             "a node never misses a slot below its floor"
         );
         need

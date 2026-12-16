@@ -176,7 +176,7 @@ impl ColocatedNode {
             return;
         }
         let chosen = self.replica.chosen_index();
-        let floor = self.acceptor.first_slot();
+        let floor = self.learned.floor();
         for (slot, (ballot, command)) in entries {
             self.mark_chosen(slot, &command, ballot);
         }
@@ -186,7 +186,7 @@ impl ColocatedNode {
             "a replay never rewinds the prefix"
         );
         assert!(
-            self.acceptor.first_slot() >= floor,
+            self.learned.floor() >= floor,
             "a replay never lowers the floor"
         );
     }
@@ -231,8 +231,7 @@ impl ColocatedNode {
             point,
             state: sealed,
         });
-        // The acceptor floor follows the fold of this node's replica (#1791
-        // part 2 moves it to the floor point of `f + 1` replicas).
+        // The acceptor floor follows the fold of this node's replica.
         if point > self.acceptor.first_slot() {
             self.acceptor.raise_floor(point, &mut self.pending_writes);
         }

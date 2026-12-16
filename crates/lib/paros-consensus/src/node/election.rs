@@ -1068,9 +1068,9 @@ impl ColocatedNode {
         recovered: &BTreeMap<Slot, (Ballot, Command)>,
         blocked: &BTreeSet<Slot>,
     ) {
-        // A slot below the compaction floor is chosen and trimmed here
+        // A slot below the learned floor is chosen and trimmed here
         // (`Replica::is_chosen` is false there): nothing to heal.
-        let floor = self.acceptor.first_slot();
+        let floor = self.learned.floor();
         let prefix_heals: Vec<(Slot, Ballot, Command)> = recovered
             .range(floor..self.first_unchosen())
             .filter(|(slot, _)| !blocked.contains(slot) && !self.replica.is_chosen(**slot))

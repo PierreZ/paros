@@ -1165,11 +1165,10 @@ the code, and a preempted ballot only stops. The model has:
 - **Commit and catch-up.** The leader learns a slot at a Phase-2 quorum of its ballot
   (`node/learn.rs`). A node learns it from the leader's `Commit`, or catches up from any peer
   that learned it (`node/catch_up.rs`; the answer carries the peer's record of each slot).
-- **A learn is a record**: the node raises its promise to the ballot that chose
+- **A learn is a record** (`mark_chosen`): the node raises its promise to the ballot that chose
   the slot, and keeps the chosen value as its vote, unless it holds that value at a ballot at or
-  above. A promise raised past the ballot of a campaign of the node ends the campaign. This is
-  the rule of the code before #1791 (C5 code); the code now writes a learned log apart from the
-  votes and moves no promise, and `node/` checks it.
+  above. A promise raised past the ballot of a campaign of the node ends the campaign. The node
+  also writes the value to its learned log (`replica/learned.rs`).
 - **A restart that keeps only durable state**: the promise and the votes on disk, and a prefix
   of what the node learned. The code rebuilds the chosen prefix up to its chosen index, and a
   relaxed write of the chosen index (`MustSync::Relaxed`) can be lost, so the kept prefix can
@@ -1958,12 +1957,11 @@ The model has these rules of `paros-consensus`:
   configurations of the registered ballots below its own, from the GC watermark up. Phase 1
   needs a Phase-1 quorum of each configuration of `H_b` and of its own. Phase 2 uses its own
   configuration only.
-- **Learning writes a record**. A node that learns a slot
+- **Learning writes a record** (`mark_chosen` in `node/learn.rs`). A node that learns a slot
   records the chosen value as its accepted record, at the choosing ballot, and raises its
   promise to that ballot. A held record of the same value at a ballot at or above it stays. A
   catch-up copies the record of the peer. This is what lets a new member answer Phase 1 for
-  slots that it never voted. It is the rule of the code before #1791 (C5 code); `node/` checks
-  the code, where a learn writes a learned log and no vote.
+  slots that it never voted.
 - **The GC** (`node/gc.rs`, `Collector::covered`). The leader of ballot `b` raises the
   watermark of the matchmakers to `b`, and every later candidate forgets the configurations
   below `b`. The code raises it only once a Phase-2 quorum of `C_b` reports a chosen index at

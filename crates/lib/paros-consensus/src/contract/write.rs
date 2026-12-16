@@ -49,9 +49,11 @@ pub enum AcceptorWrite<V> {
 /// The variants map one-to-one onto the durable state:
 /// [`Acceptor`](WriteOp::Acceptor) carries the acceptor role's own two ops
 /// over this deployment's value ([`AcceptorWrite`]),
-/// [`SetChosenIndex`](WriteOp::SetChosenIndex)
-/// advances the contiguous commit index, and [`Truncate`](WriteOp::Truncate)
-/// drops the compacted log prefix.
+/// [`AcceptorFloor`](WriteOp::AcceptorFloor) raises the acceptor's floor,
+/// [`Learned`](WriteOp::Learned) writes a record of the replica's learned
+/// log, [`SetChosenIndex`](WriteOp::SetChosenIndex) advances the contiguous
+/// commit index, and [`Truncate`](WriteOp::Truncate) and
+/// [`TrimmedTo`](WriteOp::TrimmedTo) move the floor of the learned log.
 ///
 /// # Which role emits which op
 ///

@@ -105,8 +105,7 @@ impl ColocatedNode {
         // re-asserts "the durable promise dominates every accepted record".
         // The matchmaker GC fence needs this record: it counts the chosen
         // index of a Phase-2 quorum of `C_b` as votes a later Phase 1 of
-        // `C_b` finds (`node/gc.rs`). It goes when replicas carry the chosen
-        // prefix for GC (Matchmaker Paxos §3.5, scenario 3).
+        // `C_b` finds (`node/gc.rs`).
         self.acceptor
             .learn_chosen(slot, ballot, command, &mut self.pending_writes);
         // A live campaign's promise sits at its ballot

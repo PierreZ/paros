@@ -750,8 +750,7 @@ impl ColocatedNode {
         self.learned.drop_below(first);
         self.pending_writes
             .push(WriteOp::Truncate { first, sealed });
-        // The acceptor floor follows the fold of this node's replica (#1791
-        // part 2 moves it to the floor point of `f + 1` replicas).
+        // The acceptor floor follows the fold of this node's replica.
         if first > self.acceptor.first_slot() {
             self.acceptor.raise_floor(first, &mut self.pending_writes);
         }
@@ -1041,9 +1040,8 @@ impl ColocatedNode {
             );
             // A faulty **chosen** record leaves a hole in the servable log
             // (catch-up replay stops at it — per-slot attribution — and the
-            // journal fold stops at it, holding the walk; the fold's hole
-            // outlives the faulty mark when an election's re-proposal repaired
-            // the record without this node learning it chosen). Pull the decided range from peers so the record
+            // journal fold stops at it, holding the walk). Pull the decided
+            // range from peers so the record
             // itself heals; a peer that has it chosen serves it, one that
             // trimmed past it answers `TrimmedTo`, and this node's own next
             // election covers it either way (the campaign range starts at the
