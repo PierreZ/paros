@@ -240,10 +240,10 @@ fn a_learn_below_the_floor_is_a_programmer_error() {
     let _ = acceptor.learn_chosen(Slot(1), ballot(1), &command(1), &mut writes);
 }
 
-/// A learn holds the chosen command and never lowers a recorded ballot: a
-/// held record of the command at or above the choosing ballot stays with no
-/// write, a lower or foreign record is replaced at the choosing ballot, and
-/// the promise rises ahead of the record in the same batch.
+/// `prepare` at the role (#907 (core unit tests)): a higher ballot raises
+/// the promise with one write, the same ballot re-affirms it with none, a
+/// lower ballot is refused, and a range below the floor is refused without
+/// a move of the promise, whatever the ballot.
 #[test]
 fn prepare_raises_reaffirms_refuses_and_guards_the_floor() {
     let mut acceptor: Acceptor<Command> =

@@ -749,10 +749,9 @@ impl ColocatedNode {
         self.learned.drop_below(first);
         self.pending_writes
             .push(WriteOp::Truncate { first, sealed });
-        // The acceptor floor follows the fold of this node's replica.
-        if first > self.acceptor.first_slot() {
-            self.acceptor.raise_floor(first, &mut self.pending_writes);
-        }
+        // The acceptor floor follows the fold of this node's replica: it
+        // sits at the learned floor, below `first`.
+        self.acceptor.raise_floor(first, &mut self.pending_writes);
         self.proposer.rounds_mut().retain_from(first);
         // Postconditions: the floor strictly rose (the no-op path returned
         // above) and stayed clamped inside the chosen prefix.

@@ -231,10 +231,9 @@ impl ColocatedNode {
             point,
             state: sealed,
         });
-        // The acceptor floor follows the fold of this node's replica.
-        if point > self.acceptor.first_slot() {
-            self.acceptor.raise_floor(point, &mut self.pending_writes);
-        }
+        // The acceptor floor follows the fold of this node's replica: it
+        // sits at the learned floor, below the point.
+        self.acceptor.raise_floor(point, &mut self.pending_writes);
         // The jump answers every request open below the point.
         self.catch_up.answered();
         // A probe blocked below the point is resolved by the jump as well:

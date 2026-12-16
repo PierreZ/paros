@@ -1197,7 +1197,7 @@ The safety invariants are `Agreement` (one command for each slot), `LearnedChose
 learned was chosen), `OneProposal` (one proposal for each slot and ballot: a new leader
 allocates above each slot that its Phase 1 reported, so a fresh command never lands on a slot
 that its recovery proposes) and `LearnRecordsHeld` (a learned slot holds its record: the
-code's assertion "a chosen slot holds its authoritative accepted record"). The action property
+code's assertion "a chosen slot's accepted record carries the chosen command" in `node/learn.rs`). The action property
 `OwnRecords` says that a won campaign's frontier is past every vote that the owner's own promise
 reported: the candidate's records seed its tally (`open_phase1`), so a leader never allocates a
 fresh command at a slot where it holds a vote. The action property `RecordMoves` says that a

@@ -890,3 +890,33 @@ fn a_faulty_vote_above_a_gap_heals_at_boot() {
         nodes[1].acceptor().record(Slot(2))
     );
 }
+
+/// A faulty learned record above the durable chosen index is a record the
+/// crash may have lost: the boot treats the slot as not learned, and only a
+/// slot of the chosen prefix is a faulty hole.
+#[test]
+fn a_faulty_learned_record_above_the_chosen_index_is_not_learned() {
+    let nodes = cluster_with_three_chosen();
+    let mut storage = MemStorage::from_node(&nodes[1]);
+    storage.hard_state.chosen_index = Some(Slot(1));
+    storage.rot_learned(Slot(2));
+    let n = ColocatedNode::new(&storage, Limits::DEFAULT);
+    assert!(n.learned().faulty().is_empty(), "no hole above the prefix");
+    assert_eq!(n.replica().chosen_index(), Some(Slot(1)));
+    assert!(!n.replica().is_chosen(Slot(2)));
+    assert_eq!(n.replica().fold_hole(), None);
+}
+
+/// The view of the learned log: a chosen slot reads its learned record (the
+/// ballot that chose it and its command), apart from the vote.
+#[test]
+fn the_learned_record_of_a_chosen_slot_is_in_view() {
+    let nodes = cluster_with_three_chosen();
+    let (ballot, command) = nodes[1].learned_record(Slot(1)).expect("slot 1 is learned");
+    assert_eq!(
+        nodes[1].learned().records().get(&Slot(1)),
+        Some(&(ballot, command.clone()))
+    );
+    assert_eq!(nodes[1].chosen_at(Slot(1)), Some(command));
+    assert_eq!(nodes[1].learned_record(Slot(9)), None);
+}

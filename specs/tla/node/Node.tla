@@ -1167,7 +1167,10 @@ Next ==
   \/ \E n \in Acceptors, s \in Slots, v \in Values : Allocate(n, s, v)
   \/ \E a \in Acceptors, b \in Ballots, s \in Slots, v \in Values : Accept(a, b, s, v) \/ Record(a, b, s, v)
   \/ \E a \in Acceptors, s \in Slots, v \in Values : Learn(a, s, v)
-  \/ \E a \in Acceptors, upto \in 0..NS, lost \in SUBSET Slots : Restart(a, upto, lost)
+  \* `upto = 0` is the widest restart: it may lose any learned record. The
+  \* trace names the code's own `upto` (`NodeTrace.tla`).
+  \/ \E a \in Acceptors :
+       \E lost \in SUBSET {s \in Slots : learned[a][s] # None} : Restart(a, 0, lost)
   \/ \E n \in Acceptors : StepDown(n)
   \/ \E b \in Ballots, s \in Slots, p \in Proxies : Delegate(b, s, p)
   \/ \E p \in Proxies, b \in Ballots, s \in Slots, v \in Values : Fanout(p, b, s, v)
@@ -1448,5 +1451,6 @@ NoMovedLearn == ~\E n \in Acceptors, s \in Slots, b \in Ballots :
 NoNoopChosen == ~\E s \in Slots : Chosen(s, Noop)
 \* A proxy commits a round.
 NoProxyCommit == ~\E m \in msgs : m.type = "commit"
+NoFoldHole == \A n \in Acceptors : hole[n] = -1
 NoBlockedFill == ~\E s \in Slots, n \in Acceptors : Faulty(vote[n][s]) /\ IsChosen(s)
 =============================================================================

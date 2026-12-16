@@ -19,10 +19,12 @@ retire_faults    pass       ci
 floors_two       pass       ci
 #
 # The faulty records of CTRL, the tri-state tally and the repair probe
-# (three ballots for the pass, a promise in one page).
+# (three ballots for the pass, a promise in one page). `reach_rotlearned`:
+# a learned record of the prefix rots and the fold holds at it.
 faults_three     pass       ci
 tally_none       violation  ci
 reach_blocked    violation  ci
+reach_rotlearned violation  ci
 #
 # A promise in pages, two ballots on two nodes.
 paged_two        pass       ci

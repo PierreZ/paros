@@ -66,9 +66,13 @@ pub(crate) fn assert_learns_before_chosen_index(writes: &[WriteOp]) {
 /// A single semantic durable write the driver must apply to stable storage,
 /// **in order**, before sending the batch's messages. The writes of one
 /// batch ([`crate::Ready::writes`], [`crate::replica_node::ReplicaReady::writes`])
-/// are **atomic**: a crash keeps all of them or none of them, never a prefix. Only the relaxed
-/// [`Learned`](WriteOp::Learned) and [`SetChosenIndex`](WriteOp::SetChosenIndex)
-/// that no fsync covered yet may be lost, as a suffix ([`MustSync::Relaxed`]).
+/// are **atomic**: a crash keeps all of them or none of them, never a prefix,
+/// with one exception. The relaxed [`Learned`](WriteOp::Learned) and
+/// [`SetChosenIndex`](WriteOp::SetChosenIndex) ops that no fsync covered yet
+/// may be lost as a suffix of ops, inside a batch or across batches
+/// ([`MustSync::Relaxed`]); the core orders them so that such a loss never
+/// leaves a chosen index above a missing record
+/// (`assert_learns_before_chosen_index`).
 ///
 /// The variants map one-to-one onto the durable state:
 /// [`Acceptor`](WriteOp::Acceptor) carries the acceptor role's own two ops
