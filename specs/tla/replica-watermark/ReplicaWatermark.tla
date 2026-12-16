@@ -379,8 +379,9 @@ Commit(r) ==
   /\ UNCHANGED <<prom, vote, floor, rfloor, phase, from, next, blocked, faults, seen, restarts, msgs>>
   /\ Reports(r)
 
-\* The point the leader serves a `Recover` from: the point its campaigns ask
-\* from. Below it, a replica heals from a peer replica.
+\* The point the leader serves a `Recover` from: the newest point of `Keep`
+\* replicas, the highest point a campaign may ask from. Below it, a replica
+\* heals from a peer replica.
 RecoverPoint == Max(FromPoints)
 
 \* Replica r misses a slot below the allocator that a leader's beat

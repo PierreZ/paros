@@ -2149,8 +2149,8 @@ proof.
 
 The tally controls with three ballots (`ctrl_have`, `ctrl_plus_one`) stay in `truncation/`:
 the split of the roles does not change the tally. `replica-watermark/checks.txt` lists the
-safety checks, reaches and controls; `replica-watermark-live/checks.txt` lists the `EndsOnceCalm`
-checks and their controls on the same files.
+safety checks, the reaches, the controls, and `live` with its two controls;
+`replica-watermark-live/checks.txt` lists the four other `EndsOnceCalm` checks on the same files.
 
 ### `ctrl-grid/`: the CTRL tally on a grid and across configurations, the scrub and the repair, for #1263
 

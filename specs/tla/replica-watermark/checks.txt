@@ -55,11 +55,14 @@ report_before          violation  ci
 # Control: a replica floor goes one past the slot of the truncation; the log of `fold`.
 # Breaks `ReplicaFloorReleased`.
 fold_slot              violation  ci
-# Control: a replica jumps to the floor of an acceptor; `c1` too. Breaks
+# The rules with `c1` too: a replica jumps to the floor of a peer replica.
+trim                   pass       ci
+# Control: on the run of `trim`, a replica jumps to the floor of an acceptor. Breaks
 # `ReplicaFloorTruncated`.
 trim_acceptor          violation  ci
 # Control: Phase 1 ignores the acceptor floor; two ballots, one replica and no loss. Breaks
 # `NoFillChosen`: a campaign from below a floor fills a compacted slot with a `Noop`.
+# `Recoverable` is left out: without the guard it breaks first, by construction.
 floor_ignore           violation  ci
 # Control: Phase 1 ignores the acceptor floor; two ballots, one slot (two replicas, one
 # wipe). Breaks `Recoverable`.
