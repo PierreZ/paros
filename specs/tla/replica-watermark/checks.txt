@@ -31,8 +31,6 @@ losses                 pass       ci
 damage                 pass       ci
 # The rules on three replicas: the floor point is the best of the sets of two.
 losses_three           pass       ci
-# The rules on two ballots: one replica and no loss (`Keep = 1`).
-safety                 pass       ci
 # The rules with the journal fold: `c1` too, three slots, `trunc` up to position 1, one
 # replica and no loss.
 fold                   pass       ci
@@ -78,16 +76,6 @@ reach_block            violation  ci
 # Control: a faulty report counts as no vote. Breaks `NoFillChosen`.
 ctrl_none              violation  ci
 # Liveness (`LiveSpec`, no symmetry).
-# One TLC run for each line: <configuration> <expected result> <where it runs>
-#   expected: pass       TLC explores every state and finds no error
-#             violation  TLC must find that the invariant or the property of the file is false
-#   where:    ci         scripts/check-tla.sh runs it (CI's `tla` workflow)
-#             long       only `scripts/check-tla.sh --all` runs it
-#
-# The liveness checks of `replica-watermark/` (the files are links to that folder). The
-# default run: three acceptors on a majority, two replicas, `Keep = 2`, `Losses = 1`, no
-# symmetry. A comment says where a check differs.
-#
 # `EndsOnceCalm`: once the losses stop, the last ballot wins, closes its probe, and every
 # replica holds every slot below its allocator; two ballots, one slot, one wipe.
 live                   pass       ci
@@ -96,4 +84,5 @@ live                   pass       ci
 live_zero              violation  ci
 # Control: on the run of `live`, a refused candidate never asks again. Breaks `EndsOnceCalm`.
 live_noretry           violation  ci
-# More liveness checks are in `replica-watermark-live/`.
+# More liveness checks are in `replica-watermark-live/`, and the two-ballot safety check
+# `safety` is in `replica-watermark-ballots/`.

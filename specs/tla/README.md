@@ -196,7 +196,7 @@ multi-paxos)). The index of the models is #1020 (the models of the rework).
 | Truncation: the compaction floor as a fold of the journal, the trim-point jump, the retry of a laggard, the gap fill, and the faulty entries of CTRL with the repair probe, on plain Multi-Paxos | `acceptor/retention.rs`, `node/catch_up.rs`, `node/acceptor.rs`, `node.rs` (`compact`), `replica.rs` (`compaction_target`), `proposer.rs` (`slot_decidable`), `proposer/probe.rs` | `truncation/` | #1017 (truncation model), #1216 (truncation model, part 2), done |
 | Truncation across a reconfiguration onto empty stores: the GC of the old configuration only once a Phase-2 quorum of the new one holds the prefix up to the election fence, a new member that gets its floor from `TrimmedTo` or catches up | `node/gc.rs`, `collector.rs` (`covered`), `node/learn.rs` (`mark_chosen`), `node/reconfigure.rs` | `truncation-reconfig/` | #1218 (truncation model, part 3), done |
 | The retries of a write across a compaction: a compaction and a trim-point jump land on a floor that keeps the record each retry above it reads | `replica.rs` (`compaction_floor`, `kept_from`), `node.rs` (`compact`), `node/catch_up.rs` | `truncation-retries/` | #1565 (compact clamp), done |
-| Acceptors that only vote (Compartmentalized Paxos §3.1, §3.3): a `Commit` to the replicas only, the acceptor floor on the watermark of `f + 1` replicas, a campaign from a reported watermark, a replica that heals from the replicas | designed, not built (#1791 builds it in `acceptor/retention.rs`, `replica_node.rs`, `node/catch_up.rs`, `node/election.rs`, `node/recover.rs`) | `replica-watermark/`, `replica-watermark-live/` | #1786 (Compartmentalized C0e), done for one configuration on a majority (`losses_two_ballots` is a bounded run); the code is #1791; the GC fence on the replicas' watermark is #1781 (Matchmaker Paxos GC scenario 3), on top of the same report |
+| Acceptors that only vote (Compartmentalized Paxos §3.1, §3.3): a `Commit` to the replicas only, the acceptor floor on the watermark of `f + 1` replicas, a campaign from a reported watermark, a replica that heals from the replicas | designed, not built (#1791 builds it in `acceptor/retention.rs`, `replica_node.rs`, `node/catch_up.rs`, `node/election.rs`, `node/recover.rs`) | `replica-watermark/`, `replica-watermark-ballots/`, `replica-watermark-live/` | #1786 (Compartmentalized C0e), done for one configuration on a majority (`losses_two_ballots` is a bounded run); the code is #1791; the GC fence on the replicas' watermark is #1781 (Matchmaker Paxos GC scenario 3), on top of the same report |
 | CTRL on a grid: the tri-state tally on a grid and across the configurations of `H_b`, a scrub and a boot that give one faulty record, the repair of a chosen value in one write | `proposer.rs` (`slot_decidable`), `acceptor.rs`; the scrub and the repair are designed, not built | `ctrl-grid/`, `ctrl-grid-restart/`, `ctrl-grid-majority/` | #1263 (CTRL recovery in the journal), done |
 | CheckQuorum | `proposer/authority.rs`, `node/authority.rs` | `check-quorum/` | #1136 (rework 6.7), done |
 
@@ -2069,7 +2069,7 @@ shows.
 What is not in the model: a restart (the checks have `Restarts = 0`), two leaders, and two retries of one write.
 
 
-### `replica-watermark/` and `replica-watermark-live/`: acceptors that only vote, for #1786 (Compartmentalized C0e)
+### `replica-watermark/`, `replica-watermark-ballots/` and `replica-watermark-live/`: acceptors that only vote, for #1786 (Compartmentalized C0e)
 
 The model is `truncation/` with the roles of Compartmentalized Paxos split (§3.1, §3.3): the
 acceptors vote, and the replicas learn the chosen log. Compartmentalized Paxos has one
@@ -2150,7 +2150,9 @@ proof.
 The tally controls with three ballots (`ctrl_have`, `ctrl_plus_one`) stay in `truncation/`:
 the split of the roles does not change the tally. `replica-watermark/checks.txt` lists the
 safety checks, the reaches, the controls, and `live` with its two controls;
-`replica-watermark-live/checks.txt` lists the four other `EndsOnceCalm` checks on the same files.
+`replica-watermark-live/checks.txt` lists the four other `EndsOnceCalm` checks, and
+`replica-watermark-ballots/checks.txt` the two-ballot `safety` check, on the same files (each folder
+stays under the CI time of one folder).
 
 ### `ctrl-grid/`: the CTRL tally on a grid and across configurations, the scrub and the repair, for #1263
 
