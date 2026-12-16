@@ -627,12 +627,12 @@ fn deployed_grid_node(id: u64) -> ColocatedNode {
 ///
 /// - Node 2 leads `b1` under the full `2 × 2` grid `G`; one write is chosen
 ///   everywhere, and a reader at node 0's address reads on `(G, b1)`.
-/// - Node 2 reconfigures to `H = {1, 2, 3, 4}` at `b2`. Only nodes 3 and 4
-///   get the `Prepare`: node 2 does not lead, because no acceptor of the row
-///   `{0, 1}` of `G` promised `b2`.
-/// - Once node 1 promises, node 2 leads, `W` is chosen without nodes 0 and
-///   1, and the answer of node 1 to the reader's round over `{0, 1}` names
-///   `b2` and ends it. No read is served below `W`.
+/// - Node 2 moves to `H = {1, 2, 3, 4}` at `b2`. Only nodes 3 and 4 get the
+///   fence `Prepare`: node 2 leads `b2`, but decides nothing there yet,
+///   because no acceptor of the row `{0, 1}` of `G` promised `b2`.
+/// - Once node 1 promises, the fence is covered, `W` is chosen without
+///   nodes 0 and 1, and the answer of node 1 to the reader's round over
+///   `{0, 1}` names `b2` and ends it. No read is served below `W`.
 #[test]
 fn a_phase1_seals_each_row_of_an_old_full_grid() {
     let mut nodes: Vec<ColocatedNode> = (0..5).map(deployed_grid_node).collect();
@@ -679,16 +679,28 @@ fn a_phase1_seals_each_row_of_an_old_full_grid() {
         .filter(|(to, m)| *to == NodeId(1) && matches!(m, Message::Prepare { .. }))
         .cloned()
         .collect();
-    assert_eq!(to_node_1.len(), 1, "the Prepare of b2 reaches for node 1");
+    assert_eq!(
+        to_node_1.len(),
+        1,
+        "the fence Prepare of b2 reaches for node 1"
+    );
     deliver_filtered(&mut nodes, prepares, |to, _| {
         to == NodeId(2) || to == NodeId(3) || to == NodeId(4)
     });
+    // A move keeps the leadership, and its fence Phase 1 holds every
+    // decision at `b2` until each row of `G` promised.
+    assert!(nodes[2].is_leader());
+    assert_eq!(nodes[2].ballot(), b2);
     assert!(
-        !nodes[2].is_leader(),
-        "the row {{0, 1}} of G heard nothing of b2: the Phase 1 of b2 is not sealed"
+        nodes[2].proposer().fence().is_some(),
+        "the row {{0, 1}} of G heard nothing of b2: the fence of b2 is not sealed"
     );
     deliver_filtered(&mut nodes, to_node_1, |to, _| to != NodeId(0));
-    assert!(nodes[2].is_leader(), "a sealed Phase 1 wins");
+    assert!(
+        nodes[2].proposer().fence().is_none(),
+        "a sealed fence is covered"
+    );
+    assert!(nodes[2].is_leader());
     assert_eq!(nodes[2].ballot(), b2);
 
     let _ = nodes[2].propose_entry(entry(1, 2, 2));

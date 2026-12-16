@@ -95,6 +95,11 @@
 (*               configuration that a move left behind: no instance of     *)
 (*               this model that ends within the time of a CI job reaches  *)
 (*               it, so `reads/` checks the rule (`ack_no_ballot`).        *)
+(*   Hold        "decide": no slot is learned at a ballot of a move before *)
+(*               its fence Phase 1 is covered (the decision hold of        *)
+(*               `proposer/fence.rs`). "none": a control.                  *)
+(* `Moves`: TRUE when a leader may move to the next ballot, if it owns it,  *)
+(* with no Phase 1 (MMP §4.4, #1780 (Phase 1 bypassing)).                  *)
 (* The rules of a proxy (`proxy-leader/` has the same controls):           *)
 (*   Judge       "carried": a proxy decides a round over the configuration *)
 (*               of the round's ballot, which its delegation carried.      *)
@@ -122,7 +127,7 @@ CONSTANTS Acceptors, Learners, Commands, Noop, NB, NS, Owner,
           Alloc, Pick, Phase1, MatchCheck, Gone, Gc, Retire,
           FloorGuard, Release, TrimPoint, Watermark, Tally, RecordAt,
           ReadCount, Fence,
-          Judge, Count
+          Judge, Count, Moves, Hold
 
 Ballots == 1..NB
 Slots == 0..(NS - 1)
@@ -171,7 +176,7 @@ VARIABLES
   prom,     \* node: its promise
   vote,     \* node: its record of each slot
   learned,  \* node: the value it learned at each slot
-  phase,    \* ballot: "idle", "p1", "p2" (won) or "dead"
+  phase,    \* ballot: "idle", "p1", "fence" (a move), "p2" (won) or "dead"
   front,    \* ballot: the frontier its Phase 1 derived
   won,      \* the ballots whose Phase 1 won
   msgs,     \* every message sent: 1a, 1b, 2a, 2b, ga, gb, del, commit
@@ -222,7 +227,7 @@ TypeOK ==
   /\ prom \in [Acceptors -> 0..NB]
   /\ vote \in [Acceptors -> [Slots -> Vote]]
   /\ learned \in [Acceptors -> [Slots -> Values \cup {None}]]
-  /\ phase \in [Ballots -> {"idle", "p1", "p2", "dead"}]
+  /\ phase \in [Ballots -> {"idle", "p1", "fence", "p2", "dead"}]
   /\ front \in [Ballots -> 0..NS]
   /\ won \subseteq Ballots
   /\ restarts \in 0..Restarts
@@ -528,6 +533,79 @@ Win(b) ==
   /\ leads' = [leads EXCEPT ![Owner[b]] = b]
   /\ UNCHANGED <<prom, vote, learned, restarts, proxyVars, mmVars, floorVars, repVars, readVars>>
 
+\* The promises of ballot b: a 1b, or a 2b, since an acceptor that voted at
+\* b promised it (`on_accept`).
+PromisedAt(b) ==
+  {m.acc : m \in {n \in msgs : n.type \in {"1b", "2b"} /\ n.bal = b}}
+
+\* A move (MMP §3.6 and §4.4, `ColocatedNode::bypass_phase1`): node o leads
+\* ballot b - 1, owns b too, and no ballot lies between them. Its
+\* leadership is settled: the fence Phase 1 of its last move is covered.
+\* It closes the matchmaking of b on a matchmaker quorum, as `Prepare`
+\* does, and leads b with no Phase 1: the Phase 1 of b - 1 reported every
+\* vote below it, and b - 1 voted only what o proposed. Each slot o voted
+\* at b - 1 and did not learn is proposed again at b with the same value
+\* (the carry), and its own vote moves to b. The fence Phase 1 asks each
+\* configuration of `H_b` to promise b, from the frontier. A slot that o
+\* knows chosen (K) has no open round any more: it is not carried, whether
+\* or not o learned it in order yet. The open rounds of o are its own votes
+\* at b - 1: a leader records each round it opens, inside or outside the
+\* configuration of its ballot (`OwnRecorded`), and its promise is b - 1.
+MoveKnown(b, K) ==
+  LET o == Owner[b]
+      f == nxt[o]
+      carried == {s \in Slots : vote[o][s].bal = b - 1 /\ learned[o][s] = None /\ s >= floor[o]}
+                   \ K
+  IN /\ Moves
+     /\ Matchmaking
+     /\ b > 1
+     /\ Owner[b - 1] = o
+     /\ Live(o)
+     /\ leads[o] = b - 1
+     /\ prom[o] = b - 1
+     /\ phase[b - 1] = "p2"
+     /\ \E S \in SUBSET answers[b] :
+          /\ {r.mm : r \in S} \in MQuorums
+          /\ \E w \in Watermarks(S, b) : hist' = [hist EXCEPT ![b] = UnionAt(S, w)]
+     /\ matched' = [matched EXCEPT ![b] = TRUE]
+     /\ phase' = [phase EXCEPT ![b] = "fence"]
+     /\ prom' = [prom EXCEPT ![o] = b]
+     /\ vote' = [vote EXCEPT ![o] = [s \in Slots |-> IF s \in carried
+                                                  THEN [bal |-> b, val |-> @[s].val] ELSE @[s]]]
+     /\ msgs' = msgs \cup {[type |-> "1a", bal |-> b, from |-> f], PromiseMsg(o, b, f)}
+                     \cup {[type |-> "2a", bal |-> b, slot |-> s, val |-> vote[o][s].val] :
+                             s \in carried}
+                     \cup {[type |-> "2b", acc |-> o, bal |-> b, slot |-> s, val |-> vote[o][s].val] :
+                             s \in carried}
+     /\ front' = [front EXCEPT ![b] = f]
+     /\ won' = won \cup {b}
+     /\ leads' = [leads EXCEPT ![o] = b]
+     /\ UNCHANGED <<learned, restarts, nxt, proxyVars, cfg, reg, wm, answers, retired, floorVars,
+                    repVars, readVars>>
+
+\* The fence of ballot c is met: c is no move with an open fence, or a
+\* Phase-1 quorum of each configuration of `H_c` but `C_c` promised a
+\* ballot w above c (the Phase 1 of a later campaign), which a read on an
+\* old basis meets as it meets the fence.
+FenceMet(c) ==
+  \/ phase[c] # "fence"
+  \/ \E w \in Ballots :
+       /\ w > c
+       /\ \A x \in hist[c] \ {cfg[c]} : \E Q \in P1Quorums(x) : Q \subseteq PromisedAt(w)
+
+\* A move, with any set of slots that its leader knows chosen.
+MoveOn(b) ==
+  \E K \in SUBSET {s \in Slots : IsChosen(s) /\ learned[Owner[b]][s] = None} : MoveKnown(b, K)
+
+\* The fence Phase 1 of the move to b is covered: a Phase-1 quorum of each
+\* configuration of `H_b` but `C_b` promised b. The decision hold ends.
+Cover(b) ==
+  /\ phase[b] = "fence"
+  /\ \A c \in hist[b] \ {cfg[b]} : \E Q \in P1Quorums(c) : Q \subseteq PromisedAt(b)
+  /\ phase' = [phase EXCEPT ![b] = "p2"]
+  /\ UNCHANGED <<prom, vote, learned, front, won, msgs, restarts, leadVars, proxyVars, mmVars,
+                 floorVars, repVars, readVars>>
+
 -----------------------------------------------------------------------------
 (* Phase 2 *)
 
@@ -622,12 +700,14 @@ Record(n, b, s, v) ==
 \* Phase-2 quorum chose v at, above its prefix (the proposer's own tally). A slot below its
 \* floor is not learned. It holds v as its record already: the record of a
 \* learn reaches the disk in the same batch, before the learn
-\* (`mark_chosen`).
+\* (`mark_chosen`). With `Hold = "decide"`, v is chosen at a ballot whose
+\* fence is met (the decision hold of a move).
 Learn(n, s, v) ==
   /\ n \in Learners
   /\ Live(n)
   \* Each test is a value, so TLC does not branch on its witnesses.
   /\ Chosen(s, v) = TRUE
+  /\ Hold = "decide" => \E c \in Ballots : ChosenAt(c, s, v) /\ FenceMet(c)
   /\ vote[n][s].val = v
   /\ learned' = [learned EXCEPT ![n][s] = v]
   /\ UNCHANGED <<prom, vote, phase, front, won, msgs, restarts, leadVars, proxyVars, mmVars,
@@ -696,6 +776,7 @@ Exercises(n) == leads[n] # 0 /\ prom[n] = leads[n]
 \* below the frontier of its Phase 1.
 GcAsk(b) ==
   /\ Led(b)
+  /\ phase[b] # "fence"
   /\ Gc = "learned" =>
        \E Q \in P2Quorums(cfg[b]) : \A a \in Q, s \in Slots : s < front[b] => Holds(a, s)
   /\ msgs' = msgs \cup {[type |-> "ga", bal |-> b]}
@@ -746,9 +827,11 @@ Direct(b, s, v) ==
 \* `Accept` with `reply_to = Party::Proxy`). A driver may name any proxy.
 \* A delegation of a ballot whose leader stepped down needs no rule here: a
 \* proxy judges a round by its ballot, so only the trace binding asks for
-\* the leader.
+\* the leader. A round of a move whose fence is open is never delegated: a
+\* proxy does not hold its decision (`proxy_for`).
 Delegate(b, s, p) ==
   /\ Proposed(b, s) # None
+  /\ phase[b] # "fence"
   /\ msgs' = msgs \cup
        {[type |-> "del", bal |-> b, slot |-> s, val |-> Proposed(b, s), proxy |-> p]}
   /\ UNCHANGED <<prom, vote, learned, phase, front, won, restarts, leadVars, proxyVars, mmVars,
@@ -1058,7 +1141,7 @@ Applied(s) ==
 Next ==
   \/ Matchmaking /\ \E b \in Ballots, c \in Configs : Select(b, c)
   \/ \E m \in Matchmakers, b \in Ballots : Register(m, b) \/ GcAck(m, b)
-  \/ \E b \in Ballots : Prepare(b) \/ Win(b)
+  \/ \E b \in Ballots : Prepare(b) \/ Win(b) \/ MoveOn(b) \/ Cover(b)
   \/ Matchmaking /\ \E b \in Ballots : GcAsk(b)
   \/ \E a \in Acceptors, b \in Ballots, lo \in 0..NS, hi \in 0..NS : Page(a, b, lo, hi)
   \/ \E b \in Ballots, s \in Slots, v \in Values : Probe(b, s, v)
@@ -1333,6 +1416,15 @@ NoRecordAbove == ~\E n \in Acceptors, s \in Slots :
                    /\ \A m \in msgs : ~(m.type = "2b" /\ m.acc = n /\ m.slot = s /\ m.bal = vote[n][s].bal)
 NoServe == \A c \in Ctxs : rds[c].state # "done"
 NoRetire == retired = {}
+\* A leader moves to its next ballot (`MoveOn`).
+NoMove == \A b \in Ballots : phase[b] # "fence"
+\* A value chosen at a ballot of a move is learned once its fence is covered.
+NoMovedLearn == ~\E n \in Acceptors, s \in Slots, b \in Ballots :
+                   /\ learned[n][s] # None
+                   /\ ChosenAt(b, s, learned[n][s])
+                   /\ [type |-> "1a", bal |-> b, from |-> front[b]] \in msgs
+                   /\ b > 1 /\ Owner[b - 1] = Owner[b] /\ b - 1 \in won
+                   /\ ~\E c \in Ballots : c < b /\ ChosenAt(c, s, learned[n][s])
 NoNoopChosen == ~\E s \in Slots : Chosen(s, Noop)
 \* A proxy commits a round.
 NoProxyCommit == ~\E m \in msgs : m.type = "commit"

@@ -321,8 +321,21 @@ where
             .iter()
             .map(|config| shard::hosts(self.config, config.members(), &host))
             .collect();
-        let prior = priors.pop();
-        let now = shard::hosts(self.config, self.core.acceptors().members(), &host);
+        let mut prior = priors.pop();
+        let mut now = shard::hosts(self.config, self.core.acceptors().members(), &host);
+        if let Some(moving) = self.core.matchmaking_role() {
+            // A leader that moves to the next step of its ballot (MMP §4.4)
+            // leads on the configuration in force while it registers its
+            // target: the target is the next configuration, as for a
+            // campaign that reconfigures ([`Self::declare_reconfiguration`]).
+            priors.extend(prior.take());
+            prior = Some(now);
+            now = shard::hosts(self.config, moving.config().members(), &host);
+            probe!(
+                reachable,
+                "paros-journal: a moving leader declares its target"
+            );
+        }
         let view = (priors, prior, now);
         if !always
             && self.declared.as_ref() == Some(&view)
@@ -543,6 +556,7 @@ where
                 | ReconfigureRefusal::NoMatchmakers => ChangeRefusal::UnknownMember,
                 ReconfigureRefusal::Unproven => ChangeRefusal::Unproven,
                 ReconfigureRefusal::RoundExhausted => ChangeRefusal::RoundExhausted,
+                ReconfigureRefusal::Moving => ChangeRefusal::Moving,
             }),
         }
     }

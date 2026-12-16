@@ -495,6 +495,7 @@ fn a_message_in_the_nodes_own_name_is_dropped() {
             crate::types::Ballot {
                 round: ballot.round + 1,
                 node: NodeId(0),
+                step: 0,
             },
         ),
         promise(0, ballot).next(Some(Slot(1))),

@@ -1626,6 +1626,7 @@ impl Cluster {
             matchmaking: traced.matchmaking,
             gc: traced.gc,
             basis,
+            fenced: traced.seen.fenced,
         });
         for event in events {
             cx.record(event);
@@ -2727,6 +2728,8 @@ struct Seen {
     /// The configurations of an open campaign (`H_b`), that a `Prepare`
     /// of the batch opens Phase 1 over.
     prior: Vec<Vec<NodeId>>,
+    /// Whether a leader's move holds an open fence Phase 1.
+    fenced: bool,
     set: Option<paros_consensus::membership::MatchmakerSet>,
 }
 
@@ -2749,6 +2752,7 @@ impl Seen {
             leading,
             known,
             prior,
+            fenced: node.proposer().fence().is_some(),
             set: node.matchmaker_set().cloned(),
         }
     }

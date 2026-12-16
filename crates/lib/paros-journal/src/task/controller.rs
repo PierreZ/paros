@@ -766,6 +766,7 @@ mod tests {
         left.named = Ballot {
             round: 3,
             node: NodeId(1),
+            step: 0,
         };
         take(&mut controller, Packet::Feedback(Feedback::Node(left)));
         assert_eq!(controller.spare_nodes(), [NodeId(5)]);

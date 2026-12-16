@@ -570,13 +570,16 @@ impl ColocatedNode {
 
     /// Whether the leadership is **settled**: no Phase-1-shaped work is
     /// open on the proposer, neither an election recovery nor a CTRL repair
-    /// probe. Both tallies were reported by a Phase-1 quorum and re-propose
-    /// or decide on its strength, so only a settled leadership sets a GC
-    /// floor and fills up to a vote watermark, and a
+    /// probe, nor the fence Phase 1 of a move. The first two tallies were
+    /// reported by a Phase-1 quorum and re-propose or decide on its
+    /// strength, so only a settled leadership sets a GC floor and fills up
+    /// to a vote watermark, and a
     /// removed leader resigns only once settled. Always true on a node that
     /// does not lead: Phase-1-shaped work dies with the leadership
     /// (`assert_leadership_state_invariants`).
     pub(super) fn leadership_settled(&self) -> bool {
-        self.proposer.recovery().is_none() && self.proposer.probe().is_none()
+        self.proposer.recovery().is_none()
+            && self.proposer.probe().is_none()
+            && self.proposer.fence().is_none()
     }
 }

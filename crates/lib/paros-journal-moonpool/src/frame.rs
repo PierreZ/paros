@@ -240,6 +240,7 @@ mod tests {
         Ballot {
             round: u64::MAX,
             node: NodeId(u64::MAX),
+            step: 0,
         }
     }
 
@@ -335,6 +336,7 @@ mod tests {
                 let at = Ballot {
                     round: u64::MAX - i as u64,
                     node: NodeId(u64::MAX),
+                    step: 0,
                 };
                 let registration = Registration {
                     config: whole.clone(),

@@ -44,7 +44,6 @@ trim_any         violation  ci
 replica_nb1      pass       ci
 read_one         violation  ci
 reach_serve      violation  ci
-reads_watermark  violation  ci
 # The rounds of a proxy leader: a delegation, the fan-out, the `Commit`, a
 # crash. Each control breaks one rule of `proxy-leader/` and a proxy commits
 # a value that is not chosen: one vote short of a quorum; over the

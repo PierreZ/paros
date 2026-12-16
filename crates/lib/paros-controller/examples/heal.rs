@@ -52,10 +52,12 @@ const POLICY: Policy = Policy {
 const LEADS: Ballot = Ballot {
     round: 5,
     node: NodeId(1),
+    step: 0,
 };
 const SINCE: Ballot = Ballot {
     round: 4,
     node: NodeId(1),
+    step: 0,
 };
 
 fn majority(members: &[u64]) -> AcceptorConfig {
@@ -171,6 +173,7 @@ fn main() {
     let bound = Ballot {
         round: 6,
         node: NodeId(1),
+        step: 0,
     };
     let floor = bound;
     view.observe_node(NodeFeedback {

@@ -159,6 +159,18 @@ pub enum ClusterEvent {
         frontier: Slot,
         known: Vec<(Slot, Cmd)>,
     },
+    /// The leader of the ballot before `ballot` moved to it with no Phase 1
+    /// (`MoveOn`, MMP §4.4): its fence Phase 1 asks from `frontier`, its
+    /// allocator frontier at the switch. `known`: the slots below the
+    /// frontier that the leader knows chosen, which it does not carry.
+    Move {
+        ballot: Ballot,
+        frontier: Slot,
+        known: Vec<(Slot, Cmd)>,
+    },
+    /// The fence Phase 1 of the move to `ballot` is covered (`Cover`): its
+    /// decision hold ends.
+    Cover { ballot: Ballot },
     /// Node `by`, a leader of `ballot`, sent the first `Accept` of `slot`
     /// (`Allocate`, or a slot of the recovery that `Win`
     /// opened).
@@ -398,6 +410,8 @@ pub(super) struct Batch<'a> {
     /// The node's read basis after the batch, on a deployment with
     /// matchmakers: its ballot and its fence.
     pub(super) basis: Option<(Ballot, Option<Slot>)>,
+    /// Whether the node holds an open fence Phase 1 after the batch.
+    pub(super) fenced: bool,
 }
 
 /// The mirror of what the tracer recorded. See the module documentation.
@@ -441,6 +455,8 @@ pub(super) struct Tracer {
     pages: faults::Pages,
     /// The fold hole of each node, as the tracer recorded it.
     holes: BTreeMap<NodeId, Slot>,
+    /// The ballot of each node's move whose fence is open.
+    fences: BTreeMap<NodeId, Ballot>,
 }
 
 impl Tracer {
@@ -544,8 +560,36 @@ impl Tracer {
         if let Some(&led) = self.leads.get(&id)
             && now != Some(led)
         {
+            if let Some((ballot, frontier)) = batch.leading
+                && ballot == led.next_step()
+            {
+                // A move: the leadership goes on at the next step, and the
+                // fence `Prepare` of the batch is part of it.
+                self.leads.insert(id, ballot);
+                assert!(self.won.insert(ballot), "a ballot is won once");
+                self.prepared.insert(ballot);
+                events.push(ClusterEvent::Move {
+                    ballot,
+                    frontier,
+                    known: batch.known.clone(),
+                });
+                if batch.fenced {
+                    self.fences.insert(id, ballot);
+                } else {
+                    events.push(ClusterEvent::Cover { ballot });
+                }
+                return;
+            }
             self.leads.remove(&id);
+            self.fences.remove(&id);
             events.push(ClusterEvent::StepDown { node: id });
+        }
+        if let Some(&fenced) = self.fences.get(&id)
+            && now == Some(fenced)
+            && !batch.fenced
+        {
+            self.fences.remove(&id);
+            events.push(ClusterEvent::Cover { ballot: fenced });
         }
         let Some((ballot, frontier)) = batch.leading else {
             return;
@@ -571,6 +615,7 @@ impl Tracer {
         faulty: &[(Slot, Ballot)],
     ) -> Vec<ClusterEvent> {
         let led = self.leads.remove(&id);
+        self.fences.remove(&id);
         self.basis.remove(&id);
         self.holes.remove(&id);
         let mut events = vec![ClusterEvent::Restart {
@@ -839,8 +884,10 @@ impl Spec {
         // `ColocatedNode`.
         // A node that jumps to a trim point learns from it on, so a spec
         // that dropped the jump would refuse its next learn.
-        let node = matches!(event, ClusterEvent::StepDown { .. })
-            || proxy_leader::keeps(event)
+        let node = matches!(
+            event,
+            ClusterEvent::StepDown { .. } | ClusterEvent::Move { .. } | ClusterEvent::Cover { .. }
+        ) || proxy_leader::keeps(event)
             || truncation::keeps(event);
         match self {
             Self::MultiPaxos | Self::ProxyLeader => node || multi_paxos::keeps(event),
@@ -972,6 +1019,7 @@ mod tests {
         Ballot {
             round,
             node: NodeId(id),
+            step: 0,
         }
     }
 
@@ -1006,6 +1054,7 @@ mod tests {
             learned: Vec::new(),
             known: Vec::new(),
             prior: Vec::new(),
+            fenced: false,
             matchmaking: &[],
             gc: &[],
             basis: None,
@@ -1025,6 +1074,7 @@ mod tests {
             learned: vec![(Slot(1), Cmd::Noop)],
             known: Vec::new(),
             prior: Vec::new(),
+            fenced: false,
             matchmaking: &[],
             gc: &[],
             basis: None,
@@ -1051,6 +1101,7 @@ mod tests {
             learned: Vec::new(),
             known: Vec::new(),
             prior: Vec::new(),
+            fenced: false,
             matchmaking: &[],
             gc: &[],
             basis: None,

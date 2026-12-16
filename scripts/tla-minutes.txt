@@ -32,7 +32,8 @@ handover-scalars 1
 matchmaker 6.5
 multi-paxos 20
 node 22
-node-more 6
+node-more 14
+node-move 17
 owner-config 4
 proxy-leader 3.9
 read-replica 2
@@ -45,3 +46,4 @@ stranded 0.5
 truncation 8.5
 truncation-reconfig 15
 truncation-retries 1
+zero-stall 13

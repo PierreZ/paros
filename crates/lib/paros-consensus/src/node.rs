@@ -388,6 +388,11 @@ pub struct ColocatedNode {
     /// Ticks since the last leader contact (reset on `Prepare`/`Accept`/
     /// `Heartbeat`/`Commit` at a ballot `>=` ours, and on becoming Leader).
     election_elapsed: u64,
+    /// Ticks since a leader opened its move (MMP §4.4) while the move is
+    /// still open: its matchmaking, or its fence Phase 1. A move open for
+    /// an election timeout ends the leadership, so a fresh campaign runs
+    /// with a full Phase 1 (`tick`).
+    move_elapsed: u64,
     /// The chosen index of this node's last beat-triggered pull, and how
     /// many beats in a row pulled from it with no progress
     /// ([`PULL_FALLBACK_BEATS`]). `0` beats is a fresh pull.
@@ -819,6 +824,7 @@ impl ColocatedNode {
             self.broadcast_heartbeat();
             self.assert_invariants();
             self.tick_check_quorum();
+            self.tick_move();
             // A leader its own reconfiguration removed from the acceptor set
             // (#122): it drives the change to completion — its inherited
             // rounds decided, its recovery and repair closed — and then

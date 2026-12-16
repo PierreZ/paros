@@ -83,9 +83,9 @@ impl ColocatedNode {
     /// explicit choice, or the core's own pick for this ballot
     /// ([`AcceptorConfig::proxy_of`](crate::membership::AcceptorConfig::proxy_of));
     /// `None` runs the round colocated (always the answer on a deployment
-    /// without proxies — the `None` arm — and for a round below the leader's
-    /// first unchosen slot, whatever proxy of the deployment the driver
-    /// named).
+    /// without proxies — the `None` arm — and, whatever proxy of the
+    /// deployment the driver named, for a round under an open fence and for
+    /// a round below the leader's first unchosen slot).
     ///
     /// # Panics
     ///
@@ -100,6 +100,17 @@ impl ColocatedNode {
         }
         if count == 0 {
             // A deployment without proxies runs every round colocated (#269).
+            return None;
+        }
+        if delegation != Delegation::Colocated && self.proposer.fence().is_some() {
+            // A move's fence Phase 1 is open: the leader holds the decision
+            // of each round until the fence is covered (`try_decide`). A
+            // proxy would decide the round on its own tally and pass the
+            // hold, so the round runs colocated.
+            probe!(
+                reachable,
+                "phase2: a round under an open fence runs colocated"
+            );
             return None;
         }
         if delegation != Delegation::Colocated && slot < self.first_unchosen() {
@@ -409,6 +420,16 @@ impl ColocatedNode {
         else {
             return;
         };
+        // The decision hold of a move: no slot is decided at the new step
+        // before its fence Phase 1 is covered (`proposer/fence.rs`). The
+        // round stays open with its votes, and the fence decides it.
+        if self.proposer.fence().is_some() {
+            probe!(
+                reachable,
+                "reconfigure: a move holds a decided slot for its fence"
+            );
+            return;
+        }
         // Decision provenance: only this leadership's own tally decides, at
         // its own ballot.
         assert!(

@@ -304,9 +304,10 @@ impl Answer {
 }
 
 /// A configuration of the journal, as the leader reports it: the opaque
-/// tag that it is bound to (a ballot), and its nodes.
+/// tag that it is bound to (a ballot: its round, node and step), and its
+/// nodes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct ConfigTag(pub u64, pub u64);
+pub struct ConfigTag(pub u64, pub u64, pub u64);
 
 /// A call of the operator that changes the members of the journal or its
 /// matchmakers. The nodes and the matchmakers are named by their task in

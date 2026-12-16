@@ -53,6 +53,7 @@ RunPaged == \E i \in Events("promise") : "upto" \in DOMAIN Trace[i]
 RunFloors == Events("compact") \cup Events("trim") \cup Events("fold") # {}
 RunCrashes == Cardinality(Events("crash"))
 RunStepDowns == Events("stepdown") # {}
+RunMoves == Events("move") # {}
 RunMaxPos ==
   LET P == {Trace[i].high : i \in Events("fold")} \cup {Trace[i].first : i \in Events("fold")}
   IN IF P = {} THEN 0 ELSE Max(P)
@@ -144,6 +145,16 @@ TPrepare ==
        /\ e.hist \subseteq hist'[e.bal]
        /\ \A c \in hist'[e.bal] \ e.hist : AbandonedIn(e.bal, c, msgs')
 
+\* A move of a leader to the next ballot it owns, with the frontier its
+\* fence Phase 1 asks from. The model takes `H_b` from the matchmaker
+\* answers, as the code does; a `cover` judges it. `known`: the slots the
+\* leader knows chosen below its frontier, whose rounds it closed.
+TMove ==
+  /\ e.event = "move" /\ IsBallot /\ Has("front") /\ Has("known")
+  /\ (\A k \in e.known : k.slot \in Slots /\ k.val \in Values /\ Chosen(k.slot, k.val)) = TRUE
+  /\ MoveKnown(e.bal, {k.slot : k \in e.known})
+  /\ front'[e.bal] = e.front
+
 TPropose ==
   /\ e.event = "propose" /\ IsBallot /\ IsSlot /\ IsValue /\ IsNode("by")
   /\ ~TracedBefore("propose", {"bal", "slot"})
@@ -217,6 +228,8 @@ Step ==
   \/ TPrepare
   \/ TPromise
   \/ TWin
+  \/ TMove
+  \/ e.event = "cover" /\ IsBallot /\ Cover(e.bal)
   \/ TPropose
   \/ TAccept
   \/ e.event = "record" /\ IsNode("node") /\ IsBallot /\ IsSlot /\ IsValue

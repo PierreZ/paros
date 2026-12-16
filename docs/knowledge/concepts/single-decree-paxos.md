@@ -134,7 +134,7 @@ its caller drives the retries (the matchmaker reconfigurer, or the machine that 
 |---|---|
 | The acceptor (both phases, the durable writes) | `paros-consensus/src/acceptor.rs`: `Acceptor::prepare`, `promise_page`, `admit`, `set_promise`, `record_accepted`, `PrepareOutcome`, `AcceptOutcome` |
 | The decree (a one-slot proposer) | `paros-consensus/src/decree.rs`: `Decree`, `DECREE_SLOT`, `on_promise`, `on_accepted`, `on_nack`, `DecreePromise`, `AcceptFold` |
-| The ballot | `paros-consensus/src/types.rs`: `Ballot { round, node }` |
+| The ballot | `paros-consensus/src/types.rs`: `Ballot { round, node, step }` |
 | The durable writes | `paros-consensus/src/contract/write.rs`: `AcceptorWrite::SetPromise`, `AcceptorWrite::AppendAccepted` |
 | Decree users | `paros-consensus/src/matchmaker/reconfigurer.rs` (the matchmaker handover, `SuccessorDecree`); `paros-machine` (`cell init`, #277) |
 

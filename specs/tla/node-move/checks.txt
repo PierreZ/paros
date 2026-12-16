@@ -1,0 +1,24 @@
+# One TLC run for each line: <configuration> <expected result> <where it runs>
+#   expected: pass       TLC explores every state and finds no error
+#             violation  TLC must find that the invariant of the file is false
+#   where:    ci         scripts/check-tla.sh runs it (CI's `tla` workflow)
+#             long       only `scripts/check-tla.sh --all` runs it
+# A pass checks every invariant of the model; a control or a reach checks one.
+#
+# The move of a leader to the next step of its ballot (MMP §4.4), a model of
+# `Node.tla` of node/ (a link) in a job of its own. A leader at b registers
+# its next configuration at the next step of b, carries its open rounds
+# there, and runs no Phase 1 on the new set. A Prepare of the step seals the
+# old set (`Cover`), and no learner learns a slot chosen at the step before
+# the seal holds (`Hold = "decide"`). The pass checks every invariant with
+# moves on; the reaches show that a move happens and that a slot chosen at
+# the step is learned.
+mm_move              pass       ci
+mm_reach_move        violation  ci
+mm_reach_moved_learn violation  ci
+# The decision hold judged by the leaderless reads: without the hold
+# (`Hold = "none"`) a read on the old configuration misses a slot chosen at
+# the step. The pass with reads is long: TLC found no error in 25 minutes
+# locally and did not finish.
+mm_move_nohold       violation  ci
+mm_move_reads        pass       long

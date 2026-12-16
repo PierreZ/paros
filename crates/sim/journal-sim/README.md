@@ -195,6 +195,7 @@ majorities).
 | mark | `paros-journal: handover: the successor is published` | the handover ends |
 | mark | `paros-journal: handover: the owner declares a chosen set` | only the owner declares the matchmaker shard, once a set is chosen |
 | mark | `paros-journal: a node declares the shard of its registration` | each registered configuration keeps a majority, whoever leads next |
+| mark | `paros-journal: a moving leader declares its target` | a leader's move keeps its target a majority if the move times out |
 | mark | `paros-journal: a caller declares the move it books` | a booked target keeps a majority before its leader declares it |
 | mark | `paros-journal: controller: declares the move it orders` | a controller's target keeps a majority before its leader declares it |
 | mark | `paros-journal: a floor ends the shard of a registration` | the protection of a registration ends once a floor passes its ballot |

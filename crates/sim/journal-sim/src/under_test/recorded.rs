@@ -46,6 +46,7 @@ pub(super) fn ballot(ballot: paros_consensus::Ballot) -> Ballot {
     Ballot {
         round: ballot.round,
         node: ballot.node.0,
+        step: ballot.step,
     }
 }
 

@@ -24,7 +24,7 @@ const LEVEL: &str = "act4/reconfigure";
 /// The beat of the base run that lists the other runs.
 const TURN: usize = 6;
 
-/// A matchmaking message: the probe, the registration and their answers.
+/// A matchmaking message: the registration and its answer.
 fn matchmaking(message: &MessageView) -> bool {
     message.kind == "MatchRequest" || message.kind == "MatchReply"
 }
@@ -64,10 +64,10 @@ fn back(run: &mut Recorder, says: &str) {
     run.beat(says).choice("Choose another case", "base", TURN);
 }
 
-/// Open a run: node 0 leads at ballot 2.0 and alpha is chosen at slot 0, as
+/// Open a run: node 0 leads at ballot 1.0 and alpha is chosen at slot 0, as
 /// in the first story.
 fn lead(run: &mut Recorder) {
-    run.beat("Node 0 leads at ballot 2.0, and alpha is chosen at slot 0, as in the first story.")
+    run.beat("Node 0 leads at ballot 1.0, and alpha is chosen at slot 0, as in the first story.")
         .play(elect(0), "node 0 starts an election")
         .settle(any)
         .play(propose(0, "alpha"), "the client writes alpha")
@@ -97,10 +97,7 @@ fn base() -> Scenario {
         "Two matchmakers keep which acceptors each ballot uses. Nodes 0, 1 and 2 are the \
          acceptors. Node 3 waits outside.",
     )
-    .beat(
-        "Node 0 first asks the matchmakers which acceptors are in force. Then it registers \
-         ballot 2.0 with acceptors 0, 1 and 2 at both of them.",
-    )
+    .beat("Node 0 first registers ballot 1.0 with acceptors 0, 1 and 2 at both of them.")
     .ask(
         "Node 0 wants to lead. What must it do before it sends a Prepare?",
         &[
@@ -120,26 +117,27 @@ fn base() -> Scenario {
     )
     .beat(
         "Phase 1 runs on acceptors 0, 1 and 2. Once it wins, node 0 tells the matchmakers to \
-         forget the configurations below ballot 2.0.",
+         forget the configurations below ballot 1.0.",
     )
     .settle(any)
     .beat("alpha is chosen at slot 0 by two votes of three.")
     .play(propose(0, "alpha"), "the client writes alpha")
     .settle(any)
     .beat(
-        "The operator adds node 3. A configuration never changes in place: node 0 registers a \
-         new ballot, 3.0, with acceptors 0, 1, 2 and 3, and runs Phase 1 again.",
+        "The operator adds node 3. A configuration never changes in place: node 0 registers \
+         the next step of its ballot, 1.0.1, with acceptors 0, 1, 2 and 3.",
     )
     .ask(
         "The operator adds node 3 to the acceptors. What does node 0 do?",
         &[
-            "It sends node 3 the log and goes on at ballot 2.0",
-            "It registers a new ballot with the four acceptors, then runs Phase 1 again",
+            "It sends node 3 the log and goes on at ballot 1.0",
+            "It registers ballot 1.0.1 with the four acceptors and goes on with no Phase 1 on them",
             "It waits until a matchmaker tells node 3",
         ],
         1,
-        "A change of the acceptors is a change of round. The configuration is bound to its \
-         ballot, so the leader opens ballot 3.0 with the new set.",
+        "A change of the acceptors is a change of ballot. The leader takes the next step of its \
+         own ballot, 1.0.1. No other ballot ran between 1.0 and 1.0.1, so a Phase 1 on the new \
+         set would find nothing new.",
     )
     .play(
         Action::Reconfigure {
@@ -150,7 +148,14 @@ fn base() -> Scenario {
         "the operator adds node 3 to the acceptors",
     )
     .settle(matchmaking)
-    .holds(prepare_to(3), "the Prepare of ballot 3.0 goes to node 3")
+    .holds(
+        |world| prepare_to(1)(world) && !prepare_to(3)(world),
+        "the Prepare of ballot 1.0.1 goes to the old set only",
+    )
+    .beat(
+        "Node 0 still sends a Prepare of 1.0.1 to the old set. It seals that set: a read there \
+         now sees the move. Node 0 decides nothing at 1.0.1 before the seal holds.",
+    )
     .settle(any)
     .beat("bravo goes to slot 1. With four acceptors, it needs three votes.")
     .play(propose(0, "bravo"), "the client writes bravo")
@@ -169,8 +174,8 @@ fn leader_crash() -> Scenario {
     let mut run = Recorder::new(LEVEL);
     lead(&mut run);
     run.beat(
-        "Node 0 crashes. Node 1 registers ballot 3.1 at the matchmakers, and they report the \
-         acceptors of ballot 2.0: nodes 0, 1 and 2.",
+        "Node 0 crashes. Node 1 registers ballot 2.1 at the matchmakers, and they report the \
+         acceptors of ballot 1.0: nodes 0, 1 and 2.",
     )
     .ask(
         "Node 0 crashed. Which acceptors must node 1 ask in Phase 1?",
@@ -209,8 +214,8 @@ fn replace() -> Scenario {
     let mut run = Recorder::new(LEVEL);
     lead(&mut run);
     run.beat(
-        "The operator replaces node 2 with node 3. Node 0 registers ballot 3.0 with acceptors \
-         0, 1 and 3, and runs Phase 1.",
+        "The operator replaces node 2 with node 3. Node 0 registers ballot 1.0.1 with \
+         acceptors 0, 1 and 3.",
     )
     .play(
         Action::Reconfigure {
@@ -220,10 +225,10 @@ fn replace() -> Scenario {
         },
         "the operator replaces node 2 with node 3",
     )
-    .settle(any);
+    .settle(matchmaking);
     run.beat(
-        "Node 0 crashes. Node 3 campaigns at ballot 4.3. The matchmakers report two sets: 0, \
-         1, 2 for ballot 2.0 and 0, 1, 3 for ballot 3.0.",
+        "Node 0 crashes before its move ends. Node 3 campaigns at ballot 2.3. The matchmakers \
+         report two sets: 0, 1, 2 for ballot 1.0 and 0, 1, 3 for ballot 1.0.1.",
     )
     .ask(
         "The matchmakers report two sets of acceptors. Whose promises does node 3 need?",
@@ -261,19 +266,21 @@ fn replace() -> Scenario {
 fn retire() -> Scenario {
     let mut run = Recorder::new("act4/garbage-collection");
     lead(&mut run);
-    run.beat("The operator removes node 3. Node 0 registers ballot 3.0 with acceptors 0, 1 and 2.")
-        .play(
-            Action::Reconfigure {
-                node: 0,
-                members: vec![0, 1, 2],
-                quorum: None,
-            },
-            "the operator removes node 3",
-        )
-        .settle(any);
     run.beat(
-        "The leader beats. Once ballot 3.0 holds, it tells the matchmakers to forget the \
-         configurations below 3.0, and they write that down.",
+        "The operator removes node 3. Node 0 registers ballot 1.0.1 with acceptors 0, 1 and 2.",
+    )
+    .play(
+        Action::Reconfigure {
+            node: 0,
+            members: vec![0, 1, 2],
+            quorum: None,
+        },
+        "the operator removes node 3",
+    )
+    .settle(any);
+    run.beat(
+        "The leader beats. Once ballot 1.0.1 holds, it tells the matchmakers to forget the \
+         configurations below 1.0.1, and they write that down.",
     );
     let mut watermark = None;
     for _ in 0..12 {
@@ -292,10 +299,7 @@ fn retire() -> Scenario {
     let retire_node_3 = || Action::Retire {
         node: 0,
         target: 3,
-        gc_watermark: Some(BallotSpec {
-            round: watermark.round,
-            node: watermark.node.0,
-        }),
+        gc_watermark: Some(BallotSpec::of(watermark)),
     };
     // Node 3 first asks the matchmakers which registrations name it (#1002
     // (retire fence gaps)), then the operator retires it again.

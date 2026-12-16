@@ -556,6 +556,7 @@ impl DecreeWorld {
         let ballot = Ballot {
             round,
             node: NodeId(proposer),
+            step: 0,
         };
         let command = value(proposer, round, text);
         {

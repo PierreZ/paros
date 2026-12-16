@@ -533,13 +533,23 @@ fn field(name: &str, value: impl Into<String>) -> Field {
     }
 }
 
-/// `1.0 (round 1, node 0)`: a ballot with what its two numbers mean.
+/// `1.0 (round 1, node 0)`: a ballot with what its numbers mean, and
+/// `1.0.1 (round 1, node 0, step 1)` for a step of a move.
 fn ballot_text(ballot: Ballot) -> String {
+    if ballot.step == 0 {
+        return format!(
+            "{} (round {}, node {})",
+            show_ballot(ballot),
+            ballot.round,
+            ballot.node.0
+        );
+    }
     format!(
-        "{} (round {}, node {})",
+        "{} (round {}, node {}, step {})",
         show_ballot(ballot),
         ballot.round,
-        ballot.node.0
+        ballot.node.0,
+        ballot.step
     )
 }
 
@@ -614,6 +624,7 @@ mod tests {
         Ballot {
             round,
             node: NodeId(node),
+            step: 0,
         }
     }
 

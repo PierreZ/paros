@@ -232,10 +232,11 @@ impl World {
 
     /// Force `id`'s election timeout to fire now.
     ///
-    /// It sets the timeout to one tick, ticks once, then restores the timeout
-    /// the level (or the player) asked for. `tick` is the *only* way a campaign starts —
-    /// there is no "campaign now" entry point on the core, and there should
-    /// not be one — so this is what "start an election" means.
+    /// It sets the timeout to one tick, ticks until the clock fires, then
+    /// restores the timeout the level (or the player) asked for. `tick` is
+    /// the path a campaign takes, so this is what "start an election" means.
+    /// A node outside the configuration it stores waits two timeouts, so it
+    /// takes two ticks; the clock restarts when it fires.
     ///
     /// # Errors
     ///
@@ -263,6 +264,9 @@ impl World {
             } else {
                 node.set_election_timeout(1);
                 node.tick();
+                if !node.is_leader() && node.election_elapsed() != 0 {
+                    node.tick();
+                }
             }
             node.set_election_timeout(restore);
         });

@@ -16,6 +16,7 @@ use crate::types::{Ballot, NodeId, Slot};
 const BALLOT: Ballot = Ballot {
     round: 1,
     node: NodeId(1),
+    step: 0,
 };
 
 /// A replica and its records.

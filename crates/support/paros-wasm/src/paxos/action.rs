@@ -37,7 +37,8 @@ impl Seam {
     }
 }
 
-/// A ballot an operator types: the round, and the node that minted it.
+/// A ballot an operator types: the round, the node that minted it, and the
+/// step of a move (MMP §4.4), zero when absent.
 ///
 /// The one place a player writes a ballot down is the evidence a `Retire`
 /// carries, and that evidence has to be exact — an operator reads it from a
@@ -48,15 +49,29 @@ pub struct BallotSpec {
     pub round: u64,
     /// The node that minted the ballot.
     pub node: u64,
+    /// The step of a leader's move, `0` for a campaign's ballot.
+    #[serde(default)]
+    pub step: u64,
 }
 
 impl BallotSpec {
+    /// The spec that names `ballot` exactly.
+    #[must_use]
+    pub fn of(ballot: paros_consensus::Ballot) -> Self {
+        Self {
+            round: ballot.round,
+            node: ballot.node.0,
+            step: ballot.step,
+        }
+    }
+
     /// The core ballot it names.
     #[must_use]
     pub fn ballot(self) -> paros_consensus::Ballot {
         paros_consensus::Ballot {
             round: self.round,
             node: paros_consensus::NodeId(self.node),
+            step: self.step,
         }
     }
 }
@@ -377,8 +392,8 @@ impl Action {
                 ..
             } => match gc_watermark {
                 Some(watermark) => format!(
-                    "retire node {target} with the watermark {}.{}",
-                    watermark.round, watermark.node
+                    "retire node {target} with the watermark {}",
+                    watermark.ballot()
                 ),
                 None => format!("retire node {target} with no watermark"),
             },
@@ -630,7 +645,11 @@ mod tests {
                 Action::Retire {
                     node: 1,
                     target: 4,
-                    gc_watermark: Some(BallotSpec { round: 2, node: 1 }),
+                    gc_watermark: Some(BallotSpec {
+                        round: 2,
+                        node: 1,
+                        step: 0,
+                    }),
                 },
                 "retire node 4 with the watermark 2.1",
             ),

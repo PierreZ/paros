@@ -448,6 +448,7 @@ impl DecreeModel {
         let ballot = Ballot {
             round: site.round,
             node: site.id,
+            step: 0,
         };
         site.decree = Some(Decree::with_rule(ballot, config, value, phase1));
         let from = site.id;
@@ -763,6 +764,7 @@ mod tests {
         let ballot = Ballot {
             round: 1,
             node: NodeId(PROPOSER_BASE),
+            step: 0,
         };
         model.persist(
             NodeId(0),

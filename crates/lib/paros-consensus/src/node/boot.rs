@@ -151,6 +151,7 @@ impl ColocatedNode {
             leader: None,
             ballot,
             election_elapsed: 0,
+            move_elapsed: 0,
             pull_index: None,
             pull_beats: 0,
             recover: RecoverClock::default(),

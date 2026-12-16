@@ -25,6 +25,7 @@ fn ballots(events: &[ClusterEvent]) -> BTreeSet<Ballot> {
             ClusterEvent::Select { ballot, .. }
             | ClusterEvent::Register { ballot, .. }
             | ClusterEvent::Prepare { ballot, .. }
+            | ClusterEvent::Move { ballot, .. }
             | ClusterEvent::GcAsk { ballot }
             | ClusterEvent::GcAck { ballot, .. }
             | ClusterEvent::Basis { ballot, .. }

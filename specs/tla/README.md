@@ -190,7 +190,8 @@ multi-paxos)). The index of the models is #1020 (the models of the rework).
 | The guards of a reconfiguration (`Unproven`; `Unsettled` removed) | `node/reconfigure.rs` | `reconfig-guards/` | #1665 (model the reconfigure guards), done |
 | The proxy leader | `proxy_leader.rs` | `proxy-leader/` | #1188 (rework 2.9), done |
 | The batcher, the replica and the read replica | `batcher.rs`, `replica.rs`, `replica_node.rs` | `compartments/`; `batcher/` for the batcher walk | #1190 (rework 6.10), done |
-| `ColocatedNode` as one implementation model: the log, the leadership, the rounds of the proxy leaders, matchmaking, the GC and the retirement, the floor and CTRL, the read replica and the client reads, as the code runs them together | `node.rs`, `proxy_leader.rs` and the roles they wire | `node/`, which every trace spec of a cluster walk but `generations/` extends; `node-more/` links its model and holds more of its checks (the retirement, the faulty records of CTRL, the checks on two acceptors), since `node/` alone does not fit in one CI job | #1306 (trace specs extend the checked model), #1343 (merge proxy and handoff into the node model), done |
+| `ColocatedNode` as one implementation model: the log, the leadership, the rounds of the proxy leaders, matchmaking, the GC and the retirement, the floor and CTRL, the read replica and the client reads, as the code runs them together | `node.rs`, `proxy_leader.rs` and the roles they wire | `node/`, which every trace spec of a cluster walk but `generations/` extends; `node-more/` links its model and holds more of its checks (the retirement, the faulty records of CTRL, the checks on two acceptors, the read watermark control), since `node/` alone does not fit in one CI job; `node-move/` links it too, for the move of a leader to the next step of its ballot | #1306 (trace specs extend the checked model), #1343 (merge proxy and handoff into the node model), done |
+| Phase 1 bypassing (MMP §3.6, §4.4): a leader moves to the next step of its ballot with no Phase 1 on the new configuration, a fence on the old ones, and a decision hold | `node/reconfigure.rs`, `node/election.rs` (`bypass_phase1`), `proposer/fence.rs`, `node/phase2.rs` | `zero-stall/` (the design model, with each rule's control), `node-move/` (the implementation model) | #1780 (Phase 1 bypassing), done |
 | Leaderless reads | `reader.rs`, `quorum_read.rs`, `node/quorum_reads.rs` | `reads/`; `read-replica/` for the read replica and the client readers with a stale basis; `reads-live/` for the liveness (the `Noop` fill) | #1016 (model of leaderless reads), #1099 (rework 1.10), #1673 (reads/ checks for the fill and the expiry), done |
 | Truncation: the compaction floor as a fold of the journal, the trim-point jump, the retry of a laggard, the gap fill, and the faulty entries of CTRL with the repair probe, on plain Multi-Paxos | `acceptor/retention.rs`, `node/catch_up.rs`, `node/acceptor.rs`, `node.rs` (`compact`), `replica.rs` (`compaction_target`), `proposer.rs` (`slot_decidable`), `proposer/probe.rs` | `truncation/` | #1017 (truncation model), #1216 (truncation model, part 2), done |
 | Truncation across a reconfiguration onto empty stores: the GC of the old configuration only once a Phase-2 quorum of the new one holds the prefix up to the election fence, a new member that gets its floor from `TrimmedTo` or catches up | `node/gc.rs`, `collector.rs` (`covered`), `node/learn.rs` (`mark_chosen`), `node/reconfigure.rs` | `truncation-reconfig/` | #1218 (truncation model, part 3), done |
@@ -202,7 +203,7 @@ multi-paxos)). The index of the models is #1020 (the models of the rework).
 model.
 
 The models of designs that `paros-consensus` does not build left the tree on 2026-12-02, when
-the core was cut to a stable v1: `zero-stall/` and `reads-bypass/` (the Phase-1 bypass of #579
+the core was cut to a stable v1: `reads-bypass/` (the reads of the Phase-1 bypass of #579
 (zero-stall reconfiguration)), `cas-register/` and `config-register/` (rule 1 of the rework, the
 register at the matchmakers), `cell-control/` (the control plane of a cell), `journal-ids/`
 (#1419 (the tenancy wrapper and paros-names)) and `takeover/` (#1422 (the takeover by a new
@@ -1410,6 +1411,58 @@ Not in the model: Multi-Paxos (more than one slot), the matchmaker generations a
 (`handover-gc/`, `handover/`), Phase-1 bypassing (not built), scenario 3 of the GC (the chosen
 value on replicas), lost durable state, how a node learns that it may retire (`retire-fence/`),
 the owner testimony (`abandoned-ballot/`), and liveness.
+
+### `zero-stall/`: Phase 1 bypassing with a fence, for #1780 (Phase 1 bypassing)
+
+Matchmaker Paxos removes the stall of a reconfiguration with Phase 1 bypassing (MMP §3.6, §4.4):
+a round is `(r, id, s)`, and a leader at `(r, id, s)` that registers `(r, id, s + 1)` with
+`C_new` sends its new rounds to Phase 2 of `C_new` at once. No ballot lies between the two, so
+a Phase 1 of the step would read only the leader's own values. The model `Bypass.tla` is
+Matchmaker MultiPaxos with this bypass, GC (MMP §3.5) and the leaderless reads of
+Compartmentalized Paxos (§3.4, the rule of `quorum_read.rs`). It came from #579 (zero-stall
+reconfiguration); `paros-consensus` builds its mode `carry` with the paper's round tuple
+(`Owner <- OwnerPaper3`: a proposer owns consecutive ballots, so `Check = FALSE`, no check of
+the matchmaker answers between the two ballots). The comment at the top of `Bypass.tla` names
+each constant.
+
+The rules that the code follows, each with a control that fails without it:
+
+- **Carry.** At the switch the leader proposes each open round of `b` again at the step
+  (`Mode = "carry"`).
+- **The fence and the decision hold.** The leader sends `Prepare` of the step to each prior
+  configuration, and acks no slot before a quorum of each promised (`Hold`); a reader counts a
+  slot only once the ballot that chose it is covered (`ReadHold`). The paper's bypass alone
+  breaks `ReadSafe`: a read on `C_old` misses a value that the step chose on `C_new`
+  (`read_carry_nohold`, `read_carry_no_read_hold`).
+- **GC after the fence.** `chain_gc_reads_carry` passes with the reads, the hold and GC; GC
+  before the fence breaks `ReadSafe` (`gc_nofence_hold`), and GC with no condition breaks
+  `Agreement` (`gc_early`). Without the hold, GC alone keeps `Agreement` (`gc_carry_nohold`).
+- **A restart ends the leadership** (`RestartBypass = FALSE`; `restart_bypass_off` fails).
+- **Liveness**: every ack ends while the old members answer (`live_carry`). When the old
+  members leave before the fence covers them, the hold never ends (`live_old_gone_carry` fails,
+  as expected): the code ends such a move after an election timeout (`tick_move`), and the next
+  campaign runs a full Phase 1.
+
+The constant `ChainRule` is about the slots that wait for a Phase 1 of the step in the mode
+`p212`; with `carry` no slot waits, so it changes nothing. The code moves again only once the
+fence of the last move is covered (`leadership_settled`); a leader that may not move
+campaigns at a fresh ballot, the path of every candidate. `carry_paper`, `read_carry_hold`,
+`gc_carry_paper` and `gc_carry_nohold` take more than 10 minutes each and are `long`.
+
+### `node-move/`: the move in the implementation model, for #1780 (Phase 1 bypassing)
+
+`Node.tla` of `node/` (a link) has the move as two actions. `MoveOn(b)`: the owner of `b - 1`
+leads there and is in Phase 2, a matchmaker quorum holds the registration of `b`, and the leader
+carries its open votes of `b - 1` to `b` (not the slots it knows chosen, `MoveKnown(b, K)`),
+promises `b` and leads there with no Phase 1 on the configuration of `b`. `Cover(b)`: a Phase-1
+quorum of each prior configuration promised `b`. With `Hold = "decide"`, no learner learns a slot
+that only `b` chose before the fence of `b` is met (`FenceMet`: `Cover(b)`, or a Phase-1 quorum of
+each prior configuration promised a later ballot); GC waits for the fence too, and no round of `b`
+goes to a proxy while the fence is open (`Delegate`). The trace specs run `MoveOn` and `Cover` from the events "move" and "cover" of a
+walk (`crates/sim/consensus-sim/src/cluster/trace.rs`). `mm_move` checks every invariant of the
+model with moves on (one matchmaker, a move from `{a1}` to `{a2}`, the owner `a1` for every
+ballot). `mm_move_nohold` is the control of the hold: with `Hold = "none"` a read on the old
+configuration misses a slot chosen at the step (`ReadSeesAcked`). Its own folder keeps `node/` inside one CI job.
 
 ### `grid/`: the quorums of a grid, for #1102 (rework 1.13)
 

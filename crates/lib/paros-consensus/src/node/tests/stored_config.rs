@@ -161,12 +161,13 @@ fn a_leader_moves_to_an_order() {
     );
     assert!(nodes[0].is_leader());
     let ordered = cfg(&[0, 1, 3]);
+    let b = nodes[0].ballot();
     let result = nodes[0].order_configuration(&ordered);
-    assert!(
-        matches!(result, OrderResult::Started(b) if b == nodes[0].ballot()),
-        "{result:?}"
-    );
-    assert_eq!(nodes[0].role(), NodeRole::Candidate);
+    assert_eq!(result, OrderResult::Started(b.next_step()));
+    // The leader moves at the next step of its ballot and keeps leading
+    // meanwhile (MMP §4.4).
+    assert_eq!(nodes[0].role(), NodeRole::Leader);
+    assert_eq!(nodes[0].ballot(), b);
     assert_eq!(
         nodes[0].stored_config().map(|s| s.config.clone()),
         Some(ordered.clone())

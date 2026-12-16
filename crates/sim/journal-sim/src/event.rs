@@ -43,13 +43,15 @@ pub struct CallId(pub u64);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct AcceptorId(pub u64);
 
-/// A Paxos ballot, ordered by round, then by node.
+/// A Paxos ballot, ordered by round, then by node, then by step.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Ballot {
     /// The round.
     pub round: u64,
     /// The node that owns the ballot.
     pub node: u64,
+    /// The step of a leader's move (MMP §3.6), `0` for a campaign.
+    pub step: u64,
 }
 
 /// One vote, as an acceptor reads it back from its disk.

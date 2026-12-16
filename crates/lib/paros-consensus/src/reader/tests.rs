@@ -5,10 +5,7 @@ const ME: NodeId = NodeId(100);
 const REPLICA: NodeId = NodeId(50);
 
 fn ballot(round: u64) -> Ballot {
-    Ballot {
-        round,
-        node: NodeId(1),
-    }
+    Ballot::new(round, NodeId(1))
 }
 
 fn majority() -> AcceptorConfig {

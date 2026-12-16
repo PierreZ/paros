@@ -605,11 +605,13 @@ fn a_stale_promise_with_a_vote_does_not_refuse_the_call() {
             ballot: Ballot {
                 round: 1,
                 node: NodeId(9),
+                step: 0,
             },
             vote: Some((
                 Ballot {
                     round: 1,
                     node: NodeId(9),
+                    step: 0,
                 },
                 vec![MatchmakerId(5)],
             )),

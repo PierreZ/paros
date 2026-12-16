@@ -177,6 +177,7 @@ fn a_stale_beat_ack_does_not_hold_the_leadership() {
             Ballot {
                 round: mine.round - 1,
                 node: NodeId(1),
+                step: 0,
             }
         } else {
             mine

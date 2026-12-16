@@ -32,3 +32,6 @@ replica_ns2      pass       ci
 #
 # Client reads on a plain deployment while two ballots run: two nodes.
 reads_two        pass       ci
+# The read watermark control of node/'s client reads: alone it takes about
+# 8 minutes, so it runs here and node/ stays in its job.
+reads_watermark  violation  ci

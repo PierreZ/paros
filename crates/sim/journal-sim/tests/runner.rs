@@ -95,6 +95,7 @@ fn unframe(bytes: &[u8; FRAME]) -> (u8, Ballot, u64, u64) {
         Ballot {
             round: word(0),
             node: word(1),
+            step: 0,
         },
         word(2),
         word(3),
@@ -550,7 +551,11 @@ impl Workload for Proposer {
         let (mut round, mut slot) = (0, 0);
         while ctx.time().now() < end {
             round += 1;
-            let ballot = Ballot { round, node: 1 };
+            let ballot = Ballot {
+                round,
+                node: 1,
+                step: 0,
+            };
             let mut promised = 0;
             for address in &acceptors {
                 let reply = Self::ask(ctx, address, Request::Prepare(ballot)).await;

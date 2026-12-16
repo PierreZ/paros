@@ -41,6 +41,7 @@ impl World {
         let ballot = Ballot {
             round: promised.round + 1,
             node: id,
+            step: 0,
         };
         assert!(
             ballot > promised,

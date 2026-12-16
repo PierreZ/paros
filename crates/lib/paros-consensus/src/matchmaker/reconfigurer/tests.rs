@@ -338,6 +338,7 @@ fn a_reconstruction_counts_same_ballot_disagreements() {
     let b = Ballot {
         round: 1,
         node: NodeId(9),
+        step: 0,
     };
     for (i, members) in [0_u64, 5].into_iter().enumerate() {
         disagreeing[i].step(MatchRequest::new(
@@ -408,6 +409,7 @@ fn a_finish_proposes_the_target_of_its_own_owner() {
         Ballot {
             round: 5,
             node: NodeId(9),
+            step: 0,
         },
         AcceptorConfig::new(vec![NodeId(9)], QuorumSystem::Majority),
         MatchmakerGeneration(0),
@@ -651,6 +653,7 @@ fn a_nacked_decree_reopens_above_the_refusing_promise() {
                 ballot: Ballot {
                     round: 5,
                     node: NodeId(9),
+                    step: 0,
                 },
             },
         });
@@ -703,6 +706,7 @@ fn a_second_refusal_of_a_preempted_decree_is_ignored_and_raises_the_floor() {
                 ballot: Ballot {
                     round: 5,
                     node: NodeId(9),
+                    step: 0,
                 },
             },
         });
@@ -728,10 +732,12 @@ fn a_second_refusal_of_a_preempted_decree_is_ignored_and_raises_the_floor() {
             ballot: Ballot {
                 round: 1,
                 node: NodeId(1),
+                step: 0,
             },
             promised: Ballot {
                 round: promised,
                 node: NodeId(9),
+                step: 0,
             },
         },
     };
@@ -775,6 +781,7 @@ fn a_decree_opens_above_the_stop_quorums_promises() {
                 ballot: Ballot {
                     round: 5,
                     node: NodeId(1),
+                    step: 0,
                 },
             },
         });
@@ -818,6 +825,7 @@ fn ask_retire(mm: &mut Matchmaker, node: u64, watermark: Ballot, g: u64) -> bool
     let tag = Ballot {
         round: 50,
         node: NodeId(node),
+        step: 0,
     };
     mm.step(
         MatchRequest::probe(NodeId(node), tag, believed, MatchmakerGeneration(g))
@@ -884,6 +892,7 @@ fn a_handover_carries_every_retired_node_to_the_successor() {
             Ballot {
                 round: 60,
                 node: NodeId(1),
+                step: 0,
             },
             names_nine.clone(),
             MatchmakerGeneration(1),
@@ -980,7 +989,8 @@ fn a_stale_stopped_reply_does_not_reuse_a_decree_ballot() {
         decree.ballot(),
         Ballot {
             round: 1,
-            node: NodeId(2)
+            node: NodeId(2),
+            step: 0,
         },
         "the decree opens at a ballot of the new run, never at one of the earlier run"
     );
@@ -1050,6 +1060,7 @@ fn ballot(round: u64, node: u64) -> Ballot {
     Ballot {
         round,
         node: NodeId(node),
+        step: 0,
     }
 }
 

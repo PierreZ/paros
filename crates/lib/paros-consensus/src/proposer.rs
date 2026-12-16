@@ -38,6 +38,7 @@
 
 mod authority;
 mod election;
+mod fence;
 mod probe;
 mod recovery;
 mod rounds;
@@ -46,6 +47,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub use self::authority::Authority;
 pub use self::election::Election;
+pub use self::fence::Fence;
 pub use self::probe::{RepairProbe, RepairQuery};
 pub use self::recovery::{Recovery, RecoveryStep};
 pub use self::rounds::{Custody, Round, Rounds};
@@ -75,7 +77,7 @@ use crate::types::{Ballot, Slot};
 /// use paros_consensus::proposer::{PromiseFold, PromiseTally};
 /// use paros_consensus::{Ballot, NodeId, Slot};
 ///
-/// let ballot = Ballot { round: 1, node: NodeId(0) };
+/// let ballot = Ballot { round: 1, node: NodeId(0), step: 0 };
 /// let mut tally = PromiseTally::new(ballot, Slot(0), BTreeSet::new());
 /// let votes = BTreeMap::from([(Slot(0), (ballot, "x"))]);
 /// let none = BTreeMap::new();
@@ -344,7 +346,7 @@ pub struct Phase1Outcome<Id, V> {
 /// use paros_consensus::proposer::qualifying_answers;
 /// use paros_consensus::{Ballot, NodeId};
 ///
-/// let b = |round| Ballot { round, node: NodeId(9) };
+/// let b = |round| Ballot { round, node: NodeId(9), step: 0 };
 /// let answered = BTreeSet::from([NodeId(1), NodeId(2), NodeId(3)]);
 /// // Node 2 holds a faulty record at ballot 4, above the best readable 3.
 /// let reporters = BTreeMap::from([(NodeId(2), b(4)), (NodeId(3), b(3))]);
@@ -428,7 +430,7 @@ fn member_union<'a, Id: Copy + Ord + 'a>(
 /// use paros_consensus::proposer::slot_decidable;
 /// use paros_consensus::{Ballot, NodeId};
 ///
-/// let b = |round| Ballot { round, node: NodeId(9) };
+/// let b = |round| Ballot { round, node: NodeId(9), step: 0 };
 /// let config = AcceptorConfig::new(vec![NodeId(1), NodeId(2), NodeId(3)], QuorumSystem::Majority);
 /// let reporters = BTreeMap::from([(NodeId(2), b(4))]);
 /// let two = BTreeSet::from([NodeId(1), NodeId(2)]);
@@ -496,7 +498,7 @@ fn promise_page_shape_valid<V>(
 /// use paros_consensus::proposer::merge_report;
 /// use paros_consensus::{Ballot, NodeId, Slot};
 ///
-/// let b = |round| Ballot { round, node: NodeId(9) };
+/// let b = |round| Ballot { round, node: NodeId(9), step: 0 };
 /// let mut tally = BTreeMap::new();
 /// merge_report(&mut tally, Slot(0), b(2), "x");
 /// merge_report(&mut tally, Slot(0), b(1), "y");
@@ -570,6 +572,10 @@ pub struct Proposer<Id, V> {
     /// [`Authority`] this role embeds and exposes whole, as it embeds its
     /// [`Rounds`].
     authority: Authority<Id>,
+    /// The fence Phase 1 of a leader's move ([`Fence`]): open from the
+    /// switch to the next step of the ballot until each prior configuration
+    /// promised it. `None` on every other leadership.
+    fence: Option<Fence<Id>>,
 }
 
 impl<Id, V> Default for Proposer<Id, V> {
@@ -581,6 +587,7 @@ impl<Id, V> Default for Proposer<Id, V> {
             recovery: None,
             next_slot: Slot(0),
             authority: Authority::default(),
+            fence: None,
         }
     }
 }
@@ -617,6 +624,22 @@ impl<Id: Copy + Ord, V> Proposer<Id, V> {
     /// checks it.
     pub fn authority_mut(&mut self) -> &mut Authority<Id> {
         &mut self.authority
+    }
+
+    /// The open fence Phase 1 of a move, if any.
+    #[must_use]
+    pub fn fence(&self) -> Option<&Fence<Id>> {
+        self.fence.as_ref()
+    }
+
+    /// The open fence Phase 1 of a move, to fold a promise into.
+    pub(crate) fn fence_mut(&mut self) -> Option<&mut Fence<Id>> {
+        self.fence.as_mut()
+    }
+
+    /// Open the fence Phase 1 of a move, or close it (`None`).
+    pub(crate) fn set_fence(&mut self, fence: Option<Fence<Id>>) {
+        self.fence = fence;
     }
 
     /// The component's own cross-field invariants. The proposer holds no
@@ -675,6 +698,7 @@ impl<Id: Copy + Ord, V> Proposer<Id, V> {
         self.rounds.clear();
         self.recovery = None;
         self.authority.clear();
+        self.fence = None;
     }
 }
 

@@ -91,13 +91,21 @@ mod tests {
     fn boot(acceptor: u64, slots: &[u64]) -> Event {
         Event::Boot {
             acceptor: AcceptorId(acceptor),
-            promise: Ballot { round: 1, node: 1 },
+            promise: Ballot {
+                round: 1,
+                node: 1,
+                step: 0,
+            },
             votes: Vec::new(),
             damaged: slots
                 .iter()
                 .map(|slot| DamagedRecord {
                     slot: *slot,
-                    ballot: Ballot { round: 1, node: 1 },
+                    ballot: Ballot {
+                        round: 1,
+                        node: 1,
+                        step: 0,
+                    },
                 })
                 .collect(),
         }
@@ -107,8 +115,16 @@ mod tests {
         Event::NodeReport {
             acceptor: AcceptorId(members[0]),
             report: NodeReport {
-                ballot: Ballot { round: 1, node: 1 },
-                since: Ballot { round: 1, node: 1 },
+                ballot: Ballot {
+                    round: 1,
+                    node: 1,
+                    step: 0,
+                },
+                since: Ballot {
+                    round: 1,
+                    node: 1,
+                    step: 0,
+                },
                 members: members.iter().copied().map(AcceptorId).collect(),
                 named: true,
                 leading: Some(LeadReport::default()),
@@ -120,7 +136,11 @@ mod tests {
         Event::Vote {
             acceptor: AcceptorId(acceptor),
             slot,
-            ballot: Ballot { round: 2, node: 1 },
+            ballot: Ballot {
+                round: 2,
+                node: 1,
+                step: 0,
+            },
             value: 0,
         }
     }

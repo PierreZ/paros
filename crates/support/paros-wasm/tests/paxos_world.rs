@@ -812,6 +812,7 @@ fn ballot(round: u64, node: u64) -> Ballot {
     Ballot {
         round,
         node: NodeId(node),
+        step: 0,
     }
 }
 
@@ -1371,20 +1372,22 @@ fn a_reconfiguration_grows_onto_a_spare_and_covers_the_old_set() {
         "a reconfiguration is a round change"
     );
     assert_eq!(node.acceptors().members().len(), 4);
-    // The joining node promised the new ballot before Phase 2 reached it.
+    let moved = node.ballot();
+    world
+        .propose(NodeId(0), CLIENT, "bravo", None)
+        .expect("admitted");
+    deliver_everything(&mut world);
+    assert!(applied_text(&world, 3).iter().any(|c| c.ends_with("bravo")));
+    // The move skips Phase 1 on the new set (MMP §4.4): the joining node
+    // hears the new ballot first with Phase 2.
     assert_eq!(
         world
             .node(NodeId(3))
             .expect("running")
             .acceptor()
             .promised(),
-        node.ballot()
+        moved
     );
-    world
-        .propose(NodeId(0), CLIENT, "bravo", None)
-        .expect("admitted");
-    deliver_everything(&mut world);
-    assert!(applied_text(&world, 3).iter().any(|c| c.ends_with("bravo")));
 }
 
 #[test]
@@ -1428,6 +1431,7 @@ fn a_removed_acceptor_retires_only_on_the_effective_watermark() {
     let forged = Ballot {
         round: watermark.round + 100,
         node: watermark.node,
+        step: 0,
     };
     let err = world
         .retire(NodeId(0), NodeId(3), forged)

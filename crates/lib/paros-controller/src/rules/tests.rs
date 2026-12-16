@@ -29,6 +29,7 @@ fn ballot(round: u64, node: u64) -> Ballot {
     Ballot {
         round,
         node: NodeId(node),
+        step: 0,
     }
 }
 
@@ -50,11 +51,13 @@ fn grid() -> AcceptorConfig {
 const LEADS: Ballot = Ballot {
     round: 5,
     node: NodeId(1),
+    step: 0,
 };
 /// The ballot its configuration is bound to.
 const SINCE: Ballot = Ballot {
     round: 4,
     node: NodeId(1),
+    step: 0,
 };
 
 fn follower(id: u64, config: &AcceptorConfig) -> NodeFeedback {
