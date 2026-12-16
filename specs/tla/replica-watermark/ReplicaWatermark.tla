@@ -11,11 +11,16 @@
 (*   - Phase 1 asks from a watermark that a replica reported, as           *)
 (*     frankenpaxos's `Phase1a` carries it. The slots below it are chosen, *)
 (*     so the gap fill never covers them.                                  *)
-(*   - Compaction of an acceptor (the rule the paper does not give): the   *)
-(*     leader carries to the acceptors the lowest watermark of `Keep`      *)
-(*     replicas, and an acceptor drops its votes below that point. With at *)
-(*     most `Keep - 1` replica losses, one of the `Keep` replicas still    *)
-(*     holds each slot below the point.                                    *)
+(*   - Compaction of an acceptor: the leader carries to the acceptors the *)
+(*     lowest watermark of `Keep` replicas, and an acceptor drops its      *)
+(*     votes below that point. With at most `Keep - 1` replica losses at   *)
+(*     once, one of the `Keep` replicas still holds each slot below the    *)
+(*     point. Its source is Matchmaker Paxos §3.5, Scenario 3 (a prefix    *)
+(*     stored on f + 1 replicas, a Phase-2 quorum informed) and the        *)
+(*     `persistedWatermark` of frankenpaxos's matchmakermultipaxos         *)
+(*     acceptor. Compartmentalized Paxos itself never compacts. An         *)
+(*     acceptor refuses a campaign below its floor (the floor guard of     *)
+(*     `truncation/`), where frankenpaxos answers "already chosen".        *)
 (*   - A replica compacts at a decided truncation, as a node does today    *)
 (*     (`Replica::compaction_target`): the floor of the journal fold.      *)
 (*   - A replica heals from the replicas: a catch-up copies what a peer    *)
@@ -32,15 +37,22 @@
 (* Constants (each rule has a control):                                    *)
 (*   Keep       how many replicas the acceptor floor waits for. The rule:  *)
 (*              `Losses + 1`. A control sets it to `Losses`.               *)
-(*   Losses     how many replicas a loss may hit in the run.               *)
+(*   Losses     how many replicas a loss may hold at once: a replica that  *)
+(*              a loss hit counts until it holds again every slot below   *)
+(*              its last report. Losses may repeat once it healed.        *)
 (*   LossKinds  the kinds of a replica loss: "wipe" (the replica comes     *)
 (*              back empty), "damage" (a boot finds one record damaged).  *)
 (*   From       "watermark": Phase 1 asks from a reported watermark.       *)
 (*              "zero": a control, it asks from slot 0, as a leader with   *)
 (*              no log of its own would; the acceptor floors refuse it.    *)
-(*   TrimFrom   "replica": a replica jumps to the floor of a peer replica. *)
-(*              "acceptor": a control, it jumps to the floor of an         *)
+(*   TrimFrom   "replica": a replica seen to the floor of a peer replica. *)
+(*              "acceptor": a control, it seen to the floor of an         *)
 (*              acceptor, which is not a point of the journal fold.        *)
+(*   Report     "after": a replica reports a watermark once its log is on  *)
+(*              disk. "before": a control, it reports first, and a        *)
+(*              restart (`Restarts` of them) loses what was not on disk.  *)
+(*   CompactRule "fold": a replica floor is the floor of the journal fold. *)
+(*              "slot": a control, one past the slot of the truncation.   *)
 (*   FloorGuard, Watermark, Tally, Retry: as in `truncation/`.             *)
 (*   Faults     how many faulty acceptor records a boot may find (in the   *)
 (*              whole run), on the acceptors `RotNodes` only.              *)
@@ -48,7 +60,7 @@
 EXTENDS Integers, FiniteSets
 
 CONSTANTS Acceptors, Replicas, Commands, Cuts, CutAt, Noop, Lost,
-          NB, NS, Q1, Q2, Keep, Losses, LossKinds, From, TrimFrom,
+          NB, NS, Q1, Q2, Keep, Losses, LossKinds, From, TrimFrom, Report, Restarts, CompactRule,
           FloorGuard, Watermark, Tally, Retry, Faults, RotNodes
 
 Ballots == 1..NB
@@ -59,6 +71,8 @@ Values == Proposals \cup {Noop}
 None == "none"
 
 ASSUME From \in {"watermark", "zero"}
+ASSUME Report \in {"after", "before"}
+ASSUME CompactRule \in {"fold", "slot"}
 ASSUME TrimFrom \in {"replica", "acceptor"}
 ASSUME FloorGuard \in {"nack", "ignore"}
 ASSUME Watermark \in {"floor", "votes"}
@@ -84,12 +98,14 @@ VARIABLES prom,     \* acceptor: the promise (on disk before it answers)
           next,     \* ballot: the allocator's next slot, once in Phase 2
           blocked,  \* ballot: the slots its repair probe still decides
           faults,   \* how many faulty acceptor records a boot found
-          hit,      \* the replicas that a loss hit (each one at most once)
+          hit,      \* the replicas that a loss hit and that are not whole
           wm,       \* replica: the highest watermark it reported
-          jumps,    \* ghost: 1 once a replica took a trim-point jump
+          seen,     \* ghost: "jump" once a replica jumped, "heal" once one
+                    \* caught up a slot that every acceptor dropped
+          restarts, \* how many replica restarts happened
           msgs      \* every message sent: the ghost of every vote
 
-vars == <<prom, vote, floor, rlog, rfloor, phase, from, next, blocked, faults, hit, wm, jumps, msgs>>
+vars == <<prom, vote, floor, rlog, rfloor, phase, from, next, blocked, faults, hit, wm, seen, restarts, msgs>>
 
 Msg ==
   [type : {"1a"}, bal : Ballots, from : 0..NS]
@@ -110,7 +126,8 @@ TypeOK ==
   /\ faults \in Nat
   /\ hit \subseteq Replicas
   /\ wm \in [Replicas -> 0..NS]
-  /\ jumps \in 0..1
+  /\ seen \subseteq {"jump", "heal"}
+  /\ restarts \in Nat
   /\ msgs \subseteq Msg
 
 Init ==
@@ -126,7 +143,8 @@ Init ==
   /\ faults = 0
   /\ hit = {}
   /\ wm = [r \in Replicas |-> 0]
-  /\ jumps = 0
+  /\ seen = {}
+  /\ restarts = 0
   /\ msgs = {}
 
 Send(m) == msgs' = msgs \cup {m}
@@ -147,10 +165,14 @@ Holds(r, s) == s < rfloor[r] \/ rlog[r][s] # None
 \* The watermark of replica r: its first slot that it does not hold.
 FirstUnchosen(r) == FirstGap(rlog[r], rfloor[r])
 
-\* Replica r reports its new watermark, once its log is on disk: the
-\* highest report of each replica stays (a leader that heard an older
-\* report uses a lower point, `FromPoints`).
-Reports(r) == wm' = [wm EXCEPT ![r] = Max({@, FirstGap(rlog'[r], rfloor'[r])})]
+\* Replica r reports its new watermark: the highest report of each replica
+\* stays (a leader that heard an older report uses a lower point,
+\* `FromPoints`). A replica that a loss hit is whole again once it holds
+\* every slot below its own last report.
+Reports(r) ==
+  LET w == FirstGap(rlog'[r], rfloor'[r])
+  IN /\ wm' = [wm EXCEPT ![r] = Max({@, w})]
+     /\ hit' = IF w >= wm[r] THEN hit \ {r} ELSE hit
 
 DropVotes(a, f) == [s \in Slots |-> IF s < f THEN NoVote ELSE vote[a][s]]
 DropLog(r, f) == [s \in Slots |-> IF s < f THEN None ELSE rlog[r][s]]
@@ -177,7 +199,8 @@ FirstSeq(t) ==
   LET cuts == {CutTo(s) : s \in {u \in 0..t : ChosenVal(u) \in Truncations}}
   IN IF cuts = {} THEN 0 ELSE Max(cuts)
 CompactTarget(t) ==
-  LET keep == {s \in 0..t : ChosenVal(s) \in Commands /\ Pos(s) >= FirstSeq(t)}
+  IF CompactRule = "slot" THEN t + 1
+  ELSE LET keep == {s \in 0..t : ChosenVal(s) \in Commands /\ Pos(s) >= FirstSeq(t)}
   IN IF keep = {} THEN t + 1 ELSE Min(keep)
 
 -----------------------------------------------------------------------------
@@ -220,18 +243,19 @@ Prepare(b) ==
        /\ phase' = [phase EXCEPT ![b] = "p1"]
        /\ from' = [from EXCEPT ![b] = f]
        /\ Send([type |-> "1a", bal |-> b, from |-> f])
-  /\ UNCHANGED <<prom, vote, floor, rlog, rfloor, next, blocked, faults, hit, wm, jumps>>
+  /\ UNCHANGED <<prom, vote, floor, rlog, rfloor, next, blocked, faults, hit, wm, seen, restarts>>
 
 \* A floor refused the campaign: the leader asks again from a higher
 \* reported watermark (`on_nack`, then the next campaign).
 AskAgain(b) ==
   /\ Retry = "jump"
   /\ phase[b] = "p1"
+  /\ \E a \in Acceptors : floor[a] > from[b]
   /\ \E f \in FromPoints :
        /\ f > from[b]
        /\ from' = [from EXCEPT ![b] = f]
        /\ Send([type |-> "1a", bal |-> b, from |-> f])
-  /\ UNCHANGED <<prom, vote, floor, rlog, rfloor, phase, next, blocked, faults, hit, wm, jumps>>
+  /\ UNCHANGED <<prom, vote, floor, rlog, rfloor, phase, next, blocked, faults, hit, wm, seen, restarts>>
 
 \* Acceptor a promises ballot b, unless the floor guard refuses. It answers
 \* its own ballot again while the repair probe has a blocked slot.
@@ -244,7 +268,7 @@ Promise(a, b) ==
        /\ MayPromise(a, m.from)
        /\ prom' = [prom EXCEPT ![a] = b]
        /\ Send(PromiseMsg(a, b, m.from))
-  /\ UNCHANGED <<vote, floor, rlog, rfloor, phase, from, next, blocked, faults, hit, wm, jumps>>
+  /\ UNCHANGED <<vote, floor, rlog, rfloor, phase, from, next, blocked, faults, hit, wm, seen, restarts>>
 
 PromiseSets(b) ==
   {S \in SUBSET {m \in msgs : m.type = "1b" /\ m.bal = b /\ m.from <= from[b]} :
@@ -280,7 +304,7 @@ Win(b) ==
              /\ blocked' = [blocked EXCEPT ![b] = open]
              /\ SendAll({Refill(S, b, s) : s \in (from[b]..(f - 1)) \ open})
   /\ phase' = [phase EXCEPT ![b] = "p2"]
-  /\ UNCHANGED <<prom, vote, floor, rlog, rfloor, from, faults, hit, wm, jumps>>
+  /\ UNCHANGED <<prom, vote, floor, rlog, rfloor, from, faults, hit, wm, seen, restarts>>
 
 \* The repair probe settles a blocked slot: more promises decide it, or a
 \* replica reported a watermark above it (the leader keeps no log).
@@ -294,7 +318,7 @@ Probe(b, s) ==
           /\ \E Q \in Q1 : Q \subseteq {m.acc : m \in S}
           /\ Decidable(S, s)
           /\ Send(Refill(S, b, s))
-  /\ UNCHANGED <<prom, vote, floor, rlog, rfloor, phase, from, next, faults, hit, wm, jumps>>
+  /\ UNCHANGED <<prom, vote, floor, rlog, rfloor, phase, from, next, faults, hit, wm, seen, restarts>>
 
 -----------------------------------------------------------------------------
 (* Phase 2 *)
@@ -304,7 +328,7 @@ Allocate(b, c) ==
   /\ next[b] < NS
   /\ next' = [next EXCEPT ![b] = @ + 1]
   /\ Send([type |-> "2a", bal |-> b, slot |-> next[b], val |-> c])
-  /\ UNCHANGED <<prom, vote, floor, rlog, rfloor, phase, from, blocked, faults, hit, wm, jumps>>
+  /\ UNCHANGED <<prom, vote, floor, rlog, rfloor, phase, from, blocked, faults, hit, wm, seen, restarts>>
 
 \* An acceptor ignores an `Accept` below its floor.
 Accept(a, b, s) ==
@@ -315,7 +339,7 @@ Accept(a, b, s) ==
        /\ prom' = [prom EXCEPT ![a] = b]
        /\ vote' = [vote EXCEPT ![a][s] = [bal |-> b, val |-> m.val]]
        /\ Send([type |-> "2b", acc |-> a, bal |-> b, slot |-> s, val |-> m.val])
-  /\ UNCHANGED <<floor, rlog, rfloor, phase, from, next, blocked, faults, hit, wm, jumps>>
+  /\ UNCHANGED <<floor, rlog, rfloor, phase, from, next, blocked, faults, hit, wm, seen, restarts>>
 
 \* Acceptor a takes a floor point that a leader carried: it drops its votes
 \* below it in the same write. It never takes a learned value.
@@ -323,7 +347,7 @@ RaiseFloor(a) ==
   /\ \E f \in (floor[a] + 1)..FloorPoint :
        /\ floor' = [floor EXCEPT ![a] = f]
        /\ vote' = [vote EXCEPT ![a] = DropVotes(a, f)]
-  /\ UNCHANGED <<prom, rlog, rfloor, phase, from, next, blocked, faults, hit, wm, jumps, msgs>>
+  /\ UNCHANGED <<prom, rlog, rfloor, phase, from, next, blocked, faults, hit, wm, seen, restarts, msgs>>
 
 -----------------------------------------------------------------------------
 (* The replicas *)
@@ -341,7 +365,7 @@ Learn(r) ==
      /\ \E v \in Values, b \in Ballots, Q \in Q2[s] :
           /\ \A a \in Q : s >= floor[a] /\ vote[a][s] = [bal |-> b, val |-> v]
           /\ rlog' = [rlog EXCEPT ![r][s] = v]
-  /\ UNCHANGED <<prom, vote, floor, rfloor, phase, from, next, blocked, faults, hit, jumps, msgs>>
+  /\ UNCHANGED <<prom, vote, floor, rfloor, phase, from, next, blocked, faults, seen, restarts, msgs>>
   /\ Reports(r)
 
 \* Replica r catches up its first missing slot from peer replica p.
@@ -350,7 +374,8 @@ CatchUp(r, p) ==
   IN /\ s < NS
      /\ rlog[p][s] # None
      /\ rlog' = [rlog EXCEPT ![r][s] = rlog[p][s]]
-  /\ UNCHANGED <<prom, vote, floor, rfloor, phase, from, next, blocked, faults, hit, jumps, msgs>>
+     /\ seen' = IF \A a \in Acceptors : floor[a] > s THEN seen \cup {"heal"} ELSE seen
+  /\ UNCHANGED <<prom, vote, floor, rfloor, phase, from, next, blocked, faults, restarts, msgs>>
   /\ Reports(r)
 
 \* The points a `TrimmedTo` can carry: the floor of a peer replica, or an
@@ -361,14 +386,14 @@ TrimPoints ==
     THEN UNION {1..rfloor[p] : p \in Replicas}
     ELSE UNION {1..floor[a] : a \in Acceptors}
 
-\* Replica r jumps to a trim point above its floor.
+\* Replica r seen to a trim point above its floor.
 TrimTo(r) ==
   /\ \E f \in TrimPoints :
        /\ f > rfloor[r]
        /\ rfloor' = [rfloor EXCEPT ![r] = f]
        /\ rlog' = [rlog EXCEPT ![r] = DropLog(r, f)]
-  /\ jumps' = 1
-  /\ UNCHANGED <<prom, vote, floor, phase, from, next, blocked, faults, hit, msgs>>
+  /\ seen' = seen \cup {"jump"}
+  /\ UNCHANGED <<prom, vote, floor, phase, from, next, blocked, faults, restarts, msgs>>
   /\ Reports(r)
 
 \* Replica r applied the truncation at slot t, and every slot below it: it
@@ -379,7 +404,7 @@ Compact(r, t) ==
   /\ \E f \in (rfloor[r] + 1)..CompactTarget(t) :
        /\ rfloor' = [rfloor EXCEPT ![r] = f]
        /\ rlog' = [rlog EXCEPT ![r] = DropLog(r, f)]
-  /\ UNCHANGED <<prom, vote, floor, phase, from, next, blocked, faults, hit, jumps, msgs>>
+  /\ UNCHANGED <<prom, vote, floor, phase, from, next, blocked, faults, seen, restarts, msgs>>
   /\ Reports(r)
 
 -----------------------------------------------------------------------------
@@ -393,7 +418,7 @@ Rot(a, s) ==
   /\ Readable(vote[a][s])
   /\ faults' = faults + 1
   /\ vote' = [vote EXCEPT ![a][s] = [bal |-> @.bal, val |-> Lost]]
-  /\ UNCHANGED <<prom, floor, rlog, rfloor, phase, from, next, blocked, hit, wm, jumps, msgs>>
+  /\ UNCHANGED <<prom, floor, rlog, rfloor, phase, from, next, blocked, hit, wm, seen, restarts, msgs>>
 
 \* Replica r loses its disk and comes back empty.
 Wipe(r) ==
@@ -403,7 +428,7 @@ Wipe(r) ==
   /\ hit' = hit \cup {r}
   /\ rlog' = [rlog EXCEPT ![r] = [s \in Slots |-> None]]
   /\ rfloor' = [rfloor EXCEPT ![r] = 0]
-  /\ UNCHANGED <<prom, vote, floor, phase, from, next, blocked, faults, wm, jumps, msgs>>
+  /\ UNCHANGED <<prom, vote, floor, phase, from, next, blocked, faults, wm, seen, restarts, msgs>>
 
 \* A boot of replica r finds its record of slot s damaged: it pulls the
 \* slot again.
@@ -414,7 +439,19 @@ Damage(r, s) ==
   /\ rlog[r][s] # None
   /\ hit' = hit \cup {r}
   /\ rlog' = [rlog EXCEPT ![r][s] = None]
-  /\ UNCHANGED <<prom, vote, floor, rfloor, phase, from, next, blocked, faults, wm, jumps, msgs>>
+  /\ UNCHANGED <<prom, vote, floor, rfloor, phase, from, next, blocked, faults, wm, seen, restarts, msgs>>
+
+\* Replica r restarts. Its log is on disk before it reports (`Report =
+\* "after"`), so a restart loses nothing and the model leaves it out. The
+\* control `Report = "before"` reports first: a restart loses the suffix
+\* that was not on disk yet, a report included.
+Restart(r) ==
+  /\ Report = "before"
+  /\ restarts < Restarts
+  /\ restarts' = restarts + 1
+  /\ \E k \in rfloor[r]..FirstUnchosen(r) :
+       rlog' = [rlog EXCEPT ![r] = [s \in Slots |-> IF s >= k THEN None ELSE @[s]]]
+  /\ UNCHANGED <<prom, vote, floor, rfloor, phase, from, next, blocked, faults, hit, wm, seen, msgs>>
 
 Next ==
   \/ \E b \in Ballots : Prepare(b) \/ AskAgain(b) \/ Win(b)
@@ -425,7 +462,7 @@ Next ==
   \/ \E a \in Acceptors : RaiseFloor(a)
   \/ \E r \in Replicas : Learn(r)
   \/ \E r \in Replicas, s \in Slots : Compact(r, s) \/ Damage(r, s)
-  \/ \E r \in Replicas : TrimTo(r) \/ Wipe(r)
+  \/ \E r \in Replicas : TrimTo(r) \/ Wipe(r) \/ Restart(r)
   \/ \E r, p \in Replicas : r # p /\ CatchUp(r, p)
   \/ \E a \in Acceptors, s \in Slots : Rot(a, s)
 
@@ -459,6 +496,11 @@ Settled ==
   /\ \A r \in Replicas, s \in Slots : s < next[NB] => Holds(r, s)
 
 Ends == <>[]Settled
+
+\* The losses stop: the system converges once the faults stop. A replica that
+\* a loss keeps hitting forever never holds the log.
+LossesStop == <>[][\A r \in Replicas : ~Wipe(r) /\ \A s \in Slots : ~Damage(r, s)]_vars
+EndsOnceCalm == LossesStop => Ends
 
 -----------------------------------------------------------------------------
 (* Safety *)
@@ -529,12 +571,11 @@ NoCompaction == \A a \in Acceptors : floor[a] = 0
 NoReplicaCompaction == \A r \in Replicas : rfloor[r] = 0
 \* A refused candidate asks again.
 NoRetry == ~\E b \in Ballots : \E m \in msgs : m.type = "1a" /\ m.bal = b /\ m.from < from[b]
-\* A replica that a loss hit holds again a slot that every acceptor
-\* dropped: it healed from a peer replica.
-NoHealAfterLoss ==
-  ~\E r \in hit, s \in Slots : rlog[r][s] # None /\ \A a \in Acceptors : floor[a] > s
+\* A replica caught up from a peer replica a slot that every acceptor had
+\* dropped.
+NoPeerHeal == "heal" \notin seen
 \* A replica jumped to the floor of a peer replica.
-NoJump == jumps = 0
+NoJump == "jump" \notin seen
 \* A boot finds a faulty entry at a chosen slot, and a repair probe opens.
 NoFaultyChosen == ~\E a \in Acceptors, s \in Slots : Faulty(vote[a][s]) /\ IsChosen(s)
 NoBlock == \A b \in Ballots : blocked[b] = {}

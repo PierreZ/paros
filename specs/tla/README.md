@@ -196,7 +196,7 @@ multi-paxos)). The index of the models is #1020 (the models of the rework).
 | Truncation: the compaction floor as a fold of the journal, the trim-point jump, the retry of a laggard, the gap fill, and the faulty entries of CTRL with the repair probe, on plain Multi-Paxos | `acceptor/retention.rs`, `node/catch_up.rs`, `node/acceptor.rs`, `node.rs` (`compact`), `replica.rs` (`compaction_target`), `proposer.rs` (`slot_decidable`), `proposer/probe.rs` | `truncation/` | #1017 (truncation model), #1216 (truncation model, part 2), done |
 | Truncation across a reconfiguration onto empty stores: the GC of the old configuration only once a Phase-2 quorum of the new one holds the prefix up to the election fence, a new member that gets its floor from `TrimmedTo` or catches up | `node/gc.rs`, `collector.rs` (`covered`), `node/learn.rs` (`mark_chosen`), `node/reconfigure.rs` | `truncation-reconfig/` | #1218 (truncation model, part 3), done |
 | The retries of a write across a compaction: a compaction and a trim-point jump land on a floor that keeps the record each retry above it reads | `replica.rs` (`compaction_floor`, `kept_from`), `node.rs` (`compact`), `node/catch_up.rs` | `truncation-retries/` | #1565 (compact clamp), done |
-| Acceptors that only vote (Compartmentalized Paxos §3.1, §3.3): a `Commit` to the replicas only, the acceptor floor on the watermark of `f + 1` replicas, a campaign from a reported watermark, a replica that heals from the replicas | `acceptor/retention.rs`, `replica_node.rs`, `node/catch_up.rs`, `node/election.rs` | `replica-watermark/` | #1786 (Compartmentalized C0e), done; the code is #1791 |
+| Acceptors that only vote (Compartmentalized Paxos §3.1, §3.3): a `Commit` to the replicas only, the acceptor floor on the watermark of `f + 1` replicas, a campaign from a reported watermark, a replica that heals from the replicas | `acceptor/retention.rs`, `replica_node.rs`, `node/catch_up.rs`, `node/election.rs` | `replica-watermark/` | #1786 (Compartmentalized C0e), done for one configuration; the code is #1791; the GC fence on the replicas' watermark is #1781 (Matchmaker Paxos GC scenario 3), on top of the same report |
 | CTRL on a grid: the tri-state tally on a grid and across the configurations of `H_b`, a scrub and a boot that give one faulty record, the repair of a chosen value in one write | `proposer.rs` (`slot_decidable`), `acceptor.rs`; the scrub and the repair are designed, not built | `ctrl-grid/`, `ctrl-grid-restart/`, `ctrl-grid-majority/` | #1263 (CTRL recovery in the journal), done |
 | CheckQuorum | `proposer/authority.rs`, `node/authority.rs` | `check-quorum/` | #1136 (rework 6.7), done |
 
@@ -2072,9 +2072,13 @@ What is not in the model: a restart (the checks have `Restarts = 0`), two leader
 ### `replica-watermark/`: acceptors that only vote, for #1786 (Compartmentalized C0e)
 
 The model is `truncation/` with the roles of Compartmentalized Paxos split (§3.1, §3.3): the
-acceptors vote, and the replicas learn the chosen log. The paper has one configuration, no disk
-fault and no compaction, and frankenpaxos never compacts an acceptor. So the compaction rule is
-paros's own, and this folder checks it.
+acceptors vote, and the replicas learn the chosen log. Compartmentalized Paxos has one
+configuration, no disk fault and no compaction. The compaction rule comes from Matchmaker Paxos
+§3.5, Scenario 3 (a chosen prefix stored on `f + 1` replicas, then a Phase-2 quorum informed),
+and from the `persistedWatermark` of the frankenpaxos matchmakermultipaxos acceptor
+(`docs/references/frankenpaxos/05-matchmaker-reconfiguration.md`). One difference: below its
+floor, a paros acceptor refuses a campaign (the floor guard of `truncation/`), where frankenpaxos
+answers "already chosen".
 
 - **A `Commit` goes to the replicas only.** An acceptor keeps its votes, its promise and its
   floor, and no learned value. A replica learns a slot from the votes that a Phase-2 quorum
@@ -2086,7 +2090,8 @@ paros's own, and this folder checks it.
 - **The acceptor floor.** The leader carries to the acceptors the lowest watermark of `Keep`
   replicas (`FloorPoint`), and an acceptor drops its votes below that point in the same write
   as its floor. With at most `Keep - 1` replica losses, one of the `Keep` replicas still holds
-  each slot below the point. The code uses `Keep = f + 1`.
+  each slot below the point. The code uses `Keep = f + 1`. A replica reports a watermark
+  only once its log is on disk.
 - **The replica floor** is the floor of the journal fold at a decided truncation, as in
   `truncation/` (`Replica::compaction_target`).
 - **A replica heals from the replicas.** It catches up from a peer replica, and it jumps to the
@@ -2099,9 +2104,11 @@ paros's own, and this folder checks it.
 | Constant | Values |
 |---|---|
 | `Keep` | How many replicas the acceptor floor waits for. The rule: `Losses + 1`. A control sets it to `Losses`. |
-| `Losses`, `LossKinds` | How many replicas a loss can hit in the run, and the kinds of a loss: `"wipe"` (the replica comes back empty), `"damage"` (a boot finds one record damaged). |
+| `Losses`, `LossKinds` | How many replicas a loss can hold at once, and the kinds of a loss: `"wipe"` (the replica comes back empty), `"damage"` (a boot finds one record damaged). A replica counts until it holds again every slot below its last report; then a loss can hit it again. |
 | `From` | `"watermark"`: Phase 1 asks from the highest reported watermark. `"zero"`: a control, it asks from slot 0, as a leader with no log of its own would. |
 | `TrimFrom` | `"replica"`: a replica jumps to the floor of a peer replica. `"acceptor"`: a control, it jumps to the floor of an acceptor. |
+| `Report`, `Restarts` | `"after"`: a replica reports once its log is on disk, so a restart loses nothing and the model leaves it out. `"before"`: a control, it reports first, and each of `Restarts` restarts loses the suffix that was not on disk. |
+| `CompactRule` | `"fold"`: a replica floor is the floor of the journal fold. `"slot"`: a control, one past the slot of the truncation. |
 | `FloorGuard`, `Watermark`, `Tally`, `Retry`, `Faults`, `RotNodes` | As in `truncation/`. |
 
 The invariants are the ones of `truncation/` with the floors split: `Agreement`,
@@ -2110,11 +2117,18 @@ is chosen), `NoFillChosen`, `FloorChosen` (below the floor of an acceptor or a r
 `ReplicaFloorTruncated`, `ReplicaFloorReleased`, `Recoverable`, `ValueKept` (each chosen slot
 is held by a replica, or a readable vote of an acceptor holds its value), `WatermarkCovers`,
 and `FromChosen` (a campaign asks from a chosen prefix). `Ends` (liveness): the last ballot
-wins, closes its repair probe, and each replica holds each slot below its allocator.
+wins, closes its repair probe, and each replica holds each slot below its allocator, once the
+losses stop (`EndsOnceCalm`).
+
+What is not in the model: a reconfiguration and the GC of old configurations (#1781 adds the GC
+fence on the same report), grid quorums (the acceptors are a majority), a restart of an acceptor
+(its votes, promise and floor are on disk before it answers, so a restart changes no state of the
+model), and the proxy leaders (a replica learns from the votes of a Phase-2 quorum, which is
+what a proxy leader's `Commit` reports).
 
 The tally controls with three ballots (`ctrl_have`, `ctrl_plus_one`) stay in `truncation/`:
 the split of the roles does not change the tally. `replica-watermark/checks.txt` lists the
-checks; the CI set runs in about 6.5 minutes with 4 workers.
+checks; the CI set runs in about 8 minutes with 4 workers.
 
 ### `ctrl-grid/`: the CTRL tally on a grid and across configurations, the scrub and the repair, for #1263
 
