@@ -305,15 +305,25 @@ fn a_node_refuses_a_read_on_an_older_basis() {
     n.step(Message::Read {
         reply_to: NodeId(9),
         ctxs: vec![4],
-        at: ReadAt::AtLeast(None),
+        at: ReadAt::AtLeast(Some(Slot(99))),
     });
     n.step(Message::Read {
         reply_to: NodeId(0),
         ctxs: (0..=READ_BATCH as u64).collect(),
-        at: ReadAt::AtLeast(None),
+        at: ReadAt::AtLeast(Some(Slot(99))),
     });
     assert!(drain(&mut n).is_empty(), "nothing is left");
     assert_eq!(n.held_reads().pending().len(), 1);
+    n.step(Message::Read {
+        reply_to: NodeId(0),
+        ctxs: (0..READ_BATCH as u64).collect(),
+        at: ReadAt::AtLeast(Some(Slot(99))),
+    });
+    assert_eq!(
+        n.held_reads().pending().len(),
+        1 + READ_BATCH,
+        "a full batch is held"
+    );
 }
 
 /// A vote watermark past a settled leader's frontier (a stale vote its

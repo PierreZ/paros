@@ -806,6 +806,10 @@ fn a_replica_ignores_pre_read_acks_and_oversized_reads() {
     replica.step(read(&many, ReadAt::AtLeast(None)));
     assert_eq!(replica.counters().ignored, 2);
     assert!(reads(&mut replica).is_empty(), "nothing is left");
+    let full = &many[..crate::contract::limits::READ_BATCH];
+    replica.step(read(full, ReadAt::AtLeast(None)));
+    assert_eq!(replica.counters().ignored, 2, "a full batch is taken");
+    assert_eq!(reads(&mut replica).len(), full.len());
     replica.step(read(&[5], ReadAt::AtLeast(None)));
     assert_eq!(
         reads(&mut replica),

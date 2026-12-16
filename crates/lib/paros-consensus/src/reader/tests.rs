@@ -397,3 +397,24 @@ fn a_round_expires_with_its_oldest_read_and_a_younger_read_reads_again() {
         "the younger read reads again"
     );
 }
+
+/// A queued read whose window the reader forgot breaks the check.
+#[test]
+#[should_panic(expected = "a queued read is inside its window")]
+fn a_queued_read_outside_its_window_breaks_the_check() {
+    let mut reader = Reader::new(ME, 2);
+    let _ = reader.read(1, REPLICA, None);
+    reader.born.clear();
+    reader.assert_invariants();
+}
+
+/// A read held in two places breaks the check.
+#[test]
+#[should_panic(expected = "a read is in one place at most")]
+fn a_read_in_two_places_breaks_the_check() {
+    let mut reader = Reader::new(ME, 2);
+    let _ = reader.read(1, REPLICA, None);
+    let again = reader.queued[0];
+    reader.queued.push(again);
+    reader.assert_invariants();
+}
