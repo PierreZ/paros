@@ -13,7 +13,8 @@
 reach_compact          violation  ci
 # Reach: a replica compacts at a decided truncation (`NoReplicaCompaction`).
 reach_replica_compact  violation  ci
-# Reach: a replica jumps to the floor of a peer replica (`NoJump`).
+# Reach: a replica jumps to the floor of a peer replica over a slot that every acceptor
+# dropped (`NoJump`).
 reach_jump             violation  ci
 # Reach: a replica catches up from a peer replica a slot that every acceptor dropped
 # (`NoPeerHeal`).
@@ -32,9 +33,10 @@ safety                 pass       ci
 # The rules with the journal fold: `c1` too, three slots, `trunc` up to position 1, one
 # replica and no loss.
 fold                   pass       ci
-# The rules on two ballots with one replica wipe.
+# The rules on two ballots with one replica wipe: a bounded run.
 losses_two_ballots     pass       long 60
-# Control: the acceptor floor waits for one replica only, one wipe. Breaks `ValueKept`.
+# Control: the acceptor floor and the leader's point wait for one replica only, one wipe.
+# Breaks `ValueKept`.
 keep_short             violation  ci
 # Control: the same on three replicas. Breaks `ValueKept`.
 keep_short_three       violation  ci
@@ -52,7 +54,8 @@ trim_acceptor          violation  ci
 # Control: Phase 1 ignores the acceptor floor; two ballots, one replica and no loss. Breaks
 # `NoFillChosen`: a campaign from below a floor fills a compacted slot with a `Noop`.
 floor_ignore           violation  ci
-# Control: the same, two ballots, one slot. Breaks `Recoverable`.
+# Control: Phase 1 ignores the acceptor floor; two ballots, one slot (two replicas, one
+# wipe). Breaks `Recoverable`.
 recover_ignore         violation  ci
 # Control: the vote watermark leaves the floor out. Breaks `WatermarkCovers`.
 watermark_votes        violation  ci
@@ -69,8 +72,8 @@ ctrl_none              violation  ci
 live                   pass       ci
 # `EndsOnceCalm` with one replica wipe and one faulty acceptor record; two ballots, one slot.
 live_mixed             pass       ci
-# Control: the same, Phase 1 asks from the highest watermark of one replica. A wipe of that
-# replica and a faulty vote leave a slot below it that no later step heals. Breaks `EndsOnceCalm`.
+# Control: the same, Phase 1 and `Recover` take the highest watermark of one replica. A wipe
+# of that replica leaves a slot below it that no later step heals. Breaks `EndsOnceCalm`.
 live_top               violation  ci
 # Control: Phase 1 asks from slot 0, as a leader with no log of its own. The acceptor floors
 # refuse it for ever. Breaks `EndsOnceCalm`.

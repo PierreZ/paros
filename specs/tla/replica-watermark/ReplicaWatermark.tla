@@ -23,16 +23,16 @@
 (*     `truncation/`), where frankenpaxos answers "already chosen".        *)
 (*   - A replica compacts at a decided truncation, as a node does today    *)
 (*     (`Replica::compaction_target`): the floor of the journal fold.      *)
-(*   - A replica heals from the replicas: a catch-up copies what a peer    *)
-(*     replica holds, and a replica below the floor of a peer replica      *)
-(*     takes its `TrimmedTo` (the journal state, no bytes).                *)
+(*   - A replica heals: below the leader's point it catches up from a    *)
+(*     peer replica, or takes the `TrimmedTo` of one below its floor (the  *)
+(*     journal state, no bytes); at or above that point it sends `Recover` *)
+(*     and the leader runs a new round there. A `Commit` can be lost.      *)
 (*   - CTRL on the acceptors and the vote watermark over the floor, as in  *)
-(*     `truncation/`. The repair probe drops a blocked slot once a replica *)
-(*     reported a watermark above it.                                      *)
+(*     `truncation/`. The repair probe drops a blocked slot once `Keep`    *)
+(*     replicas reported a watermark above it (`FloorPoint`).              *)
 (*                                                                         *)
 (* A message is never lost from `msgs`, so a message can arrive late, two  *)
-(* times, or never. A replica learns a slot from the votes that a Phase-2  *)
-(* quorum still holds, or from a peer replica.                             *)
+(* times, or never.                                                        *)
 (*                                                                         *)
 (* Constants (each rule has a control):                                    *)
 (*   Keep       how many replicas the acceptor floor waits for. The rule:  *)
@@ -45,10 +45,9 @@
 (*   From       "keep": Phase 1 asks from the watermark of `Keep`          *)
 (*              replicas (`FloorPoint`). "top": a control, it asks from    *)
 (*              the highest watermark of one replica; a wipe of that       *)
-(*              replica and a faulty vote leave a slot below it that no    *)
-(*              step heals. "zero": a control, it asks from slot 0, as a   *)
-(*              leader with no log of its own would; the acceptor floors   *)
-(*              refuse it.                                                 *)
+(*              replica leaves a slot below it that no step heals.        *)
+(*              "zero": a control, it asks from slot 0, as a leader with   *)
+(*              no log of its own would; the acceptor floors refuse it.    *)
 (*   TrimFrom   "replica": a replica jumps to the floor of a peer replica. *)
 (*              "acceptor": a control, it jumps to the floor of an         *)
 (*              acceptor, which is not a point of the journal fold.        *)
@@ -310,8 +309,9 @@ Win(b) ==
   /\ phase' = [phase EXCEPT ![b] = "p2"]
   /\ UNCHANGED <<prom, vote, floor, rlog, rfloor, from, faults, hit, wm, seen, restarts>>
 
-\* The repair probe settles a blocked slot: more promises decide it, or a
-\* replica reported a watermark above it (the leader keeps no log).
+\* The repair probe settles a blocked slot: more promises decide it, or
+\* `Keep` replicas reported a watermark above it (`Known`; the leader keeps
+\* no log).
 Probe(b, s) ==
   /\ phase[b] = "p2"
   /\ s \in blocked[b]
@@ -356,18 +356,44 @@ RaiseFloor(a) ==
 -----------------------------------------------------------------------------
 (* The replicas *)
 
-\* Replica r learns its first missing slot from the votes of a Phase-2
-\* quorum: the `Commit` of a proxy leader, late or not. The votes must
-\* still be on the acceptors: once they dropped them, a replica learns the slot from a peer replica only. The
-\* model keeps the log of a replica a prefix: a replica that holds a slot
-\* above a hole keeps one more copy of it, so a prefix keeps fewer copies
-\* and `ValueKept` is no weaker.
-Learn(r) ==
+\* Replica r learns its first missing slot from the `Commit` of a proxy
+\* leader: the `2b` messages of a Phase-2 quorum exist. A `Commit` can be
+\* lost and is never sent again, so this step has no fairness. The log of a
+\* replica stays a prefix, but for a hole that `Damage` leaves: a replica
+\* that holds a slot above a hole keeps one more copy of it, so a prefix
+\* keeps fewer copies and `ValueKept` is no weaker.
+Commit(r) ==
   LET s == FirstUnchosen(r)
   IN /\ s < NS
-     /\ \E v \in Values, b \in Ballots, Q \in Q2[s] :
-          /\ \A a \in Q : s >= floor[a] /\ vote[a][s] = [bal |-> b, val |-> v]
+     /\ \E v \in Values, b \in Ballots :
+          /\ ChosenAt(b, s, v)
           /\ rlog' = [rlog EXCEPT ![r][s] = v]
+  /\ UNCHANGED <<prom, vote, floor, rfloor, phase, from, next, blocked, faults, seen, restarts, msgs>>
+  /\ Reports(r)
+
+\* The point the leader serves a `Recover` from: the point its campaigns ask
+\* from. Below it, a replica heals from a peer replica.
+RecoverPoint == CHOOSE p \in FromPoints : TRUE
+
+\* Replica r has a hole at its first missing slot, chosen elsewhere, and
+\* sends `Recover`; the leader runs a new round there (frankenpaxos's
+\* `Recover`, `node/recover.rs`). Its Phase 1 reads the votes that a
+\* Phase-1 quorum still holds at the slot, with the tally of CTRL, and the
+\* round chooses the reported value again; its `Commit` reaches the replica.
+\* The model takes the outcome: the replica learns the reported value
+\* (`LearnedChosen` checks that it is the chosen one), and the acceptors'
+\* new votes for the same value change nothing that the checks read.
+Recover(r) ==
+  LET s == FirstUnchosen(r)
+  IN /\ s < NS
+     /\ IsChosen(s)
+     /\ s >= RecoverPoint
+     /\ \E Q \in Q1 :
+          LET S == {PromiseMsg(a, NB, s) : a \in Q}
+          IN /\ \A a \in Q : MayPromise(a, s)
+             /\ Decidable(S, s)
+             /\ Top(S, s).bal > 0
+             /\ rlog' = [rlog EXCEPT ![r][s] = Top(S, s).val]
   /\ UNCHANGED <<prom, vote, floor, rfloor, phase, from, next, blocked, faults, seen, restarts, msgs>>
   /\ Reports(r)
 
@@ -395,7 +421,8 @@ TrimTo(r) ==
        /\ f > rfloor[r]
        /\ rfloor' = [rfloor EXCEPT ![r] = f]
        /\ rlog' = [rlog EXCEPT ![r] = DropLog(r, f)]
-  /\ seen' = seen \cup {"jump"}
+  /\ seen' = IF \A a \in Acceptors : floor[a] > FirstUnchosen(r)
+               THEN seen \cup {"jump"} ELSE seen
   /\ UNCHANGED <<prom, vote, floor, phase, from, next, blocked, faults, restarts, msgs>>
   /\ Reports(r)
 
@@ -463,7 +490,7 @@ Next ==
   \/ \E a \in Acceptors, b \in Ballots, s \in Slots : Accept(a, b, s)
   \/ \E b \in Ballots, s \in Slots : Probe(b, s)
   \/ \E a \in Acceptors : RaiseFloor(a)
-  \/ \E r \in Replicas : Learn(r)
+  \/ \E r \in Replicas : Commit(r) \/ Recover(r)
   \/ \E r \in Replicas, s \in Slots : Compact(r, s) \/ Damage(r, s)
   \/ \E r \in Replicas : TrimTo(r) \/ Wipe(r) \/ Restart(r)
   \/ \E r, p \in Replicas : r # p /\ CatchUp(r, p)
@@ -486,7 +513,7 @@ Fairness ==
        /\ \A s \in Slots : WF_vars(Accept(a, NB, s))
   /\ \A r \in Replicas :
        /\ WF_vars(TrimTo(r))
-       /\ WF_vars(Learn(r))
+       /\ WF_vars(Recover(r))
        /\ \A p \in Replicas \ {r} : WF_vars(CatchUp(r, p))
 
 LiveSpec == Spec /\ Fairness
@@ -565,8 +592,6 @@ WatermarkCovers ==
 
 NoLearnBelowFloor == \A r \in Replicas, s \in Slots : s < rfloor[r] => rlog[r][s] = None
 LostHasBallot == \A a \in Acceptors, s \in Slots : vote[a][s].val = Lost => vote[a][s].bal > 0
-\* A campaign asks from a chosen prefix.
-FromChosen == \A b \in Ballots, s \in Slots : phase[b] # "idle" /\ s < from[b] => IsChosen(s)
 
 ProposeLeading == [][\A m \in msgs' \ msgs : m.type = "2a" => phase'[m.bal] = "p2"]_vars
 
@@ -580,7 +605,8 @@ NoRetry == ~\E b \in Ballots : \E m \in msgs : m.type = "1a" /\ m.bal = b /\ m.f
 \* A replica caught up from a peer replica a slot that every acceptor had
 \* dropped.
 NoPeerHeal == "heal" \notin seen
-\* A replica jumped to the floor of a peer replica.
+\* A replica jumped to the floor of a peer replica over a slot that every
+\* acceptor had dropped.
 NoJump == "jump" \notin seen
 \* A boot finds a faulty entry at a chosen slot, and a repair probe opens.
 NoFaultyChosen == ~\E a \in Acceptors, s \in Slots : Faulty(vote[a][s]) /\ IsChosen(s)
