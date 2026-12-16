@@ -623,7 +623,6 @@ fn deployed_candidate() -> ColocatedNode {
             history,
             next_from_ballot: None,
             gc_watermark: Ballot::zero(),
-            effective: None,
         },
     ));
     assert!(matches!(step, MatchStep::Completed { .. }), "{step:?}");

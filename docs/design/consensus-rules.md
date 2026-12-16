@@ -15,13 +15,12 @@ these rules updates this page.
   for f + 1 MatchB)): the campaign ends only once the matchmakers that did not refuse cannot make
   a quorum, or at once when the refusal names a later matchmaker set. A
   refusal raises the round floor at once. A slow campaign is re-asked on election timeouts, never abandoned by the clock.
-- **A belief is not a fact.** A registration is a belief (an ordinary campaign) or a
-  reconfiguration; the **effective configuration** is the highest-ballot reconfiguration the
-  matchmakers report: a candidate takes the maximum over the answers it heard, and a handover's
-  `close_stop` the maximum over its stop quorum, so a reconfiguration that only a minority
-  holds can become effective. A campaign never abandons on it (#1779 (remove the membership
-  probe)): any configuration is safe, since Phase 1 covers every configuration of `H_b` (MMP
-  §3.3), and the configuration of a campaign comes from outside (MMP §4.2).
+- **The matchmakers decide no configuration.** A registration is a belief (an ordinary
+  campaign, which registers the stored configuration) or a reconfiguration (a leader's move).
+  Both are records that every later Phase 1 covers until a GC floor rises above them. No record
+  tells a node which configuration to campaign with: any configuration is safe, since Phase 1
+  covers every configuration of `H_b` (MMP §3.3), and the configuration of a campaign comes
+  from outside (MMP §4.2).
 - **The stored configuration** (#1777 (campaign with the stored configuration), MMP §4.2: the
   configuration of a campaign comes from outside). A node stores the last configuration it
   heard or that the operator ordered (`WriteOp::StoredConfig`, `Storage::stored_config`,

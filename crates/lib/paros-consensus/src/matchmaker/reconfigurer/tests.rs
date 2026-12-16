@@ -1064,7 +1064,6 @@ fn one_registration(round: u64) -> JournalRegistry {
                 QuorumSystem::Majority,
             )),
         )]),
-        effective: None,
         retired: BTreeSet::new(),
     }
 }

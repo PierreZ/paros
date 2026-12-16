@@ -31,12 +31,6 @@
 //!    closure `H_b` holds every registration below `b`, at or above the
 //!    maximum reported watermark, that a majority of any generation up to
 //!    the addressed one durably holds (§3.3, across GC and handovers);
-//! 5. **the effective configuration reaches every campaign** — the
-//!    closed tally's effective configuration is at least the highest
-//!    reconfiguration registration a majority durably held below `b`,
-//!    whether or not its record was collected or the generation replaced;
-//!    and on every disk the scalar is monotone across every write, the GC
-//!    watermark's included;
 //! 6. **a reply that moves nothing is `Ignored`, and `Ignored` moves
 //!    nothing** — the reconfigurer's stall clock resets exactly when the
 //!    fold changed the running phase's tally;
@@ -318,9 +312,6 @@ struct Reach {
     /// An owner handed the top set over to itself, to bring a member that
     /// held no bootstrap back (#1766 (matchmaker failure: one owner)).
     healed: u64,
-    /// A generation was activated carrying an effective configuration
-    /// inherited from the one it replaced (review finding P1).
-    inherited_effective: u64,
     /// A batch reached the disk **torn**: a prefix of its writes landed and
     /// the matchmaker died before the rest. A real fsync does not tear a
     /// batch in the middle, but a driver that persists op by op and dies
@@ -333,8 +324,8 @@ struct Reach {
     /// Two matchmakers were active for two different generations at once —
     /// a half-completed handover, the state every discovery rule exists for.
     concurrent_generations: u64,
-    /// A node's campaign closed on a complete matchmaker quorum (claims 4
-    /// and 5 were judged).
+    /// A node's campaign closed on a complete matchmaker quorum (claim 4
+    /// was judged).
     campaign_completed: u64,
     /// A campaign folded a page that was not its sender's last: the
     /// candidate re-asked from the cursor.
@@ -349,9 +340,6 @@ struct Reach {
     /// that only a *replaced* generation's majority held — the claim
     /// crossed a handover.
     completeness_across_handover: u64,
-    /// A closed campaign's effective configuration came from a record no
-    /// answerer's history still carried — the scalar alone crossed a GC.
-    effective_outlived_its_record: u64,
     /// A reconfigurer folded a reply that changed nothing (a duplicate, a
     /// straggler after the close, a stranger) and answered `Ignored`.
     reply_ignored: u64,
@@ -376,7 +364,6 @@ impl Reach {
             ("killed_deciding", self.killed_deciding),
             ("pruned_losing_bootstrap", self.pruned_losing_bootstrap),
             ("healed", self.healed),
-            ("inherited_effective", self.inherited_effective),
             ("crash_torn_prefix", self.crash_torn_prefix),
             (
                 "activated_with_local_floor",
@@ -390,10 +377,6 @@ impl Reach {
             (
                 "completeness_across_handover",
                 self.completeness_across_handover,
-            ),
-            (
-                "effective_outlived_its_record",
-                self.effective_outlived_its_record,
             ),
             ("reply_ignored", self.reply_ignored),
             (
@@ -422,10 +405,6 @@ struct Ledger {
     registrations: BTreeMap<MatchmakerGeneration, Holders>,
     /// Per generation: every durable decree vote `(matchmaker, ballot, members)`.
     votes: BTreeMap<MatchmakerGeneration, BTreeSet<(MatchmakerId, Ballot, Vec<MatchmakerId>)>>,
-    /// Per generation: every effective configuration durably held as that
-    /// generation's, and by whom (the scalar the GC watermark never
-    /// collects).
-    effectives: BTreeMap<MatchmakerGeneration, BTreeMap<Ballot, BTreeSet<MatchmakerId>>>,
 }
 
 impl Ledger {
@@ -511,41 +490,6 @@ impl Ledger {
             successor.members(),
             by_ballot
         );
-    }
-
-    /// Invariant: **the effective configuration crosses a generation
-    /// boundary**. Every ballot a majority of `M_generation` durably holds
-    /// as its effective configuration is at or below the one the successor
-    /// activated: a handover's stop quorum intersects that majority, and
-    /// the reconstruction takes the maximum. Without it a handover would
-    /// forget the acceptor set in force exactly as an unbounded GC did
-    /// (review finding P1) — the record is not in the reconstructed
-    /// registry when the floor already rose over it.
-    fn assert_effective_preserved(
-        &self,
-        generation: MatchmakerGeneration,
-        activated: Option<&(Ballot, AcceptorConfig)>,
-    ) {
-        let old = self
-            .members_of(generation)
-            .expect("a succeeded generation was authoritative");
-        let Some(held) = self.effectives.get(&generation) else {
-            return;
-        };
-        for (ballot, holders) in held {
-            let held_by_members = holders.iter().filter(|m| old.contains(**m)).count();
-            if held_by_members < old.quorum_size() {
-                continue;
-            }
-            assert!(
-                activated.is_some_and(|(activated, _)| *activated >= *ballot),
-                "an activated generation inherits the effective configuration: generation {} held {:?} by {:?}, activated {:?}",
-                generation.0,
-                ballot,
-                holders,
-                activated.map(|(b, _)| *b)
-            );
-        }
     }
 
     /// Invariant 3: the registry activated for `generation.next()` with
@@ -672,11 +616,6 @@ impl World {
         (Ballot { round, node }, n.believed.clone())
     }
 
-    /// The ballot of the effective configuration `id`'s disk holds.
-    fn effective_ballot_on_disk(&mut self, id: MatchmakerId) -> Option<Ballot> {
-        self.site(id).disk.hard_state().effective().map(|(b, _)| *b)
-    }
-
     fn node(&mut self, id: NodeId) -> &mut Node {
         &mut self.nodes[usize::try_from(id.0).expect("index")]
     }
@@ -732,18 +671,7 @@ impl World {
                 }
                 _ => false,
             };
-            let effective_before = self.effective_ballot_on_disk(id);
             self.site(id).disk.apply(op);
-            // Claim 5, the disk half: the effective configuration is a
-            // monotone scalar — a GC raise, a freeze, a vote, an activation
-            // (which takes the maximum of the local and the reconstructed
-            // one) may raise it, and nothing ever lowers or clears it.
-            let effective_after = self.effective_ballot_on_disk(id);
-            assert!(
-                effective_after >= effective_before,
-                "the effective configuration never regresses on a disk: mm{} held {effective_before:?}, {op:?} left {effective_after:?}",
-                id.0,
-            );
             match op {
                 MatchmakerWriteOp::Register {
                     ballot,
@@ -784,11 +712,6 @@ impl World {
                         scalars.gc_watermark(),
                         registrations,
                     );
-                    self.ledger
-                        .assert_effective_preserved(succeeded, scalars.effective());
-                    if scalars.effective().is_some() {
-                        self.reach.inherited_effective += 1;
-                    }
                     if self.site(id).restarted {
                         self.reach.activated_after_restart += 1;
                     }
@@ -804,16 +727,6 @@ impl World {
         let set = site.disk_set();
         let phase = site.disk_phase();
         let successor = site.disk.hard_state().successor.clone();
-        let effective = site.disk.hard_state().effective().map(|(b, _)| *b);
-        if let Some(ballot) = effective {
-            self.ledger
-                .effectives
-                .entry(set.generation)
-                .or_default()
-                .entry(ballot)
-                .or_default()
-                .insert(id);
-        }
         if phase == MatchmakerPhase::Active || phase == MatchmakerPhase::Stopped {
             self.ledger.observe_authoritative(&set, "disk");
         }
@@ -1007,12 +920,7 @@ impl World {
         let phase = site.disk_phase();
         match reply {
             Envelope::MatchReply { reply, .. } => {
-                if let MatchOutcome::Registered {
-                    gc_watermark,
-                    effective,
-                    ..
-                } = &reply.outcome
-                {
+                if let MatchOutcome::Registered { gc_watermark, .. } = &reply.outcome {
                     assert!(
                         site.disk.registrations().contains_key(&reply.ballot),
                         "a Registered reply names a durable registration: mm{} answered {:?}",
@@ -1022,20 +930,6 @@ impl World {
                     assert!(
                         *gc_watermark == disk.gc_watermark(),
                         "a Registered reply reports the durable watermark"
-                    );
-                    // The scalar reported is the one held *below* the
-                    // request: a reconfiguration's own record never appears
-                    // in its own answer, and neither does the scalar it just
-                    // raised — the disk may hold exactly that ballot above
-                    // what the reply says, and nothing else.
-                    let reported = effective.as_ref().map(|(b, _)| *b);
-                    let durable = disk.effective().map(|(b, _)| *b);
-                    assert!(
-                        reported == durable
-                            || (reported < durable && durable == Some(reply.ballot)),
-                        "a Registered reply reports the durable effective configuration below it: mm{} reported {reported:?}, holds {durable:?}, answered {:?}",
-                        from.0,
-                        reply.ballot
                     );
                 }
             }
@@ -1054,7 +948,6 @@ impl World {
                     );
                     assert!(
                         registry.gc_watermark == disk.gc_watermark()
-                            && registry.effective.as_ref() == disk.effective()
                             && *decree_promised == disk.decree.promised,
                         "a Stopped reply reports the durable scalars"
                     );
@@ -1304,7 +1197,7 @@ impl World {
     /// Fold one member's answer into the open campaign — the model's
     /// `fold_registration` / `fold_refusal`: a page is unioned (and the
     /// next one asked for from its cursor), a complete quorum closes the
-    /// campaign and judges claims 4 and 5, a refusal abandons it.
+    /// campaign and judges claim 4, a refusal abandons it.
     fn fold_campaign(&mut self, to: NodeId, reply: &MatchReply) {
         let matchmaker = reply.matchmaker;
         let believed = self.node(to).believed.clone();
@@ -1385,9 +1278,8 @@ impl World {
         }
     }
 
-    /// Claims 4 and 5 at a campaign's closure: the union the candidate
-    /// would hand Phase 1 is complete, and the effective configuration it
-    /// would judge its belief against is the one in force.
+    /// Claim 4 at a campaign's closure: the union the candidate would hand
+    /// Phase 1 is complete.
     fn close_campaign(&mut self, to: NodeId) {
         let campaign = self
             .node(to)
@@ -1399,11 +1291,7 @@ impl World {
         let watermark = campaign.tally.watermark();
         let history = campaign.tally.history();
         let held = self.ledger.majority_held_below(campaign.generation, ballot);
-        let mut highest_reconfiguration: Option<Ballot> = None;
         for (registered_at, registered, registration) in &held {
-            if registration.kind.is_reconfiguration() {
-                highest_reconfiguration = highest_reconfiguration.max(Some(*registered));
-            }
             if *registered < watermark {
                 // Collected: the maximum reported watermark says no future
                 // Phase 1 needs it (§3.2 filters the union once, by the
@@ -1432,23 +1320,6 @@ impl World {
             if *registered_at < campaign.generation {
                 self.reach.completeness_across_handover += 1;
             }
-        }
-        // Claim 5: the effective configuration the quorum reports is at
-        // least the highest reconfiguration a majority durably registered
-        // below `b` — GC may have collected its record, a handover may have
-        // replaced the generation that took it, and the scalar carries it
-        // across both.
-        let effective = campaign.tally.effective().map(|(b, _)| *b);
-        assert!(
-            effective >= highest_reconfiguration,
-            "a completed matchmaking learns the effective configuration: node{} closed {ballot:?} with {effective:?}, a majority holds a reconfiguration at {highest_reconfiguration:?}{}",
-            to.0,
-            self.dump()
-        );
-        if let Some(highest) = highest_reconfiguration
-            && !history.contains_key(&highest)
-        {
-            self.reach.effective_outlived_its_record += 1;
         }
     }
 
@@ -1536,9 +1407,7 @@ impl World {
         let offset = self.rng.below(2);
         let members: Vec<NodeId> = (0..3).map(|i| NodeId(i + offset)).collect();
         let config = AcceptorConfig::new(members, QuorumSystem::Majority);
-        // Some registrations are an operator's *reconfiguration*, which is
-        // what raises the matchmakers' effective-configuration scalar — the
-        // fact a handover must carry across the generation boundary.
+        // Some registrations are an operator's *reconfiguration*.
         let kind = if self.rng.chance(1, 3) {
             RegistrationKind::Reconfiguration
         } else {
@@ -2073,7 +1942,6 @@ fn handover_holds_under_seeded_chaos_and_converges() {
         total.killed_deciding += reach.killed_deciding;
         total.pruned_losing_bootstrap += reach.pruned_losing_bootstrap;
         total.healed += reach.healed;
-        total.inherited_effective += reach.inherited_effective;
         total.crash_torn_prefix += reach.crash_torn_prefix;
         total.activated_with_local_floor += reach.activated_with_local_floor;
         total.concurrent_generations += reach.concurrent_generations;
@@ -2082,7 +1950,6 @@ fn handover_holds_under_seeded_chaos_and_converges() {
         total.campaign_page_jumped += reach.campaign_page_jumped;
         total.campaign_refused += reach.campaign_refused;
         total.completeness_across_handover += reach.completeness_across_handover;
-        total.effective_outlived_its_record += reach.effective_outlived_its_record;
         total.reply_ignored += reach.reply_ignored;
         total.chosen_resent_to_activated += reach.chosen_resent_to_activated;
     }

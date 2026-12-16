@@ -621,21 +621,19 @@ fn read_the_feedback(cluster: &mut Cluster) {
     assert!(windows >= 2);
     println!("   node 1 leads, floor {floor}; node 5 missed {windows} windows in a row");
 
-    // The matchmakers report the configuration in force; it is the
-    // leader's.
+    // The matchmakers report the newest reconfiguration they keep. The
+    // leader's GC floor rose above the reconfiguration of section 5, so the
+    // matchmaker keeps none: the configuration in force is the leader's.
     let reported = cluster.matchmaker(M1).feedback();
     assert!(reported.active);
-    assert_eq!(
-        reported.effective.map(|(_, config)| config).as_ref(),
-        Some(&feedback.acceptors)
-    );
+    assert_eq!(reported.reconfigured, None);
     // A proxy leader reports the last leadership it worked for: never one
     // above the leader's (it learns a ballot from the leader's `Accept`).
     let proxy = cluster.proxy(ProxyId(0)).feedback();
     assert_eq!(proxy.id, ProxyId(0));
     assert!(proxy.ballot <= feedback.ballot);
     println!(
-        "   matchmaker 1 reports the configuration of node 1; proxy 0 last worked for ballot {}",
+        "   matchmaker 1 keeps no reconfiguration below the floor; proxy 0 last worked for ballot {}",
         proxy.ballot
     );
 

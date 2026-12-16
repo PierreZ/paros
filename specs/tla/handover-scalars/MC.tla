@@ -8,6 +8,4 @@ New == {"Y", "Z", "W"}
 \* The one node that retires.
 OneNode == {"n"}
 NoNode == {}
-ReconfOne == {1}
-NoReconf == {}
 =============================================================================

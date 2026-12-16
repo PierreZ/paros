@@ -32,7 +32,7 @@ old configuration chose, so it fills the slot with a `Noop`.
 | Role | State | Durable? |
 |---|---|---|
 | Leader (`Collector`) | the fence, the prior configurations `H_b`, the chosen indices reported by `C_b`, the matchmakers that acked the floor | no |
-| Matchmaker | the GC watermark `w`; the effective configuration, which the watermark never touches | yes, before it acks |
+| Matchmaker | the GC watermark `w` | yes, before it acks |
 | Node | `last_member_ballot`, its belief and the ballot it is bound to (`acceptors_since`) | no |
 | Operator (the tenant coordinator in a cell) | the effective watermark it read from the leader's `Inspect` | no |
 
@@ -104,9 +104,10 @@ A floor is effective only once a matchmaker quorum acked it, so every future mat
 meets that quorum, and the **maximum** watermark filters every future `H` ([MMP §3.4]). [MMP
 Appendix A] extends the safety proof to the collected configurations.
 
-**GC never forgets the configuration in force.** The floor routinely rises over the last
-reconfiguration's record. The matchmakers keep the fact as a durable scalar,
-`MatchmakerHardState::effective`, that the watermark never touches (review finding P1).
+**GC collects every record below the floor.** The floor routinely rises over the last
+reconfiguration's record. Nothing needs it: a node campaigns with the configuration it stores,
+never with one the registry names ([MMP §4.2]), and a matchmaker that refuses a stale stored
+configuration names the newest registration it keeps (`MatchRefusal::Released`).
 
 **Retirement carries the evidence.** `may_retire(w)` holds only when all six legs hold:
 
@@ -148,12 +149,12 @@ every configuration below it forgotten, never that no configuration above it nam
 operator retires no node that a reconfiguration it asked for above the floor names, and asks no
 check of one. Two operators can still do it: a check that fails at the one matchmaker that took a
 reconfiguration naming the node leaves the matchmakers that agreed holding the node retired,
-while that matchmaker reports the reconfiguration as effective. A node records which matchmaker
-holds which node retired, from each `Retired` refusal; it never adopts a configuration that those
-matchmakers leave with no quorum, and falls back from such a belief, never below a leadership it
-knows won (#1692 (no leader after a check of a named node),
-`specs/tla/retire-takeover/`). This rule is paros's, not the paper's: [MMP] has no
-retirement record, and its effective configuration is the one a leader chose.
+while that matchmaker still holds the reconfiguration. A node records which matchmaker holds
+which node retired, from each `Retired` refusal; once those matchmakers leave its stored
+configuration with no quorum, it stores the newest registration a refusal names instead (#1692
+(no leader after a check of a named node), `specs/tla/retire-takeover/`). This rule is paros's,
+not the paper's: [MMP] has no retirement record, and its configuration is the one a leader
+chose.
 
 **A released slot is not a retirement.** The leader's beat carries the floor it made effective
 (`Heartbeat::gc_floor`). A node whose slot the coordinator released without a `Retire` keeps
@@ -189,7 +190,6 @@ A node that stopped at the release instead left every later campaign short of a 
 - One round trip to the matchmakers per leadership, off the critical path.
 - [MMP §7.1]: old acceptors were collected within 5 ms, so the matchmakers returned one
   configuration; [MMP §4.5]: `H_b` almost always holds just the previous configuration.
-- One configuration per matchmaker, kept for ever: the effective scalar.
 
 ## 9. In paros
 
@@ -201,7 +201,7 @@ A node that stopped at the release instead left every later campaign short of a 
 | The retired record and its handover | `paros-consensus/src/matchmaker/state.rs`: `JournalScalars::retired`, `retired_in`; `paros-consensus/src/matchmaker/reconfigurer.rs`: `close_stop`; `paros-consensus/src/matchmaker/generation.rs`: the activation |
 | The floor on the beat, and the fence at a campaign | `paros-consensus/src/node/replication.rs`: `broadcast_heartbeat`; `paros-consensus/src/node/election.rs`: `campaign` |
 | A released slot that keeps answering | `paros-consensus/src/node/feedback.rs`: `retirement_unchecked`; `paros-controller/src/rules.rs`: rule 6; `consensus-sim/src/cluster/retire.rs`: `retire` |
-| The matchmaker's watermark and effective scalar | `paros-consensus/src/matchmaker/state.rs`: `MatchmakerHardState` |
+| The matchmaker's watermark | `paros-consensus/src/matchmaker/state.rs`: `MatchmakerHardState` |
 | The client | `paros-client/src/lib.rs`: `retire` |
 | The node's answer | `paros-roles/src/node/operator.rs`: `retire_refusal` |
 | The operator in a cell | `paros-coordinator/src/tenant/moves.rs`: step 3 of a move retires the old member with the watermark as evidence |
@@ -238,9 +238,10 @@ A node that stopped at the release instead left every later campaign short of a 
 - **"Installed, therefore deletable."** The DPaxos rule overwrites a chosen value
   ([MMP Appendix D]). In paros it would be a `Noop` gap fill over a chosen value, two values for
   one slot (the `node/gc.rs` module doc). paros waits for `C_b` to hold the prefix.
-- **Forgetting the configuration in force.** Without the effective scalar, an ordinary leader's GC
-  erased the last reconfiguration's record, and a rebooted candidate was elected under the
-  superseded configuration (review finding P1).
+- **Reading the configuration in force from the registry.** An ordinary leader's GC erases the
+  last reconfiguration's record, so a candidate that reads its configuration from the histories
+  can be elected under a superseded configuration. paros reads none: a node campaigns with the
+  configuration it stores ([MMP §4.2]).
 - **Retiring a current member.** A node can be a member of `C_w` without having heard it: a spare
   whose `Prepare` was lost, or a member that rebooted to its bootstrap belief. Without leg 5 it
   honored a `Retire`; the sweep's recipe `11365151955225522550 [(4114, 1006316943509197070)]` on
@@ -269,6 +270,7 @@ A node that stopped at the release instead left every later campaign short of a 
 [MMP]: ../../references/papers/matchmaker-paxos/transcript.md
 [MMP §3.4]: ../../references/papers/matchmaker-paxos/transcript.md
 [MMP §3.5]: ../../references/papers/matchmaker-paxos/transcript.md
+[MMP §4.2]: ../../references/papers/matchmaker-paxos/transcript.md
 [MMP §4.5]: ../../references/papers/matchmaker-paxos/transcript.md
 [MMP §7.1]: ../../references/papers/matchmaker-paxos/transcript.md
 [MMP Appendix A]: ../../references/papers/matchmaker-paxos/transcript.md

@@ -311,8 +311,8 @@ impl<'a, N: Network> Controller<'a, N> {
             Packet::Feedback(Feedback::Matchmaker(feedback))
                 if self.config.matchmakers.contains_key(&feedback.id) =>
             {
-                if let Some((_, effective)) = &feedback.effective {
-                    self.named.extend(effective.members().iter().copied());
+                if let Some((_, reconfigured)) = &feedback.reconfigured {
+                    self.named.extend(reconfigured.members().iter().copied());
                 }
                 // A node that a matchmaker holds retired is no spare: rule 6
                 // finishes its retirement.
@@ -790,7 +790,7 @@ mod tests {
                     active: true,
                     stopped: false,
                     lost: false,
-                    effective: None,
+                    reconfigured: None,
                     retired: vec![NodeId(4)],
                     successor: None,
                 },

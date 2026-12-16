@@ -2,9 +2,9 @@
 //! before it may send a single `Prepare` (Matchmaker Paxos §3.1–§3.2).
 //!
 //! The role holds one ballot's registration tally: which matchmakers have
-//! answered completely, the union of the histories they returned, the
-//! maximum GC watermark they reported, and the effective configuration
-//! they hold. It decides three things and nothing else:
+//! answered completely, the union of the histories they returned and the
+//! maximum GC watermark they reported. It decides two things and nothing
+//! else:
 //!
 //! - **the phase is complete** when a matchmaker quorum has answered
 //!   (`Matchmaking::quorum_held` — asked at the membership boundary,
@@ -36,24 +36,6 @@
 //! outcome into a leadership. Paging follows the log's own `Promise` paging:
 //! a matchmaker mid-answer is re-asked from the cursor its last page named,
 //! and only a complete answer counts toward the quorum.
-//!
-//! # The effective configuration is a registration fact, not a chosen value
-//!
-//! A configuration becomes authoritative the moment a leader's
-//! *reconfiguration* registration ([`RegistrationKind::Reconfiguration`])
-//! has landed at a matchmaker quorum — before, and independently of, any
-//! Phase 1 or Phase 2 under the new acceptor set. From then on quorum
-//! intersection puts that record in every later campaign's histories, and
-//! the campaign tallies the **highest-ballot reconfiguration registration**
-//! those histories name (`Matchmaking::effective`, observed only; a campaign
-//! registers its stored configuration and never abandons on it).
-//! Beliefs never count: the ledger also records every candidate's belief,
-//! and "adopt the newest registration" made two candidates re-adopt each
-//! other's abandoned beliefs and flip-flop forever. GC collects the flagged
-//! *record* like any other, so every matchmaker also reports the effective
-//! configuration as a durable scalar beside its history
-//! (`crate::matchmaker::MatchmakerHardState::effective`) and the fold takes the
-//! maximum of the two.
 
 pub mod retire_check;
 pub use retire_check::RetireCheck;
@@ -79,8 +61,6 @@ pub struct RegisteredPage {
     pub next_from_ballot: Option<Ballot>,
     /// The matchmaker's watermark when the page was computed.
     pub gc_watermark: Ballot,
-    /// The effective configuration the matchmaker durably holds.
-    pub effective: Option<(Ballot, AcceptorConfig)>,
 }
 
 impl RegisteredPage {
@@ -112,13 +92,11 @@ impl RegisteredPage {
                 history,
                 next_from_ballot,
                 gc_watermark,
-                effective,
             } => Some(Ok(Self {
                 from_ballot,
                 history,
                 next_from_ballot,
                 gc_watermark,
-                effective,
             })),
             MatchOutcome::Refused(refusal) => Some(Err(refusal)),
             MatchOutcome::Probed { .. } => None,
@@ -177,11 +155,6 @@ pub struct Matchmaking {
     /// and rather than assert on wire input the union keeps *both* — Phase 1
     /// then needs a quorum of each, which is always safe.
     history: BTreeMap<Ballot, Vec<AcceptorConfig>>,
-    /// The highest-ballot **reconfiguration** registration any reply named:
-    /// the effective configuration below this ballot. `None` when no reply
-    /// named one — the bootstrap configuration is then the only one ever in
-    /// force.
-    effective: Option<(Ballot, AcceptorConfig)>,
     /// The **maximum** reported GC watermark (§3.2's `w = max(w, ...)`):
     /// entries below it are excluded from `H_b`.
     watermark: Ballot,
@@ -193,12 +166,6 @@ pub struct Matchmaking {
     /// and the proposer waits for f + 1 `MatchB`). The campaign ends only
     /// once the others cannot make a quorum.
     refused: BTreeSet<MatchmakerId>,
-    /// The matchmakers the candidate heard hold a node retired, and the set
-    /// they belong to (#1692 (no leader after a check of a named node)). A
-    /// reconfiguration that no quorum of that set can take is never
-    /// effective here. Its registration stays in the history, and Phase 1
-    /// covers it.
-    retired: Option<(RetiredHeard, MatchmakerSet)>,
 }
 
 impl Matchmaking {
@@ -218,38 +185,12 @@ impl Matchmaking {
             registered_by: BTreeSet::new(),
             page_next: BTreeMap::new(),
             history: BTreeMap::new(),
-            effective: None,
             watermark: Ballot::zero(),
             disagreements: 0,
             refused: BTreeSet::new(),
-            retired: None,
         };
         matchmaking.assert_invariants();
         matchmaking
-    }
-
-    /// The same phase, with what the candidate heard of the nodes that the
-    /// matchmakers of `matchmakers` hold retired: no reconfiguration that no
-    /// quorum of them can take becomes effective.
-    #[must_use]
-    pub(crate) fn skipping(mut self, retired: RetiredHeard, matchmakers: MatchmakerSet) -> Self {
-        assert!(
-            self.effective.is_none(),
-            "the retired nodes are set before any answer"
-        );
-        self.retired = Some((retired, matchmakers));
-        self
-    }
-
-    /// `matchmaker` refused the campaign as naming `node`, which it holds
-    /// retired for good: the refusal counts as no answer
-    /// ([`Self::refuse`]), and the phase learns it. An effective
-    /// configuration taken before stays.
-    pub(crate) fn refuse_retired(&mut self, matchmaker: MatchmakerId, node: NodeId) {
-        self.refuse(matchmaker);
-        if let Some((retired, _)) = self.retired.as_mut() {
-            retired.hear(matchmaker, node);
-        }
     }
 
     /// The phase's own invariants: a matchmaker is mid-answer or done, never
@@ -351,25 +292,6 @@ impl Matchmaking {
         !self.registered_by.is_empty() || !self.page_next.is_empty()
     }
 
-    /// The highest-ballot reconfiguration registration any reply named, with
-    /// the ballot it was registered under.
-    ///
-    /// # Panics
-    ///
-    /// If an assertion on its own invariants, preconditions or postconditions
-    /// fails: a programmer error, never an operating condition.
-    #[must_use]
-    pub fn effective(&self) -> Option<&(Ballot, AcceptorConfig)> {
-        // Nothing is effective that no answer named.
-        if self.effective.is_some() {
-            assert!(
-                self.heard_anyone(),
-                "an effective configuration was reported"
-            );
-        }
-        self.effective.as_ref()
-    }
-
     /// Distinct ballots two matchmakers reported with different
     /// configurations. Observability only: the union keeps both.
     ///
@@ -448,7 +370,7 @@ impl Matchmaking {
     }
 
     /// Fold one `Registered` page from `matchmaker`: its history is unioned,
-    /// its watermark maxed, and its effective configuration taken if newer.
+    /// and its watermark maxed.
     /// A page is counted only at the exact cursor expected from its sender;
     /// a matchmaker whose complete answer is already merged is ignored.
     ///
@@ -469,14 +391,10 @@ impl Matchmaking {
             history,
             next_from_ballot,
             gc_watermark,
-            effective,
             ..
         } = page;
         for (ballot, registration) in history {
-            let Registration { config, kind } = registration;
-            if kind.is_reconfiguration() {
-                self.raise_effective(ballot, &config);
-            }
+            let Registration { config, .. } = registration;
             let entry = self.history.entry(ballot).or_default();
             if !entry.contains(&config) {
                 if !entry.is_empty() {
@@ -484,14 +402,6 @@ impl Matchmaking {
                 }
                 entry.push(config);
             }
-        }
-        // The effective configuration is the maximum of what the histories
-        // *show* and what the matchmakers *hold*: GC drops the record but
-        // never the scalar, so a floor raised over the last reconfiguration
-        // leaves the reported scalar as the only witness of the acceptor set
-        // in force (see `MatchmakerHardState::effective`).
-        if let Some((ballot, config)) = effective {
-            self.raise_effective(ballot, &config);
         }
         // The watermark is the maximum reported, never the minimum and never
         // a per-reply filter (§3.2): the union is filtered once, at closure.
@@ -516,34 +426,6 @@ impl Matchmaking {
         );
         self.assert_invariants();
         fold
-    }
-
-    /// Raise the effective configuration to `(ballot, config)` when it is
-    /// newer than the one held (monotone in the ballot).
-    fn raise_effective(&mut self, ballot: Ballot, config: &AcceptorConfig) {
-        if self
-            .retired
-            .as_ref()
-            .is_some_and(|(retired, matchmakers)| retired.blocks(config, matchmakers))
-        {
-            probe!(
-                reachable,
-                "matchmaking: a campaign skips a config naming a retired node"
-            );
-            return;
-        }
-        let held = self.effective.as_ref().map(|(b, _)| *b);
-        crate::matchmaker::raise_effective(&mut self.effective, ballot, config);
-        let now = self.effective.as_ref().map(|(b, _)| *b);
-        // Monotone in the ballot, and never below what was offered.
-        assert!(
-            now >= held,
-            "the effective configuration only moves forward"
-        );
-        assert!(
-            now >= Some(ballot),
-            "a raise lands at or above the offered ballot"
-        );
     }
 
     /// Whether a matchmaker quorum of `matchmakers` has answered completely

@@ -19,7 +19,6 @@ use std::collections::BTreeMap;
 use super::{
     DecreeRecord, Matchmaker, MatchmakerPhase, MatchmakerWriteOp, PendingBootstrap,
     ReconfigureOutcome, ReconfigurePurpose, ReconfigureReply, ReconfigureRequest, Registration,
-    raise_effective,
 };
 use crate::acceptor::{AcceptOutcome, Acceptor, PrepareOutcome};
 use crate::contract::write::AcceptorWrite;
@@ -567,16 +566,6 @@ impl Matchmaker {
         let held = &mut self.hard_state.journal;
         let local = held.gc_watermark;
         let watermark = reconstructed.gc_watermark.max(local);
-        // The effective configuration crosses the generation the same
-        // way, and by the same argument: it is monotone in its ballot,
-        // and both candidates are durable facts (this matchmaker
-        // accepted one; the reconstruction's is the maximum over a
-        // frozen quorum). Taking the maximum is what keeps the acceptor
-        // set in force across a handover even when the record it came
-        // from was collected generations ago.
-        if let Some((theirs, other)) = &reconstructed.effective {
-            raise_effective(&mut held.effective, *theirs, other);
-        }
         // The retired nodes cross it as a union (#1002 (retire fence
         // gaps)): a retirement is final.
         held.retired.extend(reconstructed.retired.iter().copied());

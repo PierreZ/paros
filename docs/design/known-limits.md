@@ -2,15 +2,10 @@
 
 What the code on `main` does not do, as a numbered list. An entry says what the code does,
 and what would decide the point later. A design text that leaves a point open names its entry
-here. Numbers are never used again: L3 to L14, L16, L18, L22, L23 and L28 are gone.
+here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23 and L28 are gone.
 
 ## The consensus core
 
-- **L1. The effective configuration stays.** A campaign still tallies the highest
-  reconfiguration registration of its histories (`Matchmaking::effective`), and the hard state
-  keeps it. MMP has no such fact (MMP §4.2: the configuration comes from outside). The
-  membership probe is gone; part 2 of #1779 (remove the probe and the effective configuration)
-  removes the rest.
 - **L2. TLC traces are not replayed on the core as a conformance run.** The check goes the
   other way: each walk of `consensus-sim` is checked against its TLA+ model with TLC
   (`tests/traces.rs`), and each trace that TLC finds in a model becomes a red unit test before
@@ -185,12 +180,6 @@ here. Numbers are never used again: L3 to L14, L16, L18, L22, L23 and L28 are go
     ends them. The simulation then keeps a majority of each one, also once a floor passed it:
     this protects more than the journal needs, never less, and the engine admits fewer faults
     on those hosts for the rest of the run.
-  - The floor can end the shard too early. Each matchmaker keeps the highest reconfiguration
-    it took as the effective configuration (`MatchmakerHardState::effective`), and no garbage
-    collection takes it. A campaign that hears it above the floor adopts the target and needs
-    a majority of it, after the shard ended. This gap closes when the effective configuration
-    leaves the core (#1779 (remove the probe and the effective configuration)); the floor is
-    then the rule of the paper (MMP §3.4).
   - A registration shard has no records, so a call that adds a host counts it as a copy. A
     host that a wipe hit before that call counts as a whole copy. A host whose wipe is
     decided but not landed at the call counts as lost, and stays lost: no later call adds it.

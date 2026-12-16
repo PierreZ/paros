@@ -31,47 +31,26 @@
 //! (the crate's `AGENTS.md`, *Plain Multi-Paxos is the `None` arm*). Only a configuration that
 //! names matchmakers ever constructs a [`Matchmaking`].
 //!
-//! # The effective configuration is a registration fact, not a chosen value
+//! # The configuration a campaign registers comes from outside
 //!
-//! This is the one place the protocol's notion of "the configuration in
-//! force" is decided, and it is **not** a value chosen by Paxos. A
-//! configuration becomes authoritative the moment a leader's
-//! *reconfiguration* registration ([`crate::matchmaker::Registration::reconfiguration`])
-//! has landed at a **matchmaker quorum** — before, and independently of,
-//! any Phase 1 or Phase 2 the new acceptor set ever completes. From then on,
-//! quorum intersection puts that record in every later campaign's histories,
-//! and the campaign tallies the **highest-ballot reconfiguration
-//! registration** those histories name (`Matchmaking::effective`, observed
-//! only; a campaign never abandons on it, #1779 (remove the membership
-//! probe)). Three
-//! consequences a reader must not miss:
+//! The matchmakers decide no configuration: a campaign registers the
+//! configuration this node stores (an owner's order, or the configuration
+//! of a leadership it heard), and the matchmakers only record it and answer
+//! with the earlier registrations (MMP §4.2). A leader's move to a new
+//! acceptor set registers a *reconfiguration*
+//! ([`crate::matchmaker::Registration::reconfiguration`]): the next
+//! campaign's histories name it, and its Phase 1 covers it like every other
+//! configuration of `H_b` (MMP §3.3). Two consequences a reader must not
+//! miss:
 //!
 //! - **Durability is the matchmaker quorum's**, not the acceptors'. A
-//!   `Reconfigure` acked `accepted: true` has *started*; it is guaranteed to
-//!   be honored once its matchmaking completed at a quorum, and may be lost
-//!   before that like any proposal short of a quorum.
+//!   `Reconfigure` acked `accepted: true` has *started*; every later Phase 1
+//!   covers it once its matchmaking completed at a quorum, and it may be
+//!   lost before that like any proposal short of a quorum.
 //! - **Two reconfigurations may overlap.** With `R1 -> C1` and `R2 -> C2`
 //!   both registered, `R1` may still finish its Phase 1 and lead briefly
-//!   under `C1` while `C2` is already the highest registration; `R2`'s
-//!   Phase 1 covers `C1` (it is in `H_b`), so nothing chosen under `C1` is
-//!   lost, and every later ordinary campaign registers `C2`. Paxos safety is
-//!   the acceptors' quorums; configuration monotonicity is the matchmakers'.
-//! - **Beliefs never count.** An ordinary campaign's registration is what
-//!   the candidate believed, possibly stale, possibly abandoned; only the
-//!   flagged records decide, which is what keeps two stale candidates from
-//!   re-adopting each other's beliefs forever.
-//!
-//! GC (#123) collects the flagged *record* like any other: the floor is a
-//! leader's own ballot and rises over it as soon as an ordinary leader
-//! campaigns above it. What it must never forget is the **fact**, which is
-//! why every matchmaker also holds the effective configuration as a durable
-//! monotone scalar the watermark does not touch
-//! ([`crate::matchmaker::MatchmakerHardState::effective`]) and reports it beside every
-//! history. `Matchmaking::fold` takes the maximum of the two, so a campaign
-//! whose replies show an empty history still learns the configuration in
-//! force (review finding P1: without the scalar, an ordinary leader's GC
-//! erased it and a rebooted candidate was elected under the superseded
-//! configuration).
+//!   under `C1`; `R2`'s Phase 1 covers `C1` (it is in `H_b`), so nothing
+//!   chosen under `C1` is lost. Paxos safety is the acceptors' quorums.
 //!
 //! # Where the promise sits
 //!
@@ -92,17 +71,14 @@
 //!   diagnostic, never adopted as a campaign hint, exactly like
 //!   [`crate::Message::Nack`]'s `promised`.
 //! - A **stale configuration**: an ordinary campaign registers the
-//!   configuration this node believes is in force, and a node that was down
-//!   or partitioned through a reconfiguration believes an old one. The ledger
-//!   distinguishes a **reconfiguration** registration (a leader's explicit
-//!   change, [`crate::matchmaker::Registration::reconfiguration`]) from a candidate's
-//!   belief, and the highest-ballot reconfiguration the quorum's histories
-//!   name is the **effective configuration**. A campaign does not abandon on
-//!   it: in Matchmaker Paxos any configuration is safe, since Phase 1 covers
-//!   every configuration of `H_b` (MMP §3.3), and the configuration of a
-//!   campaign comes from outside (MMP §4.2: the stored configuration, which
-//!   an owner orders). Every registration stays in the registry and is
-//!   honored by every later leader's Phase 1 until GC retires it (#123).
+//!   configuration this node stores, and a node that was down or
+//!   partitioned through a reconfiguration stores an old one. A campaign
+//!   does not abandon on it: in Matchmaker Paxos any configuration is safe,
+//!   since Phase 1 covers every configuration of `H_b` (MMP §3.3), and the
+//!   configuration of a campaign comes from outside (MMP §4.2: the stored
+//!   configuration, which an owner orders). Every registration stays in the
+//!   registry and is honored by every later leader's Phase 1 until GC
+//!   retires it (#123).
 //! - **A retirement check** is the one matchmaker round trip that is not a
 //!   campaign: a node outside the configuration in force asks every
 //!   matchmaker of the set whether a registration at or above a GC floor
@@ -1040,11 +1016,7 @@ impl ColocatedNode {
         let Some(matchmaking) = self.matchmaking.as_mut() else {
             return MatchStep::Ignored;
         };
-        if let MatchRefusal::Retired { node, .. } = refusal {
-            matchmaking.refuse_retired(matchmaker, node);
-        } else {
-            matchmaking.refuse(matchmaker);
-        }
+        matchmaking.refuse(matchmaker);
         if matchmaking.quorum_reachable(matchmakers) {
             probe!(
                 reachable,

@@ -213,7 +213,7 @@ impl ColocatedNode {
         );
         // No `Prepare` of this ballot has left yet; `start_phase1` clears it.
         self.unprepared_campaign = Some(self.ballot);
-        if let Some(matchmakers) = self.matchmakers.clone() {
+        if self.matchmakers.is_some() {
             // The registration this campaign sends stays in the matchmakers'
             // histories whether or not the campaign goes on: every later
             // Phase 1 covers `(b, C_b)` until a floor above `b` is
@@ -232,11 +232,7 @@ impl ColocatedNode {
             // matchmaker quorum has answered (see `super::matchmaking`). A
             // fresh phase has answers from nobody, so the queue addresses
             // every member of the set from the start of its history.
-            self.matchmaking = Some(
-                Matchmaking::new(self.ballot, config, kind)
-                    .bound_at(bound)
-                    .skipping(self.retired_heard.clone(), matchmakers),
-            );
+            self.matchmaking = Some(Matchmaking::new(self.ballot, config, kind).bound_at(bound));
             self.queue_match_requests(false);
             // Negative space of invariant 1 (#120): nothing Phase-1-shaped
             // left this call — no `Prepare` before a matchmaker quorum.

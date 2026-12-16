@@ -1,29 +1,25 @@
 --------------------------- MODULE HandoverScalars ---------------------------
 (***************************************************************************)
 (* The scalars of a journal across one handover of its matchmaker set, for *)
-(* #1230 (rules no check tests), items "retirement records across a        *)
-(* matchmaker handover" and "the effective configuration".                 *)
+(* #1230 (rules no check tests), item "retirement records across a         *)
+(* matchmaker handover".                                                   *)
 (*                                                                         *)
 (* `handover-gc/` carries the GC floor and the registrations across a      *)
 (* handover. A journal's scalars (`JournalScalars`,                        *)
-(* `matchmaker/state.rs`) also hold two things that a registration does    *)
-(* not:                                                                    *)
-(*   - The retired nodes (#1002 (retire fence gaps)). A retirement check   *)
-(*     (`MatchPurpose::Retire`) records the node as retired, for good: a   *)
-(*     removed node id is never booked again (`retire-fence/`,             *)
-(*     `Rebook = FALSE`). A check completes only when EVERY matchmaker of  *)
-(*     one generation agreed (`RetireCheck::all_agreed`).                  *)
-(*   - The effective configuration: the highest ballot of a reconfiguration *)
-(*     registration that the matchmaker took. Unlike the registration, the *)
-(*     GC floor never drops it.                                            *)
+(* `matchmaker/state.rs`) also hold a thing that a registration does not:  *)
+(* the retired nodes (#1002 (retire fence gaps)). A retirement check       *)
+(* (`MatchPurpose::Retire`) records the node as retired, for good: a       *)
+(* removed node id is never booked again (`retire-fence/`,                 *)
+(* `Rebook = FALSE`). A check completes only when EVERY matchmaker of one  *)
+(* generation agreed (`RetireCheck::all_agreed`).                          *)
 (*                                                                         *)
 (* The set M0 is replaced by M1 (`handover-gc/`). A member of M0 freezes   *)
 (* and reports its scalars (`Stopped`); a frozen member answers no check   *)
 (* and takes no registration of its generation (`generation_refusal`).    *)
 (* The successor state is built from a majority of reports (`close_stop`): *)
-(* the union of the retired nodes, the maximum effective configuration    *)
-(* and the maximum floor. A member of M1 activates with the state merged   *)
-(* into its own (the union of the retired nodes in the activation).        *)
+(* the union of the retired nodes and the maximum floor. A member of M1   *)
+(* activates with the state merged into its own (the union of the retired *)
+(* nodes in the activation).                                               *)
 (*                                                                         *)
 (* Constants (the first value is the code; each other is a control):      *)
 (*   Ask        "all": a check completes when every matchmaker of its      *)
@@ -32,13 +28,8 @@
 (*              and records, after its report left.                        *)
 (*   Close      "merge": the retired nodes of every report of the stop     *)
 (*              quorum. "one": the retired nodes of one report.            *)
-(*   Eff        "scalar": the successor's effective configuration is the   *)
-(*              maximum of the reports' scalars. "history": it is the      *)
-(*              highest reconfiguration among the registrations carried    *)
-(*              above the floor (what a matchmaker without the scalar      *)
-(*              could rebuild).                                            *)
 (*   Nodes      the nodes that retire.                                     *)
-(*   NB, Reconf the ballots of registrations, and those that reconfigure.  *)
+(*   NB         the ballots of registrations.                              *)
 (*                                                                         *)
 (* Not in the model: the registrations that block a retirement (a check    *)
 (* agrees only when no registration at or above its floor names the node; *)
@@ -49,13 +40,11 @@
 (***************************************************************************)
 EXTENDS Naturals, FiniteSets
 
-CONSTANTS M0, M1, Nodes, NB, Reconf, Ask, Frozen, Close, Eff
+CONSTANTS M0, M1, Nodes, NB, Ask, Frozen, Close
 
 ASSUME Ask \in {"all", "quorum"}
 ASSUME Frozen \in BOOLEAN
 ASSUME Close \in {"merge", "one"}
-ASSUME Eff \in {"scalar", "history"}
-ASSUME Reconf \subseteq 1..NB
 
 Pool    == M0 \cup M1
 Gens    == {0, 1}
@@ -72,14 +61,13 @@ VARIABLES gen,      \* matchmaker -> its generation (0 or 1)
           rec,      \* matchmaker -> the nodes it holds retired
           wm,       \* matchmaker -> GC floor
           regs,     \* matchmaker -> registered ballots at or above the floor
-          eff,      \* matchmaker -> the effective configuration (a ballot, 0: none)
           agreed,   \* <<node, generation>> -> matchmakers that agreed
           done,     \* set of <<node, generation>>: completed checks
           matched,  \* set of <<ballot, generation>>: registered at a majority
-          reports,  \* set of <<matchmaker, rec, floor, regs, eff>>
-          chosen    \* None, or the successor state [rec, wm, regs, eff]
+          reports,  \* set of <<matchmaker, rec, floor, regs>>
+          chosen    \* None, or the successor state [rec, wm, regs]
 
-vars == <<gen, phase, rec, wm, regs, eff, agreed, done, matched, reports, chosen>>
+vars == <<gen, phase, rec, wm, regs, agreed, done, matched, reports, chosen>>
 
 Keys == Nodes \X Gens
 
@@ -89,7 +77,6 @@ Init ==
   /\ rec = [m \in Pool |-> {}]
   /\ wm = [m \in Pool |-> 0]
   /\ regs = [m \in Pool |-> {}]
-  /\ eff = [m \in Pool |-> 0]
   /\ agreed = [k \in Keys |-> {}]
   /\ done = {}
   /\ matched = {}
@@ -114,7 +101,7 @@ RetireAt(n, g, m) ==
   /\ Answers(m, g)
   /\ rec' = [rec EXCEPT ![m] = @ \cup {n}]
   /\ agreed' = [agreed EXCEPT ![<<n, g>>] = @ \cup {m}]
-  /\ UNCHANGED <<gen, phase, wm, regs, eff, done, matched, reports, chosen>>
+  /\ UNCHANGED <<gen, phase, wm, regs, done, matched, reports, chosen>>
 
 \* A check completes: every matchmaker of its generation agreed (the code),
 \* or a majority (the control).
@@ -122,33 +109,31 @@ Complete(k) ==
   /\ IF Ask = "all" THEN Set(k[2]) \subseteq agreed[k]
      ELSE agreed[k] \in Majorities(Set(k[2])) \/ Set(k[2]) \subseteq agreed[k]
   /\ done' = done \cup {k}
-  /\ UNCHANGED <<gen, phase, rec, wm, regs, eff, agreed, matched, reports, chosen>>
+  /\ UNCHANGED <<gen, phase, rec, wm, regs, agreed, matched, reports, chosen>>
 
 -----------------------------------------------------------------------------
 (* Registrations and the GC floor *)
 
-\* m serving g takes the registration of b; a reconfiguration raises its
-\* effective configuration (`raise_effective`).
+\* m serving g takes the registration of b.
 Register(b, g, m) ==
   /\ Serves(m, g)
   /\ b >= wm[m]
   /\ regs' = [regs EXCEPT ![m] = @ \cup {b}]
-  /\ eff' = IF b \in Reconf THEN [eff EXCEPT ![m] = Up(@, b)] ELSE eff
   /\ UNCHANGED <<gen, phase, rec, wm, agreed, done, matched, reports, chosen>>
 
 Match(b, g) ==
   /\ \E Q \in Majorities(Set(g)) : \A m \in Q : gen[m] = g /\ b \in regs[m]
   /\ matched' = matched \cup {<<b, g>>}
-  /\ UNCHANGED <<gen, phase, rec, wm, regs, eff, agreed, done, reports, chosen>>
+  /\ UNCHANGED <<gen, phase, rec, wm, regs, agreed, done, reports, chosen>>
 
 \* The leader of a matched ballot b raises the floor of m to b: m drops its
-\* registrations below it. The effective configuration stays.
+\* registrations below it.
 Gc(b, g, m) ==
   /\ <<b, g>> \in matched
   /\ Serves(m, g)
   /\ wm' = [wm EXCEPT ![m] = Up(@, b)]
   /\ regs' = [regs EXCEPT ![m] = {r \in @ : r >= Up(wm[m], b)}]
-  /\ UNCHANGED <<gen, phase, rec, eff, agreed, done, matched, reports, chosen>>
+  /\ UNCHANGED <<gen, phase, rec, agreed, done, matched, reports, chosen>>
 
 -----------------------------------------------------------------------------
 (* The handover *)
@@ -156,8 +141,8 @@ Gc(b, g, m) ==
 Stop(m) ==
   /\ m \in M0 /\ gen[m] = 0 /\ phase[m] = "active"
   /\ phase' = [phase EXCEPT ![m] = "frozen"]
-  /\ reports' = reports \cup {<<m, rec[m], wm[m], regs[m], eff[m]>>}
-  /\ UNCHANGED <<gen, rec, wm, regs, eff, agreed, done, matched, chosen>>
+  /\ reports' = reports \cup {<<m, rec[m], wm[m], regs[m]>>}
+  /\ UNCHANGED <<gen, rec, wm, regs, agreed, done, matched, chosen>>
 
 CloseStop(Q) ==
   /\ chosen = None
@@ -168,10 +153,8 @@ CloseStop(Q) ==
          f  == Max({r[3] : r \in R})
          carried == {b \in UNION {r[4] : r \in R} : b >= f}
          recs == IF Close = "merge" THEN UNION {r[2] : r \in R} ELSE one[2]
-         e  == IF Eff = "scalar" THEN Max({r[5] : r \in R})
-               ELSE Max(carried \cap Reconf)
-     IN  chosen' = [rec |-> recs, wm |-> f, regs |-> carried, eff |-> e]
-  /\ UNCHANGED <<gen, phase, rec, wm, regs, eff, agreed, done, matched, reports>>
+     IN  chosen' = [rec |-> recs, wm |-> f, regs |-> carried]
+  /\ UNCHANGED <<gen, phase, rec, wm, regs, agreed, done, matched, reports>>
 
 \* A member of M1 activates generation 1 with the successor state, merged
 \* into what it holds.
@@ -183,7 +166,6 @@ Activate(m) ==
   /\ rec' = [rec EXCEPT ![m] = @ \cup chosen.rec]
   /\ wm' = [wm EXCEPT ![m] = Up(@, chosen.wm)]
   /\ regs' = [regs EXCEPT ![m] = {b \in chosen.regs : b >= Up(wm[m], chosen.wm)}]
-  /\ eff' = [eff EXCEPT ![m] = Up(@, chosen.eff)]
   /\ UNCHANGED <<agreed, done, matched, reports, chosen>>
 
 Next ==
@@ -213,15 +195,6 @@ RetireCarried ==
   \A k \in done :
     \A m \in Pool : k[2] < gen[m] /\ Serves(m, gen[m]) => k[1] \in rec[m]
 
-\* A reconfiguration registered at a majority of g is the effective
-\* configuration (or a later one) at each member that serves a later
-\* generation, and at a member of each majority of g that serves it.
-EffCarried ==
-  \A k \in matched : k[1] \in Reconf =>
-    /\ \A m \in Pool : k[2] < gen[m] /\ Serves(m, gen[m]) => eff[m] >= k[1]
-    /\ \A Q \in Majorities(Set(k[2])) :
-         (\A m \in Q : Serves(m, k[2])) => \E m \in Q : eff[m] >= k[1]
-
 \* A matchmaker holds no registration below its floor: it refuses one
 \* (`b >= wm`), and the GC and the activation drop them.
 RegsAboveFloor == \A m \in Pool : \A r \in regs[m] : r >= wm[m]
@@ -250,9 +223,8 @@ ChosenOnce == [][chosen # None => chosen' = chosen]_vars
 NoRetireCarried ==
   ~ (/\ \E k \in done : k[2] = 0
      /\ \A m \in M1 : gen[m] = 1)
-\* The floor passes a matched reconfiguration before the handover.
-NoEffBelowFloor ==
-  ~ (/\ \E b \in Reconf : <<b, 0>> \in matched
-     /\ \E r \in reports : \E b \in Reconf : r[3] > b /\ r[5] = b
-     /\ chosen # None)
+\* A member of M1 activates with a GC floor and a registration above it
+\* that the handover carried.
+NoFloorCarried ==
+  ~ \E m \in M1 : gen[m] = 1 /\ wm[m] > 0 /\ regs[m] # {}
 =============================================================================

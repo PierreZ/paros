@@ -249,7 +249,7 @@ pub enum MatchPurpose {
     /// Register the configuration as the kind says, and answer with the
     /// history below the ballot ([`MatchOutcome::Registered`]).
     Register(RegistrationKind),
-    /// Register nothing; answer with the effective configuration
+    /// Register nothing; answer whether a registration names the prober
     /// ([`MatchOutcome::Probed`]).
     Probe,
     /// A probe that asks whether the prober may retire at the GC floor
@@ -399,12 +399,6 @@ pub enum MatchOutcome {
         next_from_ballot: Option<Ballot>,
         /// The watermark in force when the history was computed.
         gc_watermark: Ballot,
-        /// The **effective configuration** this matchmaker durably holds
-        /// (see `super::JournalScalars::effective`), whether or not
-        /// its record is still in `history`: GC drops the record, never the
-        /// scalar, so this is what tells a candidate which acceptor set is
-        /// in force after a floor rose over the last reconfiguration.
-        effective: Option<(Ballot, AcceptorConfig)>,
     },
     /// The answer to a probe ([`MatchPurpose::Probe`]) or a retirement
     /// check ([`MatchPurpose::Retire`]): nothing registered. It is served
@@ -579,12 +573,9 @@ pub enum ReconfigureOutcome {
         /// The frozen generation.
         generation: MatchmakerGeneration,
         /// The journal's durable registry: its watermark, its registrations
-        /// at or above it, and its **effective configuration** (see
-        /// `super::JournalScalars::effective`). The reconstruction takes
-        /// the maximum watermark, the union above it and the maximum
-        /// effective configuration over its stop quorum, so a successor
-        /// generation inherits the acceptor set in force even when the
-        /// record it came from was collected long ago.
+        /// at or above it, and its retired nodes. The reconstruction takes
+        /// the maximum watermark, the union above it and the union of the
+        /// retired nodes over its stop quorum.
         registry: JournalRegistry,
         /// The chosen successor, if learned.
         successor: Option<MatchmakerSet>,

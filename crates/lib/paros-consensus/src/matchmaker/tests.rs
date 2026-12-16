@@ -46,7 +46,6 @@ fn activation_applies_the_higher_of_the_local_and_reconstructed_floors() {
                 registry: JournalRegistry {
                     gc_watermark: ballot(2, 1),
                     history,
-                    effective: None,
                     retired: BTreeSet::new(),
                 },
             },
@@ -101,16 +100,14 @@ fn image(mm: &Matchmaker) -> MemRegistry {
 
 const G0: MatchmakerGeneration = MatchmakerGeneration(0);
 
-/// A registry: its watermark, history and effective configuration.
+/// A registry: its watermark and history.
 fn journal_registry(
     gc_watermark: Ballot,
     history: BTreeMap<Ballot, Registration>,
-    effective: Option<(Ballot, AcceptorConfig)>,
 ) -> JournalRegistry {
     JournalRegistry {
         gc_watermark,
         history,
-        effective,
         retired: BTreeSet::new(),
     }
 }
@@ -270,7 +267,7 @@ fn a_losing_bootstrap_is_dropped_when_the_successor_is_learned() {
         purpose: ReconfigurePurpose::Bootstrap {
             bootstrap: PendingBootstrap {
                 set: losing.clone(),
-                registry: journal_registry(Ballot::zero(), history.clone(), None),
+                registry: journal_registry(Ballot::zero(), history.clone()),
             },
         },
     });
@@ -315,7 +312,7 @@ fn a_losing_bootstrap_is_dropped_when_the_successor_is_learned() {
         purpose: ReconfigurePurpose::Bootstrap {
             bootstrap: PendingBootstrap {
                 set: set(1, &[0, 1, 3]),
-                registry: journal_registry(Ballot::zero(), history, None),
+                registry: journal_registry(Ballot::zero(), history),
             },
         },
     });
@@ -564,7 +561,6 @@ fn a_registry_below_its_watermark_refuses_to_boot() {
     let scalars = MatchmakerHardState {
         journal: JournalScalars {
             gc_watermark: ballot(2, 0),
-            effective: None,
             retired: BTreeSet::new(),
         },
         ..Default::default()
@@ -775,7 +771,7 @@ fn a_chosen_successor_activates_its_pending_bootstrap() {
     history.insert(ballot(2, 2), Registration::belief(config(&[1, 2, 3])));
     let bootstrap = PendingBootstrap {
         set: successor.clone(),
-        registry: journal_registry(ballot(1, 1), history, None),
+        registry: journal_registry(ballot(1, 1), history),
     };
     // A bootstrap for a set this matchmaker is not in is refused.
     mm.step_reconfigure(ReconfigureRequest {
@@ -1144,7 +1140,7 @@ fn an_active_matchmaker_names_its_set_only_to_a_request_behind_it() {
 /// The accessors read back what the matchmaker was built with and what it
 /// registered.
 #[test]
-fn a_matchmaker_reports_its_identity_limits_and_effective_configuration() {
+fn a_matchmaker_reports_its_identity_limits_and_newest_reconfiguration() {
     let limits = Limits {
         registry_page: 2,
         ..Limits::DEFAULT
@@ -1152,7 +1148,7 @@ fn a_matchmaker_reports_its_identity_limits_and_effective_configuration() {
     let mut mm = Matchmaker::new(&mmconfig(1, &[0, 1, 2]), &MemRegistry::formatted(), limits);
     assert_eq!(mm.id(), MatchmakerId(1));
     assert_eq!(mm.limits(), limits);
-    assert_eq!(mm.effective(), None);
+    assert_eq!(mm.feedback().reconfigured, None);
     mm.step(MatchRequest::reconfigure(
         NodeId(1),
         ballot(1, 1),
@@ -1160,7 +1156,53 @@ fn a_matchmaker_reports_its_identity_limits_and_effective_configuration() {
         G0,
     ));
     drain(&mut mm);
-    assert_eq!(mm.effective(), Some(&(ballot(1, 1), config(&[0, 1, 2]))));
+    assert_eq!(
+        mm.feedback().reconfigured,
+        Some((ballot(1, 1), config(&[0, 1, 2])))
+    );
+}
+
+/// The newest reconfiguration a feedback reports is the newest one the
+/// registry keeps: a later reconfiguration replaces it, a belief does not,
+/// and a GC floor above every one leaves none.
+#[test]
+fn the_reported_reconfiguration_follows_the_registry() {
+    let mut mm = Matchmaker::new(
+        &mmconfig(1, &[0, 1, 2]),
+        &MemRegistry::formatted(),
+        Limits::DEFAULT,
+    );
+    mm.step(MatchRequest::reconfigure(
+        NodeId(1),
+        ballot(1, 1),
+        config(&[0, 1, 2]),
+        G0,
+    ));
+    mm.step(MatchRequest::reconfigure(
+        NodeId(1),
+        ballot(2, 1),
+        config(&[0, 1, 3]),
+        G0,
+    ));
+    mm.step(MatchRequest::new(
+        NodeId(2),
+        ballot(3, 2),
+        config(&[0, 1, 2]),
+        G0,
+    ));
+    drain(&mut mm);
+    assert_eq!(
+        mm.feedback().reconfigured,
+        Some((ballot(2, 1), config(&[0, 1, 3]))),
+        "the newest reconfiguration, not the newest belief"
+    );
+    assert_eq!(mm.advance_gc_watermark(G0, ballot(3, 2)), GcOutcome::Raised);
+    drain(&mut mm);
+    assert_eq!(
+        mm.feedback().reconfigured,
+        None,
+        "the floor collected every reconfiguration"
+    );
 }
 
 /// A request exactly at the GC watermark is not below it: the floor keeps
@@ -1274,7 +1316,6 @@ fn one_registration_bootstrap(successor: &MatchmakerSet, round: u64) -> PendingB
         registry: journal_registry(
             Ballot::zero(),
             BTreeMap::from([(ballot(round, 1), Registration::belief(config(&[0, 1, 2])))]),
-            None,
         ),
     }
 }
@@ -1392,9 +1433,6 @@ fn a_registry_is_blank_only_when_it_says_nothing() {
         r.history
             .insert(ballot(1, 1), Registration::belief(config(&[0, 1, 2])));
     }));
-    assert!(!with(
-        |r| r.effective = Some((ballot(1, 1), config(&[0, 1, 2])))
-    ));
     assert!(!with(|r| {
         r.retired.insert(NodeId(4));
     }));
@@ -1411,7 +1449,6 @@ fn a_registry_holds_nothing_below_only_from_its_watermark() {
                 .iter()
                 .map(|round| (ballot(*round, 1), Registration::belief(config(&[0]))))
                 .collect(),
-            None,
         )
         .holds_nothing_below()
     };
@@ -1434,35 +1471,6 @@ fn generation_zero_resolves_to_its_recorded_members_once_it_has_them() {
         resolved_set(&scalars(&[5, 6, 7]), &bootstrap),
         set(0, &[5, 6, 7])
     );
-}
-
-/// A tie keeps the held effective configuration: only a strictly higher
-/// ballot moves it.
-#[test]
-fn an_effective_configuration_moves_only_on_a_higher_ballot() {
-    let mut held = None;
-    assert!(raise_effective(
-        &mut held,
-        ballot(2, 1),
-        &config(&[0, 1, 2])
-    ));
-    assert!(!raise_effective(
-        &mut held,
-        ballot(2, 1),
-        &config(&[0, 1, 3])
-    ));
-    assert_eq!(held, Some((ballot(2, 1), config(&[0, 1, 2]))));
-    assert!(!raise_effective(
-        &mut held,
-        ballot(1, 1),
-        &config(&[0, 1, 3])
-    ));
-    assert!(raise_effective(
-        &mut held,
-        ballot(3, 1),
-        &config(&[0, 1, 3])
-    ));
-    assert_eq!(held, Some((ballot(3, 1), config(&[0, 1, 3]))));
 }
 
 /// A watermark write that raises nothing leaves the store as it was: no

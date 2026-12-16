@@ -33,7 +33,7 @@ configuration does a node that rebooted campaign with?
 | Role | State | Durable? |
 |---|---|---|
 | Leader | the configuration bound to its ballot | in the registration, at the matchmakers |
-| Matchmaker | each registration's kind: `Belief` (an ordinary campaign) or reconfiguration; the effective configuration (`MatchmakerHardState::effective`) | yes |
+| Matchmaker | each registration's kind: `Belief` (an ordinary campaign) or reconfiguration | yes |
 | Node | its belief: the configuration it thinks is in force, the ballot that belief is bound to | no |
 | Node | its stored configuration: the last one it heard or the owner ordered | yes |
 
@@ -43,8 +43,9 @@ configuration does a node that rebooted campaign with?
    without matchmakers refuses it.
 2. The leader abandons its in-flight rounds and becomes a candidate at `b' > b`. It registers
    `(b', C_new)` as a **reconfiguration** at a matchmaker quorum.
-3. Each matchmaker of that quorum raises its effective configuration to `C_new`. From now on the
-   reconfiguration is honored: quorum intersection puts it in every later campaign's histories.
+3. Each matchmaker of that quorum records `(b', C_new)`. From now on the reconfiguration is
+   honored: quorum intersection puts it in every later campaign's histories, until a GC floor
+   rises above it.
 4. Phase 1 covers every configuration in `H_b'`, `C_old` included, and `C_new`.
 5. The leader recovers and gap-fills, then leads at `b'` under `C_new`.
 6. A leader that `C_new` removed drives the change to completion and then resigns, so an ordinary
@@ -129,7 +130,7 @@ configuration-based. It may be shut down only after GC ([configuration GC](confi
 | What | Where |
 |---|---|
 | The round change | `paros-consensus/src/node/reconfigure.rs`: `ColocatedNode::reconfigure`, `ReconfigureResult` |
-| The effective configuration | `paros-consensus/src/matchmaking.rs`: `Matchmaking::effective`; `paros-consensus/src/node/matchmaking.rs` |
+| The registration of a move | `paros-consensus/src/node/matchmaking.rs`; `paros-consensus/src/matchmaker/state.rs`: `RegistrationKind` |
 | The stored configuration and the owner's order | `paros-consensus/src/node/reconfigure.rs`: `ColocatedNode::order_configuration`; `paros-controller` |
 | The client | `paros-client/src/lib.rs`: `reconfigure`, `reconfigure_to` |
 | Who asks in a cell | `paros-coordinator/src/tenant/moves.rs`: a move off a draining machine reconfigures onto the machines that stay |

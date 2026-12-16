@@ -66,48 +66,22 @@ again" was false with three matchmakers. Controller B orders a reconfiguration t
 and only one matchmaker takes it. Controller A orders the retirement check of `n`: the other two
 matchmakers hold no registration that names `n`, so they agree and hold `n` retired; the first
 one names the reconfiguration, so the check fails and `n` never retires. The first matchmaker
-still reports the reconfiguration as its effective configuration, and a probe takes the maximum
-over its answers, so every node adopts it. Every campaign on it is refused `Retired`, and no
-leader is elected again (a coverage walk of 2026-12-09 found it). The checks
+still holds the reconfiguration, every campaign on it is refused `Retired`, and no leader is
+elected again. The checks
 `takeover_reach` and `takeover_none_live` of `specs/tla/retire-takeover/` (three matchmakers) find
 it with `Takeover`: some live node can still open a campaign that a matchmaker quorum takes.
 
-The rule (`Fix = "skip"`, `takeover_skip`): a node records from each `Retired` refusal which
-matchmaker holds which node retired (`RetiredHeard`). A matchmaker never drops that record, so
-a configuration is dead when the matchmakers that hold a node of it retired leave no quorum. One
-refusal is not enough: the other matchmakers may still take the configuration, and falling back
-then would roll a reconfiguration back. A node never adopts a dead configuration, from a probe
-or as the effective configuration of a campaign, and does not campaign on a dead belief: it
-probes again and falls back, never below a leadership it knows won. The fallback is, in order:
-the highest effective configuration that a probe answer names and that is not dead; else the
-configuration of the leadership it knows won; else, when it knows none, the highest
-registration of either kind that a probe answer names (`MatchOutcome::Probed::latest`), since a
-campaign on a belief that won is registered at a quorum but never moves the effective
-configuration; else the bootstrap. A node that restarts forgets the leadership it knew and the
-refusals it heard, so the third step is what lets it find the configuration in force after a
-restart. A belief registration may be a campaign that never won, so it never comes before a
-leadership the node knows won. A leader refuses a reconfiguration onto a dead configuration
-(`ReconfigureRefusal::Retired`). The registration stays in the
-history, and Phase 1 covers it. The rule is on the node, in volatile state, plus one field of
-the probe answer: no new message and no new matchmaker state.
-
-A node that only probes registers nothing, so no `Retired` refusal reaches it (the coverage
-nightly of 2026-12-12 found it when a node outside its belief never campaigned). The reconfiguration of the race can leave every member
-of the configuration below, `{0,1,2}` to `{3,4,5}`: the nodes of `{0,1,2}` adopt `{3,4,5}` from
-the one matchmaker that holds it and stay outside, while the nodes of `{3,4,5}` hear the
-refusals, fall back to `{0,1,2}` and stay outside too. No node campaigns again. So a probe
-answer also names each node that the matchmaker holds retired among the members of the
-prober's belief (the configuration of the probe), of its effective configuration and of its
-highest registration (`MatchOutcome::Probed::retired`), and the node records it in
-`RetiredHeard` as it records a refusal. The nodes of `{0,1,2}` probe from outside `{3,4,5}`,
-learn that it is dead, fall back to `{0,1,2}` and campaign. The answer is bounded by three
-configurations. `Fix = "report"` is this rule in `specs/tla/retire-fence/`: in
-`specs/tla/retire-takeover/`, `solo_skip` (configurations `{n0}` then `{n1}`) and `split0_skip`
-(`{n0,n1}` then `{n2}`) find the stall with the rule "skip" alone, and `solo_report` and
-`split0_report` (bounded) pass with the rule; `report_crash_small` and `report_no_rebook_small` run the older safety checks with it. The check `Takeover` gives a node the refusals of its belief only when
-it is a member of it, as a campaign does. The rule not taken, `Fix = "release"` (`takeover_release`), releases a failed
-check at each matchmaker; it needs a new message, a durable marker at the matchmaker and a rule
-for the handover.
+The rule today (#1779 (remove the membership probe)): a node records from each `Retired`
+refusal which matchmaker holds which node retired (`RetiredHeard`). A matchmaker never drops
+that record, so a configuration is dead when the matchmakers that hold a node of it retired
+leave no quorum. One refusal is not enough: the other matchmakers may still take the
+configuration. A `Retired` refusal names the newest registration the matchmaker keeps whose
+configuration names no retired node; once the refusals heard leave no quorum for the stored
+configuration, the node stores that registration's configuration for its next campaign, if no
+quorum refuses it either and it lies in the pool. A leader refuses a reconfiguration onto a dead
+configuration (`ReconfigureRefusal::Retired`). The registration stays in the history, and Phase
+1 covers it. `specs/tla/retire-takeover/` and `specs/tla/retire-fence/` hold the earlier rules
+(`Fix = "skip"`, `"report"`), which a membership probe carried.
 
 ## Zones: none in version 1
 
@@ -348,13 +322,14 @@ is that service. It orders a configuration to the nodes (`ColocatedNode::order_c
 configuration it heard or was ordered, durably (`WriteOp::StoredConfig`, #1777 (campaign with
 the stored configuration)).
 
-- A boot campaigns with its stored configuration and asks the matchmakers nothing first. Only a
-  node that stores none probes them (#173).
+- A boot campaigns with its stored configuration and asks the matchmakers nothing first. A node
+  that stores none campaigns with the bootstrap configuration, bound to ballot zero; a
+  matchmaker that passed it refuses it as released and names the configuration to store.
 - Any node of the pool campaigns with its stored configuration, a member of it or not, as any
   proposer of the paper. A node outside it waits two election timeouts, so a member campaigns
   first.
 - An order is bound to no ballot until the first campaign that registers it, which binds it to
-  its own ballot. The next configuration the node hears (a leadership's beat, a probe) replaces
+  its own ballot. The next configuration the node hears (a leadership's beat, a refusal) replaces
   it, so the controller sends it again until it is in force.
 - The controller gives its order to the leader it sees (rule 14, `Order::Configure`), fenced by
   the ballot that the leader's configuration is bound to (`since`; a driver may compare the
@@ -381,5 +356,6 @@ the stored configuration)).
   its members (which nothing keeps once the floor passed it) leaves no leader for good
   (`specs/tla/owner-config/`, `stale` passes and the control `stale_none` breaks
   `Electable`; witness: journal-sim top 1770631419742841741 on 7c5f3ab).
-- #1779 (remove the probe and the effective configuration) removes the probe and the effective
-  configuration once the controller orders every configuration.
+- The matchmakers report no configuration in force: a node campaigns with the configuration it
+  stores, and a matchmaker feedback reports to the controller the newest reconfiguration
+  registration it keeps (`MatchmakerFeedback::reconfigured`, rule 3).

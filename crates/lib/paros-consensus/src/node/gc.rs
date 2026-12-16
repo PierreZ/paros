@@ -89,26 +89,15 @@
 //! runs ahead of the acks: nothing here reports a retirable node before the
 //! quorum holds, and a leader deposed in between simply never reports.
 //!
-//! # GC never forgets the configuration in force
+//! # GC collects every record below the floor
 //!
 //! The floor is the leader's own ballot, so it routinely rises **over** the
-//! last reconfiguration's record: an ordinary leader registers a *belief*
-//! (`Registration::kind == RegistrationKind::Belief`), and the flagged record that
-//! says which acceptor set is in force may be many rounds below. Collecting
-//! it would leave every later campaign's histories naming no reconfiguration
-//! at all, and the matchmakers could not report the configuration in force
-//! (review finding P1; #1779 (remove the membership probe) part 2 removes
-//! the effective configuration).
-//!
-//! What survives is therefore not the *record* but a **durable monotone
-//! scalar** the watermark never touches:
-//! [`MatchmakerHardState::effective`](crate::matchmaker::MatchmakerHardState::effective).
-//! Each matchmaker raises it when it registers a flagged request, reports it
-//! in every `Registered` reply beside the history, and carries it into every
-//! successor generation; the candidate folds the maximum of what the
-//! histories *show* and what the matchmakers *hold*. GC stays unconditional
-//! — it never has to be bounded by a registration it must keep — and the
-//! cost is one configuration per matchmaker.
+//! last reconfiguration's record. Nothing needs that record: a node
+//! campaigns with the configuration it stores, never with one the
+//! registry names (MMP §4.2), and a matchmaker that refuses a stale stored
+//! configuration names the newest registration it keeps
+//! ([`crate::matchmaker::MatchRefusal::Released`]). GC stays unconditional:
+//! it never has to be bounded by a registration it must keep.
 
 use super::{Ballot, ColocatedNode, NodeId, NodeRole, Slot};
 use crate::collector::{Collector, GcStep};

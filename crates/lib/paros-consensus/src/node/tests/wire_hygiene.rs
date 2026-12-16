@@ -45,7 +45,6 @@ fn page(
         history,
         next_from_ballot: next,
         gc_watermark: Ballot::zero(),
-        effective: None,
     }
 }
 
@@ -258,7 +257,6 @@ fn a_match_reply_from_a_stranger_matchmaker_is_ignored() {
                 history: BTreeMap::new(),
                 next_from_ballot: None,
                 gc_watermark: Ballot::zero(),
-                effective: None,
             },
         )
     };

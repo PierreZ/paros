@@ -29,8 +29,8 @@ one round trip, only at a round change ([MMP §1]).
 
 | Role | State | Durable? |
 |---|---|---|
-| Matchmaker | the registry: one `(ballot, configuration, kind)` record per ballot, the GC watermark, the effective configuration (`MatchmakerHardState::effective`) | yes, before it replies |
-| Candidate (`Matchmaking`) | the complete answers so far, the union of their histories, the maximum watermark, the effective configuration they hold | no |
+| Matchmaker | the registry: one `(ballot, configuration, kind)` record per ballot, the GC watermark, the retired nodes | yes, before it replies |
+| Candidate (`Matchmaking`) | the complete answers so far, the union of their histories, the maximum watermark | no |
 | Candidate (`Election`) | the promise tally over `H_b`, after matchmaking closes | no |
 
 A candidate holds exactly one of `Matchmaking` and `Election`; `assert_invariants` says so.
@@ -113,7 +113,7 @@ Two facts paros asserts make this hold:
 
 | What | Where |
 |---|---|
-| The phase's tally | `paros-consensus/src/matchmaking.rs`: `Matchmaking`, `quorum_held`, `prior`, `effective`, `fold` |
+| The phase's tally | `paros-consensus/src/matchmaking.rs`: `Matchmaking`, `quorum_held`, `prior`, `fold` |
 | The wiring | `paros-consensus/src/node/matchmaking.rs`; `ColocatedNode::step_matchmaker`; `paros-consensus/src/node/election.rs`: `start_phase1` |
 | The registry | `paros-consensus/src/matchmaker.rs`, `matchmaker/state.rs`: `Matchmaker`, `MatchmakerHardState` |
 | The driver | `paros-roles/src/matchmaker.rs`: `run_matchmaker` |
@@ -142,10 +142,8 @@ Two facts paros asserts make this hold:
   quorum can take the node's campaign configuration, the node stores that configuration for
   its next campaign, since its own can never register again (a choice of configuration that MMP leaves free: `Belief` of `specs/tla/owner-config`). Sim gate:
   `"matchmaking: a refusal naming a retired node stores the configuration a matchmaker keeps"`.
-  When those matchmakers leave a configuration with no quorum, a campaign skips it when it
-  reads the effective configuration (`Matchmaking::skipping`). The rule only changes which configuration a node takes for its
-  own ballot: the skipped registration stays in `H_b`,
-  so Phase 1 still asks a quorum of it. The model is `specs/tla/retire-takeover/`
+  The rule only changes which configuration a node takes for its own ballot: the dead
+  registration stays in `H_b`, so Phase 1 still asks a quorum of it. The model is `specs/tla/retire-takeover/`
   ([Configuration GC and retirement](configuration-gc.md)).
 - One matchmaker serves one journal (#1430 (tenant catalog in the cell), 2026-11-26): its state
   is one registry, and no matchmaking message names a journal. A host that serves many journals

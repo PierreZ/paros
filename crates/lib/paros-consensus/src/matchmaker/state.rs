@@ -52,8 +52,7 @@ pub enum MatchmakerPhase {
 }
 
 /// The journal's registry as a handover carries it: the watermark, every
-/// registration at or above it, the effective configuration, the retirement
-/// records. A matchmaker serves one journal
+/// registration at or above it, the retirement records. A matchmaker serves one journal
 /// (Pierre, 2026-11-22, #1430 (tenant catalog in the cell)), so a frozen
 /// member reports one registry and a successor is bootstrapped from one.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -65,12 +64,6 @@ pub struct JournalRegistry {
     /// The journal's registrations at or above `gc_watermark` (for a
     /// reconstruction: the union over the frozen quorum).
     pub history: BTreeMap<Ballot, Registration>,
-    /// The journal's **effective configuration** (for a reconstruction: the
-    /// maximum over the frozen quorum, see [`JournalScalars::effective`]).
-    /// Carried separately from `history` because it is a monotone scalar the
-    /// GC watermark never collects, while the record it was derived from may
-    /// already be below `gc_watermark` and therefore absent here.
-    pub(crate) effective: Option<(Ballot, AcceptorConfig)>,
     /// The retired nodes of the journal (for a reconstruction: the union
     /// over the frozen quorum, see `JournalScalars::retired`).
     #[cfg_attr(feature = "serde", serde(default))]
@@ -78,15 +71,12 @@ pub struct JournalRegistry {
 }
 
 impl JournalRegistry {
-    /// Whether this registry says nothing: no floor, no record, no
-    /// effective configuration and no retirement. A fresh
+    /// Whether this registry says nothing: no floor, no record and no
+    /// retirement. A fresh
     /// matchmaker reads exactly so.
     #[must_use]
     pub fn is_blank(&self) -> bool {
-        self.gc_watermark == Ballot::zero()
-            && self.history.is_empty()
-            && self.effective.is_none()
-            && self.retired.is_empty()
+        self.gc_watermark == Ballot::zero() && self.history.is_empty() && self.retired.is_empty()
     }
 
     /// Whether every registration sits at or above the watermark: what a
@@ -106,8 +96,8 @@ impl JournalRegistry {
 ///
 /// **Why two reconstructions may meet.** Two reconfigurers may bootstrap
 /// one proposed set from two frozen quorums. Each reconstruction is valid:
-/// every completed registration, effective configuration and effective
-/// floor reached a quorum of the frozen generation, so every frozen quorum's
+/// every completed registration and effective floor reached a quorum of
+/// the frozen generation, so every frozen quorum's
 /// reconstruction carries it. A member holds the first bootstrap it gets
 /// for a set and never replaces it, so a set chosen on held bootstraps
 /// activates on them.
@@ -117,13 +107,13 @@ pub struct PendingBootstrap {
     /// The proposed successor set.
     pub set: MatchmakerSet,
     /// The reconstructed registry: the maximum watermark, the union at or
-    /// above it, the maximum effective configuration, and the merge of the
-    /// retirement records over the frozen quorum.
+    /// above it, and the merge of the retirement records over the frozen
+    /// quorum.
     pub registry: JournalRegistry,
 }
 
-/// The journal's durable scalars at a matchmaker: its GC watermark, its
-/// effective configuration and the retirement records. Persisted whole with the matchmaker's other scalars; a fresh
+/// The journal's durable scalars at a matchmaker: its GC watermark and the
+/// retirement records. Persisted whole with the matchmaker's other scalars; a fresh
 /// matchmaker holds the defaults (nothing collected, no reconfiguration).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -135,27 +125,6 @@ pub struct JournalScalars {
     /// forward into every successor generation. [`Ballot::zero`] is the
     /// "nothing collected" floor.
     pub(crate) gc_watermark: Ballot,
-    /// The **effective configuration** and the ballot its reconfiguration
-    /// registration was made under: the highest-ballot flagged registration
-    /// ([`RegistrationKind::Reconfiguration`]) this matchmaker has ever
-    /// accepted for the journal. Monotone in the ballot, durable before the
-    /// reply that reports it, carried into every successor generation — and,
-    /// unlike the record it is derived from, **never collected**.
-    ///
-    /// It exists because the GC watermark and the effective configuration
-    /// answer different questions. The watermark says "no future Phase 1
-    /// needs a configuration registered below here"; the effective
-    /// configuration says "this is the acceptor set in force". A leader's
-    /// GC raises the floor to its own ballot, and an *ordinary* leader
-    /// registers only a belief, so the floor routinely rises above the last
-    /// reconfiguration record and [`Matchmaker::advance_gc_watermark`](crate::Matchmaker::advance_gc_watermark)
-    /// dropped it — after which no campaign's histories named a
-    /// reconfiguration at all, and no matchmaker could report the
-    /// configuration in force (#1779 (remove the membership probe) part 2
-    /// removes this scalar).
-    /// Keeping the *record* would mean bounding GC by it; keeping this
-    /// scalar keeps GC unconditional and costs one configuration.
-    pub(crate) effective: Option<(Ballot, AcceptorConfig)>,
     /// The nodes this matchmaker holds **retired** from the journal (#1002
     /// (retire fence gaps), decided on 2026-11-12): a node is retired once it
     /// asked a retirement check
@@ -251,13 +220,6 @@ impl MatchmakerHardState {
         self.journal.gc_watermark
     }
 
-    /// The journal's effective configuration, `None` when no
-    /// reconfiguration was ever registered here.
-    #[must_use]
-    pub(crate) fn effective(&self) -> Option<&(Ballot, AcceptorConfig)> {
-        self.journal.effective.as_ref()
-    }
-
     /// The retired node that `config` names, if any: what refuses a
     /// registration of `config` ([`JournalScalars::retired`]).
     #[must_use]
@@ -336,39 +298,6 @@ pub(crate) fn resolved_phase(
     phase
 }
 
-/// Raise a held effective configuration to `(ballot, config)` only when
-/// `ballot` is **strictly** higher than the one held (a tie keeps the held
-/// value). Returns whether it moved.
-///
-/// The one monotone rule every holder of an effective configuration folds
-/// through: the candidate's matchmaking phase, a matchmaker's registration,
-/// the handover's reconstruction and a generation's activation.
-pub(crate) fn raise_effective(
-    held: &mut Option<(Ballot, AcceptorConfig)>,
-    ballot: Ballot,
-    config: &AcceptorConfig,
-) -> bool {
-    let raised = if held.as_ref().is_none_or(|(newest, _)| ballot > *newest) {
-        *held = Some((ballot, config.clone()));
-        true
-    } else {
-        false
-    };
-    // Monotone in its ballot: whatever was offered, the held scalar is at
-    // least as new.
-    assert!(
-        held.as_ref().is_some_and(|(newest, _)| *newest >= ballot),
-        "the effective configuration covers every ballot offered"
-    );
-    if raised {
-        assert!(
-            held.as_ref().is_some_and(|(_, c)| c == config),
-            "a raised effective configuration is the one offered"
-        );
-    }
-    raised
-}
-
 /// A matchmaker's static configuration: its identity and the deployment's
 /// bootstrap matchmaker set (generation 0).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -384,30 +313,9 @@ pub struct MatchmakerConfig {
 /// what [kind](RegistrationKind) it was: an **operator's reconfiguration**
 /// (a leader moving the cluster to a new acceptor set,
 /// `ColocatedNode::reconfigure`) or a candidate restating the configuration it
-/// believed in force.
-///
-/// **The effective configuration is a registration fact, not a Paxos-chosen
-/// value.** A reconfiguration is in force once its record reached a
-/// matchmaker quorum — before any Phase 1 or Phase 2 under the new set
-/// completes — and stays in force until a higher-ballot flagged record
-/// lands. The full contract, with its consequences (what `accepted: true`
-/// promises, overlapping reconfigurations, why beliefs never count), is the
-/// *effective configuration* section of the leader-side matchmaking module
-/// (`node/matchmaking.rs`).
-///
-/// The kind is what makes the ledger answer "which configuration is in
-/// force?" without treating every registration as a fact: an ordinary
-/// campaign registers a *belief* (possibly stale, possibly abandoned), and a
-/// ledger full of beliefs made "adopt the newest registration" flip-flop
-/// between two candidates' beliefs forever. A reconfiguration registration is
-/// an explicit request, and requests are monotone by ballot: the
-/// highest-ballot one a matchmaker quorum holds is the **effective
-/// configuration** — the one every ordinary campaign must register (see
-/// `ColocatedNode::on_match_reply`). Once a reconfiguration's matchmaking has
-/// completed at a matchmaker quorum, quorum intersection hands that record
-/// to every later campaign's matchmaking, so no later ordinary election can
-/// reinstate a superseded configuration; before that it may be lost like any
-/// proposal that never reached a quorum.
+/// stores. Both are records like any other: every later Phase 1 covers the
+/// configuration until a GC floor rises above it (MMP §3.3), and no record
+/// decides which configuration a node campaigns with (MMP §4.2).
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Registration {
@@ -417,9 +325,11 @@ pub struct Registration {
     pub kind: RegistrationKind,
 }
 
-/// Why a configuration was registered — the ledger's distinction between a
-/// *belief* and a *fact*, and the one thing that decides whether a record
-/// can move the effective configuration.
+/// Why a configuration was registered: a candidate's stored
+/// configuration, or a leader's move to a new acceptor set. A node sends a
+/// reconfiguration bound to the order that started it
+/// ([`Bound::Order`](super::Bound::Order)), never to a ballot, so a
+/// matchmaker never refuses one as released.
 ///
 /// It is an enum rather than a `bool` because both values are meaningful and
 /// neither is the "off" state: a campaign is always one or the other, and
@@ -428,13 +338,12 @@ pub struct Registration {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum RegistrationKind {
-    /// A candidate restating the configuration it *believes* is in force —
-    /// possibly stale, possibly abandoned. Never a fact.
+    /// A candidate restating the configuration it stores — possibly stale,
+    /// possibly abandoned.
     #[default]
     Belief,
     /// An operator's explicit change, through
-    /// [`ColocatedNode::reconfigure`](crate::ColocatedNode::reconfigure). Monotone by
-    /// ballot, and the only kind the effective configuration is read from.
+    /// [`ColocatedNode::reconfigure`](crate::ColocatedNode::reconfigure).
     Reconfiguration,
 }
 

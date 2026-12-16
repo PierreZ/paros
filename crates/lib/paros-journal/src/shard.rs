@@ -19,8 +19,8 @@
 //!   configuration in force, so each one keeps a majority. A node that
 //!   starts a move declares it at once, `members` the configuration it
 //!   leaves and `next` the target, before the registration of the target
-//!   leaves: the registration can make the target effective while the
-//!   node is still a candidate. Each node also declares each configuration that it registers at the
+//!   leaves: once the registration reaches a matchmaker quorum, every
+//!   later Phase 1 needs the target, while the node is still a candidate. Each node also declares each configuration that it registers at the
 //!   matchmakers (a campaign, a move) in a shard of its own
 //!   ([`registration`]), which it ends only once a garbage-collection floor
 //!   above the highest ballot that registered it is effective: the
@@ -60,9 +60,8 @@
 //!
 //! A deposed leader that does not know it yet can declare its view for up
 //! to [`RENEW_BEATS`] beats, the shard of a registration that a node
-//! restarted, retired or lost its disk after stays declared, and a floor
-//! can end the shard of a move while a matchmaker still holds its target
-//! as the effective configuration, and a booking stays until a later fence
+//! restarted, retired or lost its disk after stays declared, and a booking
+//! stays until a later fence
 //! passes it, or for the rest of the run when its caller never calls again or
 //! restarts: these are entries of `docs/design/known-limits.md`.
 

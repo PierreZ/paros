@@ -137,7 +137,7 @@ pub use self::state::{
     DecreeRecord, JournalRegistry, JournalScalars, MatchmakerConfig, MatchmakerHardState,
     MatchmakerPhase, PendingBootstrap, Registration, RegistrationKind,
 };
-pub(crate) use self::state::{raise_effective, resolved_phase, resolved_set};
+pub(crate) use self::state::{resolved_phase, resolved_set};
 pub use self::storage::{MemRegistry, RegistryStorage};
 use crate::contract::limits::Limits;
 use crate::membership::{AcceptorConfig, MatchmakerGeneration, MatchmakerId, MatchmakerSet};
@@ -152,15 +152,14 @@ use crate::contract::limits::REGISTRY_PAGE;
 /// page ends the answer. What to leave out is judged over the whole window,
 /// so a page asked from a cursor is exactly the suffix of the whole answer.
 ///
-/// A **belief** is left out when a later registration of the window carries
-/// the same configuration (#570 (election duel outlasts the recovery tail)),
-/// unless it is the lowest registration of its configuration by its owner
-/// (`ballot.node`) in the window (the gone-node gap, PR #1064). Every
-/// reconfiguration is kept, and so is the highest-ballot record of each
-/// configuration, so the candidate's fold is unchanged: its union of the
-/// configurations above any watermark is the same (a configuration has a
-/// record at or above the watermark exactly when its highest one is), and
-/// its effective configuration (the highest reconfiguration) is the same.
+/// A registration (a belief or a reconfiguration) is left out when a later
+/// registration of the window carries the same configuration (#570
+/// (election duel outlasts the recovery tail)), unless it is the lowest registration of its configuration by its owner
+/// (`ballot.node`) in the window (the gone-node gap, PR #1064). The
+/// highest-ballot record of each configuration is kept, so the candidate's
+/// fold is unchanged: its union of the configurations above any watermark
+/// is the same (a configuration has a record at or above the watermark
+/// exactly when its highest one is).
 /// The owner's lowest record is what the candidate's owner testimony needs
 /// ([`crate::matchmaking::Matchmaking::abandonable`]): an owner that never
 /// won Phase 1 at or above its lowest ballot naming a configuration won at
@@ -198,7 +197,7 @@ fn history_page<'a>(
     let mut kept: Vec<bool> = vec![false; window.len()];
     for (keep, (_, registration)) in kept.iter_mut().zip(&window).rev() {
         let repeated = above.contains(&&registration.config);
-        *keep = registration.kind.is_reconfiguration() || !repeated;
+        *keep = !repeated;
         if !repeated {
             above.push(&registration.config);
         }
@@ -422,12 +421,6 @@ impl Matchmaker {
         self.hard_state.gc_watermark()
     }
 
-    /// The effective configuration, as it stands.
-    #[must_use]
-    pub(crate) fn effective(&self) -> Option<&(Ballot, AcceptorConfig)> {
-        self.hard_state.effective()
-    }
-
     /// The registry window, at the durable floor.
     fn window(&mut self) -> &mut RetainedWindow<Ballot, Registration> {
         assert!(
@@ -488,7 +481,7 @@ impl Matchmaker {
                 && self.hard_state.successor.is_none(),
             successor: self.successor().cloned(),
             lost: !self.hard_state.formatted,
-            effective: self.effective().cloned(),
+            reconfigured: self.newest_reconfiguration(),
             retired: self.hard_state.journal.retired.iter().copied().collect(),
         };
         if feedback.active {
@@ -590,6 +583,17 @@ impl Matchmaker {
         self.assert_invariants();
     }
 
+    /// The highest reconfiguration registration this matchmaker keeps, and
+    /// its ballot: what its feedback reports to the owner of the
+    /// configurations. `None` once the GC floor rose above every one.
+    fn newest_reconfiguration(&self) -> Option<(Ballot, AcceptorConfig)> {
+        self.registry()
+            .iter()
+            .rev()
+            .find(|(_, kept)| kept.kind.is_reconfiguration())
+            .map(|(ballot, kept)| (*ballot, kept.config.clone()))
+    }
+
     /// The highest registration this matchmaker keeps whose configuration
     /// names no node it holds retired: what a [`MatchRefusal::Released`] or
     /// a [`MatchRefusal::Retired`] names, so the refused node campaigns next
@@ -612,7 +616,7 @@ impl Matchmaker {
         let Bound::Heard(since) = bound else {
             return false;
         };
-        if registration.kind.is_reconfiguration() || since >= self.hard_state.gc_watermark() {
+        if since >= self.hard_state.gc_watermark() {
             return false;
         }
         !self
@@ -722,20 +726,6 @@ impl Matchmaker {
                 self.highest() == Some(ballot),
                 "a fresh registration becomes the registry's highest ballot"
             );
-            // A *reconfiguration* registration also raises the effective
-            // configuration — the monotone scalar GC never collects (see
-            // `JournalScalars::effective`). Staged in the same batch as the
-            // record, so the reply that reports it never escapes a
-            // non-durable scalar.
-            if registration.kind.is_reconfiguration()
-                && raise_effective(
-                    &mut self.hard_state.journal.effective,
-                    ballot,
-                    &registration.config,
-                )
-            {
-                self.stage_scalars();
-            }
             self.pending_writes.push(MatchmakerWriteOp::Register {
                 ballot,
                 registration,
@@ -1048,13 +1038,6 @@ impl Matchmaker {
     /// (monotone by construction, never an error); one addressing a
     /// generation this matchmaker is not active for is refused.
     ///
-    /// The **effective configuration** scalar
-    /// (`MatchmakerHardState::effective`) is deliberately untouched: the
-    /// floor collects the per-ballot *records* a future Phase 1 may need,
-    /// and "which acceptor set is in force" is not one of those obligations.
-    /// Collecting it too is what let an ordinary leader's GC erase the last
-    /// reconfiguration and re-elect a superseded configuration.
-    ///
     /// # This is a correctness-critical primitive, not the GC protocol
     ///
     /// Nothing here checks that the collected configurations are no longer
@@ -1180,18 +1163,15 @@ impl Matchmaker {
             history,
             next_from_ballot,
             gc_watermark: watermark,
-            effective: self.hard_state.effective().cloned(),
         }
     }
 
-    /// The frozen registry: its history, watermark, effective
-    /// configuration and retirement records — what a `StopB` hands
+    /// The frozen registry: its history, watermark and retirement records — what a `StopB` hands
     /// the reconstruction.
     pub(super) fn frozen_registry(&self) -> JournalRegistry {
         let registry = JournalRegistry {
             gc_watermark: self.hard_state.gc_watermark(),
             history: self.registry().clone(),
-            effective: self.hard_state.effective().cloned(),
             retired: self.hard_state.journal.retired.clone(),
         };
         assert!(
@@ -1293,17 +1273,6 @@ impl Matchmaker {
             self.set == self.derive_set(),
             "the materialized set is the one the durable scalars describe"
         );
-        // The effective configuration is a *scalar*, not a record: it may
-        // legitimately sit below the watermark (its record was collected),
-        // but it never disagrees with a record the registry still holds.
-        if let Some((ballot, config)) = self.hard_state.effective() {
-            assert!(
-                self.registry()
-                    .get(ballot)
-                    .is_none_or(|r| r.kind.is_reconfiguration() && r.config == *config),
-                "the effective configuration agrees with its own retained record"
-            );
-        }
     }
 }
 
