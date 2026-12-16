@@ -387,6 +387,7 @@ mod tests {
         let ballot = paros_consensus::Ballot {
             round: 7,
             node: NodeId(1),
+            step: 0,
         };
         let config = |members: [u64; 3]| {
             AcceptorConfig::new(members.map(NodeId).to_vec(), QuorumSystem::Majority)

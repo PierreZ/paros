@@ -3,8 +3,10 @@
 Group: Reconfiguration. Status: verified 2026-12-15.
 
 A configuration is **bound to a ballot and never edited**. To change the acceptor set, the leader
-opens a fresh ballot with the new configuration: it matchmakes `(b', C_new)`, runs Phase 1 over
-every configuration in `H_b'`, and leads at `b'` under `C_new` ([MMP §4.3]). The configuration
+moves to the next step of its ballot with the new configuration: it matchmakes `(b⁺, C_new)`,
+where `b⁺` is `b` with its step plus one ([MMP §3.6]), and leads at `b⁺` under `C_new` with no
+Phase 1 on `C_new` (Phase 1 bypassing, [MMP §4.4]). A leader that may not move opens a fresh
+ballot, runs Phase 1 over every configuration in `H_b'`, and leads at `b'` ([MMP §4.3]). The configuration
 **in force** is a fact the matchmakers hold: the highest-ballot **reconfiguration** registration
 a matchmaker quorum holds. What a node believes is only a belief. The configuration of a
 campaign comes from outside the protocol ([MMP §4.2]): a node campaigns with the configuration it
@@ -39,17 +41,26 @@ configuration does a node that rebooted campaign with?
 
 ## 4. Normal flow
 
-1. The client asks the leader `Reconfigure(C_new)` (`ColocatedNode::reconfigure`). A deployment
-   without matchmakers refuses it.
-2. The leader abandons its in-flight rounds and becomes a candidate at `b' > b`. It registers
-   `(b', C_new)` as a **reconfiguration** at a matchmaker quorum.
-3. Each matchmaker of that quorum records `(b', C_new)`. From now on the reconfiguration is
+1. The client or the owner asks the leader `Reconfigure(C_new)` (`ColocatedNode::reconfigure`).
+   A deployment without matchmakers refuses it.
+2. A settled leader at `b` (`may_bypass_phase1`: its Phase 1 won, its recovery done, no gap in
+   its log, no promise above `b`) registers `(b⁺, C_new)` as a **reconfiguration** at a
+   matchmaker quorum. It keeps leading at `b` and proposes on `C_old` meanwhile.
+3. Each matchmaker of that quorum records `(b⁺, C_new)`. From now on the reconfiguration is
    honored: quorum intersection puts it in every later campaign's histories, until a GC floor
    rises above it.
-4. Phase 1 covers every configuration in `H_b'`, `C_old` included, and `C_new`.
-5. The leader recovers and gap-fills, then leads at `b'` under `C_new`.
+4. At the matchmaker quorum the leader switches to `b⁺`. It proposes each open round of `b` again
+   at `b⁺`, and sends every new round to `C_new`, with no Phase 1: no ballot lies between `b` and
+   `b⁺`, so a Phase 1 of `b⁺` would read only the values of `b`, which the leader holds.
+5. **The fence.** The leader sends `Prepare(b⁺)` to each other configuration of the histories,
+   `C_old` included, and holds every decision at `b⁺` until a Phase-1 quorum of each promised.
+   Then the held slots are decided, and the GC of the old configurations opens.
 6. A leader that `C_new` removed drives the change to completion and then resigns, so an ordinary
    election puts leadership inside `C_new`.
+
+A leader that may not move becomes a candidate at a fresh ballot `b' > b` instead: it abandons its
+open rounds, registers `(b', C_new)`, runs Phase 1 over every configuration in `H_b'` and
+`C_new`, recovers, and leads at `b'`.
 
 ```mermaid
 sequenceDiagram
@@ -57,19 +68,20 @@ sequenceDiagram
     participant M as Matchmakers (a quorum)
     participant O as C_old acceptors
     participant N as C_new acceptors
-    Note over L: Reconfigure(C_new): stop issuing commands
-    L->>M: MatchA(b', C_new), a reconfiguration
-    M->>L: MatchB(H = {C_old}); effective = C_new
-    L->>O: Prepare(b')
-    L->>N: Prepare(b')
+    Note over L: Reconfigure(C_new): goes on proposing at b
+    L->>M: MatchA(b⁺, C_new), a reconfiguration
+    L->>O: Accept(b, s, v)
+    M->>L: MatchB(H = {C_old})
+    Note over L: lead at b⁺ under C_new, no Phase 1
+    L->>N: Accept(b⁺, s, v), open rounds of b again, new rounds
+    L->>O: Prepare(b⁺), the fence
     O->>L: Promise quorum of C_old
-    N->>L: Promise quorum of C_new
-    Note over L: recover, fill; lead at b' under C_new
-    L->>N: Accept(b', s, v)
+    Note over L: the held decisions at b⁺ land; GC opens
 ```
 
-A node in `C_new` and not in `C_old` needs no warm-up: the `Prepare` reaches it, it promises `b'`
-and learns the configuration, then heals its log by catch-up and `TrimmedTo` ([MMP §4.3]).
+A node in `C_new` and not in `C_old` needs no warm-up: the first message of `b⁺` it gets is an
+`Accept`, the leader's heartbeat names the configuration, and the node heals its log by catch-up
+and `TrimmedTo` ([MMP §4.3]).
 
 ## 5. Recovery flow
 
@@ -108,8 +120,12 @@ configuration-based. It may be shut down only after GC ([configuration GC](confi
 
 ## 7. Liveness
 
-- Command issuance stops during the change: one matchmaking round trip plus one Phase 1 over
-  `H_b'`. It costs availability, never safety ([MMP §4.4] case analysis).
+- Command issuance does not stop during a move: the leader proposes at `b` while it matchmakes,
+  and at `b⁺` after the switch. Decisions at `b⁺` wait for the fence, one round trip to `C_old`.
+  A move whose matchmaking or fence stays open for an election timeout ends the leadership
+  (`tick_move`); the next campaign runs a full Phase 1. A campaign at a fresh ballot stops
+  issuance for one matchmaking round trip plus one Phase 1 over `H_b'`. Both cost availability,
+  never safety ([MMP §4.4] case analysis).
 - A campaign needs a matchmaker quorum and a Phase-1 quorum of every configuration in `H_b'`.
   Choosing a `C_new` with a live quorum is the caller's job: the sim's workload asserts each
   configuration it asks for keeps one (`"reconfiguration: a requested configuration keeps a live
@@ -121,7 +137,9 @@ configuration-based. It may be shut down only after GC ([configuration GC](confi
 
 ## 8. Costs
 
-- One leader change per reconfiguration: a matchmaking round trip and a Phase 1.
+- A move: a matchmaking round trip in the background, then one `Prepare` round trip to each old
+  configuration before the first decision at `b⁺`. No leader change.
+- A campaign at a fresh ballot: a matchmaking round trip and a Phase 1.
 - [MMP §7.1]: new acceptors were active within 1 ms, and reconfiguring once per second changed
   median latency and throughput by less than about 4%.
 
@@ -130,6 +148,8 @@ configuration-based. It may be shut down only after GC ([configuration GC](confi
 | What | Where |
 |---|---|
 | The round change | `paros-consensus/src/node/reconfigure.rs`: `ColocatedNode::reconfigure`, `ReconfigureResult` |
+| The move and the fence | `paros-consensus/src/node/reconfigure.rs` (`may_bypass_phase1`, `tick_move`), `paros-consensus/src/node/election.rs` (`bypass_phase1`, `on_fence_promise`), `paros-consensus/src/proposer/fence.rs` (`Fence`), `paros-consensus/src/node/phase2.rs` (the decision hold) |
+| The round tuple `(r, id, s)` | `paros-consensus/src/types.rs`: `Ballot::step`, `Ballot::next_step` |
 | The registration of a move | `paros-consensus/src/node/matchmaking.rs`; `paros-consensus/src/matchmaker/state.rs`: `RegistrationKind` |
 | The stored configuration and the owner's order | `paros-consensus/src/node/reconfigure.rs`: `ColocatedNode::order_configuration`; `paros-controller` |
 | The client | `paros-client/src/lib.rs`: `reconfigure`, `reconfigure_to` |
@@ -138,6 +158,10 @@ configuration-based. It may be shut down only after GC ([configuration GC](confi
 **Judges today:**
 
 - The model `specs/tla/matchmaker/` (a reconfiguration as a round change), and the trace rules "a leader selects a second configuration" and "a candidate prepares over two configurations" (`cluster/trace/rules.rs`).
+- The move: `specs/tla/zero-stall/` (Phase 1 bypassing with the fence, the decision hold for the
+  quorum reads, the GC after the fence; each rule with a control that fails without it), `specs/tla/node-move/` (`MoveOn` and `Cover` of `specs/tla/node/`, the model the
+  trace specs extend), and the trace rules "the fence Phase 1 of a leader's move is covered" and
+  "a leader asks for GC after its move".
 - `consensus-sim`'s flavors `Flavor::reconfiguring` and `Flavor::reconfigured_compartments`, with
   the walk sites "cluster: a leader started a reconfiguration" and "cluster: a slot was chosen
   after a reconfiguration".
@@ -146,10 +170,15 @@ configuration-based. It may be shut down only after GC ([configuration GC](confi
 
 **Divergences from the sources:**
 
-- [MMP §4.4] removes the stall with Phase 1 bypassing; frankenpaxos runs rounds `i` and `i + 1`
-  at once. paros accepts the stall: it would need a leader state with two live rounds, and it
-  would entangle the first correctness proof with an optimization (the `node/reconfigure.rs`
-  module doc; known limit L19 of `docs/design/known-limits.md`).
+- **The fence and the decision hold.** With the paper's bypass, `C_old` never hears of `b⁺`. A
+  leaderless quorum read (Compartmentalized Paxos §3.4) on `C_old` would then miss the values
+  chosen at `b⁺` on `C_new`. paros seals each old configuration with `Prepare(b⁺)` and decides
+  nothing at `b⁺` before the seal holds (`specs/tla/zero-stall/`: `read_carry_nohold` and
+  `read_carry_no_read_hold` fail without it). While the seal is open, the leader runs each round
+  itself, not through a proxy leader: a proxy decides on its own tally and would pass the hold.
+- frankenpaxos keeps rounds `i` and `i + 1` live at once during the matchmaking
+  (`Phase2Matchmaking`); paros keeps proposing at `b`, then carries the open rounds of `b` to
+  `b⁺` at the switch (mode "carry" of `specs/tla/zero-stall/`).
 - [MMP §4.3] lets a leader select any new configuration. A paros leader refuses a
   reconfiguration onto a configuration that the matchmakers leave with no quorum because they
   hold its nodes retired (`ReconfigureRefusal::Retired`), and a node refuses such an order of
@@ -188,6 +217,7 @@ configuration-based. It may be shut down only after GC ([configuration GC](confi
 
 [MMP]: ../../references/papers/matchmaker-paxos/transcript.md
 [MMP §3.3]: ../../references/papers/matchmaker-paxos/transcript.md
+[MMP §3.6]: ../../references/papers/matchmaker-paxos/transcript.md
 [MMP §4.2]: ../../references/papers/matchmaker-paxos/transcript.md
 [MMP §4.3]: ../../references/papers/matchmaker-paxos/transcript.md
 [MMP §4.4]: ../../references/papers/matchmaker-paxos/transcript.md

@@ -22,7 +22,7 @@ pub(super) fn tour() -> Scenario {
          uses. Node 3 waits outside.",
     )
     .beat(
-        "To lead, node 0 first registers ballot 2.0 with acceptors 0, 1 and 2 at the matchmakers.",
+        "To lead, node 0 first registers ballot 1.0 with acceptors 0, 1 and 2 at the matchmakers.",
     )
     .more("base")
     .play(elect(0), "node 0 starts an election")
@@ -40,8 +40,8 @@ pub(super) fn tour() -> Scenario {
     .holds(chosen_at(0, "alpha"), "alpha is chosen at slot 0")
     .beat("Now node 2 must leave, and node 3 takes its place.")
     .beat(
-        "A set never changes in place. Node 0 registers a new ballot, 3.0, with acceptors 0, 1 \
-         and 3.",
+        "A set never changes in place. Node 0 registers the next step of its ballot, 1.0.1, \
+         with acceptors 0, 1 and 3.",
     )
     .more("replace")
     .play(
@@ -53,8 +53,14 @@ pub(super) fn tour() -> Scenario {
         "the operator replaces node 2 with node 3",
     )
     .settle(matchmaking)
-    .holds(prepare_to(3), "the Prepare of ballot 3.0 goes to node 3")
-    .beat("Phase 1 runs again, and node 0 leads at ballot 3.0 with acceptors 0, 1 and 3.")
+    .holds(
+        |world| prepare_to(1)(world) && !prepare_to(3)(world),
+        "the Prepare of ballot 1.0.1 goes to the old set only",
+    )
+    .beat(
+        "Node 0 already leads: no Phase 1 on the new set. A Prepare seals the old set. Node 0 \
+         leads at 1.0.1 with acceptors 0, 1 and 3.",
+    )
     .settle(any)
     .holds(leads(0), "node 0 leads again")
     .beat("The new set chooses bravo at slot 1.")
@@ -72,8 +78,8 @@ fn crash_and_retire(run: &mut Recorder) {
         .more("leader-crash")
         .play(crash(0), "node 0 crashes")
         .beat(
-            "Node 1 registers ballot 4.1. The matchmakers report two sets: 0, 1, 2 for ballot 2.0 \
-             and 0, 1, 3 for ballot 3.0.",
+            "Node 1 registers ballot 2.1. The matchmakers report two sets: 0, 1, 2 for ballot 1.0 \
+             and 0, 1, 3 for ballot 1.0.1.",
         )
         .play(elect(1), "node 1 starts an election")
         .settle_dropping(touches(0))
@@ -100,10 +106,7 @@ fn crash_and_retire(run: &mut Recorder) {
     let retire_node_2 = || Action::Retire {
         node: 1,
         target: 2,
-        gc_watermark: Some(BallotSpec {
-            round: watermark.round,
-            node: watermark.node.0,
-        }),
+        gc_watermark: Some(BallotSpec::of(watermark)),
     };
     run.beat("No set names node 2 now, so it retires.")
         .play(retire_node_2(), "the operator asks node 2 to retire")

@@ -1,45 +1,57 @@
 //! **Online acceptor-set reconfiguration** (#122, Matchmaker Paxos §4.2–§4.4):
-//! change the acceptor set of a running cluster, safely, without stopping it
-//! for long.
+//! change the acceptor set of a running cluster, safely, without stopping it.
 //!
 //! A configuration is **bound to a ballot and never edited**: the acceptor set
 //! is not mutated underneath a live ballot (that would break every quorum
 //! tally in flight and make the registry's `ballot -> configuration` map a
-//! lie). A reconfiguration *is* a round change — a fresh ballot and a fresh
-//! configuration, registered together:
+//! lie). A reconfiguration *is* a round change — a new ballot and a new
+//! configuration, registered together.
+//!
+//! # The move: Phase 1 bypassing (MMP §3.6, §4.4)
+//!
+//! A ballot is the paper's round `(r, id, s)`. A settled leader at `b`
+//! ([`ColocatedNode::may_bypass_phase1`]) moves to `b.next_step()`:
 //!
 //! ```text
-//! Leading(b, C_old)
+//! Leading(b, C_old), proposing at b
 //!     | reconfigure(C_new)
 //!     v
-//! Candidate at b' > b — matchmaking(b', C_new)     -> H_b'   (#120)
-//!     v
-//! cross-configuration Phase 1 over H_b' (C_old ∈ H_b')      (#121)
-//!     v
-//! recover / fill the required Paxos state (P2c re-proposal + Noop gap fill)
-//!     v
-//! Leading(b', C_new)
+//! matchmaking(b.next_step(), C_new), still proposing at b on C_old
+//!     v  (a matchmaker quorum)
+//! Leading(b.next_step(), C_new): the open rounds of b carried there, no
+//! Phase 1 on C_new; a fence Phase 1 on each other configuration of H
+//!     v  (each fenced configuration promised)
+//! the held decisions at b.next_step() land, the GC of H opens
 //! ```
 //!
-//! # The stall is the accepted trade
+//! No ballot lies between `b` and its next step, and this leader's Phase 1
+//! at `b` already read every value below `b`, so a Phase 1 of the step on
+//! `C_new` would read only values of `b`, which the leader holds: the
+//! leader skips it, and commands never stop.
 //!
-//! Command issuance **stops** while the reconfiguration is in progress: the
-//! leader abandons its in-flight rounds when it opens the new ballot (they
-//! are recovered by the new ballot's Phase 1, like any deposed leader's) and
-//! admits no proposal until it leads at `b'`. The window is bounded by one
-//! matchmaking round trip plus one cross-configuration Phase 1, and it costs
-//! availability only, never safety. `FrankenPaxos`'s zero-stall `i`/`i+1`
-//! overlap (`Phase2Matchmaking` / `Phase212` / `Phase22`) is deliberately not
-//! implemented here: it needs a leader state that represents two live rounds
-//! at once plus Phase-1 bypassing, and it would entangle the first
-//! correctness proof with an optimization.
+//! The paper stops there. paros adds the **fence** (`proposer::Fence`):
+//! a leaderless quorum read (Compartmentalized Paxos §3.4) on `C_old` asks
+//! `C_old` for the highest vote, and the votes of the step go to `C_new`
+//! only, so a row of `C_old` that never heard of the step would serve a
+//! stale read. The leader sends `Prepare` of the step to each other
+//! configuration of `H`, and it **holds every decision** at the step until a
+//! Phase-1 quorum of each promised (`ReadHold` of `specs/tla/zero-stall/`;
+//! `Cover` and `Hold` of `specs/tla/node/`). The GC of `H` and a second move
+//! wait for the fence too. A move whose matchmaking or fence stays open for
+//! an election timeout ends the leadership (`tick_move`), and a later
+//! campaign runs the full Phase 1.
+//!
+//! A leader that may not move (its recovery is open, its log has a gap, or a
+//! promise passed its ballot) campaigns at a fresh ballot instead, as the
+//! matchmaking of any candidate: `matchmaking(b', C_new)`, then a Phase 1
+//! over `H_b'` (`C_old` in it), then the recovery, then `Leading(b', C_new)`.
 //!
 //! # Joining and leaving
 //!
 //! A node in `C_new` but not `C_old` takes part from the new ballot's Phase 2
-//! (§4.3: new acceptors need no warm-up — the `Prepare` fans out to `C_new`
-//! too, so they promise the ballot and learn the configuration first) and
-//! heals its log as a replica through ordinary heartbeat-driven catch-up and
+//! (§4.3: new acceptors need no warm-up; after a move its first message of
+//! the step is an `Accept`, and the leader's heartbeat names the
+//! configuration) and heals its log as a replica through ordinary heartbeat-driven catch-up and
 //! `TrimmedTo`. A node in `C_old` but not `C_new` stops being addressed
 //! for the new ballot's accepts but keeps answering Phase 1 for the ballots it
 //! took part in (its `on_prepare` guard is pool-based, never
@@ -55,9 +67,10 @@
 //! **without matchmakers refuses every reconfiguration**: plain Multi-Paxos
 //! is a permanent configuration, not a transitional one.
 
-use super::{ColocatedNode, NodeId, NodeRole};
+use super::{ColocatedNode, NodeId, NodeRole, Slot};
 use crate::contract::write::{Bound, StoredConfig};
 use crate::matchmaker::RegistrationKind;
+use crate::matchmaking::Matchmaking;
 use crate::membership::AcceptorConfig;
 use crate::types::Ballot;
 
@@ -86,16 +99,20 @@ pub enum ReconfigureRefusal {
     Malformed,
     /// The round space is exhausted: no strictly higher ballot exists.
     RoundExhausted,
+    /// This leader is already moving to a configuration (MMP §4.4): the
+    /// matchmaking of its next step is open. The caller asks again once
+    /// the move ended.
+    Moving,
     /// Nothing proves that each configuration in force still answers this
     /// leader with a Phase-1 seal (`AcceptorConfig::has_phase1_seal`): a
     /// Phase-1 quorum and, on a full-column grid, a member of each row.
     /// The proof is the acks of the open `CheckQuorum` window, the acks of
     /// the last window that closed, or the promises of the election that
-    /// the leadership won. A reconfiguration leaves the ballot for a
-    /// campaign in which each configuration in force is a prior
-    /// configuration other than its own, so that campaign asks each for a
-    /// seal (`Election::covered`); without the proof the journal could
-    /// stall. The guard sees only the configurations in force: a campaign
+    /// the leadership won. A reconfiguration leaves the ballot for a move
+    /// or a campaign in which each configuration in force is a prior
+    /// configuration other than its own, so its fence (`Fence::covered`) or
+    /// its Phase 1 (`Election::covered`) asks each for a seal; without the
+    /// proof the journal could stall. The guard sees only the configurations in force: a campaign
     /// also needs the configurations that other campaigns registered above
     /// the watermark, which only matchmaking reads. Only a member of the
     /// current configuration credits a window, so while the GC of a prior
@@ -265,9 +282,10 @@ impl ColocatedNode {
     }
 
     /// Leader entry point for an **online reconfiguration**: move this
-    /// leadership to a fresh ballot registered with `config` as its acceptor
-    /// set. See the module doc for the flow, the accepted stall window, and
-    /// what joining and leaving nodes do.
+    /// leadership to the next step of its ballot registered with `config` as
+    /// its acceptor set (Phase 1 bypassing), or to a fresh ballot when it
+    /// may not move. See the module doc for the flow, the fence, and what
+    /// joining and leaving nodes do.
     ///
     /// # Panics
     ///
@@ -303,11 +321,19 @@ impl ColocatedNode {
         if self.next_campaign_round().is_none() {
             return ReconfigureResult::Refused(ReconfigureRefusal::RoundExhausted);
         }
+        if self.matchmaking.is_some() {
+            // A move is already open: its registration at the next step
+            // left, and a second one at the same ballot would be refused.
+            return ReconfigureResult::Refused(ReconfigureRefusal::Moving);
+        }
+        if self.may_bypass_phase1() {
+            return self.open_move(config);
+        }
         let previous = self.ballot;
         self.open_campaign(RegistrationKind::Reconfiguration, config.clone());
         // Postconditions: a fresh ballot above the one this leadership held,
         // matchmaking open for it with `C_new`, and no Phase-1 or Phase-2
-        // state left over from the old ballot (the stall is real).
+        // state left over from the old ballot.
         assert!(
             self.role == NodeRole::Candidate,
             "a reconfiguration reopens the campaign at a fresh ballot"
@@ -338,5 +364,106 @@ impl ColocatedNode {
         );
         self.assert_invariants();
         ReconfigureResult::Started(self.ballot)
+    }
+
+    /// Whether this leadership may move to a new configuration by a Phase 1
+    /// bypass (MMP §3.6, §4.4): its Phase 1 is won and its recovery is
+    /// done, so every slot it may propose above its allocator is empty below
+    /// its ballot, and nothing it still recovers needs a promise of the next
+    /// step. A leader with an open recovery or repair probe moves by a full
+    /// campaign instead.
+    pub(super) fn may_bypass_phase1(&self) -> bool {
+        // A leader whose promise a later ballot passed may not promise its
+        // next step: it campaigns above that promise instead (MMP §4.3).
+        // A leader holds one fence at a time: a second move waits for the
+        // fence Phase 1 of the first (settled covers it), and a request
+        // before then campaigns at a fresh ballot.
+        if self.role != NodeRole::Leader
+            || !self.leadership_settled()
+            || self.ballot.step == u64::MAX
+            || self.acceptor.promised() > self.ballot
+        {
+            return false;
+        }
+        // Every slot this leadership allocated is chosen here or still
+        // open, so the switch proposes each open one again and fills none:
+        // a slot it dropped unchosen might hold a value chosen at `b`.
+        self.allocated_slots_held()
+    }
+
+    /// Whether every slot this leadership allocated is chosen here or still
+    /// has its open round.
+    pub(super) fn allocated_slots_held(&self) -> bool {
+        let rounds = self.proposer.rounds().by_slot();
+        (self.first_unchosen().0..self.proposer.next_slot().0)
+            .map(Slot)
+            .all(|slot| self.replica.is_chosen(slot) || rounds.contains_key(&slot))
+    }
+
+    /// A leader's clock of its open move: a move whose matchmaking or
+    /// fence Phase 1 stays open for an election timeout ends the
+    /// leadership (a quorum of matchmakers or of an old configuration is
+    /// gone for now), and a fresh campaign covers every configuration
+    /// with a full Phase 1. Without a clock (`election_timeout` 0) a move
+    /// waits.
+    pub(super) fn tick_move(&mut self) {
+        if self.role != NodeRole::Leader
+            || (self.matchmaking.is_none() && self.proposer.fence().is_none())
+        {
+            self.move_elapsed = 0;
+            return;
+        }
+        self.move_elapsed = self.move_elapsed.saturating_add(1);
+        if self.election_timeout == 0 || self.move_elapsed < self.election_timeout {
+            self.send_fence_prepare();
+            return;
+        }
+        probe!(
+            reachable,
+            "reconfigure: a move open for an election timeout ends the leadership"
+        );
+        self.counters.membership.step_downs = self.counters.membership.step_downs.saturating_add(1);
+        self.become_follower(None);
+        assert!(
+            self.matchmaking.is_none() && self.proposer.fence().is_none(),
+            "a leadership that ends closes its move"
+        );
+    }
+
+    /// Open the move of this leadership to `config` at the next step of its
+    /// ballot (MMP §4.4): register `(b + 1, C_new)` at the matchmakers while
+    /// the leadership keeps proposing at `b` on `C_old`. No ballot lies
+    /// between `b` and its next step, so once a matchmaker quorum has
+    /// registered it the leader runs Phase 2 of `C_new` at once
+    /// ([`ColocatedNode::bypass_phase1`]).
+    fn open_move(&mut self, config: &AcceptorConfig) -> ReconfigureResult {
+        self.move_elapsed = 0;
+        let from = self.ballot;
+        let to = from.next_step();
+        if config.contains(self.config.id) {
+            // As a campaign does: the registration stays in the histories,
+            // so the membership fence moves to it before it leaves.
+            self.fence_registration(to);
+        }
+        self.matchmaking = Some(
+            Matchmaking::new(to, config.clone(), RegistrationKind::Reconfiguration)
+                .bound_at(Bound::Order),
+        );
+        self.queue_match_requests(false);
+        probe!(
+            reachable,
+            "reconfigure: a leader registers its next step to bypass Phase 1"
+        );
+        // The leadership goes on: same role, same ballot, its rounds open.
+        assert!(
+            self.role == NodeRole::Leader && self.ballot == from,
+            "a move keeps the leadership at its ballot until the switch"
+        );
+        assert!(
+            self.matchmaking.as_ref().is_some_and(|m| m.ballot() == to),
+            "a move registers the next step of the leadership's ballot"
+        );
+        self.assert_invariants();
+        ReconfigureResult::Started(to)
     }
 }

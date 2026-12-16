@@ -33,6 +33,7 @@ matchmaker 6.5
 multi-paxos 20
 node 18
 node-more 6
+node-move 17
 owner-config 4
 proxy-leader 3.9
 read-replica 1
@@ -45,3 +46,4 @@ stranded 0.5
 truncation 8.5
 truncation-reconfig 15
 truncation-retries 1
+zero-stall 13

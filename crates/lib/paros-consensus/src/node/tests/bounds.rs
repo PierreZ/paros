@@ -155,6 +155,7 @@ fn gap_fill_releases_the_chosen_prefix_in_bounded_chunks() {
     let prior = Ballot {
         round: 1,
         node: NodeId(1),
+        step: 0,
     };
     for slot in 1..SUFFIX_LEN {
         gapped.step(commit(1, prior, slot, command(slot)));

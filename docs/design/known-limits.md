@@ -16,14 +16,6 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23 and L28 ar
   (`resize_during` of `specs/tla/handover/`, at commit `6f74c3e` of main) left the tree with
   the register and the size of that model (#1669 (models judge the code)). It comes back with
   the caller that records the size.
-- **L19. A reconfiguration stalls the leader for one matchmaking and one Phase 1.** The paper
-  removes the stall with Phase 1 bypassing (MMP §3.6 and §4.4): a round has a third part
-  `(r, id, s)`, and a leader that moves from `s` to `s + 1` sends the new entries straight to
-  Phase 2 of `C_new`. v1 does not build it. A round is `(round, node)`. A leader that
-  reconfigures drops its open rounds, campaigns at a new ballot with `C_new` and admits no
-  write until it leads there (`node/reconfigure.rs`). Safety does not change: a reconfiguration
-  is a round change, as §4.3 of the paper has it. #1678 (matchmaking: Phase 1 bypassing)
-  decides it, and it starts only with Pierre's go.
 - **L20. A configuration is forgotten only once its own acceptors hold the prefix.** The paper
   has three scenarios that allow the GC of a configuration (MMP §3.5). In scenario 3 the
   chosen prefix is stored on `f + 1` machines that are not acceptors, and the leader informs a

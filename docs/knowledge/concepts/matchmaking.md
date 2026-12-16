@@ -130,9 +130,9 @@ Two facts paros asserts make this hold:
 
 **Divergences from the sources:**
 
-- [MMP §3.6] "Phase 1 bypassing" and [MMP §4.4] stall avoidance are not implemented: a leader
-  stops issuing commands during a reconfiguration (reconfiguration card; known limit L19 of
-  `docs/design/known-limits.md`).
+- [MMP §3.6] "Phase 1 bypassing": a leader that moves to the next step of its ballot runs no
+  Phase 1 on the new configuration, but it seals each old configuration with a fence `Prepare`
+  and holds its decisions until the seal holds, for the quorum reads (reconfiguration card).
 - **A node never takes a configuration that the matchmakers refuse for a retired node** (#1692
   (no leader after a check of a named node)). [MMP §3.2] has no retirement record, so a
   proposer takes the configuration it chose. In paros a matchmaker that holds a node retired

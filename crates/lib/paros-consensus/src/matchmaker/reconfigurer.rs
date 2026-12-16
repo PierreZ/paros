@@ -829,7 +829,11 @@ impl MatchmakerReconfigurer {
                     // Reopen strictly above the promise that refused us.
                     let round = mint(&mut self.round, promised.round);
                     **decree = successor_decree(
-                        Ballot { round, node: run },
+                        Ballot {
+                            round,
+                            node: run,
+                            step: 0,
+                        },
                         old,
                         bootstrap.set.members().to_vec(),
                     );
@@ -1184,7 +1188,11 @@ impl MatchmakerReconfigurer {
         );
         let round = mint(&mut self.round, decree_floor.round);
         let run = NodeId(self.run);
-        let ballot = Ballot { round, node: run };
+        let ballot = Ballot {
+            round,
+            node: run,
+            step: 0,
+        };
         // The decree opens strictly above every decree promise the stop
         // quorum reported, at this reconfigurer's own ballot.
         assert!(

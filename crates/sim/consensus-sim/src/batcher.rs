@@ -641,6 +641,7 @@ impl BatchModel {
             ballot: Ballot {
                 round: 1,
                 node: NodeId(self.leader + 1),
+                step: 0,
             },
             command: Command::Batch(batch.requests.clone()),
             outcomes,

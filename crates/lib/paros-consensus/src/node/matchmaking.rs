@@ -209,6 +209,17 @@ fn phase_request(me: NodeId, m: &Matchmaking, generation: MatchmakerGeneration) 
 }
 
 impl ColocatedNode {
+    /// The ballot a matchmaking of this node registers: the operating
+    /// ballot of a candidate, or the next step of a leader's ballot when the
+    /// leader moves to a new configuration (MMP §4.4).
+    pub(super) fn matchmaking_ballot(&self) -> Ballot {
+        if self.role == NodeRole::Leader {
+            self.ballot.next_step()
+        } else {
+            self.ballot
+        }
+    }
+
     /// Re-queue the open matchmaking request toward every matchmaker that has
     /// not answered yet. A no-op on a node with no open matchmaking phase.
     ///
@@ -266,8 +277,8 @@ impl ColocatedNode {
         };
         let matchmakers = self.deployment_matchmakers();
         assert!(
-            m.ballot() == self.ballot,
-            "a registration runs at the operating ballot"
+            m.ballot() == self.matchmaking_ballot(),
+            "a registration runs at the operating ballot, or a leader's next step"
         );
         let queued = self.pending_match_requests.len();
         let request = phase_request(self.config.id, m, matchmakers.generation);
@@ -438,12 +449,12 @@ impl ColocatedNode {
     pub fn matchmaking_role(&self) -> Option<&Matchmaking> {
         if let Some(m) = &self.matchmaking {
             assert!(
-                self.role == NodeRole::Candidate,
-                "only a candidate matchmakes"
+                self.role != NodeRole::Follower,
+                "only a candidate or a moving leader matchmakes"
             );
             assert!(
-                m.ballot() == self.ballot,
-                "a matchmaking runs at the operating ballot"
+                m.ballot() == self.matchmaking_ballot(),
+                "a matchmaking runs at the operating ballot, or a leader's next step"
             );
         }
         self.matchmaking.as_ref()
@@ -763,12 +774,27 @@ impl ColocatedNode {
             "every prior configuration is drawn from the node pool"
         );
         self.matchmaking = None;
-        self.start_phase1(config, prior.clone(), abandonable);
-        // The boundary crossed: Phase 1 is open, or already won.
-        assert!(
-            self.role != NodeRole::Follower,
-            "a completed matchmaking campaigns on"
-        );
+        if self.role != NodeRole::Leader {
+            self.start_phase1(config, prior.clone(), abandonable);
+            // The boundary crossed: Phase 1 is open, or already won.
+            assert!(
+                self.role != NodeRole::Follower,
+                "a completed matchmaking campaigns on"
+            );
+        } else if self.acceptor.promised() > self.ballot {
+            // A later ballot passed this leader's promise during its move
+            // (a Commit carries it): its acceptor may not promise the next
+            // step, so the leadership ends and a later campaign goes above.
+            probe!(
+                reachable,
+                "reconfigure: a passed promise ends a leader's move"
+            );
+            self.become_follower(None);
+        } else {
+            // A leader's move (MMP §4.4): the next step of its ballot is
+            // registered, and no ballot lies between them.
+            self.bypass_phase1(config, &prior);
+        }
         MatchStep::Completed {
             prior,
             watermark,

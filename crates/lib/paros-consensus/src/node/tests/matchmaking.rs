@@ -728,8 +728,12 @@ fn a_reconfiguration_campaign_registers_its_target() {
     assert!(n.is_leader());
     close_window_alone(&mut n, &[1]);
     let new = cfg(&[0, 1, 3]);
-    assert!(matches!(n.reconfigure(&new), ReconfigureResult::Started(_)));
     let b = n.ballot();
+    assert_eq!(
+        n.reconfigure(&new),
+        ReconfigureResult::Started(b.next_step())
+    );
+    let to = b.next_step();
     let requests = drain_match_requests(&mut n);
     assert!(
         requests
@@ -742,9 +746,13 @@ fn a_reconfiguration_campaign_registers_its_target() {
         belief(ballot(1, 0), &[0, 1, 2]),
         reconfigured(ballot(2, 2), &[1, 2, 3]),
     ]);
-    let step = n.on_match_reply(registered_with(0, b, history, Ballot::zero()));
+    let step = n.on_match_reply(registered_with(0, to, history, Ballot::zero()));
     assert!(matches!(step, MatchStep::Completed { .. }), "{step:?}");
-    assert_eq!(n.role(), NodeRole::Candidate);
+    // A leader's move bypasses Phase 1 (MMP §4.4): it leads its target at
+    // the next step of its ballot.
+    assert_eq!(n.role(), NodeRole::Leader);
+    assert_eq!(n.ballot(), to);
+    assert_eq!(n.acceptors(), &new);
 }
 
 /// A campaign above a GC floor that collected every older configuration
@@ -1878,6 +1886,7 @@ fn a_campaign_that_never_won_testifies_below_its_ballot() {
     let higher = Ballot {
         round: own.round + 1,
         node: NodeId(2),
+        step: 0,
     };
     n.step(prepare(2, higher));
     let msgs = drain(&mut n);
@@ -1925,6 +1934,7 @@ fn a_win_writes_its_testimony_and_a_restart_reads_it_back() {
     let higher = Ballot {
         round: own.round + 1,
         node: NodeId(2),
+        step: 0,
     };
     back.step(prepare(2, higher));
     let msgs = drain(&mut back);
@@ -1941,6 +1951,7 @@ fn a_plain_win_writes_no_testimony() {
     let higher = Ballot {
         round: nodes[0].ballot().round + 1,
         node: NodeId(1),
+        step: 0,
     };
     nodes[2].step(prepare(1, higher));
     let msgs = drain(&mut nodes[2]);

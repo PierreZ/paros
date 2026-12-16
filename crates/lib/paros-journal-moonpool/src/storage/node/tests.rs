@@ -55,6 +55,7 @@ fn ballot(round: u64, node: u64) -> Ballot {
     Ballot {
         round,
         node: NodeId(node),
+        step: 0,
     }
 }
 
@@ -105,14 +106,23 @@ fn same_as(image: &NodeImage, reference: &MemStorage) {
 
 #[test]
 fn a_ballot_survives_its_entry_id() {
-    for at in [ballot(0, 0), ballot(3, 2), ballot(u64::MAX, u64::MAX)] {
-        assert_eq!(id_ballot(&ballot_id(at)).expect("a ballot id"), at);
+    let step = Ballot {
+        round: 3,
+        node: NodeId(2),
+        step: 1,
+    };
+    let last = Ballot {
+        round: u64::MAX,
+        node: NodeId(u64::MAX),
+        step: u64::MAX,
+    };
+    for at in [ballot(0, 0), ballot(3, 2), step, last] {
+        assert_eq!(id_ballot(&ballot_id(at)), at);
     }
-    let mut other = ballot_id(ballot(1, 1));
-    other[20] = 1;
-    assert!(
-        id_ballot(&other).is_err(),
-        "an id that is no ballot is refused"
+    assert_ne!(
+        ballot_id(ballot(3, 2)),
+        ballot_id(step),
+        "the step of a move has its own id"
     );
 }
 

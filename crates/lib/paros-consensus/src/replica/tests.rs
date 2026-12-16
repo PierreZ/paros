@@ -27,6 +27,7 @@ fn records(commands: &[Command]) -> BTreeMap<Slot, (Ballot, Command)> {
     let ballot = Ballot {
         round: 1,
         node: NodeId(1),
+        step: 0,
     };
     commands
         .iter()
@@ -299,6 +300,7 @@ fn truncation_keeps_the_write_holding_the_first_record_and_seals_its_base() {
                 Ballot {
                     round: 1,
                     node: NodeId(1),
+                    step: 0,
                 },
                 c.clone(),
             ),
@@ -359,6 +361,7 @@ fn the_client_table_crosses_a_truncation_a_reboot_and_a_trim_jump() {
                 Ballot {
                     round: 1,
                     node: NodeId(1),
+                    step: 0,
                 },
                 c,
             ),
@@ -404,6 +407,7 @@ fn result_batches_take_the_unbatchers_in_turn() {
         ballot: Ballot {
             round: 1,
             node: NodeId(1),
+            step: 0,
         },
         command: client_write(slot + 1, slot, &[b"a"]),
         outcomes: vec![Outcome::Accepted {

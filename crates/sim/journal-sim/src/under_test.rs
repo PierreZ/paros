@@ -1278,7 +1278,8 @@ impl ParosClient {
 impl ParosClient {
     async fn change_answer(&self, change: &Change) -> ChangeAnswer {
         let handle = &self.handle;
-        let tag = |ballot: paros_consensus::Ballot| ConfigTag(ballot.round, ballot.node.0);
+        let tag =
+            |ballot: paros_consensus::Ballot| ConfigTag(ballot.round, ballot.node.0, ballot.step);
         let tasks = |ids: &[NodeId]| ids.iter().copied().map(node_task).collect();
         match change {
             Change::Members => match handle.members().await {
@@ -1303,6 +1304,7 @@ impl ParosClient {
                 let since = paros_consensus::Ballot {
                     round: since.0,
                     node: NodeId(since.1),
+                    step: since.2,
                 };
                 let members: Vec<NodeId> = members.iter().copied().map(node_id).collect();
                 let before = self.shards.events().len();

@@ -491,6 +491,7 @@ mod tests {
         Ballot {
             round,
             node: NodeId(node),
+            step: 0,
         }
     }
 

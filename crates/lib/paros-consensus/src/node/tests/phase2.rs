@@ -267,6 +267,7 @@ fn an_acceptors_nack_of_a_delegated_round_deposes_the_leader() {
         Ballot {
             round: ballot.round + 1,
             node: NodeId(1),
+            step: 0,
         },
     ));
     let _ = raw(&mut nodes[2]);

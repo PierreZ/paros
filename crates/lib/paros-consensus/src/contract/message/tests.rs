@@ -34,6 +34,7 @@ fn a_message_names_its_variant() {
         ballot: Ballot {
             round,
             node: NodeId(2),
+            step: 0,
         },
         chosen: None,
         watermark: None,
@@ -50,6 +51,7 @@ fn a_message_names_its_variant() {
         ballot: Ballot {
             round: 3,
             node: NodeId(2),
+            step: 0,
         },
         slot: Slot(4),
     };

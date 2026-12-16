@@ -171,7 +171,7 @@ impl<P: LocalStorageProvider> Storage for MatchmakerStore<P> {
             if position == SCALARS {
                 scalars = decode(&entry.payload)?;
             } else {
-                let ballot = id_ballot(&entry.id)?;
+                let ballot = id_ballot(&entry.id);
                 let registration: Registration = decode(&entry.payload)?;
                 registrations.insert(ballot, registration);
                 positions.insert(ballot, position);

@@ -70,9 +70,10 @@ fn reconfiguration_is_refused_where_it_cannot_run() {
     assert!(nodes[0].is_leader());
 }
 
-/// The full flow: the leader registers `(b', C_new)`, its Phase 1 covers
-/// `C_old` (which is in `H_b'`), and it leads at `b'` under `C_new` — with
-/// accepts fanning out to `C_new` only, and a joining node voting.
+/// The full flow of a move (MMP §4.4): the leader registers `(b + 1,
+/// C_new)` while it keeps proposing at `b` on `C_old`; once a matchmaker
+/// quorum registered it, it leads at `b + 1` under `C_new` with no Phase 1,
+/// proposes each open round of `b` again there, and a joining node votes.
 #[test]
 fn a_reconfiguration_moves_the_leadership_to_a_fresh_ballot_and_configuration() {
     let (mut nodes, mut mms) = deployed_cluster();
@@ -87,15 +88,19 @@ fn a_reconfiguration_moves_the_leadership_to_a_fresh_ballot_and_configuration() 
     let ReconfigureResult::Started(b) = started else {
         panic!("{started:?}");
     };
-    assert!(b > old_ballot);
-    assert_eq!(nodes[0].role(), NodeRole::Candidate);
+    assert_eq!(b, old_ballot.next_step(), "a move takes the next step");
+    assert!(nodes[0].is_leader(), "a move keeps the leadership");
+    assert_eq!(nodes[0].ballot(), old_ballot);
     assert!(nodes[0].matchmaking_pending());
-    // Command issuance stalls: the stall window of #122.
+    let requests = drain_match_requests(&mut nodes[0]);
+    // No stall: the leader proposes at `b` on `C_old` during the move. The
+    // accepts stay in flight, so the round is still open at the switch.
     assert!(matches!(
         nodes[0].propose_entry(entry(1, 2, 2)),
-        ProposeResult::NotLeader(None)
+        ProposeResult::Accepted(_)
     ));
-    let requests = drain_match_requests(&mut nodes[0]);
+    let in_flight = drain(&mut nodes[0]);
+    assert_eq!(accept_targets(&in_flight), vec![NodeId(1), NodeId(2)]);
     let replies = matchmake(&mut mms, requests);
     let step = nodes[0].on_match_reply(replies[0].clone());
     let MatchStep::Completed { prior, .. } = step else {
@@ -106,32 +111,56 @@ fn a_reconfiguration_moves_the_leadership_to_a_fresh_ballot_and_configuration() 
         vec![cfg(&[0, 1, 2])],
         "H_b' is the old configuration"
     );
-    // Phase 1 fans out to C_old ∪ C_new; the old members' promises complete
-    // the only prior configuration.
-    let q = drain(&mut nodes[0]);
-    deliver_filtered(&mut nodes, q, |to, m| {
-        !(matches!(m, Message::Prepare { .. }) && (to == NodeId(3) || to == NodeId(4)))
-    });
-    assert!(
-        nodes[0].is_leader(),
-        "C_old's quorum alone completes Phase 1"
-    );
+    // The switch: the open round of `b` is proposed again at `b + 1` to
+    // every member of `C_new`, and the only `Prepare`s are the fence Phase 1
+    // of `C_old`, for the quorum reads.
+    assert!(nodes[0].is_leader());
+    assert_eq!(nodes[0].ballot(), b);
     assert_eq!(*nodes[0].acceptors(), new);
     assert_eq!(nodes[0].acceptors_since(), b);
-    // Phase 2 under C_new: the accept reaches every new member, including
-    // the joining nodes, which vote from the first round.
-    let _ = nodes[0].propose_entry(entry(1, 2, 2));
+    let q = drain(&mut nodes[0]);
+    let prepared: Vec<NodeId> = q
+        .iter()
+        .filter(|(_, m)| matches!(m, Message::Prepare { .. }))
+        .map(|(to, _)| *to)
+        .collect();
+    assert_eq!(prepared, vec![NodeId(1), NodeId(2)], "the fence asks C_old");
+    assert_eq!(
+        accept_targets(&q),
+        vec![NodeId(1), NodeId(2), NodeId(3), NodeId(4)]
+    );
+    // The accepts of `b + 1` land first: a quorum of `C_new` votes, but the
+    // decision waits for the fence (the decision hold).
+    let (fence_q, accepts): (Vec<_>, Vec<_>) = q
+        .into_iter()
+        .partition(|(_, m)| matches!(m, Message::Prepare { .. }));
+    deliver_all(&mut nodes, accepts);
+    pump(&mut nodes, 0);
+    assert_eq!(
+        nodes[0].hard_state().chosen_index,
+        Some(Slot(0)),
+        "the decision waits for the fence"
+    );
+    // The late accepts of `b` are refused (their acceptors promised `b +
+    // 1`); the fence's promises of `C_old` end the hold.
+    deliver_all(&mut nodes, in_flight);
+    deliver_all(&mut nodes, fence_q);
+    pump(&mut nodes, 0);
+    assert_eq!(nodes[0].hard_state().chosen_index, Some(Slot(1)));
+    assert!(
+        nodes[3].acceptor().records().contains_key(&Slot(1)),
+        "a joining node accepted"
+    );
+    // Phase 2 under C_new goes on at `b + 1`.
+    let _ = nodes[0].propose_entry(entry(1, 3, 3));
     let q = drain(&mut nodes[0]);
     assert_eq!(
         accept_targets(&q),
         vec![NodeId(1), NodeId(2), NodeId(3), NodeId(4)]
     );
     deliver_all(&mut nodes, q);
-    assert_eq!(nodes[0].hard_state().chosen_index, Some(Slot(1)));
-    assert!(
-        nodes[3].acceptor().records().contains_key(&Slot(1)),
-        "a joining node accepted"
-    );
+    pump(&mut nodes, 0);
+    assert_eq!(nodes[0].hard_state().chosen_index, Some(Slot(2)));
     // A leader mid-change is refused a second change; once done, the no-op
     // is refused as unchanged.
     assert_eq!(
@@ -397,7 +426,7 @@ fn a_leader_removed_by_its_own_reconfiguration_resigns_once_settled() {
     assert_eq!(
         *nodes[1].acceptors(),
         new,
-        "members learned C_new from the Prepare"
+        "members learned C_new from the fence Prepare"
     );
     campaign(&mut nodes[1]);
     assert_eq!(nodes[1].role(), NodeRole::Candidate);
@@ -413,15 +442,17 @@ fn a_leader_removed_by_its_own_reconfiguration_resigns_once_settled() {
 #[test]
 fn a_reconfiguring_leader_refuses_a_second_reconfiguration() {
     let (mut nodes, mut mms) = deployed_cluster();
-    // Reconfigure once, and ask again mid-matchmaking: not a leader now.
+    // Reconfigure once, and ask again mid-move: the leader still leads,
+    // and refuses a second move until the first ends.
     assert!(matches!(
         nodes[0].reconfigure(&cfg(&[0, 1, 2, 3])),
         ReconfigureResult::Started(_)
     ));
     assert_eq!(
         nodes[0].reconfigure(&cfg(&[0, 1, 3])),
-        ReconfigureResult::NotLeader(None)
+        ReconfigureResult::Refused(ReconfigureRefusal::Moving)
     );
+    assert!(nodes[0].is_leader());
     let requests = drain_match_requests(&mut nodes[0]);
     for reply in matchmake(&mut mms, requests) {
         nodes[0].on_match_reply(reply);
@@ -573,4 +604,163 @@ fn a_window_held_by_one_column_or_one_row_of_a_grid_proves_nothing() {
         n.reconfigure(&next),
         ReconfigureResult::Started(_)
     ));
+}
+
+/// A later ballot passes the promise of a moving leader (a `Commit` carries
+/// it): its acceptor may not promise the next step, so the matchmaker
+/// quorum of the move ends the leadership instead of a switch.
+#[test]
+fn a_passed_promise_ends_a_move() {
+    let (mut nodes, mut mms) = deployed_cluster();
+    let b = nodes[0].ballot();
+    assert_eq!(
+        nodes[0].reconfigure(&cfg(&[0, 1, 3])),
+        ReconfigureResult::Started(b.next_step())
+    );
+    let requests = drain_match_requests(&mut nodes[0]);
+    nodes[0].step(commit(1, ballot(b.round + 5, 1), 40, ucmd(1, 1, 9)));
+    nodes[0].ready().advance();
+    assert!(nodes[0].is_leader(), "a Commit does not depose the leader");
+    for reply in matchmake(&mut mms, requests) {
+        nodes[0].on_match_reply(reply);
+    }
+    assert_eq!(nodes[0].role(), NodeRole::Follower);
+    assert_eq!(*nodes[0].acceptors(), cfg(&[0, 1, 2]), "no switch");
+}
+
+/// A leader whose fence Phase 1 is open is not settled, so a second
+/// reconfiguration does not move by the next step until the fence is
+/// covered (the chained bypass waits for the fence, `ChainRule` of
+/// `specs/tla/zero-stall/`).
+#[test]
+fn a_second_move_waits_for_the_fence_of_the_first() {
+    let (mut nodes, mut mms) = deployed_cluster();
+    let b = nodes[0].ballot();
+    assert!(matches!(
+        nodes[0].reconfigure(&cfg(&[0, 1, 3])),
+        ReconfigureResult::Started(_)
+    ));
+    let requests = drain_match_requests(&mut nodes[0]);
+    for reply in matchmake(&mut mms, requests) {
+        nodes[0].on_match_reply(reply);
+    }
+    // The fence `Prepare`s to nodes 1 and 2 stay in flight.
+    let fence = drain(&mut nodes[0]);
+    assert!(nodes[0].is_leader());
+    assert_eq!(nodes[0].ballot(), b.next_step());
+    assert!(nodes[0].proposer().fence().is_some());
+    assert!(!nodes[0].may_bypass_phase1(), "the fence is open");
+    deliver_all(&mut nodes, fence);
+    pump(&mut nodes, 0);
+    assert!(nodes[0].proposer().fence().is_none());
+    assert!(nodes[0].may_bypass_phase1(), "the fence is covered");
+}
+
+/// A round a leader opens under an open fence runs colocated, even on a
+/// configuration with proxies: a proxy decides on its own tally and would
+/// pass the decision hold. Once the fence is covered, rounds go to the
+/// proxies again.
+#[test]
+fn a_round_under_an_open_fence_runs_colocated() {
+    let (mut nodes, mut mms) = deployed_cluster();
+    let next = cfg(&[0, 1, 3]).with_counts(2, 0);
+    assert!(matches!(
+        nodes[0].reconfigure(&next),
+        ReconfigureResult::Started(_)
+    ));
+    let requests = drain_match_requests(&mut nodes[0]);
+    for reply in matchmake(&mut mms, requests) {
+        nodes[0].on_match_reply(reply);
+    }
+    let fence = drain(&mut nodes[0]);
+    assert!(nodes[0].proposer().fence().is_some());
+    assert!(matches!(
+        nodes[0].propose_entry(entry(1, 1, 1)),
+        ProposeResult::Accepted(_)
+    ));
+    assert!(
+        nodes[0].delegated_rounds().is_empty(),
+        "a round under an open fence is not delegated"
+    );
+    deliver_all(&mut nodes, fence);
+    pump(&mut nodes, 0);
+    assert!(nodes[0].proposer().fence().is_none());
+    assert!(matches!(
+        nodes[0].propose_entry(entry(1, 2, 2)),
+        ProposeResult::Accepted(_)
+    ));
+    assert!(
+        !nodes[0].delegated_rounds().is_empty(),
+        "a round after the fence goes to a proxy"
+    );
+}
+
+/// A move whose fence Phase 1 stays open for an election timeout ends the
+/// leadership: an old configuration does not answer, and a fresh campaign
+/// covers it with a full Phase 1.
+#[test]
+fn a_move_open_for_an_election_timeout_ends_the_leadership() {
+    let (mut nodes, mut mms) = deployed_cluster();
+    assert!(matches!(
+        nodes[0].reconfigure(&cfg(&[0, 1, 3])),
+        ReconfigureResult::Started(_)
+    ));
+    let requests = drain_match_requests(&mut nodes[0]);
+    for reply in matchmake(&mut mms, requests) {
+        nodes[0].on_match_reply(reply);
+    }
+    drain(&mut nodes[0]);
+    nodes[0].set_election_timeout(3);
+    for _ in 0..2 {
+        nodes[0].tick();
+        let q = drain(&mut nodes[0]);
+        assert!(nodes[0].is_leader());
+        assert!(
+            q.iter().any(|(_, m)| matches!(m, Message::Prepare { .. })),
+            "the fence asks again on each tick"
+        );
+    }
+    nodes[0].tick();
+    assert_eq!(nodes[0].role(), NodeRole::Follower);
+    assert!(nodes[0].proposer().fence().is_none());
+}
+
+/// A log that stalls before a move and stays stalled under its fence: the
+/// recovery of the stalled log opens a new round while the batch still holds
+/// the fence's Prepares of the step. The campaign sends no Prepare of its
+/// own ballot before its matchmaker quorum, and it ends the fence.
+#[test]
+fn a_stalled_move_recovers_by_a_new_round() {
+    let (mut nodes, mut mms) = deployed_cluster();
+    let before = nodes[0].ballot();
+    nodes[0].set_election_timeout(3);
+    // The accepts of slot 1 are lost: the log stalls from this tick.
+    assert!(matches!(
+        nodes[0].propose_entry(entry(1, 1, 1)),
+        ProposeResult::Accepted(_)
+    ));
+    drain(&mut nodes[0]);
+    nodes[0].tick();
+    drain(&mut nodes[0]);
+    assert!(matches!(
+        nodes[0].reconfigure(&cfg(&[0, 1, 3])),
+        ReconfigureResult::Started(_)
+    ));
+    let requests = drain_match_requests(&mut nodes[0]);
+    for reply in matchmake(&mut mms, requests) {
+        nodes[0].on_match_reply(reply);
+    }
+    drain(&mut nodes[0]);
+    assert!(nodes[0].proposer().fence().is_some());
+    for _ in 0..2 {
+        nodes[0].tick();
+        drain(&mut nodes[0]);
+    }
+    assert_eq!(
+        nodes[0].role(),
+        NodeRole::Candidate,
+        "the recovery campaigns"
+    );
+    assert!(nodes[0].ballot() > before.next_step());
+    assert!(nodes[0].proposer().fence().is_none());
 }

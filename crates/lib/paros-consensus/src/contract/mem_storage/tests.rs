@@ -12,6 +12,7 @@ fn store(slots: u64) -> MemStorage {
     let ballot = Ballot {
         round: 1,
         node: NodeId(1),
+        step: 0,
     };
     let writes: Vec<WriteOp> = (0..slots)
         .map(|slot| {
@@ -119,6 +120,7 @@ fn promised(mut disk: MemStorage) -> MemStorage {
     disk.apply(&[WriteOp::Acceptor(AcceptorWrite::SetPromise(Ballot {
         round: 1,
         node: NodeId(1),
+        step: 0,
     }))]);
     disk
 }

@@ -209,6 +209,7 @@ fn a_replica_never_votes() {
     let ballot = Ballot {
         round: 1,
         node: NodeId(0),
+        step: 0,
     };
     tier.replicas[0].step(Message::Prepare {
         reply_to: NodeId(0),
@@ -547,6 +548,7 @@ fn ballot(round: u64) -> Ballot {
     Ballot {
         round,
         node: NodeId(0),
+        step: 0,
     }
 }
 
@@ -1140,6 +1142,7 @@ fn a_replica_batch_is_empty_until_it_learns() {
         ballot: Ballot {
             round: 1,
             node: NodeId(0),
+            step: 0,
         },
         slot: Slot(0),
         command: cmd(1),
@@ -1159,6 +1162,7 @@ fn commit(slot: u64) -> Message {
         ballot: Ballot {
             round: 1,
             node: NodeId(0),
+            step: 0,
         },
         slot: Slot(slot),
         command: cmd(slot + 1),

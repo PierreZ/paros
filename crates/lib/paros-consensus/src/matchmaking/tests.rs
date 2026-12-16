@@ -15,11 +15,13 @@ fn a_raised_watermark_that_no_matchmaker_reported_breaks_the_check() {
     let ballot = Ballot {
         round: 5,
         node: NodeId(0),
+        step: 0,
     };
     let mut m = Matchmaking::new(ballot, config, RegistrationKind::Belief);
     m.watermark = Ballot {
         round: 1,
         node: NodeId(1),
+        step: 0,
     };
     let _ = m.watermark();
 }
@@ -35,6 +37,7 @@ fn b(round: u64) -> Ballot {
     Ballot {
         round,
         node: NodeId(0),
+        step: 0,
     }
 }
 

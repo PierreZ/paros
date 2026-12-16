@@ -201,6 +201,24 @@ const MATCHMAKER: &[Rule] = &[
         },
     },
     exists!("a matchmaker acks a GC request", ClusterEvent::GcAck { .. }),
+    exists!(
+        "the fence Phase 1 of a leader's move is covered",
+        ClusterEvent::Cover { .. }
+    ),
+    Rule {
+        name: "a leader asks for GC after its move",
+        met: |events| {
+            let mut moved: BTreeSet<Ballot> = BTreeSet::new();
+            events.iter().any(|e| match e {
+                ClusterEvent::Move { ballot, .. } => {
+                    moved.insert(*ballot);
+                    false
+                }
+                ClusterEvent::GcAsk { ballot } => moved.contains(ballot),
+                _ => false,
+            })
+        },
+    },
 ];
 
 /// `MatchmakerGridTrace`: a win on a Phase-1 quorum of a grid that is no

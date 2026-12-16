@@ -153,6 +153,7 @@ mod tests {
         let tag = Ballot {
             round: 4,
             node: crate::types::NodeId(1),
+            step: 0,
         };
         let mut check = RetireCheck::retire(tag, Ballot::zero(), g(1));
         assert!(check.agree(MatchmakerId(1), g(1)));
@@ -179,6 +180,7 @@ mod tests {
         let tag = Ballot {
             round: 1,
             node: crate::types::NodeId(1),
+            step: 0,
         };
         let mut check = RetireCheck::retire(tag, Ballot::zero(), g(0));
         assert!(check.agree(MatchmakerId(1), g(0)));
@@ -191,6 +193,7 @@ mod tests {
         let tag = Ballot {
             round: 9,
             node: crate::types::NodeId(1),
+            step: 0,
         };
         let probe = MatchRequest::probe(
             crate::types::NodeId(1),

@@ -310,6 +310,7 @@ fn ballot(round: u64, node: u64) -> Ballot {
     Ballot {
         round,
         node: NodeId(node),
+        step: 0,
     }
 }
 

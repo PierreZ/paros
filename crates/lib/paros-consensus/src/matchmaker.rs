@@ -550,7 +550,7 @@ impl Matchmaker {
     /// matchmaker.step(ToMatchmaker::Gc(GcRequest {
     ///     from: leader,
     ///     generation: MatchmakerGeneration(0),
-    ///     watermark: Ballot { round: 2, node: leader },
+    ///     watermark: Ballot { round: 2, node: leader, step: 0 },
     /// }));
     /// let ready = matchmaker.ready();
     /// for write in ready.writes() {

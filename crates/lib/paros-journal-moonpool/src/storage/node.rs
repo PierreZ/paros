@@ -65,29 +65,32 @@ impl NodeMeta {
     }
 }
 
-/// The id of an entry: the ballot of the record, its round then its node,
-/// little-endian, and zeros after them.
+/// The id of an entry: the ballot of the record, its round, its node and
+/// its step (MMP §3.6), each little-endian. The three words fill the id.
 pub(super) fn ballot_id(ballot: Ballot) -> Id {
+    const _: () = assert!(
+        ID_SIZE == 24,
+        "an entry id holds the three words of a ballot"
+    );
     let mut id = [0; ID_SIZE];
     id[..8].copy_from_slice(&ballot.round.to_le_bytes());
     id[8..16].copy_from_slice(&ballot.node.0.to_le_bytes());
+    id[16..24].copy_from_slice(&ballot.step.to_le_bytes());
     id
 }
 
 /// The ballot of an entry id, the inverse of [`ballot_id`].
-pub(super) fn id_ballot(id: &Id) -> io::Result<Ballot> {
+pub(super) fn id_ballot(id: &Id) -> Ballot {
     let word = |at: usize| {
         let mut bytes = [0; 8];
         bytes.copy_from_slice(&id[at..at + 8]);
         u64::from_le_bytes(bytes)
     };
-    if id[16..].iter().any(|byte| *byte != 0) {
-        return Err(refused("an entry id", "it is not a ballot"));
-    }
-    Ok(Ballot {
+    Ballot {
         round: word(0),
         node: NodeId(word(8)),
-    })
+        step: word(16),
+    }
 }
 
 /// What a node boots from: the scalars of the metainfo and the records of
@@ -245,11 +248,11 @@ impl<P: LocalStorageProvider> Storage for NodeStore<P> {
                 Ok(entry) => {
                     let command: Command = postcard::from_bytes(&entry.payload)
                         .map_err(|e| refused("a record of a node does not decode", e))?;
-                    log.insert(Slot(position), (id_ballot(&entry.id)?, command));
+                    log.insert(Slot(position), (id_ballot(&entry.id), command));
                 }
                 // The value is lost and the ballot is not: a faulty entry.
                 Err(ReadError::Damaged { id, .. }) => {
-                    faulty.push((Slot(position), id_ballot(&id)?));
+                    faulty.push((Slot(position), id_ballot(&id)));
                 }
                 Err(failed) => return Err(read_failed("a record of a node does not read", failed)),
             }

@@ -649,8 +649,10 @@ impl ColocatedNode {
             "a leader has no open campaign"
         );
         assert!(
-            self.matchmaking.is_none(),
-            "a leader has no open matchmaking phase"
+            self.matchmaking.as_ref().is_none_or(
+                |m| m.ballot() == self.ballot.next_step() && m.kind().is_reconfiguration()
+            ),
+            "a leader's only matchmaking is its move to the next step of its ballot"
         );
         assert!(
             self.leader == Some(self.config.id),

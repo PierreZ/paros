@@ -28,10 +28,11 @@ use serde::{Deserialize, Serialize};
 use crate::paxos::action::Seam;
 use crate::paxos::narration::NarrationKind;
 
-/// A ballot as `round.node` — the notation the book and the levels use.
+/// A ballot as `round.node`, and `round.node.step` for a step of a move
+/// (MMP §4.4): the notation the book and the levels use.
 #[must_use]
 pub fn show_ballot(ballot: Ballot) -> String {
-    format!("{}.{}", ballot.round, ballot.node.0)
+    ballot.to_string()
 }
 
 /// A command **in prose**, as a narration line says it.

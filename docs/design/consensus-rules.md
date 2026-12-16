@@ -49,7 +49,11 @@ these rules updates this page.
   operator comes back ended every check otherwise). An outsider counts only by a `Generation`
   refusal (#1734 (retire check stalls on an inactive matchmaker)).
 - **A reconfiguration is a round change** (`ColocatedNode::reconfigure`): a configuration is bound
-  to a ballot and never edited; the leader re-campaigns with `C_new`. **Removed is not shut
+  to a ballot and never edited. A settled leader moves to the next step of its ballot with
+  `C_new` and runs no Phase 1 on it (MMP §3.6, §4.4); it seals each old configuration with a
+  fence `Prepare` and decides nothing at the step before the fence holds, so that a quorum read
+  on an old configuration sees the move (`specs/tla/zero-stall/`). A leader that may not move
+  re-campaigns with `C_new`. **Removed is not shut
   down**: a removed node keeps answering Phase 1 for ballots it took part in (acceptor guards are
   pool-based, never configuration-based).
 - **GC**: a configuration is forgotten only once no future leader can need its Phase-1 quorum. A
@@ -128,7 +132,7 @@ these rules updates this page.
   `specs/tla/handover-heal/`): the journal controller, as the `Reconfigurer` role of
   frankenpaxos; a node never starts or finishes a handover by itself, and a GC `Frozen` answer
   only waits. The owner keeps nothing on disk: each run of a `MatchmakerReconfigurer` draws a new
-  run id, and its decree ballots carry it (`Ballot { round, node: NodeId(run) }`), so a
+  run id, and its decree ballots carry it (`Ballot { round, node: NodeId(run), step: 0 }`), so a
   `Stopped` sent to an earlier run that reaches a later one (#1229 (a stale `Stopped` reply
   reuses a decree ballot)) is never of its ballot; the decree opens above the stop quorum's
   maximum decree promise, which only skips rounds the matchmakers refuse. A `Stop` names no

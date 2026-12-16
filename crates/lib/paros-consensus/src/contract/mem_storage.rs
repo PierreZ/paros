@@ -29,7 +29,7 @@ use crate::types::{Ballot, Slot};
 ///
 /// let config = Config::new(NodeId(1), JournalId::UNSET).with_peers([NodeId(1)]);
 /// let mut disk = MemStorage::new(config);
-/// let ballot = Ballot { round: 3, node: NodeId(1) };
+/// let ballot = Ballot { round: 3, node: NodeId(1), step: 0 };
 /// // A driver passes `ready.writes()` here; this is one write by hand.
 /// disk.apply(&[WriteOp::Acceptor(AcceptorWrite::SetPromise(ballot))]);
 /// assert_eq!(disk.hard_state().max_promised_ballot, ballot);

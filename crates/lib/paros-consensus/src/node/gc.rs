@@ -462,6 +462,7 @@ impl ColocatedNode {
                 let tag = Ballot {
                     round,
                     node: self.config.id,
+                    step: 0,
                 };
                 self.query.set_check(Some(RetireCheck::retire(
                     tag,

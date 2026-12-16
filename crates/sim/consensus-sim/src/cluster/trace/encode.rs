@@ -119,6 +119,22 @@ fn leader(
                 ],
             )
         }
+        ClusterEvent::Move {
+            ballot,
+            frontier,
+            known,
+        } => {
+            sizes.bound(*frontier);
+            (
+                "move",
+                vec![
+                    ("bal", bal(*ballot)),
+                    ("front", slot(*frontier)),
+                    ("known", rounds(sizes, known)),
+                ],
+            )
+        }
+        ClusterEvent::Cover { ballot } => ("cover", vec![("bal", bal(*ballot))]),
         ClusterEvent::Propose {
             by,
             ballot,

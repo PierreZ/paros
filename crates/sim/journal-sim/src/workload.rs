@@ -1201,9 +1201,9 @@ impl Operator<'_> {
         match edge {
             ChangeEdge::StaleSince | ChangeEdge::ForgedSince => {
                 let since = if edge == ChangeEdge::ForgedSince {
-                    ConfigTag(u64::MAX, 0)
+                    ConfigTag(u64::MAX, 0, 0)
                 } else if read.since.0 > 0 {
-                    ConfigTag(read.since.0 - 1, read.since.1)
+                    ConfigTag(read.since.0 - 1, read.since.1, 0)
                 } else {
                     return;
                 };

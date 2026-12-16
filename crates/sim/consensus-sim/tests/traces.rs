@@ -9,7 +9,7 @@
 //! always checks, 1), `TRACE_FROM` (the first seed, 1), `TRACE_SEARCH`
 //! (the seeds a flavor may search for its rules, 300), `TRACE_CHAOS`
 //! (chaos steps of a cluster walk, 150), `TRACE_QUIET` (quiet steps of a
-//! cluster walk, 10; 250 for a retiring or a reconfiguring walk, 120 for a healing walk), `TRACE_MAX_EVENTS` (the longest
+//! cluster walk, 10; 250 for a retiring or a reconfiguring walk, 120 for a healing walk, 40 for a lagging-reader walk), `TRACE_MAX_EVENTS` (the longest
 //! trace TLC checks, 200; 400 for a walk of 250 quiet steps), and `TRACE_DUMP` (print every event of each
 //! checked cluster walk).
 
@@ -193,6 +193,10 @@ fn cluster_walk_of(flavor: Flavor, chaos: u64) -> Walk<Cluster> {
         250
     } else if flavor.controllers {
         120
+    } else if flavor.steer == Steer::LaggingReader {
+        // The lagging pools catch up in the calm: a move's fence Phase 1
+        // is covered and its leader asks for GC.
+        40
     } else {
         10
     };

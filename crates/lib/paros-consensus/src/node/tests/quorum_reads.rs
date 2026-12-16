@@ -280,6 +280,7 @@ fn learning_a_newer_configuration_abandons_open_quorum_reads() {
         config_since: Some(Ballot {
             round: 9,
             node: NodeId(0),
+            step: 0,
         }),
     });
     assert!(
@@ -1109,15 +1110,16 @@ fn deployed_grid_node(id: u64) -> ColocatedNode {
 ///   `{0, 1}` and `{2, 3}`), and one write is chosen everywhere: node 0 reads
 ///   on `(G, b1)`.
 /// - Node 2 reconfigures to `H = {1, 2, 3, 4}` (rows `{1, 2}` and `{3, 4}`)
-///   at `b2`. Only nodes 3 and 4 get the `Prepare`. The row `{2, 3}` of `G`
-///   promised: a Phase-1 quorum of `G` and of `H`.
-/// - Expected: node 2 does not lead yet, because no acceptor of the row
-///   `{0, 1}` of `G` promised `b2`. Without the seal it leads, a column of
-///   `H` chooses `W`, and node 0 reads over the row `{0, 1}`, where no one
-///   heard of `b2`: the read misses `W`.
-/// - Once node 1 promises, node 2 leads, `W` is chosen without nodes 0 and
-///   1, and the answer of node 1 to the read of node 0 names `b2` and ends
-///   the read. No read is served below `W`.
+///   at `b2`. Only nodes 3 and 4 get the fence `Prepare`. The row `{2, 3}`
+///   of `G` promised: a Phase-1 quorum of `G`, but no seal.
+/// - Expected: node 2 leads `b2` by a move, but decides nothing there yet,
+///   because no acceptor of the row `{0, 1}` of `G` promised `b2` (the fence
+///   Phase 1 of the move). Without the seal a column of `H` chooses `W`, and
+///   node 0 reads over the row `{0, 1}`, where no one heard of `b2`: the read
+///   misses `W`.
+/// - Once node 1 promises, the fence is covered, `W` is chosen without
+///   nodes 0 and 1, and the answer of node 1 to the read of node 0 names
+///   `b2` and ends the read. No read is served below `W`.
 #[test]
 fn a_phase1_seals_each_row_of_an_old_full_grid() {
     let mut nodes: Vec<ColocatedNode> = (0..5).map(deployed_grid_node).collect();
@@ -1148,7 +1150,7 @@ fn a_phase1_seals_each_row_of_an_old_full_grid() {
         "node 0 reads on (G, b1)"
     );
 
-    // Node 2 reconfigures to `H`. Only nodes 3 and 4 get the `Prepare`.
+    // Node 2 moves to `H`. Only nodes 3 and 4 get the fence `Prepare`.
     let h = AcceptorConfig::new(
         (1..5).map(NodeId).collect(),
         crate::membership::QuorumSystem::grid(2, 2),
@@ -1172,15 +1174,23 @@ fn a_phase1_seals_each_row_of_an_old_full_grid() {
         to == NodeId(2) || to == NodeId(3) || to == NodeId(4)
     });
     assert_eq!(nodes[3].acceptor().promised(), b2);
+    // A move keeps the leadership, and its fence Phase 1 holds every
+    // decision at `b2` until each row of `G` promised.
+    assert!(nodes[2].is_leader());
+    assert_eq!(nodes[2].ballot(), b2);
     assert!(
-        !nodes[2].is_leader(),
-        "the row {{0, 1}} of G heard nothing of b2: the Phase 1 of b2 is not sealed"
+        nodes[2].proposer().fence().is_some(),
+        "the row {{0, 1}} of G heard nothing of b2: the fence of b2 is not sealed"
     );
 
-    // Node 1 promises: every row of `G` holds a promise, and node 2 leads.
+    // Node 1 promises: every row of `G` holds a promise, and the fence is
+    // covered.
     deliver_filtered(&mut nodes, to_node_1, |to, _| to != NodeId(0));
-    assert!(nodes[2].is_leader(), "a sealed Phase 1 wins");
-    assert_eq!(nodes[2].ballot(), b2);
+    assert!(
+        nodes[2].proposer().fence().is_none(),
+        "a sealed fence is covered"
+    );
+    assert!(nodes[2].is_leader());
     assert_eq!(*nodes[2].acceptors(), h);
 
     // `W` is chosen under `H` without node 0. Its column depends on the

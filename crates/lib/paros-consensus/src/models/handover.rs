@@ -613,7 +613,14 @@ impl World {
         let n = self.node(node);
         let round = n.next_round;
         n.next_round += 1;
-        (Ballot { round, node }, n.believed.clone())
+        (
+            Ballot {
+                round,
+                node,
+                step: 0,
+            },
+            n.believed.clone(),
+        )
     }
 
     fn node(&mut self, id: NodeId) -> &mut Node {
@@ -1478,6 +1485,7 @@ impl World {
         let watermark = Ballot {
             round: frontier / 2 + self.rng.below(frontier - frontier / 2),
             node,
+            step: 0,
         };
         for m in members.iter().copied() {
             self.send(Envelope::Gc {
@@ -2067,11 +2075,11 @@ fn finish_with_a_partial_quorum_and_a_late_straggler() {
     let g0 = MatchmakerGeneration(0);
     world.deliver(Envelope::Register {
         to: a,
-        request: MatchRequest::new(node, Ballot { round: 1, node }, cfg(0), g0),
+        request: MatchRequest::new(node, Ballot::new(1, node), cfg(0), g0),
     });
     world.deliver(Envelope::Register {
         to: b,
-        request: MatchRequest::new(node, Ballot { round: 2, node }, cfg(1), g0),
+        request: MatchRequest::new(node, Ballot::new(2, node), cfg(1), g0),
     });
     world.network.clear();
     // The original reconfigurer freezes A and B, then dies.
@@ -2137,8 +2145,8 @@ fn finish_with_a_partial_quorum_and_a_late_straggler() {
     );
     let activated = world.sites[3].disk.registrations();
     assert!(
-        activated.contains_key(&Ballot { round: 1, node })
-            && activated.contains_key(&Ballot { round: 2, node }),
+        activated.contains_key(&Ballot::new(1, node))
+            && activated.contains_key(&Ballot::new(2, node)),
         "the activated registry is the union of both frozen histories: {activated:?}"
     );
     // A disappears; C's late stop answers arrive; nothing changes.
@@ -2308,7 +2316,11 @@ fn every_quorum_registration_survives_every_stop_quorum() {
     let node = NodeId(0);
     let reconfigurer_node = NodeId(1);
     let cfg = AcceptorConfig::new(vec![NodeId(0), NodeId(1)], QuorumSystem::Majority);
-    let registered = Ballot { round: 1, node };
+    let registered = Ballot {
+        round: 1,
+        node,
+        step: 0,
+    };
     let mut cases = 0;
     for q1 in quorums {
         for q2 in quorums {

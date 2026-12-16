@@ -15,7 +15,7 @@ use crate::contract::limits::RECOVERY_BATCH;
 use crate::matchmaker::{Bound, RegistrationKind};
 use crate::matchmaking::Matchmaking;
 use crate::membership::AcceptorConfig;
-use crate::proposer::{Campaign, PromiseFold, RecoveryStep};
+use crate::proposer::{Campaign, Fence, PromiseFold, RecoveryStep};
 
 impl ColocatedNode {
     // ---- election / leadership --------------------------------------------
@@ -186,7 +186,11 @@ impl ColocatedNode {
         self.query.forget();
         self.role = NodeRole::Candidate;
         self.leader = None;
-        self.ballot = Ballot { round, node: me };
+        self.ballot = Ballot {
+            round,
+            node: me,
+            step: 0,
+        };
         self.acceptor
             .set_promise(self.ballot, &mut self.pending_writes);
         // An owner's order is in force for the first campaign that
@@ -235,12 +239,15 @@ impl ColocatedNode {
             self.matchmaking = Some(Matchmaking::new(self.ballot, config, kind).bound_at(bound));
             self.queue_match_requests(false);
             // Negative space of invariant 1 (#120): nothing Phase-1-shaped
-            // left this call — no `Prepare` before a matchmaker quorum.
+            // left this call — no `Prepare` of this ballot before a
+            // matchmaker quorum. The batch may still hold the Prepares of a
+            // fence that the leadership this campaign replaces sent (a move
+            // of MMP §4.4): they carry a lower ballot.
+            let ballot = self.ballot;
             assert!(
-                !self
-                    .pending_messages
-                    .iter()
-                    .any(|(_, m)| matches!(m, Message::Prepare { .. })),
+                !self.pending_messages.iter().any(
+                    |(_, m)| matches!(m, Message::Prepare { ballot: sent, .. } if *sent >= ballot)
+                ),
                 "a campaign sends no Prepare before its matchmaker quorum"
             );
             assert!(
@@ -421,6 +428,7 @@ impl ColocatedNode {
             return;
         }
         if self.role == NodeRole::Leader {
+            self.on_fence_promise(from, ballot);
             self.on_probe_promise(from, ballot, from_slot, &accepted, &faulty, next_from_slot);
             return;
         }
@@ -571,6 +579,58 @@ impl ColocatedNode {
             self.ballot == ballot,
             "a keep-alive Prepare leaves the campaign at its ballot"
         );
+    }
+
+    /// Send the `Prepare` of the open fence Phase 1 to each member of its
+    /// prior configurations that did not promise yet: at the switch, and
+    /// again on each tick while it is open, as a campaign re-sends its
+    /// `Prepare` (a message can be lost).
+    pub(super) fn send_fence_prepare(&mut self) {
+        let me = self.config.id;
+        let Some(fence) = self.proposer.fence() else {
+            return;
+        };
+        let (ballot, from) = fence.prepare();
+        let targets: Vec<NodeId> = fence
+            .targets()
+            .into_iter()
+            .filter(|id| *id != me && self.in_pool(*id))
+            .collect();
+        let wire_config = self.wire_config_of(&self.belief.config().clone());
+        self.send_prepare(targets, ballot, from, wire_config);
+    }
+
+    /// Count a promise toward the open fence Phase 1 of a move. Once each
+    /// prior configuration promised the move's ballot, the decision hold
+    /// ends: each open round that a quorum already voted is decided now.
+    fn on_fence_promise(&mut self, from: NodeId, ballot: Ballot) {
+        let Some(fence) = self.proposer.fence_mut() else {
+            return;
+        };
+        if !fence.fold(from, ballot) || !fence.covered() {
+            return;
+        }
+        assert!(
+            ballot == self.ballot,
+            "the fence of a move is at the leadership's ballot"
+        );
+        self.proposer.set_fence(None);
+        let open: Vec<Slot> = self.proposer.rounds().by_slot().keys().copied().collect();
+        let held = open.len();
+        for slot in open {
+            self.try_decide(slot);
+        }
+        probe!(
+            sometimes,
+            held > self.proposer.rounds().by_slot().len(),
+            "reconfigure: a covered fence decides a held slot"
+        );
+        probe!(
+            reachable,
+            "reconfigure: the fence Phase 1 of a move is covered"
+        );
+        self.pump_leader_recovery();
+        self.try_gc();
     }
 
     /// Merge one straggler `Promise` page into the leader's open repair probe
@@ -842,6 +902,9 @@ impl ColocatedNode {
         // stays blocked and resolves through the probe like any other.
         self.heal_chosen_prefix(&outcome.recovered, &outcome.blocked);
 
+        // A round below the first unchosen slot (a CTRL repair of the
+        // chosen prefix) is not proposed again: its slot is chosen, so the
+        // move loses no value.
         let recovery_start = self.first_unchosen();
         let recovered: BTreeMap<Slot, Command> = outcome
             .recovered
@@ -880,6 +943,121 @@ impl ColocatedNode {
         if self.config.has_matchmakers() {
             self.open_gc(&outcome.prior);
         }
+    }
+
+    /// The switch of a leader's move (MMP §3.6, §4.4): a matchmaker quorum
+    /// registered `config` at the next step `b + 1` of this leadership's
+    /// ballot `b`, so the leader runs Phase 2 of `config` at `b + 1` with no
+    /// Phase 1.
+    ///
+    /// Why no Phase 1 is needed: no ballot lies between `b` and `b + 1`
+    /// (the round tuple `(r, id, s)`), and the Phase 1 of `b` already showed
+    /// what every earlier ballot may have chosen. A slot above the
+    /// allocator is empty below `b + 1`. A slot this leadership proposed at
+    /// `b` holds its proposal as the one safe value at `b + 1`: the only
+    /// ballot between the Phase 1 of `b` and `b + 1` is `b` itself, and
+    /// it proposed nothing else there. So the open rounds of `b` are
+    /// proposed again at `b + 1` with the same commands, as a recovery
+    /// re-proposes what a Phase 1 reported, and new commands take slots
+    /// above them. `H_{b+1}` holds `C_old` and every configuration the
+    /// Phase 1 of `b` covered; the GC campaign of the new ballot collects
+    /// them once `C_new` holds the fence.
+    pub(super) fn bypass_phase1(&mut self, config: AcceptorConfig, prior: &[AcceptorConfig]) {
+        assert!(
+            self.role == NodeRole::Leader,
+            "only a leader bypasses Phase 1"
+        );
+        assert!(
+            self.proposer.recovery().is_none() && self.proposer.probe().is_none(),
+            "a move opens only on a leadership whose recovery is done"
+        );
+        // The switch proposes each open round again and fills the rest of
+        // the window with no-ops: a slot this leadership dropped unchosen
+        // might hold a value chosen at `b`.
+        assert!(
+            self.allocated_slots_held(),
+            "every slot a moving leader allocated is chosen or open"
+        );
+        let me = self.config.id;
+        let from = self.ballot;
+        let to = from.next_step();
+        // The commands of the open rounds at `b`: each is the one safe value
+        // of its slot at `b + 1`.
+        let recovered: BTreeMap<Slot, Command> = self
+            .proposer
+            .rounds()
+            .by_slot()
+            .iter()
+            .map(|(slot, round)| (*slot, round.command().clone()))
+            .collect();
+        assert!(
+            self.proposer.rounds().all_at(from),
+            "every open round of a leader runs at its ballot"
+        );
+        // Each open round of `b` is proposed again at `b + 1` (the recovery
+        // below): the rounds of `b` close here.
+        self.proposer.rounds_mut().clear();
+        self.ballot = to;
+        // The leader's own acceptor promises the next step, as a campaign
+        // promises its ballot: the rounds of `b` are closed, and the owner
+        // testimony of `b + 1` stays at or below the promise.
+        self.acceptor.set_promise(to, &mut self.pending_writes);
+        // The owner's order this move registered is bound to it now, as a
+        // campaign binds the order it registers.
+        self.bind_order(&config);
+        self.adopt_configuration(config, to);
+        assert!(
+            to > self.phase2_opened,
+            "a move is above every ballot this node won before"
+        );
+        self.phase2_opened = to;
+        self.pending_writes.push(WriteOp::Phase2Opened(to));
+        let fence = self.proposer.next_slot().0.checked_sub(1).map(Slot);
+        let own_vote = self.is_acceptor().then_some(me);
+        // The authority of `b + 1` starts empty, as a won campaign's does:
+        // an ack of `b` proves nothing of the new leadership, and the move
+        // ran no Phase 1 that proves it (`leadership_proven`).
+        let authority = self.proposer.authority_mut();
+        authority.clear();
+        authority.open(fence, own_vote);
+        self.learn_read_basis(&self.belief.config().clone(), self.ballot, fence);
+        // The fence Phase 1 (`proposer/fence.rs`): each prior configuration
+        // other than `C_new` promises `b + 1` before any slot is decided at
+        // it, so a read on an old basis meets the move. It opens before the
+        // first re-proposal, which may decide at once.
+        let new_config = self.belief.config().clone();
+        let fence = Fence::open(to, self.proposer.next_slot(), &new_config, prior, Some(me));
+        self.proposer.set_fence(fence);
+        self.send_fence_prepare();
+        probe!(
+            sometimes,
+            self.proposer.fence().is_some(),
+            "reconfigure: a move opens a fence Phase 1 on its prior configurations"
+        );
+        // A round below the first unchosen slot (a CTRL repair of the
+        // chosen prefix) is not proposed again: its slot is chosen, so the
+        // move loses no value.
+        let recovery_start = self.first_unchosen();
+        self.proposer.open_recovery(
+            recovered,
+            BTreeSet::new(),
+            recovery_start,
+            self.proposer.next_slot(),
+        );
+        self.pump_leader_recovery();
+        probe!(
+            reachable,
+            "reconfigure: a leader bypasses Phase 1 to its new configuration"
+        );
+        assert!(
+            self.role == NodeRole::Leader && self.ballot == to,
+            "a bypass keeps the leadership, at the next step"
+        );
+        assert!(
+            self.ballot >= self.acceptor.promised(),
+            "a leader's ballot is at or above its own promise"
+        );
+        self.open_gc(prior);
     }
 
     /// Heal every faulty chosen slot below the chosen prefix's frontier from

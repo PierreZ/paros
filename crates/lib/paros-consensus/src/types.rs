@@ -208,18 +208,26 @@ const _: () = assert!(fnv1a(FNV_OFFSET, b"ab") != fnv1a(FNV_OFFSET, b"a"));
 
 /// A Paxos ballot (a.k.a. proposal / round number), forming a **total order**.
 ///
-/// Ordering is keyed on `(round, node)`: a strictly higher `round` always wins;
-/// equal rounds are broken deterministically by [`NodeId`]. This total order is
+/// Ordering is keyed on `(round, node, step)`, the round tuple of Matchmaker
+/// Paxos §3.6: a strictly higher `round` always wins; equal rounds are broken
+/// deterministically by [`NodeId`], then by `step`. A proposer that owns
+/// `(r, p, s)` owns `(r, p, s + 1)` too, and no ballot lies between them:
+/// that is what lets a leader bypass Phase 1 when it moves to a new
+/// configuration (MMP §4.4). This total order is
 /// the backbone of Paxos safety — every two ballots are comparable, so an
 /// acceptor can always decide whether an incoming ballot is `>=` the one it has
 /// promised.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Ballot {
     /// The round number. Higher rounds dominate.
     pub round: u64,
     /// The proposer's identity, used only to break ties between equal rounds.
     pub node: NodeId,
+    /// The step of the proposer inside its round (MMP §3.6): zero for every
+    /// campaign, one more for each configuration the leader moves to by a
+    /// Phase 1 bypass.
+    pub step: u64,
 }
 
 impl Ballot {
@@ -230,29 +238,74 @@ impl Ballot {
         Self {
             round: 0,
             node: NodeId(0),
+            step: 0,
         }
+    }
+
+    /// The ballot `(round, node, 0)`: what a campaign opens.
+    #[must_use]
+    pub const fn new(round: u64, node: NodeId) -> Self {
+        Self {
+            round,
+            node,
+            step: 0,
+        }
+    }
+
+    /// The next step of this ballot, `(round, node, step + 1)`: the next
+    /// ballot of the total order, which only this ballot's proposer owns.
+    ///
+    /// # Panics
+    ///
+    /// If the step is exhausted (`u64::MAX`).
+    #[must_use]
+    pub fn next_step(self) -> Self {
+        let step = self.step.checked_add(1).expect("a ballot step never wraps");
+        let next = Self { step, ..self };
+        assert!(next > self, "the next step is above its ballot");
+        next
     }
 }
 
 // The sentinel is the order's minimum: round zero, node zero.
 const _: () = assert!(Ballot::zero().round == 0);
 const _: () = assert!(Ballot::zero().node.0 == 0);
+const _: () = assert!(Ballot::zero().step == 0);
+
+impl core::fmt::Debug for Ballot {
+    /// The derived form, with `step` only when it is not zero: a ballot of
+    /// a campaign prints as it printed before steps existed.
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        let mut out = f.debug_struct("Ballot");
+        out.field("round", &self.round).field("node", &self.node);
+        if self.step != 0 {
+            out.field("step", &self.step);
+        }
+        out.finish()
+    }
+}
 
 impl core::fmt::Display for Ballot {
     /// `round.node`, the form of the traces and the examples: round 7 of
-    /// node 2 prints as `7.2`.
+    /// node 2 prints as `7.2`, and its step 1 as `7.2.1`.
     ///
     /// ```
     /// use paros_consensus::{Ballot, NodeId};
     ///
-    /// let ballot = Ballot { round: 7, node: NodeId(2) };
+    /// let ballot = Ballot::new(7, NodeId(2));
     /// assert_eq!(ballot.to_string(), "7.2");
-    /// // A higher round wins, and the node breaks a tie.
-    /// assert!(ballot > Ballot { round: 6, node: NodeId(9) });
-    /// assert!(ballot > Ballot { round: 7, node: NodeId(1) });
+    /// assert_eq!(ballot.next_step().to_string(), "7.2.1");
+    /// // A higher round wins, the node breaks a tie, then the step.
+    /// assert!(ballot > Ballot::new(6, NodeId(9)));
+    /// assert!(ballot > Ballot::new(7, NodeId(1)));
+    /// assert!(ballot.next_step() > ballot);
     /// ```
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(f, "{}.{}", self.round, self.node)
+        write!(f, "{}.{}", self.round, self.node)?;
+        if self.step != 0 {
+            write!(f, ".{}", self.step)?;
+        }
+        Ok(())
     }
 }
 
@@ -266,13 +319,14 @@ impl Default for Ballot {
 
 impl Ord for Ballot {
     fn cmp(&self, other: &Self) -> Ordering {
-        // Higher round wins; ties broken by NodeId. Written out (rather than
+        // Higher round wins; ties broken by NodeId, then by step. Written out (rather than
         // derived) so the total-order contract is local to this impl and
         // survives any future field reordering.
         let order = self
             .round
             .cmp(&other.round)
-            .then_with(|| self.node.cmp(&other.node));
+            .then_with(|| self.node.cmp(&other.node))
+            .then_with(|| self.step.cmp(&other.step));
         // The total order agrees with equality: two ballots tie exactly when
         // they are the same ballot.
         assert!(
@@ -294,10 +348,7 @@ mod tests {
     use super::{Ballot, NodeId};
 
     fn ballot(round: u64, node: u64) -> Ballot {
-        Ballot {
-            round,
-            node: NodeId(node),
-        }
+        Ballot::new(round, NodeId(node))
     }
 
     #[test]
