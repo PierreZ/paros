@@ -64,13 +64,16 @@ reach_faulty           violation  ci
 reach_block            violation  ci
 # Control: a faulty report counts as no vote. Breaks `NoFillChosen`.
 ctrl_none              violation  ci
-# `Ends`: the last ballot wins, closes its probe, and every replica holds every slot below
-# its allocator; two ballots, one slot, one wipe.
+# `EndsOnceCalm`: once the losses stop, the last ballot wins, closes its probe, and every
+# replica holds every slot below its allocator; two ballots, one slot, one wipe.
 live                   pass       ci
-# `Ends` with one faulty acceptor record and no replica loss (`Keep = 1`).
-live_ctrl              pass       ci
+# `EndsOnceCalm` with one replica wipe and one faulty acceptor record; two ballots, one slot.
+live_mixed             pass       ci
+# Control: the same, Phase 1 asks from the highest watermark of one replica. A wipe of that
+# replica and a faulty vote leave a slot below it that no later step heals. Breaks `EndsOnceCalm`.
+live_top               violation  ci
 # Control: Phase 1 asks from slot 0, as a leader with no log of its own. The acceptor floors
-# refuse it for ever. Breaks `Ends`.
+# refuse it for ever. Breaks `EndsOnceCalm`.
 live_zero              violation  ci
-# Control: a refused candidate never asks again. Breaks `Ends`.
+# Control: a refused candidate never asks again. Breaks `EndsOnceCalm`.
 live_noretry           violation  ci

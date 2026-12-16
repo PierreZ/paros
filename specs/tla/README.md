@@ -2082,15 +2082,17 @@ answers "already chosen".
 
 - **A `Commit` goes to the replicas only.** An acceptor keeps its votes, its promise and its
   floor, and no learned value. A replica learns a slot from the votes that a Phase-2 quorum
-  still holds (the `Commit` of a proxy leader, or the new round of a `Recover`), or from a peer
+  still holds (the `Commit` of a proxy leader, late or not), or from a peer
   replica.
 - **The replica watermark.** A replica reports its watermark (frankenpaxos's
   `ChosenWatermark`): each slot below it is chosen and on its disk. A campaign asks Phase 1 from
-  the highest reported watermark, as frankenpaxos's `Phase1a` carries it.
+  the watermark of `Keep` replicas (`FloorPoint`), the point the acceptor floors follow. A
+  campaign from the highest watermark of one replica strands a slot when that replica loses its
+  log and a vote of the slot is faulty (`live_top`).
 - **The acceptor floor.** The leader carries to the acceptors the lowest watermark of `Keep`
   replicas (`FloorPoint`), and an acceptor drops its votes below that point in the same write
   as its floor. With at most `Keep - 1` replica losses, one of the `Keep` replicas still holds
-  each slot below the point. The code uses `Keep = f + 1`. A replica reports a watermark
+  each slot below the point. The rule is `Keep = f + 1`. A replica reports a watermark
   only once its log is on disk.
 - **The replica floor** is the floor of the journal fold at a decided truncation, as in
   `truncation/` (`Replica::compaction_target`).
@@ -2105,7 +2107,7 @@ answers "already chosen".
 |---|---|
 | `Keep` | How many replicas the acceptor floor waits for. The rule: `Losses + 1`. A control sets it to `Losses`. |
 | `Losses`, `LossKinds` | How many replicas a loss can hold at once, and the kinds of a loss: `"wipe"` (the replica comes back empty), `"damage"` (a boot finds one record damaged). A replica counts until it holds again every slot below its last report; then a loss can hit it again. |
-| `From` | `"watermark"`: Phase 1 asks from the highest reported watermark. `"zero"`: a control, it asks from slot 0, as a leader with no log of its own would. |
+| `From` | `"keep"`: Phase 1 asks from the watermark of `Keep` replicas. `"top"`: a control, it asks from the highest watermark of one replica. `"zero"`: a control, it asks from slot 0, as a leader with no log of its own would. |
 | `TrimFrom` | `"replica"`: a replica jumps to the floor of a peer replica. `"acceptor"`: a control, it jumps to the floor of an acceptor. |
 | `Report`, `Restarts` | `"after"`: a replica reports once its log is on disk, so a restart loses nothing and the model leaves it out. `"before"`: a control, it reports first, and each of `Restarts` restarts loses the suffix that was not on disk. |
 | `CompactRule` | `"fold"`: a replica floor is the floor of the journal fold. `"slot"`: a control, one past the slot of the truncation. |
@@ -2115,7 +2117,8 @@ The invariants are the ones of `truncation/` with the floors split: `Agreement`,
 `LearnedChosen` (what a replica learned), `ReportChosen` (each slot below a reported watermark
 is chosen), `NoFillChosen`, `FloorChosen` (below the floor of an acceptor or a replica),
 `ReplicaFloorTruncated`, `ReplicaFloorReleased`, `Recoverable`, `ValueKept` (each chosen slot
-is held by a replica, or a readable vote of an acceptor holds its value), `WatermarkCovers`,
+is held by a replica, or it is at or above the point every later campaign asks from and a
+readable vote of an acceptor holds its value), `WatermarkCovers`,
 and `FromChosen` (a campaign asks from a chosen prefix). `Ends` (liveness): the last ballot
 wins, closes its repair probe, and each replica holds each slot below its allocator, once the
 losses stop (`EndsOnceCalm`).
@@ -2128,7 +2131,7 @@ what a proxy leader's `Commit` reports).
 
 The tally controls with three ballots (`ctrl_have`, `ctrl_plus_one`) stay in `truncation/`:
 the split of the roles does not change the tally. `replica-watermark/checks.txt` lists the
-checks; the CI set runs in about 8 minutes with 4 workers.
+checks; the CI set runs in about 13 minutes with 4 workers.
 
 ### `ctrl-grid/`: the CTRL tally on a grid and across configurations, the scrub and the repair, for #1263
 

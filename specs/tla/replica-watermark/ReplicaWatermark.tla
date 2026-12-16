@@ -42,11 +42,15 @@
 (*              its last report. Losses may repeat once it healed.        *)
 (*   LossKinds  the kinds of a replica loss: "wipe" (the replica comes     *)
 (*              back empty), "damage" (a boot finds one record damaged).  *)
-(*   From       "watermark": Phase 1 asks from a reported watermark.       *)
-(*              "zero": a control, it asks from slot 0, as a leader with   *)
-(*              no log of its own would; the acceptor floors refuse it.    *)
-(*   TrimFrom   "replica": a replica seen to the floor of a peer replica. *)
-(*              "acceptor": a control, it seen to the floor of an         *)
+(*   From       "keep": Phase 1 asks from the watermark of `Keep`          *)
+(*              replicas (`FloorPoint`). "top": a control, it asks from    *)
+(*              the highest watermark of one replica; a wipe of that       *)
+(*              replica and a faulty vote leave a slot below it that no    *)
+(*              step heals. "zero": a control, it asks from slot 0, as a   *)
+(*              leader with no log of its own would; the acceptor floors   *)
+(*              refuse it.                                                 *)
+(*   TrimFrom   "replica": a replica jumps to the floor of a peer replica. *)
+(*              "acceptor": a control, it jumps to the floor of an         *)
 (*              acceptor, which is not a point of the journal fold.        *)
 (*   Report     "after": a replica reports a watermark once its log is on  *)
 (*              disk. "before": a control, it reports first, and a        *)
@@ -70,7 +74,7 @@ Proposals == Commands \cup Truncations
 Values == Proposals \cup {Noop}
 None == "none"
 
-ASSUME From \in {"watermark", "zero"}
+ASSUME From \in {"keep", "top", "zero"}
 ASSUME Report \in {"after", "before"}
 ASSUME CompactRule \in {"fold", "slot"}
 ASSUME TrimFrom \in {"replica", "acceptor"}
@@ -206,16 +210,6 @@ CompactTarget(t) ==
 -----------------------------------------------------------------------------
 (* The watermarks *)
 
-\* The highest watermark that a replica reported.
-TopWatermark == Max({wm[r] : r \in Replicas})
-
-\* The slot a campaign asks from: the highest reported watermark, or slot 0
-\* for the control `From = "zero"` (a leader with no log asks from its own
-\* first unchosen slot, 0). A leader that heard only older reports asks
-\* from a lower point, which is the highest watermark of an earlier state:
-\* the model takes that campaign in that state.
-FromPoints == IF From = "watermark" THEN {TopWatermark} ELSE {0}
-
 \* The acceptor floor point: the lowest of the highest watermarks of `Keep`
 \* replicas, the highest such point over the sets of `Keep` replicas. A
 \* leader carries it in its `Accept`s and beats; a lower point that a late
@@ -224,8 +218,18 @@ FloorPoint ==
   LET sets == {R \in SUBSET Replicas : Cardinality(R) = Keep}
   IN Max({Min({wm[r] : r \in R}) : R \in sets})
 
-\* The leader knows slot s chosen: a replica reported a watermark above it.
-Known(s) == \E r \in Replicas : wm[r] > s
+\* The slot a campaign asks from: the watermark of `Keep` replicas, or the
+\* controls (the highest watermark of one replica; slot 0). A leader that
+\* heard only older reports asks from a lower point, which is the point of
+\* an earlier state: the model takes that campaign in that state.
+FromPoints ==
+  CASE From = "keep" -> {FloorPoint}
+    [] From = "top" -> {Max({wm[r] : r \in Replicas})}
+    [] From = "zero" -> {0}
+
+\* The leader treats slot s as chosen and kept: it is below the watermark of
+\* `Keep` replicas.
+Known(s) == FloorPoint > s
 
 -----------------------------------------------------------------------------
 (* Phase 1 *)
@@ -353,9 +357,8 @@ RaiseFloor(a) ==
 (* The replicas *)
 
 \* Replica r learns its first missing slot from the votes of a Phase-2
-\* quorum: the `Commit` of a proxy leader, or the new round that its
-\* `Recover` starts. The votes must still be on the acceptors: once they
-\* dropped them, a replica learns the slot from a peer replica only. The
+\* quorum: the `Commit` of a proxy leader, late or not. The votes must
+\* still be on the acceptors: once they dropped them, a replica learns the slot from a peer replica only. The
 \* model keeps the log of a replica a prefix: a replica that holds a slot
 \* above a hole keeps one more copy of it, so a prefix keeps fewer copies
 \* and `ValueKept` is no weaker.
@@ -386,7 +389,7 @@ TrimPoints ==
     THEN UNION {1..rfloor[p] : p \in Replicas}
     ELSE UNION {1..floor[a] : a \in Acceptors}
 
-\* Replica r seen to a trim point above its floor.
+\* Replica r jumps to a trim point above its floor.
 TrimTo(r) ==
   /\ \E f \in TrimPoints :
        /\ f > rfloor[r]
@@ -539,14 +542,17 @@ Recoverable ==
   \A s \in Slots, Q \in Q1 :
     IsChosen(s) => \E a \in Q : vote[a][s].bal > 0 \/ ~MayPromise(a, s)
 
-\* The value is kept: each chosen slot is held by a replica (learned, or
-\* released below the floor of the journal fold), or an acceptor still
-\* holds a readable vote of it. A replica heals from that place.
+\* The value is kept where a replica can get it again: each chosen slot is
+\* held by a replica (learned, or released below the floor of the journal
+\* fold), or it is at or above the point every later campaign asks from
+\* (`FloorPoint` never falls) and an acceptor still holds a readable vote
+\* of its value, which that campaign's tally reports.
 ValueKept ==
   \A s \in Slots :
     IsChosen(s) =>
       \/ \E r \in Replicas : Holds(r, s)
-      \/ \E a \in Acceptors : s >= floor[a] /\ vote[a][s].val = ChosenVal(s)
+      \/ /\ s >= FloorPoint
+         /\ \E a \in Acceptors : s >= floor[a] /\ vote[a][s].val = ChosenVal(s)
 
 \* The vote watermark of acceptor a: its last vote, faulty votes too, or its
 \* floor minus 1.
