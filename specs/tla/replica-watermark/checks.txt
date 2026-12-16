@@ -1,0 +1,57 @@
+# One TLC run for each line: <configuration> <expected result> <where it runs>
+#   expected: pass       TLC explores every state and finds no error
+#             violation  TLC must find that the invariant or the property of the file is false
+#   where:    ci         scripts/check-tla.sh runs it (CI's `tla` workflow)
+#             long       only `scripts/check-tla.sh --all` runs it
+#
+# The default run: three acceptors on a majority, two replicas, one ballot, two slots, the
+# values `trunc` and `Noop`, a replica floor point of two replicas (`Keep = 2`) and one
+# wipe of a replica (`Losses = 1`). A comment says where a check differs.
+#
+# Reach: an acceptor drops its votes on the replicas' watermark (`NoCompaction`).
+reach_compact          violation  ci
+# Reach: a replica compacts at a decided truncation (`NoReplicaCompaction`).
+reach_replica_compact  violation  ci
+# Reach: a replica jumps to the floor of a peer replica (`NoJump`).
+reach_jump             violation  ci
+# Reach: a wiped replica holds again a slot that every acceptor dropped (`NoHealAfterLoss`).
+reach_heal             violation  ci
+# Reach: a refused candidate asks again from a higher watermark; two ballots, one slot
+# (`NoRetry`).
+reach_retry            violation  ci
+# The rules: one wipe of a replica.
+losses                 pass       ci
+# The rules: one damaged record of a replica.
+damage                 pass       ci
+# The rules on two ballots: one replica and no loss (`Keep = 1`).
+safety                 pass       ci
+# The rules with the journal fold: `c1` too, three slots, `trunc` up to position 1, one
+# replica and no loss.
+fold                   pass       ci
+# The rules on two ballots with one replica wipe.
+losses_two_ballots     pass       long 60
+# Control: the acceptor floor waits for one replica only, one wipe. Breaks `ValueKept`.
+keep_short             violation  ci
+# Control: a replica jumps to the floor of an acceptor; `c1` too. Breaks
+# `ReplicaFloorTruncated`.
+trim_acceptor          violation  ci
+# Control: Phase 1 ignores the acceptor floor; two ballots, one slot. Breaks `Recoverable`.
+floor_ignore           violation  ci
+# Control: the vote watermark leaves the floor out. Breaks `WatermarkCovers`.
+watermark_votes        violation  ci
+# CTRL: one faulty acceptor record, two ballots, one slot.
+ctrl                   pass       ci
+# Reach: a boot finds a chosen slot faulty (`NoFaultyChosen`), and a repair probe opens
+# (`NoBlock`); one fault, two ballots, one slot.
+reach_faulty           violation  ci
+reach_block            violation  ci
+# Control: a faulty report counts as no vote. Breaks `NoFillChosen`.
+ctrl_none              violation  ci
+# `Ends`: the last ballot wins, closes its probe, and every replica holds every slot below
+# its allocator; two ballots, one slot, one wipe.
+live                   pass       ci
+# `Ends` with one faulty acceptor record and no replica loss (`Keep = 1`).
+live_ctrl              pass       ci
+# Control: Phase 1 asks from slot 0, as a leader with no log of its own. The acceptor floors
+# refuse it for ever. Breaks `Ends`.
+live_zero              violation  ci
