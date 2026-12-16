@@ -22,6 +22,9 @@ reach_heal             violation  ci
 # Reach: a floor refused a candidate, and it asks again from a higher watermark; two
 # ballots, one replica and no loss (`NoRetry`).
 reach_retry            violation  ci
+# Reach: a replica learns a slot that no peer holds by a new round of the last leader
+# (`NoRecover`).
+reach_recover          violation  ci
 # The rules: one wipe of a replica.
 losses                 pass       ci
 # The rules: one damaged record of a replica.
@@ -71,21 +74,23 @@ reach_faulty           violation  ci
 reach_block            violation  ci
 # Control: a faulty report counts as no vote. Breaks `NoFillChosen`.
 ctrl_none              violation  ci
+# Liveness (`LiveSpec`, no symmetry).
+# One TLC run for each line: <configuration> <expected result> <where it runs>
+#   expected: pass       TLC explores every state and finds no error
+#             violation  TLC must find that the invariant or the property of the file is false
+#   where:    ci         scripts/check-tla.sh runs it (CI's `tla` workflow)
+#             long       only `scripts/check-tla.sh --all` runs it
+#
+# The liveness checks of `replica-watermark/` (the files are links to that folder). The
+# default run: three acceptors on a majority, two replicas, `Keep = 2`, `Losses = 1`, no
+# symmetry. A comment says where a check differs.
+#
 # `EndsOnceCalm`: once the losses stop, the last ballot wins, closes its probe, and every
 # replica holds every slot below its allocator; two ballots, one slot, one wipe.
 live                   pass       ci
-# `EndsOnceCalm` on one ballot and two slots: below the leader's point a replica heals from a
-# peer, above it by `Recover`.
-live_two               pass       ci
-# The same with wipes and damaged records.
-live_damage            pass       ci
-# `EndsOnceCalm` with one replica wipe and one faulty acceptor record; two ballots, one slot.
-live_mixed             pass       ci
-# Control: the same, Phase 1 and `Recover` take the highest watermark of one replica. A wipe
-# of that replica leaves a slot below it that no later step heals. Breaks `EndsOnceCalm`.
-live_top               violation  ci
-# Control: Phase 1 asks from slot 0, as a leader with no log of its own. The acceptor floors
-# refuse it for ever. Breaks `EndsOnceCalm`.
+# Control: on the run of `live`, Phase 1 asks from slot 0, as a leader with no log of its
+# own. The acceptor floors refuse it for ever. Breaks `EndsOnceCalm`.
 live_zero              violation  ci
-# Control: a refused candidate never asks again. Breaks `EndsOnceCalm`.
+# Control: on the run of `live`, a refused candidate never asks again. Breaks `EndsOnceCalm`.
 live_noretry           violation  ci
+# More liveness checks are in `replica-watermark-live/`.

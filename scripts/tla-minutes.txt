@@ -40,7 +40,8 @@ read-replica 2
 reconfig-guards 0.5
 reads 19
 reads-live 10
-replica-watermark 25
+replica-watermark 18
+replica-watermark-live 19
 retire-fence 20
 retire-takeover 9.5
 stranded 0.5

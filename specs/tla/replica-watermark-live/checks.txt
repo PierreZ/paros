@@ -1,0 +1,10 @@
+# `EndsOnceCalm` on one ballot and two slots: below the leader's point a replica heals from a
+# peer, above it by `Recover`.
+live_two               pass       ci
+# The same with wipes and damaged records.
+live_damage            pass       ci
+# `EndsOnceCalm` with one replica wipe and one faulty acceptor record; two ballots, one slot.
+live_mixed             pass       ci
+# Control: the same, Phase 1 and `Recover` take the highest watermark of one replica. A wipe
+# of that replica leaves a slot below it that no later step heals. Breaks `EndsOnceCalm`.
+live_top               violation  ci
