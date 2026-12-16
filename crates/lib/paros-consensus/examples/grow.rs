@@ -356,23 +356,27 @@ fn grow_to_five(cluster: &mut Cluster, leader: NodeId) {
 
     // Node 3 leaves, and nodes 4, 5 and 6 join.
     let five = majority(&[N1, N2, N4, N5, N6]);
+    let old = cluster.node(leader).acceptors().clone();
     let before = NODES.map(|id| cluster.received(id, "Prepare"));
     let ballot = reconfigure(cluster, leader, &five);
-    // Phase 1 asks a quorum of the old configuration and of the new one: a
-    // value chosen under {1, 2, 3} is seen by the new ballot. Node 3 is
-    // only in the old one, and it gets a `Prepare` too.
-    // The leader votes in its own process: it sends itself nothing.
+    // No Phase 1 on the new configuration: no ballot lies between the
+    // leader's ballot and its next step, so the leader already knows every
+    // value. The fence `Prepare` goes to the old configuration only, so a
+    // read on it sees the move. Node 3 is only in the old one, and it gets
+    // the fence too. The leader votes in its own process: it sends itself
+    // nothing.
     for (id, before) in NODES.into_iter().zip(before) {
         if id == leader {
             continue;
         }
-        assert!(
+        assert_eq!(
             cluster.received(id, "Prepare") > before,
-            "node {id} got a Prepare of the new ballot"
+            old.contains(id),
+            "node {id}: a fence Prepare exactly for an old acceptor"
         );
     }
     println!(
-        "   leads at {ballot} under {{1, 2, 4, 5, 6}}; Phase 1 reached the old acceptors and the new ones, node 3 too"
+        "   leads at {ballot} under {{1, 2, 4, 5, 6}} with no Phase 1; the fence reached the old acceptors, node 3 too"
     );
     write(cluster, leader, 3);
     check(cluster, 4);
@@ -686,16 +690,19 @@ fn majority(members: &[NodeId]) -> AcceptorConfig {
     AcceptorConfig::new(members.to_vec(), QuorumSystem::Majority)
 }
 
-/// Move the journal to `config`: a new ballot, registered at the matchmakers,
-/// with Phase 1 over every configuration they report. Returns the ballot.
+/// Move the journal to `config`: the next step of the leader's ballot,
+/// registered at the matchmakers, with no Phase 1 on `config` and a fence
+/// Phase 1 on the configurations it leaves (MMP §4.4). Returns the ballot.
 fn reconfigure(cluster: &mut Cluster, leader: NodeId, config: &AcceptorConfig) -> Ballot {
     let old = cluster.node(leader).ballot();
     let ReconfigureResult::Started(ballot) = cluster.node(leader).reconfigure(config) else {
         panic!("a settled leader with matchmakers starts a reconfiguration");
     };
-    assert!(ballot > old, "a new configuration is a new ballot");
-    // The leader is a candidate until it leads at the new ballot.
-    assert!(!cluster.node(leader).is_leader());
+    assert_eq!(ballot, old.next_step(), "a move takes the next step");
+    // The leader keeps leading at its ballot while the matchmakers register
+    // the move.
+    assert!(cluster.node(leader).is_leader());
+    assert_eq!(cluster.node(leader).ballot(), old);
     cluster.settle();
     assert!(cluster.node(leader).is_leader());
     assert_eq!(cluster.node(leader).ballot(), ballot);
