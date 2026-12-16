@@ -16,7 +16,7 @@
 //! [`QuorumReads`]: crate::quorum_read::QuorumReads
 
 use super::{ColocatedNode, Message, NodeId, NodeRole, Slot};
-use crate::journal::{Command, Control};
+use crate::journal::Command;
 use crate::node::{Delegation, ProposeResult};
 use crate::quorum_read::{PreReadFold, ReadOpen};
 use crate::types::Ballot;
@@ -217,9 +217,9 @@ impl ColocatedNode {
     /// the slot to be chosen (#204: every `Read` is a quorum read), and on an
     /// idle log nothing else ever proposes there: the clients' claims start
     /// with a read, so reads and writes would wait on each other forever.
-    /// A settled leader therefore proposes a [`Control::Noop`] into every
+    /// A settled leader therefore proposes a [`Command::Noop`] into every
     /// slot up to the watermark. That is an ordinary proposal at the
-    /// frontier — exactly what [`ColocatedNode::propose_control`] opens, and
+    /// frontier — exactly what [`ColocatedNode::propose`] opens, and
     /// safe for the same reason: the Phase 1 this ballot completed covered
     /// every slot past the frontier and reported nothing chosen there. An
     /// unsettled leader leaves it to its recovery; the read retries.
@@ -245,7 +245,7 @@ impl ColocatedNode {
     /// several calls, and [`ColocatedNode::tick_quorum_reads`] calls again
     /// on each tick for the highest watermark an open read counted.
     ///
-    /// [`Control::Noop`]: crate::journal::Control::Noop
+    /// [`Command::Noop`]: crate::journal::Command::Noop
     pub(super) fn fill_to_watermark(&mut self, watermark: Option<Slot>) {
         let Some(watermark) = watermark else {
             return;
@@ -261,8 +261,7 @@ impl ColocatedNode {
         let page = self.limits.recovery_page;
         let mut filled = 0_usize;
         while filled < page && self.proposer.next_slot() <= watermark {
-            let opened =
-                self.propose_command(Command::Control(Control::Noop), None, Delegation::Auto);
+            let opened = self.propose_command(Command::Noop, None, Delegation::Auto);
             assert!(
                 matches!(opened, ProposeResult::Accepted(_)),
                 "a leader's fill opens a proposal"

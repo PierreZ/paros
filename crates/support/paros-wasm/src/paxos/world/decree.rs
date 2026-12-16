@@ -18,7 +18,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use paros_consensus::acceptor::{AcceptOutcome, Acceptor, PrepareOutcome};
 use paros_consensus::contract::AcceptorWrite;
-use paros_consensus::journal::{Command, Entry, LeaderUuid, Seq};
+use paros_consensus::journal::{Command, Entry, LeaderUuid, Op, Request, Seq};
 use paros_consensus::membership::{AcceptorConfig, QuorumSystem};
 use paros_consensus::proposer::{Campaign, Proposer};
 use paros_consensus::types::Fingerprint;
@@ -160,13 +160,13 @@ fn actor(id: NodeId) -> String {
 /// because a journal judges its writes by them (#204).
 #[must_use]
 pub fn value(proposer: u64, round: u64, text: &str) -> Command {
-    Command::Write(Entry {
+    Command::single(Request::anonymous(Op::Write(Entry {
         // The proposer and its round, so two rounds' values never compare
         // equal (the unset uuid is never one).
         leader: LeaderUuid(((u128::from(proposer) << 64) | u128::from(round)) + 1),
         seq: Seq(0),
         records: vec![Value::from(text.as_bytes().to_vec())],
-    })
+    })))
 }
 
 impl DecreeWorld {
@@ -1019,10 +1019,7 @@ impl DecreeWorld {
             return;
         };
         let outcome = self.proposers[index].role.close_phase1(|_| false);
-        let own = self.proposers[index]
-            .value
-            .clone()
-            .unwrap_or(Command::Control(paros_consensus::journal::Control::Noop));
+        let own = self.proposers[index].value.clone().unwrap_or(Command::Noop);
         let candidate = outcome
             .recovered
             .get(&DECREE)

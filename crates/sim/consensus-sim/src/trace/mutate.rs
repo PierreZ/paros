@@ -1302,11 +1302,12 @@ const EDITS: &[Edit] = &[
     Edit::named("reverse a lane")
         .each("flush")
         .set("ws", |ev, k| {
-            let mut ws = elements(&ev[k], "ws").to_vec();
-            (ws.len() > 1).then(|| {
-                ws.reverse();
-                Value::Seq(ws)
-            })
+            // A lane that holds a write pushed again reads the same both
+            // ways: no edit there.
+            let ws = elements(&ev[k], "ws").to_vec();
+            let mut reversed = ws.clone();
+            reversed.reverse();
+            (reversed != ws).then_some(Value::Seq(reversed))
         }),
     // A flush sends every write of its lane.
     Edit::named("drop a write from a flush")

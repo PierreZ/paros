@@ -17,7 +17,7 @@
 //!
 //! [`ColocatedNode`] has no socket, no disk and no clock. The driver gives
 //! it a peer message (`step`), one unit of logical time (`tick`) or a client
-//! call (`propose`, `propose_control`, `reconfigure`). Then it drains
+//! call (`propose`, `reconfigure`). Then it drains
 //! `ready()`, in this order:
 //!
 //! 1. persist `ready.writes()`, and fsync them;
@@ -68,7 +68,9 @@
 mod common;
 
 use paros_consensus::contract::{MemStorage, Party};
-use paros_consensus::journal::{Command, Control, JournalId, LeaderUuid, Outcome, Seq};
+use paros_consensus::journal::{
+    Command, Control, JournalId, LeaderUuid, Op, Outcome, Request, Seq,
+};
 use paros_consensus::matchmaker::{MatchmakerPhase, ReconfigurerStep};
 use paros_consensus::membership::{
     AcceptorConfig, MatchmakerId, MatchmakerSet, ProxyId, QuorumSystem,
@@ -146,6 +148,20 @@ fn main() {
 
 /// Stage 1: an election is Phase 1, one time for the whole log. The journal
 /// judges each command when its slot is applied.
+/// Node 1 leads with no configuration reported below its ballot.
+fn led_with_no_prior(cluster: &mut Cluster) {
+    let feedback = cluster.node(N1).feedback();
+    let leading = feedback.leading.expect("node 1 leads");
+    assert_eq!(
+        leading.prior,
+        [],
+        "no configuration but its own is in force"
+    );
+    println!(
+        "   the matchmakers reported no earlier configuration, so node 1 led before the promises arrived"
+    );
+}
+
 fn start_small(cluster: &mut Cluster) {
     println!("== 1. three nodes, a majority, three matchmakers");
     // No node campaigns before its driver gives it an election timeout. A
@@ -178,16 +194,7 @@ fn start_small(cluster: &mut Cluster) {
     // leads when the matchmakers answer. No value can be chosen below its
     // ballot. The `Prepare`s still go to the acceptors of its own
     // configuration, and their promises fence each lower ballot.
-    let feedback = cluster.node(N1).feedback();
-    let leading = feedback.leading.expect("node 1 leads");
-    assert_eq!(
-        leading.prior,
-        [],
-        "no configuration but its own is in force"
-    );
-    println!(
-        "   the matchmakers reported no earlier configuration, so node 1 led before the promises arrived"
-    );
+    led_with_no_prior(cluster);
     assert_eq!(cluster.node(N1).acceptors(), &majority(&[N1, N2, N3]));
     println!(
         "   node 1 registered its ballot at the matchmakers, then leads at {}",
@@ -209,6 +216,11 @@ fn start_small(cluster: &mut Cluster) {
         cluster.outcome(N1, slot),
         Some(Outcome::Refused(view)) if view.leader.is_none()
     ));
+    assert_eq!(
+        cluster.answered(slot),
+        [N1],
+        "with no replica tier, the leader answers"
+    );
     println!("   slot {slot}: Write \"too early\" -> refused, the journal has no writer");
 
     // `SetLeader` is a compare-and-set on the writer of the journal. The
@@ -260,7 +272,9 @@ fn start_small(cluster: &mut Cluster) {
         records: vec![Value::from(b"charlie".to_vec())],
     };
     assert_eq!(
-        cluster.node(N2).propose(entry),
+        cluster
+            .node(N2)
+            .propose(vec![Request::anonymous(Op::Write(entry))]),
         ProposeResult::NotLeader(Some(N1))
     );
     println!("   node 2 refuses a proposal: NotLeader, try node 1");
@@ -296,10 +310,7 @@ fn survive_a_crash(cluster: &mut Cluster) -> NodeId {
     let second = cluster.node(N2).ballot();
     assert!(second > first, "a new leadership is a higher ballot");
     for id in [N2, N3] {
-        assert_eq!(
-            cluster.node(id).chosen_at(lost),
-            Some(&Command::Control(Control::Noop))
-        );
+        assert_eq!(cluster.node(id).chosen_at(lost), Some(&Command::Noop));
         assert_eq!(
             cluster.outcome(id, retry),
             Some(&Outcome::Accepted {
@@ -321,7 +332,7 @@ fn survive_a_crash(cluster: &mut Cluster) -> NodeId {
     assert!(!cluster.node(N1).is_leader());
     cluster.tick();
     let (_, command) = cluster.disk(N1).accepted(lost).expect("a record");
-    assert_eq!(command, Command::Control(Control::Noop));
+    assert_eq!(command, Command::Noop);
     println!("   node 1 restarts as a follower; its record of slot {lost} becomes the Noop");
     check(cluster, 3);
     N2
@@ -431,8 +442,9 @@ fn add_proxies_and_replicas(cluster: &mut Cluster, leader: NodeId) {
     println!("   leads at {ballot}, with 2 proxy leaders and 2 replicas");
 
     // The counts are part of the configuration bound to the ballot. The
-    // driver started the processes; every replica learns the chosen log and
-    // serves reads. A replica executes nothing and answers no write.
+    // driver started the processes; every replica learns the chosen log,
+    // executes it and serves reads, and the replica `slot % 2` answers the
+    // client of a slot (the leader answers no more).
     assert_eq!(counted.replica_count(), 2);
 
     // The leader gives the slot to a proxy leader, and the proxy leader
@@ -475,6 +487,13 @@ fn add_proxies_and_replicas(cluster: &mut Cluster, leader: NodeId) {
         proxy_id.0,
         set(&voters)
     );
+    let replier = [R10, R11][usize::try_from(slot.0 % 2).expect("a small slot")];
+    assert_eq!(
+        cluster.answered(slot),
+        [replier],
+        "the replica slot % 2 answers the client, and no one else"
+    );
+    println!("   slot {slot}: replica {replier} answers the client (slot % 2)");
     for id in [R10, R11] {
         assert_eq!(cluster.replica_journal(id), RECORDS[..6]);
     }

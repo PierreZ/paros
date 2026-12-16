@@ -256,7 +256,7 @@ pub enum RetireWait {
 pub enum ClientAnswer {
     /// The verdict of the journal on a write, a set leader or a truncate,
     /// from the slot that holds the call.
-    Applied(#[cfg_attr(feature = "serde", serde(with = "outcome"))] Outcome),
+    Applied(Outcome),
     /// A page of records from `from`, read at a linearizable point. A page
     /// carries at most the write limits of the journal, so it is never
     /// larger than one write.
@@ -302,40 +302,4 @@ pub enum ClientAnswer {
     /// of the journal (`Tunables::write_records`, `Tunables::write_bytes`):
     /// nothing happened. The same write is refused each time; split it.
     TooLarge,
-}
-
-/// The `serde` form of [`Outcome`], which paros-consensus gives without
-/// one: the same variants and fields, so the bytes follow the core type.
-#[cfg(feature = "serde")]
-mod outcome {
-    use paros_consensus::journal::{JournalView, Outcome, Seq};
-    use serde::{Deserialize, Deserializer, Serialize, Serializer};
-
-    #[derive(Serialize, Deserialize)]
-    #[serde(remote = "Outcome")]
-    enum OutcomeDef {
-        Accepted { seq: Seq, count: u64 },
-        Duplicate { seq: Seq, count: u64 },
-        Refused(JournalView),
-        Truncated(JournalView),
-        Leader(JournalView),
-        LeaderRefused(JournalView),
-        Trimmed(JournalView),
-        TruncateRefused(JournalView),
-        WrongMode(JournalView),
-        Noop,
-    }
-
-    pub(super) fn serialize<S: Serializer>(
-        outcome: &Outcome,
-        serializer: S,
-    ) -> Result<S::Ok, S::Error> {
-        OutcomeDef::serialize(outcome, serializer)
-    }
-
-    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
-        deserializer: D,
-    ) -> Result<Outcome, D::Error> {
-        OutcomeDef::deserialize(deserializer)
-    }
 }

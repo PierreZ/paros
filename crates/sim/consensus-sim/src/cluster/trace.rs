@@ -80,7 +80,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use moonpool_tla::Value;
 use paros_consensus::contract::message::Audience;
 use paros_consensus::contract::write::AcceptorWrite;
-use paros_consensus::journal::{Command, Control, command_fingerprint};
+use paros_consensus::journal::{Command, command_fingerprint};
 use paros_consensus::matchmaker::{GcRequest, MatchPurpose, MatchRequest};
 use paros_consensus::membership::{MatchmakerId, MatchmakerSet, ProxyId};
 use paros_consensus::{Ballot, Message, NodeId, Slot, WriteOp};
@@ -108,7 +108,7 @@ use crate::trace::{Ranks, Trace, TraceCheck, int, spec};
 /// command by its fingerprint.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Cmd {
-    /// `Control::Noop`, the model's `Noop`.
+    /// `Command::Noop`, the model's `Noop`.
     Noop,
     /// Any other command, by [`command_fingerprint`].
     Fresh(u64),
@@ -119,8 +119,8 @@ impl Cmd {
     #[must_use]
     pub fn of(command: &Command) -> Self {
         match command {
-            Command::Control(Control::Noop) => Self::Noop,
-            _ => Self::Fresh(command_fingerprint(command)),
+            Command::Noop => Self::Noop,
+            Command::Batch(_) => Self::Fresh(command_fingerprint(command)),
         }
     }
 
@@ -994,7 +994,7 @@ mod tests {
                 leader: NodeId(0),
                 ballot: ballot(round, 0),
                 slot: Slot(slot),
-                command: Command::Control(Control::Noop),
+                command: Command::Noop,
                 config: None,
                 chosen: Slot(0),
             },
@@ -1007,7 +1007,7 @@ mod tests {
         let write = WriteOp::Acceptor(AcceptorWrite::AppendAccepted {
             slot: Slot(1),
             ballot: ballot(1, 0),
-            value: Command::Control(Control::Noop),
+            value: Command::Noop,
         });
         let batch = Batch {
             id: NodeId(1),
@@ -1088,7 +1088,7 @@ mod tests {
                 from: paros_consensus::contract::message::Party::Proxy(ProxyId(0)),
                 ballot: ballot(2, 0),
                 slot: Slot(0),
-                command: Command::Control(Control::Noop),
+                command: Command::Noop,
             },
         )];
         assert!(matches!(
@@ -1107,15 +1107,18 @@ mod tests {
 
     #[test]
     fn the_noop_has_its_own_name() {
-        assert_eq!(
-            Cmd::of(&Command::Control(Control::Noop)).value(),
-            Value::from("noop")
-        );
+        assert_eq!(Cmd::of(&Command::Noop).value(), Value::from("noop"));
         assert!(matches!(
-            Cmd::of(&Command::Control(Control::SetLeader {
-                new: paros_consensus::journal::LeaderUuid(2),
-                old: None,
-            })),
+            Cmd::of(&Command::single(
+                paros_consensus::journal::Request::anonymous(
+                    paros_consensus::journal::Op::Control(
+                        paros_consensus::journal::Control::SetLeader {
+                            new: paros_consensus::journal::LeaderUuid(2),
+                            old: None,
+                        }
+                    )
+                )
+            )),
             Cmd::Fresh(_)
         ));
     }

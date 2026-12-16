@@ -157,7 +157,9 @@ mod tests {
     use std::collections::BTreeMap;
 
     use paros_consensus::contract::Party;
-    use paros_consensus::journal::{Command, Entry, JournalId, JournalView, LeaderUuid, Seq};
+    use paros_consensus::journal::{
+        ClientId, Command, Entry, JournalId, JournalView, LeaderUuid, Op, Request, RequestId, Seq,
+    };
     use paros_consensus::matchmaker::{
         FromMatchmaker, MatchOutcome, MatchReply, Registration, RegistrationKind,
     };
@@ -223,10 +225,14 @@ mod tests {
     }
 
     fn command(records: Vec<Value>) -> Command {
-        Command::Write(Entry {
-            leader: LeaderUuid(u128::MAX),
-            seq: Seq(u64::MAX),
-            records,
+        Command::single(Request {
+            client: ClientId(u64::MAX),
+            id: RequestId(u64::MAX),
+            op: Op::Write(Entry {
+                leader: LeaderUuid(u128::MAX),
+                seq: Seq(u64::MAX),
+                records,
+            }),
         })
     }
 

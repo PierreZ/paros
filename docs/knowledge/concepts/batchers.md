@@ -1,14 +1,14 @@
 # Batchers and unbatchers
 
-Group: Compartmentalization. Status: verified 2026-10-31.
+Group: Compartmentalization. Status: written 2026-12-15.
 
 With batching, a leader puts many commands in one slot. But the leader still receives one
 message per command, so its cost stays linear in commands. A **batcher** takes the job of
 forming batches off the leader: clients send to a batcher, and the batcher sends the leader one
 message per batch. An **unbatcher** takes the job of answering each command off the replica
-([SRSM §4.1–§4.2]). In paros a batcher merges many writers' writes of one **multi-writer**
-journal into one slot, and the unbatcher hands each write its own `seq` range back (#145
-(batchers)).
+([SRSM §4.1–§4.2]). In paros a slot holds a **batch of requests** (`Command::Batch`), the
+replica runs each request alone, and the replica of the slot sends one result batch to an
+unbatcher, which answers each client (#145 (batchers), #1789 (C3)).
 
 ## 1. Problem
 
@@ -19,91 +19,93 @@ executed a batch of `n` sends `n` replies.
 
 ## 2. Model
 
-- The Multi-Paxos model. A slot holds one write; a write holds many records.
-- A **multi-writer** journal has no leader uuid and no expected sequence: an accepted write gets
-  `[next_seq, next_seq + n)` at apply ([`docs/journal/02-data-plane.md` at 1c225fd](https://github.com/PierreZ/paros/blob/1c225fd1f3b5ac57846a92bba8f8a375225fb071/docs/journal/02-data-plane.md) §J2.4). Writers own
-  duplicates (at-least-once).
-- A batcher is stateless. It may crash and lose what it queued; its writers see no answer.
+- The Multi-Paxos model. A slot holds a batch: a list of requests, each with its client and its
+  request id (`Request`). A request is a write or a control (`Op`).
+- The replica judges each request of a slot alone, in batch order
+  (`JournalState::apply`), so a batch changes nothing a client can observe beside the order.
+  Any journal, of either writer mode, and any request can be batched.
+- A **client table** at each replica keeps, per client, its last request that ran and its
+  outcome (frankenpaxos `Replica`): a copy of the last request gets that outcome again
+  (`Outcome::Repeat`), an older request runs nothing (`Outcome::Stale`). So a request runs once,
+  however many times a batch that holds it is chosen. A request of no client
+  (`ClientId::UNSET`) skips the table.
+- A batcher and an unbatcher are stateless. A batcher may crash and lose what it queued; its
+  clients see no answer and send again.
 
 ## 3. Roles and state
 
 | Role | State | Durable? |
 |---|---|---|
-| `Batcher` | one lane per journal: the queued writes and their records, the limits | no |
-| `Unbatcher` | nothing: a pure scatter | no |
-| Leader | unchanged: it sees one write | the slot is durable as any other |
+| `Batcher` | one lane of requests per journal, the limits, the batches a non-leader refused | no |
+| `Unbatcher` | nothing: a pure scatter of a `ResultBatch` | no |
+| Leader | unchanged: it sees one proposal per batch | the slot is durable as any other |
+| Replica | the client table, in the journal state | with the journal state |
 
 ## 4. Normal flow
 
-1. A writer sends `BatchWrite` (`0x5041_0501`, the plain `Write`) to a batcher it was given by
-   `Resolve`.
-2. `Batcher::push` queues the write in its journal's lane. A lane never mixes journals.
-3. The lane **flushes** when it holds `BatchLimits::flush_records` records, when the next write
-   would pass the leader's limits, or at the driver's `Batcher::tick` (the core has no timer).
-4. The batcher sends the lane to the journal's leader as one unfenced `Write` of the
-   concatenated records, and follows the leader hints itself.
-5. The leader answers once the slot applies, with the range `[seq, seq + N)`.
-6. `Unbatcher::scatter` cuts the range in order: write `i` gets the positions of its own
-   records, dense and disjoint.
+1. A client sends a request to a batcher.
+2. `Batcher::push` queues the request in its journal's lane. A lane never mixes journals.
+3. The lane **flushes** when it holds `BatchLimits::flush_requests` requests, when the next
+   request would pass the leader's limits, or at the driver's `Batcher::tick` (the core has no
+   timer).
+4. The batcher sends the lane to the journal's leader as one batch; the leader proposes it in
+   one slot (`ColocatedNode::propose`).
+5. Each replica applies the slot and runs each request alone. The replica `slot % replicas`
+   (`ReplicaId::replier_of`; the leader's own replica when the deployment has no replica tier)
+   sends the slot's `ResultBatch` to an unbatcher, round robin over `Config::unbatcher_count`.
+6. `Unbatcher::scatter` gives each client its `Reply`.
 
 ```mermaid
 sequenceDiagram
-    participant W1 as Writer 1 (2 records)
-    participant W2 as Writer 2 (3 records)
-    participant B as Batcher + unbatcher
+    participant C1 as Client 1
+    participant C2 as Client 2
+    participant B as Batcher
     participant L as Leader
-    W1->>B: BatchWrite(r1, r2)
-    W2->>B: BatchWrite(r3, r4, r5)
+    participant R as Replica (slot mod n)
+    participant U as Unbatcher
+    C1->>B: Request(1, w1)
+    C2->>B: Request(1, w2)
     Note over B: lane of journal J flushes
-    B->>L: Write(J, r1..r5), unfenced
-    Note over L: one slot; applied at [40, 45)
-    L->>B: Ok(seq 40, count 5)
-    B->>W1: Ok [40, 42)
-    B->>W2: Ok [42, 45)
+    B->>L: Batch[w1, w2]
+    Note over L: one slot, Phase 2
+    L->>R: Commit (via proxy leaders)
+    Note over R: runs w1, then w2
+    R->>U: ResultBatch(slot, 2 replies)
+    U->>C1: Reply(w1)
+    U->>C2: Reply(w2)
 ```
-
-The unbatcher runs in the batcher's process: in paros the leader answers a held write itself, so
-the answer comes back to the batcher that sent it, and a separate unbatcher would be one more hop
-(decided on 2026-10-19, #145).
 
 ## 5. Recovery flow
 
-- **The merged write is too large.** The leader refuses it `TooLarge`. The batcher learns the
-  leader's limits (`Batcher::lower_limits`: a limit only goes down) and sends each write of it
-  again alone.
-- **No answer.** A merged write that may have run is answered **unanswered** (ambiguous) to every
-  writer. The batcher never sends it again: the writers own an ambiguous write.
-- **A leader change.** The batcher follows the leader hints and removes them from the answer.
-- **A write the batcher must not merge** goes alone: an empty write (the journal refuses it; a
-  merged one would be accepted with its neighbours), a write over the limits by itself, and a
-  fenced write (it carries a leader uuid).
+- **A batch too large.** The leader refuses it `TooLarge`. The batcher learns the leader's
+  limits (`Batcher::lower_limits`: a limit only goes down) and sends each request of it again
+  alone.
+- **Not the leader.** A node that does not lead refuses the batch. The batcher holds it
+  (`Batcher::not_leader`) and, once it learns a new leader, sends it there
+  (`Batcher::leader_changed`), as frankenpaxos's `Batcher` does. The batch can so be chosen in
+  two slots: the client table runs each request once.
+- **No answer.** The client sends its request again with the same id. The client table answers a
+  copy of a request that ran with its first outcome.
 
 ## 6. Why it is safe
 
-`k` writes of one multi-writer journal merged in order into one write change nothing a writer
-can observe: the merged write lands at `[seq, seq + N)` as a whole or not at all, and each write
-sits at its own dense range (the `batcher.rs` module doc). A merged write is accepted or refused
-whole. Within the limits a multi-writer write is never refused for its size, so a merge never
-turns an accepted write into a refused one.
-
-A fenced write is never merged by a batcher, because the log deduplicates a re-send only when it
-is the identical write. A batcher that re-merged a fenced write with other writes would make the
-journal refuse a write it already holds. A single-writer journal merges in its client's
-`Pipeline` instead, which re-sends the merged write unchanged (#709 (merge fenced writes)).
+A batch is one value of one slot, so Paxos chooses it whole or not at all. Each request is
+judged alone at apply, exactly as it would be in a slot of its own at that place in the log.
+The client table makes a request that is chosen more than once run once. The model
+`specs/tla/batcher/` checks the batcher's lanes, the client table (rule `Table = "client"`;
+control `table_none`, a replica without the table runs a write two times) and the scatter.
 
 ## 7. Liveness
 
-- Batchers are embarrassingly parallel ([SRSM §4.1]). The tenant coordinator books each
-  multi-writer journal's batchers, by its `batchers=` count, on the cell's `stateless` machines
-  (#753 (per-journal proxies)).
-- A lane flushes at the latest one `batch_tick` after its first write.
-- A dead batcher loses only its queued writes, which its writers see as unanswered.
+- Batchers are embarrassingly parallel ([SRSM §4.1]).
+- A lane flushes at the latest one tick after its first request.
+- A dead batcher loses only its queued and held batches, which its clients send again.
 
 ## 8. Costs
 
-- One extra hop: writer → batcher → leader.
+- One extra hop: client → batcher → leader, and replica → unbatcher → client.
 - The leader receives one message per batch ([SRSM §4.1]).
-- A write waits up to `batch_tick` in a lane that does not fill.
+- A request waits up to one tick in a lane that does not fill.
 - [SRSM §8.4]: batching with 2 batchers and 2 unbatchers took the batched deployment to about
   300,000 commands/s, and larger batches to about 500,000.
 
@@ -111,36 +113,40 @@ journal refuse a write it already holds. A single-writer journal merges in its c
 
 | What | Where |
 |---|---|
-| The pure roles | `paros-consensus/src/batcher.rs`: `Batcher`, `push`, `tick`, `lower_limits`, `BatchLimits`, `Batch`, `Unbatcher::scatter` |
-| The driver | `paros-roles/src/batcher.rs`: `run_batcher`; every machine serves the endpoint over the cell's address book |
-| The decision | [`docs/journal/02-data-plane.md` at 1c225fd](https://github.com/PierreZ/paros/blob/1c225fd1f3b5ac57846a92bba8f8a375225fb071/docs/journal/02-data-plane.md) §J2.4 |
-| The TLA+ model | `specs/tla/compartments/` (#1190 (rework 6.10)): one range for each write, also across a `TooLarge` split and a leader change, with the control `resend_ambiguous` (a batcher that sends an ambiguous batch again applies a write two times) |
+| The pure roles | `paros-consensus/src/batcher.rs`: `Batcher` (`push`, `tick`, `lower_limits`, `not_leader`, `leader_changed`), `BatchLimits`, `Batch`, `Unbatcher::scatter` |
+| The value of a slot | `paros-consensus/src/journal/command.rs`: `Command`, `Request`, `Op` |
+| The client table | `paros-consensus/src/journal/state.rs`: `JournalState::apply` |
+| The reply | `paros-consensus/src/contract/reply.rs`: `Reply`, `ResultBatch`; `replica.rs`: `replies_of` |
+| The TLA+ models | `specs/tla/batcher/` (traced by `BatcherTrace.tla`) and `specs/tla/compartments/` |
 
 **Judges today:**
 
-- `consensus-sim`'s batcher walk (`src/batcher.rs`) with its oracles: "a batch holds the writes
-  of one journal", "a merged batch stays within the limits", "a batch holds each write's records
-  in push order" and "the unbatcher answers each write with its own records"; it must reach "batcher
-  walk: a batch merged several writes", "batcher walk: a merged answer was scattered", "batcher
-  walk: a write over the limits went alone" and "batcher walk: a write landed twice".
-- The models `specs/tla/batcher/` (traced by `BatcherTrace.tla`) and `specs/tla/compartments/`.
-- Core probes "batcher: a write goes alone" and "unbatcher: a merged write is scattered".
+- `consensus-sim`'s batcher walk (`src/batcher.rs`): closed-loop clients, two leaders, a
+  network that drops and duplicates. Oracles "a batch holds the writes of one journal", "a
+  merged batch stays within the limits", "a batch holds each write's own records", "the
+  unbatcher answers each write with its own records" and "the records of a write are in its
+  journal at most once"; it must reach a merged batch, a scattered result, a write alone, a
+  write that landed twice and a held batch that went to a new leader. Its leader lands a batch
+  through a model of the client table, so the last oracle judges the batcher: it keeps the
+  client and the id of a request across its re-sends.
+- The cluster walks: the journal oracle folds each request through its own client table, and
+  "a reply gives a request the outcome it got when it ran" and "the replica of a slot answers
+  its clients" judge every reply.
+- Core probes "batcher: a write goes alone", "batcher: a held batch goes to a new leader",
+  "unbatcher: a result batch answers several clients", "journal: an older request of a client
+  is dropped" and "journal: a client's last request is answered from the table".
 
 **Divergences from the sources:**
 
-- [SRSM §4.1] batches any commands. paros merges only writes of one multi-writer journal, because
-  only there does a merge change nothing a writer can observe.
-- [SRSM §4.2] puts unbatchers after the replicas. paros runs the unbatcher in the batcher's
-  process, because the leader answers the batcher directly.
-- [SRSM §4.1] sends to a random batcher. paros's client sends to a batcher `Resolve` names.
+- [SRSM §4.1] sends to a random batcher. paros leaves the choice of a batcher to the driver.
+- paros-journal still proposes each call alone, as a request of no client, and answers it from
+  its own walk; its move to the reply path is #1792 (C6).
 
 ## 10. Pitfalls
 
-- **Merging a fenced write.** A merge of a single-writer journal's writes in a batcher would make
-  a re-send non-identical, and the journal would refuse a write it holds. Fenced writes merge only
-  in the client's `Pipeline` (#709).
-- **Re-sending an ambiguous merged write.** It could duplicate every write in it. The batcher
-  answers it unanswered and lets each writer decide.
+- **A client with two requests in flight.** The table keeps one request per client: a request
+  below the last one that ran is dropped as stale and gets no reply. A client has one request in
+  flight, as in the paper.
 - **A shared waiter that breaks replay.** A batcher that parked on the address book's watch
   channel added a second waiter there, and tokio spread the waiters in an order the seed did not
   decide; same-seed replay broke. The batcher reads the cached book instead (commit `544e289`).
@@ -148,8 +154,8 @@ journal refuse a write it already holds. A single-writer journal merges in its c
 ## 11. Relatives
 
 - [Proxy leaders](proxy-leaders.md): the other half of the leader's load.
-- [Replica tier](replica-tier.md): the unbatcher's place in the paper.
-- [Writer fence](writer-fence.md): why a fenced write is never merged by a batcher.
+- [Replica tier](replica-tier.md): the replica that answers a slot.
+- [Writer fence](writer-fence.md): how the journal judges a single-writer write.
 
 ## 12. Sources
 

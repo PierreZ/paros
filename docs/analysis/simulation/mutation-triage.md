@@ -36,8 +36,8 @@ Each line names the rule and the mutants it kills.
 
 - `serve_catchup`: a catch-up page stops only at its bound, at the end of the
   prefix, or at a hole (the `+` edits of the expected slot).
-- `Replica::fold_one`: a folded verdict reads back through `outcome_at`
-  (`outcome_at -> None`, the `Noop` filter inverted).
+- `Replica::fold_one`: a folded verdict reads back through `outcomes_at`
+  (`outcomes_at -> None`, the non-empty filter inverted).
 - `Replica::fold_hole`: a hole lies below the first unchosen slot (the `<=`
   and `==` edits).
 - `Replica::truncate`: the dropped prefix holds no record at or past

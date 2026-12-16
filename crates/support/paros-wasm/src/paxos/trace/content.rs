@@ -11,7 +11,7 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
-use paros_consensus::journal::{Command, Control};
+use paros_consensus::journal::Command;
 use paros_consensus::matchmaker::{
     GcAck, MatchOutcome, MatchPurpose, MatchReply, MatchRequest, ReconfigureOutcome,
     ReconfigurePurpose, ReconfigureReply, ReconfigureRequest, RegistrationKind,
@@ -566,8 +566,8 @@ fn votes(accepted: &BTreeMap<Slot, (Ballot, Command)>) -> Vec<String> {
 /// in words.
 fn spoken(command: &Command) -> String {
     match command {
-        Command::Control(Control::Noop) => "the no-op entry".to_string(),
-        _ => value_text(command),
+        Command::Noop => "the no-op entry".to_string(),
+        Command::Batch(_) => value_text(command),
     }
 }
 
@@ -606,7 +606,7 @@ mod tests {
     use super::*;
     use paros_consensus::NodeId;
     use paros_consensus::Value;
-    use paros_consensus::journal::{Entry, LeaderUuid, Seq};
+    use paros_consensus::journal::{Entry, LeaderUuid, Op, Request, Seq};
     use paros_consensus::matchmaker::{
         JournalRegistry, MatchRefusal, MatchmakerPhase, PendingBootstrap, Registration,
     };
@@ -622,11 +622,11 @@ mod tests {
     }
 
     fn write(value: &str) -> Command {
-        Command::Write(Entry {
+        Command::single(Request::anonymous(Op::Write(Entry {
             leader: LeaderUuid(1),
             seq: Seq(0),
             records: vec![Value::from(value.as_bytes().to_vec())],
-        })
+        })))
     }
 
     #[test]
@@ -693,7 +693,7 @@ mod tests {
             from: paros_consensus::contract::Party::Node(NodeId(0)),
             ballot: ballot(1, 0),
             slot: Slot(2),
-            command: Command::Control(Control::Noop),
+            command: Command::Noop,
         };
         assert_eq!(node_message(&commit, true).voice, "Slot 2 is chosen: Noop.");
     }

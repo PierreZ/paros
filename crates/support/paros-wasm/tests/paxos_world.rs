@@ -8,7 +8,7 @@
 
 use std::collections::BTreeSet;
 
-use paros_consensus::journal::{Command, Control};
+use paros_consensus::journal::{Command, Op};
 use paros_consensus::membership::{MatchmakerId, QuorumSystem};
 use paros_consensus::node::NodeRole;
 use paros_consensus::{Ballot, Config, Message, NodeId, Slot};
@@ -112,12 +112,15 @@ fn applied_text(world: &World, node: u64) -> Vec<String> {
         .expect("a node of this world")
         .applied()
         .iter()
-        .map(|(slot, command)| match command {
-            Command::Write(entry) => {
-                format!("{}:{}", slot.0, String::from_utf8_lossy(&entry.records[0]))
-            }
-            Command::Control(control) => format!("{}:{control:?}", slot.0),
-        })
+        .map(
+            |(slot, command)| match command.requests().first().map(|r| &r.op) {
+                Some(Op::Write(entry)) => {
+                    format!("{}:{}", slot.0, String::from_utf8_lossy(&entry.records[0]))
+                }
+                Some(Op::Control(control)) => format!("{}:{control:?}", slot.0),
+                None => format!("{}:Noop", slot.0),
+            },
+        )
         .collect()
 }
 
@@ -761,7 +764,7 @@ fn a_recovered_noop_is_re_proposed_not_re_filled() {
     // fills tells them apart.
     let carried = ballot(1, 2);
     let mut seeded = std::collections::BTreeMap::new();
-    seeded.insert(Slot(0), (carried, Command::Control(Control::Noop)));
+    seeded.insert(Slot(0), (carried, Command::Noop));
     let peers: Vec<NodeId> = (0..3).map(NodeId).collect();
     let disks: Vec<Disk> = peers
         .iter()
@@ -791,7 +794,7 @@ fn a_recovered_noop_is_re_proposed_not_re_filled() {
             entry.message(),
             Some(Message::Accept {
                 slot: Slot(0),
-                command: Command::Control(Control::Noop),
+                command: Command::Noop,
                 ..
             })
         )),

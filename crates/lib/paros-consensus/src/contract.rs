@@ -8,6 +8,7 @@ pub mod hard_state;
 pub mod limits;
 pub mod mem_storage;
 pub mod message;
+pub mod reply;
 pub mod storage;
 pub mod write;
 
@@ -17,5 +18,6 @@ pub use hard_state::HardState;
 pub use limits::Limits;
 pub use mem_storage::MemStorage;
 pub use message::{Audience, Message, Party};
+pub use reply::{Reply, ResultBatch};
 pub use storage::Storage;
 pub use write::{AcceptorWrite, Bound, MustSync, RetireMark, StoredConfig, WriteOp};

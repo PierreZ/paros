@@ -9,7 +9,7 @@ use crate::types::{Ballot, NodeId, Slot, Value};
 use held::Held;
 
 fn write(seq: u64, records: &[&[u8]]) -> Command {
-    Command::Write(Entry {
+    crate::test_support::write_command(Entry {
         leader: LeaderUuid(1),
         seq: Seq(seq),
         records: records.iter().map(|r| Value::from(r.to_vec())).collect(),
@@ -17,7 +17,7 @@ fn write(seq: u64, records: &[&[u8]]) -> Command {
 }
 
 fn claim() -> Command {
-    Command::Control(Control::SetLeader {
+    crate::test_support::control_command(Control::SetLeader {
         new: LeaderUuid(1),
         old: None,
     })
@@ -65,7 +65,7 @@ fn a_jumped_fold_behind_its_truncation_does_not_hold_the_base_records() {
         write(0, &[b"a"]),
         write(1, &[b"b"]),
         write(2, &[b"c"]),
-        Command::Control(Control::Truncate {
+        crate::test_support::control_command(Control::Truncate {
             leader: LeaderUuid(1),
             up_to: Seq(1),
             seen: Seq(u64::MAX),
@@ -77,6 +77,7 @@ fn a_jumped_fold_behind_its_truncation_does_not_hold_the_base_records() {
         term: 1,
         next_seq: Seq(1),
         first_seq: Seq(0),
+        clients: std::collections::BTreeMap::default(),
     };
     assert_eq!(r.trim_to(Slot(2), base.clone()), base);
     r.learn(Slot(2), &commands[2]);
@@ -106,7 +107,7 @@ fn a_floor_keeps_every_record_a_retained_slot_compares_against() {
         write(0, &[b"a"]),
         write(1, &[b"b"]),
         write(0, &[b"a"]), // a retry of position 0
-        Command::Control(Control::Truncate {
+        crate::test_support::control_command(Control::Truncate {
             leader: LeaderUuid(1),
             up_to: Seq(1),
             seen: Seq(u64::MAX),
@@ -114,7 +115,7 @@ fn a_floor_keeps_every_record_a_retained_slot_compares_against() {
     ];
     let mut r = replica(&commands);
     assert!(matches!(
-        r.outcome_at(Slot(3)),
+        r.only_outcome_at(Slot(3)),
         Some(Outcome::Duplicate { .. })
     ));
     // The first retained record (position 1) sits at slot 2, but slot
@@ -126,7 +127,7 @@ fn a_floor_keeps_every_record_a_retained_slot_compares_against() {
     recs.retain(|slot, _| *slot >= first);
     let rebooted = Held::boot(WriterMode::Single, Some(Slot(4)), first, sealed, &recs);
     assert!(matches!(
-        rebooted.outcome_at(Slot(3)),
+        rebooted.only_outcome_at(Slot(3)),
         Some(Outcome::Duplicate { .. })
     ));
     assert_eq!(rebooted.journal(), r.journal());
@@ -153,7 +154,7 @@ fn a_truncation_below_the_target_keeps_the_record_a_retry_above_it_reads() {
     let mut r = replica(&commands);
     assert_eq!(r.compaction_target(), Some(Slot(3)));
     assert!(matches!(
-        r.outcome_at(Slot(2)),
+        r.only_outcome_at(Slot(2)),
         Some(Outcome::Duplicate { .. })
     ));
     // A caller that asks for less than the target: drop up to slot 1. The
@@ -169,7 +170,7 @@ fn a_truncation_below_the_target_keeps_the_record_a_retry_above_it_reads() {
     recs.retain(|slot, _| *slot >= first);
     let rebooted = Held::boot(WriterMode::Single, Some(Slot(5)), first, sealed, &recs);
     assert!(matches!(
-        rebooted.outcome_at(Slot(2)),
+        rebooted.only_outcome_at(Slot(2)),
         Some(Outcome::Duplicate { .. })
     ));
     assert_eq!(rebooted.journal(), r.journal());
@@ -193,12 +194,13 @@ fn a_truncation_below_a_jumped_floor_keeps_the_floor() {
         term: 1,
         next_seq: Seq(2),
         first_seq: Seq(0),
+        clients: std::collections::BTreeMap::default(),
     };
     let commands = [
         claim(),
         write(0, &[b"a"]),
         write(2, &[b"c"]),
-        Command::Control(Control::Truncate {
+        crate::test_support::control_command(Control::Truncate {
             leader: LeaderUuid(1),
             up_to: Seq(1),
             seen: Seq(u64::MAX),
@@ -216,7 +218,7 @@ fn a_read_is_dense_by_position_and_skips_every_hole() {
     let r = replica(&[
         claim(),
         write(0, &[b"a", b"b"]),
-        Command::Control(Control::Noop),
+        Command::Noop,
         write(0, &[b"a", b"b"]), // a retry: acked, no position
         write(9, &[b"gap"]),     // refused: no position
         write(2, &[b"c"]),
@@ -226,10 +228,13 @@ fn a_read_is_dense_by_position_and_skips_every_hole() {
     assert_eq!(p.next(), Seq(3));
     assert_eq!(p.state.next_seq, Seq(3));
     assert!(matches!(
-        r.outcome_at(Slot(3)),
+        r.only_outcome_at(Slot(3)),
         Some(Outcome::Duplicate { .. })
     ));
-    assert!(matches!(r.outcome_at(Slot(4)), Some(Outcome::Refused(_))));
+    assert!(matches!(
+        r.only_outcome_at(Slot(4)),
+        Some(Outcome::Refused(_))
+    ));
 }
 
 #[test]
@@ -249,7 +254,7 @@ fn a_read_at_the_end_is_empty_and_below_first_seq_is_truncated() {
         claim(),
         write(0, &[b"a"]),
         write(1, &[b"b"]),
-        Command::Control(Control::Truncate {
+        crate::test_support::control_command(Control::Truncate {
             leader: LeaderUuid(1),
             up_to: Seq(1),
             seen: Seq(u64::MAX),
@@ -271,7 +276,7 @@ fn truncation_keeps_the_write_holding_the_first_record_and_seals_its_base() {
         claim(),
         write(0, &[b"a"]),
         write(1, &[b"b", b"c"]),
-        Command::Control(Control::Truncate {
+        crate::test_support::control_command(Control::Truncate {
             leader: LeaderUuid(1),
             up_to: Seq(2),
             seen: Seq(u64::MAX),
@@ -303,6 +308,122 @@ fn truncation_keeps_the_write_holding_the_first_record_and_seals_its_base() {
     assert_eq!(rebooted.journal(), r.journal());
 }
 
+/// A client's request, of client 7 with id `id`, that writes `records` at
+/// `seq`.
+fn client_write(id: u64, seq: u64, records: &[&[u8]]) -> Command {
+    Command::single(crate::journal::Request {
+        client: crate::journal::ClientId(7),
+        id: crate::journal::RequestId(id),
+        op: crate::journal::Op::Write(Entry {
+            leader: LeaderUuid(1),
+            seq: Seq(seq),
+            records: records.iter().map(|r| Value::from(r.to_vec())).collect(),
+        }),
+    })
+}
+
+/// The client table crosses each drop of the prefix: a truncation seals
+/// it, a reboot from the sealed base and a trim-point jump to it take it.
+/// A copy of a request that ran below the floor then gets the first
+/// outcome again on each of them, and runs no second time.
+#[test]
+fn the_client_table_crosses_a_truncation_a_reboot_and_a_trim_jump() {
+    let ran = client_write(5, 0, &[b"a"]);
+    let commands = [
+        claim(),
+        ran.clone(),
+        write(1, &[b"b"]),
+        crate::test_support::control_command(Control::Truncate {
+            leader: LeaderUuid(1),
+            up_to: Seq(1),
+            seen: Seq(u64::MAX),
+        }),
+    ];
+    let first = Outcome::Accepted {
+        seq: Seq(0),
+        count: 1,
+    };
+    let repeat = [Outcome::Repeat(Box::new(first.clone()))];
+    let mut r = replica(&commands);
+    assert_eq!(r.outcomes_at(Slot(1)), Some(&[first][..]));
+    assert_eq!(r.compaction_target(), Some(Slot(1)));
+    let base = r.truncate(Slot(2));
+    assert_eq!(base.clients.len(), 1, "the sealed base holds the table");
+    // A reboot from the sealed base, and a node that jumps to it, each
+    // hold only the slots at and past the floor.
+    let mut kept = BTreeMap::new();
+    for (i, c) in r.chosen_commands().into_iter().enumerate() {
+        kept.insert(
+            Slot(2 + i as u64),
+            (
+                Ballot {
+                    round: 1,
+                    node: NodeId(1),
+                },
+                c,
+            ),
+        );
+    }
+    let mut rebooted = Held::boot(
+        WriterMode::Single,
+        Some(Slot(3)),
+        Slot(2),
+        base.clone(),
+        &kept,
+    );
+    let mut jumped = replica(&commands[..1]);
+    assert_eq!(jumped.trim_to(Slot(2), base.clone()), base);
+    jumped.learn(Slot(2), &commands[2]);
+    jumped.learn(Slot(3), &commands[3]);
+    jumped.advance(&mut Vec::new());
+    for (name, party) in [
+        ("truncated", &mut r),
+        ("rebooted", &mut rebooted),
+        ("jumped", &mut jumped),
+    ] {
+        party.learn(Slot(4), &ran);
+        party.advance(&mut Vec::new());
+        assert_eq!(party.outcomes_at(Slot(4)), Some(&repeat[..]), "{name}");
+        assert_eq!(
+            party.journal().next_seq,
+            Seq(2),
+            "{name}: the copy wrote nothing"
+        );
+    }
+}
+
+/// The result batches of a replica take the unbatchers in turn, from
+/// the first; with no unbatcher they name none. A slot that answers no
+/// client sends no batch and takes no turn.
+#[test]
+fn result_batches_take_the_unbatchers_in_turn() {
+    use super::{Committed, UnbatcherTurn};
+    use crate::membership::UnbatcherId;
+    let answered = |slot: u64| Committed {
+        slot: Slot(slot),
+        ballot: Ballot {
+            round: 1,
+            node: NodeId(1),
+        },
+        command: client_write(slot + 1, slot, &[b"a"]),
+        outcomes: vec![Outcome::Accepted {
+            seq: Seq(slot),
+            count: 1,
+        }],
+    };
+    let silent = Committed {
+        command: write(0, &[b"a"]),
+        ..answered(9)
+    };
+    let mut turn = UnbatcherTurn::default();
+    let mut to = |c: &Committed, count| turn.batch(c, count).map(|b| b.unbatcher);
+    assert_eq!(to(&answered(0), 0), Some(None));
+    assert_eq!(to(&silent, 3), None);
+    let ids: Vec<_> = (0..4).map(|s| to(&answered(s), 3)).collect();
+    let expected = [0, 1, 2, 0].map(|i| Some(Some(UnbatcherId(i))));
+    assert_eq!(ids, expected);
+}
+
 #[test]
 fn a_hole_below_the_prefix_stops_the_fold_until_it_heals() {
     let mut recs = records(&[claim(), write(0, &[b"a"]), write(1, &[b"b"])]);
@@ -322,7 +443,7 @@ fn a_hole_below_the_prefix_stops_the_fold_until_it_heals() {
 }
 
 fn truncate_to(up_to: u64, leader: u128) -> Command {
-    Command::Control(Control::Truncate {
+    crate::test_support::control_command(Control::Truncate {
         leader: LeaderUuid(leader),
         up_to: Seq(up_to),
         seen: Seq(u64::MAX),
@@ -331,7 +452,7 @@ fn truncate_to(up_to: u64, leader: u128) -> Command {
 
 /// A multi-writer `Write`: no leader, and the journal picks its position.
 fn append(records: &[&[u8]]) -> Command {
-    Command::Write(Entry {
+    crate::test_support::write_command(Entry {
         leader: LeaderUuid(0),
         seq: Seq(0),
         records: records.iter().map(|r| Value::from(r.to_vec())).collect(),
@@ -371,7 +492,7 @@ fn a_compaction_to_the_walk_target_passes_the_check() {
     ];
     let (mut r, target) = walked(WriterMode::Single, &commands);
     assert!(matches!(
-        r.outcome_at(Slot(3)),
+        r.only_outcome_at(Slot(3)),
         Some(Outcome::Duplicate { .. })
     ));
     assert_eq!(target, Some(Slot(0)), "only the claim at slot 0 may go");
@@ -454,6 +575,7 @@ fn a_trim_point_below_the_fold_keeps_the_own_state() {
         term: 7,
         next_seq: Seq(50),
         first_seq: Seq(40),
+        clients: std::collections::BTreeMap::default(),
     };
     let base = r.trim_to(Slot(2), peer);
     assert_eq!(
@@ -516,7 +638,7 @@ fn a_floor_on_a_slot_without_records_fails_the_check() {
 /// the journal's next position reads no record, so it holds no floor down.
 #[test]
 fn a_refused_write_at_the_next_position_holds_no_floor() {
-    let foreign = Command::Write(Entry {
+    let foreign = crate::test_support::write_command(Entry {
         leader: LeaderUuid(2),
         seq: Seq(2),
         records: vec![Value::from(b"x".to_vec())],
@@ -530,9 +652,9 @@ fn a_refused_write_at_the_next_position_holds_no_floor() {
     ];
     let (r, target) = walked(WriterMode::Single, &commands);
     assert!(
-        !matches!(r.outcome_at(Slot(3)), Some(Outcome::Accepted { .. })),
+        !matches!(r.only_outcome_at(Slot(3)), Some(Outcome::Accepted { .. })),
         "{:?}",
-        r.outcome_at(Slot(3))
+        r.only_outcome_at(Slot(3))
     );
     assert_eq!(target, Some(Slot(1)), "slot 2 holds the first record");
     assert_eq!(r.compaction_target(), target);

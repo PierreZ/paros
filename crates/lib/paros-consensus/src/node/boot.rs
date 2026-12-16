@@ -18,6 +18,7 @@ use crate::contract::write::{RetireMark, StoredConfig};
 use crate::matchmaking::RetiredHeard;
 use crate::membership::{MatchmakerGeneration, MatchmakerSet};
 use crate::quorum_read::QuorumReads;
+use crate::replica::UnbatcherTurn;
 use crate::replica::catch_up::CatchUp;
 use crate::types::NodeId;
 
@@ -140,6 +141,8 @@ impl ColocatedNode {
             replica,
             pending_writes: Vec::new(),
             pending_messages: Vec::new(),
+            pending_results: Vec::new(),
+            unbatcher_turn: UnbatcherTurn::default(),
             quorum_reads: QuorumReads::new(),
             pending_recovery_batch: None,
             limits,

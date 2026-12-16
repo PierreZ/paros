@@ -1,48 +1,48 @@
 use super::{JournalState, Outcome, WriterMode};
-use crate::journal::{Command, Control, Entry, LeaderUuid, Seq};
+use crate::journal::{ClientId, Control, Entry, LeaderUuid, Op, Request, RequestId, Seq};
 use crate::types::Value;
 
-fn write(leader: u128, seq: u64, records: &[&[u8]]) -> Command {
-    Command::Write(Entry {
+fn write(leader: u128, seq: u64, records: &[&[u8]]) -> Request {
+    Request::anonymous(Op::Write(Entry {
         leader: LeaderUuid(leader),
         seq: Seq(seq),
         records: records.iter().map(|r| Value::from(r.to_vec())).collect(),
-    })
+    }))
 }
 
 /// A truncate whose caller saw every position (`seen` never clamps).
-fn truncate(leader: u128, up_to: u64) -> Command {
+fn truncate(leader: u128, up_to: u64) -> Request {
     truncate_seen(leader, up_to, u64::MAX)
 }
 
-fn truncate_seen(leader: u128, up_to: u64, seen: u64) -> Command {
-    Command::Control(Control::Truncate {
+fn truncate_seen(leader: u128, up_to: u64, seen: u64) -> Request {
+    Request::anonymous(Op::Control(Control::Truncate {
         leader: LeaderUuid(leader),
         up_to: Seq(up_to),
         seen: Seq(seen),
-    })
+    }))
 }
 
-fn set_leader(new: u128, old: Option<u128>) -> Command {
-    Command::Control(Control::SetLeader {
+fn set_leader(new: u128, old: Option<u128>) -> Request {
+    Request::anonymous(Op::Control(Control::SetLeader {
         new: LeaderUuid(new),
         old: old.map(LeaderUuid),
-    })
+    }))
 }
 
 /// Apply `commands` in order against a log that remembers each accepted
 /// write, as the replica's positions index does.
-fn fold(commands: &[Command]) -> (JournalState, Vec<Outcome>) {
+fn fold(commands: &[Request]) -> (JournalState, Vec<Outcome>) {
     fold_in(WriterMode::Single, commands)
 }
 
-fn fold_in(mode: WriterMode, commands: &[Command]) -> (JournalState, Vec<Outcome>) {
+fn fold_in(mode: WriterMode, commands: &[Request]) -> (JournalState, Vec<Outcome>) {
     let mut state = JournalState::default();
     let mut accepted: Vec<Entry> = Vec::new();
     let mut outcomes = Vec::new();
     for command in commands {
         let outcome = state.apply(mode, command, |seq| accepted.iter().find(|e| e.seq == seq));
-        if let (Outcome::Accepted { .. }, Command::Write(entry)) = (&outcome, command) {
+        if let (Outcome::Accepted { .. }, Some(entry)) = (&outcome, command.write()) {
             accepted.push(entry.clone());
         }
         outcomes.push(outcome);
@@ -263,7 +263,7 @@ fn a_multi_writer_journal_with_a_leader_fails_its_mode() {
         term: 1,
         ..JournalState::default()
     };
-    state.assert_mode(WriterMode::Multi, &Outcome::Noop);
+    state.assert_mode(WriterMode::Multi, &Outcome::Refused(state.view()));
 }
 
 /// The postconditions of `apply` hold against a state they did not come
@@ -276,7 +276,7 @@ fn a_term_that_goes_back_is_a_bug() {
         leader: Some(LeaderUuid(1)),
         ..JournalState::default()
     };
-    JournalState::default().assert_transition(&before, &Outcome::Noop);
+    JournalState::default().assert_transition(&before, &Outcome::Refused(before.view()));
 }
 
 /// A transport can deliver one call two times (#1731 (repeated client
@@ -335,7 +335,77 @@ fn a_truncate_that_saw_an_end_below_first_seq_changes_nothing() {
 fn the_fingerprint_of_a_truncate_folds_its_seen_end() {
     use crate::journal::command_fingerprint;
     assert_ne!(
-        command_fingerprint(&truncate_seen(1, 3, 3)),
-        command_fingerprint(&truncate_seen(1, 3, 4)),
+        command_fingerprint(&crate::journal::Command::single(truncate_seen(1, 3, 3))),
+        command_fingerprint(&crate::journal::Command::single(truncate_seen(1, 3, 4))),
     );
+}
+
+/// A request of client `client` with id `id`.
+fn from_client(client: u64, id: u64, request: Request) -> Request {
+    Request {
+        client: ClientId(client),
+        id: RequestId(id),
+        ..request
+    }
+}
+
+/// The client table runs a request once (§3.3): a copy is answered from
+/// the table, an older request is dropped, and a later one runs.
+#[test]
+fn the_client_table_runs_a_request_once() {
+    let (state, outcomes) = fold_in(
+        WriterMode::Multi,
+        &[
+            from_client(7, 1, write(0, 0, &[b"a"])),
+            from_client(7, 1, write(0, 0, &[b"a"])),
+            from_client(7, 0, write(0, 0, &[b"z"])),
+            from_client(7, 2, write(0, 0, &[b"b"])),
+        ],
+    );
+    let first = Outcome::Accepted {
+        seq: Seq(0),
+        count: 1,
+    };
+    assert_eq!(outcomes[0], first);
+    assert_eq!(outcomes[1], Outcome::Repeat(Box::new(first)));
+    assert_eq!(outcomes[2], Outcome::Stale);
+    assert_eq!(
+        outcomes[3],
+        Outcome::Accepted {
+            seq: Seq(1),
+            count: 1
+        }
+    );
+    assert_eq!(
+        state.next_seq,
+        Seq(2),
+        "the copy and the stale request move nothing"
+    );
+    assert_eq!(state.clients[&ClientId(7)].id, RequestId(2));
+}
+
+/// A refused request is in the table too: its copy gets the same refusal,
+/// even after the journal moved.
+#[test]
+fn a_copy_of_a_refused_request_gets_the_same_refusal() {
+    let (state, outcomes) = fold(&[
+        from_client(3, 5, write(1, 0, &[b"a"])),
+        set_leader(1, None),
+        from_client(3, 5, write(1, 0, &[b"a"])),
+    ]);
+    assert!(matches!(outcomes[0], Outcome::Refused(_)));
+    assert_eq!(outcomes[2], Outcome::Repeat(Box::new(outcomes[0].clone())));
+    assert_eq!(state.next_seq, Seq(0));
+}
+
+/// A request of no client skips the table: two copies both run.
+#[test]
+fn a_request_of_no_client_skips_the_table() {
+    let (state, outcomes) = fold_in(
+        WriterMode::Multi,
+        &[write(0, 0, &[b"a"]), write(0, 0, &[b"a"])],
+    );
+    assert!(matches!(outcomes[1], Outcome::Accepted { seq: Seq(1), .. }));
+    assert!(state.clients.is_empty());
+    assert_eq!(state.next_seq, Seq(2));
 }

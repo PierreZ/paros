@@ -26,7 +26,7 @@ fn shrunk_cluster_after(proposed: u64) -> ([ColocatedNode; 3], Vec<Matchmaker>) 
     pump(&mut nodes, 0);
     assert!(nodes[0].is_leader());
     for seq in 0..proposed {
-        let _ = nodes[0].propose(entry(1, seq + 10, 1));
+        let _ = nodes[0].propose_entry(entry(1, seq + 10, 1));
         pump(&mut nodes, 0);
     }
     close_window(&mut nodes, 0);
@@ -41,7 +41,7 @@ fn shrunk_cluster_after(proposed: u64) -> ([ColocatedNode; 3], Vec<Matchmaker>) 
     pump(&mut nodes, 0);
     assert!(nodes[0].is_leader());
     assert_eq!(*nodes[0].acceptors(), cfg(&[0, 1]));
-    let _ = nodes[0].propose(entry(1, 1, 1));
+    let _ = nodes[0].propose_entry(entry(1, 1, 1));
     pump(&mut nodes, 0);
     // One beat carries the leader's chosen index; the acks report each
     // follower's, which is what covers the campaign.

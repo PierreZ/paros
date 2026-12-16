@@ -7,7 +7,7 @@ fn grid_with_three_chosen() -> Vec<ColocatedNode> {
     let mut nodes: Vec<ColocatedNode> = (0..6).map(grid_node).collect();
     make_leader(&mut nodes, 0);
     for (seq, b) in [(1u64, 10u8), (2, 20), (3, 30)] {
-        let _ = nodes[0].propose(entry(1, seq, b));
+        let _ = nodes[0].propose_entry(entry(1, seq, b));
         pump(&mut nodes, 0);
     }
     for n in &nodes {
@@ -95,7 +95,7 @@ fn a_quorum_read_waits_for_the_replica_to_cover_the_watermark() {
     let voter = 3 + c;
     let reader = 3 + (c + 1) % 3;
     assert!(matches!(
-        nodes[0].propose(entry(1, 4, 40)),
+        nodes[0].propose_entry(entry(1, 4, 40)),
         ProposeResult::Accepted(Slot(3))
     ));
     let q = drain(&mut nodes[0]);
@@ -356,11 +356,7 @@ fn a_leader_fills_its_frontier_to_a_reported_vote_watermark() {
     let filled: Vec<Slot> = q
         .iter()
         .filter_map(|(_, m)| match m {
-            Message::Accept { slot, command, .. }
-                if *command == Command::Control(Control::Noop) =>
-            {
-                Some(*slot)
-            }
+            Message::Accept { slot, command, .. } if *command == Command::Noop => Some(*slot),
             _ => None,
         })
         .collect::<std::collections::BTreeSet<_>>()
@@ -517,7 +513,7 @@ fn settle_under_c_old(nodes: &mut [ColocatedNode], mms: &mut [Matchmaker]) -> Ba
     let b_old = nodes[0].ballot();
 
     // One write under `C_old`, chosen everywhere: the leadership settles.
-    let _ = nodes[0].propose(entry(1, 1, 1));
+    let _ = nodes[0].propose_entry(entry(1, 1, 1));
     pump(nodes, 0);
     assert_eq!(nodes[0].hard_state().chosen_index, Some(Slot(0)));
     for n in &nodes[1..3] {
@@ -599,7 +595,7 @@ fn a_promise_above_the_read_basis_ends_the_read_even_when_the_configuration_was_
 
     // Node 0 writes `W` under `C_new`. Only nodes 0 and 3 vote. Nothing
     // more reaches nodes 1 and 2.
-    let _ = nodes[0].propose(entry(1, 2, 2));
+    let _ = nodes[0].propose_entry(entry(1, 2, 2));
     let q = drain(&mut nodes[0]);
     deliver_filtered(&mut nodes, q, |to, _| to == NodeId(0) || to == NodeId(3));
     let w_slot = nodes[0]
@@ -710,7 +706,7 @@ fn a_lagging_reader_that_promised_above_its_basis_serves_no_read() {
         "the promise above the basis abandons the read opened before it"
     );
 
-    let _ = nodes[0].propose(entry(1, 2, 2));
+    let _ = nodes[0].propose_entry(entry(1, 2, 2));
     let q = drain(&mut nodes[0]);
     deliver_filtered(&mut nodes, q, |to, _| to == NodeId(0) || to == NodeId(3));
     let w_slot = nodes[0]
@@ -1143,7 +1139,7 @@ fn a_phase1_seals_each_row_of_an_old_full_grid() {
     nodes[2].tick();
     pump(&mut nodes, 2);
     let b1 = nodes[2].ballot();
-    let _ = nodes[2].propose(entry(1, 1, 1));
+    let _ = nodes[2].propose_entry(entry(1, 1, 1));
     pump(&mut nodes, 2);
     assert_eq!(nodes[2].hard_state().chosen_index, Some(Slot(0)));
     assert_eq!(
@@ -1189,7 +1185,7 @@ fn a_phase1_seals_each_row_of_an_old_full_grid() {
 
     // `W` is chosen under `H` without node 0. Its column depends on the
     // ballot, so node 1 may vote; node 1 already promised b2 above.
-    let _ = nodes[2].propose(entry(1, 2, 2));
+    let _ = nodes[2].propose_entry(entry(1, 2, 2));
     let q = drain(&mut nodes[2]);
     deliver_filtered(&mut nodes, q, |to, _| to != NodeId(0));
     let w_slot = nodes[2]
@@ -1237,7 +1233,7 @@ fn a_phase1_seals_each_row_of_an_old_full_grid() {
 fn a_readers_orphan_vote_rides_its_beat_ack_and_the_leader_fills_it() {
     let mut nodes = cluster_with_three_chosen();
     // Node 0 opens slot 3; only its own acceptor votes it.
-    let _ = nodes[0].propose(entry(1, 4, 40));
+    let _ = nodes[0].propose_entry(entry(1, 4, 40));
     let _ = drain(&mut nodes[0]);
     assert_eq!(nodes[0].acceptor().vote_watermark(), Some(Slot(3)));
     // Node 1 wins without node 0.
@@ -1279,7 +1275,7 @@ fn a_readers_orphan_vote_rides_its_beat_ack_and_the_leader_fills_it() {
     );
     for n in &nodes {
         assert_eq!(n.hard_state().chosen_index, Some(Slot(3)));
-        assert_eq!(n.chosen_at(Slot(3)), Some(&Command::Control(Control::Noop)));
+        assert_eq!(n.chosen_at(Slot(3)), Some(&Command::Noop));
     }
     assert_eq!(
         served,

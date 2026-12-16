@@ -98,7 +98,8 @@ Test only: `publish = false`, never a dependency of another crate.
     `ONE_PROPOSAL` (every `Accept` that a node or a proxy sends at one `(slot, ballot)` carries
     one command, across a restart and a duplicated delegation; its control is
     `Mutant::TornFanout`, a driver that sends each copy of an `Accept` after the first with
-    another command).
+    another command), `REPLY_RAN` (a reply gives a request the outcome it ran to; control
+    `Mutant::CorruptReply`).
   - `journal.rs` → `JournalSpec`: the single-writer journal contract
     ([`docs/journal/02-data-plane.md` at 1c225fd](https://github.com/PierreZ/paros/blob/1c225fd1f3b5ac57846a92bba8f8a375225fb071/docs/journal/02-data-plane.md) §J2.1-§J2.3, §J2.6) written again, folded over the
     commands the ledger knows chosen. `JOURNAL_FOLD`: every party folds each slot to the outcome
@@ -115,7 +116,9 @@ Test only: `publish = false`, never a dependency of another crate.
     the fresh controller removes no member that runs). It never calls the rules of
     `paros_controller`.
 - `cluster.rs` + `cluster/` → `Cluster`, the model of a deployment of `ColocatedNode`s, and its driver
-  loop. `Flavor` (`cluster/flavor.rs`) says what the cluster holds (acceptors, quorum system, proxy
+  loop. Its oracle `REPLIER`: the replica `slot % replicas` answers a slot, and with no replica
+  tier only a node that leads answers (control `Mutant::MisroutedResults`).
+  `Flavor` (`cluster/flavor.rs`) says what the cluster holds (acceptors, quorum system, proxy
   leaders, replicas, matchmakers, spares, late spares, matchmaker spares), which optional moves
   are on (`Flavor::allows`) and the `Limits` of every party (`Flavor::paged` puts every page
   at its floor, so the paging branches run). The journal's client (`Client` in `cluster.rs`)
@@ -218,7 +221,9 @@ Test only: `publish = false`, never a dependency of another crate.
   `require_tlc`, `Ranks` (the code's ballots as the model's `1..NB`), the names of nodes.
 - `batcher.rs` → `BatchModel`: the batcher and the unbatcher (Compartmentalized Paxos §4.1-§4.2).
   `BatchEvent` and `trace` are its steps for `specs/tla/batcher/BatcherTrace.tla`;
-  `BatchMutant::ReverseLane` is the control.
+  `BatchMutant::ReverseLane` is the control. Its leader lands a batch through a model of the
+  client table, so `RUN_ONCE` judges the batcher (it keeps each request's id across re-sends);
+  control `BatchMutant::NoTable`.
 
 ## Tests and seeds
 

@@ -16,7 +16,10 @@
 //! use std::collections::VecDeque;
 //!
 //! use paros_consensus::contract::MemStorage;
-//! use paros_consensus::journal::{Control, Entry, JournalId, LeaderUuid, Outcome, Seq};
+//! use paros_consensus::batcher::Unbatcher;
+//! use paros_consensus::journal::{
+//!     ClientId, Control, Entry, JournalId, LeaderUuid, Op, Outcome, Request, RequestId, Seq,
+//! };
 //! use paros_consensus::node::ProposeResult;
 //! use paros_consensus::{ColocatedNode, Config, Limits, Message, NodeId, Value};
 //!
@@ -29,7 +32,7 @@
 //!     .iter()
 //!     .map(|disk| ColocatedNode::new(disk, Limits::DEFAULT))
 //!     .collect();
-//! let mut outcomes = Vec::new();
+//! let mut replies = Vec::new();
 //!
 //! // The driver loop: drain node `i`, then deliver what it sent, until the
 //! // network is quiet.
@@ -49,9 +52,10 @@
 //!                     wire.push_back((to, message.clone())); // 2. send
 //!                 }
 //!             }
-//!             if i == 0 {
-//!                 // 3. learn: the verdict of the journal on each slot
-//!                 outcomes.extend(ready.committed().iter().map(|c| c.outcome.clone()));
+//!             // 3. answer: the leader's own replica answers the clients of
+//!             //    each slot it applied (the deployment has no replica tier)
+//!             for batch in ready.results() {
+//!                 replies.extend(Unbatcher::scatter(batch.clone()));
 //!             }
 //!             ready.advance(); // 4. release the batch
 //!             nodes[i].advance_recovery();
@@ -71,30 +75,36 @@
 //! assert!(nodes[0].is_leader());
 //!
 //! // A client becomes the writer of the journal, then appends one record.
+//! // Each request names its client and a request id that grows.
+//! let client = ClientId(1);
 //! let writer = LeaderUuid(7);
-//! let set_leader = Control::SetLeader { new: writer, old: None };
-//! assert!(matches!(nodes[0].propose_control(set_leader), ProposeResult::Accepted(_)));
+//! let set_leader = Op::Control(Control::SetLeader { new: writer, old: None });
+//! let claim = Request { client, id: RequestId(1), op: set_leader };
+//! assert!(matches!(nodes[0].propose(vec![claim]), ProposeResult::Accepted(_)));
 //! run(&mut nodes, 0);
 //! let entry = Entry { leader: writer, seq: Seq(0), records: vec![Value::from(b"hello".to_vec())] };
-//! assert!(matches!(nodes[0].propose(entry), ProposeResult::Accepted(_)));
+//! let write = Request { client, id: RequestId(2), op: Op::Write(entry) };
+//! assert!(matches!(nodes[0].propose(vec![write]), ProposeResult::Accepted(_)));
 //! run(&mut nodes, 0);
 //!
-//! assert!(matches!(outcomes[0], Outcome::Leader(_)));
-//! assert_eq!(outcomes[1], Outcome::Accepted { seq: Seq(0), count: 1 });
+//! assert!(matches!(replies[0].outcome, Outcome::Leader(_)));
+//! assert_eq!(replies[1].outcome, Outcome::Accepted { seq: Seq(0), count: 1 });
 //! ```
 //!
 //! # The contract of a driver
 //!
 //! The driver gives the core its inputs: a peer message with
 //! [`ColocatedNode::step`], logical time with [`ColocatedNode::tick`], and a
-//! client call with [`ColocatedNode::propose`] or
-//! [`ColocatedNode::propose_control`]. After each input it drains a batch
-//! with [`ColocatedNode::ready`] and processes it in this order:
+//! batch of client requests with [`ColocatedNode::propose`]. After each
+//! input it drains a batch with [`ColocatedNode::ready`] and processes it in
+//! this order:
 //!
 //! 1. **persist** [`Ready::writes`] ([`WriteOp`]s, in order), and fsync;
 //! 2. **send** [`Ready::messages`], only when step 1 is durable;
 //! 3. **learn** [`Ready::committed`]: the slots that are chosen and durable,
-//!    each with the [`journal::Outcome`] that answers its client;
+//!    each with a [`journal::Outcome`] for each request of its batch; and
+//!    **answer** [`Ready::results`]: the replies to the clients of a slot,
+//!    when this node's replica answers them (Compartmentalized Paxos §3.3);
 //! 4. **release** the batch with [`Ready::advance`].
 //!
 //! Persist before send is the rule that makes Paxos safe: a `Promise` or an
@@ -135,12 +145,13 @@
 //!
 //! # The journal
 //!
-//! The log carries a **journal** ([`journal`]): a `Write` appends records at
-//! a position, `SetLeader` names the client that may write, and `Truncate`
-//! drops a prefix. The core judges none of them at `propose`. Each node
-//! judges a command when its slot is applied, in slot order
-//! (`journal::JournalState::apply`), so each node reaches the same
-//! [`journal::Outcome`]. A read is [`ColocatedNode::read_log`].
+//! The log carries a **journal** ([`journal`]): a slot holds a batch of
+//! requests, and a `Write` appends records at a position, `SetLeader` names
+//! the client that may write, and `Truncate` drops a prefix. The core judges
+//! none of them at `propose`. Each node judges each request of a slot alone
+//! when the slot is applied, in slot order (`journal::JournalState::apply`),
+//! so each node reaches the same [`journal::Outcome`]s. A client table runs
+//! each request of a client once. A read is [`ColocatedNode::read_log`].
 //!
 //! # The deployments and the roles
 //!

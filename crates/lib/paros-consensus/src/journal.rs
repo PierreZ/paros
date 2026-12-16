@@ -6,6 +6,6 @@ pub mod command;
 pub mod ids;
 pub mod state;
 
-pub use command::{Command, Control, Entry, command_fingerprint};
-pub use ids::{JournalId, LeaderUuid, Seq};
+pub use command::{Command, Control, Entry, Op, Request, command_fingerprint};
+pub use ids::{ClientId, JournalId, LeaderUuid, RequestId, Seq};
 pub use state::{JournalState, JournalView, Outcome, WriterMode};

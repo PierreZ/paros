@@ -1,5 +1,5 @@
 use super::{AcceptorWrite, MustSync, WriteOp};
-use crate::journal::{Command, Control, Entry, LeaderUuid, Seq};
+use crate::journal::{Command, Entry, LeaderUuid, Seq};
 use crate::types::{Ballot, NodeId, Slot, Value};
 
 fn ballot() -> Ballot {
@@ -13,7 +13,7 @@ fn append(slot: u64) -> WriteOp {
     WriteOp::Acceptor(AcceptorWrite::AppendAccepted {
         slot: Slot(slot),
         ballot: ballot(),
-        value: Command::Write(Entry {
+        value: crate::test_support::write_command(Entry {
             leader: LeaderUuid(1),
             seq: Seq(1),
             records: vec![Value::from(vec![7])],
@@ -43,7 +43,7 @@ fn learned(slot: u64) -> WriteOp {
     WriteOp::Learned {
         slot: Slot(slot),
         ballot: ballot(),
-        command: Command::Control(Control::Noop),
+        command: Command::Noop,
     }
 }
 

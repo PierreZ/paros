@@ -1,12 +1,14 @@
 # Replica tier
 
-Group: Compartmentalization. Status: verified 2026-10-31.
+Group: Compartmentalization. Status: written 2026-12-15.
 
 A **replica** learns the chosen log and never votes. Because it is in no configuration, adding a
 replica adds read capacity and never a vote, so the replica tier scales apart from the acceptors
 ([SRSM §3.3]). In paros a replica is a `ReplicaNode` (#144): a `Replica` over a durable chosen
-log, with no `Acceptor` at all. Since paros runs no application (#186), a replica is a **read
-replica**: it serves journal reads from its own chosen prefix, so read load leaves the acceptors.
+log, with no `Acceptor` at all. It executes each chosen batch on the journal state, one request
+at a time through the client table, and the replica `slot % replicas` answers the clients of the
+slot (#1789 (C3)). It also serves journal reads from its own chosen prefix, so read load leaves
+the acceptors.
 
 ## 1. Problem
 
@@ -23,7 +25,7 @@ replica can crash, restart and lag; it is healed from the acceptors, never from 
 
 | Role | State | Durable? |
 |---|---|---|
-| `ReplicaNode` | the chosen log (learned records), the chosen index, the floor, the journal fold | the learned records and the floor yes (`WriteOp::Learned`, `Truncate`, `TrimmedTo`); the chosen index relaxed (`SetChosenIndex`); never a `WriteOp::Acceptor` op |
+| `ReplicaNode` | the chosen log (learned records), the chosen index, the floor, the journal fold with its client table | the learned records and the floor yes (`WriteOp::Learned`, `Truncate`, `TrimmedTo`); the chosen index relaxed (`SetChosenIndex`); never a `WriteOp::Acceptor` op. The fold and the client table are rebuilt from the records |
 | `ReplicaNode` | a `QuorumReads` tally for the reads it serves | no |
 | Acceptor (bare) | its votes, **and** a chosen index and chosen prefix | yes |
 
@@ -41,10 +43,16 @@ So every acceptor stays a learner, and the replica tier adds read capacity on to
 
 1. A leader or a proxy leader sends each `Commit` to every learner, the replicas included.
 2. The replica writes a learned record, walks its contiguous prefix and folds the journal state
-   (`ReplicaReady::committed`), in the node's own order: persist, send, report.
-3. A beat gives it the commit watermark and the leader hint. When the watermark is ahead of its
+   (`ReplicaReady::committed`), in the node's own order: persist, send, report. The fold runs
+   each request of a slot alone, through the client table.
+3. The replica `slot % replica_count` (`ReplicaId::replier_of`) sends the results of the slot
+   to an unbatcher (`ReplicaReady::results`, a `ResultBatch`); the unbatcher answers each
+   client. With no replica tier, the leader's own replica answers. The proposer holds no waiter for a
+   request of a client: only the replier answers it. A request of no client is answered by its
+   proposer from its outcome (paros-journal).
+4. A beat gives it the commit watermark and the leader hint. When the watermark is ahead of its
    prefix, it sends `CatchUpRequest` to the beat's sender.
-4. A client `Read` runs the leaderless read (§3.4): the replica asks a row of acceptors for their
+5. A client `Read` runs the leaderless read (§3.4): the replica asks a row of acceptors for their
    vote watermarks (`PreRead`), takes the maximum, and serves the page from its own fold once its
    prefix covers that index (`ReplicaNode::quorum_read_in`, `read_log`). See
    [leaderless reads](leaderless-reads.md).
@@ -104,7 +112,6 @@ replica waits until its prefix covers the maximum vote watermark of a row, and s
 | The replica's state machine | `paros-consensus/src/replica_node.rs`: `ReplicaNode`, `step`, `tick`, `quorum_read_in`, `read_log`, `ready` |
 | The prefix and the fold (shared with nodes) | `paros-consensus/src/replica.rs`: `Replica`, `Replica::from_boot` |
 | The TLA+ model | `specs/tla/compartments/` (#1190 (rework 6.10)): the walk in slot order (`walk_skip`), the refold at boot (`boot_keep`), the leaderless read of a replica that never votes (`read_local`, `read_replicas`) |
-| The driver | `paros-roles/src/replica.rs`: `run_replica`; a machine runs the replica of each `Role::Replica` booking the registry holds for it (PR #780 (machine replicas), #765) |
 
 **Judges today:**
 
@@ -114,15 +121,16 @@ replica waits until its prefix covers the maximum vote watermark of a row, and s
   "cluster: a replica answered a leaderless read"; `LEARNED_CHOSEN` judges what a replica learns
   (control: `Mutant::CorruptCommit`).
 - Core probes of `replica.rs`: "compaction: a retained retry holds the floor down", "apply: a walk
-  yields with the next slot already chosen".
+  yields with the next slot already chosen"; of the reply: "reply: the replica of a slot answers
+  its clients", "reply: a leader's colocated replica answers clients".
+- `consensus-sim`'s oracles "the replica of a slot answers its clients" and "a reply gives a
+  request the outcome it got when it ran", with the walk site "cluster: the replica of a slot
+  answered a client".
 
 **Divergences from the sources:**
 
-- [SRSM §3.3] replicas execute every command, and only one replica replies per command.
-  paros runs no application: a paros replica is a **read replica**. It folds the journal state
-  and serves reads; it executes no command and sends no write reply, and the node that took a
-  write acks it. The core has no reply owner (#1672 (remove reply_owner); the `replica_node.rs`
-  module doc).
+- [SRSM §3.3] replicas execute an application. paros has none (#186): the replica executes the
+  journal state machine, whose results are the outcomes of the journal's requests.
 - [SRSM §3.4] sends the read to "any one replica" after the client collects the watermarks. In
   paros the replica runs the pre-read itself, on the client's behalf.
 - frankenpaxos's `ProxyReplica` forwards replies; paros has no proxy replica.

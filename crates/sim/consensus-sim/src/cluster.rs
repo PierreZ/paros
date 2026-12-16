@@ -35,16 +35,19 @@ use std::fmt::Write as _;
 use paros_consensus::types::fnv1a;
 
 use moonpool_walk::{Cx, Model, Phase, sometimes};
+use paros_consensus::batcher::Unbatcher;
+use paros_consensus::contract::ResultBatch;
 use paros_consensus::contract::message::Audience;
 use paros_consensus::contract::write::{AcceptorWrite, MustSync};
 use paros_consensus::journal::{
-    Command, Control, Entry, LeaderUuid, Outcome, Seq, command_fingerprint,
+    ClientId, Command, Control, Entry, LeaderUuid, Op, Outcome, Request, RequestId, Seq,
+    command_fingerprint,
 };
 use paros_consensus::matchmaker::{
     GcAck, GcRequest, MatchReply, MatchRequest, ReconfigureReply, ReconfigureRequest, ToMatchmaker,
 };
 use paros_consensus::membership::{
-    AcceptorConfig, MatchmakerGeneration, MatchmakerId, ProxyId, QuorumSystem,
+    AcceptorConfig, MatchmakerGeneration, MatchmakerId, ProxyId, QuorumSystem, ReplicaId,
 };
 use paros_consensus::node::{Delegation, ProposeResult, ReconfigureResult};
 use paros_consensus::quorum_read::ReadOpen;
@@ -158,6 +161,20 @@ pub mod reach {
     pub const RECOVER_ROUND: &str = "cluster: a leader opened a new round on a stalled log";
     /// A client sent a write again at a position it wrote before.
     pub const RETRY: &str = "cluster: a client retried a write";
+    /// A client sent one of its requests again, with the same id.
+    pub const RESENT: &str = "cluster: a client sent a request again";
+    /// A slot held several requests.
+    pub const BATCH: &str = "cluster: a slot held several requests";
+    /// The client table answered a request from its last run.
+    pub const REPEAT: &str = "cluster: the client table answered a copy of a request";
+    /// The client table dropped an older request of a client.
+    pub const STALE: &str = "cluster: the client table dropped an older request";
+    /// A party answered a client.
+    pub const REPLIED: &str = "cluster: a party answered a client";
+    /// The replica of a slot, in a replica tier, answered a client.
+    pub const REPLICA_REPLIED: &str = "cluster: the replica of a slot answered a client";
+    /// A result batch named an unbatcher after the first: the turn moved.
+    pub const LATER_UNBATCHER: &str = "cluster: a result batch went to a later unbatcher";
     /// A disk lost the value of a chosen record.
     pub const ROT_CHOSEN: &str = "cluster: a disk rotted a chosen record";
     /// A disk lost the value of a record that a peer already trimmed and
@@ -255,6 +272,36 @@ enum ProxyAnswers {
 const DRAIN_LIMIT: usize = 64;
 /// The first replica's id; replicas are never acceptors.
 const REPLICA_BASE: u64 = 100;
+/// The client that writes the journal.
+const WRITER: ClientId = ClientId(1);
+/// The client that claims the journal (`SetLeader`). Truncates have no
+/// client: their proposer answers them from the walk.
+const CLAIMER: ClientId = ClientId(2);
+
+/// Oracle: the replica of a slot answers its clients, or, when the
+/// deployment has no replica tier, the node that leads. In a tier the
+/// oracle computes the replier (`slot % replicas`) and the replies of each
+/// slot it applied from the ledger's outcomes. With no tier it reads the
+/// node's role, as the walk sees it at its drains: a node that led at this
+/// drain or the one before may answer, since the results of one drain may
+/// come from steps on both sides of a change of role; a node that led at
+/// both answers every slot it applied, as a replica does.
+pub const REPLIER: &str = "the replica of a slot answers its clients";
+
+/// Who sent a result batch.
+#[derive(Clone, Copy, Debug)]
+enum Answerer {
+    /// A node of the pool, beside no replica tier, and whether it led at
+    /// this drain or the one before it.
+    Node(NodeId, bool),
+    /// The replica of this rank in the tier.
+    Replica(ReplicaId),
+}
+
+/// The rank of replica `id` in the replica tier (`ReplicaId`).
+pub(super) fn replica_rank(id: NodeId) -> ReplicaId {
+    ReplicaId(id.0 - REPLICA_BASE)
+}
 /// The client keeps this many of its last writes, to retry one.
 const RETRY_WINDOW: usize = 8;
 
@@ -375,6 +422,11 @@ pub struct Cluster {
     wiped: BTreeSet<MatchmakerId>,
     /// The highest leader uuid a client used.
     next_uuid: u128,
+    /// The id of the claiming client's last request.
+    next_claim: u64,
+    /// Per node, whether it led at its last drain: with no replica tier,
+    /// only a node that leads answers clients ([`REPLIER`]).
+    leading: BTreeMap<NodeId, bool>,
     /// One crash before a persist in this many drains: drawn per seed.
     crash_odds: u64,
     /// What the chaos does to the answers bound for the proxy leaders:
@@ -679,7 +731,7 @@ impl Model for Cluster {
                     let limits = self.flavor.limits;
                     let admitted: Vec<NodeId> = self.admitted(id).into_iter().collect();
                     let site = self.replica_mut(id);
-                    let mut replica = ReplicaNode::new(&site.disk, limits);
+                    let mut replica = ReplicaNode::new(replica_rank(id), &site.disk, limits);
                     // The registry is durable: a replica that boots admits
                     // again the late nodes it admitted.
                     let _ = replica.extend_pool(&admitted);
@@ -935,6 +987,8 @@ impl Cluster {
             calmed: false,
             wiped: BTreeSet::new(),
             next_uuid: 0,
+            next_claim: 0,
+            leading: BTreeMap::new(),
             crash_odds,
             proxy_answers,
             leader_ballot: None,
@@ -1135,6 +1189,7 @@ impl Cluster {
             matchmakers,
             proxy_count: usize::try_from(self.flavor.proxies).expect("a few proxies"),
             replica_count: usize::try_from(self.flavor.replicas).expect("a few replicas"),
+            unbatcher_count: usize::try_from(self.flavor.unbatchers).expect("a few unbatchers"),
             ..Config::new(id, paros_consensus::journal::JournalId::UNSET)
         }
     }
@@ -1210,6 +1265,7 @@ impl Cluster {
             .then(|| Self::index(cx.rng().below(unsynced as u64)));
         sometimes!(keep.is_some_and(|k| k < unsynced), reach::LOST_UNSYNCED);
         self.node_mut(id).crash(mutant, keep);
+        self.leading.remove(&id);
         // What the crash left on the disk is what the restart reads.
         let index = self.node(id).disk.hard_state().chosen_index;
         self.ledger.crashed(&format!("node {}", id.0), index);
@@ -1314,6 +1370,7 @@ impl Cluster {
             plant_driver(mutant, &known, &mut batch);
             let mut out = route(&batch, &pool, Some(id), &replicas);
             let committed = ready.committed().to_vec();
+            let mut results = ready.results().to_vec();
             let read_states = ready.read_states().to_vec();
             let more = ready.recovery_batch().is_some();
             let (matches, mut gc) = split_matchmakers(&ready);
@@ -1322,6 +1379,7 @@ impl Cluster {
             // The batch flies until its persist below (`Cluster::land`).
             let flight = ready.release();
             self.fold_digest(digest);
+            let led = self.led(id, seen.leading.is_some());
             if mutant == Some(Mutant::EarlyGc) {
                 self.early_gc(id, &seen, &mut gc, &mut out);
             }
@@ -1329,18 +1387,14 @@ impl Cluster {
             if writes.is_empty()
                 && out.is_empty()
                 && committed.is_empty()
+                && results.is_empty()
                 && read_states.is_empty()
                 && !more
             {
                 self.land_empty(id, flight, seen, cx);
                 return;
             }
-            if mutant == Some(Mutant::EarlyCommit) {
-                out.extend(early_commits(&out, id, &pool, &replicas));
-            }
-            if mutant == Some(Mutant::TornFanout) {
-                tear_fanouts(&mut out);
-            }
+            plant_out(mutant, &mut out, id, &pool, &replicas);
             if crash_before && !writes.is_empty() {
                 sometimes!(true, reach::CRASH_BEFORE_PERSIST);
                 self.crash_node(id, cx);
@@ -1383,9 +1437,10 @@ impl Cluster {
                 self.judge_sent(&who, envelope);
             }
             self.send_from(id, out, cx);
-            for c in &committed {
-                self.applied(&who, c.slot, &c.command, &c.outcome, cx);
+            if mutant == Some(Mutant::DropReplies) {
+                results.pop();
             }
+            self.node_learned(id, led, &committed, results, cx);
             for state in &read_states {
                 sometimes!(true, reach::NODE_READ);
                 cx.record(ClusterEvent::ReadServe {
@@ -1487,7 +1542,7 @@ impl Cluster {
         cx: &mut Cx<'_, Self>,
     ) -> Vec<WriteOp> {
         for c in committed {
-            if let Some(event) = self.tracer.fold(c.slot, &c.outcome) {
+            if let Some(event) = self.tracer.fold(c.slot, &c.outcomes) {
                 cx.record(event);
             }
         }
@@ -1570,7 +1625,7 @@ impl Cluster {
     /// assertion of the receiver.
     fn judge_jump_at(&mut self, who: &str, msg: &Message) {
         if let Message::TrimmedTo { point, state, .. } = msg {
-            self.ledger.jumped(who, *point, state.view());
+            self.ledger.jumped(who, *point, state);
         }
     }
 
@@ -1598,7 +1653,7 @@ impl Cluster {
                 WriteOp::Truncate { .. } => sometimes!(true, reach::COMPACTED),
                 WriteOp::TrimmedTo { point, state } => {
                     sometimes!(true, reach::TRIM_JUMP);
-                    self.ledger.jumped(&name, *point, state.view());
+                    self.ledger.jumped(&name, *point, state);
                 }
                 _ => {}
             }
@@ -1690,18 +1745,35 @@ impl Cluster {
         who: &str,
         slot: Slot,
         command: &Command,
-        outcome: &Outcome,
+        outcomes: &[Outcome],
         cx: &mut Cx<'_, Self>,
     ) {
-        let before = self.ledger.applied(who, slot, command, outcome);
+        let before = self.ledger.applied(who, slot, command, outcomes);
         self.reads.applied(slot);
-        if let Some(event) = self.tracer.fold(slot, outcome) {
+        if let Some(event) = self.tracer.fold(slot, outcomes) {
             cx.record(event);
         }
         if let Some(event) = self.tracer.applied(slot) {
             cx.record(event);
         }
-        if let Command::Write(entry) = command {
+        sometimes!(command.requests().len() > 1, reach::BATCH);
+        for (request, outcome) in command.requests().iter().zip(outcomes) {
+            self.applied_request(slot, request, outcome, before);
+        }
+    }
+
+    /// The reach of one request that a party applied at `slot`, over the
+    /// journal's view `before` the slot.
+    fn applied_request(
+        &mut self,
+        slot: Slot,
+        request: &Request,
+        outcome: &Outcome,
+        before: paros_consensus::journal::JournalView,
+    ) {
+        sometimes!(matches!(outcome, Outcome::Repeat(_)), reach::REPEAT);
+        sometimes!(matches!(outcome, Outcome::Stale), reach::STALE);
+        if let Op::Write(entry) = &request.op {
             self.client.heard(slot, entry, outcome);
             sometimes!(
                 matches!(outcome, Outcome::Accepted { .. }),
@@ -1726,6 +1798,150 @@ impl Cluster {
             reach::TRUNCATE_MOVED
         );
         sometimes!(matches!(outcome, Outcome::Leader(_)), reach::SET_LEADER);
+    }
+
+    /// Node `id` `leads` at this drain: whether it led at the drain before
+    /// it, and whether it leads now.
+    fn led(&mut self, id: NodeId, leads: bool) -> (bool, bool) {
+        (self.leading.insert(id, leads).unwrap_or(false), leads)
+    }
+
+    /// Node `id` (that led at the drain before this one and leads now, as
+    /// `led` says) applied `committed` and sent `results`: the oracles of
+    /// each slot and of each reply. With no replica tier, a node that led
+    /// across the whole step answers every slot it applied.
+    fn node_learned(
+        &mut self,
+        id: NodeId,
+        led: (bool, bool),
+        committed: &[Committed],
+        results: Vec<ResultBatch>,
+        cx: &mut Cx<'_, Self>,
+    ) {
+        let who = format!("node {}", id.0);
+        for c in committed {
+            self.applied(&who, c.slot, &c.command, &c.outcomes, cx);
+        }
+        if self.flavor.replicas == 0 && led.0 && led.1 {
+            Self::replier_answers(&who, |_| true, committed, &results);
+        }
+        self.answered(&who, Answerer::Node(id, led.0 || led.1), results);
+    }
+
+    /// Oracles on the results that `answerer` sent as `who`: the replica
+    /// `slot % replicas` answers a slot; with no replica tier, only a
+    /// node that leads answers. Each reply carries
+    /// the outcome its request ran to. A batch names an unbatcher
+    /// of the deployment, or none when it has none; the walk has no
+    /// unbatcher of its own: the driver scatters each batch itself.
+    fn answered(&mut self, who: &str, answerer: Answerer, results: Vec<ResultBatch>) {
+        let replicas = self.flavor.replicas;
+        let answerer = match (self.flavor.mutant, answerer) {
+            (Some(Mutant::MisroutedResults), Answerer::Node(id, _)) => {
+                let next = NodeId(id.0 + 1);
+                Answerer::Node(next, self.leading.get(&next) == Some(&true))
+            }
+            (Some(Mutant::MisroutedResults), Answerer::Replica(rank)) => {
+                assert!(replicas > 1, "a misrouted result needs another replica");
+                Answerer::Replica(ReplicaId((rank.0 + 1) % replicas))
+            }
+            (_, answerer) => answerer,
+        };
+        for batch in results {
+            let unbatchers = self.flavor.unbatchers;
+            assert!(
+                batch
+                    .unbatcher
+                    .map_or(unbatchers == 0, |u| u.0 < unbatchers),
+                "{REPLIER}: {who} names unbatcher {:?} of {unbatchers}",
+                batch.unbatcher
+            );
+            sometimes!(
+                batch.unbatcher.is_some_and(|u| u.0 > 0),
+                reach::LATER_UNBATCHER
+            );
+            match answerer {
+                Answerer::Replica(rank) => assert!(
+                    replicas > 0 && rank.0 == batch.slot.0 % replicas,
+                    "{REPLIER}: {who} answered slot {}, the replier is rank {} of {replicas}",
+                    batch.slot.0,
+                    batch.slot.0 % replicas.max(1),
+                ),
+                Answerer::Node(_, led) => {
+                    assert!(
+                        replicas == 0,
+                        "{REPLIER}: {who} answered slot {} beside a tier of {replicas} replicas",
+                        batch.slot.0
+                    );
+                    assert!(
+                        led,
+                        "{REPLIER}: {who} answered slot {}, and it does not lead",
+                        batch.slot.0
+                    );
+                }
+            }
+            for mut reply in Unbatcher::scatter(batch) {
+                if self.flavor.mutant == Some(Mutant::CorruptReply) {
+                    reply.outcome =
+                        Outcome::Refused(paros_consensus::journal::JournalView::default());
+                }
+                sometimes!(true, reach::REPLIED);
+                sometimes!(
+                    matches!(answerer, Answerer::Replica(_)),
+                    reach::REPLICA_REPLIED
+                );
+                self.ledger.replied(who, &reply);
+            }
+        }
+    }
+
+    /// [`REPLIER`]: the replier `who` (a replica of the tier, or a node
+    /// that leads with no tier) applied `committed` and sent `results`. For
+    /// each slot it applied that is `mine` (for a replica, its rank is
+    /// `slot % replicas`), its results hold the slot's batch, with one reply for
+    /// each request of a client that did not come stale, carrying the
+    /// request's outcome (the first outcome for a `Repeat`): the replies
+    /// that the ledger's outcomes of the slot give, written again here.
+    fn replier_answers(
+        who: &str,
+        mine: impl Fn(Slot) -> bool,
+        committed: &[Committed],
+        results: &[ResultBatch],
+    ) {
+        let mut sent: BTreeMap<Slot, Vec<(ClientId, RequestId, Outcome)>> = BTreeMap::new();
+        for batch in results {
+            let replies = sent.entry(batch.slot).or_default();
+            for reply in &batch.replies {
+                replies.push((reply.client, reply.id, reply.outcome.clone()));
+            }
+        }
+        for c in committed.iter().filter(|c| mine(c.slot)) {
+            let expected: Vec<_> = c
+                .command
+                .requests()
+                .iter()
+                .zip(&c.outcomes)
+                .filter(|(r, o)| r.client != ClientId::UNSET && **o != Outcome::Stale)
+                .map(|(r, o)| {
+                    let first = match o {
+                        Outcome::Repeat(first) => (**first).clone(),
+                        other => other.clone(),
+                    };
+                    (r.client, r.id, first)
+                })
+                .collect();
+            let got = sent.remove(&c.slot).unwrap_or_default();
+            assert!(
+                got == expected,
+                "{REPLIER}: {who} is the replier of slot {} and answered {got:?}, the slot gives {expected:?}",
+                c.slot.0
+            );
+        }
+        assert!(
+            sent.is_empty(),
+            "{REPLIER}: {who} answered slots {:?} it does not reply for",
+            sent.keys().map(|s| s.0).collect::<Vec<_>>()
+        );
     }
 
     /// Whether the chaos loses `msg` on its way to a proxy leader
@@ -1789,9 +2005,14 @@ impl Cluster {
             let writes = ready.writes().to_vec();
             let out = route(ready.messages(), &pool, Some(id), &[]);
             let committed = ready.committed().to_vec();
+            let mut results = ready.results().to_vec();
             let read_states = ready.read_states().to_vec();
             ready.advance();
-            if writes.is_empty() && out.is_empty() && committed.is_empty() && read_states.is_empty()
+            if writes.is_empty()
+                && out.is_empty()
+                && committed.is_empty()
+                && results.is_empty()
+                && read_states.is_empty()
             {
                 self.fold_digest(digest);
                 return;
@@ -1818,8 +2039,15 @@ impl Cluster {
                     replica: id,
                     slot: c.slot,
                 });
-                self.applied(&who, c.slot, &c.command, &c.outcome, cx);
+                self.applied(&who, c.slot, &c.command, &c.outcomes, cx);
             }
+            let rank = replica_rank(id);
+            if self.flavor.mutant == Some(Mutant::DropReplies) {
+                results.pop();
+            }
+            let replicas = self.flavor.replicas;
+            Self::replier_answers(&who, |s| s.0 % replicas == rank.0, &committed, &results);
+            self.answered(&who, Answerer::Replica(rank), results);
             for event in trace::replica_writes(id, &writes, false) {
                 cx.record(event);
             }
@@ -2000,7 +2228,16 @@ impl Cluster {
             .expect("a leader is up")
             .replica()
             .journal();
-        let entry = self.client.write(&journal, cx);
+        // Most slots hold one request; some hold two or three, as a
+        // batcher merges them.
+        let count = if cx.rng().chance(1, 4) {
+            2 + cx.rng().below(2)
+        } else {
+            1
+        };
+        let batch: Vec<Request> = (0..count)
+            .map(|_| self.client.write(&journal, cx))
+            .collect();
         let delegation = match cx.rng().below(10) {
             0..=5 => Delegation::Auto,
             6..=7 if self.flavor.proxies > 0 => {
@@ -2015,7 +2252,7 @@ impl Cluster {
             _ => None,
         };
         let node = self.node_mut(leader).live.as_mut().expect("a leader is up");
-        let result = node.propose_in(entry, column, delegation);
+        let result = node.propose_in(batch, column, delegation);
         sometimes!(
             column.is_some() && matches!(result, ProposeResult::Accepted(_)),
             reach::NAMED_COLUMN
@@ -2037,8 +2274,14 @@ impl Cluster {
             .leader;
         self.next_uuid = self.next_uuid.max(old.map_or(0, |u| u.0)) + 1;
         let new = LeaderUuid(self.next_uuid);
+        self.next_claim += 1;
+        let request = Request {
+            client: CLAIMER,
+            id: RequestId(self.next_claim),
+            op: Op::Control(Control::SetLeader { new, old }),
+        };
         let node = self.node_mut(leader).live.as_mut().expect("a leader is up");
-        let _ = node.propose_control(Control::SetLeader { new, old });
+        let _ = node.propose(vec![request]);
         self.drain_node(leader, cx);
     }
 
@@ -2058,11 +2301,11 @@ impl Cluster {
         // past the end all occur.
         let seen = journal.first_seq.0 + cx.rng().below(span + 2);
         let node = self.node_mut(leader).live.as_mut().expect("a leader is up");
-        let _ = node.propose_control(Control::Truncate {
+        let _ = node.propose(vec![Request::anonymous(Op::Control(Control::Truncate {
             leader: uuid,
             up_to: Seq(up_to),
             seen: Seq(seen),
-        });
+        }))]);
         self.drain_node(leader, cx);
     }
 
@@ -2433,15 +2676,20 @@ impl Cluster {
 /// for the answer of the write in front. A wrong belief is refused at
 /// apply. A refusal at a wrong position names the journal's next position,
 /// and the client continues from there. It also retries one of its last
-/// writes unchanged, and writes under a superseded uuid on purpose.
+/// writes unchanged under a new request id (the journal answers a
+/// `Duplicate`), sends one of its last requests again with its own id (the
+/// client table answers a `Repeat`, or drops a `Stale` one), and writes
+/// under a superseded uuid on purpose.
 #[derive(Debug, Default)]
 struct Client {
     /// The next position the client believes free.
     next_seq: u64,
+    /// The id of its last request.
+    last_id: u64,
     /// The highest slot whose refusal the client learned from.
     heard: Option<Slot>,
-    /// The client's last writes, oldest first.
-    sent: Vec<Entry>,
+    /// The client's last requests, oldest first.
+    sent: Vec<Request>,
     /// A write of the current uuid was refused at a wrong position.
     gap_refused: bool,
 }
@@ -2452,28 +2700,49 @@ impl Client {
         &mut self,
         journal: &paros_consensus::journal::state::JournalState,
         cx: &mut Cx<'_, Cluster>,
-    ) -> Entry {
+    ) -> Request {
         let draw = cx.rng().below(10);
+        // The same request again, from the fresh writes' share of the
+        // draws: the retries keep their two in ten.
+        if draw == 3
+            && let Some(copy) = cx.rng().pick(&self.sent)
+        {
+            sometimes!(true, reach::RESENT);
+            return copy.clone();
+        }
         if draw < 2
             && let Some(retry) = cx.rng().pick(&self.sent)
         {
             sometimes!(true, reach::RETRY);
-            return retry.clone();
+            let op = retry.op.clone();
+            return self.request(op);
         }
         if draw == 2
             && let Some(current) = journal.leader.filter(|u| u.0 > 1)
         {
             // A writer that a later `SetLeader` superseded.
-            return Self::entry(LeaderUuid(current.0 - 1), journal.next_seq.0);
+            let entry = Self::entry(LeaderUuid(current.0 - 1), journal.next_seq.0);
+            return self.request(Op::Write(entry));
         }
         self.next_seq = self.next_seq.max(journal.next_seq.0);
         let entry = Self::entry(journal.leader.unwrap_or(LeaderUuid(1)), self.next_seq);
         self.next_seq += 1;
+        let request = self.request(Op::Write(entry));
         if self.sent.len() == RETRY_WINDOW {
             self.sent.remove(0);
         }
-        self.sent.push(entry.clone());
-        entry
+        self.sent.push(request.clone());
+        request
+    }
+
+    /// A new request of the client, with the next request id.
+    fn request(&mut self, op: Op) -> Request {
+        self.last_id += 1;
+        Request {
+            client: WRITER,
+            id: RequestId(self.last_id),
+            op,
+        }
     }
 
     /// One record whose bytes name its position: a retry carries the same.
@@ -2509,14 +2778,17 @@ impl Client {
 fn tamper(mutant: Option<Mutant>, msg: &mut Message, to_replica: bool) {
     match (mutant, msg) {
         (Some(Mutant::CorruptCommit), Message::Commit { command, .. }) if to_replica => {
-            *command = Command::Write(Entry {
+            *command = Command::single(Request::anonymous(Op::Write(Entry {
                 leader: LeaderUuid(u128::MAX),
                 seq: Seq(0),
                 records: vec![Value::from(b"corrupt".to_vec())],
-            });
+            })));
         }
         (Some(Mutant::CorruptTrimJump), Message::TrimmedTo { state, .. }) => {
             state.next_seq = Seq(state.next_seq.0 + 1);
+        }
+        (Some(Mutant::DropTrimTable), Message::TrimmedTo { state, .. }) => {
+            state.clients.clear();
         }
         _ => {}
     }
@@ -2672,14 +2944,12 @@ fn split_matchmakers(ready: &paros_consensus::Ready<'_>) -> MatchmakerRequests {
 }
 
 /// The applied slots of a batch as the digest reads them: one
-/// `(slot, ballot, command, outcome)` tuple each, so that a change of the
+/// `(slot, ballot, command, outcomes)` tuple each, so that a change of the
 /// type that carries them leaves `tests/differential.txt` as it is.
-fn committed_digest(
-    committed: &[Committed],
-) -> Vec<(Slot, Ballot, &Command, &paros_consensus::journal::Outcome)> {
+fn committed_digest(committed: &[Committed]) -> Vec<(Slot, Ballot, &Command, &[Outcome])> {
     committed
         .iter()
-        .map(|c| (c.slot, c.ballot, &c.command, &c.outcome))
+        .map(|c| (c.slot, c.ballot, &c.command, c.outcomes.as_slice()))
         .collect()
 }
 
@@ -2819,6 +3089,23 @@ fn belief_fences(belief: Ballot, batch: &mut [(Audience, Message)]) {
     }
 }
 
+/// The bugs of `mutant` that the driver plants in the envelopes `out` that
+/// node `from` sends: [`Mutant::EarlyCommit`] and [`Mutant::TornFanout`].
+fn plant_out(
+    mutant: Option<Mutant>,
+    out: &mut Vec<Envelope>,
+    from: NodeId,
+    pool: &[NodeId],
+    replicas: &[NodeId],
+) {
+    if mutant == Some(Mutant::EarlyCommit) {
+        out.extend(early_commits(out, from, pool, replicas));
+    }
+    if mutant == Some(Mutant::TornFanout) {
+        tear_fanouts(out);
+    }
+}
+
 /// The [`Mutant::TornFanout`] bug: each copy of an `Accept` after the
 /// first carries a `Noop` in place of its command.
 fn tear_fanouts(out: &mut [Envelope]) {
@@ -2832,7 +3119,7 @@ fn tear_fanouts(out: &mut [Envelope]) {
         }) = &mut envelope.msg
             && !sent.insert((*slot, *ballot))
         {
-            *command = Command::Control(Control::Noop);
+            *command = Command::Noop;
         }
     }
 }

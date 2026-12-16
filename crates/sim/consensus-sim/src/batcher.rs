@@ -1,22 +1,38 @@
 //! The batcher and the unbatcher under the walk (#145 (batchers),
-//! Compartmentalized Paxos §4.1-§4.2).
+//! Compartmentalized Paxos §3.5 and §4.1-§4.2).
 //!
-//! Writers push writes of two multi-writer journals into one [`Batcher`].
-//! Its batches travel to the journals over the walk's network, where each
-//! one lands whole at the journal's next position, and the answer goes back
-//! through [`Unbatcher::scatter`] to each writer. The batcher has no disk:
-//! a crash loses the writes it held, and a writer pushes again a write that
-//! got no answer. The network drops and duplicates batches and answers, so
-//! a write may land more than once (at-least-once, §2.4), never in part.
+//! Writers are the clients: each has one write in flight (a closed-loop
+//! client of the paper), with a new request id for each new write. They
+//! push writes of two multi-writer journals into one [`Batcher`]. Its
+//! batches travel over the walk's network to the node the batcher thinks
+//! leads. The leader lands a batch whole at its journal: the replica runs
+//! each request alone, through the client table, and sends one
+//! [`ResultBatch`] to the unbatcher, which gives each writer its reply
+//! ([`Unbatcher::scatter`]). A node that does not lead refuses the batch:
+//! the batcher holds it ([`Batcher::not_leader`]), asks who leads, and
+//! sends its held batches to a new leader ([`Batcher::leader_changed`]).
+//! The batcher has no disk: a crash loses its lanes and its held batches,
+//! and a writer pushes again a write that got no answer. The network drops
+//! and duplicates every message, so a batch may land more than once; the
+//! client table runs each write once.
 //!
-//! The oracles, each written from the module contract of `batcher.rs`:
+//! The oracles, each written from the module contract of `batcher.rs` and
+//! `journal/state.rs`:
 //!
 //! - [`ONE_JOURNAL`]: a batch holds the writes of one journal only.
 //! - [`WITHIN_LIMITS`]: a merged batch stays within the limits; only a
-//!   write that is empty or over the limits by itself goes alone.
-//! - [`IN_ORDER`]: a batch holds each write's own records, in push order.
-//! - [`SCATTER`]: the unbatcher gives each write the range that holds its
-//!   own records in the journal.
+//!   write over the limits by itself goes alone.
+//! - [`IN_ORDER`]: a batch holds each write's own records.
+//! - [`SCATTER`]: each reply gives the write the range that holds its own
+//!   records in the journal. An empty write is refused, at the position it
+//!   would have taken (a range of no record).
+//! - [`RUN_ONCE`]: the records of a write are in its journal at most once.
+//!   The leader of this walk lands a batch with a model of the client
+//!   table (the replica's own table is judged in the cluster walk, by the
+//!   journal rules and [`REPLY_RAN`](crate::oracle::ledger::REPLY_RAN)).
+//!   So this oracle judges the batcher: it keeps the client and the id of
+//!   each request across its re-sends, and a request it pushes again
+//!   after a crash keeps them too, so the table sees a copy.
 //!
 //! The liveness claim: once the faults stop, every write is answered.
 
@@ -25,7 +41,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use moonpool_tla::Value;
 use moonpool_walk::{Cx, Model, Phase, sometimes};
 use paros_consensus::batcher::{Batch, BatchLimits, Batcher, Unbatcher};
-use paros_consensus::journal::JournalId;
+use paros_consensus::contract::ResultBatch;
+use paros_consensus::journal::{
+    ClientId, Command, Entry, JournalId, JournalView, LeaderUuid, Op, Outcome, Request, RequestId,
+    Seq,
+};
+use paros_consensus::replica::{Committed, replies_of};
+use paros_consensus::{Ballot, NodeId, Slot};
 
 use crate::trace::{Trace, int};
 
@@ -33,41 +55,68 @@ use crate::trace::{Trace, int};
 pub const ONE_JOURNAL: &str = "a batch holds the writes of one journal";
 /// Oracle: a merged batch stays within the limits.
 pub const WITHIN_LIMITS: &str = "a merged batch stays within the limits";
-/// Oracle: a batch holds each write's records, in push order.
-pub const IN_ORDER: &str = "a batch holds each write's records in push order";
-/// Oracle: each write's answer covers its own records.
+/// Oracle: a batch holds each write's own records.
+pub const IN_ORDER: &str = "a batch holds each write's own records";
+/// Oracle: each write's reply covers its own records.
 pub const SCATTER: &str = "the unbatcher answers each write with its own records";
+/// Oracle: the client table runs each write once, as the batcher keeps
+/// each request's client and id across its re-sends.
+pub const RUN_ONCE: &str = "the records of a write are in its journal at most once";
 
 /// The coverage sites of the batcher walk.
 pub mod reach {
     /// A batch merged two writes or more.
     pub const MERGED: &str = "batcher walk: a batch merged several writes";
-    /// A merged write was scattered back to its writers.
+    /// A result batch answered several writers.
     pub const SCATTERED: &str = "batcher walk: a merged answer was scattered";
     /// A write went alone, over the limits.
     pub const ALONE: &str = "batcher walk: a write over the limits went alone";
-    /// A write landed twice.
+    /// A write landed twice and ran once.
     pub const TWICE: &str = "batcher walk: a write landed twice";
+    /// A batch that a node refused went to a new leader.
+    pub const RESENT: &str = "batcher walk: a held batch went to a new leader";
+    /// An empty write in a batch with other writes was refused.
+    pub const EMPTY_MERGED: &str = "batcher walk: an empty write in a merged batch was refused";
 }
 
 /// Writers of the walk.
-const WRITERS: u64 = 3;
+const WRITERS: u64 = 4;
+/// The nodes that may lead.
+const NODES: u64 = 2;
 /// The limits every seed runs under.
 const LIMITS: BatchLimits = BatchLimits {
     max_records: 6,
     max_bytes: 24,
-    flush_records: 4,
+    flush_requests: 3,
 };
 
 /// A write's token: the writer, and its own count.
 pub type Token = (u64, u64);
 
+/// The client of writer `writer`: ids start at 1, as 0 names no client.
+fn client(writer: u64) -> ClientId {
+    ClientId(writer + 1)
+}
+
+/// The token of a request of the walk.
+fn token_of(client: ClientId, id: RequestId) -> Token {
+    (client.0 - 1, id.0 - 1)
+}
+
 /// A message of the batcher walk.
 #[derive(Clone, Debug)]
 pub enum BatchMsg {
-    /// The batch numbered `id` (from 1, in send order) on its way to its
-    /// journal.
-    Batch { id: u64, batch: Batch<Token> },
+    /// The batch numbered `id` (from 1, in flush order) on its way to node
+    /// `to`.
+    Batch { id: u64, to: u64, batch: Batch },
+    /// Node `from` does not lead: it refuses the batch numbered `id`.
+    NotLeader { id: u64, batch: Batch },
+    /// The batcher asks who leads.
+    WhoLeads,
+    /// The answer: node `leader` leads.
+    Leads { leader: u64 },
+    /// The results of a landed batch, to the unbatcher.
+    Results { batch: ResultBatch },
     /// The answer of one write, to its writer: the range it landed at.
     Answer { token: Token, seq: u64, count: u64 },
 }
@@ -75,12 +124,14 @@ pub enum BatchMsg {
 /// The moves of the batcher walk.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BatchAction {
-    /// A writer pushes a new write.
+    /// A writer with no write in flight pushes a new write.
     Write,
     /// The batcher's tick flushes every lane.
     Tick,
-    /// Every writer pushes again its writes with no answer.
+    /// Every writer pushes again its write with no answer.
     Retry,
+    /// Another node starts to lead.
+    Elect,
 }
 
 /// One step of the batcher walk, for `specs/tla/batcher/BatcherTrace.tla`.
@@ -100,7 +151,7 @@ pub enum BatchEvent {
     Flush { journal: u64, writes: Vec<Token> },
     /// The batcher stopped and lost its lanes.
     Crash,
-    /// The batch numbered `id` landed at position `seq`.
+    /// The batch numbered `id` landed when its journal held `seq` records.
     Land { id: u64, seq: u64 },
     /// A writer heard the range of its write `token`.
     Answer { token: Token, seq: u64, count: u64 },
@@ -113,11 +164,13 @@ pub enum BatchMutant {
     #[default]
     None,
     /// The batcher sends a merged lane with its writes in the reverse of
-    /// push order, each with its own records. The `IN_ORDER` oracle
-    /// compares a batch's records with its own writes, and the `SCATTER`
-    /// oracle each answer with the log: both pass. The trace check refuses
+    /// push order. Every oracle of the walk passes; the trace check refuses
     /// the flush.
     ReverseLane,
+    /// The leader lands each request with no client table: a copy of a
+    /// write that a re-sent or duplicated batch carries runs again. Caught
+    /// by [`RUN_ONCE`].
+    NoTable,
 }
 
 /// A write a writer made.
@@ -127,25 +180,48 @@ struct Write {
     records: Vec<Vec<u8>>,
 }
 
+/// The batcher with what it knows of the leader.
+struct BatcherNode {
+    batcher: Batcher,
+    /// The node it thinks leads.
+    leader: u64,
+}
+
+/// One journal at its leader: the records, and the replica's client table.
+#[derive(Default)]
+struct JournalLog {
+    records: Vec<Vec<u8>>,
+    /// Per client, its last request that ran and the range it got.
+    table: BTreeMap<ClientId, (RequestId, Outcome)>,
+    /// The slots it landed.
+    slots: u64,
+}
+
 /// The batcher and the multi-writer journals under walk.
 pub struct BatchModel {
-    batcher: Option<Batcher<Token>>,
+    batcher: Option<BatcherNode>,
+    /// The node that leads now.
+    leader: u64,
     /// Every write made, by token.
     writes: BTreeMap<Token, Write>,
-    /// The writes with no answer yet.
-    pending: BTreeSet<Token>,
+    /// The write in flight of each writer.
+    pending: BTreeMap<u64, Token>,
     /// Per writer, its next count.
     counts: Vec<u64>,
-    /// Per journal, the records in landing order.
-    journals: BTreeMap<JournalId, Vec<Vec<u8>>>,
-    /// Per write, how many times it landed.
+    /// Per journal, its log at the leader.
+    journals: BTreeMap<JournalId, JournalLog>,
+    /// Per write, how many times a batch that holds it landed.
     landed: BTreeMap<Token, u64>,
-    /// Each batch sent, by number: its journal and its writes.
-    sent: Vec<Batch<Token>>,
+    /// Per write, how many times the replica ran it.
+    ran: BTreeMap<Token, u64>,
+    /// Each batch sent, by number.
+    sent: Vec<Batch>,
     /// The answers heard: a write and its position. The network duplicates
     /// answers; a copy changes nothing, so the trace records the first copy
     /// only (a trace records only the steps that change the model's state).
     heard: BTreeSet<(Token, u64)>,
+    /// Whether a held batch went to a new leader.
+    resent: bool,
     mutant: BatchMutant,
 }
 
@@ -164,13 +240,19 @@ impl Model for BatchModel {
     }
 
     fn actions() -> &'static [BatchAction] {
-        &[BatchAction::Write, BatchAction::Tick, BatchAction::Retry]
+        &[
+            BatchAction::Write,
+            BatchAction::Tick,
+            BatchAction::Retry,
+            BatchAction::Elect,
+        ]
     }
 
     fn weight(action: BatchAction, phase: Phase) -> u32 {
         match (action, phase) {
             (BatchAction::Write, Phase::Chaos) => 20,
-            (BatchAction::Write, _) => 0,
+            (BatchAction::Elect, Phase::Chaos) => 1,
+            (BatchAction::Write | BatchAction::Elect, _) => 0,
             (BatchAction::Tick, _) => 6,
             (BatchAction::Retry, _) => 2,
         }
@@ -180,6 +262,9 @@ impl Model for BatchModel {
         match action {
             BatchAction::Write => {
                 let writer = cx.rng().below(WRITERS);
+                if self.pending.contains_key(&writer) {
+                    return;
+                }
                 let index = usize::try_from(writer).expect("small");
                 let token = (writer, self.counts[index]);
                 self.counts[index] += 1;
@@ -205,27 +290,84 @@ impl Model for BatchModel {
                     records,
                 };
                 self.writes.insert(token, write);
-                self.pending.insert(token);
+                self.pending.insert(writer, token);
                 self.push(token, cx);
             }
             BatchAction::Tick => {
-                if let Some(batcher) = self.batcher.as_mut() {
-                    let out = batcher.tick();
+                if let Some(node) = self.batcher.as_mut() {
+                    let out = node.batcher.tick();
                     self.send(out, cx);
                 }
             }
             BatchAction::Retry => {
-                let tokens: Vec<Token> = self.pending.iter().copied().collect();
+                let tokens: Vec<Token> = self.pending.values().copied().collect();
                 for token in tokens {
                     self.push(token, cx);
                 }
+            }
+            BatchAction::Elect => {
+                self.leader = (self.leader + 1) % NODES;
             }
         }
     }
 
     fn deliver(&mut self, message: BatchMsg, cx: &mut Cx<'_, Self>) {
         match message {
-            BatchMsg::Batch { id, batch } => self.land(id, &batch, cx),
+            BatchMsg::Batch { id, to, batch } => {
+                if to == self.leader {
+                    self.land(id, &batch, cx);
+                } else {
+                    cx.send(BatchMsg::NotLeader { id, batch });
+                }
+            }
+            BatchMsg::NotLeader { id: _, batch } => {
+                if let Some(node) = self.batcher.as_mut() {
+                    node.batcher.not_leader(batch);
+                    cx.send(BatchMsg::WhoLeads);
+                }
+            }
+            BatchMsg::WhoLeads => cx.send(BatchMsg::Leads {
+                leader: self.leader,
+            }),
+            BatchMsg::Leads { leader } => {
+                let Some(node) = self.batcher.as_mut() else {
+                    return;
+                };
+                if node.leader == leader {
+                    return;
+                }
+                node.leader = leader;
+                let held = node.batcher.leader_changed();
+                self.resent |= !held.is_empty();
+                for batch in held {
+                    let id = self.number(&batch);
+                    cx.send(BatchMsg::Batch {
+                        id,
+                        to: leader,
+                        batch,
+                    });
+                }
+            }
+            BatchMsg::Results { batch } => {
+                let replies = Unbatcher::scatter(batch);
+                sometimes!(replies.len() > 1, reach::SCATTERED);
+                for reply in replies {
+                    let token = token_of(reply.client, reply.id);
+                    let empty = self.writes[&token].records.is_empty();
+                    let (seq, count) = match reply.outcome {
+                        Outcome::Accepted { seq, count } if !empty => (seq, count),
+                        Outcome::Refused(view) if empty => (view.next_seq, 0),
+                        _ => panic!(
+                            "{SCATTER}: a write with records is accepted, an empty one refused: {reply:?}"
+                        ),
+                    };
+                    cx.send(BatchMsg::Answer {
+                        token,
+                        seq: seq.0,
+                        count,
+                    });
+                }
+            }
             BatchMsg::Answer { token, seq, count } => {
                 if self.heard.insert((token, seq)) {
                     cx.record(BatchEvent::Answer { token, seq, count });
@@ -235,14 +377,16 @@ impl Model for BatchModel {
                     count == write.records.len() as u64,
                     "{SCATTER}: write {token:?} answered {count} records"
                 );
-                let log = &self.journals[&write.journal];
+                let log = &self.journals[&write.journal].records;
                 let start = usize::try_from(seq).expect("small");
                 let end = start + write.records.len();
                 assert!(
                     log.get(start..end) == Some(&write.records[..]),
                     "{SCATTER}: write {token:?} answered [{seq}, {end}) over other records"
                 );
-                self.pending.remove(&token);
+                if self.pending.get(&token.0) == Some(&token) {
+                    self.pending.remove(&token.0);
+                }
             }
         }
     }
@@ -263,7 +407,7 @@ impl Model for BatchModel {
 
     fn restart(&mut self, _node: &(), _cx: &mut Cx<'_, Self>) {
         if self.batcher.is_none() {
-            self.batcher = Some(Batcher::new(LIMITS));
+            self.batcher = Some(BatcherNode::new());
         }
     }
 
@@ -277,15 +421,27 @@ impl Model for BatchModel {
 
     fn finish(&mut self) {
         sometimes!(self.landed.values().any(|n| *n > 1), reach::TWICE);
+        sometimes!(self.resent, reach::RESENT);
     }
 
     fn describe(&self) -> String {
         format!(
-            "batcher up={} pending {:?} landed {:?}",
+            "batcher up={} leader {} pending {:?} landed {:?}",
             self.batcher.is_some(),
+            self.leader,
             self.pending,
             self.landed
         )
+    }
+}
+
+impl BatcherNode {
+    /// A batcher that starts with no lane and guesses node 0 leads.
+    fn new() -> Self {
+        Self {
+            batcher: Batcher::new(LIMITS),
+            leader: 0,
+        }
     }
 }
 
@@ -299,16 +455,40 @@ impl BatchModel {
     pub fn build(mutant: BatchMutant) -> Self {
         assert!(LIMITS.valid(), "the walk's limits are usable");
         Self {
-            batcher: Some(Batcher::new(LIMITS)),
+            batcher: Some(BatcherNode::new()),
+            leader: 0,
             writes: BTreeMap::new(),
-            pending: BTreeSet::new(),
+            pending: BTreeMap::new(),
             counts: vec![0; usize::try_from(WRITERS).expect("small")],
             journals: BTreeMap::new(),
             landed: BTreeMap::new(),
+            ran: BTreeMap::new(),
             sent: Vec::new(),
             heard: BTreeSet::new(),
+            resent: false,
             mutant,
         }
+    }
+
+    /// The request of the write `token`.
+    fn request(&self, token: Token) -> Request {
+        let write = &self.writes[&token];
+        Request {
+            client: client(token.0),
+            id: RequestId(token.1 + 1),
+            op: Op::Write(Entry {
+                leader: LeaderUuid::UNSET,
+                seq: Seq(0),
+                records: write.records.iter().cloned().map(Into::into).collect(),
+            }),
+        }
+    }
+
+    /// Whether the write `token` goes alone: over the limits by itself.
+    fn alone(&self, token: Token) -> bool {
+        let write = &self.writes[&token];
+        let bytes: usize = write.records.iter().map(Vec::len).sum();
+        write.records.len() > LIMITS.max_records || bytes > LIMITS.max_bytes
     }
 
     /// The write `token` into the batcher. The batches it flushes before
@@ -316,22 +496,20 @@ impl BatchModel {
     /// when that flushes, comes after. A write that goes alone joins no
     /// lane.
     fn push(&mut self, token: Token, cx: &mut Cx<'_, Self>) {
-        let Some(batcher) = self.batcher.as_mut() else {
+        let request = self.request(token);
+        let alone = self.alone(token);
+        let journal = self.writes[&token].journal;
+        let Some(node) = self.batcher.as_mut() else {
             return;
         };
-        let write = &self.writes[&token];
-        let bytes: usize = write.records.iter().map(Vec::len).sum();
-        let alone = write.records.is_empty()
-            || write.records.len() > LIMITS.max_records
-            || bytes > LIMITS.max_bytes;
-        let out = batcher.push(write.journal, token, write.records.clone());
-        // A lane flushes once it holds `flush_records`: a lane flushed
-        // before the write joins holds fewer, the lane it joined holds at
-        // least that many. A lane may hold an earlier push of the same
-        // write, so the tokens do not tell the two apart.
+        let out = node.batcher.push(journal, request);
+        // A lane flushes once it holds `flush_requests`: a lane flushed
+        // before the write joins holds fewer, the lane it joined holds that
+        // many. A lane may hold an earlier push of the same write, so the
+        // tokens do not tell the two apart.
         let (after, before): (Vec<_>, Vec<_>) = out
             .into_iter()
-            .partition(|batch| !alone && batch.records.len() >= LIMITS.flush_records);
+            .partition(|batch| !alone && batch.requests.len() >= LIMITS.flush_requests);
         self.send(before, cx);
         if !alone {
             cx.record(BatchEvent::Push { token });
@@ -339,69 +517,142 @@ impl BatchModel {
         self.send(after, cx);
     }
 
-    /// Judge each batch as it leaves the batcher, then put it in flight.
-    fn send(&mut self, batches: Vec<Batch<Token>>, cx: &mut Cx<'_, Self>) {
+    /// The number of `batch`: the first batch sent that equals it. A held
+    /// batch that goes to a new leader is the batch the batcher flushed.
+    fn number(&self, batch: &Batch) -> u64 {
+        let index = self
+            .sent
+            .iter()
+            .position(|sent| sent == batch)
+            .expect("a held batch was flushed");
+        index as u64 + 1
+    }
+
+    /// Judge each batch as it leaves the batcher, then put it in flight to
+    /// the node the batcher thinks leads.
+    fn send(&mut self, batches: Vec<Batch>, cx: &mut Cx<'_, Self>) {
+        let to = self.batcher.as_ref().map_or(0, |node| node.leader);
         for mut batch in batches {
-            if self.mutant == BatchMutant::ReverseLane && batch.merged() {
-                batch.writes.reverse();
-                batch.records = batch
-                    .writes
-                    .iter()
-                    .flat_map(|(token, _)| self.writes[token].records.iter().cloned())
-                    .collect();
+            if self.mutant == BatchMutant::ReverseLane && batch.requests.len() > 1 {
+                batch.requests.reverse();
             }
-            let mut records: Vec<Vec<u8>> = Vec::new();
-            for (token, count) in &batch.writes {
-                let write = &self.writes[token];
+            let mut tokens = Vec::new();
+            for request in &batch.requests {
+                let token = token_of(request.client, request.id);
+                let write = &self.writes[&token];
                 assert!(write.journal == batch.journal, "{ONE_JOURNAL}: {token:?}");
+                let Op::Write(entry) = &request.op else {
+                    panic!("{IN_ORDER}: {token:?} is a write");
+                };
                 assert!(
-                    *count == write.records.len(),
-                    "{IN_ORDER}: {token:?} counts {count}"
+                    entry
+                        .records
+                        .iter()
+                        .map(|r| r.to_vec())
+                        .eq(write.records.iter().cloned()),
+                    "{IN_ORDER}: {token:?} carries other records"
                 );
-                records.extend(write.records.iter().cloned());
+                tokens.push(token);
             }
-            assert!(records == batch.records, "{IN_ORDER}: the records differ");
-            if batch.merged() {
+            if batch.requests.len() > 1 {
                 sometimes!(true, reach::MERGED);
                 assert!(
-                    batch.records.len() <= LIMITS.max_records && batch.bytes() <= LIMITS.max_bytes,
+                    batch.records() <= LIMITS.max_records && batch.bytes() <= LIMITS.max_bytes,
                     "{WITHIN_LIMITS}: {} records, {} bytes",
-                    batch.records.len(),
+                    batch.records(),
                     batch.bytes()
                 );
             } else {
                 sometimes!(
-                    batch.records.len() > LIMITS.max_records || batch.bytes() > LIMITS.max_bytes,
+                    batch.records() > LIMITS.max_records || batch.bytes() > LIMITS.max_bytes,
                     reach::ALONE
                 );
             }
             cx.record(BatchEvent::Flush {
                 journal: batch.journal.0,
-                writes: batch.writes.iter().map(|(token, _)| *token).collect(),
+                writes: tokens,
             });
             self.sent.push(batch.clone());
             let id = self.sent.len() as u64;
-            cx.send(BatchMsg::Batch { id, batch });
+            cx.send(BatchMsg::Batch { id, to, batch });
         }
     }
 
-    /// A batch lands whole at its journal's next position; the answer of
-    /// each write goes back to its writer.
-    fn land(&mut self, id: u64, batch: &Batch<Token>, cx: &mut Cx<'_, Self>) {
+    /// A batch lands whole at the leader of its journal: the replica runs
+    /// each request alone through the client table, and sends the results
+    /// to the unbatcher.
+    fn land(&mut self, id: u64, batch: &Batch, cx: &mut Cx<'_, Self>) {
         let log = self.journals.entry(batch.journal).or_default();
-        let seq = log.len() as u64;
-        log.extend(batch.records.iter().cloned());
+        let seq = log.records.len() as u64;
         cx.record(BatchEvent::Land { id, seq });
-        let count = batch.records.len() as u64;
-        let answers = Unbatcher::scatter(&batch.writes, seq, count)
-            .expect("the leader answers the batch it accepted");
-        sometimes!(answers.len() > 1, reach::SCATTERED);
-        for (token, at, n) in answers {
+        log.slots += 1;
+        let slot = Slot(log.slots);
+        let mut outcomes = Vec::new();
+        for request in &batch.requests {
+            let token = token_of(request.client, request.id);
             *self.landed.entry(token).or_default() += 1;
-            cx.send(BatchMsg::Answer {
-                token,
-                seq: at,
-                count: n,
+            let seen = if self.mutant == BatchMutant::NoTable {
+                None
+            } else {
+                log.table.get(&request.client)
+            };
+            let outcome = match seen {
+                Some((last, _)) if request.id < *last => Outcome::Stale,
+                Some((last, outcome)) if request.id == *last => {
+                    Outcome::Repeat(Box::new(outcome.clone()))
+                }
+                _ => {
+                    let Op::Write(entry) = &request.op else {
+                        unreachable!("the walk writes only")
+                    };
+                    let at = log.records.len() as u64;
+                    let before = self.writes[&token].records.len();
+                    log.records
+                        .extend(entry.records.iter().map(|record| record.to_vec()));
+                    // A multi-writer journal refuses an empty write, at the
+                    // position it would have taken.
+                    let empty = entry.records.is_empty();
+                    sometimes!(empty && batch.requests.len() > 1, reach::EMPTY_MERGED);
+                    let outcome = if empty {
+                        Outcome::Refused(JournalView {
+                            leader: None,
+                            next_seq: Seq(at),
+                            first_seq: Seq(0),
+                        })
+                    } else {
+                        Outcome::Accepted {
+                            seq: Seq(at),
+                            count: entry.records.len() as u64,
+                        }
+                    };
+                    assert!(before == entry.records.len(), "{IN_ORDER}: {token:?}");
+                    let runs = self.ran.entry(token).or_default();
+                    *runs += 1;
+                    assert!(*runs == 1, "{RUN_ONCE}: {token:?} ran {runs} times");
+                    log.table
+                        .insert(request.client, (request.id, outcome.clone()));
+                    outcome
+                }
+            };
+            outcomes.push(outcome);
+        }
+        let committed = Committed {
+            slot,
+            ballot: Ballot {
+                round: 1,
+                node: NodeId(self.leader + 1),
+            },
+            command: Command::Batch(batch.requests.clone()),
+            outcomes,
+        };
+        let replies = replies_of(&committed);
+        if !replies.is_empty() {
+            cx.send(BatchMsg::Results {
+                batch: ResultBatch {
+                    unbatcher: None,
+                    slot,
+                    replies,
+                },
             });
         }
     }
@@ -427,6 +678,8 @@ pub fn trace<'a>(events: impl IntoIterator<Item = &'a BatchEvent>) -> Trace {
                 "write",
                 [
                     ("tok", token_name(*token)),
+                    ("wr", int(token.0)),
+                    ("k", int(token.1)),
                     ("jr", int(*journal)),
                     ("n", int(*count)),
                     ("bytes", int(*bytes)),

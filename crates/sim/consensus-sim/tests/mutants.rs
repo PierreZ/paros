@@ -3,11 +3,12 @@
 //! campaign must fail with that oracle's message.
 
 use consensus_sim::campaign::try_campaign;
-use consensus_sim::cluster::{Cluster, Flavor, Mutant};
+use consensus_sim::cluster::{Cluster, Flavor, Mutant, REPLIER};
 use consensus_sim::oracle::healed::{HEALED, NO_FALSE_SILENCE};
 use consensus_sim::oracle::journal::JOURNAL_FOLD;
 use consensus_sim::oracle::ledger::{
     COMMIT_BACKED, LEARNED_CHOSEN, ONE_PROPOSAL, ONE_VALUE, PERSIST_BEFORE_SEND, PREFIX_SHRINKS,
+    REPLY_RAN,
 };
 use consensus_sim::oracle::reads::READ_SEES_WRITES;
 use moonpool_walk::Walk;
@@ -80,6 +81,47 @@ fn a_corrupt_commit_is_caught_by_the_learned_oracle() {
 #[test]
 fn a_corrupt_trim_jump_is_caught_by_the_journal_rules() {
     caught(Flavor::compaction(), Mutant::CorruptTrimJump, JOURNAL_FOLD);
+}
+
+#[test]
+fn a_trim_jump_with_no_client_table_is_caught_by_the_journal_rules() {
+    caught(Flavor::compaction(), Mutant::DropTrimTable, JOURNAL_FOLD);
+}
+
+#[test]
+fn a_corrupt_reply_is_caught_by_the_reply_oracle() {
+    caught(Flavor::multi_paxos(), Mutant::CorruptReply, REPLY_RAN);
+}
+
+#[test]
+fn results_from_another_replica_are_caught_by_the_replier_oracle() {
+    caught(Flavor::compartments(), Mutant::MisroutedResults, REPLIER);
+}
+
+#[test]
+fn a_replier_that_answers_no_client_is_caught_by_the_replier_oracle() {
+    caught(Flavor::compartments(), Mutant::DropReplies, REPLIER);
+}
+
+#[test]
+fn a_leader_that_answers_no_client_is_caught_by_the_replier_oracle() {
+    caught(Flavor::multi_paxos(), Mutant::DropReplies, REPLIER);
+}
+
+#[test]
+fn results_from_another_node_are_caught_by_the_replier_oracle() {
+    caught(Flavor::multi_paxos(), Mutant::MisroutedResults, REPLIER);
+}
+
+#[test]
+fn a_batch_landed_with_no_client_table_is_caught_by_run_once() {
+    use consensus_sim::batcher::{BatchModel, BatchMutant, RUN_ONCE};
+    let walk = Walk::<BatchModel>::new()
+        .seeds(SEEDS)
+        .env_prefix(None)
+        .model(|_| BatchModel::build(BatchMutant::NoTable));
+    let failure = try_campaign(&walk, &[]).expect_err("the mutant is caught");
+    assert!(failure.contains(RUN_ONCE), "{failure}");
 }
 
 #[test]

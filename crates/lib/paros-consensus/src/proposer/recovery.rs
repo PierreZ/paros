@@ -4,7 +4,7 @@
 //! out of a won Phase 1: quorum intersection guarantees that a value already
 //! chosen at an unreported slot would have been reported, so an unreported
 //! slot is free and is filled with a
-//! [`Control::Noop`](crate::journal::Control::Noop) (the election gap fill).
+//! [`Command::Noop`](crate::journal::Command::Noop) (the election gap fill).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -101,7 +101,7 @@ pub enum RecoveryStep<V> {
     /// The recovery names a command for this slot: re-propose it (P2c).
     Recovered(V),
     /// Nobody reported the slot: fill it with a
-    /// [`Control::Noop`](crate::journal::Control::Noop).
+    /// [`Command::Noop`](crate::journal::Command::Noop).
     Fill,
     /// The Phase-1 tally could not decide the slot (Case 3: wait): the open
     /// repair probe resolves it, so the pump neither re-proposes nor fills

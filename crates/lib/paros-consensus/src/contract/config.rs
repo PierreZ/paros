@@ -70,14 +70,22 @@ pub struct Config {
     pub proxy_count: usize,
     /// How many **replicas** the bootstrap configuration names (#144,
     /// Compartmentalized Paxos §3.3), each a [`crate::ReplicaNode`] that
-    /// learns the chosen log and serves reads but never votes, executes
-    /// nothing and owns no client reply. **Zero is the plain deployment**,
+    /// learns the chosen log, executes it, serves reads and answers the
+    /// clients of one slot in `replica_count` ([`crate::contract::reply`]),
+    /// but never votes. **Zero is the plain deployment**,
     /// the `None` arm like a zero `proxy_count`. As `proxy_count`: the count
     /// in force is the configuration's
     /// ([`AcceptorConfig::replica_count`]), and the format marker does not
     /// record it (#754).
     #[cfg_attr(feature = "serde", serde(skip))]
     pub replica_count: usize,
+    /// How many **unbatchers** the deployment runs (Compartmentalized Paxos
+    /// §4.2): the stateless roles a replica sends its result batches to, in
+    /// turn ([`crate::contract::reply`]). Zero sends each reply straight to
+    /// its client. Not recorded in the format marker, as `proxy_count`: no
+    /// rule of safety reads it.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    pub unbatcher_count: usize,
     /// The journal this node serves (#184; the core knows no tenant, #1402):
     /// carried for assertions and tracing, never read by a protocol decision
     /// — the driver routes a message to its journal before the core sees it,
@@ -118,6 +126,7 @@ impl Config {
             matchmaker_pool: Vec::new(),
             proxy_count: 0,
             replica_count: 0,
+            unbatcher_count: 0,
             journal,
             writer_mode: WriterMode::Single,
         };
@@ -177,7 +186,8 @@ impl Config {
     }
 
     /// This configuration as the format marker records it (#754 (counts off
-    /// the format marker)): the counts cleared, every other field unchanged.
+    /// the format marker)): the counts cleared (proxies, replicas and
+    /// unbatchers), every other field unchanged.
     /// A store is formatted with it, and a boot compares the marker with the
     /// operator's configuration through it, so a count change never refuses
     /// a restart.
@@ -191,6 +201,7 @@ impl Config {
         let mut recorded = self.clone();
         recorded.proxy_count = 0;
         recorded.replica_count = 0;
+        recorded.unbatcher_count = 0;
         assert!(
             !recorded.has_proxies() && !recorded.has_replicas(),
             "the format marker records no count"

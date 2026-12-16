@@ -2,6 +2,7 @@
 //! enforces "one batch in flight".
 
 use crate::contract::message::{Audience, Message};
+use crate::contract::reply::ResultBatch;
 use crate::contract::write::{AcceptorWrite, WriteOp};
 use crate::journal::JournalId;
 use crate::matchmaker::{GcRequest, MatchRequest, ToMatchmaker};
@@ -164,15 +165,28 @@ impl<'a> Ready<'a> {
         self.node.pending_messages()
     }
 
-    /// The `(slot, ballot, command, outcome)` entries the contiguous chosen
+    /// The result batches this node's replica answers clients with
+    /// (Compartmentalized Paxos §3.3, [`crate::contract::reply`]), **after**
+    /// the batch is durable: each to its unbatcher, or each reply to its
+    /// client when the batch names no unbatcher. Only a leader on a
+    /// deployment with no replica tier answers; a replica tier answers
+    /// through [`crate::ReplicaNode`].
+    #[must_use]
+    pub fn results(&self) -> &[ResultBatch] {
+        self.node.pending_results()
+    }
+
+    /// The `(slot, ballot, command, outcomes)` entries the contiguous chosen
     /// prefix just walked over, **after** they are durable (step 3), in slot
     /// order (no gaps). `ballot` is the ballot of this node's record of the
-    /// slot when the walk applied it; `outcome` is the journal state
-    /// machine's verdict. Both ride with the slot, so a slot a `Truncate`
-    /// compacts later in the same walk still carries them. A #94 duplicate
-    /// surfaces as the `Noop` the walk executed it as. The driver acks the
-    /// clients waiting on these slots and reports them; there is no
-    /// application to hand them to (#186).
+    /// slot when the walk applied it; `outcomes` holds the journal state
+    /// machine's verdict on each request of the slot's batch. Both ride with
+    /// the slot, so a slot a `Truncate` compacts later in the same walk
+    /// still carries them. The driver reports these slots; there is no
+    /// application to hand them to (#186). A request of a client is
+    /// answered from [`Ready::results`]; a request of no client
+    /// ([`ClientId::UNSET`](crate::journal::ClientId::UNSET)) gets no reply,
+    /// and its proposer answers it from the outcome here.
     ///
     /// # Panics
     ///
@@ -287,6 +301,7 @@ impl<'a> Ready<'a> {
         self.writes().is_empty()
             && self.messages().is_empty()
             && self.committed().is_empty()
+            && self.results().is_empty()
             && self.read_states().is_empty()
             && self.recovery_batch().is_none()
             && self.match_requests().is_empty()

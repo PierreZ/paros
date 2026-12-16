@@ -407,15 +407,7 @@ fn a_request_answered_by_entries_closes_the_trim_point_gate() {
     let _ = n.catch_up_request(Slot(0));
     let _ = drain(&mut n);
     let entries: BTreeMap<Slot, (crate::types::Ballot, Command)> = (0..3)
-        .map(|s| {
-            (
-                Slot(s),
-                (
-                    ballot(7, 0),
-                    Command::Control(crate::journal::Control::Noop),
-                ),
-            )
-        })
+        .map(|s| (Slot(s), (ballot(7, 0), crate::journal::Command::Noop)))
         .collect();
     n.step(Message::CatchUpResponse {
         from: NodeId(2),
@@ -447,15 +439,7 @@ fn a_catch_up_page_over_the_bound_is_ignored() {
     use crate::contract::limits::CATCHUP_BATCH;
     let page = |len: usize| -> BTreeMap<Slot, (crate::types::Ballot, Command)> {
         (0..len as u64)
-            .map(|s| {
-                (
-                    Slot(s),
-                    (
-                        ballot(7, 0),
-                        Command::Control(crate::journal::Control::Noop),
-                    ),
-                )
-            })
+            .map(|s| (Slot(s), (ballot(7, 0), crate::journal::Command::Noop)))
             .collect()
     };
     let mut n = follower();

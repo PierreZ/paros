@@ -57,7 +57,7 @@ Case 2:
 > when the new leader's ballot-`b` promise quorum Q1 **unanimously** reports `none` at
 > slot `s`, no value can have been chosen at `s` below `b` (any chosen value's Q2
 > intersects Q1, and every Q1 member has promised `b`). The safe action is **decide
-> `Control::Noop` at slot `s`** — the existing gap fill — and leave every other slot
+> `Command::Noop` at slot `s`** — the existing gap fill — and leave every other slot
 > alone.
 
 Strictly better than Raft's truncate: nothing is discarded, the slot is decided as a

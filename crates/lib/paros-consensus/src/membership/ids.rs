@@ -82,6 +82,43 @@ impl ProxyId {
     }
 }
 
+/// Stable identity of a **replica** of the replica tier (#144,
+/// Compartmentalized Paxos §3.3): a [`crate::ReplicaNode`]. Replicas are
+/// numbered `0..replica_count`, and the replica `slot % replica_count`
+/// answers the clients of the slot's batch ([`ReplicaId::replier_of`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct ReplicaId(pub u64);
+
+impl ReplicaId {
+    /// The replica that answers the clients of `slot` under a tier of
+    /// `replica_count` replicas: `slot % replica_count`. `None` when the
+    /// count is zero: no replica tier, and the leader's colocated replica
+    /// answers.
+    ///
+    /// # Panics
+    ///
+    /// If an assertion on its own postconditions fails: a programmer error.
+    #[must_use]
+    pub fn replier_of(slot: Slot, replica_count: usize) -> Option<Self> {
+        let replica = slot_rank(slot, replica_count).map(Self);
+        assert!(
+            replica.is_some() == (replica_count > 0),
+            "a slot has a replier iff replicas exist"
+        );
+        replica
+    }
+}
+
+/// Stable identity of an **unbatcher** (Compartmentalized Paxos §4.2): a
+/// stateless role that takes a replica's result batch and sends each result
+/// to its client. Unbatchers are numbered `0..unbatcher_count`
+/// ([`crate::Config::unbatcher_count`]), and each replica sends its result
+/// batches to them in turn.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct UnbatcherId(pub u64);
+
 impl Fingerprint for Vec<MatchmakerId> {
     /// The identity a matchmaker set carries through Phase 2: an FNV-1a fold
     /// over the members, in their sorted order. The value a decree chooses is

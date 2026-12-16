@@ -9,8 +9,7 @@
 use std::collections::BTreeSet;
 
 use super::{
-    BTreeMap, Ballot, ColocatedNode, Command, Control, Delegation, Message, NodeId, NodeRole, Slot,
-    WriteOp,
+    BTreeMap, Ballot, ColocatedNode, Command, Delegation, Message, NodeId, NodeRole, Slot, WriteOp,
 };
 use crate::contract::limits::RECOVERY_BATCH;
 use crate::matchmaker::{Bound, RegistrationKind};
@@ -673,8 +672,8 @@ impl ColocatedNode {
             // Case 2's filler is the deployment's to choose: the probe
             // reports "a quorum knows of no value here", and this wiring —
             // the same one that fills an election's undescribed slot — spends
-            // a `Control::Noop` on it.
-            let command = decision.command.unwrap_or(Command::Control(Control::Noop));
+            // a `Command::Noop` on it.
+            let command = decision.command.unwrap_or(Command::Noop);
             // The repair's round is an ordinary Phase-2 round: the proxy of
             // the pair rule runs it on a proxy deployment.
             self.start_accept_round(slot, command, Delegation::Auto);
@@ -820,7 +819,7 @@ impl ColocatedNode {
         // dangerous case *between* them: a slot the old leader accepted alone, while
         // a later slot reached the quorum. It is in neither `chosen` nor
         // `recovered`, and `next_slot` jumped clean over it — so no one would ever
-        // propose it again. `propose`/`propose_control` only allocate `next_slot`,
+        // propose it again. `propose` and `propose_in` only allocate `next_slot`,
         // and a restart recomputes `next_slot` from the accepted log the same way.
         // The hole would be permanent, and it is not a quiet one: the contiguous
         // chosen prefix freezes one below it cluster-wide (`advance_chosen_index`
@@ -829,7 +828,7 @@ impl ColocatedNode {
         // catch-up cannot heal it — every node's prefix is frozen below the hole, so
         // no peer has anything to replay.
         //
-        // Filling it with a [`Control::Noop`] is safe for the ordinary Phase-1
+        // Filling it with a [`Command::Noop`] is safe for the ordinary Phase-1
         // reason. Any value already chosen at that slot was accepted by a quorum,
         // which intersects this promise quorum, so at least one Promise would have
         // reported it (an acceptor that truncated the range Nacks instead of
@@ -951,7 +950,7 @@ impl ColocatedNode {
             processed += 1;
             let planned = match step {
                 RecoveryStep::Recovered(command) => Some((command, false)),
-                RecoveryStep::Fill => Some((Command::Control(Control::Noop), true)),
+                RecoveryStep::Fill => Some((Command::Noop, true)),
                 // A blocked slot (Case 3: wait) is the open repair probe's.
                 RecoveryStep::Blocked => None,
             };

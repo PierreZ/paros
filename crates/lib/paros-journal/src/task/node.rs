@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use moonpool_buggify::hint;
-use paros_consensus::journal::{Command, Control, Entry, Outcome};
+use paros_consensus::journal::{Command, Control, Entry, Op, Outcome, Request};
 use paros_consensus::membership::{AcceptorConfig, QuorumSystem};
 use paros_consensus::node::{OrderResult, ProposeResult, ReconfigureRefusal};
 use paros_consensus::quorum_read::ReadOpen;
@@ -636,7 +636,7 @@ where
             }
             Err(call) => call,
         };
-        let command = match call {
+        let op = match call {
             ClientCall::Read { from, max } => {
                 let token = self.next_read;
                 self.next_read += 1;
@@ -662,17 +662,17 @@ where
                 leader,
                 seq,
                 records,
-            } => Command::Write(Entry {
+            } => Op::Write(Entry {
                 leader,
                 seq,
                 records,
             }),
-            ClientCall::SetLeader { new, old } => Command::Control(Control::SetLeader { new, old }),
+            ClientCall::SetLeader { new, old } => Op::Control(Control::SetLeader { new, old }),
             ClientCall::Truncate {
                 leader,
                 up_to,
                 seen,
-            } => Command::Control(Control::Truncate {
+            } => Op::Control(Control::Truncate {
                 leader,
                 up_to,
                 seen,
@@ -688,10 +688,12 @@ where
             | ClientCall::StepDown { .. }
             | ClientCall::HandOver { .. } => return Ok(()),
         };
-        let proposed = match &command {
-            Command::Write(entry) => self.core.propose(entry.clone()),
-            Command::Control(control) => self.core.propose_control(control.clone()),
-        };
+        // A node proposes each call alone and answers it from its own
+        // walk: the request has no client id, so the client table and the
+        // replies of the replicas pass it by.
+        let request = Request::anonymous(op);
+        let command = Command::single(request.clone());
+        let proposed = self.core.propose(vec![request]);
         match proposed {
             ProposeResult::Accepted(slot) => {
                 let call = self.waiting(reply_to, id);
@@ -773,12 +775,14 @@ where
             for committed in committed {
                 if let Some(proposed) = self.proposed.remove(&committed.slot) {
                     let answer = if committed.command == proposed.command {
-                        if matches!(proposed.command, Command::Write(_))
+                        if matches!(proposed.command.requests()[0].op, Op::Write(_))
                             && proposed.call.members != self.core.acceptors().members()
                         {
                             probe!(reachable, "paros-journal: a write is applied across a move");
                         }
-                        ClientAnswer::Applied(committed.outcome)
+                        let [outcome] = <[Outcome; 1]>::try_from(committed.outcomes)
+                            .unwrap_or_else(|_| unreachable!("a node proposes one request a slot"));
+                        ClientAnswer::Applied(outcome)
                     } else {
                         ClientAnswer::Lost
                     };
@@ -920,9 +924,11 @@ fn mark_outcome(outcome: &Outcome) {
                 "paros-journal: a node answers a call of the wrong mode"
             );
         }
-        // A node answers a call only with the outcome of the command that
-        // it proposed for it, a write or a control, never a noop.
-        Outcome::Noop => {}
+        // A node proposes anonymous requests: the client table never
+        // judges them, so no answer is a repeat or a stale request.
+        Outcome::Repeat(_) | Outcome::Stale => {
+            unreachable!("an anonymous request skips the client table")
+        }
     }
 }
 

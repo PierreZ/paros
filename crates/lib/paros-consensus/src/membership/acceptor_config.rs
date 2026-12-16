@@ -53,9 +53,9 @@ pub struct AcceptorConfig<Id = NodeId> {
     proxies: usize,
     /// How many **replicas** learn this configuration's log beside its
     /// acceptors (#144, Compartmentalized Paxos §3.3). Zero is the plain
-    /// arm. Bound to the ballot like `proxies` (#754). A paros replica is a
-    /// read replica: it executes no command and owns no client reply (the
-    /// `replica_node` module doc).
+    /// arm. Bound to the ballot like `proxies` (#754). The replica `slot %
+    /// replicas` answers the clients of a slot (the `replica_node` module
+    /// doc).
     replicas: usize,
     /// `f`, the failures this configuration is built to survive
     /// (Compartmentalized Paxos §2.3, §3.1, §3.2): a grid has

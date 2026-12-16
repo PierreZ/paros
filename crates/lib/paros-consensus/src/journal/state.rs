@@ -4,19 +4,32 @@
 //! A journal exposes four calls — `Write`, `Read`, `Truncate`, `SetLeader`
 //! (`docs/knowledge/concepts/writer-fence.md`) — and every rule behind them is
 //! judged here, when the replica's contiguous walk reaches the slot that
-//! decided the call, in slot order, on every node alike. The state is four
-//! scalars, [`JournalState`]: the current leader uuid, the hidden term
-//! counter, the next position `next_seq` and the first retained position
-//! `first_seq`. A client sees the [`JournalView`]: the same without the term.
+//! decided the call, in slot order, on every node alike. A slot holds a
+//! batch of requests ([`Command::Batch`](crate::journal::Command::Batch)),
+//! and each one is judged alone, in batch order. The state is four scalars
+//! and a table, [`JournalState`]: the current leader uuid, the hidden term
+//! counter, the next position `next_seq`, the first retained position
+//! `first_seq`, and the client table. A client sees the [`JournalView`]: the
+//! scalars without the term.
 //!
-//! - **`Write(leader_uuid, seq, batch)`** ([`Command::Write`]) is accepted
+//! **The client table first** (Compartmentalized Paxos §3.3, the
+//! frankenpaxos replica's map). A request names its client and its own id
+//! ([`Request`]). The table keeps each client's last executed id and that
+//! request's outcome: the same id again is answered from the table
+//! ([`Outcome::Repeat`]) and runs no second time, and an older id is
+//! dropped ([`Outcome::Stale`]). So a client and a batcher may send a
+//! request again, and the request runs once. A request of no client
+//! ([`ClientId::UNSET`]) skips the table.
+//!
+//! - **`Write(leader_uuid, seq, batch)`** ([`Op::Write`]) is accepted
 //!   iff `leader_uuid` is the current leader and `seq == next_seq`; a batch of
 //!   `n` records then occupies `[seq, seq + n)`. A retry with `seq <
 //!   next_seq` that is *exactly* the write accepted at `seq` — same leader
 //!   uuid, same records — is an idempotent ack ([`Outcome::Duplicate`]);
 //!   anything else below `next_seq` is refused, and below `first_seq` it is
-//!   [`Outcome::Truncated`]. The log is the deduplication table: there is no
-//!   per-client session ledger and nothing to expire.
+//!   [`Outcome::Truncated`]. The log is the deduplication table of a
+//!   single-writer journal: a retry under a new request id is judged
+//!   against it.
 //! - **`SetLeader(new_uuid, old_uuid)`** ([`Control::SetLeader`]) is a pure
 //!   compare-and-set: it wins iff `old_uuid` is the current leader (`None` on
 //!   a journal that never had one), and the term then rises by one. It is
@@ -36,11 +49,11 @@
 //! is created (`docs/knowledge/concepts/writer-fence.md`). The rules above are the
 //! single-writer mode's. A **multi-writer** journal has no leader:
 //!
-//! - **`Write(batch)`** is a [`Command::Write`] under the unset uuid. It is
+//! - **`Write(batch)`** is an [`Op::Write`] under the unset uuid. It is
 //!   accepted whenever it carries records, at `next_seq`, whatever position
 //!   it names: the journal assigns the position at apply. There is no
-//!   expected position and no deduplication, so a retried write may land
-//!   twice (at-least-once).
+//!   expected position: only the client table makes a re-sent write land
+//!   once.
 //! - **`Truncate(up_to_seq, seen)`** is a [`Control::Truncate`] under the unset
 //!   uuid, and anyone may send it. It moves `first_seq` as above.
 //! - **`SetLeader`** is refused.
@@ -72,7 +85,9 @@
 //! own ordering (`first_seq <= next_seq`) and its monotonicity are pinned at
 //! every transition.
 
-use crate::journal::{Command, Control, Entry, LeaderUuid, Seq};
+use std::collections::BTreeMap;
+
+use crate::journal::{ClientId, Control, Entry, LeaderUuid, Op, Request, RequestId, Seq};
 
 /// Who may write a journal (`docs/knowledge/concepts/writer-fence.md`, decided on
 /// 2026-10-04): fixed when the journal is created, and never changed. The
@@ -107,6 +122,23 @@ pub struct JournalState {
     /// The first position a reader may start at: every record below it was
     /// truncated.
     pub first_seq: Seq,
+    /// The **client table** (Compartmentalized Paxos §3.3, the frankenpaxos
+    /// replica's map): for each client, the id of its last executed request
+    /// and that request's outcome. A request with that id again is answered
+    /// from here ([`Outcome::Repeat`]) and runs no second time; an older
+    /// one is [`Outcome::Stale`]. A request of no client
+    /// ([`ClientId::UNSET`]) is not in it. Entries are never dropped.
+    pub clients: BTreeMap<ClientId, Executed>,
+}
+
+/// A client's last executed request: the client table's row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct Executed {
+    /// The request's id.
+    pub id: RequestId,
+    /// Its outcome, the answer to a copy of it.
+    pub outcome: Outcome,
 }
 
 /// What a client learns of a journal's state (#241): the [`JournalState`]
@@ -122,10 +154,11 @@ pub struct JournalView {
     pub first_seq: Seq,
 }
 
-/// What applying one decided slot did to the journal (#204). A driver answers
-/// the call that proposed the slot from it; the refusals carry the view they
-/// were judged against.
+/// What applying one request did to the journal (#204). A replica answers
+/// the request's client from it; the refusals carry the view they were
+/// judged against.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Outcome {
     /// The write was accepted: its records occupy `[seq, seq + count)`.
     Accepted {
@@ -168,8 +201,13 @@ pub enum Outcome {
     /// `SetLeader` on a multi-writer journal. Nothing moved; the view is the
     /// one it was judged against.
     WrongMode(JournalView),
-    /// A `Noop`: nothing moved.
-    Noop,
+    /// The request is the client's last executed one again (a re-sent
+    /// request, or a copy a batcher sent to a second leader): the client
+    /// table's answer, and nothing moved.
+    Repeat(Box<Outcome>),
+    /// The request is older than the client's last executed one: dropped,
+    /// nothing moved, and no answer (the client already moved on).
+    Stale,
 }
 
 impl JournalState {
@@ -183,11 +221,13 @@ impl JournalState {
         }
     }
 
-    /// Apply one decided `command` under the journal's
-    /// `mode`. `accepted_at(seq)` answers "which write was accepted with its first
-    /// record at `seq`?" for a single-writer retry below `next_seq`; it is
-    /// only asked for a position at or above `first_seq`, and never on a
-    /// multi-writer journal.
+    /// Apply one decided `request` under the journal's `mode`: first the
+    /// client table (a copy of the client's last request is answered from
+    /// it, an older one is dropped), then the journal's own judgement of the
+    /// request's op. `accepted_at(seq)` answers "which write was accepted
+    /// with its first record at `seq`?" for a single-writer retry below
+    /// `next_seq`; it is only asked for a position at or above `first_seq`,
+    /// and never on a multi-writer journal.
     ///
     /// # Panics
     ///
@@ -196,7 +236,7 @@ impl JournalState {
     pub(crate) fn apply<'a>(
         &mut self,
         mode: WriterMode,
-        command: &Command,
+        request: &Request,
         accepted_at: impl Fn(Seq) -> Option<&'a Entry>,
     ) -> Outcome {
         self.assert_invariants();
@@ -207,9 +247,39 @@ impl JournalState {
             );
         }
         let before = self.clone();
-        let outcome = self.judge(mode, command, accepted_at);
+        if let Some(seen) = self.clients.get(&request.client) {
+            assert!(request.client.is_set(), "the table holds no unset client");
+            if request.id < seen.id {
+                probe!(
+                    reachable,
+                    "journal: an older request of a client is dropped"
+                );
+                return Outcome::Stale;
+            }
+            if request.id == seen.id {
+                probe!(
+                    reachable,
+                    "journal: a client's last request is answered from the table"
+                );
+                return Outcome::Repeat(Box::new(seen.outcome.clone()));
+            }
+        }
+        let outcome = self.judge(mode, &request.op, accepted_at);
         self.assert_mode(mode, &outcome);
         self.assert_transition(&before, &outcome);
+        if request.client.is_set() {
+            self.clients.insert(
+                request.client,
+                Executed {
+                    id: request.id,
+                    outcome: outcome.clone(),
+                },
+            );
+        }
+        assert!(
+            self.clients.len() >= before.clients.len(),
+            "the client table never drops a client"
+        );
         self.assert_invariants();
         outcome
     }
@@ -287,18 +357,22 @@ impl JournalState {
                 "a journal's leader changes only with its term"
             );
         }
-        // Negative space, per outcome: a refusal, a duplicate and a `Noop`
-        // move nothing; each accepted transition moves exactly its own
-        // scalars.
+        // Negative space, per outcome: a refusal and a duplicate move
+        // nothing; each accepted transition moves exactly its own scalars.
         match outcome {
             Outcome::Refused(_)
             | Outcome::Truncated(_)
             | Outcome::LeaderRefused(_)
             | Outcome::TruncateRefused(_)
             | Outcome::WrongMode(_)
-            | Outcome::Duplicate { .. }
-            | Outcome::Noop => {
-                assert!(*self == *before, "a refused or no-op command moves nothing");
+            | Outcome::Duplicate { .. } => {
+                assert!(
+                    self.view() == before.view() && self.term == before.term,
+                    "a refused or repeated command moves nothing"
+                );
+            }
+            Outcome::Repeat(_) | Outcome::Stale => {
+                unreachable!("the client table answers before the journal judges")
             }
             Outcome::Accepted { seq, count } => {
                 assert!(
@@ -370,37 +444,36 @@ impl JournalState {
     fn judge<'a>(
         &mut self,
         mode: WriterMode,
-        command: &Command,
+        op: &Op,
         accepted_at: impl Fn(Seq) -> Option<&'a Entry>,
     ) -> Outcome {
-        match (mode, command) {
-            (_, Command::Control(Control::Noop)) => Outcome::Noop,
-            (WriterMode::Single, Command::Write(entry)) if !entry.leader.is_set() => {
+        match (mode, op) {
+            (WriterMode::Single, Op::Write(entry)) if !entry.leader.is_set() => {
                 Outcome::WrongMode(self.view())
             }
-            (WriterMode::Single, Command::Control(Control::Truncate { leader, .. }))
+            (WriterMode::Single, Op::Control(Control::Truncate { leader, .. }))
                 if !leader.is_set() =>
             {
                 Outcome::WrongMode(self.view())
             }
-            (WriterMode::Single, Command::Write(entry)) => self.apply_write(entry, accepted_at),
-            (WriterMode::Single, Command::Control(Control::SetLeader { new, old })) => {
+            (WriterMode::Single, Op::Write(entry)) => self.apply_write(entry, accepted_at),
+            (WriterMode::Single, Op::Control(Control::SetLeader { new, old })) => {
                 self.apply_set_leader(*new, *old)
             }
             (
                 WriterMode::Single,
-                Command::Control(Control::Truncate {
+                Op::Control(Control::Truncate {
                     leader,
                     up_to,
                     seen,
                 }),
             ) => self.apply_truncate(*leader, *up_to, *seen),
-            (WriterMode::Multi, Command::Write(entry)) if !entry.leader.is_set() => {
+            (WriterMode::Multi, Op::Write(entry)) if !entry.leader.is_set() => {
                 self.apply_append(entry)
             }
             (
                 WriterMode::Multi,
-                Command::Control(Control::Truncate {
+                Op::Control(Control::Truncate {
                     leader,
                     up_to,
                     seen,
@@ -408,8 +481,7 @@ impl JournalState {
             ) if !leader.is_set() => self.trim(*up_to, *seen),
             (
                 WriterMode::Multi,
-                Command::Write(_)
-                | Command::Control(Control::Truncate { .. } | Control::SetLeader { .. }),
+                Op::Write(_) | Op::Control(Control::Truncate { .. } | Control::SetLeader { .. }),
             ) => Outcome::WrongMode(self.view()),
         }
     }

@@ -11,7 +11,7 @@
 //! is read off a real `WriteOp`, `Message`, committed slot or `ReadState`.
 
 use paros_consensus::contract::AcceptorWrite;
-use paros_consensus::journal::{Entry, Seq};
+use paros_consensus::journal::{Entry, Op, Request, Seq};
 use paros_consensus::membership::QuorumSystem;
 use paros_consensus::node::ProposeResult;
 use paros_consensus::quorum_read::ReadState;
@@ -272,7 +272,8 @@ impl ReadyLab {
                     seq: Seq(self.next_seq),
                     records: vec![Value::from(text.trim().as_bytes().to_vec())],
                 };
-                let answer = match self.nodes[n].propose(entry) {
+                let request = Request::anonymous(Op::Write(entry));
+                let answer = match self.nodes[n].propose(vec![request]) {
                     ProposeResult::Accepted(slot) => {
                         self.next_seq += 1;
                         format!("Accepted(slot {})", slot.0)
@@ -381,7 +382,7 @@ impl ReadyLab {
                     c.slot.0,
                     show_command(&c.command),
                     show_ballot(c.ballot),
-                    c.outcome
+                    outcomes_text(&c.outcomes)
                 )
             })
             .collect();
@@ -514,6 +515,16 @@ fn read_text(state: &ReadState) -> String {
 #[cfg(test)]
 fn chosen_text(view: &LabView, node: usize) -> u64 {
     view.nodes[node].chosen
+}
+
+/// The verdicts of an applied slot: the one verdict of a slot of one
+/// request, `Noop` for the gap-fill no-op (it has none), else the list.
+fn outcomes_text(outcomes: &[paros_consensus::journal::Outcome]) -> String {
+    match outcomes {
+        [] => "Noop".to_string(),
+        [outcome] => format!("{outcome:?}"),
+        outcomes => format!("{outcomes:?}"),
+    }
 }
 
 #[cfg(test)]

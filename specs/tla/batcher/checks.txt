@@ -3,8 +3,8 @@
 #             violation  TLC must find that the invariant of the file is false
 #   where:    ci         scripts/check-tla.sh runs it (CI's `tla` workflow)
 #             long       only `scripts/check-tla.sh --all` runs it
-# Each write of a landed batch is answered with its own records, and a batch
-# keeps the push order of its lane.
+# Each write of a landed batch is answered with its own records, the
+# client table runs it once, and a batch keeps the push order of its lane.
 batch         pass       ci
 two_journals  pass       ci
 # A lane batch fits the limits and holds no write that goes alone, and a
@@ -13,6 +13,9 @@ limits        pass       ci
 # Controls: a flush in any order, and an unbatcher that reads the lane now.
 order_any     violation  ci
 scatter_lane  violation  ci
+# Control: a replica with no client table runs a write that lands twice
+# two times.
+table_none    violation  ci
 # Reachability: an answer, a batch of two writes, a batch that lands twice.
 reach         violation  ci
 reach_two     violation  ci

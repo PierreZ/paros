@@ -20,6 +20,11 @@ const COMMON: &[&str] = &[
     reach::WRITE_AFTER_GAP,
     reach::DUPLICATE,
     reach::FENCED,
+    reach::BATCH,
+    reach::RESENT,
+    reach::REPEAT,
+    reach::STALE,
+    reach::REPLIED,
 ];
 
 /// Walk `flavor` over its seeds, each with the flavor's chaos steps; every
@@ -74,6 +79,13 @@ fn batcher() {
     let walk = Walk::<BatchModel>::new().seeds(SEEDS);
     campaign(
         &walk,
-        &[batch::MERGED, batch::SCATTERED, batch::ALONE, batch::TWICE],
+        &[
+            batch::MERGED,
+            batch::SCATTERED,
+            batch::ALONE,
+            batch::TWICE,
+            batch::RESENT,
+            batch::EMPTY_MERGED,
+        ],
     );
 }

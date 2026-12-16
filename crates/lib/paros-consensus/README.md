@@ -26,8 +26,8 @@ paros is a learning project. It is not for production. Releases go to crates.io 
 
 ## The driver loop
 
-Give the node an input (`step` for a peer message, `tick` for time, `propose` or
-`propose_control` for a client call). Then drain its batch:
+Give the node an input (`step` for a peer message, `tick` for time, `propose` for a batch of
+client requests). Then drain its batch:
 
 ```rust
 if node.needs_election_timeout() {
@@ -45,8 +45,10 @@ loop {
             send(to, message.clone());
         }
     }
-    for committed in ready.committed() {
-        answer_the_client(committed.slot, &committed.outcome); // 3. learn what is chosen
+    for batch in ready.results() {                 // 3. the replica of a slot answers
+        for reply in Unbatcher::scatter(batch.clone()) {  //    its clients
+            answer_the_client(reply);
+        }
     }
     ready.advance();                               // 4. release the batch
     node.advance_recovery();

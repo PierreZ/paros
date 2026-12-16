@@ -2,6 +2,7 @@
 
 use super::ReplicaNode;
 use crate::contract::message::{Audience, Message};
+use crate::contract::reply::ResultBatch;
 use crate::contract::write::WriteOp;
 use crate::quorum_read::ReadState;
 use crate::replica::Committed;
@@ -84,7 +85,27 @@ impl ReplicaReady<'_> {
         reads
     }
 
-    /// The `(slot, ballot, command, outcome)` entries the prefix just
+    /// The result batches this replica answers clients with
+    /// (Compartmentalized Paxos §3.3, [`crate::contract::reply`]): one for
+    /// each applied slot whose replier it is, after the writes are durable.
+    /// Each goes to its unbatcher, or each reply to its client when the
+    /// batch names no unbatcher.
+    ///
+    /// # Panics
+    ///
+    /// If an assertion on its own invariants fails: a programmer error,
+    /// never an operating condition.
+    #[must_use]
+    pub fn results(&self) -> &[ResultBatch] {
+        let results = &self.node.pending_results;
+        assert!(
+            results.iter().all(|batch| !batch.replies.is_empty()),
+            "a result batch answers a client"
+        );
+        results
+    }
+
+    /// The `(slot, ballot, command, outcomes)` entries the prefix just
     /// walked over, in contiguous slot order, after the writes are durable —
     /// the node's [`crate::Ready::committed`] contract. `ballot` is the one
     /// this replica's learned record holds.
@@ -116,6 +137,7 @@ impl ReplicaReady<'_> {
             && self.messages().is_empty()
             && self.read_states().is_empty()
             && self.committed().is_empty()
+            && self.results().is_empty()
     }
 
     /// Acknowledge the batch: clears every bucket and releases the borrow.

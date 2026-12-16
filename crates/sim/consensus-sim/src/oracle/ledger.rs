@@ -36,10 +36,15 @@
 //!    ballot; the acceptors' own check (an accept at or below a recorded
 //!    ballot carries the recorded command) is a second line that a vote on
 //!    a fresh acceptor does not have.
+//! 8. **A reply gives the outcome the request ran to** ([`REPLY_RAN`]):
+//!    every reply answers a request of a chosen slot with the outcome the
+//!    journal rules gave that request when it ran; a copy of it gets that
+//!    same outcome.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use paros_consensus::journal::{Command, JournalView, Outcome, command_fingerprint};
+use paros_consensus::contract::Reply;
+use paros_consensus::journal::{Command, JournalState, JournalView, Outcome, command_fingerprint};
 use paros_consensus::{Ballot, NodeId, Slot};
 
 pub use super::journal::JOURNAL_FOLD;
@@ -58,6 +63,8 @@ pub const LEARNED_CHOSEN: &str = "a learned value is the chosen value";
 pub const PREFIX_SHRINKS: &str = "the durable chosen prefix never shrinks";
 /// Oracle 7.
 pub const ONE_PROPOSAL: &str = "a ballot proposes one command per slot";
+/// Oracle 8.
+pub const REPLY_RAN: &str = "a reply gives a request the outcome it got when it ran";
 
 /// The durable facts of one run.
 #[derive(Debug)]
@@ -278,19 +285,20 @@ impl Ledger {
         );
     }
 
-    /// Oracles 4 and 5: `who` applied `command` at `slot` with `outcome`.
-    /// Returns the journal's view before the slot, as the rules fold it.
+    /// Oracles 4 and 5: `who` applied `command` at `slot` with `outcomes`,
+    /// one for each request. Returns the journal's view before the slot, as
+    /// the rules fold it.
     ///
     /// # Panics
     ///
-    /// If the value was not chosen, or the outcome is not the one the
+    /// If the value was not chosen, or the outcomes are not the ones the
     /// journal rules give the chosen log at `slot`.
     pub fn applied(
         &mut self,
         who: &str,
         slot: Slot,
         command: &Command,
-        outcome: &Outcome,
+        outcomes: &[Outcome],
     ) -> JournalView {
         self.learned(who, slot, command);
         let (chosen, commands) = (&self.chosen, &self.commands);
@@ -298,33 +306,101 @@ impl Ledger {
             chosen.get(&s).and_then(|(_, print)| commands.get(print))
         });
         assert!(
-            expected == outcome,
-            "{JOURNAL_FOLD}: {who} folded slot {} ({command:?}) to {outcome:?}, the rules give {expected:?} over {before:?}",
+            expected == outcomes,
+            "{JOURNAL_FOLD}: {who} folded slot {} ({command:?}) to {outcomes:?}, the rules give {expected:?} over {before:?}",
             slot.0,
         );
         *before
     }
 
-    /// Oracle 5 at a trim-point jump: `who` wrote `state` as the journal
-    /// state before `point`. It is the view that the rules give the chosen
-    /// log below `point`, so a jump never carries a state that no fold of
-    /// the slots it skips gives.
+    /// Oracle 8: `who` sent `reply`. Its slot was chosen with the request
+    /// in it, and the reply carries the outcome the request got when it
+    /// ran, as the rules fold the chosen log: a copy of the request gets
+    /// that same outcome, never a run of its own.
     ///
     /// # Panics
     ///
-    /// If a slot below `point` was never chosen, or the view of `state` is
-    /// not the one the rules give.
-    pub fn jumped(&mut self, who: &str, point: Slot, state: JournalView) {
+    /// If the slot was not chosen with the request, or the request came
+    /// stale there (a stale request gets no reply), or it never ran, or
+    /// ran to another outcome.
+    pub fn replied(&mut self, who: &str, reply: &Reply) {
+        let holds = self
+            .chosen
+            .get(&reply.slot)
+            .and_then(|(_, print)| self.commands.get(print))
+            .is_some_and(|command| {
+                command
+                    .requests()
+                    .iter()
+                    .any(|r| r.client == reply.client && r.id == reply.id)
+            });
+        assert!(
+            holds,
+            "{REPLY_RAN}: {who} answered request {:?} of client {:?} from slot {}, which was not chosen with it",
+            reply.id, reply.client, reply.slot.0,
+        );
+        let (chosen, commands) = (&self.chosen, &self.commands);
+        let (_, outcomes) = self.journal.judge(reply.slot, |s| {
+            chosen.get(&s).and_then(|(_, print)| commands.get(print))
+        });
+        let requests = chosen
+            .get(&reply.slot)
+            .and_then(|(_, print)| commands.get(print))
+            .map_or(&[][..], Command::requests);
+        // A slot may hold copies of one request: one copy that did not come
+        // stale is answered.
+        let answered = requests
+            .iter()
+            .zip(outcomes)
+            .any(|(r, o)| r.client == reply.client && r.id == reply.id && *o != Outcome::Stale);
+        assert!(
+            answered,
+            "{REPLY_RAN}: {who} answered request {:?} of client {:?} from slot {}, where it came stale",
+            reply.id, reply.client, reply.slot.0,
+        );
+        let ran = self.journal.ran(reply.client, reply.id);
+        assert!(
+            ran == Some(&reply.outcome),
+            "{REPLY_RAN}: {who} answered request {:?} of client {:?} with {:?}, it ran to {ran:?}",
+            reply.id,
+            reply.client,
+            reply.outcome,
+        );
+    }
+
+    /// Oracle 5 at a trim-point jump: `who` wrote `state` as the journal
+    /// state before `point`. Its view and its client table are the ones
+    /// that the rules give the chosen log below `point`, so a jump never
+    /// carries a state that no fold of the slots it skips gives, and a
+    /// copy of a request that ran below the point still gets its first
+    /// outcome.
+    ///
+    /// # Panics
+    ///
+    /// If a slot below `point` was never chosen, or the view or the client
+    /// table of `state` is not the one the rules give.
+    pub fn jumped(&mut self, who: &str, point: Slot, state: &JournalState) {
         let Some(last) = point.0.checked_sub(1) else {
             return;
         };
         let (chosen, commands) = (&self.chosen, &self.commands);
-        let expected = self.journal.view_after(Slot(last), |s| {
-            chosen.get(&s).and_then(|(_, print)| commands.get(print))
-        });
+        let lookup = |s| chosen.get(&s).and_then(|(_, print)| commands.get(print));
+        let expected = self.journal.view_after(Slot(last), lookup);
         assert!(
-            expected == state,
-            "{JOURNAL_FOLD}: {who} jumped to slot {} with {state:?}, the rules give {expected:?}",
+            expected == state.view(),
+            "{JOURNAL_FOLD}: {who} jumped to slot {} with {:?}, the rules give {expected:?}",
+            point.0,
+            state.view(),
+        );
+        let table = self.journal.table_after(Slot(last), lookup);
+        let carried: BTreeMap<_, _> = state
+            .clients
+            .iter()
+            .map(|(client, row)| (*client, (row.id, row.outcome.clone())))
+            .collect();
+        assert!(
+            table == carried,
+            "{JOURNAL_FOLD}: {who} jumped to slot {} with the client table {carried:?}, the rules give {table:?}",
             point.0,
         );
     }
@@ -389,7 +465,7 @@ impl Ledger {
 #[cfg(test)]
 mod tests {
     use paros_consensus::Value;
-    use paros_consensus::journal::{Entry, LeaderUuid, Seq};
+    use paros_consensus::journal::{ClientId, Entry, LeaderUuid, Op, Request, RequestId, Seq};
     use paros_consensus::membership::QuorumSystem;
 
     use super::*;
@@ -400,10 +476,14 @@ mod tests {
     }
 
     fn write(byte: u8) -> Command {
-        Command::Write(Entry {
-            leader: LeaderUuid(1),
-            seq: Seq(0),
-            records: vec![Value::from(vec![byte])],
+        Command::single(Request {
+            client: ClientId(7),
+            id: RequestId(u64::from(byte)),
+            op: Op::Write(Entry {
+                leader: LeaderUuid(1),
+                seq: Seq(0),
+                records: vec![Value::from(vec![byte])],
+            }),
         })
     }
 
@@ -495,14 +575,38 @@ mod tests {
             ledger.voted(NodeId(node), Slot(0), ballot(1, 0), &write(1));
         }
         // No leader yet: the write is refused, on every party.
-        let refused = Outcome::Refused(JournalView::default());
+        let refused = [Outcome::Refused(JournalView::default())];
         ledger.applied("node 0", Slot(0), &write(1), &refused);
         ledger.applied("node 1", Slot(0), &write(1), &refused);
-        let other = Outcome::Truncated(JournalView::default());
+        let other = [Outcome::Truncated(JournalView::default())];
         let message = panics(|| {
             ledger.applied("node 2", Slot(0), &write(1), &other);
         });
         assert!(message.contains(JOURNAL_FOLD), "{message}");
+    }
+
+    #[test]
+    fn a_reply_carries_the_outcome_its_request_ran_to() {
+        let mut ledger = ledger();
+        for node in [0, 1] {
+            ledger.voted(NodeId(node), Slot(0), ballot(1, 0), &write(1));
+        }
+        let refused = Outcome::Refused(JournalView::default());
+        ledger.applied("node 0", Slot(0), &write(1), std::slice::from_ref(&refused));
+        let reply = |id, slot, outcome| Reply {
+            client: ClientId(7),
+            id: RequestId(id),
+            slot: Slot(slot),
+            outcome,
+        };
+        ledger.replied("node 0", &reply(1, 0, refused.clone()));
+        let other = Outcome::Truncated(JournalView::default());
+        let message = panics(|| ledger.replied("node 0", &reply(1, 0, other)));
+        assert!(message.contains(REPLY_RAN), "{message}");
+        let message = panics(|| ledger.replied("node 0", &reply(2, 0, refused.clone())));
+        assert!(message.contains(REPLY_RAN), "{message}");
+        let message = panics(|| ledger.replied("node 0", &reply(1, 1, refused)));
+        assert!(message.contains(REPLY_RAN), "{message}");
     }
 
     #[test]

@@ -3,7 +3,7 @@ use crate::contract::config::Config;
 use crate::contract::storage::Storage;
 use crate::contract::write::{AcceptorWrite, WriteOp};
 use crate::journal::state::JournalState;
-use crate::journal::{Command, Control, JournalId};
+use crate::journal::{Command, JournalId};
 use crate::types::{Ballot, NodeId, Slot};
 
 fn store(slots: u64) -> MemStorage {
@@ -18,7 +18,7 @@ fn store(slots: u64) -> MemStorage {
             WriteOp::Acceptor(AcceptorWrite::AppendAccepted {
                 slot: Slot(slot),
                 ballot,
-                value: Command::Control(Control::Noop),
+                value: Command::Noop,
             })
         })
         .collect();
@@ -83,7 +83,7 @@ fn a_write_at_a_rotted_slot_heals_it() {
     disk.apply(&[WriteOp::Acceptor(AcceptorWrite::AppendAccepted {
         slot: Slot(1),
         ballot: rotted,
-        value: Command::Control(Control::Noop),
+        value: Command::Noop,
     })]);
     assert!(
         disk.faulty_entries().is_empty(),

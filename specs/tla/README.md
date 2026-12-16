@@ -142,8 +142,11 @@ no checked model takes. The trace specs today are:
   each answer holds its own records and that a batch keeps push order. `limits` (ci) adds
   `BatchFits` (a batch holds a write; a lane batch fits the limits and holds no write that goes
   alone) and `SendOrder` (the batches of a journal leave in the order the batcher got their
-  writes: a write that goes alone flushes its lane first), on an empty write and writes that
-  pass one limit each together.
+  writes: a write that goes alone flushes its lane first), on a write of two bytes that goes
+  alone and writes that pass one limit each together. Each write is a request of its writer;
+  the replica runs it through the client table (constant `Table`), and `RunOnce` checks that a
+  write that lands twice runs once (control `table_none`). An empty write is refused at the
+  position it would take.
 `proxy-leader/` stays as the design model of its rules, with its liveness checks; `node/` has
 the same safety rules as constants, each with its control in `node/checks.txt` (#1343 (merge
 proxy and handoff into the node model)).
@@ -1552,7 +1555,7 @@ reported a vote), or, above the new frontier, it is free again. The model has:
 
 - **The batcher** (`Batcher`): one lane of one multi-writer journal. A writer pushes a write
   while the lane fits the batcher's record limit, and the lane flushes as one batch at any time
-  (`flush_records`, the tick). A batch is one unfenced `Write` to the leader, and the transport
+  (`flush_requests`, the tick). A batch is one slot of unfenced writes to the leader, and the transport
   delivers a request at most one time (with `Copies`, a few more times).
 - **The edge refusal**: the leader refuses a merged batch over its record limit (`TooLarge`)
   before it allocates a slot. The batcher lowers its limit (`lower_limits`) and sends each write
@@ -1663,7 +1666,9 @@ The traces of the controls:
 - `resend_ambiguous`: the batcher sends `w1` alone, and the batch times out before the leader
   receives it. The batcher sends it again. The leader allocates slots 0 and 1 to the two copies,
   both are chosen, and the replica gives `w1` the ranges `[0, 1)` and `[1, 2)`. This is the
-  at-least-once of §2.4: only a writer may send an ambiguous write again, never the batcher.
+  at-least-once of §2.4: only a writer may send an ambiguous write again, never the batcher. A
+  `NotLeader` refusal is not ambiguous: the batcher sends a refused batch to the new leader
+  (`batcher/`).
 - `walk_skip`: `w1` and `w2` go in two batches, to slots 0 and 1. Both are chosen, and the leader
   answers `w2` with `[1, 3)`. The replica learns slot 1 only and folds it first: `w2` gets
   `[0, 2)` at the replica, which is not its answer.
@@ -1685,7 +1690,9 @@ The traces of the controls:
 - `copies_onerange`: the transport delivers the batch of `w1` two times, and each copy gets a slot.
   This is the at-least-once of a multi-writer journal (§2.4). A single writer is exactly-once
   because the fold judges its `expected_seq` (`multi-writer/`, which left the tree with the journal
-  of design A).
+  of design A). The model's writes name no client, as paros-journal sends them: a request that
+  names its client runs once, as the client table answers a copy with the first outcome
+  (`batcher/`, `Table = "client"`).
 
 What the model does not find: no rule of the code is refuted, and no design decision is in
 question. The rule for held answers (#1232) is the decision of 2026-11-20 (`Unknown`, resolved

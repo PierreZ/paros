@@ -9,7 +9,7 @@ use super::*;
 const SUFFIX_LEN: u64 = 2 * PROMISE_BATCH as u64 + 2;
 
 fn command(slot: u64) -> Command {
-    Command::Write(Entry {
+    crate::test_support::write_command(Entry {
         leader: LeaderUuid(7),
         seq: Seq(slot),
         records: vec![Value::from(slot.to_le_bytes().to_vec())],
@@ -165,7 +165,7 @@ fn gap_fill_releases_the_chosen_prefix_in_bounded_chunks() {
     let _ = take_ready(&mut gapped);
     gapped.step(promise(1, gap_ballot));
     let _ = take_ready(&mut gapped);
-    let noop = Command::Control(Control::Noop);
+    let noop = Command::Noop;
     gapped.step(accepted(1, gap_ballot, 0, command_fingerprint(&noop)));
     let mut prefix_pages = 0_usize;
     loop {
@@ -195,14 +195,14 @@ fn accepted_fingerprints_include_identity() {
     let (mut proposer, proposal_ballot) = candidate(0);
     proposer.step(promise(1, proposal_ballot));
     let _ = take_ready(&mut proposer);
-    let ProposeResult::Accepted(slot) = proposer.propose(Entry {
+    let ProposeResult::Accepted(slot) = proposer.propose_entry(Entry {
         leader: LeaderUuid(9),
         seq: Seq(1),
         records: vec![Value::from(vec![1, 2, 3])],
     }) else {
         panic!("leader rejected the proposal");
     };
-    let admitted = Command::Write(Entry {
+    let admitted = crate::test_support::write_command(Entry {
         leader: LeaderUuid(9),
         seq: Seq(1),
         records: vec![Value::from(vec![1, 2, 3])],

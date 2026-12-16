@@ -51,8 +51,11 @@ impl Tracer {
         }
     }
 
-    /// `fold`: a party applied `slot` with `outcome`. The first party to
-    /// apply a slot records its fold; a later one must fold it the same.
+    /// `fold`: a party applied `slot` with `outcomes`, one for each request
+    /// of its batch. The first party to apply a slot records its fold; a
+    /// later one must fold it the same. A slot's high mark is the end of
+    /// the last write that ran in it, and its first position the one its
+    /// last truncate that ran left: a repeat of a request runs nothing.
     ///
     /// # Panics
     ///
@@ -61,15 +64,18 @@ impl Tracer {
     pub(in crate::cluster) fn fold(
         &mut self,
         slot: Slot,
-        outcome: &Outcome,
+        outcomes: &[Outcome],
     ) -> Option<ClusterEvent> {
         let index = usize::try_from(slot.0).expect("a slot");
         let before = self.folds.last().map_or(0, |(_, first)| *first);
-        let (high, first) = match outcome {
-            Outcome::Accepted { seq, count } => (seq.0 + count, before),
-            Outcome::Trimmed(view) => (0, view.first_seq.0),
-            _ => (0, before),
-        };
+        let (mut high, mut first) = (0, before);
+        for outcome in outcomes {
+            match outcome {
+                Outcome::Accepted { seq, count } => high = high.max(seq.0 + count),
+                Outcome::Trimmed(view) => first = first.max(view.first_seq.0),
+                _ => {}
+            }
+        }
         if let Some(folded) = self.folds.get(index) {
             // Two parties that fold one slot two ways break the journal
             // rules: the tracer sees it before the ledger when the second

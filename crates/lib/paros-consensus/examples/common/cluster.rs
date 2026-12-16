@@ -19,13 +19,15 @@
 
 use std::collections::{BTreeMap, VecDeque};
 
-use paros_consensus::contract::{Audience, MemStorage, Party};
-use paros_consensus::journal::{Command, Control, Entry, LeaderUuid, Outcome, Seq};
+use paros_consensus::contract::{Audience, MemStorage, Party, ResultBatch};
+use paros_consensus::journal::{
+    ClientId, Command, Control, Entry, LeaderUuid, Op, Outcome, Request, RequestId, Seq,
+};
 use paros_consensus::matchmaker::{
     FromMatchmaker, MatchmakerConfig, MemRegistry, ReconfigureReply, ReconfigureRequest,
     ToMatchmaker,
 };
-use paros_consensus::membership::{MatchmakerId, ProxyId};
+use paros_consensus::membership::{MatchmakerId, ProxyId, ReplicaId};
 use paros_consensus::node::ProposeResult;
 use paros_consensus::quorum_read::ReadState;
 use paros_consensus::replica::LogRead;
@@ -86,7 +88,13 @@ pub struct Cluster {
     wire: VecDeque<Packet>,
     /// What each node and each replica learned, in slot order: the
     /// `committed` bucket of each of its batches.
-    learned: BTreeMap<NodeId, Vec<(Slot, Command, Outcome)>>,
+    learned: BTreeMap<NodeId, Vec<(Slot, Command, Vec<Outcome>)>>,
+    /// The result batches each node and each replica answered clients
+    /// with ([`ReplicaNode`] `slot % replicas`, or the leader with no
+    /// replica tier).
+    answered: BTreeMap<NodeId, Vec<ResultBatch>>,
+    /// The id of the next request of the toy cluster's one client.
+    next_request: u64,
     /// The quorum reads each node served: the `read_states` bucket.
     reads: BTreeMap<NodeId, Vec<ReadState>>,
     /// The peer messages that reached a running process since the last
@@ -115,6 +123,8 @@ impl Cluster {
             registries: BTreeMap::new(),
             wire: VecDeque::new(),
             learned: BTreeMap::new(),
+            answered: BTreeMap::new(),
+            next_request: 0,
             reads: BTreeMap::new(),
             delivered: Delivered::new(),
             received: BTreeMap::new(),
@@ -154,7 +164,8 @@ impl Cluster {
                 ..self.deployment.clone()
             };
             let disk = MemStorage::new(config);
-            let replica = ReplicaNode::new(&disk, Limits::DEFAULT);
+            let place = ReplicaId(self.replicas.len() as u64);
+            let replica = ReplicaNode::new(place, &disk, Limits::DEFAULT);
             assert!(self.disks.insert(id, disk).is_none(), "a new process id");
             self.replicas.insert(id, replica);
         }
@@ -251,8 +262,12 @@ impl Cluster {
                 ready
                     .committed()
                     .iter()
-                    .map(|c| (c.slot, c.command.clone(), c.outcome.clone())),
+                    .map(|c| (c.slot, c.command.clone(), c.outcomes.clone())),
             );
+            self.answered
+                .entry(id)
+                .or_default()
+                .extend_from_slice(ready.results());
             // 4. Answer the reads that this batch can serve.
             self.reads
                 .entry(id)
@@ -292,8 +307,12 @@ impl Cluster {
                 ready
                     .committed()
                     .iter()
-                    .map(|c| (c.slot, c.command.clone(), c.outcome.clone())),
+                    .map(|c| (c.slot, c.command.clone(), c.outcomes.clone())),
             );
+            self.answered
+                .entry(id)
+                .or_default()
+                .extend_from_slice(ready.results());
             ready.advance();
             replica.advance_recovery();
         }
@@ -550,7 +569,8 @@ impl Cluster {
     /// Propose `control` on the leader `id` and deliver until the cluster is
     /// quiet. Returns the slot.
     pub fn control(&mut self, id: NodeId, control: Control) -> Slot {
-        let ProposeResult::Accepted(slot) = self.node(id).propose_control(control) else {
+        let request = self.request(Op::Control(control));
+        let ProposeResult::Accepted(slot) = self.node(id).propose(vec![request]) else {
             panic!("node {id} is the leader");
         };
         self.settle();
@@ -566,7 +586,8 @@ impl Cluster {
             seq: Seq(seq),
             records: vec![Value::from(text.as_bytes().to_vec())],
         };
-        let ProposeResult::Accepted(slot) = self.node(id).propose(entry) else {
+        let request = self.request(Op::Write(entry));
+        let ProposeResult::Accepted(slot) = self.node(id).propose(vec![request]) else {
             panic!("node {id} is the leader");
         };
         slot
@@ -579,14 +600,37 @@ impl Cluster {
         slot
     }
 
+    /// The next request of the toy cluster's one client: a fresh id each
+    /// time, so a request sent again is a new request (the journal's own
+    /// log answers a single writer's retry).
+    fn request(&mut self, op: Op) -> Request {
+        self.next_request += 1;
+        Request {
+            client: ClientId(1),
+            id: RequestId(self.next_request),
+            op,
+        }
+    }
+
     /// What node or replica `id` learned at `slot`: the verdict of the
-    /// journal state machine, from the `committed` bucket.
+    /// journal state machine on the slot's one request, from the
+    /// `committed` bucket.
     pub fn outcome(&self, id: NodeId, slot: Slot) -> Option<&Outcome> {
         self.learned
             .get(&id)?
             .iter()
             .find(|(s, _, _)| *s == slot)
-            .map(|(_, _, outcome)| outcome)
+            .and_then(|(_, _, outcomes)| outcomes.first())
+    }
+
+    /// The processes that answered the client of `slot`, from the
+    /// `results` bucket.
+    pub fn answered(&self, slot: Slot) -> Vec<NodeId> {
+        self.answered
+            .iter()
+            .filter(|(_, batches)| batches.iter().any(|batch| batch.slot == slot))
+            .map(|(id, _)| *id)
+            .collect()
     }
 
     /// The journal as node `id` serves it to a reader: each record from

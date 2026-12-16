@@ -46,7 +46,7 @@ impl ColocatedNode {
     /// requires a leader to *stay* one. The slots the resigning leader was still
     /// re-proposing are simply undecided; the next leader recovers them from its
     /// promise quorum, or fills the ones the quorum never saw with a
-    /// [`crate::journal::Control::Noop`].
+    /// [`crate::journal::Command::Noop`].
     ///
     /// In the deterministic simulation this is the decision that makes an
     /// undecided slot wait for the next leader: the hole a lost `Accept`
