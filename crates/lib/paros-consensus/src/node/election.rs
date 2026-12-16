@@ -592,6 +592,10 @@ impl ColocatedNode {
             .into_iter()
             .filter(|id| self.in_pool(*id))
             .collect();
+        assert!(
+            !targets.contains(&self.config.id),
+            "the fence never asks the leader itself"
+        );
         let wire_config = self.wire_config_of(&self.belief.config().clone());
         self.send_prepare(targets, ballot, from, wire_config);
     }
