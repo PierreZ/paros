@@ -245,7 +245,7 @@ impl<Id: Copy + Ord> QuorumRead<Id> {
     }
 }
 
-/// A round whose row answered whole ([`QuorumReads::take_whole`]).
+/// A round whose row answered whole (`QuorumReads::take_whole`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WholeRound {
     /// The round's token.

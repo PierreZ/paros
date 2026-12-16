@@ -67,9 +67,8 @@ new round.
 
 ## ReplicaNode
 
-A replica learns the chosen log from the `Commit`s and serves reads (`read_log`). A client
-`Reader` asks a row of acceptors for their vote watermarks and sends the replica a `Read` at the
-highest. It is in no quorum. Example: stage 5.
+A replica learns the chosen log from the `Commit`s, is in no quorum, and serves a client
+`Reader`'s `Read` at the highest watermark of a row. Example: stage 5.
 
 <div class="arch" role="img" aria-label="Acceptors vote and learn. Replicas learn the chosen log from Commit messages and serve reads. Replicas never vote.">
   <div class="row three">
