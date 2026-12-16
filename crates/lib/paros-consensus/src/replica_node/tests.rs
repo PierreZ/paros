@@ -6,7 +6,7 @@ use super::{ReplicaNode, ReplicaReady};
 use crate::contract::config::Config;
 use crate::contract::limits::{Limits, READ_TTL_TICKS};
 use crate::contract::mem_storage::MemStorage;
-use crate::contract::message::{Audience, Message, Party};
+use crate::contract::message::{Audience, Message, Party, ReadAt};
 use crate::contract::write::WriteOp;
 use crate::journal::state::{JournalState, WriterMode};
 use std::collections::BTreeMap;
@@ -288,11 +288,12 @@ fn replicas_apply_in_order_and_heal_a_dropped_commit_through_catch_up() {
     }
 }
 
-/// §3.4 on a replica: the row's maximum watermark is the read index, and
-/// the replica answers only once *its own* applied prefix covers it — a
-/// replica missing a chosen slot holds the read until catch-up heals it.
+/// §3.4 on a replica: a `Read<x, i>` waits until *this replica's* applied
+/// prefix covers `i`, so a replica missing a chosen slot holds the read
+/// until catch-up heals it; a held read that the prefix never reaches is
+/// dropped by the TTL, silently.
 #[test]
-fn a_replica_serves_a_quorum_read_once_it_applied_the_row_watermark() {
+fn a_replica_serves_a_read_once_it_applied_the_index() {
     let mut tier = Tier::new();
     tier.elect();
     for seq in 1..=3 {
@@ -300,53 +301,36 @@ fn a_replica_serves_a_quorum_read_once_it_applied_the_row_watermark() {
         tier.propose(seq, commit_to(10, 2));
     }
     assert_eq!(tier.applied_slots(0), vec![0, 1]);
-    assert_eq!(
-        tier.replicas[0].quorum_read_in(7, None),
-        crate::quorum_read::ReadOpen::Opened
+    tier.replicas[0].step(read(&[7], linearizable(Some(Slot(2)), 0)));
+    assert!(
+        tier.drain_replica(0).is_empty(),
+        "a read on the replica's own basis is held, not refused"
     );
-    let q = tier.drain_replica(0);
-    assert_eq!(q.len(), 3, "a majority's row is the whole membership");
-    // The token is still open: a second ask is a result, and sends nothing.
-    assert_eq!(
-        tier.replicas[0].quorum_read_in(7, None),
-        crate::quorum_read::ReadOpen::TokenInUse
-    );
-    assert_eq!(tier.drain_replica(0), Vec::new());
-    assert!(q.iter().all(
-        |(_, m)| matches!(m, Message::PreRead { reply_to, ctx: 7 } if *reply_to == NodeId(10))
-    ));
-    tier.deliver(q, |_, _| true);
     assert!(
         tier.served[0].is_empty(),
-        "the row voted slot 2; replica 10 applied only up to slot 1"
+        "replica 10 applied only up to slot 1"
     );
     tier.beat(|_, _| true);
     assert_eq!(tier.applied_slots(0), vec![0, 1, 2]);
     assert_eq!(
         tier.served[0],
-        vec![crate::quorum_read::ReadState {
+        vec![ReadState {
+            reader: NodeId(0),
             ctx: 7,
             index: Some(Slot(2))
         }]
     );
-    assert_eq!(tier.replicas[0].counters().quorum_reads, 1);
-    // A read that no row ever answers is dropped by the TTL, silently.
-    tier.replicas[1].quorum_read_in(8, None);
-    let _ = tier.drain_replica(1);
+    assert_eq!(tier.replicas[0].counters().reads, 1);
+    tier.replicas[1].step(read(&[8], ReadAt::AtLeast(Some(Slot(9)))));
     for _ in 0..=READ_TTL_TICKS {
         tier.replicas[1].tick();
         let _ = tier.drain_replica(1);
     }
-    let q = vec![(
-        NodeId(11),
-        Message::PreReadAck {
-            from: NodeId(0),
-            ctx: 8,
-            watermark: Some(Slot(2)),
-            config_since: None,
-        },
-    )];
-    tier.deliver(q, |_, _| true);
+    assert!(
+        tier.replicas[1].held_reads().pending().is_empty(),
+        "nothing is left"
+    );
+    tier.propose(4, |_, _| true);
     assert!(tier.served[1].is_empty(), "an expired read serves nothing");
 }
 
@@ -534,6 +518,27 @@ fn addressees(out: &[(NodeId, Message)]) -> Vec<u64> {
     to
 }
 
+/// A `Read` of the reader at node 0.
+fn read(ctxs: &[u64], at: ReadAt) -> Message {
+    Message::Read {
+        reply_to: NodeId(0),
+        ctxs: ctxs.to_vec(),
+        at,
+    }
+}
+
+/// A linearizable read at `index` on the basis of the ballot `round`.
+fn linearizable(index: Option<Slot>, round: u64) -> ReadAt {
+    ReadAt::Linearizable {
+        index,
+        since: if round == 0 {
+            Ballot::zero()
+        } else {
+            ballot(round)
+        },
+    }
+}
+
 fn ack(from: u64, ctx: u64) -> Message {
     Message::PreReadAck {
         from: NodeId(from),
@@ -598,18 +603,21 @@ fn plain_replica(limits: Limits) -> ReplicaNode {
     )
 }
 
-/// Open the read `ctx`, let `ticks` ticks pass, then let the whole row ack.
-/// Returns the reads the replica then serves.
+/// Hold the read `ctx` at index `None` behind a gap: the replica holds it
+/// at slot 0, which it never learns. Let `ticks` ticks pass, then teach
+/// slot 0. Returns the reads the replica then serves.
 fn read_after_ticks(replica: &mut ReplicaNode, ctx: u64, ticks: u64) -> Vec<ReadState> {
-    replica.quorum_read_in(ctx, None);
-    let _ = sent(replica);
+    replica.step(read(&[ctx], ReadAt::AtLeast(Some(Slot(0)))));
     for _ in 0..ticks {
         replica.tick();
         let _ = sent(replica);
     }
-    for from in ACCEPTORS {
-        replica.step(ack(from, ctx));
-    }
+    replica.step(Message::Commit {
+        from: Party::Node(NodeId(0)),
+        ballot: ballot(1),
+        slot: Slot(0),
+        command: Command::Noop,
+    });
     reads(replica)
 }
 
@@ -638,8 +646,9 @@ fn a_fresh_replica_names_its_boot_config_and_the_bootstrap_acceptors() {
 #[test]
 fn a_replica_keeps_an_open_read_for_the_read_window() {
     let served = vec![ReadState {
+        reader: NodeId(0),
         ctx: 1,
-        index: None,
+        index: Some(Slot(0)),
     }];
     assert_eq!(
         read_after_ticks(&mut plain_replica(Limits::DEFAULT), 1, READ_TTL_TICKS),
@@ -786,27 +795,30 @@ fn a_replica_follows_a_beat_from_a_node_admitted_to_its_pool() {
     assert_eq!(plain.counters().ignored, 1);
 }
 
-/// A pre-read ack from a node outside the pool does not count toward the
-/// row. The read waits for the real row.
+/// A replica is no reader: a `PreReadAck` is ignored, and an oversized read
+/// batch is dropped.
 #[test]
-fn a_pre_read_ack_from_outside_the_pool_does_not_count() {
+fn a_replica_ignores_pre_read_acks_and_oversized_reads() {
     let mut replica = plain_replica(Limits::DEFAULT);
-    replica.quorum_read_in(4, None);
-    let _ = sent(&mut replica);
     replica.step(ack(0, 4));
-    replica.step(ack(99, 4));
-    assert!(
-        reads(&mut replica).is_empty(),
-        "one of three is not a majority"
-    );
     assert_eq!(replica.counters().ignored, 1);
-    replica.step(ack(1, 4));
+    let many: Vec<u64> = (0..=crate::contract::limits::READ_BATCH as u64).collect();
+    replica.step(read(&many, ReadAt::AtLeast(None)));
+    assert_eq!(replica.counters().ignored, 2);
+    assert!(reads(&mut replica).is_empty(), "nothing is left");
+    let full = &many[..crate::contract::limits::READ_BATCH];
+    replica.step(read(full, ReadAt::AtLeast(None)));
+    assert_eq!(replica.counters().ignored, 2, "a full batch is taken");
+    assert_eq!(reads(&mut replica).len(), full.len());
+    replica.step(read(&[5], ReadAt::AtLeast(None)));
     assert_eq!(
         reads(&mut replica),
         vec![ReadState {
-            ctx: 4,
+            reader: NodeId(0),
+            ctx: 5,
             index: None
-        }]
+        }],
+        "an eventual read is served at once"
     );
 }
 
@@ -815,11 +827,7 @@ fn a_pre_read_ack_from_outside_the_pool_does_not_count() {
 #[test]
 fn a_plain_replica_keeps_its_bootstrap_basis_under_any_beat() {
     let mut replica = plain_replica(Limits::DEFAULT);
-    let bootstrap = ReadBasis {
-        config: config(10).bootstrap(),
-        since: Ballot::zero(),
-        fence: None,
-    };
+    let bootstrap = ReadBasis::new(config(10).bootstrap(), Ballot::zero(), None);
     assert_eq!(replica.read_basis(), Some(bootstrap.clone()));
     replica.step(heartbeat(
         0,
@@ -830,50 +838,58 @@ fn a_plain_replica_keeps_its_bootstrap_basis_under_any_beat() {
     ));
     assert_eq!(replica.read_basis(), Some(bootstrap));
     assert_eq!(replica.acceptors(), &config(10).bootstrap());
-    replica.quorum_read_in(1, None);
-    assert_eq!(addressees(&sent(&mut replica)), vec![0, 1, 2]);
+    replica.step(read(&[1], linearizable(None, 0)));
+    assert_eq!(reads(&mut replica).len(), 1);
+    assert_eq!(
+        replica.counters().refused_reads,
+        0,
+        "a plain replica never refuses"
+    );
 }
 
 /// On a matchmaker deployment, a replica has no read basis before it hears
-/// a beat. It does not open a read and it sends nothing.
+/// a beat: it answers a basis ask with nothing.
 #[test]
-fn a_matchmaker_replica_opens_no_read_before_a_beat() {
+fn a_matchmaker_replica_has_no_basis_before_a_beat() {
     let mut replica = matchmaker_replica();
     assert_eq!(replica.read_basis(), None);
-    replica.quorum_read_in(1, None);
-    assert!(sent(&mut replica).is_empty(), "no PreRead");
-    let counters = replica.counters();
-    assert_eq!(counters.reads_without_basis, 1);
-    assert_eq!(counters.quorum_reads, 0);
+    replica.step(read(&[], ReadAt::Basis));
+    assert!(sent(&mut replica).is_empty(), "no basis to give");
+    assert_eq!(replica.counters().reads_without_basis, 1);
 }
 
 /// On a matchmaker deployment, a beat with a configuration sets the read
-/// basis and the acceptors in force. A read then asks only that
-/// configuration. The fence of the beat is the lowest index the read can
-/// give.
+/// basis and the acceptors in force. The replica hands that basis to a
+/// basis ask, and refuses a read on an older basis with it.
 #[test]
-fn a_matchmaker_replica_reads_over_the_configuration_a_beat_carries() {
+fn a_matchmaker_replica_gives_the_basis_a_beat_carries() {
     let mut replica = matchmaker_replica();
     let next = majority(&[1, 3]);
     replica.step(heartbeat(1, 2, None, Some(next.clone()), Some(Slot(5))));
     assert_eq!(
         replica.read_basis(),
-        Some(ReadBasis {
-            config: next.clone(),
-            since: ballot(2),
-            fence: Some(Slot(5)),
-        })
+        Some(ReadBasis::new(next.clone(), ballot(2), Some(Slot(5))))
     );
     assert_eq!(replica.acceptors(), &next);
-    replica.quorum_read_in(7, None);
-    assert_eq!(addressees(&sent(&mut replica)), vec![1, 3]);
-    assert_eq!(replica.counters().quorum_reads, 1);
-    replica.step(ack(1, 7));
-    replica.step(ack(3, 7));
+    let refusal = |ctxs: Vec<u64>| Message::ReadRefused {
+        from: NodeId(10),
+        ctxs,
+        config: next.clone(),
+        since: ballot(2),
+        fence: Some(Slot(5)),
+    };
+    replica.step(read(&[], ReadAt::Basis));
+    assert_eq!(sent(&mut replica), vec![(NodeId(0), refusal(vec![]))]);
+    replica.step(read(&[7, 8], linearizable(Some(Slot(5)), 1)));
+    assert_eq!(sent(&mut replica), vec![(NodeId(0), refusal(vec![7, 8]))]);
+    assert_eq!(replica.counters().refused_reads, 2);
+    replica.step(read(&[9], linearizable(Some(Slot(5)), 2)));
+    assert!(sent(&mut replica).is_empty(), "nothing is left");
     assert!(
         reads(&mut replica).is_empty(),
-        "the fence is slot 5, and this replica applied nothing"
+        "the index is slot 5, and this replica applied nothing"
     );
+    assert_eq!(replica.held_reads().pending().len(), 1);
 }
 
 /// A beat with the same ballot can carry a newer fence. The read basis
@@ -916,28 +932,19 @@ fn a_matchmaker_replica_keeps_its_basis_against_an_older_or_foreign_beat() {
     );
 }
 
-/// A beat with a newer configuration abandons a read opened over the old
-/// one. Acks from the old row then serve nothing.
+/// A read on a newer basis than the replica's is not refused: any won
+/// basis is safe to read on, and the replica holds the read.
 #[test]
-fn a_matchmaker_replica_abandons_a_read_when_the_configuration_moves() {
+fn a_matchmaker_replica_holds_a_read_on_a_newer_basis() {
     let mut replica = matchmaker_replica();
     replica.step(heartbeat(1, 2, None, Some(majority(&[1, 3])), None));
-    replica.quorum_read_in(7, None);
-    let _ = sent(&mut replica);
-    replica.step(heartbeat(0, 3, None, Some(majority(&[0, 2])), None));
-    assert_eq!(replica.acceptors(), &majority(&[0, 2]));
-    replica.step(ack(1, 7));
-    replica.step(ack(3, 7));
-    assert!(reads(&mut replica).is_empty(), "the read was abandoned");
-    // A read opened now asks the new row and is served.
-    replica.quorum_read_in(8, None);
-    assert_eq!(addressees(&sent(&mut replica)), vec![0, 2]);
-    replica.step(ack(0, 8));
-    replica.step(ack(2, 8));
+    replica.step(read(&[7], linearizable(None, 3)));
+    assert_eq!(replica.counters().refused_reads, 0);
     assert_eq!(
         reads(&mut replica),
         vec![ReadState {
-            ctx: 8,
+            reader: NodeId(0),
+            ctx: 7,
             index: None
         }]
     );

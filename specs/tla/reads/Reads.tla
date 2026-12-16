@@ -7,7 +7,10 @@
 (*                                                                           *)
 (* A reader asks a Phase-1 quorum of the configuration of its read basis for *)
 (* vote watermarks. It serves the read at the maximum of the watermarks and  *)
-(* the fence of the basis (`paros-consensus`, `quorum_read.rs`).                  *)
+(* the fence of the basis (`paros-consensus`, `quorum_read.rs`). The code   *)
+(* reads only through client readers (`Clients`, `reader.rs`); a reader at *)
+(* an acceptor or a replica (`Readers`) is the wider case, with the gates   *)
+(* `Learner` and `ReaderGate` that such a reader needs.                     *)
 (*                                                                           *)
 (* Owner : the owner of each ballot.                                         *)
 (* Basis : "won"    = a node learns its read basis only from a leadership    *)
@@ -40,7 +43,7 @@
 (*   "strict" = a node whose promise is above a leadership never takes it as *)
 (*              its read basis, and with ReaderGate = "promise" opens and    *)
 (*              serves no read on it (the code before option (b)).           *)
-(*   "own"    = option (b), the code (`reader_fence`): a node takes the      *)
+(*   "own"    = option (b): a node takes the                                 *)
 (*              basis when the only promise above it is its own abandoned    *)
 (*              campaign.                                                    *)
 (*   "any"    = a node ignores its promise for the read basis.               *)
@@ -48,8 +51,8 @@
 (*   model: it is one more ordinary campaign.                                *)
 (* ReaderGate : what gates the reader itself, to open and to serve a read   *)
 (*         (#1228 (stale read by a lagging reader)).                         *)
-(*   "promise" = the rule `Below`: the promise of the reader (the code,      *)
-(*               `read_basis` and `fence_quorum_reads` on the read fence).   *)
+(*   "promise" = the rule `Below`: the promise of the reader, on the read    *)
+(*               fence.                                                      *)
 (*   "belief"  = the belief ballot of the reader alone, and the reader       *)
 (*               counts its own answer with no fence (the code before the    *)
 (*               fix of #1228): a control.                                   *)
@@ -81,6 +84,13 @@
 (*         replica restart forgets its basis and its open read, and its next *)
 (*         basis can be the late beat of an old leadership: a stale basis.   *)
 (*         Only the answers of the acceptors end a read on a stale basis.    *)
+(*                                                                           *)
+(* Clients : the readers that are clients (Compartmentalized Paxos §3.4,   *)
+(*         `reader.rs`): no acceptor, no replica. A client takes its read    *)
+(*         basis from a replica's answer, so any basis that a won          *)
+(*         leadership put in force, an old one too, at any time. Nothing   *)
+(*         of its own ends its read: only the answers of the acceptors do. *)
+(*         A replica serves the read once its prefix covers the index.     *)
 (*                                                                           *)
 (* Fill : TRUE = a leader that won proposes a `Noop` into each free slot up *)
 (*         to the vote watermark of a member of its configuration            *)
@@ -118,7 +128,7 @@ EXTENDS Naturals, FiniteSets
 
 CONSTANTS Acceptors, Matchmakers, Configs, Values, Slots, NB, Owner,
           Readers, Basis, Fence, Laggers, Restarters, Fill, Learner, Q1s, Q2s,
-          Targets, Seal, ReaderGate, ReadAgain, LiveLeader, Replicas, Report
+          Targets, Seal, ReaderGate, ReadAgain, LiveLeader, Replicas, Report, Clients
 
 ASSUME Seal \in {"quorum", "reads", "others"}
 ASSUME ReaderGate \in {"promise", "belief"}
@@ -131,6 +141,9 @@ ASSUME Report \in {"ack", "any"}
 \* A read replica is a reader and no acceptor, and learns its basis from a beat.
 ASSUME Replicas \subseteq Readers /\ Replicas \cap Acceptors = {}
 ASSUME Replicas # {} => Basis = "won"
+\* A client reader is no acceptor and no replica, and reads on a won basis.
+ASSUME Clients \subseteq Readers /\ Clients \cap (Acceptors \cup Replicas) = {}
+ASSUME Clients # {} => Basis = "won" /\ Learner = "off"
 \* A read replica never campaigns: the learner options are for acceptors.
 ASSUME Replicas # {} => Learner = "off"
 \* Paxos safety rests on this: every Phase-1 quorum meets every Phase-2 quorum.
@@ -303,9 +316,9 @@ OwnCampaign(n, b) ==
                    basis, rd, since, heard, returned, told>>
 
 \* The promise of reader n does not stop a read basis at ballot b.
-\* A read replica has no promise.
+\* A read replica and a client have no promise.
 Below(n, b) ==
-    IF n \in Replicas THEN TRUE
+    IF n \in Replicas \cup Clients THEN TRUE
     ELSE \/ promised[n] <= b
          \/ Learner = "any"
          \/ Learner = "own" /\ promised[n] = own[n] /\ n \notin cfgOf[b]
@@ -325,20 +338,21 @@ Ack(b, s) ==
 FenceOf(b) == Max({s \in Slots : safe[b][s] # Free} \cup {0})
 
 \* "won": reader n hears a leadership that won b (its beat can be late, thus
-\* a ballot that its owner already left counts too).
+\* a ballot that its owner already left counts too). A client takes the basis
+\* that a replica answers, which can be older than the one it holds.
 \* With Basis = "belief" nothing reads `basis`, so the step needs no guard
 \* on Basis.
 LearnBasis(n, b) ==
     /\ status[b] = "leading"
     /\ Below(n, b)
-    /\ b > basis[n][1]
+    /\ b > basis[n][1] \/ (n \in Clients /\ b # basis[n][1])
     /\ basis' = [basis EXCEPT ![n] = <<b, FenceOf(b)>>]
     /\ UNCHANGED <<status, cfgOf, reg, replied, hist, promised, votes, promises, safe,
                    proposals, acked, rd, own, since, heard, returned, told>>
 
 \* The gate of reader n to open, keep and serve a read on a basis at b.
 ReadGate(n, b) ==
-    IF n \in Replicas THEN TRUE
+    IF n \in Replicas \cup Clients THEN TRUE
     ELSE IF ReaderGate = "promise" THEN Below(n, b) ELSE since[n] <= b
 
 BasisOf(n) == IF Basis = "won" THEN basis[n] ELSE <<promised[n], 0>>
@@ -380,6 +394,7 @@ PreReadAck(a) ==
 \* The reader learns a newer configuration: it ends its open read.
 ReadAbandon ==
     /\ rd.state = "open"
+    /\ rd.node \notin Clients
     /\ BasisOf(rd.node)[1] # rd.b \/ ~ ReadGate(rd.node, rd.b)
     /\ rd' = NoRead
     /\ UNCHANGED <<status, cfgOf, reg, replied, hist, promised, votes, promises, safe,
@@ -389,7 +404,7 @@ ReadAbandon ==
 \* prefix of the reader covers the index.
 ReadServe ==
     /\ rd.state = "open"
-    /\ BasisOf(rd.node)[1] = rd.b
+    /\ rd.node \in Clients \/ BasisOf(rd.node)[1] = rd.b
     /\ ReadGate(rd.node, rd.b)
     /\ \E Q \in Q1s[cfgOf[rd.b]] : Q \subseteq {x[1] : x \in rd.answers}
     /\ LET i == Max({x[2] : x \in rd.answers} \cup {rd.fence})
@@ -451,7 +466,8 @@ Restart(a) ==
     /\ UNCHANGED <<status, cfgOf, reg, replied, hist, promised, votes, promises, safe,
                    proposals, acked, own, returned, told>>
 
-\* Read replica n restarts: its read basis and its open read are volatile.
+\* Read replica or client n restarts: its read basis and its open read are
+\* volatile.
 ReplicaRestart(n) ==
     /\ basis' = [basis EXCEPT ![n] = <<0, 0>>]
     /\ rd' = IF rd.state # "none" /\ rd.node = n THEN NoRead ELSE rd
@@ -495,7 +511,7 @@ Next ==
     \/ \E b \in Ballots, s \in Slots : Ack(b, s)
     \/ \E n \in Readers, b \in Ballots : LearnBasis(n, b)
     \/ \E n \in Readers : ReadStart(n)
-    \/ \E n \in Replicas : ReplicaRestart(n)
+    \/ \E n \in Replicas \cup Clients : ReplicaRestart(n)
     \* The switches Learner and ReadAgain take or leave whole steps here.
     \/ Learner # "off" /\ \E n \in Readers, b \in Ballots : own[n] = 0 /\ OwnCampaign(n, b)
     \/ \E a \in Acceptors : PreReadAck(a)
@@ -559,6 +575,12 @@ NoStranded ==
 \* is above its basis: this shows that the option serves the read of #890.
 NoReadAbove == ~ (rd.state = "done" /\ rd.snap # {} /\ promised[rd.node] > rd.b)
 
+\* Not a real invariant. TLC must find a client that serves a read on a stale
+\* basis: a later leadership won and a client heard an ack of it before.
+NoStaleClientRead ==
+    ~ (/\ rd.state = "done" /\ rd.node \in Clients /\ rd.snap # {}
+       /\ \E b \in Ballots : b > rd.b /\ status[b] = "leading")
+
 \* Not a real invariant. TLC must find a read replica that opens a read on a
 \* stale basis: a later leadership won and a client heard an ack of it.
 NoStaleReplicaRead ==
@@ -582,16 +604,16 @@ OneAnswer == \A x, y \in rd.answers : x[1] = y[1] => x = y
 \* A read that was served takes no more answers: it ends, or stays as it is.
 DoneFrozen == [][rd.state = "done" => rd' = rd \/ rd' = NoRead]_vars
 
-\* The rules of the reader in the code: it takes a read basis only below its
-\* promise (`read_basis`, `Below`), and it opens and serves a read only
-\* through its gate and on the basis it holds (`fence_quorum_reads`).
+\* The rules of a reader at an acceptor: it takes a read basis only below
+\* its promise (`Below`), and it opens and serves a read only through its
+\* gate and on the basis it holds.
 ReaderRules ==
     [][/\ \A n \in Readers :
             basis'[n] # basis[n] /\ basis'[n][1] > 0 => Below(n, basis'[n][1])
        /\ rd.state = "none" /\ rd'.state = "open" => ReadGate(rd'.node, rd'.b)
        /\ rd.state = "open" /\ rd'.state = "done" =>
             /\ ReadGate(rd.node, rd.b)
-            /\ BasisOf(rd.node)[1] = rd.b]_vars
+            /\ rd.node \in Clients \/ BasisOf(rd.node)[1] = rd.b]_vars
 
 \* The registrations of a campaign end with its matching phase.
 MatchFrozen ==

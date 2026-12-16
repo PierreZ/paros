@@ -20,22 +20,20 @@
 //!   `CatchUpResponse` its own requests draw, the `TrimmedTo` a peer serves
 //!   when it asked below that peer's trim point, `Heartbeat` — for the
 //!   commit watermark, the leader hint and, on a matchmaker deployment, the
-//!   configuration in force, never the ballot — and the `PreReadAck`s its
-//!   own quorum reads draw. Every other message is not a replica's to hear
-//!   and is ignored.
+//!   configuration in force and the read basis, never the ballot — and a
+//!   reader's `Read`. Every other message is not a replica's to hear and is
+//!   ignored.
 //! - **Out:** `CatchUpRequest`, to the beat's sender when its watermark is
 //!   ahead of this replica's prefix, and on the driver's tick while a faulty
-//!   record is open; `PreRead`, to a row of acceptors, for a quorum read. A
-//!   replica serves no peer: healing it is the acceptors' job, as healing a
+//!   record is open; `ReadRefused`, to a reader whose read basis is older
+//!   than this replica's. A replica serves no peer: healing it is the acceptors' job, as healing a
 //!   lagging acceptor is.
 //! - **Reads:** the journal read ([`ReplicaNode::read_log`], #185) is served
 //!   from this replica's own chosen prefix, so read load leaves the
-//!   acceptors; the leaderless read (§3.4, the paper's own reader,
-//!   [`ReplicaNode::quorum_read_in`]) runs the node's [`QuorumReads`] tally —
-//!   a row's vote watermarks, the maximum — and [`ReplicaReady::read_states`]
-//!   surfaces the read once *this replica's* prefix covers it. The reader is
-//!   never an addressee of its own row (it votes nothing), and a read over a
-//!   superseded configuration is abandoned when a beat names a newer one.
+//!   acceptors; the leaderless read (§3.4) is a client's
+//!   ([`crate::reader::Reader`]): it sends `Read<x, i>` here, and
+//!   [`ReplicaReady::read_states`] surfaces the read once *this replica's*
+//!   prefix covers `i`.
 //! - **Durable:** the chosen log through the same record surface a node
 //!   uses — [`WriteOp::Learned`] where a node writes an accepted record, the
 //!   relaxed [`WriteOp::SetChosenIndex`] from the walk, and the floor-moving
@@ -117,15 +115,15 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::belief::{Belief, Judgement};
 use crate::contract::config::Config;
-use crate::contract::limits::{CATCHUP_BATCH, Limits, READ_TTL_TICKS};
-use crate::contract::message::{Audience, Message, Party};
+use crate::contract::limits::{CATCHUP_BATCH, Limits, READ_BATCH, READ_TTL_TICKS};
+use crate::contract::message::{Audience, Message, Party, ReadAt};
 use crate::contract::reply::ResultBatch;
 use crate::contract::storage::Storage;
 use crate::contract::write::WriteOp;
 use crate::journal::state::JournalState;
 use crate::journal::{Command, Seq};
 use crate::membership::{AcceptorConfig, MAX_ROLE_COUNT, ReplicaId};
-use crate::quorum_read::{QuorumReads, ReadBasis, ReadOpen};
+use crate::quorum_read::{HeldReads, ReadBasis};
 use crate::replica::catch_up::CatchUp;
 use crate::replica::{Replica, UnbatcherTurn};
 use crate::types::{Ballot, NodeId, Slot, Weigh};
@@ -143,10 +141,13 @@ pub struct ReplicaCounters {
     pub catch_up_requests: u64,
     /// Trim-point jumps taken (#186).
     pub trim_jumps: u64,
-    /// Quorum reads opened here (#143 on a replica, §3.4).
-    pub quorum_reads: u64,
-    /// Quorum reads not opened for want of a read basis (#260): no beat
-    /// heard yet this incarnation, on a matchmaker deployment.
+    /// Reads held here (`Read<x, i>`, §3.4).
+    pub reads: u64,
+    /// Linearizable reads refused on a basis older than this replica's.
+    pub refused_reads: u64,
+    /// Basis asks or refusals left unanswered for want of a read basis
+    /// (#260): no beat heard yet this incarnation, on a matchmaker
+    /// deployment.
     pub reads_without_basis: u64,
     /// Messages that are not a replica's to hear (`Prepare`, `Accept`, …),
     /// or a beat from outside the pool.
@@ -195,9 +196,9 @@ pub struct ReplicaNode {
     /// leadership whose beat this replica heard. Only a matchmaker
     /// deployment keeps a basis, and reads none before it.
     belief: Belief,
-    /// The reader (§3.4): the open quorum reads (a row's watermarks, then
-    /// this replica's own applied prefix) and the reads served this batch.
-    quorum_reads: QuorumReads<NodeId>,
+    /// The reads this replica holds until its prefix covers them (§3.4),
+    /// and the reads served this batch.
+    held_reads: HeldReads,
     /// The page sizes this replica runs under, fixed at boot
     /// ([`ReplicaNode::new`]).
     limits: Limits,
@@ -299,7 +300,7 @@ impl ReplicaNode {
             records: below,
             leader: None,
             belief,
-            quorum_reads: QuorumReads::new(),
+            held_reads: HeldReads::new(),
             limits,
             tick_count: 0,
             pending_writes: Vec::new(),
@@ -405,15 +406,10 @@ impl ReplicaNode {
                 fence,
                 gc_floor: _,
             } => self.on_heartbeat(from, ballot, commit, config, fence),
-            Message::PreReadAck {
-                from,
-                ctx,
-                watermark,
-                config_since,
-            } => self.on_pre_read_ack(from, ctx, watermark, config_since),
+            Message::Read { reply_to, ctxs, at } => self.on_read(reply_to, &ctxs, at),
             _ => self.counters.ignored += 1,
         }
-        self.serve_quorum_reads();
+        self.serve_held_reads();
         self.assert_marks_monotone(marks);
         self.assert_invariants();
     }
@@ -437,8 +433,8 @@ impl ReplicaNode {
         let marks = self.marks();
         let ticks = self.tick_count;
         self.tick_count += 1;
-        self.quorum_reads.expire(self.tick_count, READ_TTL_TICKS);
-        self.serve_quorum_reads();
+        self.held_reads.expire(self.tick_count, READ_TTL_TICKS);
+        self.serve_held_reads();
         let first_faulty = self.faulty.first().copied();
         if let Some(from_slot) = first_faulty {
             let targets: Vec<NodeId> = match self.leader {
@@ -457,68 +453,58 @@ impl ReplicaNode {
         self.assert_invariants();
     }
 
-    /// **Leaderless read on a replica** (Compartmentalized Paxos §3.4, the
-    /// paper's own shape): ask a row of the acceptor configuration this
-    /// replica believes in force for their vote watermarks, settle on the
-    /// maximum once the row answered whole, and surface a [`ReadState`](crate::quorum_read::ReadState)
-    /// carrying `ctx` through [`ReplicaReady::read_states`] once *this
-    /// replica's* applied prefix covers it — the state that answers the read
-    /// is this replica's own. The same tally and the same safety argument as
-    /// [`crate::ColocatedNode::quorum_read_in`] (see [`crate::quorum_read`]);
-    /// what differs is only that the reader is never an addressee of its own
-    /// row, since a replica votes nothing. `row` is the driver's choice, as
-    /// on a node; a row the configuration lacks falls back to the default.
-    ///
-    /// Returns what the ask did ([`ReadOpen`]): a token already open, or no
-    /// read basis yet, opens nothing and is a result, never a panic.
-    ///
-    /// # Panics
-    ///
-    /// If an internal invariant is broken.
-    #[cfg_attr(feature = "tracing", tracing::instrument(level = "debug", skip_all, fields(replica = self.config.id.0, ctx)))]
-    pub fn quorum_read_in(&mut self, ctx: u64, row: Option<usize>) -> ReadOpen {
-        if self.quorum_reads.is_open(ctx) {
-            self.assert_invariants();
-            return ReadOpen::TokenInUse;
+    /// A reader's `Read<x, i>` for the reads `ctxs` (Compartmentalized
+    /// Paxos §3.4): a linearizable read on a basis older than this
+    /// replica's, and a basis ask, get this replica's basis
+    /// ([`Message::ReadRefused`]); any other read waits until this
+    /// replica's prefix covers its index, then surfaces through
+    /// [`ReplicaReady::read_states`]. A replica with no basis answers a
+    /// basis ask with nothing.
+    fn on_read(&mut self, reply_to: NodeId, ctxs: &[u64], at: ReadAt) {
+        // A replica answers any reader's address, as a node with a replica
+        // tier does (`is_reply_addressable`): a reader is a client, outside
+        // every pool, and the driver drops an address it does not know. A
+        // read batch is bounded.
+        if ctxs.len() > READ_BATCH {
+            self.counters.ignored += 1;
+            return;
         }
-        // On a matchmaker deployment a read waits for a won leadership's
-        // beat (#260): the bootstrap configuration is no basis, the
-        // configurations in force since may hold slots its quorums never
-        // voted. The driver's retry sweep answers the read unserved.
-        let Some(basis) = self.read_basis() else {
-            self.counters.reads_without_basis += 1;
-            assert!(
-                self.config.has_matchmakers(),
-                "only a matchmaker deployment reads without a basis"
-            );
-            self.assert_invariants();
-            return ReadOpen::NoBasis;
+        let basis = self.read_basis();
+        let index = match at {
+            ReadAt::Basis => None,
+            ReadAt::Linearizable { since, .. }
+                if basis.as_ref().is_some_and(|b| b.since > since) =>
+            {
+                None
+            }
+            ReadAt::Linearizable { index, .. } | ReadAt::AtLeast(index) => Some(index),
         };
-        let addressees = self
-            .quorum_reads
-            .open(ctx, row, basis, self.tick_count, None)
-            .expect("the token was checked free above");
-        self.counters.quorum_reads += 1;
-        // A replica votes nothing, so it is never its own row's addressee.
-        assert!(
-            addressees.iter().all(|to| self.in_pool(*to)),
-            "a replica pre-reads only pooled acceptors"
-        );
-        assert!(
-            self.quorum_reads.pending().iter().any(|r| r.ctx() == ctx),
-            "an opened read is pending"
-        );
-        for to in addressees {
-            self.pending_messages.push((
-                Audience::Node(to),
-                Message::PreRead {
-                    reply_to: self.config.id,
-                    ctx,
-                },
-            ));
+        if let Some(index) = index {
+            self.held_reads.hold(
+                reply_to,
+                ctxs,
+                index,
+                matches!(at, ReadAt::Linearizable { .. }),
+                self.tick_count,
+            );
+            self.counters.reads += ctxs.len() as u64;
+            return;
         }
-        self.assert_invariants();
-        ReadOpen::Opened
+        let Some(basis) = basis else {
+            self.counters.reads_without_basis += 1;
+            return;
+        };
+        self.counters.refused_reads += ctxs.len() as u64;
+        self.pending_messages.push((
+            Audience::Node(reply_to),
+            Message::ReadRefused {
+                from: self.config.id,
+                ctxs: ctxs.to_vec(),
+                config: basis.config().clone(),
+                since: basis.since,
+                fence: basis.fence,
+            },
+        ));
     }
 
     /// Release the next bounded page of the apply walk after the caller has
@@ -580,17 +566,24 @@ impl ReplicaNode {
         }
     }
 
-    /// The basis this replica's quorum reads are judged over (#260,
-    /// [`ReadBasis`]): on a matchmaker deployment the last won leadership's
-    /// beat (`None` before the first), on plain Multi-Paxos the static
-    /// configuration with no fence.
+    /// The reads this replica holds until its prefix covers them (§3.4),
+    /// for drivers / oracles.
+    #[must_use]
+    pub fn held_reads(&self) -> &HeldReads {
+        &self.held_reads
+    }
+
+    /// The read basis of this replica (#260, [`ReadBasis`]), which it hands
+    /// a reader whose basis is older: on a matchmaker deployment the last
+    /// won leadership's beat (`None` before the first), on plain
+    /// Multi-Paxos the static configuration with no fence.
     ///
     /// # Panics
     ///
     /// If an assertion on its own invariants, preconditions or postconditions
     /// fails: a programmer error, never an operating condition.
     #[must_use]
-    pub(crate) fn read_basis(&self) -> Option<ReadBasis<NodeId>> {
+    pub fn read_basis(&self) -> Option<ReadBasis<NodeId>> {
         let basis = self.belief.read_basis(self.config.pool());
         if !self.config.has_matchmakers() {
             assert!(
@@ -622,9 +615,7 @@ impl ReplicaNode {
 
     /// Adopt `config` by the follower rule of the [`Belief`] (a matchmaker
     /// deployment, a ballot above the belief's, a configuration drawn from
-    /// the pool; a plain beat carries none). The reads opened against the
-    /// superseded configuration end at the serve that closes the step, by
-    /// the abandon rule ([`ReplicaNode::serve_quorum_reads`]).
+    /// the pool; a plain beat carries none).
     fn learn_config(&mut self, ballot: Ballot, config: Option<AcceptorConfig>) {
         let since = self.belief.since();
         if self.belief.learn(ballot, config, self.config.pool()) != Judgement::Learn {
@@ -640,34 +631,10 @@ impl ReplicaNode {
         );
     }
 
-    /// Fold an acceptor's watermark into the read at `ctx`: the node's
-    /// guard, then the tally (which owns the row guard); `step` serves
-    /// after.
-    fn on_pre_read_ack(
-        &mut self,
-        from: NodeId,
-        ctx: u64,
-        watermark: Option<Slot>,
-        config_since: Option<Ballot>,
-    ) {
-        if !self.in_pool(from) {
-            self.counters.ignored += 1;
-            return;
-        }
-        // What the fold did matters only through the serve `step` runs next.
-        let _ = self.quorum_reads.fold(ctx, from, watermark, config_since);
-    }
-
-    /// Serve every confirmed read this replica's applied prefix covers,
-    /// after the abandon rule ([`QuorumReads::abandon_below`]): a replica
-    /// promises nothing, so its read fence is its belief ballot, and a read
-    /// opened against a configuration the belief has moved past ends here.
-    /// The row asked need not intersect the successor's columns.
-    fn serve_quorum_reads(&mut self) {
-        let fence = self.belief.since();
-        self.quorum_reads.abandon_below(|_| fence);
+    /// Serve every held read this replica's prefix covers.
+    fn serve_held_reads(&mut self) {
         let replica = &self.replica;
-        self.quorum_reads.serve(|index| replica.covers(index));
+        self.held_reads.serve(|index| replica.covers(index));
     }
 
     fn in_pool(&self, id: NodeId) -> bool {
@@ -998,16 +965,9 @@ impl ReplicaNode {
         assert!(
             self.pending_messages.iter().all(|(_, m)| matches!(
                 m,
-                Message::CatchUpRequest { .. } | Message::PreRead { .. }
+                Message::CatchUpRequest { .. } | Message::ReadRefused { .. }
             )),
-            "a replica sends nothing but catch-up requests and pre-reads"
-        );
-        assert!(
-            self.quorum_reads
-                .pending()
-                .iter()
-                .all(|r| r.watermarks().keys().all(|id| self.in_pool(*id))),
-            "a replica folds no watermark from outside the pool"
+            "a replica sends nothing but catch-up requests and read refusals"
         );
     }
 
@@ -1219,7 +1179,7 @@ impl ReplicaNode {
         self.pending_writes.clear();
         self.pending_messages.clear();
         self.pending_results.clear();
-        self.quorum_reads.clear_served();
+        self.held_reads.clear_served();
         self.replica.clear_committed();
         assert!(
             self.pending_writes.is_empty(),

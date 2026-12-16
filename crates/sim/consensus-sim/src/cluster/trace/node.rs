@@ -28,11 +28,12 @@ fn ballots(events: &[ClusterEvent]) -> BTreeSet<Ballot> {
             | ClusterEvent::GcAsk { ballot }
             | ClusterEvent::GcAck { ballot, .. }
             | ClusterEvent::Basis { ballot, .. }
-            | ClusterEvent::ReadStart { ballot, .. }
             | ClusterEvent::ReadAck {
                 fence: Some(ballot),
                 ..
             } => Some(*ballot),
+            // A read on a plain deployment reads on the zero ballot.
+            ClusterEvent::ReadStart { ballot, .. } if *ballot != Ballot::zero() => Some(*ballot),
             _ => None,
         })
         .collect()
@@ -66,9 +67,7 @@ pub(super) fn trace(flavor: &Flavor, events: &[ClusterEvent]) -> Trace {
                 configs.insert(encode::config(config));
                 layouts.insert(layout(config));
             }
-            ClusterEvent::ReadStart { ctx, .. }
-            | ClusterEvent::ReplicaRead { ctx, .. }
-            | ClusterEvent::ReadAck { ctx, .. } => {
+            ClusterEvent::ReadStart { ctx, .. } | ClusterEvent::ReadAck { ctx, .. } => {
                 ctxs.insert(Value::Int(i64::try_from(*ctx).expect("a token")));
             }
             _ => {}

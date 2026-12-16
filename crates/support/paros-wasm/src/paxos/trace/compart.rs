@@ -19,6 +19,7 @@ use paros_consensus::journal::{
 };
 use paros_consensus::membership::{ProxyId, QuorumSystem, ReplicaId, UnbatcherId};
 use paros_consensus::node::{Delegation, ProposeResult};
+use paros_consensus::reader::Reader;
 use paros_consensus::replica::{Committed, replies_of};
 use paros_consensus::{
     ColocatedNode, Config, Limits, Message, NodeId, ProxyLeader, ReplicaNode, Slot, Value,
@@ -192,6 +193,9 @@ struct Run {
     heard: BTreeMap<(String, String, Slot), BTreeSet<NodeId>>,
     /// The reads each replica served, as lines of its state.
     reads: Vec<Vec<String>>,
+    /// The client reader beside each replica that a client read at, by
+    /// the replica's address.
+    readers: BTreeMap<NodeId, Reader>,
     /// The read indexes a replica served on the message just delivered.
     served: Vec<Option<Slot>>,
     /// The (counter, slot) pairs whose votes already made a quorum.
@@ -263,6 +267,7 @@ impl Run {
             heard: BTreeMap::new(),
             reads: vec![Vec::new(); REPLICAS],
             served: Vec::new(),
+            readers: BTreeMap::new(),
             decided: BTreeSet::new(),
             batch: None,
             recording: false,
@@ -383,6 +388,38 @@ impl Run {
         }
     }
 
+    /// A client reads at replica `rank`: the client reader beside it
+    /// learns the replica's read basis and asks a row of its configuration
+    /// for their watermarks (Compartmentalized Paxos §3.4).
+    fn client_read(&mut self, rank: u64, ctx: u64) {
+        let index = usize::try_from(rank).expect("a small rank");
+        let at = NodeId(REPLICA_BASE + rank);
+        let basis = self.replicas[index].read_basis();
+        let reader = self.readers.entry(at).or_insert_with(|| Reader::new(at, 1));
+        if let Some(basis) = basis {
+            reader.learn_basis(basis);
+        }
+        let _ = reader.read(ctx, at, None);
+        self.pump_reader(at);
+    }
+
+    /// Put what the reader at `at` released on the wire, from its replica.
+    fn pump_reader(&mut self, at: NodeId) {
+        let Some(reader) = self.readers.get_mut(&at) else {
+            return;
+        };
+        for (to, message) in reader.take_messages() {
+            self.wire.push_back(Wired {
+                id: self.next_id,
+                fan: self.next_id,
+                from: Who::of(at),
+                to: Who::of(to),
+                message,
+            });
+            self.next_id += 1;
+        }
+    }
+
     /// Whether `who` is up to take a message. A proxy leader of the
     /// colocated deployment does not run.
     fn up(&self, who: Who) -> bool {
@@ -431,7 +468,23 @@ impl Run {
             ..
         } = wired;
         let lost = dropped || !self.up(to);
-        if !lost {
+        let address = match to {
+            Who::Node(id) => Some(NodeId(id)),
+            Who::Replica(rank) => Some(NodeId(REPLICA_BASE + rank)),
+            Who::Proxy(_) | Who::Batcher => None,
+        };
+        let to_reader = matches!(
+            message,
+            Message::PreReadAck { .. } | Message::ReadRefused { .. }
+        ) && address.is_some_and(|at| self.readers.contains_key(&at));
+        if !lost && to_reader {
+            let at = address.expect("checked above");
+            self.readers
+                .get_mut(&at)
+                .expect("checked above")
+                .step(message.clone());
+            self.pump_reader(at);
+        } else if !lost {
             match to {
                 Who::Node(id) => {
                     self.nodes[usize::try_from(id).expect("a small id")].step(message.clone());
@@ -1354,6 +1407,12 @@ fn says(from: Who, to: Who, message: &Message) -> String {
         Message::PreRead { .. } => {
             format!("{sender} asks {receiver} for the highest slot that it voted in.")
         }
+        Message::Read { .. } => {
+            format!("{sender} asks {receiver} to serve the read once it executed that slot.")
+        }
+        Message::ReadRefused { .. } => {
+            format!("{sender} refuses the read: it reads on a newer basis.")
+        }
         Message::PreReadAck { watermark, .. } => match watermark {
             Some(slot) => format!("{sender} answers: slot {}.", slot.0),
             None => format!("{sender} answers: no slot yet."),
@@ -1446,8 +1505,8 @@ fn read() -> Scenario {
     run.client_writes("alpha");
     run.settle(|_, _, _| false);
     run.story(
-        "A client reads from replica 1. The replica asks each acceptor for the highest slot \
-         that it voted in.",
+        "A client reads from replica 1. The client's reader asks each acceptor for the \
+         highest slot that it voted in, then sends the read to replica 1.",
     )
     .ask(
         "A client reads from replica 1. Who must confirm the read?",
@@ -1459,18 +1518,18 @@ fn read() -> Scenario {
         1,
         "A leaderless read asks a majority of acceptors. Node 0 answers as one acceptor only.",
     );
-    run.replicas[1].quorum_read_in(1, None);
-    run.drain(Who::Replica(1));
+    run.client_read(1, 1);
     run.event(
         "replica 1 reads",
-        "A client reads from replica 1. The replica asks the acceptors for the highest slot \
+        "A client reads from replica 1. Its reader asks the acceptors for the highest slot \
          that each one voted in. Node 0 answers as an acceptor only: no leader confirms \
          the read."
             .to_string(),
     );
     run.settle(|_, _, _| false);
     run.back(
-        "A replica serves the read once it learned the slot a majority names. No leader helps.",
+        "The reader sends the read to replica 1 at the highest slot a majority names. The \
+         replica serves it once it executed that slot. No leader helps.",
     );
     run.finish("read", "A read with no leader")
 }
@@ -1838,14 +1897,14 @@ fn tour_faults(run: &mut Run) {
     );
     run.story("A dead proxy leader costs one new round, never a value.");
     run.story(
-        "A client reads from replica 1. It asks each acceptor for the highest slot it voted in.",
+        "A client reads from replica 1. Its reader asks each acceptor for the highest slot it \
+         voted in.",
     )
     .more("read");
-    run.replicas[1].quorum_read_in(1, None);
-    run.drain(Who::Replica(1));
+    run.client_read(1, 1);
     run.event(
         "replica 1 reads",
-        "A client reads from replica 1. The replica asks each acceptor for the highest slot \
+        "A client reads from replica 1. Its reader asks each acceptor for the highest slot \
          that it voted in."
             .to_string(),
     );
@@ -1853,7 +1912,10 @@ fn tour_faults(run: &mut Run) {
         |_, _, _| false,
         |message| matches!(message, Message::PreReadAck { .. }),
     );
-    run.story("A majority answers, and replica 1 has learned that far. It serves the read with no leader.");
+    run.story(
+        "A majority answers, and the reader sends the read to replica 1. Replica 1 has \
+         learned that far, so it serves the read with no leader.",
+    );
     run.settle(|_, _, _| false);
     run.holds(|run| !run.reads[1].is_empty(), "replica 1 serves the read");
     run.story(

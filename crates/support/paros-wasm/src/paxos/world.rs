@@ -208,6 +208,9 @@ pub struct World {
     armed_seams: Vec<Option<Seam>>,
     clients: Vec<Client>,
     next_read_ctx: u64,
+    /// The client reader beside each node that a client read at, by the
+    /// node's address (`world/reads.rs`).
+    readers: std::collections::BTreeMap<NodeId, paros_consensus::reader::Reader>,
     /// The highest promise each node has ever been seen to hold, live or on
     /// disk. A durable promise that ends up **below** its own watermark is the
     /// one thing a crash must never be able to do, and it is what the
@@ -337,6 +340,7 @@ impl World {
                 })
                 .collect(),
             next_read_ctx: 1,
+            readers: std::collections::BTreeMap::new(),
             promise_watermarks: vec![Ballot::zero(); count],
             seams_fired: Vec::new(),
             compacts: Vec::new(),

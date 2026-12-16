@@ -181,6 +181,27 @@ impl Audience {
     }
 }
 
+/// What a client asks of a replica with a [`crate::Message::Read`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum ReadAt {
+    /// A linearizable read (§3.4): the row answered whole on the basis
+    /// bound to `since`, and `index` is the maximum of its watermarks and of
+    /// the basis's fence. A replica whose own basis is newer refuses it.
+    Linearizable {
+        /// The read index.
+        index: Option<Slot>,
+        /// The ballot of the basis the reader read on.
+        since: Ballot,
+    },
+    /// A sequential read (§3.6): at least the highest index the client
+    /// wrote or read; an eventual read asks for `None`.
+    AtLeast(Option<Slot>),
+    /// No read: the reader asks for the replica's basis
+    /// ([`crate::Message::ReadRefused`] answers it).
+    Basis,
+}
+
 /// Every protocol stimulus the core understands. Peer RPCs and tick-injected
 /// self-events all enter through the single [`crate::ColocatedNode::step`] router.
 ///
@@ -448,15 +469,15 @@ pub enum Message {
     },
 
     // ---- Leaderless reads (Paxos Quorum Reads, #143) ----
-    /// Any node → a **Phase-1 quorum** of acceptors (a row of a grid; the
-    /// whole membership under a majority): "what is the
-    /// highest slot you have voted in?" — the first half of a
-    /// **quorum read** (Compartmentalized Paxos §3.4). Fire-and-forget, never
-    /// re-sent: a read whose row does not answer within its TTL is dropped
-    /// silently and the driver's client-facing retry asks again. Carries no
-    /// ballot and no configuration: the reader tallies the answers over the
-    /// configuration *it* believes in force, and abandons the read if an
-    /// answer names a newer one.
+    /// Reader → a **Phase-1 quorum** of acceptors (a row of a grid; the
+    /// whole membership under a majority): "what is the highest slot you
+    /// have voted in?" — the first half of a **quorum read**
+    /// (Compartmentalized Paxos §3.4, [`crate::reader::Reader`]).
+    /// Fire-and-forget, never re-sent: a round whose row does not answer
+    /// within the read window is dropped, and the client asks again.
+    /// Carries no ballot and no configuration: the reader tallies the
+    /// answers over the configuration of its basis, and ends the round if an
+    /// answer names a newer ballot.
     PreRead {
         /// Where the `PreReadAck` is addressed. The reply address alone.
         reply_to: NodeId,
@@ -467,8 +488,8 @@ pub enum Message {
     /// (`crate::acceptor::Acceptor::vote_watermark`) — the highest slot
     /// it has voted in, `None` on a log that never voted. No durable
     /// obligation: the ack claims "I have voted this high", a fact the
-    /// durable log already holds, and the reader waits until its replica has
-    /// applied the maximum over its quorum before serving.
+    /// durable log already holds, and a replica serves the read only once
+    /// it executed the maximum over the quorum.
     PreReadAck {
         /// The answering acceptor.
         from: NodeId,
@@ -486,6 +507,38 @@ pub enum Message {
         /// Multi-Paxos, whose configuration never moves.
         #[cfg_attr(feature = "serde", serde(default))]
         config_since: Option<Ballot>,
+    },
+    /// Reader → a replica (a `ReplicaNode`, or a node through its own
+    /// replica): `Read<x, i>` of Compartmentalized Paxos §3.4, for the reads
+    /// `ctxs` of one batch. The replica holds them until it executed the
+    /// index `at` names, then surfaces each as a
+    /// [`crate::quorum_read::ReadState`], and its driver answers the reader.
+    /// A replica whose basis is newer than a linearizable read's answers
+    /// [`Message::ReadRefused`] instead, and so does every replica with a
+    /// basis to a [`ReadAt::Basis`] ask.
+    Read {
+        /// The reader's address.
+        reply_to: NodeId,
+        /// The reader's tokens, one for each read of the batch.
+        ctxs: Vec<u64>,
+        /// What the reader asks.
+        at: ReadAt,
+    },
+    /// Replica → the reader: the replica's read basis
+    /// ([`crate::quorum_read::ReadBasis`]), newer than the basis of the reads
+    /// `ctxs` (empty: the answer to a [`ReadAt::Basis`] ask). The reader
+    /// learns it and reads again on it.
+    ReadRefused {
+        /// The answering replica.
+        from: NodeId,
+        /// The refused reads.
+        ctxs: Vec<u64>,
+        /// The configuration of the basis.
+        config: AcceptorConfig,
+        /// The won ballot the configuration is bound to.
+        since: Ballot,
+        /// The fence of that leadership.
+        fence: Option<Slot>,
     },
 
     /// Follower → leader: acknowledges a [`Message::Heartbeat`] whose ballot the
@@ -556,9 +609,9 @@ impl Message {
     #[must_use]
     pub fn sender(&self) -> Party {
         match self {
-            Message::Prepare { reply_to, .. } | Message::PreRead { reply_to, .. } => {
-                Party::Node(*reply_to)
-            }
+            Message::Prepare { reply_to, .. }
+            | Message::PreRead { reply_to, .. }
+            | Message::Read { reply_to, .. } => Party::Node(*reply_to),
             Message::Accept { reply_to, .. } => *reply_to,
             Message::Commit { from, .. } => *from,
             Message::Promise { from, .. }
@@ -570,6 +623,7 @@ impl Message {
             | Message::TrimmedTo { from, .. }
             | Message::Heartbeat { from, .. }
             | Message::PreReadAck { from, .. }
+            | Message::ReadRefused { from, .. }
             | Message::HeartbeatAck { from, .. } => Party::Node(*from),
         }
     }
@@ -600,6 +654,8 @@ impl Message {
             Message::Heartbeat { .. } => "Heartbeat",
             Message::PreRead { .. } => "PreRead",
             Message::PreReadAck { .. } => "PreReadAck",
+            Message::Read { .. } => "Read",
+            Message::ReadRefused { .. } => "ReadRefused",
             Message::HeartbeatAck { .. } => "HeartbeatAck",
         }
     }

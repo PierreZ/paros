@@ -34,10 +34,12 @@
 (*     ballot and loses its value, a promise in pages, the tri-state tally *)
 (*     of a win, the repair probe, and the fold hole a campaign starts at; *)
 (*   - the read replica (`compartments/`): its learns, its walk in slot    *)
-(*     order, its floor, its boot and its leaderless read;                 *)
-(*   - the leaderless reads of a node (`reads/`): the read basis of a won  *)
-(*     leadership, the answers with their read fence, the fold of an       *)
-(*     answer and the served index;                                        *)
+(*     order, its floor and its boot;                                      *)
+(*   - the client reads (`reads/`): the read basis a node learns from a    *)
+(*     won leadership, a round of a client reader on a won basis (or on    *)
+(*     the static configuration of a plain deployment), the answers with   *)
+(*     their read fence, the fold of an answer, and the read a node or a   *)
+(*     replica serves once it holds every slot up to the index;            *)
 (*   - the rounds of a proxy leader (`proxy_leader.rs`): the delegation of  *)
 (*     a proposed round, the fan-out that opens the round (slot, ballot)   *)
 (*     at the proxy (pending) when its ballot is not below the highest     *)
@@ -85,8 +87,8 @@
 (*               blocks a slot. "none": a faulty report counts as no vote. *)
 (*   RecordAt    "chosen": a record keeps a value chosen at its ballot or  *)
 (*               below. "any": it keeps any value.                         *)
-(*   RepRead     "quorum": a replica serves on a Phase-1 quorum of         *)
-(*               answers. "one": on one answer.                            *)
+(*   ReadCount   "quorum": a read is served on a Phase-1 quorum of the     *)
+(*               answers of its round. "one": on one answer.               *)
 (*   Fence       "promise": a read answer's fence is at or above the       *)
 (*               promise, or none on a plain deployment. "none": it is     *)
 (*               any ballot, or none. Its control needs a read on a        *)
@@ -119,7 +121,7 @@ CONSTANTS Acceptors, Learners, Commands, Noop, NB, NS, Owner,
           Restarts, Faults, MaxPos, Paged, Floors, Proxies, Crashes, StepDowns, Reads,
           Alloc, Pick, Phase1, MatchCheck, Gone, Gc, Retire,
           FloorGuard, Release, TrimPoint, Watermark, Tally, RecordAt,
-          RepRead, Fence,
+          ReadCount, Fence,
           Judge, Count
 
 Ballots == 1..NB
@@ -146,7 +148,7 @@ ASSUME TrimPoint \in {"floor", "any"}
 ASSUME Watermark \in {"floor", "votes"}
 ASSUME Tally \in {"ctrl", "none"}
 ASSUME RecordAt \in {"chosen", "any"}
-ASSUME RepRead \in {"quorum", "one"}
+ASSUME ReadCount \in {"quorum", "one"}
 ASSUME Fence \in {"promise", "none"}
 ASSUME Judge \in {"carried", "belief"}
 ASSUME Count \in {"quorum", "short"}
@@ -154,9 +156,8 @@ ASSUME Count \in {"quorum", "short"}
 Vote == [bal : 0..NB, val : Values \cup {None, Lost}]
 NoVote == [bal |-> 0, val |-> None]
 NoBasis == [bal |-> 0, fence |-> -1]
-NoRead == [state |-> "none", node |-> None, b |-> 0, fence |-> -1, snap |-> -1,
+NoRead == [state |-> "none", at |-> None, b |-> 0, fence |-> -1, snap |-> -1,
            answers |-> {}, index |-> -1, held |-> -1]
-NoRRead == [state |-> "none", rep |-> None, snap |-> -1, index |-> -1, held |-> -1]
 NoRound == [st |-> "none", val |-> None]
 EmptyRounds == [s \in Slots |-> [b \in Ballots |-> NoRound]]
 
@@ -200,11 +201,10 @@ VARIABLES
   rlearned, \* replica: the value it holds at each slot
   rnext,    \* replica: the next slot its walk folds
   rfloor,   \* replica: the first slot it holds
-  rrds,     \* read token: a read of a replica
-  \* The leaderless reads.
+  \* The client reads.
   rbasis,   \* node: the ballot and the fence of its read basis
   racks,    \* the answers the acceptors sent: [acc, ctx, wm, fence]
-  rds,      \* read token: a read of a node
+  rds,      \* read token: a round of a client reader
   acked     \* the highest slot whose write completed (-1: none)
 
 logVars == <<prom, vote, learned, phase, front, won, msgs, restarts>>
@@ -212,7 +212,7 @@ leadVars == <<leads, nxt>>
 proxyVars == <<pbal, round, crashes>>
 mmVars == <<cfg, reg, wm, answers, matched, hist, retired>>
 floorVars == <<floor, fold, rotted, hole, faults>>
-repVars == <<rlearned, rnext, rfloor, rrds>>
+repVars == <<rlearned, rnext, rfloor>>
 readVars == <<rbasis, racks, rds, acked>>
 vars == <<logVars, leadVars, proxyVars, mmVars, floorVars, repVars, readVars>>
 
@@ -277,7 +277,6 @@ Init ==
   /\ rlearned = [r \in Replicas |-> [s \in Slots |-> None]]
   /\ rnext = [r \in Replicas |-> 0]
   /\ rfloor = [r \in Replicas |-> 0]
-  /\ rrds = [c \in Ctxs |-> NoRRead]
   /\ rbasis = [n \in Acceptors |-> NoBasis]
   /\ racks = {}
   /\ rds = [c \in Ctxs |-> NoRead]
@@ -648,8 +647,8 @@ BootFrontier(n, kept) ==
 \* (`MustSync::Relaxed`): a crash may lose a part of the learned prefix, so
 \* the node keeps the slots below `upto`, and it held each of them. Its
 \* campaigns die, it leads no ballot, and its frontier comes from its disk. Its fold has no hole
-\* until a boot reads a record faulty again, and its read basis and its
-\* open reads end.
+\* until a boot reads a record faulty again, and its read basis ends. A
+\* read of a client reader goes on: its reader is not the node.
 Restart(n, upto) ==
   LET kept == [s \in Slots |-> IF s >= upto THEN None ELSE learned[n][s]] IN
   /\ Live(n)
@@ -662,10 +661,8 @@ Restart(n, upto) ==
   /\ rotted' = [rotted EXCEPT ![n] = {}]
   /\ hole' = [hole EXCEPT ![n] = -1]
   /\ rbasis' = [rbasis EXCEPT ![n] = NoBasis]
-  /\ rds' = [c \in Ctxs |-> IF rds[c].state = "open" /\ rds[c].node = n
-                           THEN [rds[c] EXCEPT !.state = "ended"] ELSE rds[c]]
   /\ UNCHANGED <<prom, vote, front, won, msgs, proxyVars, mmVars, floor, fold, faults, repVars,
-                 racks, acked>>
+                 racks, rds, acked>>
 
 \* Leader n stops leading: a higher promise, `CheckQuorum`, a beat, a `Nack`
 \* that a proxy relayed, or its driver (`step_down`). It keeps its frontier.
@@ -906,14 +903,14 @@ RLearn(r, b, s, v) ==
   /\ ChosenAt(b, s, v)
   /\ s >= rfloor[r]
   /\ rlearned' = [rlearned EXCEPT ![r][s] = v]
-  /\ UNCHANGED <<logVars, leadVars, proxyVars, mmVars, floorVars, rnext, rfloor, rrds, readVars>>
+  /\ UNCHANGED <<logVars, leadVars, proxyVars, mmVars, floorVars, rnext, rfloor, readVars>>
 
 \* Replica r folds slot s: its walk is in slot order, on slots it holds.
 RApply(r, s) ==
   /\ s = rnext[r]
   /\ RHolds(r, s)
   /\ rnext' = [rnext EXCEPT ![r] = s + 1]
-  /\ UNCHANGED <<logVars, leadVars, proxyVars, mmVars, floorVars, rlearned, rfloor, rrds,
+  /\ UNCHANGED <<logVars, leadVars, proxyVars, mmVars, floorVars, rlearned, rfloor,
                  readVars>>
 
 \* Replica r moves its floor to f, and its walk to f when it was below.
@@ -923,7 +920,7 @@ RRaise(r, f) ==
   /\ rfloor' = [rfloor EXCEPT ![r] = f]
   /\ rlearned' = [rlearned EXCEPT ![r] = [s \in Slots |-> IF s < f THEN None ELSE @[s]]]
   /\ rnext' = [rnext EXCEPT ![r] = IF @ < f THEN f ELSE @]
-  /\ UNCHANGED <<logVars, leadVars, proxyVars, mmVars, floorVars, rrds, readVars>>
+  /\ UNCHANGED <<logVars, leadVars, proxyVars, mmVars, floorVars, readVars>>
 
 \* With the floors on, each record below floor f is below `first_seq` at a
 \* slot below u that the journal folded (the release of `Released`).
@@ -941,43 +938,17 @@ RCompact(r, f) == f <= rnext[r] /\ RReleased(f, rnext[r]) /\ RRaise(r, f)
 RTrim(r, f) == RReleased(f, Len(fold)) /\ RRaise(r, f)
 
 \* Replica r boots again and folds its prefix again from its disk: its walk
-\* is at `from`, it holds every slot below, and its open reads end.
+\* is at `from`, and it holds every slot below.
 RBoot(r, from) ==
   /\ \A s \in Slots : s < from => RHolds(r, s)
   /\ rnext' = [rnext EXCEPT ![r] = from]
-  /\ rrds' = [c \in Ctxs |-> IF rrds[c].state = "open" /\ rrds[c].rep = r
-                            THEN [rrds[c] EXCEPT !.state = "ended"] ELSE rrds[c]]
   /\ UNCHANGED <<logVars, leadVars, proxyVars, mmVars, floorVars, rlearned, rfloor, readVars>>
 
 \* Read c closes: its reader drops the answers to it.
 DropAnswers(c) == racks' = {k \in racks : k.ctx # c}
 
-\* Replica r opens read c (`ReplicaNode::quorum_read_in`), and remembers
-\* the writes that completed before it.
-RRead(r, c) ==
-  /\ rrds[c].state = "none" /\ rds[c].state = "none"
-  /\ rrds' = [rrds EXCEPT ![c] = [NoRRead EXCEPT !.state = "open", !.rep = r, !.snap = acked]]
-  /\ UNCHANGED <<logVars, leadVars, proxyVars, mmVars, floorVars, rlearned, rnext, rfloor,
-                 readVars>>
-
-\* Replica r serves read c at index i: the answers of a Phase-1 quorum of
-\* the configuration are at or below i, and the replica folded every slot
-\* up to i.
-RServe(r, c, i) ==
-  LET q == rrds[c] IN
-  /\ q.state = "open" /\ q.rep = r
-  /\ IF RepRead = "quorum"
-     THEN \E Q \in P1Quorums(Static) :
-            \A a \in Q : \E k \in racks : k.acc = a /\ k.ctx = c /\ k.wm <= i
-     ELSE \E k \in racks : k.ctx = c /\ k.wm <= i
-  /\ i < rnext[r]
-  /\ rrds' = [rrds EXCEPT ![c].state = "done", ![c].index = i, ![c].held = rnext[r] - 1]
-  /\ DropAnswers(c)
-  /\ UNCHANGED <<logVars, leadVars, proxyVars, mmVars, floorVars, rlearned, rnext, rfloor, rbasis,
-                 rds, acked>>
-
 -----------------------------------------------------------------------------
-(* The leaderless reads *)
+(* The client reads *)
 
 \* The highest slot at which node a holds a record (-1: none).
 TopVote(a) == Max({s \in Slots : vote[a][s].bal > 0} \cup {-1})
@@ -987,8 +958,8 @@ TopVote(a) == Max({s \in Slots : vote[a][s].bal > 0} \cup {-1})
 VoteWatermark(a) ==
   IF Watermark = "floor" /\ floor[a] - 1 > TopVote(a) THEN floor[a] - 1 ELSE TopVote(a)
 
-\* Read c is open, at a node or at a replica.
-Open(c) == rds[c].state = "open" \/ rrds[c].state = "open"
+\* The round c is open.
+Open(c) == rds[c].state = "open"
 
 \* Acceptor a answers read c with its vote watermark and its read fence, at
 \* or above its promise (`PreReadAck`). Only an open read counts an answer:
@@ -1003,44 +974,48 @@ ReadAck(a, c, fence) ==
   /\ UNCHANGED <<logVars, leadVars, proxyVars, mmVars, floorVars, repVars, rbasis, rds, acked>>
 
 \* Node n learns the read basis of the leadership that won ballot b, with
-\* its fence: one below the frontier of its Phase 1. Its promise is not
-\* above b. The code moves a basis only forward; a basis of a lower ballot
-\* that won is as safe to read on (a read checks the promise and the read
-\* fences again), so that rule is in the trace binding.
+\* its fence: one below the frontier of its Phase 1, whatever its promise.
+\* The code moves a basis only forward; a basis of a lower ballot that won
+\* is as safe to read on (the read fences of the answers end a round on
+\* it), so that rule is in the trace binding.
 Basis(n, b) ==
   /\ Reads
   /\ b \in won
-  /\ prom[n] <= b
   /\ rbasis' = [rbasis EXCEPT ![n] = [bal |-> b, fence |-> front[b] - 1]]
   /\ UNCHANGED <<logVars, leadVars, proxyVars, mmVars, floorVars, repVars, racks, rds, acked>>
 
-\* Node n opens read c on its basis. Its promise is not above the basis. A
-\* reader of the configuration counts its own watermark at once. A read is
-\* safe whoever serves it, so the reads of a node that retired need no rule
-\* here: only the trace binding asks that the reader did not retire.
-ReadStart(n, c) ==
-  LET b == rbasis[n].bal IN
-  /\ rds[c].state = "none" /\ rrds[c].state = "none"
-  /\ b > 0
-  /\ prom[n] <= b
+\* The configuration a round on the basis of ballot b reads: the static
+\* configuration on a plain deployment (b = 0).
+ReadCfg(b) == IF b = 0 THEN Static ELSE cfg[b]
+
+\* A client reader opens round c on the basis of ballot b: a leadership
+\* that won, or the static configuration of a plain deployment. Any won
+\* basis, however old, is safe to read on (`reads/`, `client_stale`): the
+\* read fences of the answers end a round that a later leadership passed.
+\* The reader is a client: it holds no promise and counts no own answer.
+ReadStart(c, b) ==
+  /\ Reads
+  /\ rds[c].state = "none"
+  /\ IF Matchmaking THEN b \in won ELSE b = 0
   /\ rds' = [rds EXCEPT ![c] =
-               [NoRead EXCEPT !.state = "open", !.node = n, !.b = b, !.fence = rbasis[n].fence,
-                              !.snap = acked,
-                              !.answers = IF n \in cfg[b] THEN {[acc |-> n, wm |-> VoteWatermark(n)]}
-                                          ELSE {}]]
+               [NoRead EXCEPT !.state = "open", !.b = b,
+                              !.fence = IF b = 0 THEN -1 ELSE front[b] - 1, !.snap = acked]]
   /\ UNCHANGED <<logVars, leadVars, proxyVars, mmVars, floorVars, repVars, rbasis, racks, acked>>
 
-\* The answers of read q hold a Phase-1 quorum of its configuration.
-Whole(q) == \E Q \in P1Quorums(cfg[q.b]) : Q \subseteq {x.acc : x \in q.answers}
+\* The answers of round q hold a Phase-1 quorum of its configuration.
+Whole(q) ==
+  IF ReadCount = "quorum"
+  THEN \E Q \in P1Quorums(ReadCfg(q.b)) : Q \subseteq {x.acc : x \in q.answers}
+  ELSE q.answers # {}
 
-\* Node n folds the answer of acceptor a to its read c. An answer whose
-\* fence is above the basis ends the read; any other counts while the
+\* The reader of round c folds the answer of acceptor a. An answer whose
+\* fence is above the basis ends the round; any other counts while the
 \* answers hold no Phase-1 quorum yet. The code counts only the members of
-\* the configuration of the basis; an answer of another acceptor only
-\* raises the index, so that rule is in the trace binding.
-ReadFold(n, a, c) ==
+\* the row it asked; an answer of another acceptor only raises the index,
+\* so that rule is in the trace binding.
+ReadFold(a, c) ==
   LET q == rds[c] IN
-  /\ q.state = "open" /\ q.node = n
+  /\ q.state = "open"
   /\ \E k \in racks :
        /\ k.acc = a /\ k.ctx = c
        /\ IF k.fence > q.b
@@ -1052,18 +1027,21 @@ ReadFold(n, a, c) ==
                /\ UNCHANGED racks
   /\ UNCHANGED <<logVars, leadVars, proxyVars, mmVars, floorVars, repVars, rbasis, acked>>
 
-\* Node n serves read c: the answers hold a Phase-1 quorum, its promise is
-\* still not above the basis, and it holds every slot up to the index, the
-\* maximum of the watermarks and the fence.
-ReadServe(n, c) ==
+\* The highest slot up to which node or replica x holds every slot.
+HeldUpTo(x) == IF x \in Replicas THEN rnext[x] - 1 ELSE FirstUnheld(x) - 1
+
+\* Node or replica x serves the reads of round c (`Read<x, i>`): the
+\* answers hold a Phase-1 quorum, and x holds every slot up to the index,
+\* the maximum of the watermarks and the fence. A replica holds a slot its
+\* walk folded. No promise is asked: safety is the round's.
+ReadServe(x, c) ==
   LET q == rds[c]
-      i == Max({x.wm : x \in q.answers} \cup {q.fence})
+      i == Max({x2.wm : x2 \in q.answers} \cup {q.fence})
   IN /\ q.state = "open"
-     /\ q.node = n
-     /\ prom[n] <= q.b
      /\ Whole(q)
-     /\ \A s \in Slots : s <= i => Holds(n, s)
-     /\ rds' = [rds EXCEPT ![c].state = "done", ![c].index = i, ![c].held = FirstUnheld(n) - 1]
+     /\ i <= HeldUpTo(x)
+     /\ rds' = [rds EXCEPT ![c].state = "done", ![c].at = x, ![c].index = i,
+                          ![c].held = HeldUpTo(x)]
      /\ DropAnswers(c)
      /\ UNCHANGED <<logVars, leadVars, proxyVars, mmVars, floorVars, repVars, rbasis, acked>>
 
@@ -1102,12 +1080,11 @@ Next ==
   \/ \E r \in Replicas, s \in Slots : RApply(r, s)
   \/ \E r \in Replicas, f \in 1..NS : RCompact(r, f) \/ RTrim(r, f)
   \/ \E r \in Replicas, from \in 0..NS : RBoot(r, from)
-  \/ \E r \in Replicas, c \in Ctxs : RRead(r, c)
-  \/ \E r \in Replicas, c \in Ctxs, i \in -1..(NS - 1) : RServe(r, c, i)
   \/ \E a \in Acceptors, c \in Ctxs, fence \in -1..NB : ReadAck(a, c, fence)
   \/ \E n \in Acceptors, b \in Ballots : Basis(n, b)
-  \/ \E n \in Acceptors, c \in Ctxs : ReadStart(n, c) \/ ReadServe(n, c)
-  \/ \E n, a \in Acceptors, c \in Ctxs : ReadFold(n, a, c)
+  \/ \E c \in Ctxs, b \in 0..NB : ReadStart(c, b)
+  \/ \E x \in Acceptors \cup Replicas, c \in Ctxs : ReadServe(x, c)
+  \/ \E a \in Acceptors, c \in Ctxs : ReadFold(a, c)
   \/ Reads /\ \E s \in Slots : Applied(s)
 
 Spec == Init /\ [][Next]_vars
@@ -1154,9 +1131,7 @@ NoFillChosen ==
 \* the index it served.
 ReadSeesAcked ==
   /\ \A c \in Ctxs : rds[c].state = "done" => rds[c].snap <= rds[c].index
-  /\ \A c \in Ctxs : rrds[c].state = "done" => rrds[c].snap <= rrds[c].index
   /\ \A c \in Ctxs : rds[c].state = "done" => rds[c].index <= rds[c].held
-  /\ \A c \in Ctxs : rrds[c].state = "done" => rrds[c].index <= rrds[c].held
 
 \* The history that a matchmaker quorum Q would answer a new ballot.
 HistoryOf(Q) == Union({[mm |-> m, hist |-> reg[m], w |-> wm[m]] : m \in Q})
@@ -1306,38 +1281,25 @@ RNoLearnBelowFloor == \A r \in Replicas, s \in Slots : s < rfloor[r] => rlearned
 RFoldedHeld == \A r \in Replicas, s \in Slots : s < rnext[r] => RHolds(r, s)
 RFloorGrows == [][\A r \in Replicas : rfloor'[r] >= rfloor[r]]_vars
 
-\* A read that ran belongs to the reader that opened it.
+\* A round that was served was served by a node or a replica.
 ReadOwned ==
-  /\ \A c \in Ctxs : rds[c].state # "none" => rds[c].node \in Acceptors
-  /\ \A c \in Ctxs : rrds[c].state # "none" => rrds[c].rep \in Replicas
+  \A c \in Ctxs : rds[c].state = "done" => rds[c].at \in Acceptors \cup Replicas
 
 \* A read that was served or that ended stays as it is.
 ReadsEnd ==
   [][\A c \in Ctxs :
-       /\ rds[c].state \in {"done", "ended"} => rds'[c] = rds[c]
-       /\ rrds[c].state \in {"done", "ended"} => rrds'[c] = rrds[c]]_vars
+       rds[c].state \in {"done", "ended"} => rds'[c] = rds[c]]_vars
 
-\* The answers of a read of a node: one for each acceptor, and the fold
-\* stops at a Phase-1 quorum.
+\* The answers of a round: one for each acceptor, and the fold stops at a
+\* Phase-1 quorum.
 ReadAnswers ==
   \A c \in Ctxs :
     LET q == rds[c] IN
     /\ \A x, y \in q.answers : x.acc = y.acc => x = y
     /\ q.answers # {} => \E x \in q.answers : ~Whole([q EXCEPT !.answers = @ \ {x}])
 
-\* A read basis is the one of a won leadership, at or above the promise
-\* when it was learned.
+\* A read basis is the one of a won leadership.
 BasisWon == \A n \in Acceptors : rbasis[n].bal > 0 => rbasis[n].bal \in won
-BasisSteps ==
-  [][\A n \in Acceptors :
-       rbasis'[n] # rbasis[n] /\ rbasis'[n].bal > 0 => prom[n] <= rbasis'[n].bal]_vars
-
-\* A read opens on a basis that its promise did not pass, and a read is
-\* served by a reader whose promise did not pass its basis.
-ReadAtPromise ==
-  [][\A c \in Ctxs :
-       /\ rds'[c].state # rds[c].state /\ rds'[c].state \in {"open", "done"} =>
-            prom[rds'[c].node] <= rds'[c].b]_vars
 
 \* The completed writes only grow.
 AckedGrows == [][acked' >= acked]_vars
@@ -1369,7 +1331,7 @@ NoRecordAbove == ~\E n \in Acceptors, s \in Slots :
                    /\ vote[n][s].bal > 0
                    /\ ~ChosenAt(vote[n][s].bal, s, vote[n][s].val)
                    /\ \A m \in msgs : ~(m.type = "2b" /\ m.acc = n /\ m.slot = s /\ m.bal = vote[n][s].bal)
-NoServe == \A c \in Ctxs : rds[c].state # "done" /\ rrds[c].state # "done"
+NoServe == \A c \in Ctxs : rds[c].state # "done"
 NoRetire == retired = {}
 NoNoopChosen == ~\E s \in Slots : Chosen(s, Noop)
 \* A proxy commits a round.

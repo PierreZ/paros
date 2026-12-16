@@ -132,14 +132,6 @@ impl Cmd {
     }
 }
 
-/// The answer of a reader of the configuration to its own read: its vote
-/// watermark (`None`: it never voted).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct OwnAnswer {
-    /// The reader's vote watermark.
-    pub watermark: Option<Slot>,
-}
-
 /// One step of a cluster walk, as the walk took it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ClusterEvent {
@@ -267,15 +259,13 @@ pub enum ClusterEvent {
         ballot: Ballot,
         fence: Option<Slot>,
     },
-    /// `node` opened the read `ctx` on its basis (`ReadStart`): the basis
-    /// ballot and fence, and the reader's own watermark when the reader
-    /// answers itself.
+    /// A reader opened the round of `PreRead`s `ctx` on its basis
+    /// (`ReadStart`): the basis ballot and fence. `ctx` is the walk's token
+    /// of the round, one for each round of every reader.
     ReadStart {
-        node: NodeId,
         ctx: u64,
         ballot: Ballot,
         fence: Option<Slot>,
-        own: Option<OwnAnswer>,
     },
     /// `acceptor` answered the read `ctx` with its vote watermark and its
     /// read fence (the `PreReadAck` it sent).
@@ -285,17 +275,14 @@ pub enum ClusterEvent {
         watermark: Option<Slot>,
         fence: Option<Ballot>,
     },
-    /// `node` folded the answer of `acceptor` into its read `ctx`
-    /// (`PreReadAck` of `reads/`): counted, or the end of the read when
+    /// The reader of the round `ctx` folded the answer of `acceptor`
+    /// (`PreReadAck` of `reads/`): counted, or the end of the round when
     /// its fence is above the basis.
-    ReadFold {
-        node: NodeId,
-        acceptor: NodeId,
-        ctx: u64,
-    },
-    /// `node` served the read `ctx` at `index` (`ReadServe`).
+    ReadFold { acceptor: NodeId, ctx: u64 },
+    /// The node or replica `at` served the reads of the round `ctx` at
+    /// `index` (`ReadServe`).
     ReadServe {
-        node: NodeId,
+        at: NodeId,
         ctx: u64,
         index: Option<Slot>,
     },
@@ -386,14 +373,6 @@ pub enum ClusterEvent {
     },
     /// `replica` booted again; its fold is at `from`.
     ReplicaBoot { replica: NodeId, from: Slot },
-    /// `replica` opened the read `ctx`.
-    ReplicaRead { replica: NodeId, ctx: u64 },
-    /// `replica` served the read `ctx` at `index`.
-    ReplicaServe {
-        replica: NodeId,
-        ctx: u64,
-        index: Option<Slot>,
-    },
 }
 
 /// What one persisted batch of a node holds, for the tracer.
@@ -439,10 +418,20 @@ pub(super) struct Tracer {
     gc_acked: BTreeSet<(MatchmakerId, Ballot)>,
     /// The read basis of each node, as the tracer recorded it.
     basis: BTreeMap<NodeId, (Ballot, Option<Slot>)>,
-    /// The answers the tracer recorded, by acceptor and read.
+    /// The answers the tracer recorded, by acceptor and round token.
     read_acks: BTreeSet<(NodeId, u64)>,
-    /// The basis ballot of each read the tracer saw open.
-    reads: BTreeMap<u64, Ballot>,
+    /// The next round token.
+    next_read: u64,
+    /// The token of each round, by reader and the reader's round number.
+    read_rounds: BTreeMap<(NodeId, u64), u64>,
+    /// The basis ballot of each round, by token.
+    read_basis: BTreeMap<u64, Ballot>,
+    /// The latest round of each read, by reader and read token.
+    read_open: BTreeMap<(NodeId, u64), u64>,
+    /// The round of each read sent whole, by reader, read token and index.
+    read_whole: BTreeMap<(NodeId, u64, Option<Slot>), u64>,
+    /// The rounds served.
+    read_served: BTreeSet<u64>,
     /// The highest slot a party applied.
     applied: Option<Slot>,
     /// The fold of each slot a party applied: the end of its records and
@@ -541,8 +530,8 @@ impl Tracer {
         // A won leadership is a read basis once its `Win` is recorded.
         self.basis(batch, &mut events);
         // An answer carries the watermark of the votes of its batch.
-        for (_, message) in batch.messages {
-            self.read_ack(message, &mut events);
+        for (audience, message) in batch.messages {
+            self.read_ack(audience, message, &mut events);
         }
         events
     }

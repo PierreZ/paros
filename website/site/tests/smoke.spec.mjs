@@ -449,8 +449,11 @@ const EXERCISES = [
     intro: true,
     moves: [
       ["extra", "A client reads from node 2"],
+      ["deliver", { kind: ["PreRead"], from: "n2", to: "n2" }],
+      ["deliver", { kind: ["PreReadAck"], from: "n2", to: "n2" }],
       ["deliver", { kind: ["PreRead"], from: "n2", to: "n1" }],
       ["deliver", { kind: ["PreReadAck"], from: "n1", to: "n2" }],
+      ["deliver", { kind: ["Read"], from: "n2", to: "n2" }],
       ["deliver", { kind: ["Accepted"], from: "n1", to: "n0" }],
       ["deliver", { kind: ["Commit"], to: "n2" }],
     ],

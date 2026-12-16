@@ -34,7 +34,7 @@ calls the core (a core `assert!` in wasm is an abort): every refusal a script ca
 - `src/paxos/world/lifecycle.rs` → crash, the two seams, restart, wipe (boot refused, narrated), corrupt.
 - `src/paxos/world/forge.rs` → `World::skip_phase1` (`Action::SkipPhase1`): the fault of the
   Multi-Paxos "Break the rule" run, Accepts that the engine writes with no Phase 1.
-- `src/paxos/world/reads.rs` → `World::quorum_read`, the only read, served via `ReadState`.
+- `src/paxos/world/reads.rs` → `World::quorum_read`, the only read: a client `Reader` beside the node asks a row, sends the `Read` to the node, which serves it via `ReadState`.
 - `src/paxos/world/disk.rs` → `Disk` → the game's `Storage` impl, the trim-point jump, and the `applied` log.
 - `src/paxos/world/drain.rs` → **the drain contract** (module doc) — the only place a `Ready` is held.
 - `src/paxos/world/render.rs` → the log world's view; a crashed node renders from its disk.

@@ -130,6 +130,15 @@ fn a_local_read_is_caught_by_the_read_oracle() {
 }
 
 #[test]
+fn a_sequential_read_below_its_index_is_caught_by_the_read_oracle() {
+    caught(
+        Flavor::compartments(),
+        Mutant::SequentialNoIndex,
+        READ_SEES_WRITES,
+    );
+}
+
+#[test]
 fn no_recover_is_caught_by_the_liveness_judge() {
     caught(
         Flavor::multi_paxos(),
