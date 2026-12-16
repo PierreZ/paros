@@ -6,10 +6,9 @@
 //! A read replica is recorded by the driver loop of the cluster
 //! (`Cluster::drain_replica`): a `WriteOp::Learned` (`ReplicaLearn`), a floor
 //! it wrote (`ReplicaFloor`), each slot its walk folded (`ReplicaApply`)
-//! and each read it served (`ReplicaServe`); at a boot (`ReplicaBoot`,
-//! the fold after `ReplicaNode::new`) and at the start of a read
-//! (`ReplicaRead`). The acceptors' answers (`ReadAck`) and the writes that
-//! completed (`Applied`) are the events of `reads.rs`.
+//! and at a boot (`ReplicaBoot`, the fold after `ReplicaNode::new`). The
+//! client reads (`ReadStart`, `ReadAck`, `ReadFold`, `ReadServe`) and the
+//! writes that completed (`Applied`) are the events of `reads.rs`.
 
 use paros_consensus::{NodeId, WriteOp};
 
@@ -23,9 +22,10 @@ pub(super) fn keeps(event: &ClusterEvent) -> bool {
             | ClusterEvent::ReplicaApply { .. }
             | ClusterEvent::ReplicaFloor { .. }
             | ClusterEvent::ReplicaBoot { .. }
-            | ClusterEvent::ReplicaRead { .. }
-            | ClusterEvent::ReplicaServe { .. }
+            | ClusterEvent::ReadStart { .. }
             | ClusterEvent::ReadAck { .. }
+            | ClusterEvent::ReadFold { .. }
+            | ClusterEvent::ReadServe { .. }
             | ClusterEvent::Applied { .. }
     )
 }

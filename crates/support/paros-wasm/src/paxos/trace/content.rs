@@ -381,6 +381,14 @@ fn other_message(message: &Message) -> Content {
             fields: vec![field("read", ctx.to_string())],
             voice: "Before I read: what is the highest slot you voted for?".to_string(),
         },
+        Message::Read { ctxs, .. } => Content {
+            fields: vec![field("reads", ctxs.len().to_string())],
+            voice: "Serve these reads once you executed their index.".to_string(),
+        },
+        Message::ReadRefused { since, .. } => Content {
+            fields: vec![field("basis", ballot_text(*since))],
+            voice: "I read on a newer basis: read on mine.".to_string(),
+        },
         Message::PreReadAck { ctx, watermark, .. } => Content {
             fields: vec![
                 field("read", ctx.to_string()),

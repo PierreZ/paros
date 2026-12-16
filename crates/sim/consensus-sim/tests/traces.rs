@@ -574,8 +574,8 @@ fn tlc_refuses_a_compaction_past_the_fold() {
     );
 }
 
-/// A read replica serves a read from its own prefix, with no quorum of
-/// answers. The oracle sees a stale read only when a write completed
+/// A node or a replica serves a read from its own prefix, with no round of
+/// `PreRead`s. The oracle sees a stale read only when a write completed
 /// beyond that prefix; TLC refuses the serve itself.
 #[test]
 fn tlc_refuses_a_replica_read_with_no_quorum() {
@@ -590,7 +590,7 @@ fn tlc_refuses_a_replica_read_with_no_quorum() {
     .expect("TLC refuses a seed of the mutant");
     eprintln!("seed {seed}: TLC refused {event:?}\n{state}");
     assert!(
-        matches!(event, ClusterEvent::ReplicaServe { .. }),
+        matches!(event, ClusterEvent::ReadServe { .. }),
         "seed {seed}: TLC refused {event:?}, not a served read"
     );
 }

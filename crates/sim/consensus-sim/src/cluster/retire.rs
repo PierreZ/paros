@@ -191,6 +191,7 @@ impl Cluster {
         self.retired.insert(id);
         self.crash_node(id, cx);
         cx.crashed(&super::Party::Node(id));
+        self.held_back_campaigns(cx);
     }
 
     /// The steer of a [`Steer::HeldCheck`] walk, once node `id` asked its

@@ -53,7 +53,7 @@ use crate::matchmaking::Matchmaking;
 use crate::matchmaking::RetiredHeard;
 use crate::membership::{AcceptorConfig, MatchmakerId, MatchmakerSet, ProxyId};
 use crate::proposer::Proposer;
-use crate::quorum_read::{QuorumReads, ReadBasis, ReadState};
+use crate::quorum_read::{HeldReads, ReadBasis, ReadState};
 use crate::replica::catch_up::CatchUp;
 use crate::replica::{Replica, UnbatcherTurn};
 use crate::types::{Ballot, NodeId, Slot};
@@ -358,14 +358,12 @@ pub struct ColocatedNode {
     pending_results: Vec<ResultBatch>,
     /// The turn over the unbatchers that the result batches follow.
     unbatcher_turn: UnbatcherTurn,
-    /// The **reader** (#143, [`crate::quorum_read`]): the quorum reads
-    /// this node has open, leaderless, on any role, bound to the
-    /// configuration each was opened against and dropped by TTL, and the
-    /// reads served this batch, drained via [`Ready::read_states`] after
-    /// the batch's committed entries are applied. Volatile and independent
-    /// of the leadership: a role change abandons nothing here, and the
-    /// abandon rule ends every read that a newer fence passed.
-    quorum_reads: QuorumReads<NodeId>,
+    /// The reads this node's replica holds (`Read<x, i>`, #143,
+    /// [`crate::quorum_read`]): each waits until the chosen prefix covers
+    /// its index, is dropped by TTL, and surfaces once through
+    /// [`Ready::read_states`] after the batch's committed entries are
+    /// applied. Volatile and independent of the leadership.
+    held_reads: HeldReads,
     /// `(started, gap_fills, remaining)` for this Ready's recovery chunk.
     /// Reported through [`Ready::recovery_batch`] and, while set, the pacing
     /// gate: `pump_leader_recovery` starts no further page until
@@ -477,16 +475,6 @@ pub struct ColocatedNode {
     /// matchmaking cousin of the dueling-proposer livelock, seen in the
     /// hunt as two hundred registrations for three completed campaigns.
     round_floor: u64,
-    /// The ballot of this incarnation's last campaign while that campaign
-    /// has sent no `Prepare` (#890 (learner above the leader), option (b)):
-    /// set when a campaign opens, cleared when its Phase 1 opens. While the
-    /// promise is this ballot and no matchmaking is open, the promise is an
-    /// abandoned campaign that no acceptor heard of, and a node outside a
-    /// won leadership's configuration takes that leadership as its read
-    /// basis (`specs/tla/reads/`, `Learner = "own"`). Volatile: a restart
-    /// does not know whether its last campaign prepared, so it starts at
-    /// `None`, the strict rule.
-    unprepared_campaign: Option<Ballot>,
     /// The batch in flight ([`Ready::release`]): its number while the driver
     /// flushes it, `None` once [`ColocatedNode::durable`] took it back. No
     /// input arrives while a batch flies (`assert_invariants`).
@@ -577,16 +565,10 @@ impl ColocatedNode {
                 self.on_heartbeat_ack(from, ballot, chosen, watermark);
             }
             Message::PreRead { reply_to, ctx } => self.on_pre_read(reply_to, ctx),
-            Message::PreReadAck {
-                from,
-                ctx,
-                watermark,
-                config_since,
-            } => self.on_pre_read_ack(from, ctx, watermark, config_since),
+            Message::Read { reply_to, ctxs, at } => self.on_read(reply_to, &ctxs, at),
+            // A reader's answers go to the reader, never to a node.
+            Message::PreReadAck { .. } | Message::ReadRefused { .. } => {}
         }
-        // A `Prepare` or an `Accept` can raise the promise above the basis
-        // of an open read: such a read ends here, before anything serves it.
-        self.fence_quorum_reads();
         // A message moves no clock, and lowers no durable watermark.
         assert!(
             self.tick_count == ticks,
@@ -946,7 +928,7 @@ impl ColocatedNode {
         // A log stalled for an election timeout asks for a new round.
         self.tick_recover();
         // Quorum reads: expire what outlived the window, serve the rest.
-        self.tick_quorum_reads();
+        self.tick_held_reads();
         // The GC preconditions can become true without a message (the last
         // inherited round decided on this tick's re-send): re-check per tick.
         self.try_gc();
@@ -1172,9 +1154,9 @@ impl ColocatedNode {
         // A node speaks only in its own name.
         assert!(
             self.pending_messages.iter().all(|(_, m)| match m {
-                Message::Prepare { reply_to, .. } | Message::PreRead { reply_to, .. } => {
-                    *reply_to == me
-                }
+                Message::Prepare { reply_to, .. }
+                | Message::PreRead { reply_to, .. }
+                | Message::Read { reply_to, .. } => *reply_to == me,
                 Message::Promise { from, .. }
                 | Message::Accepted { from, .. }
                 | Message::Nack { from, .. }
@@ -1184,7 +1166,8 @@ impl ColocatedNode {
                 | Message::TrimmedTo { from, .. }
                 | Message::Heartbeat { from, .. }
                 | Message::HeartbeatAck { from, .. }
-                | Message::PreReadAck { from, .. } => *from == me,
+                | Message::PreReadAck { from, .. }
+                | Message::ReadRefused { from, .. } => *from == me,
                 Message::Commit { from, .. } => *from == Party::Node(me),
                 Message::Accept { leader, .. } => *leader == me,
             }),
@@ -1229,13 +1212,13 @@ impl ColocatedNode {
         // The apply condition, read back as the batch surfaces: the fold
         // covers every read it answers.
         assert!(
-            self.quorum_reads
+            self.held_reads
                 .served()
                 .iter()
                 .all(|r| self.replica.covers(r.index)),
             "a surfaced read is covered by the fold"
         );
-        self.quorum_reads.served()
+        self.held_reads.served()
     }
 
     /// The matchmaking requests of the batch. The one place their shape is
@@ -1291,7 +1274,7 @@ impl ColocatedNode {
         self.pending_messages.clear();
         self.pending_results.clear();
         self.replica.clear_committed();
-        self.quorum_reads.clear_served();
+        self.held_reads.clear_served();
         self.pending_match_requests.clear();
         self.pending_gc_requests.clear();
         self.pending_recovery_batch = None;

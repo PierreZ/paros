@@ -203,10 +203,10 @@ impl<'a> Ready<'a> {
         committed
     }
 
-    /// Leaderless quorum reads served this batch: each [`ReadState`] says that
-    /// a Phase-1 quorum of the read basis answered the read at `ctx` with vote
-    /// watermarks whose maximum is `index`, and that this node's chosen prefix
-    /// covers `index`. Answer them **after** applying [`Ready::committed`]
+    /// The reads this node's replica served this batch (`Read<x, i>`,
+    /// Compartmentalized Paxos §3.4): each [`ReadState`] says that this
+    /// node's chosen prefix covers the read's `index`; the driver answers
+    /// its reader from [`crate::ColocatedNode::read_log`]. Answer them **after** applying [`Ready::committed`]
     /// (step 4) — the same batch may carry the very entries that satisfied the
     /// read's index. Consume-once: cleared on [`Ready::advance`], like every
     /// bucket.

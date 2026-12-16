@@ -190,9 +190,9 @@ multi-paxos)). The index of the models is #1020 (the models of the rework).
 | The guards of a reconfiguration (`Unproven`; `Unsettled` removed) | `node/reconfigure.rs` | `reconfig-guards/` | #1665 (model the reconfigure guards), done |
 | The proxy leader | `proxy_leader.rs` | `proxy-leader/` | #1188 (rework 2.9), done |
 | The batcher, the replica and the read replica | `batcher.rs`, `replica.rs`, `replica_node.rs` | `compartments/`; `batcher/` for the batcher walk | #1190 (rework 6.10), done |
-| `ColocatedNode` as one implementation model: the log, the leadership, the rounds of the proxy leaders, matchmaking, the GC and the retirement, the floor and CTRL, the read replica and the leaderless reads, as the code runs them together | `node.rs`, `proxy_leader.rs` and the roles they wire | `node/`, which every trace spec of a cluster walk but `generations/` extends; `node-more/` links its model and holds more of its checks (the retirement, the faulty records of CTRL, the checks on two acceptors), since `node/` alone does not fit in one CI job; `node-move/` links it too, for the move of a leader to the next step of its ballot | #1306 (trace specs extend the checked model), #1343 (merge proxy and handoff into the node model), done |
+| `ColocatedNode` as one implementation model: the log, the leadership, the rounds of the proxy leaders, matchmaking, the GC and the retirement, the floor and CTRL, the read replica and the client reads, as the code runs them together | `node.rs`, `proxy_leader.rs` and the roles they wire | `node/`, which every trace spec of a cluster walk but `generations/` extends; `node-more/` links its model and holds more of its checks (the retirement, the faulty records of CTRL, the checks on two acceptors), since `node/` alone does not fit in one CI job; `node-move/` links it too, for the move of a leader to the next step of its ballot | #1306 (trace specs extend the checked model), #1343 (merge proxy and handoff into the node model), done |
 | Phase 1 bypassing (MMP §3.6, §4.4): a leader moves to the next step of its ballot with no Phase 1 on the new configuration, a fence on the old ones, and a decision hold | `node/reconfigure.rs`, `node/election.rs` (`bypass_phase1`), `proposer/fence.rs`, `node/phase2.rs` | `zero-stall/` (the design model, with each rule's control), `node-move/` (the implementation model) | #1780 (Phase 1 bypassing), done |
-| Leaderless reads | `quorum_read.rs`, `node/quorum_reads.rs` | `reads/`; `read-replica/` for the read replica with a stale basis; `reads-live/` for the liveness (the `Noop` fill) | #1016 (model of leaderless reads), #1099 (rework 1.10), #1673 (reads/ checks for the fill and the expiry), done |
+| Leaderless reads | `reader.rs`, `quorum_read.rs`, `node/quorum_reads.rs` | `reads/`; `read-replica/` for the read replica and the client readers with a stale basis; `reads-live/` for the liveness (the `Noop` fill) | #1016 (model of leaderless reads), #1099 (rework 1.10), #1673 (reads/ checks for the fill and the expiry), done |
 | Truncation: the compaction floor as a fold of the journal, the trim-point jump, the retry of a laggard, the gap fill, and the faulty entries of CTRL with the repair probe, on plain Multi-Paxos | `acceptor/retention.rs`, `node/catch_up.rs`, `node/acceptor.rs`, `node.rs` (`compact`), `replica.rs` (`compaction_target`), `proposer.rs` (`slot_decidable`), `proposer/probe.rs` | `truncation/` | #1017 (truncation model), #1216 (truncation model, part 2), done |
 | Truncation across a reconfiguration onto empty stores: the GC of the old configuration only once a Phase-2 quorum of the new one holds the prefix up to the election fence, a new member that gets its floor from `TrimmedTo` or catches up | `node/gc.rs`, `collector.rs` (`covered`), `node/learn.rs` (`mark_chosen`), `node/reconfigure.rs` | `truncation-reconfig/` | #1218 (truncation model, part 3), done |
 | The retries of a write across a compaction: a compaction and a trim-point jump land on a floor that keeps the record each retry above it reads | `replica.rs` (`compaction_floor`, `kept_from`), `node.rs` (`compact`), `node/catch_up.rs` | `truncation-retries/` | #1565 (compact clamp), done |
@@ -859,11 +859,11 @@ Constants select the rule:
 | `Laggers` | The acceptors whose pool can lag: such an acceptor can ignore the configuration of a ballot that it promises or accepts (`learn_config`), and its belief ballot stays where it was. Its promise moves all the same. |
 | `Restarters` | The acceptors that can restart. The promise and the votes are durable. The belief goes back to the bootstrap, bound to no ballot, and the node did not hear what is in force until its membership probe answers (the code before #1779 (remove the membership probe): a node now keeps its stored configuration). A reader also forgets its read basis and its open read. |
 | `Fill` | `TRUE`: a leader that won proposes a `Noop` into each free slot up to the vote watermark of a member of its configuration (`fill_to_watermark`, the code). `FALSE`: a control, only the recovery and the clients propose. |
-| `Learner` | The options of #890 (learner above the leader). A reader campaigns with a stale belief, promises its own ballot and sends no `Prepare`. `strict`: the node never takes a leadership below its promise as its read basis, and opens or serves no read on it (the code before option (b)). `own`: option (b), the code (`ColocatedNode::reader_fence`), the node takes the basis when the only promise above it is its own abandoned campaign. `any`: the node ignores its promise. `off`: no such campaign. |
+| `Learner` | The options of #890 (learner above the leader). A reader campaigns with a stale belief, promises its own ballot and sends no `Prepare`. `strict`: the node never takes a leadership below its promise as its read basis, and opens or serves no read on it (the code before option (b)). `own`: option (b), the node takes the basis when the only promise above it is its own abandoned campaign. `any`: the node ignores its promise. `off`: no such campaign. |
 | `Q1s`, `Q2s`, `Targets` | The quorum system, for each configuration (#1102 (rework 1.13)): the Phase-1 quorums, the Phase-2 quorums, and the sets of acceptors that a reader asks. A majority asks the whole membership. A grid takes them from `grid/Grid.tla`: a reader asks one row (`row_of`). |
 | `Seal` | `quorum`: Phase 1 takes a Phase-1 quorum of each prior configuration (the code). `reads`: a candidate rule, not in the code: Phase 1 also takes one promise in each read target of each prior configuration, so each row of an old full grid hears of the campaign. |
 | `ReadAgain` | `TRUE`: a client gets the answer of a served read (`ReadClose`), and a second read can start. `ReadSeesAcked` then also orders reads: a served read covers each slot that an earlier read returned. |
-| `ReaderGate` | What gates the reader itself, to open, keep and serve a read (#1228 (stale read by a lagging reader)). `promise`: the rule of `Learner` on the promise of the reader (the code: `read_basis` and `fence_quorum_reads` use the read fence). `belief`: the belief ballot of the reader alone, and the reader counts its own answer with no fence (the code before #1228), a control. |
+| `ReaderGate` | What gates the reader itself, to open, keep and serve a read (#1228 (stale read by a lagging reader)). `promise`: the rule of `Learner` on the promise of the reader, on the read fence. `belief`: the belief ballot of the reader alone, and the reader counts its own answer with no fence (the code before #1228), a control. |
 
 The majority checks have four acceptors, the configurations `{a1, a2, a3}` and `{a3, a4}`, the
 readers `a1` and `a3`, one matchmaker, one slot and two ballots. The learner checks have a third
@@ -934,15 +934,12 @@ boot (#1671 (every acceptor answers PreRead)).
 
 Two more controls show that the model reaches the case of #890. `learner_stranded` finds a
 leader and a reader outside its configuration whose own abandoned campaign is above it.
-`learner_own_serves` finds a read that option (b) serves and that `strict` refuses. The code
-builds option (b) (`ColocatedNode::reader_fence`) for every quorum system, so option (b) is
-checked on majorities (`learner_own`), on the full `2 × 2` grid with the seal of the code
+`learner_own_serves` finds a read that option (b) serves and that `strict` refuses. A reader at
+an acceptor needs these gates; the code reads only through client readers (`Clients`, below), so
+`Learner` and `ReaderGate` check that wider case. Option (b) is checked on majorities (`learner_own`), on the full `2 × 2` grid with the seal of the code
 (`learner_own_grid`, 2.0 million states, 1.7 min) and with a lagging pool (`learner_own_lag`,
 0.6 million states, 21 s). The two last are `long` checks: `reads` already fills the time of one
-CI job. In the implementation model `node/`, a
-campaign promises its own ballot at its `Prepare`, so the promise of a campaign that the
-matchmakers refused before its `Prepare` is not in a trace, and the basis of option (b) is an
-ordinary `Basis` step there.
+CI job.
 
 Option (a) of #890, where the leader campaigns above the promise, adds no rule to the model: it
 is one more ordinary campaign, and `reads_plain` covers it. Its cost is a leader change for each
@@ -1000,6 +997,16 @@ beat of an older leadership. A replica that hears its first beat late has a stal
 (the trace of `replica_no_fence` takes that path, with no restart). Only the fences of the
 answers end a read on a stale basis. The checks run in their own folder, `read-replica/`, which links `Reads.tla` and
 `MC.tla`, so that the `reads` job stays inside its minutes. The replica `r1` is the one reader.
+
+**The client readers** (`reader.rs`, #1785 (seal and client reads), Compartmentalized Paxos
+§3.4): the constant `Clients` names the readers that are clients, the only readers of the code.
+A client takes its basis from a replica's answer, so any basis that a won leadership put in
+force, an old one too, at any time, and nothing of its own ends its read: only the fences of the
+answers do. A replica serves the read once its prefix covers the index. `client_stale` and
+`client_again` pass, and `client_grid` (`long`) passes on the full grid with the seal of the
+code. `client_no_fence` fails: with no fence in the answers, a client on an old basis reads
+stale. The refusal of a replica on a newer basis (`ReadRefused`) is how a client learns a newer
+basis, not a safety rule: `client_stale` lets the client keep an old basis and passes.
 
 `read-replica/checks.txt` lists the checks; a comment above each line says what it shows.
 
@@ -1624,8 +1631,9 @@ reported a vote), or, above the new frontier, it is free again. The model has:
   as far as it reached the disk (the relaxed `SetChosenIndex`). The boot folds the state again
   from that prefix (`Replica::from_boot`).
 - **The read replica** is not an acceptor: no step gives it a vote, and it counts in no quorum.
-  Its read asks the acceptors for their vote watermarks, closes on a Phase-1 quorum, and is
-  served when the replica's own prefix covers the maximum (`ReplicaNode::quorum_read_in`).
+  A client reader asks the acceptors for their vote watermarks, closes on a Phase-1 quorum, and
+  the replica serves the read when its own prefix covers the maximum (`Reader`,
+  `ReplicaNode` on a `Message::Read`).
 
 | Constant | Values |
 |---|---|

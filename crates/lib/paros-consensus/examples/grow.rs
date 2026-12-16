@@ -174,7 +174,6 @@ fn start_small(cluster: &mut Cluster) {
     println!(
         "   the pool has six nodes; {{1, 2, 3}} are the acceptors. A line is a message that arrives"
     );
-    cluster.trace = true;
     let mut ticks = 0;
     while !cluster.node(N1).is_leader() {
         ticks += 1;
@@ -409,24 +408,24 @@ fn grow_to_a_grid(cluster: &mut Cluster, leader: NodeId) {
         set(&voters)
     );
 
-    // A leaderless read: a row answers with its vote watermarks, and the
-    // reader waits until the maximum is chosen. A row meets every column, so
-    // it sees each chosen slot.
+    // A leaderless read: a client's reader asks a row for its vote
+    // watermarks, and node 3 serves the read once it executed the maximum.
+    // A row meets every column, so it sees each chosen slot.
     cluster.tick();
-    assert_eq!(
-        cluster.node(N3).quorum_read_in(1, Some(0)),
-        ReadOpen::Opened
-    );
+    assert_eq!(cluster.read(N3, 1, Some(0)), ReadOpen::Opened);
     cluster.settle();
     let reads = cluster.take_reads(N3);
     assert_eq!(
         reads,
         [ReadState {
+            reader: N3,
             ctx: 1,
             index: Some(slot)
         }]
     );
-    println!("   node 3 reads through row {{1, 2, 3}}: the log is chosen up to slot {slot}");
+    println!(
+        "   a client beside node 3 reads through row {{1, 2, 3}}: the log is chosen up to slot {slot}"
+    );
     check(cluster, 5);
 }
 

@@ -436,6 +436,18 @@ fn other_receipt(to: NodeId, message: &Message, before: &NodeSnapshot) -> String
             from.0,
             at(*watermark)
         ),
+        Message::Read { reply_to, ctxs, .. } => format!(
+            "{node} receives {} from the reader at node {}. It holds them until its applied \
+             prefix reaches their index.",
+            many(ctxs.len(), "read"),
+            reply_to.0
+        ),
+        Message::ReadRefused { from, since, .. } => format!(
+            "{node}'s reader hears that node {} reads on a newer basis, {}. It reads again on \
+             that basis.",
+            from.0,
+            crate::paxos::view::show_ballot(*since)
+        ),
         _ => format!("{node} receives a message."),
     }
 }

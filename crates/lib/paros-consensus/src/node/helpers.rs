@@ -97,44 +97,6 @@ impl ColocatedNode {
             .then(|| self.acceptor.promised().max(self.belief.since()))
     }
 
-    /// Whether this node's promise is its own campaign that sent no
-    /// `Prepare` and is no longer open (#890 (learner above the leader)):
-    /// the matchmakers refused it, so no acceptor ever heard of its ballot.
-    pub(super) fn promise_is_own_unprepared(&self) -> bool {
-        let own = self.matchmaking.is_none()
-            && self.unprepared_campaign == Some(self.acceptor.promised());
-        if own {
-            assert!(
-                self.acceptor.promised().node == self.config.id,
-                "an unprepared campaign is this node's own ballot"
-            );
-            assert!(
-                self.proposer.election().is_none(),
-                "an unprepared campaign opened no Phase 1"
-            );
-        }
-        own
-    }
-
-    /// The fence that gates this node's **own** reads over `config`: to
-    /// take a basis, to open a read on it and to keep it open. It is
-    /// [`ColocatedNode::wire_read_fence`], with one exception, option (b) of
-    /// #890 (learner above the leader): a node outside `config` whose only
-    /// promise above the belief ballot is its own campaign that sent no
-    /// `Prepare` is gated on the belief ballot alone. That campaign chose
-    /// nothing, and the node does not answer its own read, so the quorum of
-    /// `config` that answers carries every fence. Rule `Below` with
-    /// `Learner = "own"` in `specs/tla/reads/` (checks `learner_own`, and
-    /// the control `learner_own_serves` of `learner_strict`). The fence that
-    /// a `PreReadAck` carries to other readers never takes the exception.
-    pub(super) fn reader_fence(&self, config: &AcceptorConfig) -> Option<Ballot> {
-        let fence = self.wire_read_fence()?;
-        if self.promise_is_own_unprepared() && !config.contains(self.config.id) {
-            return Some(self.belief.since());
-        }
-        Some(fence)
-    }
-
     /// The configuration a `Prepare` at this node's ballot carries: the
     /// registered `C_b` on a matchmaker deployment (so every acceptor it
     /// reaches learns it), nothing on plain Multi-Paxos (whose `Prepare` is
@@ -424,9 +386,7 @@ impl ColocatedNode {
     /// at which this node was a member. Called from every assignment to
     /// `acceptors_since` ([`ColocatedNode::adopt_configuration`]), so
     /// [`ColocatedNode::may_retire`] never under-reports the membership it must
-    /// outlive. The reads opened against the superseded configuration end
-    /// at the next serve, by the abandon rule
-    /// ([`ColocatedNode::fence_quorum_reads`]).
+    /// outlive.
     fn record_membership(&mut self) {
         if self.is_acceptor() {
             self.last_member_ballot = self.last_member_ballot.max(self.belief.since());
@@ -518,6 +478,11 @@ impl ColocatedNode {
     ///
     /// [`Audience::resolve`]: crate::contract::message::Audience::resolve
     pub(super) fn is_own_echo(&self, msg: &Message) -> bool {
+        // A reader beside this node answers at this node's address: its
+        // `PreRead` and its `Read` are a client's, not an echo.
+        if matches!(msg, Message::PreRead { .. } | Message::Read { .. }) {
+            return false;
+        }
         msg.sender() == Party::Node(self.config.id)
     }
 

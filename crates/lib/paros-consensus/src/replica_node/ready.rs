@@ -36,8 +36,8 @@ impl ReplicaReady<'_> {
         writes
     }
 
-    /// Outbound messages: catch-up requests and quorum-read `PreRead`s,
-    /// each to one node.
+    /// Outbound messages: catch-up requests, each to one pooled node, and
+    /// read refusals, each to one reader.
     ///
     /// # Panics
     ///
@@ -47,27 +47,34 @@ impl ReplicaReady<'_> {
     pub fn messages(&self) -> &[(Audience, Message)] {
         let me = self.node.config.id;
         let messages = &self.node.pending_messages;
-        // A replica speaks only in its own name, and each message asks one
-        // pooled node: it never fans out and never addresses itself.
+        // A replica speaks only in its own name and never fans out; a
+        // catch-up request asks one pooled node.
         for (audience, message) in messages {
             assert!(
                 match message {
-                    Message::CatchUpRequest { from, .. } => *from == me,
-                    Message::PreRead { reply_to, .. } => *reply_to == me,
+                    Message::CatchUpRequest { from, .. } | Message::ReadRefused { from, .. } => {
+                        *from == me
+                    }
                     _ => false,
                 },
-                "a replica sends only its own catch-up requests and pre-reads"
+                "a replica sends only its own catch-up requests and read refusals"
             );
             assert!(
-                matches!(audience, Audience::Node(to) if *to != me && self.node.in_pool(*to)),
-                "a replica's message asks one pooled node"
+                matches!(audience, Audience::Node(_)),
+                "a replica's message goes to one party"
             );
+            if matches!(message, Message::CatchUpRequest { .. }) {
+                assert!(
+                    matches!(audience, Audience::Node(to) if *to != me && self.node.in_pool(*to)),
+                    "a replica's catch-up request asks one pooled node"
+                );
+            }
         }
         messages
     }
 
-    /// Quorum reads this replica can now answer from its own state: the
-    /// row confirmed the index and this replica applied at or past it. The
+    /// The reads this replica can now answer from its own state: it
+    /// applied at or past each read's index. The
     /// node's [`crate::Ready::read_states`] contract — answer each one once
     /// the batch's `committed` is applied.
     ///
@@ -77,7 +84,7 @@ impl ReplicaReady<'_> {
     /// fails: a programmer error, never an operating condition.
     #[must_use]
     pub fn read_states(&self) -> &[ReadState] {
-        let reads = self.node.quorum_reads.served();
+        let reads = self.node.held_reads.served();
         assert!(
             reads.iter().all(|r| self.node.replica.covers(r.index)),
             "a surfaced read is covered by this replica's fold"

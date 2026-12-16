@@ -254,7 +254,7 @@ impl ColocatedNode {
             self.compact(up_to);
         }
         self.replica.assert_compacted(&self.acceptor);
-        self.serve_quorum_reads();
+        self.serve_held_reads();
         // The walk only advances the prefix, and never past what it holds.
         assert!(
             self.replica.chosen_index() >= chosen,

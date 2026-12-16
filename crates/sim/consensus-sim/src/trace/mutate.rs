@@ -1009,7 +1009,7 @@ const EDITS: &[Edit] = &[
         .set("val", another_val),
     // A read is served at the index its answers give.
     Edit::named("move the index of a served read")
-        .each_of(&["readserve", "rserve"])
+        .each("readserve")
         .bump("index"),
     // A read answer reports a watermark at or above every vote of its
     // acceptor: here one below a vote it cast before. (A watermark may be
@@ -1028,17 +1028,58 @@ const EDITS: &[Edit] = &[
     Edit::named("move the fence of a read basis")
         .each_of(&["basis", "readstart"])
         .bump("fence"),
+    // A read is served by a party that holds its index: here by one that
+    // never learned the slot, booted past it or jumped past it before.
+    Edit::named("serve a read at a party that misses its index")
+        .each("readserve")
+        .set("at", |ev, k| {
+            let e = &ev[k];
+            let index = num(e, "index").filter(|i| *i >= 0)?;
+            let at = text(e, "at")?;
+            let holds = |party: &str| {
+                ev[..k].iter().any(|h| {
+                    (text(h, "node") == Some(party) || text(h, "rep") == Some(party))
+                        && ["slot", "from", "upto", "floor"]
+                            .iter()
+                            .any(|f| num(h, f).is_some_and(|n| n >= index))
+                })
+            };
+            ev.iter()
+                .flat_map(|h| [text(h, "node"), text(h, "rep")])
+                .flatten()
+                .filter(|p| *p != at && !holds(p))
+                .map(str::to_owned)
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .next()
+                .map(Value::Str)
+        }),
+    // A read round opens on the basis of a won leadership: here on a
+    // ballot that did not win before the round, with the fence such a
+    // ballot has (none), so that only the guard on the win refuses it.
+    Edit::named("open a read round on a ballot that did not win")
+        .each("readstart")
+        .rewrite(|ev, k| {
+            let won: BTreeSet<i64> = ev[..k]
+                .iter()
+                .filter(|w| is(w, "win"))
+                .filter_map(bal)
+                .collect();
+            opened(ev, k)
+                .into_iter()
+                .find(|b| !won.contains(b))
+                .or_else(|| unopened(ev, k))
+                .map(|b| with(&with(&ev[k], "bal", Value::Int(b)), "fence", Value::Int(-1)))
+        }),
     // A read is served after it started.
     Edit::named("move a served read before its start").find(|ev| {
-        [("readstart", "readserve"), ("rread", "rserve")]
-            .iter()
-            .find_map(|(start, serve)| {
-                each(ev, start, |i| {
-                    let e = &ev[i];
-                    let j = find_from(ev, i + 1, serve, |s| field(s, "ctx") == field(e, "ctx"))?;
-                    Some(hoist(ev, j, i))
-                })
-            })
+        each(ev, "readstart", |i| {
+            let e = &ev[i];
+            let j = find_from(ev, i + 1, "readserve", |s| {
+                field(s, "ctx") == field(e, "ctx")
+            })?;
+            Some(hoist(ev, j, i))
+        })
     }),
     // A replica boots from the floor its disk holds.
     Edit::named("move the floor of a replica boot")

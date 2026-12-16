@@ -20,3 +20,14 @@ replica_no_fence     violation  ci
 # The same on the full grid of 2 x 2, with the seal rule of the code
 # (`reads/grid_full_seal_others` with the replica; about 1.5 minutes).
 replica_grid         pass       long
+# A client reader (Compartmentalized Paxos §3.4, `reader.rs`): no acceptor and
+# no replica. It takes its basis from a replica's answer, an old one too, and
+# nothing of its own ends its read; a replica serves it once its prefix covers
+# the index. `client_stale` and `client_again` pass; the reach serves a read on
+# a basis below a ballot that won after an ack; without the fence of the
+# answers, `ReadSeesAcked` breaks.
+client_stale         pass       ci
+client_again         pass       ci
+reach_client_stale   violation  ci
+client_no_fence      violation  ci
+client_grid          pass       long

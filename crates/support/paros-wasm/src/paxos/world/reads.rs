@@ -1,25 +1,29 @@
-//! The read a client may ask for — the leaderless quorum read, the only read
-//! paros serves (the read-index path retired, #243) — and the one place it
-//! is answered.
+//! The read a client may ask for — the leaderless read of Compartmentalized
+//! Paxos §3.4, the only read paros serves — and the one place it is
+//! answered. A client reads through a client reader
+//! ([`paros_consensus::reader::Reader`]) beside the node it asks: the
+//! reader asks a row of acceptors, then sends the read to the node.
 
 use paros_consensus::quorum_read::ReadState;
-use paros_consensus::{NodeId, Slot};
+use paros_consensus::reader::Reader;
+use paros_consensus::{Message, NodeId, Slot};
 
 use crate::paxos::action::ActionError;
-use crate::paxos::narration::{NarrationKind, prefix_at, say, who};
-use crate::paxos::world::World;
+use crate::paxos::narration::{NarrationKind, prefix_at, who};
 use crate::paxos::world::history::PendingRead;
+use crate::paxos::world::{Envelope, Party, World};
 
 impl World {
     /// A client asks `id` for a **leaderless** read (Compartmentalized Paxos
     /// §3.4).
     ///
-    /// `id` asks a Phase-1 quorum — one row of a grid, the whole membership
-    /// under a majority — for the highest slot each of them has voted in,
-    /// takes the maximum, and answers the read once its own applied prefix
-    /// covers it. No leader is asked, no beat is sent, and no clock is read.
-    /// Any node may serve one: a leader, a follower, a node that is not even
-    /// an acceptor.
+    /// The client's reader beside `id` asks a Phase-1 quorum — one row of a
+    /// grid, the whole membership under a majority — for the highest slot
+    /// each of them has voted in, takes the maximum, and sends the read to
+    /// `id` at that index. `id` answers once its own applied prefix covers
+    /// it. No leader is asked, no beat is sent, and no clock is read. Any
+    /// node may serve one: a leader, a follower, a node that is not even an
+    /// acceptor.
     ///
     /// # Errors
     ///
@@ -31,10 +35,13 @@ impl World {
         let ctx = self.next_read_ctx;
         self.next_read_ctx += 1;
         let issued = self.take_event();
-        let row = self
-            .node(id)
-            .and_then(|node| node.acceptors().row_of(ctx))
-            .map_or_else(|| "every acceptor".to_string(), |row| format!("row {row}"));
+        let basis = self.nodes[index]
+            .as_ref()
+            .and_then(paros_consensus::ColocatedNode::read_basis);
+        let row = basis
+            .as_ref()
+            .and_then(|basis| basis.config().row_of(0))
+            .map_or("every acceptor", |_| "one row of acceptors");
         self.clients[position].reads.push(PendingRead {
             ctx,
             node: id,
@@ -46,22 +53,57 @@ impl World {
             issued,
             served_at: None,
         });
-        let mark = self.narration.len();
-        self.drive(id, index, move |node| {
-            node.quorum_read(ctx);
-        });
-        let opening = say(
+        let reader = self.readers.entry(id).or_insert_with(|| Reader::new(id, 1));
+        if let Some(basis) = basis {
+            reader.learn_basis(basis);
+        }
+        let _ = reader.read(ctx, id, None);
+        self.narrate(
             NarrationKind::Read,
             format!(
-                "Client {client} asks {} for a read, and {} does not ask the leader. It asks \
-                 {row} one question: what is the highest slot you have voted in? The largest of \
-                 those answers is the index this read must reach before it is answered.",
+                "Client {client} reads at {}, and does not ask the leader. Its reader asks {row} \
+                 one question: what is the highest slot you have voted in? The largest of those \
+                 answers is the index this read must reach before {} answers it.",
                 who(id),
                 who(id)
             ),
         );
-        self.narration.insert(mark, opening);
+        self.pump_reader(id);
         Ok(())
+    }
+
+    /// Whether `message`, addressed to `id`, is for the reader beside it.
+    pub(super) fn reader_takes(&self, id: NodeId, message: &Message) -> bool {
+        matches!(
+            message,
+            Message::PreReadAck { .. } | Message::ReadRefused { .. }
+        ) && self.readers.contains_key(&id)
+    }
+
+    /// Hand an answer to the reader beside `id`.
+    pub(super) fn reader_step(&mut self, id: NodeId, message: Message) {
+        if let Some(reader) = self.readers.get_mut(&id) {
+            reader.step(message);
+        }
+        self.pump_reader(id);
+    }
+
+    /// One tick of the reader beside `id`, if it has one.
+    pub(super) fn tick_reader(&mut self, id: NodeId) {
+        if let Some(reader) = self.readers.get_mut(&id) {
+            reader.tick();
+        }
+        self.pump_reader(id);
+    }
+
+    /// Put what the reader beside `id` released on the wire, from `id`.
+    fn pump_reader(&mut self, id: NodeId) {
+        let Some(reader) = self.readers.get_mut(&id) else {
+            return;
+        };
+        for (to, message) in reader.take_messages() {
+            self.send(Party::Node(id), Party::Node(to), Envelope::Node(message));
+        }
     }
 
     pub(super) fn serve_read(&mut self, state: ReadState) {

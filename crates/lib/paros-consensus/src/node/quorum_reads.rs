@@ -1,148 +1,25 @@
 //! The node's **read wiring** (#143, Compartmentalized Paxos §3.4): how a
-//! `PreRead` on the wire reaches the [`Acceptor`]'s vote watermark, how a
-//! `PreReadAck` reaches the [`QuorumReads`] tally, and how a completed read
-//! waits on the [`Replica`]'s "applied at or past this index" before it
-//! surfaces through [`Ready::read_states`]. The components decide; this
-//! module builds the messages and keeps the reads consistent with the
-//! configuration the node believes in.
+//! `PreRead` on the wire reaches the [`Acceptor`]'s vote watermark, and how
+//! a `Read<x, i>` waits on the [`Replica`]'s "executed at or past this
+//! index" before it surfaces through [`Ready::read_states`]. The reader is
+//! a client ([`crate::reader::Reader`]): a node only answers it, as an
+//! acceptor and as a replica.
 //!
-//! Every node runs it — leader, follower, spare — and no path here touches
-//! the leader's authority, its beats or its acks. It is the only read path:
-//! the leader's read-index rounds retired (#243).
+//! Every node runs it (leader, follower, spare), and no path here touches
+//! the leader's authority, its beats or its acks, except the leader's fill
+//! of an orphan vote that a held read waits on.
 //!
 //! [`Acceptor`]: crate::acceptor::Acceptor
 //! [`Replica`]: crate::replica::Replica
 //! [`Ready::read_states`]: crate::Ready::read_states
-//! [`QuorumReads`]: crate::quorum_read::QuorumReads
 
 use super::{ColocatedNode, Message, NodeId, NodeRole, Slot};
+use crate::contract::limits::{READ_BATCH, READ_TTL_TICKS};
+use crate::contract::message::ReadAt;
 use crate::journal::Command;
 use crate::node::{Delegation, ProposeResult};
-use crate::quorum_read::{PreReadFold, ReadOpen};
-use crate::types::Ballot;
-
-use crate::contract::limits::READ_TTL_TICKS;
 
 impl ColocatedNode {
-    /// **Leaderless read** entry point, on any node (#143, Compartmentalized
-    /// Paxos §3.4): ask the row [`AcceptorConfig::row_of`] derives for `ctx`
-    /// — under the configuration this node believes in force — for their
-    /// vote watermarks, settle on the maximum once the row answered whole,
-    /// and surface a [`ReadState`](crate::quorum_read::ReadState) carrying `ctx` through
-    /// [`Ready::read_states`] once this node's chosen prefix covers it
-    /// ([`Replica::covers`]).
-    ///
-    /// **No clock anywhere.** The read is linearizable by quorum
-    /// intersection alone (the argument is on [`crate::quorum_read`]): every
-    /// write acked before the read began was chosen by a Phase-2 quorum that
-    /// the read's Phase-1 quorum meets, so the maximum watermark is at or
-    /// past it. A read that cannot complete — a row that never answers
-    /// whole, a watermark the replica never reaches, a configuration that
-    /// moves underneath it — surfaces nothing and is dropped after
-    /// `READ_TTL_TICKS`;
-    /// the driver owns the client-facing timeout, and the client records it
-    /// *ambiguous*, never aborted.
-    ///
-    /// Returns what the ask did ([`ReadOpen`]): a token already open, or no
-    /// read basis yet, opens nothing and is a result, never a panic.
-    ///
-    /// # Panics
-    ///
-    /// If an internal invariant is broken (a programmer error, never an
-    /// operating condition).
-    ///
-    /// [`AcceptorConfig::row_of`]: crate::membership::AcceptorConfig::row_of
-    /// [`Ready::read_states`]: crate::Ready::read_states
-    /// [`Replica::covers`]: crate::replica::Replica::covers
-    pub fn quorum_read(&mut self, ctx: u64) -> ReadOpen {
-        self.assert_landed();
-        self.quorum_read_in(ctx, None)
-    }
-
-    /// [`ColocatedNode::quorum_read`] with the **row named by the caller**
-    /// (`row: Some(r)`), where `quorum_read` takes the default
-    /// [`AcceptorConfig::row_of`] — the Phase-1 twin of
-    /// [`ColocatedNode::propose_in`]'s column. Every row of a grid is a
-    /// Phase-1 quorum that meets every column, so any row is a valid choice;
-    /// a row the configuration in force does not have (any row under a
-    /// majority, one past a grid's last) falls back to
-    /// the default (`AcceptorConfig::read_row`). Which row to ask is the
-    /// driver's rare-but-valid decision, never the core's.
-    ///
-    /// # Panics
-    ///
-    /// As [`ColocatedNode::quorum_read`].
-    ///
-    /// [`AcceptorConfig::row_of`]: crate::membership::AcceptorConfig::row_of
-    #[cfg_attr(feature = "tracing", tracing::instrument(level = "debug", skip_all, fields(node = self.config.id.0, ctx)))]
-    pub fn quorum_read_in(&mut self, ctx: u64, row: Option<usize>) -> ReadOpen {
-        self.assert_landed();
-        let me = self.config.id;
-        // A token still open is the driver's to wait on: nothing moves, not
-        // even the gap fill below.
-        if self.quorum_reads.is_open(ctx) {
-            self.assert_invariants();
-            return ReadOpen::TokenInUse;
-        }
-        let marks = self.durable_marks();
-        // No basis, no read (#260): the read opens nothing, and the driver's
-        // retry sweep answers it unserved — the client asks again, here or
-        // elsewhere, once a won leadership's beat has been heard.
-        let Some(basis) = self.read_basis() else {
-            probe!(
-                reachable,
-                "quorum read: a node without a read basis opens no read"
-            );
-            // A basis that the belief ballot alone allows, and that the
-            // promise above it refuses: the lagging reader of the reads model.
-            probe!(
-                sometimes,
-                self.belief
-                    .stored_basis()
-                    .is_some_and(|basis| basis.since >= self.belief.since()),
-                "quorum read: a promise above the basis opens no read"
-            );
-            self.counters.membership.reads_without_basis += 1;
-            assert!(
-                self.config.has_matchmakers(),
-                "only a matchmaker deployment reads without a basis"
-            );
-            self.assert_marks_monotone(marks);
-            self.assert_invariants();
-            return ReadOpen::NoBasis;
-        };
-        // The reader is its own first answer when it sits in the row: its
-        // watermark is a fact its durable log holds, exactly what a peer's
-        // ack would claim. A leader's own vote may be the orphan this read
-        // would wait on, so it is filled like a peer's.
-        self.fill_to_watermark(self.acceptor.vote_watermark());
-        let config = basis.config.clone();
-        let own = Some((me, self.acceptor.vote_watermark()));
-        let addressees = self
-            .quorum_reads
-            .open(ctx, row, basis, self.tick_count, own)
-            .expect("the token was checked free above");
-        // The row's other members, and nobody outside the configuration.
-        assert!(
-            !addressees.contains(&me),
-            "a reader never pre-reads itself over the wire"
-        );
-        assert!(
-            addressees.iter().all(|to| config.contains(*to)),
-            "a pre-read addresses only members of the configuration"
-        );
-        for to in addressees {
-            self.send(to, Message::PreRead { reply_to: me, ctx });
-        }
-        // A one-node row (a single-node cluster) is its own quorum: serve in
-        // this same batch.
-        self.serve_quorum_reads();
-        // A read touches no durable state.
-        self.assert_marks_monotone(marks);
-        self.assert_invariants();
-        ReadOpen::Opened
-    }
-
     /// Acceptor: answer a `PreRead` with this node's vote watermark
     /// (Compartmentalized Paxos §3.4: every acceptor of the read quorum
     /// answers). No durable write and no promise moves — the ack claims
@@ -184,31 +61,75 @@ impl ColocatedNode {
         );
     }
 
-    /// Reader: fold an acceptor's watermark into the read at `ctx`, and
-    /// serve whatever that completes.
-    #[cfg_attr(feature = "tracing", tracing::instrument(level = "trace", skip_all, fields(node = self.config.id.0, from = from.0, ctx)))]
-    pub(super) fn on_pre_read_ack(
-        &mut self,
-        from: NodeId,
-        ctx: u64,
-        watermark: Option<Slot>,
-        config_since: Option<Ballot>,
-    ) {
-        // Wire hygiene; the row guard is the tally's own (`QuorumReads::fold`
-        // ignores an answer from outside the read's row, the mirror of
-        // `on_accepted`'s column guard).
-        if !self.in_pool(from) {
+    /// Replica: a reader's `Read<x, i>` for the reads `ctxs`
+    /// (Compartmentalized Paxos §3.4). A linearizable read on a basis older
+    /// than this node's, and a basis ask, get this node's basis
+    /// ([`Message::ReadRefused`]); any other read waits in the held reads
+    /// until the chosen prefix covers its index. A node with no basis
+    /// answers a basis ask with nothing: the reader asks again on its tick.
+    #[cfg_attr(feature = "tracing", tracing::instrument(level = "trace", skip_all, fields(node = self.config.id.0, from = reply_to.0)))]
+    pub(super) fn on_read(&mut self, reply_to: NodeId, ctxs: &[u64], at: ReadAt) {
+        // Wire hygiene: an answer never goes to an arbitrary id, and a read
+        // batch is bounded.
+        if !self.is_reply_addressable(reply_to) || ctxs.len() > READ_BATCH {
             return;
         }
-        // A watermark is a fact of a pooled acceptor's log, whether or not
-        // the read tally counts the ack: a late ack of a read already served
-        // still names an orphan vote the next read would wait on. The fill
-        // is paged, so no ack opens more than one page of rounds.
-        self.fill_to_watermark(watermark);
-        match self.quorum_reads.fold(ctx, from, watermark, config_since) {
-            PreReadFold::Ignored | PreReadFold::Superseded => {}
-            PreReadFold::Counted => self.serve_quorum_reads(),
+        let writes_at_entry = self.pending_writes.len();
+        let fills_at_entry = self.counters.watermark_fills;
+        let basis = self.read_basis();
+        let index = match at {
+            ReadAt::Basis => None,
+            ReadAt::Linearizable { since, .. }
+                if basis.as_ref().is_some_and(|b| b.since > since) =>
+            {
+                None
+            }
+            ReadAt::Linearizable { index, .. } | ReadAt::AtLeast(index) => Some(index),
+        };
+        match index {
+            Some(index) => {
+                self.held_reads.hold(
+                    reply_to,
+                    ctxs,
+                    index,
+                    matches!(at, ReadAt::Linearizable { .. }),
+                    self.tick_count,
+                );
+                // A leader's own vote may be the orphan a linearizable read
+                // waits on: the reader cannot fill it, so the leader does. A
+                // sequential read asks for an index its client saw served.
+                if matches!(at, ReadAt::Linearizable { .. }) {
+                    self.fill_to_watermark(index);
+                }
+                self.serve_held_reads();
+            }
+            None => {
+                if let Some(basis) = basis {
+                    probe!(
+                        sometimes,
+                        !ctxs.is_empty(),
+                        "read: a replica refuses a read on an older basis"
+                    );
+                    self.send(
+                        reply_to,
+                        Message::ReadRefused {
+                            from: self.config.id,
+                            ctxs: ctxs.to_vec(),
+                            config: basis.config().clone(),
+                            since: basis.since,
+                            fence: basis.fence,
+                        },
+                    );
+                }
+            }
         }
+        // Negative space: a read touches no durable state but through the
+        // leader's fill, an ordinary proposal.
+        assert!(
+            self.pending_writes.len() == writes_at_entry
+                || self.counters.watermark_fills > fills_at_entry,
+            "a read queues no durable write but a fill's"
+        );
     }
 
     /// Leader: an acceptor voted at `watermark`, at or past this leader's
@@ -242,8 +163,8 @@ impl ColocatedNode {
     ///
     /// One call opens at most `limits.recovery_page` rounds, as every other
     /// bulk path of the node is paged: a far watermark is filled over
-    /// several calls, and [`ColocatedNode::tick_quorum_reads`] calls again
-    /// on each tick for the highest watermark an open read counted.
+    /// several calls, and [`ColocatedNode::tick_held_reads`] calls again
+    /// on each tick for the highest index a held read waits on.
     ///
     /// [`Command::Noop`]: crate::journal::Command::Noop
     pub(super) fn fill_to_watermark(&mut self, watermark: Option<Slot>) {
@@ -277,73 +198,24 @@ impl ColocatedNode {
         );
     }
 
-    /// Hand the quorum-read tally the replica's answer and queue every read
-    /// it serves: a read confirmed at `index` surfaces once the chosen
-    /// prefix covers it. Called wherever the answer can change: an ack
-    /// folded, the chosen prefix advanced, a tick.
-    #[cfg_attr(feature = "tracing", tracing::instrument(level = "trace", skip_all, fields(node = self.config.id.0)))]
-    pub(super) fn serve_quorum_reads(&mut self) {
-        self.fence_quorum_reads();
+    /// Serve every held read whose index the chosen prefix covers. Called
+    /// wherever the answer can change: a read held, the chosen prefix
+    /// advanced, a tick.
+    pub(super) fn serve_held_reads(&mut self) {
         let replica = &self.replica;
-        self.quorum_reads.serve(|index| replica.covers(index));
+        self.held_reads.serve(|index| replica.covers(index));
     }
 
-    /// Abandon every open read whose basis sits below this node's read
-    /// fence for its configuration (the higher of its promise and its
-    /// belief ballot, rule `Below` of `specs/tla/reads/`, with the exception
-    /// of [`ColocatedNode::reader_fence`]). A promise that rose above the
-    /// basis may have helped a newer leadership choose a write that the
-    /// basis's row need not meet, and the reader's own watermark entered
-    /// the tally with no fence. A plain deployment has no fence and
-    /// abandons nothing.
-    ///
-    /// # Panics
-    ///
-    /// If an assertion on its own invariants, preconditions or postconditions
-    /// fails: a programmer error, never an operating condition.
-    pub(super) fn fence_quorum_reads(&mut self) {
-        let Some(fence) = self.wire_read_fence() else {
-            return;
-        };
-        // The exception of `reader_fence`, read before the tally borrows.
-        let me = self.config.id;
-        let unprepared = self
-            .promise_is_own_unprepared()
-            .then_some(self.belief.since());
-        let open = self.quorum_reads.pending().len();
-        self.quorum_reads.abandon_below(|config| match unprepared {
-            Some(since) if !config.contains(me) => since,
-            _ => fence,
-        });
-        let left = self.quorum_reads.pending().len();
-        assert!(left <= open, "fencing opens no read");
-        probe!(
-            sometimes,
-            left < open,
-            "quorum read: a promise above the reader's basis ends its read"
-        );
-        assert!(
-            fence >= self.acceptor.promised(),
-            "the reader's fence covers its own promise"
-        );
-    }
-
-    /// Per-tick upkeep: drop the reads that outlived the read window
-    /// ([`READ_TTL_TICKS`]), then serve what the prefix may have covered
-    /// since.
-    pub(super) fn tick_quorum_reads(&mut self) {
+    /// Per-tick upkeep: drop the held reads that outlived the read window
+    /// ([`READ_TTL_TICKS`]), fill one more page toward the highest index a
+    /// held read waits on (a leader only), and serve what the prefix
+    /// covers.
+    pub(super) fn tick_held_reads(&mut self) {
         let now = self.tick_count;
-        self.quorum_reads.expire(now, READ_TTL_TICKS);
+        self.held_reads.expire(now, READ_TTL_TICKS);
         // A fill stopped at its page goes on, one page a tick, while a read
-        // still waits on the watermark it counted.
-        let waited = self
-            .quorum_reads
-            .pending()
-            .iter()
-            .flat_map(|read| read.watermarks().values().copied())
-            .max()
-            .flatten();
-        self.fill_to_watermark(waited);
-        self.serve_quorum_reads();
+        // still waits on the index it asked.
+        self.fill_to_watermark(self.held_reads.highest());
+        self.serve_held_reads();
     }
 }

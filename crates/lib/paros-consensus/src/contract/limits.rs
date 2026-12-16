@@ -50,6 +50,10 @@ const _: () = assert!(CATCHUP_BATCH > 0);
 /// is why the window is not shorter than an election.
 pub const READ_TTL_TICKS: u64 = 20;
 
+/// The most reads one `Read` carries (`crate::reader::Reader`'s batch):
+/// a replica ignores a larger one.
+pub const READ_BATCH: usize = 64;
+
 // A read must outlive the tick it opened in, or no row could ever answer it.
 const _: () = assert!(READ_TTL_TICKS > 0);
 

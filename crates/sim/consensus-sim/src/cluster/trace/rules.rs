@@ -272,19 +272,29 @@ const GRID: &[Rule] = &[
     },
 ];
 
-/// `ReadsTrace`: the read basis of a beat, its fence, the reader's own
-/// answer, a read that must see a completed write, and an answer whose
-/// read fence ends the read.
+/// `ReadsTrace`: the read basis of a beat, its fence, a round on a basis
+/// that a later leadership passed, a read that must see a completed write,
+/// and an answer whose read fence ends the round.
 const READS: &[Rule] = &[
     exists!("a node learns its read basis from a beat", ClusterEvent::Basis { node, ballot, .. } if *node != ballot.node),
     exists!(
         "a read basis carries a fence",
         ClusterEvent::Basis { fence: Some(_), .. }
     ),
-    exists!(
-        "a reader answers its own read",
-        ClusterEvent::ReadStart { own: Some(_), .. }
-    ),
+    Rule {
+        name: "a reader opens a round on a basis that a later win passed",
+        met: |events| {
+            let mut won = Ballot::zero();
+            events.iter().any(|e| match e {
+                ClusterEvent::Win { ballot, .. } => {
+                    won = won.max(*ballot);
+                    false
+                }
+                ClusterEvent::ReadStart { ballot, .. } => *ballot < won,
+                _ => false,
+            })
+        },
+    },
     Rule {
         name: "a read after a completed write is served",
         met: |events| {
@@ -387,7 +397,7 @@ const COMPARTMENTS: &[Rule] = &[
         name: "a replica serves a read opened after a completed write",
         met: |events| {
             events.iter().enumerate().any(|(i, e)| {
-                let ClusterEvent::ReplicaRead { ctx, .. } = e else {
+                let ClusterEvent::ReadStart { ctx, .. } = e else {
                     return false;
                 };
                 events[..i]
@@ -395,7 +405,7 @@ const COMPARTMENTS: &[Rule] = &[
                     .any(|e| matches!(e, ClusterEvent::Applied { .. }))
                     && events[i..]
                         .iter()
-                        .any(|e| matches!(e, ClusterEvent::ReplicaServe { ctx: c, .. } if c == ctx))
+                        .any(|e| matches!(e, ClusterEvent::ReadServe { at, ctx: c, .. } if c == ctx && at.0 >= crate::cluster::REPLICA_BASE))
             })
         },
     },

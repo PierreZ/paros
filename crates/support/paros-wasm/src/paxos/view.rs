@@ -19,6 +19,7 @@
 //! discriminant ([`control_kind`]) so the renderer styles a `Truncate`
 //! differently from a client's `alpha` without parsing either.
 
+use paros_consensus::contract::message::ReadAt;
 use paros_consensus::journal::{Command, Control, Op};
 use paros_consensus::membership::QuorumSystem;
 use paros_consensus::node::NodeRole;
@@ -854,8 +855,51 @@ fn other_shape(message: &paros_consensus::Message) -> Shape {
                 watermark.map_or_else(|| "nothing".to_string(), |s| s.0.to_string())
             ),
         ),
+        M::Read { ctxs, at, .. } => {
+            let (index, text) = match at {
+                ReadAt::Linearizable { index, .. } => (
+                    *index,
+                    format!(
+                        "Read {}: serve at {}",
+                        ctxs_text(ctxs),
+                        index.map_or_else(
+                            || "the empty log".to_string(),
+                            |s| format!("slot {}", s.0)
+                        )
+                    ),
+                ),
+                ReadAt::AtLeast(index) => (
+                    *index,
+                    format!(
+                        "Read {}: serve at least at {}",
+                        ctxs_text(ctxs),
+                        index.map_or_else(
+                            || "the empty log".to_string(),
+                            |s| format!("slot {}", s.0)
+                        )
+                    ),
+                ),
+                ReadAt::Basis => (None, "Read: which basis do you read on?".to_string()),
+            };
+            ("Read", "read", None, index, text)
+        }
+        M::ReadRefused { since, .. } => (
+            "ReadRefused",
+            "read",
+            Some(*since),
+            None,
+            format!("ReadRefused: read on basis {}", show_ballot(*since)),
+        ),
         _ => ("Other", "other", None, None, "a message".to_string()),
     }
+}
+
+/// The tokens of a `Read`, as `#1, #2`.
+fn ctxs_text(ctxs: &[u64]) -> String {
+    ctxs.iter()
+        .map(|ctx| format!("#{ctx}"))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// Render one in-flight message.
@@ -915,5 +959,6 @@ fn is_reply(message: &paros_consensus::Message) -> bool {
             | M::CatchUpResponse { .. }
             | M::TrimmedTo { .. }
             | M::PreReadAck { .. }
+            | M::ReadRefused { .. }
     )
 }

@@ -61,6 +61,9 @@ NoReplicas == {}
 \* beat).
 ReadersReplica == {"r1"}
 
+\* A client c1, the one reader: it takes its basis from a replica's answer.
+ReadersClient == {"c1"}
+
 \* The learner checks: ballot 3 is only the abandoned campaign of a reader.
 OnlyOwn3 == status[3] \in {"matching", "abandoned"} /\ replied[3] = {}
 

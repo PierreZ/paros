@@ -90,6 +90,15 @@ impl ColocatedNode {
         if !self.in_pool(from) {
             return;
         }
+        // A beat is a won leadership's (#260): what it carries is a read
+        // basis, unlike the `Prepare` of a campaign that may never finish,
+        // whatever this node promised. A basis only moves forward, and a
+        // reader on any won basis is safe (`crate::quorum_read`): the
+        // answers of the acceptors end a read that a newer leadership
+        // passed.
+        if let Some(basis) = config.as_ref() {
+            self.learn_read_basis(basis, ballot, fence);
+        }
         // Follower receiving the leader's beat: adopt its ballot / leadership only
         // if it is at or above our promise.
         if ballot >= self.acceptor.promised() {
@@ -101,11 +110,6 @@ impl ColocatedNode {
             }
             // The leader's configuration rides on its beats, so a follower
             // that missed the `Prepare` still learns the latest one.
-            // A beat is a won leadership's (#260): what it carries is a read
-            // basis, unlike the `Prepare` of a campaign that may never finish.
-            if let Some(basis) = config.as_ref() {
-                self.learn_read_basis(basis, ballot, fence);
-            }
             self.follow_ballot(ballot, config);
             // The floor a followed leadership made effective is evidence
             // this node keeps: the highest it heard, read by `may_retire_heard`.
@@ -140,21 +144,6 @@ impl ColocatedNode {
                     watermark: self.acceptor.vote_watermark(),
                 },
             );
-        } else if let Some(basis) =
-            config.filter(|c| self.promise_is_own_unprepared() && !c.contains(me))
-        {
-            // Option (b) of #890 (learner above the leader): the promise
-            // above this beat is only this node's own campaign, which the
-            // matchmakers refused before any `Prepare` left. No acceptor
-            // heard of it, so it chose nothing, and this node is outside the
-            // leader's configuration: the beat is a read basis
-            // (`reader_fence`). The beat is still not followed and not
-            // acked: the promise stands.
-            probe!(reachable, "beat: a stranded learner takes the read basis");
-            let (leader, own) = (self.leader, self.ballot);
-            self.learn_read_basis(&basis, ballot, fence);
-            assert_eq!(self.leader, leader, "the exception follows no leader");
-            assert_eq!(self.ballot, own, "the exception adopts no ballot");
         }
         // Commit-replay catch-up reconciles the sender's advertised contiguous
         // chosen prefix (`commit`) against ours, in **both** directions. It is

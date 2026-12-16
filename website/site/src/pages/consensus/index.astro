@@ -22,7 +22,7 @@ const FLAVORS = [
   { flavor: "Proxy leaders", types: ["ProxyLeader"], modules: ["proxy_leader"], page: "compartmentalized", examples: ["grow"], stages: "stage 5" },
   { flavor: "Batchers", types: ["batcher::Batcher", "batcher::Unbatcher"], modules: ["batcher"], page: "compartmentalized", examples: [] },
   { flavor: "Replicas", types: ["ReplicaNode"], modules: ["replica_node"], page: "compartmentalized", examples: ["grow"], stages: "stage 5" },
-  { flavor: "Leaderless reads", types: ["quorum_read::QuorumReads"], modules: ["quorum_read"], page: "compartmentalized", examples: ["grow"], stages: "stage 4" },
+  { flavor: "Leaderless reads", types: ["reader::Reader", "quorum_read::HeldReads"], modules: ["reader", "quorum_read"], page: "compartmentalized", examples: ["grow"], stages: "stage 4" },
   { flavor: "Grid quorums", types: ["membership::QuorumSystem"], modules: [], page: "quorums", examples: ["grow"], stages: "stage 4" },
 ];
 const LAYERS = coreLayers();
