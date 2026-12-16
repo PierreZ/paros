@@ -52,9 +52,10 @@ So every acceptor stays a learner, and the replica tier adds read capacity on to
    proposer from its outcome (paros-journal).
 4. A beat gives it the commit watermark and the leader hint. When the watermark is ahead of its
    prefix, it sends `CatchUpRequest` to the beat's sender.
-5. A client `Read` runs the leaderless read (§3.4): the replica asks a row of acceptors for their
-   vote watermarks (`PreRead`), takes the maximum, and serves the page from its own fold once its
-   prefix covers that index (`ReplicaNode::quorum_read_in`, `read_log`). See
+5. A client reads leaderless (§3.4): its reader asks a row of acceptors for their vote
+   watermarks (`PreRead`), takes the maximum, and sends `Read⟨x, i⟩` to the replica, which serves
+   the page from its own fold once its prefix covers that index (`Message::Read`, `read_log`). A
+   replica on a newer basis than the read's refuses it and names its basis (`ReadRefused`). See
    [leaderless reads](leaderless-reads.md).
 
 ```mermaid
@@ -109,7 +110,7 @@ replica waits until its prefix covers the maximum vote watermark of a row, and s
 
 | What | Where |
 |---|---|
-| The replica's state machine | `paros-consensus/src/replica_node.rs`: `ReplicaNode`, `step`, `tick`, `quorum_read_in`, `read_log`, `ready` |
+| The replica's state machine | `paros-consensus/src/replica_node.rs`: `ReplicaNode`, `step` (a `Read` is held until the prefix covers it), `tick`, `read_log`, `ready` |
 | The prefix and the fold (shared with nodes) | `paros-consensus/src/replica.rs`: `Replica`, `Replica::from_boot` |
 | The TLA+ model | `specs/tla/compartments/` (#1190 (rework 6.10)): the walk in slot order (`walk_skip`), the refold at boot (`boot_keep`), the leaderless read of a replica that never votes (`read_local`, `read_replicas`) |
 

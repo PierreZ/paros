@@ -62,6 +62,10 @@ impl World {
         let (Party::Node(to), Envelope::Node(message)) = (entry.to, entry.envelope) else {
             return Ok(());
         };
+        if self.reader_takes(to, &message) {
+            self.reader_step(to, message);
+            return Ok(());
+        }
         let Some(index) = self.index_of(to) else {
             return Ok(());
         };
@@ -196,6 +200,7 @@ impl World {
     fn tick_node(&mut self, id: NodeId, index: usize) {
         self.narrate_tick(id, index);
         self.drive(id, index, ColocatedNode::tick);
+        self.tick_reader(id);
         // A tick is the driver's beat, and the handover is driver policy: the
         // stall clock advances, a freeze whose quorum answered is closed, and
         // a phase that has stopped moving is given up.

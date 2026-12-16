@@ -12,8 +12,9 @@ use paros_consensus::journal::{Command, Control, Entry, Op, Outcome, Request};
 use paros_consensus::membership::{AcceptorConfig, QuorumSystem};
 use paros_consensus::node::{OrderResult, ProposeResult, ReconfigureRefusal};
 use paros_consensus::quorum_read::ReadOpen;
+use paros_consensus::reader::Reader;
 use paros_consensus::replica::LogRead;
-use paros_consensus::{Ballot, ColocatedNode, NodeId, Slot, WriteOp};
+use paros_consensus::{Ballot, ColocatedNode, Message, NodeId, Slot, WriteOp};
 
 use crate::config::{Address, JournalConfig, Role};
 use crate::ports::{Clock, Network, Random, Storage};
@@ -65,7 +66,11 @@ struct Node<'a, S, N> {
     /// The client calls that this node took, by sender and call id, with
     /// the tick when each came ([`Node::take_once`]).
     taken: BTreeMap<(Address, u64), u64>,
-    /// The reads open in the core, by their token.
+    /// The reader of this node's clients (Compartmentalized Paxos §3.4): it
+    /// answers at this node's address and reads through this node's
+    /// replica.
+    reader: Reader,
+    /// The reads open at the reader or held by the core, by their token.
     reading: BTreeMap<u64, Reading>,
     /// The token of the next read.
     next_read: u64,
@@ -176,6 +181,7 @@ where
         network,
         proposed: BTreeMap::new(),
         taken: BTreeMap::new(),
+        reader: Reader::new(id, 1),
         reading: BTreeMap::new(),
         next_read: 0,
         declared: None,
@@ -243,7 +249,12 @@ where
     /// Steps one packet into the node.
     async fn take(&mut self, packet: Packet) -> Result<Flow, TaskError> {
         match packet {
-            Packet::Peer { message, .. } => self.core.step(message),
+            Packet::Peer { message, .. } => match message {
+                Message::PreReadAck { .. } | Message::ReadRefused { .. } => {
+                    self.reader.step(message);
+                }
+                message => self.core.step(message),
+            },
             Packet::FromMatchmaker(reply) => self.take_matchmaker_answer(reply),
             Packet::Call { reply_to, id, call } => {
                 if !self.take_once(&reply_to, id) {
@@ -561,6 +572,7 @@ where
         self.core.resend_matchmaking();
         self.core.resend_gc();
         self.core.tick();
+        self.reader.tick();
         let now = self.core.ticks();
         let keep = self.config.tunables.pending_ticks;
         let fresh = |call: &Waiting| now.saturating_sub(call.since) <= keep;
@@ -639,12 +651,17 @@ where
             ClientCall::Read { from, max } => {
                 let token = self.next_read;
                 self.next_read += 1;
-                match self.core.quorum_read(token) {
+                // The node's own basis is the freshest one the reader can
+                // know of.
+                if let Some(basis) = self.core.read_basis() {
+                    self.reader.learn_basis(basis);
+                }
+                match self.reader.read(token, self.id, None) {
                     ReadOpen::Opened => {
                         let call = self.waiting(reply_to, id);
                         self.reading.insert(token, Reading { call, from, max });
                     }
-                    ReadOpen::NoBasis | ReadOpen::TokenInUse => {
+                    ReadOpen::TokenInUse => {
                         self.answer(&reply_to, id, ClientAnswer::NotServed).await;
                     }
                 }
@@ -725,6 +742,19 @@ where
     /// and the loop gives it back only after the persist.
     async fn drain(&mut self) -> Result<(), TaskError> {
         loop {
+            // The reader's messages: its requests to this node step the
+            // core, the others go on the network.
+            for (to, message) in self.reader.take_messages() {
+                if to == self.id {
+                    self.core.step(message);
+                } else if let Some(address) = self.config.nodes.get(&to) {
+                    let packet = Packet::Peer {
+                        from: self.id,
+                        message,
+                    };
+                    let _ = self.network.send(address, packet).await;
+                }
+            }
             let pool = self.core.pool().to_vec();
             let ready = self.core.ready();
             if ready.is_empty() {
@@ -735,7 +765,12 @@ where
             let messages = ready.messages().to_vec();
             let to_matchmakers = ready.to_matchmakers();
             let committed = ready.committed().to_vec();
-            let served: Vec<u64> = ready.read_states().iter().map(|read| read.ctx).collect();
+            let served: Vec<u64> = ready
+                .read_states()
+                .iter()
+                .filter(|read| read.reader == self.id)
+                .map(|read| read.ctx)
+                .collect();
             let flight = ready.release();
             // 1. Persist. From here the batch survives a crash.
             if !writes.is_empty() {
@@ -753,7 +788,15 @@ where
             // 2. Send.
             for (audience, message) in messages {
                 for to in audience.resolve(&pool, self.id) {
-                    if let Some(address) = self.config.nodes.get(&to) {
+                    // An answer to this node's own reader stays here.
+                    if to == self.id
+                        && matches!(
+                            message,
+                            Message::PreReadAck { .. } | Message::ReadRefused { .. }
+                        )
+                    {
+                        self.reader.step(message.clone());
+                    } else if let Some(address) = self.config.nodes.get(&to) {
                         let packet = Packet::Peer {
                             from: self.id,
                             message: message.clone(),

@@ -431,10 +431,12 @@ fn commit_to_2(message: &WireMessage) -> bool {
     message.kind == "Commit" && message.from == "n0" && message.to == "n2"
 }
 
-/// A question of node 2's read, or an answer to it.
+/// A question of the reader beside node 2, an answer to it, or the read it
+/// sends to node 2.
 fn read_message(message: &WireMessage) -> bool {
     (message.kind == "PreRead" && message.from == "n2")
         || (message.kind == "PreReadAck" && message.to == "n2")
+        || (message.kind == "Read" && message.from == "n2")
 }
 
 const READ_INTRO: &[Step] = &[
@@ -473,15 +475,17 @@ const READ_PARTS: &[Part] = &[
         dead: |_| None,
     },
     Part {
-        label: "Node 2 hears how high another node voted",
-        holds: |lab| read_served(lab) || delivered(lab, "PreReadAck", "n2") > 0,
-        idea: "Node 2 counts its own answer and needs one more: two of three is a majority. \
-               Each node answers with the highest slot that it voted in.",
-        plan: "Deliver the question of node 2 to node 1, then the answer of node 1.",
+        label: "The reader hears how high a majority voted",
+        holds: |lab| read_served(lab) || delivered(lab, "PreReadAck", "n2") > 1,
+        idea: "The client's reader sits beside node 2. It needs two answers of three: a \
+               majority. Each node answers with the highest slot that it voted in, node 2 too.",
+        plan: "Deliver the reader's questions to nodes 2 and 1, then their answers.",
         next: |lab| {
-            deliver_first(lab, |m| read_message(m) && (m.to == "n1" || m.from == "n1"))
-                .or_else(|| deliver_first(lab, read_message))
-                .or(Some(Move::Extra { index: READ_AT_2 }))
+            deliver_first(lab, |m| {
+                read_message(m) && m.kind != "Read" && (m.to != "n0" && m.from != "n0")
+            })
+            .or_else(|| deliver_first(lab, |m| read_message(m) && m.kind != "Read"))
+            .or(Some(Move::Extra { index: READ_AT_2 }))
         },
         dead: |_| None,
     },
@@ -519,8 +523,10 @@ const READ_PARTS: &[Part] = &[
     Part {
         label: "Node 2 serves the read",
         holds: read_served,
-        idea: "Node 2 serves a read once it applied every slot up to the highest answer.",
-        plan: "Deliver the questions and the answers of the read. If they are lost, read again.",
+        idea: "The reader sends the read to node 2 at the highest answer. Node 2 serves it once \
+               it applied every slot up to that index.",
+        plan: "Deliver the questions, the answers and the read itself. If they are lost, read \
+               again.",
         next: |lab| deliver_first(lab, read_message).or(Some(Move::Extra { index: READ_AT_2 })),
         dead: |_| None,
     },
@@ -528,16 +534,20 @@ const READ_PARTS: &[Part] = &[
 
 const READ_GUIDE: &[Step] = &[
     Step {
-        says: "A client reads from node 2. Node 2 voted at slot 1, so its own answer says slot \
-               1. It asks nodes 0 and 1 how high they voted.",
+        says: "A client reads from node 2. Its reader, beside node 2, asks nodes 0, 1 and 2 how \
+               high they voted.",
         play: |lab| lab.extra("A client reads from node 2"),
     },
     Step {
-        says: "Deliver the question to node 1, then its answer: slot 1. Node 2 has not applied \
-               slot 1, and bravo may be chosen, so the read waits.",
+        says: "Deliver the questions to nodes 2 and 1, then their answers: slot 1 each. The \
+               reader sends the read to node 2 at slot 1. Node 2 has not applied slot 1, and \
+               bravo may be chosen, so the read waits at node 2.",
         play: |lab| {
+            lab.deliver(|m| m.kind == "PreRead" && m.from == "n2" && m.to == "n2");
+            lab.deliver(|m| m.kind == "PreReadAck" && m.from == "n2" && m.to == "n2");
             lab.deliver(|m| m.kind == "PreRead" && m.from == "n2" && m.to == "n1");
             lab.deliver(|m| m.kind == "PreReadAck" && m.from == "n1" && m.to == "n2");
+            lab.deliver(|m| m.kind == "Read" && m.from == "n2" && m.to == "n2");
         },
     },
     Step {

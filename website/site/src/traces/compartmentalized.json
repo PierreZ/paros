@@ -10892,7 +10892,7 @@
             "title": "Read",
             "about": "A node asks a quorum for the highest slot that each one voted in. It answers the read when it has applied every slot up to the highest one. No leader takes part."
           },
-          "says": "A client reads from replica 1. The replica asks the acceptors for the highest slot that each one voted in. Node 0 answers as an acceptor only: no leader confirms the read.",
+          "says": "A client reads from replica 1. Its reader asks the acceptors for the highest slot that each one voted in. Node 0 answers as an acceptor only: no leader confirms the read.",
           "notes": [],
           "fields": [],
           "voice": "",
@@ -11045,7 +11045,7 @@
           "fields": [
             {
               "name": "read",
-              "value": "1"
+              "value": "0"
             }
           ],
           "voice": "Before I read: what is the highest slot you voted for?",
@@ -11199,7 +11199,7 @@
           "fields": [
             {
               "name": "read",
-              "value": "1"
+              "value": "0"
             }
           ],
           "voice": "Before I read: what is the highest slot you voted for?",
@@ -11353,7 +11353,7 @@
           "fields": [
             {
               "name": "read",
-              "value": "1"
+              "value": "0"
             }
           ],
           "voice": "Before I read: what is the highest slot you voted for?",
@@ -11507,7 +11507,7 @@
           "fields": [
             {
               "name": "read",
-              "value": "1"
+              "value": "0"
             },
             {
               "name": "voted up to",
@@ -11652,12 +11652,12 @@
             "title": "Read",
             "about": "A node asks a quorum for the highest slot that each one voted in. It answers the read when it has applied every slot up to the highest one. No leader takes part."
           },
-          "says": "Node 1 answers: slot 0. Replica 1 has answers from a majority. It has learned slot 0, so it serves the read now.",
+          "says": "Node 1 answers: slot 0.",
           "notes": [],
           "fields": [
             {
               "name": "read",
-              "value": "1"
+              "value": "0"
             },
             {
               "name": "voted up to",
@@ -11690,8 +11690,7 @@
               "learned to slot 0"
             ],
             [
-              "learned to slot 0",
-              "read served at slot 0"
+              "learned to slot 0"
             ]
           ],
           "chosen": [
@@ -11746,6 +11745,14 @@
               "phase": "read",
               "label": "PreReadAck",
               "fan": 33
+            },
+            {
+              "id": 34,
+              "from": "r1",
+              "to": "r1",
+              "phase": "read",
+              "label": "Read",
+              "fan": 34
             }
           ],
           "nodes": [
@@ -11800,7 +11807,7 @@
           "fields": [
             {
               "name": "read",
-              "value": "1"
+              "value": "0"
             },
             {
               "name": "voted up to",
@@ -11808,6 +11815,144 @@
             }
           ],
           "voice": "I voted up to slot 0.",
+          "state": [
+            [
+              "empty"
+            ],
+            [
+              "leader 1.0",
+              "chosen to slot 0"
+            ],
+            [
+              "idle"
+            ],
+            [
+              "idle",
+              "decided 1"
+            ],
+            [
+              "chosen to slot 0"
+            ],
+            [
+              "chosen to slot 0"
+            ],
+            [
+              "learned to slot 0"
+            ],
+            [
+              "learned to slot 0"
+            ]
+          ],
+          "chosen": [
+            "slot 0 = alpha"
+          ],
+          "logs": [
+            [],
+            [
+              {
+                "slot": 0,
+                "value": "alpha",
+                "state": "chosen"
+              }
+            ],
+            [],
+            [],
+            [
+              {
+                "slot": 0,
+                "value": "alpha",
+                "state": "chosen"
+              }
+            ],
+            [
+              {
+                "slot": 0,
+                "value": "alpha",
+                "state": "chosen"
+              }
+            ],
+            [
+              {
+                "slot": 0,
+                "value": "alpha",
+                "state": "chosen"
+              }
+            ],
+            [
+              {
+                "slot": 0,
+                "value": "alpha",
+                "state": "chosen"
+              }
+            ]
+          ],
+          "message": 33,
+          "wire": [
+            {
+              "id": 34,
+              "from": "r1",
+              "to": "r1",
+              "phase": "read",
+              "label": "Read",
+              "fan": 34
+            }
+          ],
+          "nodes": [
+            {
+              "alive": true
+            },
+            {
+              "alive": true,
+              "role": "leader",
+              "ballot": "1.0",
+              "promise": "1.0"
+            },
+            {
+              "alive": true
+            },
+            {
+              "alive": true
+            },
+            {
+              "alive": true,
+              "role": "follower",
+              "ballot": "1.0",
+              "promise": "1.0"
+            },
+            {
+              "alive": true,
+              "role": "follower",
+              "ballot": "1.0",
+              "promise": "1.0"
+            },
+            {
+              "alive": true
+            },
+            {
+              "alive": true
+            }
+          ]
+        },
+        {
+          "kind": "deliver",
+          "from": "r1",
+          "to": "r1",
+          "label": "Read",
+          "phase": "read",
+          "reply": false,
+          "stage": {
+            "title": "Read",
+            "about": "A node asks a quorum for the highest slot that each one voted in. It answers the read when it has applied every slot up to the highest one. No leader takes part."
+          },
+          "says": "Replica 1 asks replica 1 to serve the read once it executed that slot. Replica 1 has answers from a majority. It has learned slot 0, so it serves the read now.",
+          "notes": [],
+          "fields": [
+            {
+              "name": "reads",
+              "value": "1"
+            }
+          ],
+          "voice": "Serve these reads once you executed their index.",
           "state": [
             [
               "empty"
@@ -11880,7 +12025,7 @@
               }
             ]
           ],
-          "message": 33,
+          "message": 34,
           "nodes": [
             {
               "alive": true
@@ -11925,9 +12070,9 @@
           "to": 13
         },
         {
-          "says": "A client reads from replica 1. The replica asks each acceptor for the highest slot that it voted in.",
+          "says": "A client reads from replica 1. The client's reader asks each acceptor for the highest slot that it voted in, then sends the read to replica 1.",
           "from": 13,
-          "to": 20,
+          "to": 21,
           "question": {
             "asks": "A client reads from replica 1. Who must confirm the read?",
             "answers": [
@@ -11940,9 +12085,9 @@
           }
         },
         {
-          "says": "A replica serves the read once it learned the slot a majority names. No leader helps.",
-          "from": 20,
-          "to": 20,
+          "says": "The reader sends the read to replica 1 at the highest slot a majority names. The replica serves it once it executed that slot. No leader helps.",
+          "from": 21,
+          "to": 21,
           "choices": [
             {
               "label": "Choose another case",
@@ -41824,7 +41969,7 @@
             "title": "Read",
             "about": "A node asks a quorum for the highest slot that each one voted in. It answers the read when it has applied every slot up to the highest one. No leader takes part."
           },
-          "says": "A client reads from replica 1. The replica asks each acceptor for the highest slot that it voted in.",
+          "says": "A client reads from replica 1. Its reader asks each acceptor for the highest slot that it voted in.",
           "notes": [],
           "fields": [],
           "voice": "",
@@ -42055,7 +42200,7 @@
           "fields": [
             {
               "name": "read",
-              "value": "1"
+              "value": "0"
             }
           ],
           "voice": "Before I read: what is the highest slot you voted for?",
@@ -42287,7 +42432,7 @@
           "fields": [
             {
               "name": "read",
-              "value": "1"
+              "value": "0"
             }
           ],
           "voice": "Before I read: what is the highest slot you voted for?",
@@ -42519,7 +42664,7 @@
           "fields": [
             {
               "name": "read",
-              "value": "1"
+              "value": "0"
             }
           ],
           "voice": "Before I read: what is the highest slot you voted for?",
@@ -42751,7 +42896,7 @@
           "fields": [
             {
               "name": "read",
-              "value": "1"
+              "value": "0"
             },
             {
               "name": "voted up to",
@@ -42974,12 +43119,12 @@
             "title": "Read",
             "about": "A node asks a quorum for the highest slot that each one voted in. It answers the read when it has applied every slot up to the highest one. No leader takes part."
           },
-          "says": "Node 1 answers: slot 3. Replica 1 has answers from a majority. It has learned slot 3, so it serves the read now.",
+          "says": "Node 1 answers: slot 3.",
           "notes": [],
           "fields": [
             {
               "name": "read",
-              "value": "1"
+              "value": "0"
             },
             {
               "name": "voted up to",
@@ -43012,8 +43157,7 @@
               "learned to slot 3"
             ],
             [
-              "learned to slot 3",
-              "read served at slot 3"
+              "learned to slot 3"
             ]
           ],
           "chosen": [
@@ -43146,6 +43290,14 @@
               "phase": "read",
               "label": "PreReadAck",
               "fan": 84
+            },
+            {
+              "id": 85,
+              "from": "r1",
+              "to": "r1",
+              "phase": "read",
+              "label": "Read",
+              "fan": 85
             }
           ],
           "nodes": [
@@ -43200,7 +43352,7 @@
           "fields": [
             {
               "name": "read",
-              "value": "1"
+              "value": "0"
             },
             {
               "name": "voted up to",
@@ -43208,6 +43360,222 @@
             }
           ],
           "voice": "I voted up to slot 3.",
+          "state": [
+            [
+              "empty"
+            ],
+            [
+              "leader 2.0",
+              "chosen to slot 3"
+            ],
+            [
+              "down"
+            ],
+            [
+              "idle",
+              "decided 2"
+            ],
+            [
+              "chosen to slot 3"
+            ],
+            [
+              "chosen to slot 3"
+            ],
+            [
+              "learned to slot 3"
+            ],
+            [
+              "learned to slot 3"
+            ]
+          ],
+          "chosen": [
+            "slot 0 = alpha",
+            "slot 1 = bravo",
+            "slot 2 = charlie; delta",
+            "slot 3 = echo"
+          ],
+          "logs": [
+            [],
+            [
+              {
+                "slot": 0,
+                "value": "alpha",
+                "state": "chosen"
+              },
+              {
+                "slot": 1,
+                "value": "bravo",
+                "state": "chosen"
+              },
+              {
+                "slot": 2,
+                "value": "charlie; delta",
+                "state": "chosen"
+              },
+              {
+                "slot": 3,
+                "value": "echo",
+                "state": "chosen"
+              }
+            ],
+            [],
+            [],
+            [
+              {
+                "slot": 0,
+                "value": "alpha",
+                "state": "chosen"
+              },
+              {
+                "slot": 1,
+                "value": "bravo",
+                "state": "chosen"
+              },
+              {
+                "slot": 2,
+                "value": "charlie; delta",
+                "state": "chosen"
+              },
+              {
+                "slot": 3,
+                "value": "echo",
+                "state": "chosen"
+              }
+            ],
+            [
+              {
+                "slot": 0,
+                "value": "alpha",
+                "state": "chosen"
+              },
+              {
+                "slot": 1,
+                "value": "bravo",
+                "state": "chosen"
+              },
+              {
+                "slot": 2,
+                "value": "charlie; delta",
+                "state": "chosen"
+              },
+              {
+                "slot": 3,
+                "value": "echo",
+                "state": "chosen"
+              }
+            ],
+            [
+              {
+                "slot": 0,
+                "value": "alpha",
+                "state": "chosen"
+              },
+              {
+                "slot": 1,
+                "value": "bravo",
+                "state": "chosen"
+              },
+              {
+                "slot": 2,
+                "value": "charlie; delta",
+                "state": "chosen"
+              },
+              {
+                "slot": 3,
+                "value": "echo",
+                "state": "chosen"
+              }
+            ],
+            [
+              {
+                "slot": 0,
+                "value": "alpha",
+                "state": "chosen"
+              },
+              {
+                "slot": 1,
+                "value": "bravo",
+                "state": "chosen"
+              },
+              {
+                "slot": 2,
+                "value": "charlie; delta",
+                "state": "chosen"
+              },
+              {
+                "slot": 3,
+                "value": "echo",
+                "state": "chosen"
+              }
+            ]
+          ],
+          "message": 84,
+          "wire": [
+            {
+              "id": 85,
+              "from": "r1",
+              "to": "r1",
+              "phase": "read",
+              "label": "Read",
+              "fan": 85
+            }
+          ],
+          "nodes": [
+            {
+              "alive": true
+            },
+            {
+              "alive": true,
+              "role": "leader",
+              "ballot": "2.0",
+              "promise": "2.0"
+            },
+            {
+              "alive": false
+            },
+            {
+              "alive": true
+            },
+            {
+              "alive": true,
+              "role": "follower",
+              "ballot": "2.0",
+              "promise": "2.0"
+            },
+            {
+              "alive": true,
+              "role": "follower",
+              "ballot": "2.0",
+              "promise": "2.0"
+            },
+            {
+              "alive": true
+            },
+            {
+              "alive": true
+            }
+          ]
+        },
+        {
+          "kind": "deliver",
+          "from": "r1",
+          "to": "r1",
+          "label": "Read",
+          "phase": "read",
+          "reply": false,
+          "stage": {
+            "title": "Read",
+            "about": "A node asks a quorum for the highest slot that each one voted in. It answers the read when it has applied every slot up to the highest one. No leader takes part."
+          },
+          "says": "Replica 1 asks replica 1 to serve the read once it executed that slot. Replica 1 has answers from a majority. It has learned slot 3, so it serves the read now.",
+          "notes": [],
+          "fields": [
+            {
+              "name": "reads",
+              "value": "1"
+            }
+          ],
+          "voice": "Serve these reads once you executed their index.",
           "state": [
             [
               "empty"
@@ -43358,7 +43726,7 @@
               }
             ]
           ],
-          "message": 84,
+          "message": 85,
           "nodes": [
             {
               "alive": true
@@ -43498,20 +43866,20 @@
           "to": 73
         },
         {
-          "says": "A client reads from replica 1. It asks each acceptor for the highest slot it voted in.",
+          "says": "A client reads from replica 1. Its reader asks each acceptor for the highest slot it voted in.",
           "from": 73,
           "to": 77,
           "more": "read"
         },
         {
-          "says": "A majority answers, and replica 1 has learned that far. It serves the read with no leader.",
+          "says": "A majority answers, and the reader sends the read to replica 1. Replica 1 has learned that far, so it serves the read with no leader.",
           "from": 77,
-          "to": 80
+          "to": 81
         },
         {
           "says": "As the leader, node 0 now only orders the writes. The rest runs on machines that can be added.",
-          "from": 80,
-          "to": 80
+          "from": 81,
+          "to": 81
         }
       ],
       "chapters": [

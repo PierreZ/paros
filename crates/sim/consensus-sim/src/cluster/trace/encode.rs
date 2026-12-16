@@ -314,24 +314,14 @@ fn read(
                 ("fence", maybe_slot(sizes, *fence)),
             ],
         ),
-        ClusterEvent::ReadStart {
-            node: id,
-            ctx,
-            ballot,
-            fence,
-            own,
-        } => {
-            let mut fields = vec![
-                ("node", node(*id)),
+        ClusterEvent::ReadStart { ctx, ballot, fence } => (
+            "readstart",
+            vec![
                 ("ctx", Value::Int(i64::try_from(*ctx).expect("a token"))),
                 ("bal", bal(*ballot)),
                 ("fence", maybe_slot(sizes, *fence)),
-            ];
-            if let Some(own) = own {
-                fields.push(("own", maybe_slot(sizes, own.watermark)));
-            }
-            ("readstart", fields)
-        }
+            ],
+        ),
         ClusterEvent::ReadAck {
             acceptor,
             ctx,
@@ -346,26 +336,17 @@ fn read(
                 ("fence", fence.map_or(Value::Int(-1), bal)),
             ],
         ),
-        ClusterEvent::ReadFold {
-            node: id,
-            acceptor,
-            ctx,
-        } => (
+        ClusterEvent::ReadFold { acceptor, ctx } => (
             "readfold",
             vec![
-                ("node", node(*id)),
                 ("acc", node(*acceptor)),
                 ("ctx", Value::Int(i64::try_from(*ctx).expect("a token"))),
             ],
         ),
-        ClusterEvent::ReadServe {
-            node: id,
-            ctx,
-            index,
-        } => (
+        ClusterEvent::ReadServe { at, ctx, index } => (
             "readserve",
             vec![
-                ("node", node(*id)),
+                ("at", node(*at)),
                 ("ctx", Value::Int(i64::try_from(*ctx).expect("a token"))),
                 ("index", maybe_slot(sizes, *index)),
             ],
@@ -419,7 +400,6 @@ fn replica(
     sizes: &mut Sizes,
     event: &ClusterEvent,
 ) -> Option<(&'static str, Fields)> {
-    let token = |ctx: u64| Value::Int(i64::try_from(ctx).expect("a token"));
     Some(match event {
         ClusterEvent::ReplicaLearn {
             replica,
@@ -460,21 +440,6 @@ fn replica(
                 vec![("rep", node(*replica)), ("from", slot(*from))],
             )
         }
-        ClusterEvent::ReplicaRead { replica, ctx } => {
-            ("rread", vec![("rep", node(*replica)), ("ctx", token(*ctx))])
-        }
-        ClusterEvent::ReplicaServe {
-            replica,
-            ctx,
-            index,
-        } => (
-            "rserve",
-            vec![
-                ("rep", node(*replica)),
-                ("ctx", token(*ctx)),
-                ("index", maybe_slot(sizes, *index)),
-            ],
-        ),
         _ => return None,
     })
 }

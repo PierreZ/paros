@@ -242,6 +242,8 @@ pub fn says_message(
         }
         "HeartbeatAck" => format!("{to} gets an answer to its beat from {from}."),
         "PreRead" => format!("{from} asks {to} for the highest slot that {to} voted in."),
+        "Read" => format!("{from} asks {to} to serve the read once {to} executed its index."),
+        "ReadRefused" => format!("{to} learns that {from} reads on a newer basis."),
         "PreReadAck" => match message.slot {
             Some(slot) => format!("{to} learns that {from} voted up to slot {slot}."),
             None => format!("{to} learns that {from} has no vote."),

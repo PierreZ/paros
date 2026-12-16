@@ -1,0 +1,267 @@
+//! The readers of a cluster walk: one client reader
+//! (`paros_consensus::reader::Reader`, Compartmentalized Paxos §3.4) beside
+//! each node and each replica, at its address. A read asks the reader of a
+//! live host: the reader learns the host's read basis, asks one row of the
+//! basis's configuration for its watermarks, and sends the `Read` to a
+//! replica (most often the host itself, else any node or replica, so that
+//! a replica on a newer basis refuses it). The node or the replica that
+//! holds the read serves it once it executed the index.
+//!
+//! A reader is a client process: a crash of its host does not end it. The
+//! answers to its address reach it whether the host is up or not.
+
+use moonpool_walk::{Cx, sometimes};
+use paros_consensus::quorum_read::{ReadBasis, ReadOpen, ReadState};
+use paros_consensus::reader::Reader;
+use paros_consensus::{Ballot, Message, NodeId, Slot};
+
+use super::{Cluster, ClusterEvent, Envelope, Mutant, Party, Steer, Wire, reach};
+
+/// A round a reader opened: its number, its reads, and its basis.
+type Opened = (u64, Vec<u64>, (Ballot, Option<Slot>));
+
+impl Cluster {
+    /// A linearizable read, or (one in four) a sequential read at the
+    /// highest index a read answered so far, at the reader of a live host.
+    pub(super) fn read(&mut self, cx: &mut Cx<'_, Self>) {
+        let mut hosts: Vec<NodeId> = self
+            .pool
+            .iter()
+            .copied()
+            .filter(|id| self.node(*id).live.is_some())
+            .collect();
+        hosts.extend(
+            self.replica_ids()
+                .into_iter()
+                .filter(|id| self.replica(*id).live.is_some()),
+        );
+        if self.flavor.steer == Steer::LaggingReader {
+            let lagging: Vec<NodeId> = hosts.iter().copied().filter(|id| self.lags(*id)).collect();
+            // Of those, a node that promised above its belief: the reader
+            // of #1228.
+            let promised: Vec<NodeId> = lagging
+                .iter()
+                .copied()
+                .filter(|id| {
+                    self.node(*id)
+                        .live
+                        .as_ref()
+                        .is_some_and(|n| n.acceptor().promised() > n.acceptors_since())
+                })
+                .collect();
+            let lagging = if promised.is_empty() {
+                lagging
+            } else {
+                promised
+            };
+            if !lagging.is_empty() {
+                hosts = lagging;
+            }
+        }
+        let Some(&host) = cx.rng().pick(&hosts) else {
+            return;
+        };
+        let mut targets: Vec<NodeId> = self.pool.clone();
+        targets.extend(self.replica_ids());
+        let target = if cx.rng().chance(1, 4) {
+            *cx.rng().pick(&targets).expect("a cluster has nodes")
+        } else {
+            host
+        };
+        let basis = self.host_basis(host);
+        let ctx = self.next_ctx;
+        self.next_ctx += 1;
+        if self.flavor.mutant == Some(Mutant::LocalRead) {
+            self.read_locally(host, ctx, basis.as_ref(), cx);
+            return;
+        }
+        let sequential = cx.rng().chance(1, 4);
+        let flush_reads = self.flush_reads;
+        let reader = self
+            .readers
+            .entry(host)
+            .or_insert_with(|| Reader::new(host, flush_reads));
+        if let Some(basis) = basis {
+            reader.learn_basis(basis);
+        }
+        if sequential {
+            let seen = self.reads.seen();
+            let asked = if self.flavor.mutant == Some(Mutant::SequentialNoIndex) {
+                None
+            } else {
+                seen
+            };
+            reader.read_at_least(ctx, target, asked);
+            self.reads.started_at_least(ctx, seen);
+        } else {
+            let opened = reader.read(ctx, target, None);
+            assert_ne!(
+                opened,
+                ReadOpen::TokenInUse,
+                "the walk draws a fresh token for each read"
+            );
+            self.reads.started(ctx);
+        }
+        self.pump_reader(host, cx);
+    }
+
+    /// The read basis of the live host `host`, a node or a replica.
+    fn host_basis(&self, host: NodeId) -> Option<ReadBasis<NodeId>> {
+        if self.replica_ids().contains(&host) {
+            self.replica(host).live.as_ref()?.read_basis()
+        } else {
+            self.node(host).live.as_ref()?.read_basis()
+        }
+    }
+
+    /// The [`Mutant::LocalRead`] bug: the host serves the read from its own
+    /// prefix, with no round of `PreRead`s.
+    fn read_locally(
+        &mut self,
+        host: NodeId,
+        ctx: u64,
+        basis: Option<&ReadBasis<NodeId>>,
+        cx: &mut Cx<'_, Self>,
+    ) {
+        let (who, index) = if self.replica_ids().contains(&host) {
+            let replica = self.replica(host).live.as_ref().expect("a live host");
+            (
+                format!("replica {}", host.0),
+                replica.replica().chosen_index(),
+            )
+        } else {
+            let node = self.node(host).live.as_ref().expect("a live host");
+            (format!("node {}", host.0), node.replica().chosen_index())
+        };
+        self.reads.started(ctx);
+        if let Some(basis) = basis {
+            for event in self
+                .tracer
+                .read_local(host, (basis.since, basis.fence), index)
+            {
+                cx.record(event);
+            }
+        }
+        self.reads.answered(&who, ctx, index);
+    }
+
+    /// Step the reader at `host` with an answer to its address: a
+    /// `PreReadAck` or a `ReadRefused`. A host whose reader never read
+    /// drops it.
+    pub(super) fn reader_step(&mut self, host: NodeId, msg: Message, cx: &mut Cx<'_, Self>) {
+        if !self.readers.contains_key(&host) {
+            return;
+        }
+        if let Some(event) = self.read_fold(host, &msg) {
+            cx.record(event);
+        }
+        let reader = self.readers.get_mut(&host).expect("checked above");
+        let superseded = reader.counters().superseded;
+        let refused = reader.counters().refused;
+        reader.step(msg);
+        sometimes!(
+            reader.counters().superseded > superseded,
+            reach::READ_SUPERSEDED
+        );
+        sometimes!(reader.counters().refused > refused, reach::READ_REFUSED);
+        self.pump_reader(host, cx);
+    }
+
+    /// The fold of an answer that the reader at `host` is about to step: a
+    /// `PreReadAck` from a member of the row of a round it holds open, the
+    /// first from that member, or one whose fence ends the round
+    /// (`QuorumReads::fold` ignores the others).
+    fn read_fold(&self, host: NodeId, msg: &Message) -> Option<ClusterEvent> {
+        let Message::PreReadAck {
+            from,
+            ctx,
+            config_since,
+            ..
+        } = msg
+        else {
+            return None;
+        };
+        let reader = self.readers.get(&host)?;
+        let round = reader.rounds().pending().iter().find(|r| r.ctx() == *ctx)?;
+        let (token, _) = self.tracer.read_round(host, *ctx)?;
+        let supersedes = config_since.is_some_and(|fence| fence > round.since());
+        let counts = supersedes || !round.watermarks().contains_key(from);
+        let folds = round.config().is_phase1_addressee(*from, round.row()) && counts;
+        folds.then_some(ClusterEvent::ReadFold {
+            acceptor: *from,
+            ctx: token,
+        })
+    }
+
+    /// Tick every reader.
+    pub(super) fn tick_readers(&mut self, cx: &mut Cx<'_, Self>) {
+        let hosts: Vec<NodeId> = self.readers.keys().copied().collect();
+        for host in hosts {
+            self.readers.get_mut(&host).expect("a reader").tick();
+            self.pump_reader(host, cx);
+        }
+    }
+
+    /// Record the rounds the reader at `host` opened, and send what it
+    /// released.
+    fn pump_reader(&mut self, host: NodeId, cx: &mut Cx<'_, Self>) {
+        let Some(reader) = self.readers.get_mut(&host) else {
+            return;
+        };
+        let messages = reader.take_messages();
+        let opened: Vec<Opened> = reader
+            .rounds()
+            .pending()
+            .iter()
+            .filter(|r| self.tracer.read_round(host, r.ctx()).is_none())
+            .map(|r| {
+                let ctxs = reader
+                    .round_reads(r.ctx())
+                    .expect("an open round has reads")
+                    .to_vec();
+                (r.ctx(), ctxs, (r.since(), r.fence()))
+            })
+            .collect();
+        for (round, ctxs, basis) in opened {
+            let event = self.tracer.read_start(host, round, &ctxs, basis);
+            cx.record(event);
+        }
+        let replicas = self.replica_ids();
+        let from_node = !replicas.contains(&host);
+        for (to, msg) in messages {
+            self.tracer.read_sent(host, &msg);
+            let envelope = Envelope {
+                to: if replicas.contains(&to) {
+                    Party::Replica(to)
+                } else {
+                    Party::Node(to)
+                },
+                msg: Wire::Paxos(msg),
+            };
+            if from_node {
+                self.send_from(host, vec![envelope], cx);
+            } else {
+                cx.send(envelope);
+            }
+        }
+    }
+
+    /// Answer the reads that the node or replica `at` (named `who`) served.
+    pub(super) fn serve_reads(
+        &mut self,
+        who: &str,
+        at: NodeId,
+        states: &[ReadState],
+        cx: &mut Cx<'_, Self>,
+    ) {
+        for state in states {
+            if let Some(event) = self
+                .tracer
+                .read_serve(at, state.reader, state.ctx, state.index)
+            {
+                cx.record(event);
+            }
+            self.reads.answered(who, state.ctx, state.index);
+        }
+    }
+}

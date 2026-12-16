@@ -3,8 +3,8 @@
 
 use super::{
     Acceptor, AcceptorConfig, Ballot, BeliefSource, ColocatedNode, Command, Config, HardState,
-    Limits, MatchmakerId, NodeId, NodeRole, Proposer, ProxyId, QuorumReads, ReadBasis, Replica,
-    Seq, Slot, StoredConfig,
+    HeldReads, Limits, MatchmakerId, NodeId, NodeRole, Proposer, ProxyId, ReadBasis, Replica, Seq,
+    Slot, StoredConfig,
 };
 
 impl ColocatedNode {
@@ -94,39 +94,16 @@ impl ColocatedNode {
         self.belief.since()
     }
 
-    /// The basis this node's quorum reads are judged over (#260,
-    /// [`ReadBasis`]), or `None` when it may open none: on a matchmaker
-    /// deployment, before any won leadership was heard this incarnation, or
-    /// while its own belief is bound above the basis — it promised a newer
-    /// campaign, which may have chosen under a configuration the basis's
-    /// quorums need not meet. The same holds when it only promised a newer
-    /// campaign whose configuration its pool made it ignore: the gate is
-    /// the higher of the promise and the belief ballot. On plain Multi-Paxos, always the static
-    /// configuration with no fence. A node outside the basis's configuration
-    /// whose promise is only its own campaign that sent no `Prepare` is
-    /// gated on its belief ballot (#890 (learner above the leader)): that
-    /// campaign chose nothing, and the node does not answer its own read.
-    ///
-    /// # Panics
-    ///
-    /// If a matchmaker deployment carries no read fence: a programmer error.
+    /// The read basis of this node (#260, [`ReadBasis`]): the
+    /// configuration of the last won leadership it heard, that ballot and
+    /// that leadership's fence. A replica refuses a read on an older basis
+    /// and hands the reader this one (`Message::ReadRefused`). `None` on a
+    /// matchmaker deployment before any won leadership was heard this
+    /// incarnation; on plain Multi-Paxos, always the static configuration
+    /// with no fence.
     #[must_use]
     pub fn read_basis(&self) -> Option<ReadBasis<NodeId>> {
-        if !self.config.has_matchmakers() {
-            return self.belief.read_basis(&self.pool);
-        }
-        // The gate is the read fence of this node (the higher of its promise
-        // and its belief ballot), the rule `Below` of the reads model: a
-        // node whose pool lags ignores a newer configuration but still
-        // promises its campaign, and that campaign may have chosen a write
-        // that the basis's Phase-1 quorums need not meet. The reader counts
-        // its own watermark with no fence, so only this gate covers it.
-        self.belief.read_basis(&self.pool).filter(|basis| {
-            let fence = self
-                .reader_fence(&basis.config)
-                .expect("a matchmaker deployment carries a read fence");
-            basis.since >= fence
-        })
+        self.belief.read_basis(&self.pool)
     }
 
     /// Where [`ColocatedNode::acceptors`] came from: the bootstrap default,
@@ -257,11 +234,11 @@ impl ColocatedNode {
         &self.proposer
     }
 
-    /// The quorum reads this node has open (#143, [`crate::quorum_read`]),
-    /// for drivers / oracles.
+    /// The reads this node's replica holds until its prefix covers them
+    /// (#143, [`crate::quorum_read`]), for drivers / oracles.
     #[must_use]
-    pub fn quorum_reads(&self) -> &QuorumReads<NodeId> {
-        &self.quorum_reads
+    pub fn held_reads(&self) -> &HeldReads {
+        &self.held_reads
     }
 
     /// The ticks this node has taken ([`ColocatedNode::tick`]): its own

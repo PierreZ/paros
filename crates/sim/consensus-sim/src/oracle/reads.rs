@@ -3,13 +3,16 @@
 //!
 //! A write completed when a party applied its slot (the driver acks the
 //! client from [`Ready::committed`](paros_consensus::Ready::committed)). A
-//! read starts when the driver calls `quorum_read`, and it is answered
+//! read starts when the driver hands it to a reader
+//! (`paros_consensus::reader::Reader`), and it is answered
 //! when its [`ReadState`](paros_consensus::quorum_read::ReadState) surfaces
 //! with a read index. Linearizability needs the index at or past the
 //! highest slot that some party applied before the read started (Charapko,
 //! Ailijiang and Demirbas, *Linearizable Quorum Reads in Paxos*, the rule
-//! paros's `quorum_read.rs` follows). The oracle reads only what the
-//! driver saw: no call to the core.
+//! paros's `quorum_read.rs` follows). A sequential read (Compartmentalized
+//! Paxos §3.6) asks for at least the highest index its client saw: its
+//! answer is at or past that index. The oracle reads only what the driver
+//! saw: no call to the core.
 
 use std::collections::BTreeMap;
 
@@ -23,10 +26,14 @@ pub const READ_SEES_WRITES: &str = "a read sees every write that completed befor
 pub struct Reads {
     /// The highest slot any party applied so far.
     applied: Option<Slot>,
-    /// Per read token, the highest applied slot when the read started.
+    /// Per read token, the lowest index its answer may have: the highest
+    /// applied slot when a linearizable read started, the index a
+    /// sequential read asked for.
     open: BTreeMap<u64, Option<Slot>>,
     /// Reads answered.
     answered: u64,
+    /// The highest index of an answer: what the client saw.
+    seen: Option<Slot>,
 }
 
 impl Reads {
@@ -38,6 +45,17 @@ impl Reads {
     /// A read with token `ctx` starts now.
     pub fn started(&mut self, ctx: u64) {
         self.open.insert(ctx, self.applied);
+    }
+
+    /// A sequential read with token `ctx` starts now, at least at `index`.
+    pub fn started_at_least(&mut self, ctx: u64, index: Option<Slot>) {
+        self.open.insert(ctx, index);
+    }
+
+    /// The highest index an answer gave so far.
+    #[must_use]
+    pub fn seen(&self) -> Option<Slot> {
+        self.seen
     }
 
     /// The read `ctx` is answered at `index`. A token answered twice, or by
@@ -58,6 +76,7 @@ impl Reads {
             "{READ_SEES_WRITES}: {who} answered read {ctx} at {index:?}, slot {floor:?} completed before it started"
         );
         self.answered += 1;
+        self.seen = self.seen.max(index);
     }
 
     /// How many reads were answered.

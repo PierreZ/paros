@@ -29,7 +29,8 @@ use paros_consensus::matchmaker::{
 };
 use paros_consensus::membership::{MatchmakerId, ProxyId, ReplicaId};
 use paros_consensus::node::ProposeResult;
-use paros_consensus::quorum_read::ReadState;
+use paros_consensus::quorum_read::{ReadOpen, ReadState};
+use paros_consensus::reader::Reader;
 use paros_consensus::replica::LogRead;
 use paros_consensus::{
     ColocatedNode, Config, Limits, Matchmaker, Message, NodeId, ProxyLeader, ReplicaNode, Slot,
@@ -97,6 +98,10 @@ pub struct Cluster {
     next_request: u64,
     /// The quorum reads each node served: the `read_states` bucket.
     reads: BTreeMap<NodeId, Vec<ReadState>>,
+    /// The client readers, each beside the node whose address it answers
+    /// at: the `PreReadAck`s and `ReadRefused`s to that address go to the
+    /// reader.
+    readers: BTreeMap<NodeId, Reader>,
     /// The peer messages that reached a running process since the last
     /// [`Cluster::take_delivered`].
     delivered: Delivered,
@@ -126,6 +131,7 @@ impl Cluster {
             answered: BTreeMap::new(),
             next_request: 0,
             reads: BTreeMap::new(),
+            readers: BTreeMap::new(),
             delivered: Delivered::new(),
             received: BTreeMap::new(),
             trace: false,
@@ -283,6 +289,33 @@ impl Cluster {
     /// The driver loop of a [`ReplicaNode`]: the same order as a node. A
     /// replica persists what it learned, then sends (it only asks a node
     /// for the slots it misses), then reports what its walk moved over.
+    /// Put what the reader at `id` sends on the wire.
+    fn pump_reader(&mut self, id: NodeId) {
+        let sent = self.readers.get_mut(&id).expect("a reader").take_messages();
+        for (to, message) in sent {
+            self.wire.push_back(Packet::Peer {
+                from: Party::Node(id),
+                to: Party::Node(to),
+                message,
+            });
+        }
+    }
+
+    /// A linearizable read of a client beside node `at`: its reader (made
+    /// on the first read, with the basis of node `at`) asks the row `row`
+    /// of its basis, and node `at` serves the read through its own replica
+    /// ([`Cluster::take_reads`]). Call [`Cluster::settle`] to run it.
+    pub fn read(&mut self, at: NodeId, ctx: u64, row: Option<usize>) -> ReadOpen {
+        let basis = self.node(at).read_basis();
+        let reader = self.readers.entry(at).or_insert_with(|| Reader::new(at, 1));
+        if let Some(basis) = basis {
+            reader.learn_basis(basis);
+        }
+        let opened = reader.read(ctx, at, row);
+        self.pump_reader(at);
+        opened
+    }
+
     fn pump_replica(&mut self, id: NodeId) {
         let replica = self.replicas.get_mut(&id).expect("a replica");
         let disk = self.disks.get_mut(&id).expect("each replica has a disk");
@@ -462,6 +495,16 @@ impl Cluster {
             .entry((from, to, message.kind()))
             .or_default() += 1;
         match to {
+            Party::Node(id)
+                if self.readers.contains_key(&id)
+                    && matches!(
+                        message,
+                        Message::PreReadAck { .. } | Message::ReadRefused { .. }
+                    ) =>
+            {
+                self.readers.get_mut(&id).expect("checked").step(message);
+                self.pump_reader(id);
+            }
             Party::Node(id) if self.nodes.contains_key(&id) => {
                 *self.received.entry((id, message.kind())).or_default() += 1;
                 self.node(id).step(message);

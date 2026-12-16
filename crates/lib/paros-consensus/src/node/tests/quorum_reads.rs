@@ -1,6 +1,10 @@
-//! Quorum reads (#143): the leaderless read path, pinned at the node.
+//! Reads (#143, Compartmentalized Paxos §3.4): a node answers a client
+//! reader as an acceptor (`PreRead`) and as a replica (`Read<x, i>`).
 
 use super::*;
+use crate::contract::limits::READ_BATCH;
+use crate::contract::message::ReadAt;
+use crate::reader::Reader;
 
 /// A grid cluster led by node 0 with slots `0..=2` chosen everywhere.
 fn grid_with_three_chosen() -> Vec<ColocatedNode> {
@@ -16,60 +20,79 @@ fn grid_with_three_chosen() -> Vec<ColocatedNode> {
     nodes
 }
 
-/// The read half of the grid: a follower in row 1 asks *its row* — three
-/// acceptors that are not a column — and the read completes on that row
-/// alone, with no leader, no beat and no ack in the exchange. The
-/// read-index path is untouched: the leader opened no read round, and not
-/// one `Heartbeat` / `HeartbeatAck` travelled.
-#[test]
-fn a_quorum_read_completes_on_a_row_that_is_not_a_column() {
-    let mut nodes = grid_with_three_chosen();
-    // ctx 1 -> row 1 = {3, 4, 5}; node 4 is the reader and its own first
-    // answer, so it asks only the other two.
-    nodes[4].quorum_read(1);
-    assert!(
-        nodes[4].pending_read_states().is_empty(),
-        "one watermark is no row"
-    );
-    let asks = drain(&mut nodes[4]);
-    assert_eq!(sent_to(&asks, "PreRead"), vec![NodeId(3), NodeId(5)]);
-    assert!(
-        asks.iter()
-            .all(|(_, m)| matches!(m, Message::PreRead { .. })),
-        "a quorum read sends PreRead and nothing else"
-    );
-    let mut answers = Vec::new();
-    for (to, m) in asks {
-        step_at(&mut nodes, to, m);
-        let idx = usize::try_from(to.0).expect("small id");
-        answers.extend(drain(&mut nodes[idx]));
-    }
-    assert!(
-        answers.iter().all(|(to, m)| *to == NodeId(4)
-            && matches!(
-                m,
-                Message::PreReadAck {
-                    watermark: Some(Slot(2)),
-                    config_since: None,
-                    ..
+/// Deliver what `reader` sends, by hand, until it is quiet: a `PreRead` to
+/// each node `reach` lets through, whose answer comes back to the reader,
+/// and a `Read` to its replica node, whose refusal comes back too. Returns
+/// the reads the nodes served, and every `ReadRefused` the reader got.
+fn run_reader(
+    nodes: &mut [ColocatedNode],
+    reader: &mut Reader,
+    reach: impl Fn(NodeId) -> bool,
+) -> (Vec<ReadState>, Vec<Message>) {
+    let mut served = Vec::new();
+    let mut refused = Vec::new();
+    loop {
+        let sent = reader.take_messages();
+        if sent.is_empty() {
+            return (served, refused);
+        }
+        for (to, m) in sent {
+            if !reach(to) {
+                continue;
+            }
+            let n = node_at(nodes, to);
+            n.step(m);
+            let (out, reads) = drain_with(n, |ready| ready.read_states().to_vec());
+            served.extend(reads);
+            for (dest, answer) in out {
+                if dest != reader.id() {
+                    continue;
                 }
-            )),
-        "every acceptor answers the reader with its watermark; a plain deployment names no configuration ballot"
-    );
-    for (to, m) in answers {
-        step_at(&mut nodes, to, m);
+                match answer {
+                    Message::PreReadAck { .. } => reader.step(answer),
+                    Message::ReadRefused { .. } => {
+                        refused.push(answer.clone());
+                        reader.step(answer);
+                    }
+                    _ => {}
+                }
+            }
+        }
     }
-    let ready = nodes[4].ready();
+}
+
+/// A reader at the address of node `at`, with the basis of node `at`.
+fn reader_at(nodes: &[ColocatedNode], at: usize) -> Reader {
+    let mut reader = Reader::new(nodes[at].config().id, 1);
+    if let Some(basis) = nodes[at].read_basis() {
+        reader.learn_basis(basis);
+    }
+    reader
+}
+
+/// The read half of the grid: a reader asks row 1, three acceptors that are
+/// not a column, and the read completes on that row alone, with no leader,
+/// no beat and no ack in the exchange; node 4 serves it at the maximum
+/// watermark.
+#[test]
+fn a_read_completes_on_a_row_that_is_not_a_column() {
+    let mut nodes = grid_with_three_chosen();
+    let mut reader = reader_at(&nodes, 4);
     assert_eq!(
-        ready.read_states(),
-        &[ReadState {
+        reader.read(1, NodeId(4), Some(1)),
+        crate::quorum_read::ReadOpen::Opened
+    );
+    let (served, refused) = run_reader(&mut nodes, &mut reader, |_| true);
+    assert!(refused.is_empty(), "nothing is left");
+    assert_eq!(
+        served,
+        vec![ReadState {
+            reader: NodeId(4),
             ctx: 1,
             index: Some(Slot(2)),
         }],
         "the row {{3, 4, 5}} answered whole: served at the maximum watermark"
     );
-    ready.advance();
-    assert!(nodes[4].quorum_reads().is_empty());
     assert!(
         !nodes[0]
             .pending_messages
@@ -80,20 +103,18 @@ fn a_quorum_read_completes_on_a_row_that_is_not_a_column() {
 }
 
 /// The safety trade, pinned: an accept that reached a row member but never
-/// decided raises that member's watermark, so the read settles past the
-/// chosen prefix and *waits* — served only once the slot is learned here.
+/// decided raises that member's watermark, so the read index is past the
+/// chosen prefix and the replica *holds* the read, served only once the
+/// slot is learned there.
 #[test]
-fn a_quorum_read_waits_for_the_replica_to_cover_the_watermark() {
+fn a_read_waits_for_the_replica_to_cover_the_index() {
     let mut nodes = grid_with_three_chosen();
-    // Slot 3 goes to column c at the leader's ballot: {c, 3 + c}. Node
-    // `voter` = 3 + c, of row 1, accepts but its `Accepted` is lost, so the
-    // column is not whole at the leader. Node `reader`, also of row 1, reads.
     let c = nodes[0]
         .acceptors()
         .column_of(Slot(3), nodes[0].ballot().round)
         .expect("a grid names a column");
     let voter = 3 + c;
-    let reader = 3 + (c + 1) % 3;
+    let replica = 3 + (c + 1) % 3;
     assert!(matches!(
         nodes[0].propose_entry(entry(1, 4, 40)),
         ProposeResult::Accepted(Slot(3))
@@ -109,237 +130,207 @@ fn a_quorum_read_waits_for_the_replica_to_cover_the_watermark() {
     });
     assert_eq!(chosen_at(&nodes[0], 3), None);
     assert_eq!(nodes[voter].acceptor().vote_watermark(), Some(Slot(3)));
-    assert_eq!(nodes[reader].acceptor().vote_watermark(), Some(Slot(2)));
 
-    // ctx 3 -> row 1 = {3, 4, 5}: the voter's watermark points past the prefix.
-    nodes[reader].quorum_read(3);
-    pump(&mut nodes, reader);
-    assert_eq!(
-        nodes[reader].quorum_reads().pending()[0].confirmed_index(),
-        Some(Some(Slot(3))),
-        "the row answered whole and settled on the voter's watermark"
-    );
+    let mut reader = reader_at(&nodes, replica);
+    let replica_id = nodes[replica].config().id;
+    let _ = reader.read(3, replica_id, Some(1));
+    let (served, _) = run_reader(&mut nodes, &mut reader, |_| true);
     assert!(
-        nodes[reader].pending_read_states().is_empty(),
+        served.is_empty(),
         "slot 3 is not chosen here yet: the read waits"
     );
+    assert_eq!(
+        nodes[replica].held_reads().pending(),
+        vec![ReadState {
+            reader: replica_id,
+            ctx: 3,
+            index: Some(Slot(3)),
+        }],
+        "the replica holds the read at the voter's watermark"
+    );
     // The voter's late `Accepted` reaches the leader; the decision reaches
-    // the reader as a `Commit`, its prefix covers slot 3, and the read is
-    // served. The reader's inbound traffic is held and stepped by hand so its
-    // buckets stay observable (a drain would consume the served read state).
+    // the replica, its prefix covers slot 3, and the read is served.
     for (to, m) in late.into_inner() {
-        assert_eq!(to, NodeId(0), "an Accepted goes to the leader");
-        nodes[0].step(m);
+        nodes[usize::try_from(to.0).expect("a small id")].step(m);
     }
     let q = drain(&mut nodes[0]);
-    let held = std::cell::RefCell::new(Vec::new());
-    deliver_filtered(&mut nodes, q, |to, m| {
-        if to == NodeId(u64::try_from(reader).expect("a small id")) {
-            held.borrow_mut().push((to, m.clone()));
-            return false;
-        }
-        true
-    });
-    assert!(
-        nodes[reader].pending_read_states().is_empty(),
-        "the reader serves no read before its held traffic arrives"
-    );
-    for (to, m) in held.into_inner() {
-        step_at(&mut nodes, to, m);
+    let mut served = Vec::new();
+    for (to, m) in q {
+        let n = node_at(&mut nodes, to);
+        n.step(m);
+        let (_, reads) = drain_with(n, |ready| ready.read_states().to_vec());
+        served.extend(reads);
     }
-    assert_eq!(chosen_at(&nodes[reader], 3), Some(val(40)));
-    let ready = nodes[reader].ready();
+    assert_eq!(chosen_at(&nodes[replica], 3), Some(val(40)));
     assert_eq!(
-        ready.read_states(),
-        &[ReadState {
+        served,
+        vec![ReadState {
+            reader: replica_id,
             ctx: 3,
             index: Some(Slot(3)),
         }]
     );
-    ready.advance();
 }
 
-/// The row guard: an answer from a configured acceptor outside the read's
-/// row, or from outside the pool, is never folded — the mirror of the
-/// column guard on `Accepted`.
+/// A held read is independent of the leadership (a role change drops
+/// nothing) and bounded by its TTL.
 #[test]
-fn a_pre_read_answer_from_outside_the_row_never_counts() {
+fn a_held_read_survives_a_role_change_and_expires_by_ttl() {
     let mut nodes = grid_with_three_chosen();
-    nodes[4].quorum_read(1); // row 1 = {3, 4, 5}
-    let _ = drain(&mut nodes[4]);
-    for from in [NodeId(1), NodeId(9)] {
-        nodes[4].step(Message::PreReadAck {
-            from,
-            ctx: 1,
-            watermark: Some(Slot(2)),
-            config_since: None,
-        });
-    }
-    assert_eq!(
-        nodes[4].quorum_reads().pending()[0].watermarks().len(),
-        1,
-        "only the reader's own watermark is counted"
-    );
-    // An answer for a token nobody opened is ignored too.
-    nodes[4].step(Message::PreReadAck {
-        from: NodeId(3),
-        ctx: 77,
-        watermark: Some(Slot(2)),
-        config_since: None,
+    let me = nodes[0].config().id;
+    nodes[0].step(Message::Read {
+        reply_to: me,
+        ctxs: vec![4],
+        at: ReadAt::AtLeast(Some(Slot(9))),
     });
-    assert_eq!(nodes[4].quorum_reads().pending().len(), 1);
-    for from in [NodeId(3), NodeId(5)] {
-        nodes[4].step(Message::PreReadAck {
-            from,
-            ctx: 1,
-            watermark: Some(Slot(2)),
-            config_since: None,
-        });
-    }
-    assert_eq!(
-        nodes[4].pending_read_states(),
-        vec![ReadState {
-            ctx: 1,
-            index: Some(Slot(2)),
-        }]
-    );
-}
-
-/// A read is independent of the leadership — a role change abandons
-/// nothing — and bounded by its TTL: a row that never answers whole is
-/// dropped silently, exactly like a read-index round.
-#[test]
-fn a_quorum_read_survives_a_role_change_and_expires_by_ttl() {
-    let mut nodes = grid_with_three_chosen();
-    nodes[0].quorum_read(0); // the leader reads too: row 0 = {0, 1, 2}
     let _ = drain(&mut nodes[0]);
     nodes[0].step_down();
     assert_eq!(
-        nodes[0].quorum_reads().pending().len(),
+        nodes[0].held_reads().pending().len(),
         1,
-        "stepping down abandons no quorum read"
+        "stepping down drops no held read"
     );
     for _ in 0..READ_TTL_TICKS {
         nodes[0].tick();
     }
-    assert_eq!(nodes[0].quorum_reads().pending().len(), 1);
+    assert_eq!(nodes[0].held_reads().pending().len(), 1);
     nodes[0].tick();
     assert!(
-        nodes[0].quorum_reads().is_empty(),
+        nodes[0].held_reads().pending().is_empty(),
         "one tick past the window the read is gone"
     );
-    assert!(
-        nodes[0].pending_read_states().is_empty(),
-        "an expired read leaves no read state"
-    );
+    assert!(nodes[0].pending_read_states().is_empty(), "nothing is left");
 }
 
-/// Under a majority the "row" is the whole membership and any majority of
-/// answers completes the read — served from a follower, at the prefix it
-/// holds, on the plain deployment whose other messages are unchanged.
+/// Under a majority the row is the whole membership and any majority of
+/// answers completes the read, on the plain deployment.
 #[test]
-fn a_quorum_read_on_a_plain_cluster_completes_on_a_majority() {
+fn a_read_on_a_plain_cluster_completes_on_a_majority() {
     let mut nodes = cluster_with_three_chosen();
-    nodes[1].quorum_read(5);
-    let asks = drain(&mut nodes[1]);
-    assert_eq!(sent_to(&asks, "PreRead"), vec![NodeId(0), NodeId(2)]);
-    // Only node 2 answers: with the reader's own watermark that is two of
-    // three — a majority. Stepped by hand so the reader's buckets stay
-    // observable.
-    for (to, m) in asks {
-        if to == NodeId(2) {
-            step_at(&mut nodes, to, m);
-        }
-    }
-    for (to, m) in drain(&mut nodes[2]) {
-        step_at(&mut nodes, to, m);
-    }
+    let mut reader = reader_at(&nodes, 1);
     assert_eq!(
-        nodes[1].pending_read_states(),
+        reader.basis().map(|b| (b.since, b.fence)),
+        Some((Ballot::zero(), None)),
+        "a plain basis is the static configuration"
+    );
+    let _ = reader.read(5, NodeId(1), None);
+    // Node 0 never answers: {1, 2} is a majority.
+    let (served, _) = run_reader(&mut nodes, &mut reader, |to| to != NodeId(0));
+    assert_eq!(
+        served,
         vec![ReadState {
+            reader: NodeId(1),
             ctx: 5,
             index: Some(Slot(2)),
         }]
     );
 }
 
-/// A configuration that moves underneath a read abandons it (#143's one
-/// configuration at a time): the row asked need not intersect the
-/// successor's columns.
+/// Sequential and eventual reads (§3.6) ask no acceptor: the replica serves
+/// an eventual read at once, and a sequential one once it covers the
+/// index.
 #[test]
-fn learning_a_newer_configuration_abandons_open_quorum_reads() {
+fn a_sequential_read_waits_for_its_index_and_an_eventual_read_does_not() {
     let mut nodes = cluster_with_three_chosen();
-    nodes[1].quorum_read(5);
-    let _ = drain(&mut nodes[1]);
-    assert_eq!(nodes[1].quorum_reads().pending().len(), 1);
-    // An answer naming a newer configuration ballot supersedes the read.
-    nodes[1].step(Message::PreReadAck {
-        from: NodeId(2),
-        ctx: 5,
-        watermark: Some(Slot(2)),
-        config_since: Some(Ballot {
-            round: 9,
-            node: NodeId(0),
-        }),
-    });
-    assert!(
-        nodes[1].quorum_reads().is_empty(),
-        "a row member that knows a successor configuration abandons the read"
-    );
-    assert!(
-        nodes[1].pending_read_states().is_empty(),
-        "an abandoned read leaves no read state"
-    );
-}
-
-/// The driver's named row (`quorum_read_in`): a read whose token defaults
-/// to row 1 asks row 0 when the driver names it, and completes on row 0's
-/// answers; a row the grid does not have falls back to `ctx % rows`.
-#[test]
-fn a_named_row_is_asked_instead_of_the_default() {
-    let mut nodes = grid_with_three_chosen();
-    nodes[4].quorum_read_in(1, Some(0)); // ctx 1 defaults to row 1; row 0 = {0, 1, 2}
-    assert_eq!(nodes[4].quorum_reads().pending()[0].row(), Some(0));
-    assert!(
-        nodes[4].quorum_reads().pending()[0].watermarks().is_empty(),
-        "the reader is not in row 0, so it seeds no watermark of its own"
-    );
-    let _ = drain(&mut nodes[4]);
-    for from in [NodeId(0), NodeId(1), NodeId(2)] {
-        nodes[4].step(Message::PreReadAck {
-            from,
-            ctx: 1,
-            watermark: Some(Slot(2)),
-            config_since: None,
-        });
-    }
+    let mut reader = Reader::new(NodeId(2), 1);
+    reader.read_at_least(1, NodeId(2), None);
+    reader.read_at_least(2, NodeId(2), Some(Slot(2)));
+    reader.read_at_least(3, NodeId(2), Some(Slot(3)));
+    let (served, _) = run_reader(&mut nodes, &mut reader, |_| true);
     assert_eq!(
-        nodes[4].pending_read_states(),
-        vec![ReadState {
-            ctx: 1,
-            index: Some(Slot(2)),
-        }]
+        served.iter().map(|r| r.ctx).collect::<Vec<_>>(),
+        vec![1, 2],
+        "slot 3 is not chosen: that read waits"
     );
-    nodes[4].quorum_read_in(3, Some(7)); // no row 7: back to 3 % 2 = row 1
-    assert_eq!(nodes[4].quorum_reads().pending()[0].row(), Some(1));
+    assert_eq!(nodes[2].held_reads().pending().len(), 1);
 }
 
-/// A vote watermark past a settled leader's frontier — a stale vote its
-/// Phase-1 quorum never saw — is filled with `Noop`s by the leader, so a
-/// quorum read that met that acceptor is not left waiting on a slot nobody
-/// will ever propose (#204). A follower hearing the same watermark fills
-/// nothing: only the leader proposes.
+/// A replica's basis channel: a linearizable read on a basis older than the
+/// node's is refused with the node's basis, a basis ask gets it too, and a
+/// read on the node's own basis is held. A node with no basis answers a
+/// basis ask with nothing.
 #[test]
-fn a_leader_fills_its_frontier_to_a_reported_vote_watermark() {
+fn a_node_refuses_a_read_on_an_older_basis() {
+    let c6 = cfg(&[0, 1, 3]);
+    let mut n = deployed_node(3, &[0, 1, 2, 3], &[0, 1, 2, 3], 1);
+    n.step(Message::Read {
+        reply_to: NodeId(0),
+        ctxs: vec![],
+        at: ReadAt::Basis,
+    });
+    assert!(drain(&mut n).is_empty(), "no basis, no answer");
+    n.step(beat(0, ballot(6, 0)).config(c6.clone()).fence(Slot(2)));
+    let _ = drain(&mut n);
+    n.step(Message::Read {
+        reply_to: NodeId(0),
+        ctxs: vec![1, 2],
+        at: ReadAt::Linearizable {
+            index: None,
+            since: ballot(5, 0),
+        },
+    });
+    let sent = drain(&mut n);
+    assert_eq!(
+        sent,
+        vec![(
+            NodeId(0),
+            Message::ReadRefused {
+                from: NodeId(3),
+                ctxs: vec![1, 2],
+                config: c6,
+                since: ballot(6, 0),
+                fence: Some(Slot(2)),
+            }
+        )]
+    );
+    assert!(
+        n.held_reads().pending().is_empty(),
+        "a refused read is not held"
+    );
+    n.step(Message::Read {
+        reply_to: NodeId(0),
+        ctxs: vec![3],
+        at: ReadAt::Linearizable {
+            index: Some(Slot(7)),
+            since: ballot(6, 0),
+        },
+    });
+    assert!(drain(&mut n).is_empty(), "nothing is left");
+    assert_eq!(
+        n.held_reads().pending().len(),
+        1,
+        "a read on the node's basis waits"
+    );
+    // An answer to an arbitrary id, and an oversized batch, are dropped.
+    n.step(Message::Read {
+        reply_to: NodeId(9),
+        ctxs: vec![4],
+        at: ReadAt::AtLeast(None),
+    });
+    n.step(Message::Read {
+        reply_to: NodeId(0),
+        ctxs: (0..=READ_BATCH as u64).collect(),
+        at: ReadAt::AtLeast(None),
+    });
+    assert!(drain(&mut n).is_empty(), "nothing is left");
+    assert_eq!(n.held_reads().pending().len(), 1);
+}
+
+/// A vote watermark past a settled leader's frontier (a stale vote its
+/// Phase-1 quorum never saw) is filled with `Noop`s by the leader once a
+/// read held there waits on it: nothing else would ever propose there
+/// (#204). A follower holding the same read fills nothing.
+#[test]
+fn a_leader_fills_its_frontier_to_a_held_read() {
     let mut nodes = cluster_with_three_chosen();
-    for reader in [1_usize, 0] {
-        nodes[reader].quorum_read(9);
-        let _ = drain(&mut nodes[reader]);
-        nodes[reader].step(Message::PreReadAck {
-            from: NodeId(2),
-            ctx: 9,
-            watermark: Some(Slot(5)),
-            config_since: None,
+    for at in [1_usize, 0] {
+        nodes[at].step(Message::Read {
+            reply_to: NodeId(2),
+            ctxs: vec![9],
+            at: ReadAt::Linearizable {
+                index: Some(Slot(5)),
+                since: Ballot::zero(),
+            },
         });
     }
     assert_eq!(
@@ -367,51 +358,69 @@ fn a_leader_fills_its_frontier_to_a_reported_vote_watermark() {
     for n in &nodes {
         assert_eq!(n.hard_state().chosen_index, Some(Slot(5)));
     }
-    // A watermark the frontier already covers fills nothing more.
-    nodes[0].quorum_read(10);
-    let _ = drain(&mut nodes[0]);
-    nodes[0].step(Message::PreReadAck {
-        from: NodeId(2),
-        ctx: 10,
-        watermark: Some(Slot(5)),
-        config_since: None,
-    });
-    assert_eq!(nodes[0].counters().watermark_fills, 3);
 }
 
-/// The #260 mechanism, pinned (the sweep proved it; this pins the rule): a
-/// read is judged over a **won** leadership's basis, never over a
+/// A far index of a linearizable read is filled one page at a time: the `Read` opens one page of
+/// `Noop` rounds, and each tick opens the next while the read waits.
+#[test]
+fn a_far_index_is_filled_one_page_a_tick() {
+    let limits = Limits {
+        recovery_page: 2,
+        ..Limits::DEFAULT
+    };
+    let mut nodes: Vec<ColocatedNode> = (0..3)
+        .map(|id| limited_node(id, &[0, 1, 2], limits))
+        .collect();
+    make_leader(&mut nodes, 0);
+    let _ = drain(&mut nodes[0]);
+    let frontier = nodes[0].proposer().next_slot();
+    nodes[0].step(Message::Read {
+        reply_to: NodeId(2),
+        ctxs: vec![9],
+        at: ReadAt::Linearizable {
+            index: Some(Slot(frontier.0 + 5)),
+            since: Ballot::zero(),
+        },
+    });
+    assert_eq!(nodes[0].counters().watermark_fills, 2, "one page per call");
+    nodes[0].tick();
+    assert_eq!(
+        nodes[0].counters().watermark_fills,
+        4,
+        "the tick fills the next page"
+    );
+    nodes[0].tick();
+    assert_eq!(
+        nodes[0].counters().watermark_fills,
+        6,
+        "the last page stops past the index"
+    );
+    assert_eq!(nodes[0].proposer().next_slot(), Slot(frontier.0 + 6));
+    nodes[0].tick();
+    assert_eq!(
+        nodes[0].counters().watermark_fills,
+        6,
+        "nothing is left to fill"
+    );
+}
+
+/// The #260 mechanism, pinned: a basis is a **won** leadership's, never a
 /// campaign's configuration. Node 3 hears the leader of `C_6 = {0, 1, 3}`
-/// beat at ballot 6, then promises a campaign at 7 for `C_7 = {0, 2, 3}`,
-/// whose quorum `{2, 3}` need not hold what `C_6`'s `{0, 1}` chose. Under the campaign it opens no
-/// read; once the leadership of 7 beats with its fence, a read over `C_7`
-/// waits for the fence even when the row's watermarks sit below it.
+/// beat at ballot 6, then promises a campaign at 7 for `C_7 = {0, 2, 3}`:
+/// its basis stays `(C_6, 6)`. Once the leadership of 7 beats with its
+/// fence, the basis is `(C_7, 7)` with that fence.
 #[test]
 fn a_campaign_configuration_is_no_read_basis() {
     let c6 = cfg(&[0, 1, 3]);
     let c7 = cfg(&[0, 2, 3]);
     let mut n = deployed_node(3, &[0, 1, 2, 3], &[0, 1, 2, 3], 1);
-
-    // No won leadership heard this incarnation: no basis, no read.
-    assert_eq!(n.quorum_read(1), crate::quorum_read::ReadOpen::NoBasis);
-    assert!(n.quorum_reads().is_empty());
-    assert_eq!(n.counters().membership.reads_without_basis, 1);
-
-    // The leader of 6 beats: a read opens over `C_6`, asking 0 and 1.
+    assert!(n.read_basis().is_none(), "no won leadership heard");
     n.step(beat(0, ballot(6, 0)).config(c6.clone()).fence(Slot(2)));
     let _ = drain(&mut n);
     assert_eq!(
         n.read_basis().map(|b| (b.config, b.since, b.fence)),
-        Some((c6, ballot(6, 0), Some(Slot(2))))
+        Some((c6.clone(), ballot(6, 0), Some(Slot(2))))
     );
-    n.quorum_read(2);
-    assert_eq!(
-        sent_to(&drain(&mut n), "PreRead"),
-        vec![NodeId(0), NodeId(1)]
-    );
-
-    // A campaign at 7 for `C_7`: promising it moves the belief above the
-    // basis, which abandons the open read and opens no new one.
     n.step(prepare(0, ballot(7, 0)).config(c7.clone()));
     let _ = drain(&mut n);
     assert_eq!(
@@ -419,48 +428,51 @@ fn a_campaign_configuration_is_no_read_basis() {
         c7,
         "the campaign's configuration is believed"
     );
-    assert!(
-        n.quorum_reads().is_empty(),
-        "the read over C_6 is abandoned"
+    assert_eq!(
+        n.read_basis().map(|b| (b.config, b.since)),
+        Some((c6, ballot(6, 0))),
+        "a campaign is no read basis"
     );
-    assert!(n.read_basis().is_none(), "a campaign is no read basis");
-    n.quorum_read(3);
-    assert!(n.quorum_reads().is_empty());
-    assert_eq!(n.counters().membership.reads_without_basis, 2);
+    n.step(beat(0, ballot(7, 0)).config(c7.clone()).fence(Slot(3)));
+    let _ = drain(&mut n);
+    assert_eq!(
+        n.read_basis().map(|b| (b.config, b.since, b.fence)),
+        Some((c7, ballot(7, 0), Some(Slot(3))))
+    );
+}
 
-    // The leadership of 7 won and beats with its fence, slot 3: a read over
-    // `C_7` completes on `{2, 3}` at watermark 1 but is served only once the
-    // fold covers the fence.
-    n.step(beat(0, ballot(7, 0)).config(c7).fence(Slot(3)));
+/// A beat teaches its basis whatever this node promised: any won basis is
+/// safe to read on (the answers end a read a newer leadership passed), so
+/// a node above the leader still hands readers the leader's basis. The
+/// beat is not followed.
+#[test]
+fn a_beat_below_the_promise_still_teaches_its_basis() {
+    let c6 = cfg(&[0, 1, 3]);
+    let mut n = deployed_node(3, &[0, 1, 2, 3], &[0, 1, 2, 3], 1);
+    n.step(prepare(1, ballot(9, 1)).config(c6.clone()));
     let _ = drain(&mut n);
-    n.quorum_read(4);
-    assert_eq!(
-        sent_to(&drain(&mut n), "PreRead"),
-        vec![NodeId(0), NodeId(2)]
-    );
-    n.step(Message::PreReadAck {
-        from: NodeId(2),
-        ctx: 4,
-        watermark: Some(Slot(1)),
-        config_since: Some(ballot(7, 0)),
-    });
-    let _ = drain(&mut n);
+    assert_eq!(n.acceptor().promised(), ballot(9, 1));
+    n.step(beat(0, ballot(6, 0)).config(c6.clone()).fence(Slot(2)));
+    let sent = drain(&mut n);
     assert!(
-        n.pending_read_states().is_empty(),
-        "a row below the fence is no answer while the fold is short of it"
+        !sent
+            .iter()
+            .any(|(_, m)| matches!(m, Message::HeartbeatAck { .. })),
+        "a beat below the promise is not acked"
     );
+    assert_ne!(n.leader(), Some(NodeId(0)), "nor followed");
     assert_eq!(
-        n.quorum_reads().pending().len(),
-        1,
-        "the read waits on the fence"
+        n.read_basis().map(|b| (b.config, b.since)),
+        Some((c6, ballot(6, 0)))
     );
 }
 
 /// Every acceptor answers a `PreRead` (Compartmentalized Paxos §3.4), a
 /// rebooted one whose belief is still the bootstrap default too. Its answer
-/// carries its durable promise as the read fence, so a read on a basis below
-/// that promise ends (`specs/tla/reads/`, `reboot_promise_open`; the control
-/// `reboot_belief_open` fences on the belief alone and finds a stale read).
+/// carries its durable promise as the read fence, so a round on a basis
+/// below that promise ends (`specs/tla/reads/`, `reboot_promise_open`; the
+/// control `reboot_belief_open` fences on the belief alone and finds a
+/// stale read).
 #[test]
 fn a_rebooted_acceptor_answers_a_pre_read_with_its_promise() {
     let promised = ballot(3, 2);
@@ -469,11 +481,6 @@ fn a_rebooted_acceptor_answers_a_pre_read_with_its_promise() {
     storage.hard_state.max_promised_ballot = promised;
     let mut n = ColocatedNode::new(&storage, Limits::DEFAULT);
     assert_eq!(n.belief_source(), BeliefSource::Bootstrap);
-    assert_eq!(
-        n.belief.since(),
-        Ballot::zero(),
-        "a reboot forgets the belief"
-    );
     n.step(Message::PreRead {
         reply_to: NodeId(0),
         ctx: 7,
@@ -497,9 +504,8 @@ fn a_rebooted_acceptor_answers_a_pre_read_with_its_promise() {
 }
 
 /// Node 0 wins `b_old` under `C_old = {0, 1, 2}`, beats, and has one write
-/// chosen everywhere, so nodes 1 and 2 read on `(C_old, b_old)`.
+/// chosen everywhere, so nodes 1 and 2 hold the basis `(C_old, b_old)`.
 fn settle_under_c_old(nodes: &mut [ColocatedNode], mms: &mut [Matchmaker]) -> Ballot {
-    // Node 0 wins `b_old` under `C_old` and beats: every node hears it.
     campaign(&mut nodes[0]);
     let requests = drain_match_requests(&mut nodes[0]);
     for reply in matchmake(mms, requests) {
@@ -511,8 +517,6 @@ fn settle_under_c_old(nodes: &mut [ColocatedNode], mms: &mut [Matchmaker]) -> Ba
     nodes[0].tick();
     pump(nodes, 0);
     let b_old = nodes[0].ballot();
-
-    // One write under `C_old`, chosen everywhere: the leadership settles.
     let _ = nodes[0].propose_entry(entry(1, 1, 1));
     pump(nodes, 0);
     assert_eq!(nodes[0].hard_state().chosen_index, Some(Slot(0)));
@@ -520,40 +524,29 @@ fn settle_under_c_old(nodes: &mut [ColocatedNode], mms: &mut [Matchmaker]) -> Ba
         assert_eq!(
             n.read_basis().map(|b| (b.config, b.since)),
             Some((cfg(&[0, 1, 2]), b_old)),
-            "node {} reads on (C_old, b_old)",
+            "node {} holds (C_old, b_old)",
             n.config().id.0
         );
     }
     b_old
 }
 
-/// Finding 1 of the paros-consensus review of 2026-11-16 (a `PreReadAck` fences
-/// a read with the belief ballot, not the promise). The reads model fences
-/// on the promise (`specs/tla/reads/Reads.tla`, `Fence`; the control
-/// `fence_belief_lag` finds this trace): an answer from an acceptor that
-/// promised a ballot above the read's basis ends the read. This test drives
-/// the full trace on real nodes.
+/// Finding 1 of the paros-consensus review of 2026-11-16: a `PreReadAck`
+/// fences a round with the promise, not the belief ballot
+/// (`specs/tla/reads/Reads.tla`, `Fence`; the control `fence_belief_lag`).
 ///
-/// - `C_old = {0, 1, 2}`, led by node 0 at `b_old`. Every node heard its
-///   beat, so each one has the read basis `(C_old, b_old)`.
-/// - Nodes 1 and 2 have a lagging pool `{0, 1, 2}`: they did not admit
-///   nodes 3 and 4 yet. Nodes 0, 3 and 4 have the pool `{0, 1, 2, 3, 4}`.
-/// - Node 0 reconfigures to `C_new = {0, 3, 4}` at `b_new`. Node 1 gets the
-///   `Prepare`: node 0 is in its pool, so it promises `b_new`; `C_new` is
-///   not drawn from its pool, so `acceptors_since` stays `b_old`. The
-///   `Prepare` to node 2 is late. `{0, 1}` is a Phase-1 quorum of `C_old`,
-///   so node 0 leads at `b_new` under `C_new`.
-/// - Node 0 writes `W`. Nodes 0 and 3 accept it: a Phase-2 quorum of
-///   `C_new`, so `W` is chosen. Nothing more reaches nodes 1 and 2.
-/// - Node 2 opens a quorum read on `(C_old, b_old)`. Node 1 answers with
-///   `config_since = b_old`. Nodes 1 and 2 are a Phase-1 quorum of `C_old`.
+/// - `C_old = {0, 1, 2}`, led by node 0 at `b_old`; the reader at node 2's
+///   address reads on `(C_old, b_old)`.
+/// - Nodes 1 and 2 have a lagging pool `{0, 1, 2}`. Node 0 reconfigures to
+///   `C_new = {0, 3, 4}` at `b_new`; node 1 promises `b_new` but ignores
+///   `C_new` (not drawn from its pool), so its belief stays at `b_old`.
+/// - `W` is chosen at `{0, 3}` of `C_new`. The reader asks `C_old`, and only
+///   nodes 1 and 2 answer: a Phase-1 quorum of `C_old`.
 ///
-/// Expected (the model): the answer of node 1 ends the read, because its
-/// promise `b_new` is above the basis `b_old`. The read is never served
-/// below `W`. Red on 25d81d5, where the answer carried the belief ballot
-/// `b_old`; green once it carries the read fence (the promise).
+/// Expected: the answer of node 1 names `b_new` above the basis and ends
+/// the round. No read is served below `W`.
 #[test]
-fn a_promise_above_the_read_basis_ends_the_read_even_when_the_configuration_was_ignored() {
+fn a_promise_above_the_basis_ends_the_round_even_when_the_configuration_was_ignored() {
     let wide = [0, 1, 2, 3, 4];
     let lagging = [0, 1, 2];
     let mut nodes = [
@@ -564,10 +557,9 @@ fn a_promise_above_the_read_basis_ends_the_read_even_when_the_configuration_was_
         deployed_node(4, &[0, 1, 2], &wide, 1),
     ];
     let mut mms = registries(1);
-
     let b_old = settle_under_c_old(&mut nodes, &mut mms);
+    let mut reader = reader_at(&nodes, 2);
 
-    // Node 0 reconfigures to `C_new = {0, 3, 4}`.
     let c_new = cfg(&[0, 3, 4]);
     let ReconfigureResult::Started(b_new) = nodes[0].reconfigure(&c_new) else {
         panic!("the reconfiguration starts");
@@ -577,134 +569,14 @@ fn a_promise_above_the_read_basis_ends_the_read_even_when_the_configuration_was_
     for reply in matchmake(&mut mms, requests) {
         let _ = nodes[0].on_match_reply(reply);
     }
-    // Phase 1: nothing reaches node 2 (late). Node 1 promises.
     let q = drain(&mut nodes[0]);
     deliver_filtered(&mut nodes, q, |to, _| to != NodeId(2));
     assert!(
         nodes[0].is_leader(),
         "{{0, 1}} is a Phase-1 quorum of C_old"
     );
-    assert_eq!(nodes[0].ballot(), b_new);
-    assert_eq!(*nodes[0].acceptors(), c_new);
-
-    // The state under test, at node 1: the promise moved to `b_new`, the
-    // belief stayed at `b_old` (the configuration names nodes outside its
-    // pool, so `learn_config` ignored it).
     assert_eq!(nodes[1].acceptor().promised(), b_new);
     assert_eq!(nodes[1].acceptors_since(), b_old);
-
-    // Node 0 writes `W` under `C_new`. Only nodes 0 and 3 vote. Nothing
-    // more reaches nodes 1 and 2.
-    let _ = nodes[0].propose_entry(entry(1, 2, 2));
-    let q = drain(&mut nodes[0]);
-    deliver_filtered(&mut nodes, q, |to, _| to == NodeId(0) || to == NodeId(3));
-    let w_slot = nodes[0]
-        .hard_state()
-        .chosen_index
-        .expect("W is chosen at the leader");
-    assert!(w_slot > Slot(0));
-    assert_eq!(chosen_at(&nodes[0], w_slot.0), Some(val(2)), "W is chosen");
-
-    // Node 2 opens a read on its basis `(C_old, b_old)`. Only node 1
-    // answers (the ask to node 0 is late).
-    assert_eq!(
-        nodes[2].read_basis().map(|b| b.since),
-        Some(b_old),
-        "node 2 still reads on b_old"
-    );
-    nodes[2].quorum_read(9);
-    let asks = drain(&mut nodes[2]);
-    assert!(sent_to(&asks, "PreRead").contains(&NodeId(1)));
-    let mut answers = Vec::new();
-    for (to, m) in asks {
-        if to == NodeId(1) {
-            nodes[1].step(m);
-            answers.extend(drain(&mut nodes[1]));
-        }
-    }
-    let ack = answers
-        .iter()
-        .find(|(to, m)| *to == NodeId(2) && matches!(m, Message::PreReadAck { ctx: 9, .. }))
-        .cloned()
-        .expect("node 1 answers the read");
-    // What node 1 sends: its promise, above its belief ballot.
-    let Message::PreReadAck { config_since, .. } = &ack.1 else {
-        unreachable!()
-    };
-    assert_eq!(
-        *config_since,
-        Some(b_new),
-        "node 1 answers with its promise as the read fence"
-    );
-    nodes[2].step(ack.1);
-    let ready = nodes[2].ready();
-    let served = ready.read_states().to_vec();
-    ready.advance();
-
-    // The model: the answer of a node that promised above the basis ends
-    // the read. No read is served, and none waits.
-    assert!(
-        served.is_empty(),
-        "stale read: served {served:?} below W at {w_slot:?}, on an answer from a node that promised {b_new:?} above the basis {b_old:?}"
-    );
-    assert!(
-        nodes[2].quorum_reads().is_empty(),
-        "the read is superseded, not open"
-    );
-}
-
-/// A lagging reader that promised above its read basis opens no read, and a
-/// read it opened before the promise rose is abandoned, not served (#1228
-/// (stale read by a lagging reader); `specs/tla/reads/`, check
-/// `reads_lag_reader`).
-///
-/// Five nodes, the setup of the test above, with the roles of nodes 1 and 2
-/// swapped: node 1 is the reader, the lagging node that promised `b_new`
-/// while its belief stayed at `b_old`, and node 2 answers with its promise
-/// `b_old`. `{1, 2}` is a Phase-1 quorum of `C_old`, and `W` is chosen at a
-/// Phase-2 quorum `{0, 3}` of `C_new`. A read over `(C_old, b_old)` counts
-/// the reader's own watermark with no fence, so only the gate of the reader
-/// on its own promise keeps the read from a stale index.
-#[test]
-fn a_lagging_reader_that_promised_above_its_basis_serves_no_read() {
-    let wide = [0, 1, 2, 3, 4];
-    let lagging = [0, 1, 2];
-    let mut nodes = [
-        deployed_node(0, &[0, 1, 2], &wide, 1),
-        deployed_node(1, &[0, 1, 2], &lagging, 1),
-        deployed_node(2, &[0, 1, 2], &lagging, 1),
-        deployed_node(3, &[0, 1, 2], &wide, 1),
-        deployed_node(4, &[0, 1, 2], &wide, 1),
-    ];
-    let mut mms = registries(1);
-    let b_old = settle_under_c_old(&mut nodes, &mut mms);
-
-    // Node 1 opens a read on `(C_old, b_old)` before the reconfiguration:
-    // it is open while its promise rises.
-    assert_eq!(nodes[1].read_basis().map(|b| b.since), Some(b_old));
-    nodes[1].quorum_read(8);
-    let early_asks = drain(&mut nodes[1]);
-    assert_eq!(nodes[1].quorum_reads().pending().len(), 1);
-
-    let c_new = cfg(&[0, 3, 4]);
-    let ReconfigureResult::Started(b_new) = nodes[0].reconfigure(&c_new) else {
-        panic!("the reconfiguration starts");
-    };
-    let requests = drain_match_requests(&mut nodes[0]);
-    for reply in matchmake(&mut mms, requests) {
-        let _ = nodes[0].on_match_reply(reply);
-    }
-    let q = drain(&mut nodes[0]);
-    deliver_filtered(&mut nodes, q, |to, _| to != NodeId(2));
-    assert!(nodes[0].is_leader());
-    // The state under test, at the reader: the promise moved to `b_new`,
-    // the belief stayed at `b_old`.
-    assert_eq!(nodes[1].acceptor().promised(), b_new);
-    assert_eq!(nodes[1].acceptors_since(), b_old);
-    assert!(
-        nodes[1].quorum_reads().is_empty(),
-        "the promise above the basis abandons the read opened before it"
-    );
 
     let _ = nodes[0].propose_entry(entry(1, 2, 2));
     let q = drain(&mut nodes[0]);
@@ -713,382 +585,20 @@ fn a_lagging_reader_that_promised_above_its_basis_serves_no_read() {
         .hard_state()
         .chosen_index
         .expect("W is chosen at the leader");
-    assert!(w_slot > Slot(0));
     assert_eq!(chosen_at(&nodes[0], w_slot.0), Some(val(2)), "W is chosen");
 
-    // The late answer of node 2 to the read opened before the promise
-    // finds no open read.
-    for (to, m) in early_asks {
-        if to == NodeId(2) {
-            nodes[2].step(m);
-            for (to, ack) in drain(&mut nodes[2]) {
-                if to == NodeId(1) {
-                    nodes[1].step(ack);
-                }
-            }
-        }
-    }
-    let ready = nodes[1].ready();
-    let served = ready.read_states().to_vec();
-    ready.advance();
+    let _ = reader.read(9, NodeId(2), None);
+    let (served, _) = run_reader(&mut nodes, &mut reader, |to| to != NodeId(0));
     assert!(
         served.is_empty(),
-        "stale read: served {served:?} below W at {w_slot:?}; the reader promised {b_new:?} above its basis {b_old:?}"
-    );
-
-    // A new read: the reader has no basis while its promise is above it.
-    assert!(
-        nodes[1].read_basis().is_none(),
-        "a promise above the basis leaves the reader no basis"
-    );
-    let without = nodes[1].counters().membership.reads_without_basis;
-    nodes[1].quorum_read(9);
-    assert!(
-        drain(&mut nodes[1]).is_empty(),
-        "a read with no basis asks nobody"
-    );
-    assert!(nodes[1].quorum_reads().is_empty());
-    assert_eq!(
-        nodes[1].counters().membership.reads_without_basis,
-        without + 1
-    );
-}
-
-/// A far watermark is filled one page at a time: the ack opens one page of
-/// `Noop` rounds, and each tick opens the next while the read waits on the
-/// watermark it counted.
-#[test]
-fn a_far_watermark_is_filled_one_page_a_tick() {
-    let limits = Limits {
-        recovery_page: 2,
-        ..Limits::DEFAULT
-    };
-    let mut nodes: Vec<ColocatedNode> = (0..3)
-        .map(|id| limited_node(id, &[0, 1, 2], limits))
-        .collect();
-    make_leader(&mut nodes, 0);
-    let _ = drain(&mut nodes[0]);
-    let frontier = nodes[0].proposer().next_slot();
-    nodes[0].quorum_read(9);
-    let _ = drain(&mut nodes[0]);
-    nodes[0].step(Message::PreReadAck {
-        from: NodeId(2),
-        ctx: 9,
-        watermark: Some(Slot(frontier.0 + 5)),
-        config_since: None,
-    });
-    assert_eq!(nodes[0].counters().watermark_fills, 2, "one page per call");
-    assert_eq!(nodes[0].proposer().next_slot(), Slot(frontier.0 + 2));
-    nodes[0].tick();
-    assert_eq!(
-        nodes[0].counters().watermark_fills,
-        4,
-        "the tick fills the next page"
-    );
-    nodes[0].tick();
-    assert_eq!(
-        nodes[0].counters().watermark_fills,
-        6,
-        "the last page stops past the watermark"
-    );
-    assert_eq!(nodes[0].proposer().next_slot(), Slot(frontier.0 + 6));
-    nodes[0].tick();
-    assert_eq!(
-        nodes[0].counters().watermark_fills,
-        6,
-        "nothing is left to fill"
-    );
-}
-
-/// A token still open is a result, never a panic: the core expires reads
-/// on its own clock, so a driver cannot know a token is free. The second
-/// ask changes nothing and sends nothing; a fresh token opens.
-#[test]
-fn a_token_in_use_is_a_result() {
-    let mut nodes = grid_with_three_chosen();
-    assert_eq!(
-        nodes[4].quorum_read(1),
-        crate::quorum_read::ReadOpen::Opened
-    );
-    let asks = drain(&mut nodes[4]);
-    assert_eq!(sent_to(&asks, "PreRead"), vec![NodeId(3), NodeId(5)]);
-    assert_eq!(
-        nodes[4].quorum_read_in(1, Some(0)),
-        crate::quorum_read::ReadOpen::TokenInUse
-    );
-    assert!(
-        drain(&mut nodes[4]).is_empty(),
-        "a token in use sends nothing"
+        "stale read: served {served:?} below W at {w_slot:?}"
     );
     assert_eq!(
-        nodes[4].quorum_reads().pending().len(),
+        reader.counters().superseded,
         1,
-        "the first read is kept"
+        "node 1's answer ends the round"
     );
-    assert_eq!(
-        nodes[4].quorum_read(3),
-        crate::quorum_read::ReadOpen::Opened
-    );
-}
-
-// ---- #890 (learner above the leader), option (b) ----------------------------
-
-/// Node 3 of `{1, 2, 3}` (pool `0..4`) campaigns on its belief, and the one
-/// matchmaker refuses it as stale: the campaign is abandoned before any
-/// `Prepare`, and the node keeps its promise of its own ballot, above the
-/// leader that node 2 runs at a lower ballot. Returns the node, its
-/// campaign ballot and the leader's ballot.
-fn stranded_learner() -> (ColocatedNode, Ballot, Ballot) {
-    let mut n = deployed_node(3, &[1, 2, 3], &[0, 1, 2, 3], 1);
-    campaign(&mut n);
-    let own = n.ballot();
-    let lead = ballot(own.round, 2);
-    assert!(lead < own, "the leader sits below the campaign");
-    let _ = drain_match_requests(&mut n);
-    let refusal = MatchRefusal::Stale { highest: lead };
-    assert_eq!(
-        n.on_match_reply(match_reply(
-            0,
-            3,
-            own,
-            MatchOutcome::Refused(refusal.clone())
-        )),
-        MatchStep::Refused(refusal)
-    );
-    let sent = drain(&mut n);
-    assert!(
-        !sends(&sent, "Prepare"),
-        "the abandoned campaign sent no Prepare"
-    );
-    assert_eq!(n.role(), NodeRole::Follower);
-    assert_eq!(n.hard_state().max_promised_ballot, own);
-    (n, own, lead)
-}
-
-/// The leader's beat: ballot `lead`, configuration `members`, no fence.
-fn lead_beat(lead: Ballot, members: &[u64]) -> Message {
-    beat(2, lead).config(cfg(members))
-}
-
-/// The case of #890: a node whose only promise above the leader is its own
-/// campaign that the matchmakers refused takes the leader's beat as its
-/// read basis when the leader's configuration leaves it out, and serves a
-/// read on it. The beat is still not followed and not acked. Before option
-/// (b), the node had no basis until a later leader change.
-#[test]
-fn a_learner_above_the_leader_by_its_own_unprepared_campaign_reads() {
-    let (mut n, own, lead) = stranded_learner();
-    n.step(lead_beat(lead, &[0, 1, 2]));
-    let sent = drain(&mut n);
-    assert!(
-        !sends(&sent, "HeartbeatAck"),
-        "a beat below the promise is not acked"
-    );
-    assert_eq!(n.leader(), None, "a beat below the promise is not followed");
-    assert_eq!(
-        n.hard_state().max_promised_ballot,
-        own,
-        "the promise stands"
-    );
-    assert_eq!(
-        n.read_basis().map(|b| (b.config, b.since)),
-        Some((cfg(&[0, 1, 2]), lead))
-    );
-
-    n.quorum_read(1);
-    let targets = sent_to(&drain(&mut n), "PreRead");
-    assert!(
-        !targets.contains(&NodeId(3)),
-        "the learner does not answer its own read"
-    );
-    for to in targets {
-        n.step(Message::PreReadAck {
-            from: to,
-            ctx: 1,
-            watermark: None,
-            config_since: Some(lead),
-        });
-    }
-    assert_eq!(
-        n.pending_read_states()
-            .iter()
-            .map(|r| r.ctx)
-            .collect::<Vec<_>>(),
-        vec![1],
-        "the read is served"
-    );
-}
-
-/// The exception is volatile: a node that reboots with its own ballot as
-/// its durable promise cannot tell whether that campaign sent a `Prepare`
-/// before the crash, so it keeps the strict rule and a beat below the
-/// promise gives it no basis.
-#[test]
-fn a_rebooted_learner_keeps_the_strict_rule() {
-    let (n, own, lead) = stranded_learner();
-    let mut storage = MemStorage::for_node(3, &[1, 2, 3]);
-    storage.config.nodes = (0..4).map(NodeId).collect();
-    storage.config.matchmakers = vec![MatchmakerId(0)];
-    storage.hard_state.max_promised_ballot = own;
-    drop(n);
-    let mut n = ColocatedNode::new(&storage, Limits::DEFAULT);
-    assert_eq!(n.hard_state().max_promised_ballot, own);
-    assert!(
-        !n.promise_is_own_unprepared(),
-        "a reboot forgets that the campaign sent no Prepare"
-    );
-    n.step(lead_beat(lead, &[0, 1, 2]));
-    let _ = drain(&mut n);
-    assert!(
-        n.belief.stored_basis().is_none(),
-        "the rebooted node takes no basis"
-    );
-    assert!(n.read_basis().is_none());
-}
-
-/// The read stays judged: a `Prepare` of another campaign above the leader
-/// raises the promise, which is no longer the node's own, so the open read
-/// is abandoned and the basis no longer counts.
-#[test]
-fn a_foreign_promise_ends_the_learner_exception() {
-    let (mut n, own, lead) = stranded_learner();
-    n.step(lead_beat(lead, &[0, 1, 2]));
-    let _ = drain(&mut n);
-    n.quorum_read(1);
-    let _ = drain(&mut n);
-    assert_eq!(n.quorum_reads().pending().len(), 1);
-    n.step(prepare(1, ballot(own.round + 1, 1)).config(cfg(&[0, 1, 2])));
-    let _ = drain(&mut n);
-    assert!(
-        n.quorum_reads().is_empty(),
-        "a foreign promise above the basis ends the read"
-    );
-    assert!(n.read_basis().is_none());
-    n.step(lead_beat(lead, &[0, 1, 2]));
-    let _ = drain(&mut n);
-    assert!(
-        n.read_basis().is_none(),
-        "a beat below a foreign promise is no basis"
-    );
-}
-
-/// The exception needs the node outside the leader's configuration: a
-/// member answers its own read with no fence, so its promise gates it.
-#[test]
-fn a_member_above_the_leader_takes_no_basis() {
-    let (mut n, _, lead) = stranded_learner();
-    n.step(lead_beat(lead, &[2, 3]));
-    let _ = drain(&mut n);
-    assert!(
-        n.belief.stored_basis().is_none(),
-        "the beat is not stored as a basis"
-    );
-    assert!(n.read_basis().is_none());
-    n.quorum_read(1);
-    assert!(n.quorum_reads().is_empty());
-}
-
-/// The exception needs a campaign that sent no `Prepare`: once its Phase 1
-/// opened, an acceptor may hold its promise, so a beat below it is no basis.
-#[test]
-fn a_prepared_campaign_keeps_the_strict_rule() {
-    let mut n = deployed_node(3, &[1, 2, 3], &[0, 1, 2, 3], 1);
-    campaign(&mut n);
-    let own = n.ballot();
-    let _ = drain_match_requests(&mut n);
-    let _ = n.on_match_reply(super::matchmaking::registered(
-        0,
-        own,
-        &[(own, cfg(&[1, 2, 3]))],
-        Ballot::zero(),
-    ));
-    let sent = drain(&mut n);
-    assert!(sends(&sent, "Prepare"), "the campaign opened its Phase 1");
-    let lead = ballot(own.round, 2);
-    n.step(lead_beat(lead, &[0, 1, 2]));
-    let _ = drain(&mut n);
-    assert_eq!(n.role(), NodeRole::Candidate, "Phase 1 is open");
-    assert!(n.read_basis().is_none());
-}
-
-/// The exception needs a campaign that is over: while its matchmaking is
-/// open, it may still send a `Prepare`.
-#[test]
-fn an_open_campaign_takes_no_basis() {
-    let mut n = deployed_node(3, &[1, 2, 3], &[0, 1, 2, 3], 1);
-    campaign(&mut n);
-    let own = n.ballot();
-    assert!(n.matchmaking_role().is_some(), "the campaign is matching");
-    n.step(lead_beat(ballot(own.round, 2), &[0, 1, 2]));
-    let _ = drain(&mut n);
-    assert!(n.read_basis().is_none());
-}
-
-/// The exception needs the promise to be the node's own: a `Prepare` of
-/// another campaign whose configuration the node's pool makes it ignore
-/// raises the promise and leaves the belief ballot below it. The basis of
-/// the stranded learner stops counting, though the node is still outside
-/// the basis's configuration.
-#[test]
-fn a_foreign_promise_under_an_ignored_configuration_ends_the_exception() {
-    let (mut n, own, lead) = stranded_learner();
-    n.step(lead_beat(lead, &[0, 1, 2]));
-    let _ = drain(&mut n);
-    assert!(n.read_basis().is_some());
-    let before = n.acceptors_since();
-    let foreign = ballot(own.round + 1, 1);
-    n.step(prepare(1, foreign).config(cfg(&[0, 1, 4])));
-    let _ = drain(&mut n);
-    assert_eq!(n.hard_state().max_promised_ballot, foreign);
-    assert_eq!(
-        n.acceptors_since(),
-        before,
-        "a configuration outside the pool is not adopted"
-    );
-    assert!(
-        n.read_basis().is_none(),
-        "a foreign promise gates the basis"
-    );
-}
-
-/// The exception needs the node outside the configuration of each open
-/// read too: a read that a member opened before its campaign ends once
-/// the matchmakers refuse that campaign, because the member answered that
-/// read itself with no fence.
-#[test]
-fn a_member_read_ends_under_its_own_unprepared_campaign() {
-    let mut n = deployed_node(3, &[1, 2, 3], &[0, 1, 2, 3], 1);
-    campaign(&mut n);
-    let first = n.ballot();
-    let _ = drain_match_requests(&mut n);
-    // A leader of `{1, 2, 3}` above this campaign: the node follows it
-    // and reads over it as a member.
-    let lead = ballot(first.round + 1, 2);
-    n.step(lead_beat(lead, &[1, 2, 3]));
-    let _ = drain(&mut n);
-    n.quorum_read(1);
-    let _ = drain(&mut n);
-    assert_eq!(n.quorum_reads().pending().len(), 1);
-    // The node campaigns again with no tick (so no read is fenced while
-    // the campaign matches), and the matchmaker refuses the campaign.
-    n.campaign();
-    let own = n.ballot();
-    assert!(own > lead);
-    let _ = drain_match_requests(&mut n);
-    let _ = n.on_match_reply(super::matchmaking::refused(
-        0,
-        own,
-        MatchRefusal::Stale {
-            highest: ballot(own.round + 1, 1),
-        },
-    ));
-    assert_eq!(n.role(), NodeRole::Follower);
-    assert_eq!(n.hard_state().max_promised_ballot, own);
-    n.serve_quorum_reads();
-    assert!(
-        n.quorum_reads().is_empty(),
-        "a member's read ends under its own promise"
-    );
+    assert!(reader.is_open(9), "the read waits for a newer basis");
 }
 
 /// A node of the full `2 × 2` grid `G = {0, 1, 2, 3}` (rows `{0, 1}` and
@@ -1105,19 +615,14 @@ fn deployed_grid_node(id: u64) -> ColocatedNode {
 /// `H_b` other than `C_b`. The trace of `specs/tla/reads/`, check
 /// `grid_full`, on real nodes:
 ///
-/// - Node 2 leads `b1` under the full `2 × 2` grid `G = {0, 1, 2, 3}` (rows
-///   `{0, 1}` and `{2, 3}`), and one write is chosen everywhere: node 0 reads
-///   on `(G, b1)`.
-/// - Node 2 reconfigures to `H = {1, 2, 3, 4}` (rows `{1, 2}` and `{3, 4}`)
-///   at `b2`. Only nodes 3 and 4 get the `Prepare`. The row `{2, 3}` of `G`
-///   promised: a Phase-1 quorum of `G` and of `H`.
-/// - Expected: node 2 does not lead yet, because no acceptor of the row
-///   `{0, 1}` of `G` promised `b2`. Without the seal it leads, a column of
-///   `H` chooses `W`, and node 0 reads over the row `{0, 1}`, where no one
-///   heard of `b2`: the read misses `W`.
+/// - Node 2 leads `b1` under the full `2 × 2` grid `G`; one write is chosen
+///   everywhere, and a reader at node 0's address reads on `(G, b1)`.
+/// - Node 2 reconfigures to `H = {1, 2, 3, 4}` at `b2`. Only nodes 3 and 4
+///   get the `Prepare`: node 2 does not lead, because no acceptor of the row
+///   `{0, 1}` of `G` promised `b2`.
 /// - Once node 1 promises, node 2 leads, `W` is chosen without nodes 0 and
-///   1, and the answer of node 1 to the read of node 0 names `b2` and ends
-///   the read. No read is served below `W`.
+///   1, and the answer of node 1 to the reader's round over `{0, 1}` names
+///   `b2` and ends it. No read is served below `W`.
 #[test]
 fn a_phase1_seals_each_row_of_an_old_full_grid() {
     let mut nodes: Vec<ColocatedNode> = (0..5).map(deployed_grid_node).collect();
@@ -1126,8 +631,6 @@ fn a_phase1_seals_each_row_of_an_old_full_grid() {
         (0..4).map(NodeId).collect(),
         crate::membership::QuorumSystem::grid(2, 2),
     );
-
-    // Node 2 wins `b1` under `G`, beats, and has one write chosen everywhere.
     campaign(&mut nodes[2]);
     let requests = drain_match_requests(&mut nodes[2]);
     for reply in matchmake(&mut mms, requests) {
@@ -1145,10 +648,10 @@ fn a_phase1_seals_each_row_of_an_old_full_grid() {
     assert_eq!(
         nodes[0].read_basis().map(|b| (b.config, b.since)),
         Some((g, b1)),
-        "node 0 reads on (G, b1)"
+        "node 0 holds (G, b1)"
     );
+    let mut reader = reader_at(&nodes, 0);
 
-    // Node 2 reconfigures to `H`. Only nodes 3 and 4 get the `Prepare`.
     let h = AcceptorConfig::new(
         (1..5).map(NodeId).collect(),
         crate::membership::QuorumSystem::grid(2, 2),
@@ -1156,7 +659,6 @@ fn a_phase1_seals_each_row_of_an_old_full_grid() {
     let ReconfigureResult::Started(b2) = nodes[2].reconfigure(&h) else {
         panic!("the reconfiguration starts");
     };
-    assert!(b2 > b1);
     let requests = drain_match_requests(&mut nodes[2]);
     for reply in matchmake(&mut mms, requests) {
         let _ = nodes[2].on_match_reply(reply);
@@ -1171,20 +673,14 @@ fn a_phase1_seals_each_row_of_an_old_full_grid() {
     deliver_filtered(&mut nodes, prepares, |to, _| {
         to == NodeId(2) || to == NodeId(3) || to == NodeId(4)
     });
-    assert_eq!(nodes[3].acceptor().promised(), b2);
     assert!(
         !nodes[2].is_leader(),
         "the row {{0, 1}} of G heard nothing of b2: the Phase 1 of b2 is not sealed"
     );
-
-    // Node 1 promises: every row of `G` holds a promise, and node 2 leads.
     deliver_filtered(&mut nodes, to_node_1, |to, _| to != NodeId(0));
     assert!(nodes[2].is_leader(), "a sealed Phase 1 wins");
     assert_eq!(nodes[2].ballot(), b2);
-    assert_eq!(*nodes[2].acceptors(), h);
 
-    // `W` is chosen under `H` without node 0. Its column depends on the
-    // ballot, so node 1 may vote; node 1 already promised b2 above.
     let _ = nodes[2].propose_entry(entry(1, 2, 2));
     let q = drain(&mut nodes[2]);
     deliver_filtered(&mut nodes, q, |to, _| to != NodeId(0));
@@ -1192,68 +688,46 @@ fn a_phase1_seals_each_row_of_an_old_full_grid() {
         .hard_state()
         .chosen_index
         .expect("W is chosen at the leader");
-    assert!(w_slot > Slot(0));
     assert_eq!(chosen_at(&nodes[2], w_slot.0), Some(val(2)), "W is chosen");
 
-    // Node 0 still reads on `(G, b1)` and asks its row `{0, 1}` (ctx 0).
-    assert_eq!(nodes[0].read_basis().map(|b| b.since), Some(b1));
-    nodes[0].quorum_read(0);
-    let asks = drain(&mut nodes[0]);
-    assert_eq!(sent_to(&asks, "PreRead"), vec![NodeId(1)]);
-    for (to, m) in asks {
-        nodes[usize::try_from(to.0).expect("node index")].step(m);
-        for (to, ack) in drain(&mut nodes[1]) {
-            if to == NodeId(0) {
-                nodes[0].step(ack);
-            }
-        }
-    }
-    let ready = nodes[0].ready();
-    let served = ready.read_states().to_vec();
-    ready.advance();
+    // The reader asks the row {0, 1} of G and reads at node 0's replica.
+    let _ = reader.read(0, NodeId(0), Some(0));
+    let (served, _) = run_reader(&mut nodes, &mut reader, |_| true);
     assert!(
-        served.is_empty(),
+        served.iter().all(|r| r.index >= Some(w_slot)),
         "stale read: served {served:?} below W at {w_slot:?} over the row {{0, 1}} of G"
     );
-    assert!(
-        nodes[0].quorum_reads().is_empty(),
-        "the answer of node 1 names b2 and ends the read"
+    assert_eq!(
+        reader.counters().superseded,
+        1,
+        "the answer of node 1 names b2 and ends the round"
     );
 }
 
-/// An orphan vote at a reader (#1709 (orphan vote blocks reads)). Node 0
+/// An orphan vote at a replica (#1709 (orphan vote blocks reads)). Node 0
 /// led and voted slot 3 alone; node 1 won the next ballot with the promise
 /// quorum `{1, 2}`, so its frontier is slot 3 and its Phase 1 reported
-/// nothing there. A read at node 0 counts its own watermark 3, and no peer
-/// read reports that watermark to the leader: node 0 is the one reader. Its
-/// beat ack carries it (the replica report of frankenpaxos's
-/// `ChosenWatermark`), the leader fills slot 3 with a `Noop` (Paxos Made
-/// Simple §3), and the read is served.
+/// nothing there. A read that asks node 0 gets watermark 3 and is held at
+/// node 0. Node 0's beat ack carries the watermark, the leader fills slot 3
+/// with a `Noop`, and the read is served.
 #[test]
-fn a_readers_orphan_vote_rides_its_beat_ack_and_the_leader_fills_it() {
+fn an_orphan_vote_rides_the_beat_ack_and_the_leader_fills_it() {
     let mut nodes = cluster_with_three_chosen();
-    // Node 0 opens slot 3; only its own acceptor votes it.
     let _ = nodes[0].propose_entry(entry(1, 4, 40));
     let _ = drain(&mut nodes[0]);
     assert_eq!(nodes[0].acceptor().vote_watermark(), Some(Slot(3)));
-    // Node 1 wins without node 0.
     campaign(&mut nodes[1]);
     let q = drain(&mut nodes[1]);
     let away = |to: NodeId, m: &Message| to != NodeId(0) && m.sender() != Party::Node(NodeId(0));
     deliver_filtered(&mut nodes, q, away);
     assert!(nodes[1].is_leader(), "node 1 won on {{1, 2}}");
-    assert_eq!(nodes[1].acceptor().vote_watermark(), Some(Slot(2)));
-    // The read at node 0, before it hears the leader: its row answers 2,
-    // its own watermark is 3, and nothing proposes at slot 3.
-    nodes[0].quorum_read(7);
-    pump(&mut nodes, 0);
-    assert!(
-        !nodes[0].quorum_reads().is_empty(),
-        "the read waits on slot 3"
-    );
-    assert_eq!(nodes[1].counters().watermark_fills, 0, "no read reports 3");
-    // The leader beats; node 0 follows it and acks. Deliver to quiescence,
-    // keeping what node 0 serves.
+    // The reader at node 0's address asks {0, 2}; node 1 never hears it.
+    let mut reader = reader_at(&nodes, 0);
+    let _ = reader.read(7, NodeId(0), None);
+    let (served, _) = run_reader(&mut nodes, &mut reader, |to| to != NodeId(1));
+    assert!(served.is_empty(), "the read waits on slot 3");
+    assert_eq!(nodes[1].counters().watermark_fills, 0);
+    // The leader beats; node 0 follows it and acks.
     nodes[1].set_election_timeout(NO_CHECK_QUORUM);
     nodes[1].tick();
     let mut served = Vec::new();
@@ -1262,27 +736,42 @@ fn a_readers_orphan_vote_rides_its_beat_ack_and_the_leader_fills_it() {
         let n = node_at(&mut nodes, to);
         n.step(m);
         let (out, reads) = drain_with(n, |ready| ready.read_states().to_vec());
-        if to == NodeId(0) {
-            served.extend(reads);
-        }
+        served.extend(reads);
         queue.extend(out);
     }
-    assert!(!nodes[0].is_leader(), "node 0 follows the beat");
     assert_eq!(
         nodes[1].counters().watermark_fills,
         1,
         "the leader fills slot 3 from node 0's beat ack"
     );
     for n in &nodes {
-        assert_eq!(n.hard_state().chosen_index, Some(Slot(3)));
         assert_eq!(n.chosen_at(Slot(3)), Some(&Command::Noop));
     }
     assert_eq!(
         served,
         vec![ReadState {
+            reader: NodeId(0),
             ctx: 7,
             index: Some(Slot(3)),
         }],
-        "the read at node 0 is served at its own watermark"
+        "the read held at node 0 is served at the orphan watermark"
     );
+}
+
+/// A sequential read past the frontier opens no `Noop` round: it waits for
+/// the writes it names, and only a linearizable read asks the leader to fill.
+#[test]
+fn a_sequential_read_past_the_frontier_fills_nothing() {
+    let mut nodes: Vec<ColocatedNode> = (0..3).map(|id| node(id, &[0, 1, 2])).collect();
+    make_leader(&mut nodes, 0);
+    let _ = drain(&mut nodes[0]);
+    let frontier = nodes[0].proposer().next_slot();
+    nodes[0].step(Message::Read {
+        reply_to: NodeId(2),
+        ctxs: vec![9],
+        at: ReadAt::AtLeast(Some(Slot(frontier.0 + 5))),
+    });
+    nodes[0].tick();
+    assert_eq!(nodes[0].counters().watermark_fills, 0);
+    assert_eq!(nodes[0].proposer().next_slot(), frontier);
 }

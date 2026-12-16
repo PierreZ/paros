@@ -212,6 +212,7 @@ pub mod node;
 pub mod proposer;
 pub mod proxy_leader;
 pub mod quorum_read;
+pub mod reader;
 pub mod replica;
 pub mod replica_node;
 pub mod retained;

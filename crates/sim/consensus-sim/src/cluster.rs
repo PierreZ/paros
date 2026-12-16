@@ -25,6 +25,7 @@ mod control;
 mod faults;
 mod flavor;
 mod handover;
+mod readers;
 mod retire;
 mod sites;
 pub mod trace;
@@ -50,7 +51,7 @@ use paros_consensus::membership::{
     AcceptorConfig, MatchmakerGeneration, MatchmakerId, ProxyId, QuorumSystem, ReplicaId,
 };
 use paros_consensus::node::{Delegation, ProposeResult, ReconfigureResult};
-use paros_consensus::quorum_read::ReadOpen;
+use paros_consensus::reader::Reader;
 use paros_consensus::replica::Committed;
 use paros_consensus::{
     Ballot, ColocatedNode, Config, Message, NodeId, ProxyLeader, ReplicaNode, Slot, Value, WriteOp,
@@ -62,7 +63,7 @@ use crate::oracle::quorum::Phase2Rule;
 use crate::oracle::reads::Reads;
 
 pub use flavor::{Flavor, Mutant, SEEDS, Steer};
-pub use trace::{ClusterEvent, Cmd, OwnAnswer, Rule, Spec};
+pub use trace::{ClusterEvent, Cmd, Rule, Spec};
 
 /// The coverage sites of the cluster. A walk names the ones its flavor must
 /// reach with [`moonpool_walk::Walk::expect_sometimes`].
@@ -125,9 +126,14 @@ pub mod reach {
     pub const NODE_READ: &str = "cluster: a node answered a leaderless read";
     /// A leaderless read was answered at a replica.
     pub const REPLICA_READ: &str = "cluster: a replica answered a leaderless read";
-    /// The core's probe: a reader whose promise rose above its read basis
-    /// opened no read (#1228 (stale read by a lagging reader)).
-    pub const LAGGING_READER_REFUSED: &str = "quorum read: a promise above the basis opens no read";
+    /// A reader saw an answer whose fence is above its round's basis, and
+    /// read again on a newer basis (#1228 (stale read by a lagging
+    /// reader)).
+    pub const READ_SUPERSEDED: &str =
+        "cluster: a reader saw an answer above its basis and read again";
+    /// A replica on a newer basis refused a read, and its reader learned
+    /// that basis.
+    pub const READ_REFUSED: &str = "cluster: a replica refused a read on an older basis";
     /// A leader started a reconfiguration.
     pub const RECONFIGURED: &str = "cluster: a leader started a reconfiguration";
     /// A slot was chosen under a configuration a reconfiguration named.
@@ -410,6 +416,11 @@ pub struct Cluster {
     reads: Reads,
     /// The next read token.
     next_ctx: u64,
+    /// The client reader beside each node and replica that read, by the
+    /// host's address (`cluster/readers.rs`).
+    readers: BTreeMap<NodeId, Reader>,
+    /// A reader's round carries up to this many reads, drawn per seed.
+    flush_reads: usize,
     /// A compacting walk stepped a leader down after it compacted
     /// ([`Steer::Compacting`]).
     stepped_after_compaction: bool,
@@ -456,6 +467,10 @@ pub struct Cluster {
     /// the matchmakers to check, and retires on its next retire moves while
     /// it may still.
     checking: Option<NodeId>,
+    /// The node a [`Steer::Retiring`] walk holds back at an operator
+    /// reconfiguration: it hears nothing until the operator retires a node,
+    /// then campaigns at once with what it stores (`Cluster::held_back_campaigns`).
+    held_back: Option<NodeId>,
     /// The matchmaker that a [`Steer::HeldCheck`] walk holds down while a
     /// retirement check runs, and the node that asked the check
     /// (`Cluster::release_held_check`).
@@ -555,10 +570,22 @@ impl Model for Cluster {
     }
 
     fn deliver(&mut self, envelope: Envelope, cx: &mut Cx<'_, Self>) {
+        if self
+            .held_back
+            .is_some_and(|id| envelope.to == Party::Node(id))
+            && cx.phase() != Phase::Settle
+        {
+            // The network loses what a held-back node would hear.
+            return;
+        }
         match (envelope.to, envelope.msg) {
             (Party::Owner(index), Wire::ReconfigureReply(reply)) => {
                 self.owner_reply(index, reply, cx);
             }
+            (
+                Party::Node(id) | Party::Replica(id),
+                Wire::Paxos(msg @ (Message::PreReadAck { .. } | Message::ReadRefused { .. })),
+            ) => self.reader_step(id, msg, cx),
             (Party::Node(id), wire) => {
                 let mutant = self.flavor.mutant;
                 if self.node(id).live.is_none() {
@@ -571,11 +598,6 @@ impl Model for Cluster {
                     && self.deafens(id, msg)
                 {
                     return;
-                }
-                if let Wire::Paxos(msg) = &wire
-                    && let Some(event) = self.read_fold(id, msg)
-                {
-                    cx.record(event);
                 }
                 match wire {
                     Wire::Paxos(mut msg) => {
@@ -973,6 +995,8 @@ impl Cluster {
         } else {
             ProxyAnswers::Delivered
         };
+        // A reader's round carries one to four reads.
+        let flush_reads = 1 + Self::index(cx.rng().below(4));
         let mut cluster = Self {
             config,
             nodes: Vec::new(),
@@ -982,6 +1006,8 @@ impl Cluster {
             ledger: Ledger::new(rule),
             reads: Reads::default(),
             next_ctx: 1,
+            readers: BTreeMap::new(),
+            flush_reads,
             stepped_after_compaction: false,
             client: Client::default(),
             calmed: false,
@@ -999,6 +1025,7 @@ impl Cluster {
             asked: Vec::new(),
             removed: BTreeSet::new(),
             checking: None,
+            held_back: None,
             held_for_check: None,
             starved_member: None,
             admitted: BTreeMap::new(),
@@ -1441,15 +1468,8 @@ impl Cluster {
                 results.pop();
             }
             self.node_learned(id, led, &committed, results, cx);
-            for state in &read_states {
-                sometimes!(true, reach::NODE_READ);
-                cx.record(ClusterEvent::ReadServe {
-                    node: id,
-                    ctx: state.ctx,
-                    index: state.index,
-                });
-                self.reads.answered(&who, state.ctx, state.index);
-            }
+            sometimes!(!read_states.is_empty(), reach::NODE_READ);
+            self.serve_reads(&who, id, &read_states, cx);
             if !self.after_batch(id) {
                 return;
             }
@@ -1702,42 +1722,6 @@ impl Cluster {
             } => self.ledger.proposed(who, *slot, *ballot, command),
             _ => {}
         }
-    }
-
-    /// The fold of an answer that node `id` is about to step: a
-    /// `PreReadAck` from a member of the row of a read it holds open, the
-    /// first from that member (`QuorumReads::fold` ignores the others).
-    fn read_fold(&self, id: NodeId, msg: &Message) -> Option<ClusterEvent> {
-        let Message::PreReadAck {
-            from,
-            ctx,
-            config_since,
-            ..
-        } = msg
-        else {
-            return None;
-        };
-        let node = self.node(id).live.as_ref()?;
-        let read = node
-            .quorum_reads()
-            .pending()
-            .iter()
-            .find(|r| r.ctx() == *ctx)?;
-        // An answer above the basis ends the read whatever its stage; any
-        // other counts only while the read tallies, once per member.
-        let supersedes = config_since
-            .zip(self.tracer.read_basis(*ctx))
-            .is_some_and(|(fence, basis)| fence > basis);
-        let counts = supersedes
-            || (read.confirmed_index().is_none() && !read.watermarks().contains_key(from));
-        let folds = node.pool().contains(from)
-            && read.config().phase1_addressees(read.row()).contains(from)
-            && counts;
-        folds.then_some(ClusterEvent::ReadFold {
-            node: id,
-            acceptor: *from,
-            ctx: *ctx,
-        })
     }
 
     fn applied(
@@ -2051,15 +2035,8 @@ impl Cluster {
             for event in trace::replica_writes(id, &writes, false) {
                 cx.record(event);
             }
-            for state in &read_states {
-                sometimes!(true, reach::REPLICA_READ);
-                cx.record(ClusterEvent::ReplicaServe {
-                    replica: id,
-                    ctx: state.ctx,
-                    index: state.index,
-                });
-                self.reads.answered(&who, state.ctx, state.index);
-            }
+            sometimes!(!read_states.is_empty(), reach::REPLICA_READ);
+            self.serve_reads(&who, id, &read_states, cx);
             if let Some(replica) = self.replica_mut(id).live.as_mut() {
                 replica.advance_recovery();
             }
@@ -2071,6 +2048,7 @@ impl Cluster {
     fn tick_all(&mut self, cx: &mut Cx<'_, Self>) {
         if cx.phase() == Phase::Settle {
             self.admit_all();
+            self.held_back = None;
         }
         self.release_held_check(cx.phase() == Phase::Settle);
         self.step_down_after_compaction(cx);
@@ -2116,6 +2094,7 @@ impl Cluster {
                 self.drain_replica(id, cx);
             }
         }
+        self.tick_readers(cx);
         self.control(cx);
     }
 
@@ -2309,109 +2288,6 @@ impl Cluster {
         self.drain_node(leader, cx);
     }
 
-    fn read(&mut self, cx: &mut Cx<'_, Self>) {
-        let mut parties: Vec<Party> = self.pool.iter().map(|id| Party::Node(*id)).collect();
-        parties.extend(self.replica_ids().into_iter().map(Party::Replica));
-        if self.flavor.steer == Steer::LaggingReader {
-            let lagging: Vec<Party> = self
-                .pool
-                .iter()
-                .filter(|id| self.lags(**id))
-                .map(|id| Party::Node(*id))
-                .collect();
-            // Of those, a node that promised above its belief: the reader
-            // of #1228.
-            let promised: Vec<Party> = lagging
-                .iter()
-                .copied()
-                .filter(|party| {
-                    let Party::Node(id) = party else { return false };
-                    self.node(*id)
-                        .live
-                        .as_ref()
-                        .is_some_and(|n| n.acceptor().promised() > n.acceptors_since())
-                })
-                .collect();
-            let lagging = if promised.is_empty() {
-                lagging
-            } else {
-                promised
-            };
-            if !lagging.is_empty() {
-                parties = lagging;
-            }
-        }
-        let Some(&party) = cx.rng().pick(&parties) else {
-            return;
-        };
-        let ctx = self.next_ctx;
-        self.next_ctx += 1;
-        let local = self.flavor.mutant == Some(Mutant::LocalRead);
-        match party {
-            Party::Node(id) => {
-                let Some(node) = self.nodes[Self::index(id.0)].live.as_mut() else {
-                    return;
-                };
-                self.reads.started(ctx);
-                if local {
-                    let index = node.replica().chosen_index();
-                    self.reads.answered(&format!("node {}", id.0), ctx, index);
-                    return;
-                }
-                let basis = node.read_basis().map(|basis| (basis.since, basis.fence));
-                let opened = node.quorum_read(ctx);
-                assert_ne!(
-                    opened,
-                    ReadOpen::TokenInUse,
-                    "the walk draws a fresh token for each read"
-                );
-                if let Some(basis) = basis
-                    && let Some(read) = node
-                        .quorum_reads()
-                        .pending()
-                        .iter()
-                        .find(|r| r.ctx() == ctx)
-                {
-                    let own = read
-                        .watermarks()
-                        .get(&id)
-                        .map(|&watermark| OwnAnswer { watermark });
-                    cx.record(self.tracer.read_start(id, ctx, basis, own));
-                }
-                self.drain_node(id, cx);
-            }
-            Party::Replica(id) => {
-                let Some(replica) = self.replicas[Self::index(id.0 - REPLICA_BASE)]
-                    .live
-                    .as_mut()
-                else {
-                    return;
-                };
-                self.reads.started(ctx);
-                cx.record(ClusterEvent::ReplicaRead { replica: id, ctx });
-                if local {
-                    let index = replica.replica().chosen_index();
-                    cx.record(ClusterEvent::ReplicaServe {
-                        replica: id,
-                        ctx,
-                        index,
-                    });
-                    self.reads
-                        .answered(&format!("replica {}", id.0), ctx, index);
-                    return;
-                }
-                let opened = replica.quorum_read_in(ctx, None);
-                assert_ne!(
-                    opened,
-                    ReadOpen::TokenInUse,
-                    "the walk draws a fresh token for each read"
-                );
-                self.drain_replica(id, cx);
-            }
-            Party::Proxy(_) | Party::Matchmaker(_) | Party::Owner(_) => {}
-        }
-    }
-
     fn step_down(&mut self, cx: &mut Cx<'_, Self>) {
         let Some(leader) = self.pick_leader(cx) else {
             return;
@@ -2565,8 +2441,53 @@ impl Cluster {
             self.removed
                 .extend(named.into_iter().filter(|id| !config.contains(*id)));
             self.asked.push((ballot, config.members().to_vec()));
+            self.hold_back(leader, cx);
         }
         self.drain_node(leader, cx);
+    }
+
+    /// [`Steer::Retiring`]: at half the operator's reconfigurations before
+    /// the settle rounds, the network loses every message to one node that
+    /// does not lead (it hears nothing; what it sends still goes out), so it
+    /// keeps the configuration it stores while the
+    /// reconfiguration and the retirement of a node it left out go on.
+    /// Once the operator retires a node, the cut ends and the node
+    /// campaigns at once (`Cluster::held_back_campaigns`): its campaign
+    /// names the retired node, each matchmaker that holds the node retired
+    /// refuses it, and the refusals teach the configuration they keep. A
+    /// node otherwise hears the new configuration within a beat, and a
+    /// retirement needs a floor and a check first.
+    fn hold_back(&mut self, leader: NodeId, cx: &mut Cx<'_, Self>) {
+        if self.flavor.steer != Steer::Retiring
+            || cx.phase() == Phase::Settle
+            || self.held_back.is_some()
+            || !cx.rng().chance(1, 2)
+        {
+            return;
+        }
+        let others: Vec<NodeId> = self
+            .nodes
+            .iter()
+            .filter(|site| site.id != leader && site.live.is_some())
+            .map(|site| site.id)
+            .collect();
+        self.held_back = cx.rng().pick(&others).copied();
+    }
+
+    /// The end of a [`Cluster::hold_back`] cut: the operator retired a
+    /// node, so the node held back hears again and campaigns at once.
+    pub(super) fn held_back_campaigns(&mut self, cx: &mut Cx<'_, Self>) {
+        let Some(id) = self.held_back.take() else {
+            return;
+        };
+        let Some(node) = self.node_mut(id).live.as_mut() else {
+            return;
+        };
+        if node.is_leader() {
+            return;
+        }
+        node.campaign();
+        self.drain_node(id, cx);
     }
 
     /// [`Steer::Reconfiguring`]: a member of the leader's configuration

@@ -18,8 +18,8 @@ protocol looks like a bug in the I/O.
 the network and the timers.
 
 `ColocatedNode` takes three kinds of input: `step(message)`, `tick()`
-and a call from a client (`propose` with a batch of requests, `quorum_read`, `reconfigure`). After each
-input, `ready()` gives one `Ready`, and the driver does its work in this order:
+and a call from a client (`propose` with a batch of requests, `reconfigure`). A read arrives as a
+`Read` message from a client `Reader`. After each input, `ready()` gives one `Ready`, and the driver does its work in this order:
 
 | # | Bucket | What the driver does |
 |---|---|---|

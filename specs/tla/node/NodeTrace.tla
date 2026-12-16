@@ -23,8 +23,9 @@
 (* close, a retire, a registration), the order of the learns of a node,    *)
 (* a registration below the watermark of a matchmaker, the leader of a     *)
 (* delegation, the prefix that a restart keeps, a compaction below the     *)
-(* chosen prefix, a basis that moves forward, and a reader that did not    *)
-(* retire and the members its read counts.                                *)
+(* chosen prefix, a basis that moves forward, and the members a round of   *)
+(* a reader counts (members of the configuration of its basis: the binding *)
+(* checks the configuration, not the row the code asked).                  *)
 (*                                                                         *)
 (* Each trace spec of this folder extends this module, and its             *)
 (* configuration names the invariants its walk must keep. The walk writes  *)
@@ -56,7 +57,7 @@ RunMaxPos ==
   LET P == {Trace[i].high : i \in Events("fold")} \cup {Trace[i].first : i \in Events("fold")}
   IN IF P = {} THEN 0 ELSE Max(P)
 RunMatchmaking == TraceMatchmakers # {}
-RunReads == Events("basis") \cup Events("applied") # {}
+RunReads == Events("basis") \cup Events("applied") \cup Events("readstart") # {}
 
 \* The configuration of plain Multi-Paxos: every acceptor.
 RunStatic == TraceAcceptors
@@ -190,21 +191,19 @@ TBasis ==
   /\ Basis(e.node, e.bal)
   /\ rbasis'[e.node].fence = e.fence
 
-\* A read of a node on its basis, with the basis and the own answer the
-\* code holds.
+\* A round of a client reader on its basis, with the fence the code holds.
+\* A plain deployment reads on the zero ballot.
 TReadStart ==
-  /\ e.event = "readstart" /\ IsNode("node") /\ IsBallot /\ IsCtx /\ Has("fence")
-  /\ rbasis[e.node] = [bal |-> e.bal, fence |-> e.fence]
-  /\ Live(e.node)
-  /\ ReadStart(e.node, e.ctx)
-  /\ IF Has("own")
-     THEN rds'[e.ctx].answers = {[acc |-> e.node, wm |-> e.own]}
-     ELSE rds'[e.ctx].answers = {}
+  /\ e.event = "readstart" /\ Has("bal") /\ e.bal \in 0..NB /\ IsCtx /\ Has("fence")
+  /\ ReadStart(e.ctx, e.bal)
+  /\ rds'[e.ctx].fence = e.fence
 
+\* A node or a replica serves the reads of a round, at the index the code
+\* gave.
 TReadServe ==
-  /\ e.event = "readserve" /\ IsNode("node") /\ IsCtx /\ Has("index")
-  /\ Live(e.node)
-  /\ ReadServe(e.node, e.ctx)
+  /\ e.event = "readserve" /\ Has("at") /\ e.at \in Acceptors \cup Replicas /\ IsCtx
+  /\ Has("index")
+  /\ ReadServe(e.at, e.ctx)
   /\ rds'[e.ctx].index = e.index
 
 \* An answer to a read, with the watermark the code sent.
@@ -265,15 +264,12 @@ Step ==
   \/ e.event = "rcompact" /\ IsRep /\ IsFloor /\ RCompact(e.rep, e.floor)
   \/ e.event = "rtrim" /\ IsRep /\ IsFloor /\ RTrim(e.rep, e.floor)
   \/ e.event = "rboot" /\ IsRep /\ Has("from") /\ e.from \in 0..NS /\ RBoot(e.rep, e.from)
-  \/ e.event = "rread" /\ IsRep /\ IsCtx /\ RRead(e.rep, e.ctx)
-  \/ e.event = "rserve" /\ IsRep /\ IsCtx /\ Has("index") /\ e.index \in -1..(NS - 1)
-       /\ RServe(e.rep, e.ctx, e.index)
   \/ TReadAck
   \/ TBasis
   \/ TReadStart
-  \/ e.event = "readfold" /\ IsNode("node") /\ IsNode("acc") /\ IsCtx /\ Live(e.node)
-       /\ e.acc \in cfg[rds[e.ctx].b]
-       /\ ReadFold(e.node, e.acc, e.ctx)
+  \/ e.event = "readfold" /\ IsNode("acc") /\ IsCtx
+       /\ e.acc \in ReadCfg(rds[e.ctx].b)
+       /\ ReadFold(e.acc, e.ctx)
   \/ TReadServe
   \/ e.event = "applied" /\ IsSlot /\ Applied(e.slot)
 

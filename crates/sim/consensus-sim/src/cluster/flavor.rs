@@ -105,7 +105,10 @@ pub enum Steer {
     /// moves (a reconfiguration or a retirement). A retirement
     /// needs a reconfiguration, a GC floor that a matchmaker quorum acked,
     /// a check by every matchmaker and a second retire move, which a plain
-    /// walk of 150 steps seldom gathers.
+    /// walk of 150 steps seldom gathers. Half the operator's
+    /// reconfigurations before the settle rounds hold one node back: it
+    /// hears nothing until the operator retires a node, then campaigns at
+    /// once with the configuration it stores (`Cluster::hold_back`).
     Retiring,
     /// Steered toward reconfigurations: a quarter of the client moves are
     /// reconfigurations. A proxy's `Commit` under a configuration that a
@@ -515,7 +518,11 @@ impl Flavor {
     /// followed by a campaign of a node that has not heard them
     /// (`Cluster::usurp`), and a second controller asks the check of a
     /// node that a reconfiguration of the first names (#1692 (no leader
-    /// after a check of a named node)).
+    /// after a check of a named node)). Half of those reconfigurations
+    /// before the settle rounds also hold one node back until the operator
+    /// retires a node (`Cluster::hold_back`): its campaign then names the
+    /// retired node, and the matchmakers' refusals teach it the
+    /// configuration they keep.
     #[must_use]
     pub fn retiring() -> Self {
         Self {
@@ -551,7 +558,8 @@ impl Flavor {
                 reach::RECONFIGURED,
                 reach::ADMITTED,
                 reach::NODE_READ,
-                reach::LAGGING_READER_REFUSED,
+                reach::READ_SUPERSEDED,
+                reach::READ_REFUSED,
             ],
             seeds: 120,
             ..Self::matchmakers()
@@ -808,6 +816,10 @@ pub enum Mutant {
     /// quorum read. Caught by
     /// [`READ_SEES_WRITES`](crate::oracle::reads::READ_SEES_WRITES).
     LocalRead,
+    /// The driver sends a sequential read with no index, as a replica that
+    /// serves a sequential read at once, below the index it names. Caught
+    /// by [`READ_SEES_WRITES`](crate::oracle::reads::READ_SEES_WRITES).
+    SequentialNoIndex,
     /// The driver drops the votes from every `Promise` it sends. The
     /// oracle [`ONE_VALUE`](crate::oracle::ledger::ONE_VALUE) catches it
     /// only when a second value is chosen; the trace check refuses the

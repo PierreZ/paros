@@ -18,7 +18,7 @@ paros is a learning project. It is not for production. Releases go to crates.io 
 - **`Matchmaker`** and **`MatchmakerReconfigurer`**: the registry of Matchmaker Paxos and the
   handover of the matchmaker set.
 - **The roles** that the deployments wire: `proposer::Proposer`, `acceptor::Acceptor`,
-  `replica::Replica`, `quorum_read::QuorumReads`, `decree::Decree` and others. Each one is
+  `replica::Replica`, `reader::Reader`, `decree::Decree` and others. Each one is
   public, so a program can wire its own deployment. `decree::Decree` is single-decree Paxos
   for a one-shot decision (`examples/single_decree.rs`).
 - **The contract** of a driver, in `contract`: `Message`, `WriteOp`, `Storage`, `Config`,

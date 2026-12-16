@@ -73,8 +73,8 @@ Test only: `publish = false`, never a dependency of another crate.
   `cluster/trace/rules.rs`; #1231 (traced walks reach the rules)): a promise that reports a vote,
   a win above slot 0, three wins in one walk, a `Noop` gap fill, a vote, a learn, a `record`, a
   restart, and the rules of the spec's own flavor (a proxy commit after a proxy crash; a second configuration, a `Prepare` over two
-  configurations and a GC request above frontier 0; a read basis from a beat, a reader that
-  answers itself, a read after a completed write, an answer above the basis; a compaction that
+  configurations and a GC request above frontier 0; a read basis from a beat, a round on a basis
+  that a later win passed, a read after a completed write, an answer above the basis; a compaction that
   keeps a record, a trim jump, a promise after a compaction; a replica that boots again, moves
   its floor and serves a read after a completed write; a boot that reads a faulty record, a
   promise in pages that reports one, a win over it; a node that retires; a matchmaker that freezes, a bootstrap that carries a registration, a vote in the
@@ -190,6 +190,12 @@ Test only: `publish = false`, never a dependency of another crate.
     `ColocatedNode::campaign`) and two steers for the leadership that a higher ballot passed:
     before the faults stop, a leader misses every message that would depose it (`deafens`) but
     hears each `Commit`, and a leader move takes such a leader first (`pick_leader`).
+  - `cluster/readers.rs` → the client readers (#1790): one `Reader` beside each node and
+    replica, at its address, that never crashes. `Action::Read` picks a live host, learns its
+    read basis, and reads (one in four a sequential read at the highest index answered so far)
+    with the `Read` sent to the host or, one in four, to any node or replica, so that a replica
+    on a newer basis refuses it (`reach::READ_REFUSED`). A reader's round carries one to four
+    reads, drawn per seed. The tracer gives each round of each reader one token.
   - `cluster.rs` → a crash loses a suffix of the writes that no fsync covers yet, in half of the
     crashes that have one (`LOST_UNSYNCED`).
 - `cluster/trace.rs` + `cluster/trace/` → `Tracer`, `ClusterEvent`, `Spec`: the steps of a cluster walk as
@@ -247,7 +253,9 @@ Test only: `publish = false`, never a dependency of another crate.
   the client moves are reconfigurations), retirement, and the same steered toward
   retirements (`retiring`, `Steer::Retiring`: half the client moves are operator moves, and the
   operator retries the node it asked the matchmakers to check; half of its reconfigurations
-  that start are followed by a campaign of a node that has not heard them, and half of the
+  that start are followed by a campaign of a node that has not heard them, half of them (before
+  the settle rounds) hold one node back, deaf until the operator retires a node, then
+  campaigning at once with the configuration it stores, and half of the
   checks on a heard floor come from a second controller that asks the check of a node that a
   reconfiguration names, and half of the reconfigurations that start race such a check of a node
   they name, #1692 (no leader after a check of a named node)), leaderless reads on matchmakers
@@ -257,8 +265,9 @@ Test only: `publish = false`, never a dependency of another crate.
   replace it and retire the spare that leaves; the operator makes no move; `Steer::OrderedRestart`:
   before the settle rounds, half the controller orders that start a move reboot the leader at once, so it
   boots with the order stored and campaigns with it). The `lagging_reads`
-  walk is steered (`Steer::LaggingReader`) and is the control of #1228: with the reader gated on
-  its belief ballot, seeds 67, 71 and 99 serve a stale read that `READ_SEES_WRITES` catches.
+  walk is steered (`Steer::LaggingReader`): a read goes to the reader beside a lagging node,
+  which reads on that node's old basis, and an answer above it ends the round
+  (`reach::READ_SUPERSEDED`).
 - `tests/mutants.rs` → each oracle catches its mutant (`Mutant::DropOrders`: the driver drops every order of the controllers, caught by `HEALED`; `Mutant::DropRetires`: the driver drops every `Retire` order, so the
   node that leaves runs on, caught by `HEALED`; `Mutant::LateView`: the fresh controller sees the stale rounds, caught by `NO_FALSE_SILENCE`.)
 - `tests/differential.rs` → the differential check of the core (#1101 (one Belief role, one

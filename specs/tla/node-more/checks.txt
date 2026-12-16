@@ -30,5 +30,5 @@ paged_two        pass       ci
 # The walk and the floor of the replica over two slots, on two nodes.
 replica_ns2      pass       ci
 #
-# A read of a node that a higher ballot passed: two ballots on two nodes.
+# Client reads on a plain deployment while two ballots run: two nodes.
 reads_two        pass       ci

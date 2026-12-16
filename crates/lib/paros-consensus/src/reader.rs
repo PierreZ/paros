@@ -1,0 +1,504 @@
+//! **The reader** (Compartmentalized Paxos §3.4, §3.6, §4.1): the client
+//! side of a read. It is a sans-IO role like a [`crate::batcher::Batcher`]:
+//! a driver beside the clients holds one, hands it the reads they ask,
+//! routes to it the `PreReadAck`s and `ReadRefused`s that name its address,
+//! and sends what [`Reader::take_messages`] returns.
+//!
+//! A **linearizable** read ([`Reader::read`]) goes through two steps:
+//!
+//! 1. A `PreRead` to one row of the configuration of the reader's
+//!    [`ReadBasis`]: the row answers with its vote watermarks, and the
+//!    reader takes the maximum, raised to the basis's fence
+//!    ([`crate::quorum_read::QuorumReads`]).
+//! 2. A `Read` to a replica at that index (`ReadAt::Linearizable`): the
+//!    replica holds the read until it executed the index, then surfaces it
+//!    ([`crate::quorum_read::ReadState`]), and its driver answers the
+//!    client. The reader forgets the read once the `Read` left.
+//!
+//! **Read batching** (§4.1): the reads queued for one replica and one row
+//! share one round of `PreRead`s, and one `Read` carries all their tokens.
+//! A lane flushes when it holds `flush_reads` reads, and at each tick.
+//!
+//! **The basis.** A reader with no basis asks the replica for one
+//! (`ReadAt::Basis`). An answer whose fence is above the basis ends the
+//! round: its reads queue again, and the reader asks the replica for a
+//! basis newer than the round's. A replica whose basis is newer than
+//! a read's refuses it and names its basis
+//! ([`crate::Message::ReadRefused`]): the reader learns the basis and
+//! queues the reads again. Any won basis is safe to read on, old or new
+//! (`crate::quorum_read`, *One configuration at a time*): the refusal is
+//! how a reader catches up, not a safety rule.
+//!
+//! A **sequential** read ([`Reader::read_at_least`]) asks a replica for at
+//! least the highest index its client saw, and an **eventual** read for
+//! nothing (§3.6). Neither asks an acceptor.
+//!
+//! A read that does not complete expires after `READ_TTL_TICKS` of the
+//! reader's ticks, silently: the driver owns the client's timeout.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::contract::limits::{READ_BATCH, READ_TTL_TICKS};
+use crate::contract::message::{Message, ReadAt};
+use crate::quorum_read::{PreReadFold, QuorumReads, ReadBasis, ReadOpen};
+use crate::types::{Ballot, NodeId, Slot};
+
+/// A lane of the reader: the replica the reads go to, and the row the
+/// caller named (`None`: the default row of each round).
+type Lane = (NodeId, Option<usize>);
+
+/// A linearizable read that waits for its round of `PreRead`s.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Queued {
+    ctx: u64,
+    lane: Lane,
+    created_tick: u64,
+}
+
+/// A round of `PreRead`s in flight: its lane and the reads it carries.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Round {
+    lane: Lane,
+    ctxs: Vec<u64>,
+}
+
+/// The reader's counters, for a driver's metrics.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ReaderCounters {
+    /// Rounds of `PreRead`s sent.
+    pub rounds: u64,
+    /// Rounds an answer above the basis ended.
+    pub superseded: u64,
+    /// Reads of this reader that a replica refused on an older basis.
+    pub refused: u64,
+    /// Reads that expired before their `Read` left.
+    pub expired: u64,
+}
+
+/// The client side of a read: see the module doc.
+#[derive(Clone, Debug)]
+pub struct Reader {
+    /// The address the answers come back to.
+    me: NodeId,
+    /// A lane flushes once it holds this many reads. At least 1.
+    flush_reads: usize,
+    /// The basis the reader reads on.
+    basis: Option<ReadBasis<NodeId>>,
+    /// The ballot of the newest basis a round was superseded on: the
+    /// queued reads wait for a basis above it.
+    stale: Option<Ballot>,
+    /// The linearizable reads that wait for a round, in arrival order.
+    queued: Vec<Queued>,
+    /// Each linearizable read that is not past its window, with the row
+    /// its caller named and the tick it was asked on: a read that a round
+    /// supersedes or a replica refuses queues again with both.
+    born: BTreeMap<u64, (Option<usize>, u64)>,
+    /// The rounds in flight.
+    tally: QuorumReads<NodeId>,
+    rounds: BTreeMap<u64, Round>,
+    next_round: u64,
+    /// The replicas asked for their basis since the last tick.
+    asked: BTreeSet<NodeId>,
+    tick_count: u64,
+    outbox: Vec<(NodeId, Message)>,
+    counters: ReaderCounters,
+}
+
+impl Reader {
+    /// A reader at the address `me` (the answers of acceptors and replicas
+    /// come back to it). Each round of `PreRead`s carries up to
+    /// `flush_reads` reads.
+    ///
+    /// # Panics
+    ///
+    /// If `flush_reads` is 0 or above `READ_BATCH`.
+    #[must_use]
+    pub fn new(me: NodeId, flush_reads: usize) -> Self {
+        assert!(flush_reads >= 1, "a read batch holds at least one read");
+        assert!(flush_reads <= READ_BATCH, "a read batch fits one Read");
+        Self {
+            me,
+            flush_reads,
+            basis: None,
+            stale: None,
+            queued: Vec::new(),
+            born: BTreeMap::new(),
+            tally: QuorumReads::new(),
+            rounds: BTreeMap::new(),
+            next_round: 0,
+            asked: BTreeSet::new(),
+            tick_count: 0,
+            outbox: Vec::new(),
+            counters: ReaderCounters::default(),
+        }
+    }
+
+    /// The reader's address.
+    #[must_use]
+    pub fn id(&self) -> NodeId {
+        self.me
+    }
+
+    /// The basis the reader reads on.
+    #[must_use]
+    pub fn basis(&self) -> Option<&ReadBasis<NodeId>> {
+        self.basis.as_ref()
+    }
+
+    /// The counters.
+    #[must_use]
+    pub fn counters(&self) -> ReaderCounters {
+        self.counters
+    }
+
+    /// The rounds of `PreRead`s in flight.
+    #[must_use]
+    pub fn rounds(&self) -> &QuorumReads<NodeId> {
+        &self.tally
+    }
+
+    /// The reads of the round `round`, when it is in flight.
+    #[must_use]
+    pub fn round_reads(&self, round: u64) -> Option<&[u64]> {
+        self.rounds.get(&round).map(|r| r.ctxs.as_slice())
+    }
+
+    /// Whether the reader holds the read `ctx`: queued, or in a round.
+    #[must_use]
+    pub fn is_open(&self, ctx: u64) -> bool {
+        self.queued.iter().any(|q| q.ctx == ctx)
+            || self.rounds.values().any(|r| r.ctxs.contains(&ctx))
+    }
+
+    /// Learn a basis from outside (a beat the driver heard, a replica's
+    /// basis): kept when its ballot is above the reader's, or when the
+    /// reader has none. A basis never moves back.
+    ///
+    /// # Panics
+    ///
+    /// If an assertion on its own invariants fails: a programmer error.
+    pub fn learn_basis(&mut self, basis: ReadBasis<NodeId>) {
+        if self.basis.as_ref().is_some_and(|b| b.since >= basis.since) {
+            return;
+        }
+        let since = basis.since;
+        self.basis = Some(basis);
+        assert!(
+            self.basis.as_ref().is_some_and(|b| b.since == since),
+            "a newer basis replaces the older"
+        );
+    }
+
+    /// A **linearizable** read at the token `ctx`, served by the replica
+    /// `replica` (a `ReplicaNode`, or a node through its own replica). The
+    /// round asks the row `row` (`None`: the default of the round's token;
+    /// any row of a grid is a Phase-1 quorum, so the choice is the
+    /// driver's rare-but-valid decision).
+    ///
+    /// # Panics
+    ///
+    /// If an assertion on its own invariants fails: a programmer error.
+    pub fn read(&mut self, ctx: u64, replica: NodeId, row: Option<usize>) -> ReadOpen {
+        if self.is_open(ctx) {
+            return ReadOpen::TokenInUse;
+        }
+        let lane = (replica, row);
+        self.born.insert(ctx, (row, self.tick_count));
+        self.queued.push(Queued {
+            ctx,
+            lane,
+            created_tick: self.tick_count,
+        });
+        if self.queued.iter().filter(|q| q.lane == lane).count() >= self.flush_reads {
+            self.flush_lane(lane);
+        } else if !self.has_basis() {
+            self.ask_basis(replica);
+        }
+        assert!(self.is_open(ctx), "an opened read is open");
+        ReadOpen::Opened
+    }
+
+    /// A **sequential** read at `ctx` (§3.6): the replica serves it once it
+    /// executed `index`, the highest index the client wrote or read. `None`
+    /// is an **eventual** read: the replica serves it at once. No acceptor
+    /// is asked, and the reader keeps nothing.
+    pub fn read_at_least(&mut self, ctx: u64, replica: NodeId, index: Option<Slot>) {
+        self.outbox.push((
+            replica,
+            Message::Read {
+                reply_to: self.me,
+                ctxs: vec![ctx],
+                at: ReadAt::AtLeast(index),
+            },
+        ));
+    }
+
+    /// Fold a message addressed to the reader: a `PreReadAck` of one of its
+    /// rounds, or a `ReadRefused` of a replica. Any other message is not a
+    /// reader's and is ignored.
+    ///
+    /// # Panics
+    ///
+    /// If an assertion on its own invariants fails: a programmer error.
+    pub fn step(&mut self, message: Message) {
+        match message {
+            Message::PreReadAck {
+                from,
+                ctx,
+                watermark,
+                config_since,
+            } => self.on_pre_read_ack(from, ctx, watermark, config_since),
+            Message::ReadRefused {
+                from,
+                ctxs,
+                config,
+                since,
+                fence,
+            } => {
+                probe!(
+                    sometimes,
+                    self.basis.as_ref().is_some_and(|b| b.since < since),
+                    "reader: a replica's refusal teaches a newer basis"
+                );
+                self.learn_basis(ReadBasis::new(config, since, fence));
+                // A refused read queues again on its own row and its own
+                // window; one past its window stays dropped. A late refusal
+                // of a token the driver reused queues the new read once
+                // more: the replica then serves it twice, which is harmless.
+                for ctx in ctxs {
+                    let Some(&(row, created_tick)) = self.born.get(&ctx) else {
+                        continue;
+                    };
+                    self.counters.refused += 1;
+                    if !self.is_open(ctx) {
+                        self.queued.push(Queued {
+                            ctx,
+                            lane: (from, row),
+                            created_tick,
+                        });
+                    }
+                }
+                self.flush_ready();
+            }
+            _ => {}
+        }
+        self.assert_invariants();
+    }
+
+    /// Advance the reader's clock by one tick: expire what outlived the
+    /// read window, flush every lane, and ask a basis again while reads
+    /// wait for one.
+    ///
+    /// # Panics
+    ///
+    /// If an assertion on its own invariants fails: a programmer error.
+    pub fn tick(&mut self) {
+        self.tick_count += 1;
+        self.asked.clear();
+        let now = self.tick_count;
+        let before = self.queued.len();
+        self.queued
+            .retain(|q| now.saturating_sub(q.created_tick) <= READ_TTL_TICKS);
+        let mut expired = (before - self.queued.len()) as u64;
+        self.born
+            .retain(|_, (_, created_tick)| now.saturating_sub(*created_tick) <= READ_TTL_TICKS);
+        // A round expires with its oldest read; a younger read in it queues
+        // again on its own window.
+        for round in self.tally.expire(now, READ_TTL_TICKS) {
+            let Round { lane, ctxs } = self.rounds.remove(&round).expect("a tally round has reads");
+            for ctx in ctxs {
+                if let Some(&(_, created_tick)) = self.born.get(&ctx) {
+                    self.queued.push(Queued {
+                        ctx,
+                        lane,
+                        created_tick,
+                    });
+                } else {
+                    expired += 1;
+                }
+            }
+        }
+        probe!(
+            sometimes,
+            expired > 0,
+            "reader: a read outlives its window at the reader"
+        );
+        self.counters.expired += expired;
+        self.flush_ready();
+        self.assert_invariants();
+    }
+
+    /// The messages to send, each with its addressee, in order.
+    pub fn take_messages(&mut self) -> Vec<(NodeId, Message)> {
+        std::mem::take(&mut self.outbox)
+    }
+
+    /// Whether the reader has a basis that the queued reads can read on.
+    fn has_basis(&self) -> bool {
+        self.basis
+            .as_ref()
+            .is_some_and(|b| self.stale.is_none_or(|stale| b.since > stale))
+    }
+
+    /// Ask `replica` for its basis, at most once a tick.
+    fn ask_basis(&mut self, replica: NodeId) {
+        if self.asked.insert(replica) {
+            self.outbox.push((
+                replica,
+                Message::Read {
+                    reply_to: self.me,
+                    ctxs: Vec::new(),
+                    at: ReadAt::Basis,
+                },
+            ));
+        }
+    }
+
+    /// Flush every lane that holds a read.
+    fn flush_ready(&mut self) {
+        let lanes: BTreeSet<Lane> = self.queued.iter().map(|q| q.lane).collect();
+        for lane in lanes {
+            self.flush_lane(lane);
+        }
+    }
+
+    /// Open one round of `PreRead`s for the reads queued in `lane`, or ask
+    /// the lane's replica for a basis when the reader has none to read on.
+    fn flush_lane(&mut self, lane: Lane) {
+        if !self.has_basis() {
+            self.ask_basis(lane.0);
+            return;
+        }
+        let basis = self.basis.clone().expect("checked above");
+        let limit = self.flush_reads;
+        let mut ctxs: Vec<u64> = Vec::new();
+        let mut oldest = self.tick_count;
+        self.queued.retain(|q| {
+            let take = q.lane == lane && ctxs.len() < limit;
+            if take {
+                ctxs.push(q.ctx);
+                oldest = oldest.min(q.created_tick);
+            }
+            !take
+        });
+        if ctxs.is_empty() {
+            return;
+        }
+        probe!(
+            sometimes,
+            ctxs.len() > 1,
+            "reader: one round of pre-reads carries several reads"
+        );
+        let round = self.next_round;
+        self.next_round += 1;
+        let addressees = self
+            .tally
+            .open(round, lane.1, basis, oldest)
+            .expect("a round token is used once");
+        for to in addressees {
+            self.outbox.push((
+                to,
+                Message::PreRead {
+                    reply_to: self.me,
+                    ctx: round,
+                },
+            ));
+        }
+        assert!(ctxs.len() <= READ_BATCH, "a round fits one Read");
+        self.rounds.insert(round, Round { lane, ctxs });
+        self.counters.rounds += 1;
+        // The reads left in the lane go in the next round.
+        if self.queued.iter().any(|q| q.lane == lane) {
+            self.flush_lane(lane);
+        }
+    }
+
+    fn on_pre_read_ack(
+        &mut self,
+        from: NodeId,
+        round: u64,
+        watermark: Option<Slot>,
+        fence: Option<Ballot>,
+    ) {
+        let since = self
+            .tally
+            .pending()
+            .iter()
+            .find(|r| r.ctx() == round)
+            .map(crate::quorum_read::QuorumRead::since);
+        match self.tally.fold(round, from, watermark, fence) {
+            PreReadFold::Ignored => {}
+            PreReadFold::Superseded => {
+                probe!(
+                    reachable,
+                    "reader: an answer above the basis ends a round of pre-reads"
+                );
+                self.counters.superseded += 1;
+                let Round { lane, ctxs } = self.rounds.remove(&round).expect("a round has reads");
+                let since = since.expect("a superseded round was open");
+                self.stale = Some(self.stale.map_or(since, |stale| stale.max(since)));
+                // Each read queues again on its own window; one past its
+                // window stays dropped.
+                for ctx in ctxs {
+                    if let Some(&(_, created_tick)) = self.born.get(&ctx) {
+                        self.queued.push(Queued {
+                            ctx,
+                            lane,
+                            created_tick,
+                        });
+                    }
+                }
+                self.ask_basis(lane.0);
+            }
+            PreReadFold::Counted => {
+                for whole in self.tally.take_whole() {
+                    let Round { lane, ctxs } =
+                        self.rounds.remove(&whole.ctx).expect("a round has reads");
+                    self.outbox.push((
+                        lane.0,
+                        Message::Read {
+                            reply_to: self.me,
+                            ctxs,
+                            at: ReadAt::Linearizable {
+                                index: whole.index,
+                                since: whole.since,
+                            },
+                        },
+                    ));
+                }
+            }
+        }
+    }
+
+    /// The reader's own invariants: a read is in one place at most, and
+    /// every round of the tally has its reads.
+    fn assert_invariants(&self) {
+        assert!(
+            self.tally
+                .pending()
+                .iter()
+                .all(|r| self.rounds.contains_key(&r.ctx())),
+            "every round of the tally has its reads"
+        );
+        assert!(
+            self.rounds.len() == self.tally.pending().len(),
+            "every round with reads is in the tally"
+        );
+        let mut seen = BTreeSet::new();
+        let all = self
+            .queued
+            .iter()
+            .map(|q| q.ctx)
+            .chain(self.rounds.values().flat_map(|r| r.ctxs.iter().copied()));
+        for ctx in all {
+            assert!(seen.insert(ctx), "a read is in one place at most");
+        }
+        assert!(
+            self.queued.iter().all(|q| self.born.contains_key(&q.ctx)),
+            "a queued read is inside its window"
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests;

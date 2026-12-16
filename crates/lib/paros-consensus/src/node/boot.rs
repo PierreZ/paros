@@ -17,7 +17,7 @@ use crate::contract::limits::Limits;
 use crate::contract::write::{RetireMark, StoredConfig};
 use crate::matchmaking::RetiredHeard;
 use crate::membership::{MatchmakerGeneration, MatchmakerSet};
-use crate::quorum_read::QuorumReads;
+use crate::quorum_read::HeldReads;
 use crate::replica::UnbatcherTurn;
 use crate::replica::catch_up::CatchUp;
 use crate::types::NodeId;
@@ -143,7 +143,7 @@ impl ColocatedNode {
             pending_messages: Vec::new(),
             pending_results: Vec::new(),
             unbatcher_turn: UnbatcherTurn::default(),
-            quorum_reads: QuorumReads::new(),
+            held_reads: HeldReads::new(),
             pending_recovery_batch: None,
             limits,
             tick_count: 0,
@@ -173,7 +173,6 @@ impl ColocatedNode {
             matchmaker_pool,
             gc: None,
             round_floor: 0,
-            unprepared_campaign: None,
             flight: None,
             flights: 0,
         };
