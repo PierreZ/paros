@@ -36,8 +36,12 @@ fold                   pass       ci
 # The rules on two ballots with one replica wipe: a bounded run.
 losses_two_ballots     pass       long 60
 # Control: the acceptor floor and the leader's point wait for one replica only, one wipe.
-# Breaks `ValueKept`.
+# Breaks `ValueKept`: the point passed a slot that the wiped replica alone held.
 keep_short             violation  ci
+# Control: only the acceptor floor follows the highest watermark of one replica; one wipe.
+# Breaks `ValueNotLost`: the acceptors dropped the votes of a slot that the wiped replica
+# alone held.
+floor_top              violation  ci
 # Control: the same on three replicas. Breaks `ValueKept`.
 keep_short_three       violation  ci
 # Control: the same with a damaged record in place of a wipe. Breaks `ValueKept`.
@@ -70,6 +74,11 @@ ctrl_none              violation  ci
 # `EndsOnceCalm`: once the losses stop, the last ballot wins, closes its probe, and every
 # replica holds every slot below its allocator; two ballots, one slot, one wipe.
 live                   pass       ci
+# `EndsOnceCalm` on one ballot and two slots: below the leader's point a replica heals from a
+# peer, above it by `Recover`.
+live_two               pass       ci
+# The same with wipes and damaged records.
+live_damage            pass       ci
 # `EndsOnceCalm` with one replica wipe and one faulty acceptor record; two ballots, one slot.
 live_mixed             pass       ci
 # Control: the same, Phase 1 and `Recover` take the highest watermark of one replica. A wipe

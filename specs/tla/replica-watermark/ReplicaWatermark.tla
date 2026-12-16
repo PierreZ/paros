@@ -48,6 +48,9 @@
 (*              replica leaves a slot below it that no step heals.        *)
 (*              "zero": a control, it asks from slot 0, as a leader with   *)
 (*              no log of its own would; the acceptor floors refuse it.    *)
+(*   FloorFrom  "keep": an acceptor floor follows the watermark of `Keep`  *)
+(*              replicas. "top": a control, the highest watermark of one   *)
+(*              replica.                                                   *)
 (*   TrimFrom   "replica": a replica jumps to the floor of a peer replica. *)
 (*              "acceptor": a control, it jumps to the floor of an         *)
 (*              acceptor, which is not a point of the journal fold.        *)
@@ -63,7 +66,7 @@
 EXTENDS Integers, FiniteSets
 
 CONSTANTS Acceptors, Replicas, Commands, Cuts, CutAt, Noop, Lost,
-          NB, NS, Q1, Q2, Keep, Losses, LossKinds, From, TrimFrom, Report, Restarts, CompactRule,
+          NB, NS, Q1, Q2, Keep, Losses, LossKinds, From, FloorFrom, TrimFrom, Report, Restarts, CompactRule,
           FloorGuard, Watermark, Tally, Retry, Faults, RotNodes
 
 Ballots == 1..NB
@@ -74,12 +77,13 @@ Values == Proposals \cup {Noop}
 None == "none"
 
 ASSUME From \in {"keep", "top", "zero"}
+ASSUME FloorFrom \in {"keep", "top"}
 ASSUME Report \in {"after", "before"}
 ASSUME CompactRule \in {"fold", "slot"}
 ASSUME TrimFrom \in {"replica", "acceptor"}
 ASSUME FloorGuard \in {"nack", "ignore"}
 ASSUME Watermark \in {"floor", "votes"}
-ASSUME Tally \in {"ctrl", "none", "have", "plus_one"}
+ASSUME Tally \in {"ctrl", "none"}
 ASSUME Retry \in {"jump", "none"}
 ASSUME Keep \in 1..Cardinality(Replicas)
 ASSUME LossKinds \subseteq {"wipe", "damage"}
@@ -217,10 +221,17 @@ FloorPoint ==
   LET sets == {R \in SUBSET Replicas : Cardinality(R) = Keep}
   IN Max({Min({wm[r] : r \in R}) : R \in sets})
 
-\* The slot a campaign asks from: the watermark of `Keep` replicas, or the
-\* controls (the highest watermark of one replica; slot 0). A leader that
-\* heard only older reports asks from a lower point, which is the point of
-\* an earlier state: the model takes that campaign in that state.
+\* The point the acceptor floors follow: the watermark of `Keep` replicas,
+\* or the highest watermark of one replica for the control
+\* `FloorFrom = "top"`.
+FloorTarget == IF FloorFrom = "keep" THEN FloorPoint ELSE Max({wm[r] : r \in Replicas})
+
+\* The point a campaign asks from: the watermark of `Keep` replicas, or the
+\* controls (the highest watermark of one replica; slot 0). The model takes
+\* the newest point only. A leader that heard older reports asks from a
+\* lower point: every slot below it is chosen too, and a floor above it
+\* refuses the campaign, which asks again (`AskAgain`); the model does not
+\* search those campaigns.
 FromPoints ==
   CASE From = "keep" -> {FloorPoint}
     [] From = "top" -> {Max({wm[r] : r \in Replicas})}
@@ -284,10 +295,8 @@ Top(S, s) ==
 
 Decidable(S, s) ==
   \/ Tally = "none"
-  \/ Tally = "have" /\ Top(S, s).bal > 0
   \/ ~\E m \in S : Faulty(m.rep[s])
-  \/ LET thr == IF Tally = "plus_one" THEN Top(S, s).bal + 1 ELSE Top(S, s).bal
-     IN \E Q \in Q1 : Q \subseteq {m.acc : m \in {n \in S : ~(Faulty(n.rep[s]) /\ n.rep[s].bal > thr)}}
+  \/ \E Q \in Q1 : Q \subseteq {m.acc : m \in {n \in S : ~(Faulty(n.rep[s]) /\ n.rep[s].bal > Top(S, s).bal)}}
 
 Frontier(S, f) ==
   LET h == {s \in Slots : s >= f /\ \E m \in S : m.rep[s].bal > 0}
@@ -348,7 +357,7 @@ Accept(a, b, s) ==
 \* Acceptor a takes a floor point that a leader carried: it drops its votes
 \* below it in the same write. It never takes a learned value.
 RaiseFloor(a) ==
-  /\ \E f \in (floor[a] + 1)..FloorPoint :
+  /\ \E f \in (floor[a] + 1)..FloorTarget :
        /\ floor' = [floor EXCEPT ![a] = f]
        /\ vote' = [vote EXCEPT ![a] = DropVotes(a, f)]
   /\ UNCHANGED <<prom, rlog, rfloor, phase, from, next, blocked, faults, hit, wm, seen, restarts, msgs>>
@@ -375,8 +384,9 @@ Commit(r) ==
 \* from. Below it, a replica heals from a peer replica.
 RecoverPoint == CHOOSE p \in FromPoints : TRUE
 
-\* Replica r has a hole at its first missing slot, chosen elsewhere, and
-\* sends `Recover`; the leader runs a new round there (frankenpaxos's
+\* Replica r misses a slot below the allocator that a leader's beat
+\* carries, and the slot is chosen: it sends `Recover`, and the leader runs
+\* a new round there (frankenpaxos's
 \* `Recover`, `node/recover.rs`). Its Phase 1 reads the votes that a
 \* Phase-1 quorum still holds at the slot, with the tally of CTRL, and the
 \* round chooses the reported value again; its `Commit` reaches the replica.
@@ -386,6 +396,7 @@ RecoverPoint == CHOOSE p \in FromPoints : TRUE
 Recover(r) ==
   LET s == FirstUnchosen(r)
   IN /\ s < NS
+     /\ \E b \in Ballots : phase[b] = "p2" /\ s < next[b]
      /\ IsChosen(s)
      /\ s >= RecoverPoint
      /\ \E Q \in Q1 :
@@ -421,8 +432,8 @@ TrimTo(r) ==
        /\ f > rfloor[r]
        /\ rfloor' = [rfloor EXCEPT ![r] = f]
        /\ rlog' = [rlog EXCEPT ![r] = DropLog(r, f)]
-  /\ seen' = IF \A a \in Acceptors : floor[a] > FirstUnchosen(r)
-               THEN seen \cup {"jump"} ELSE seen
+       /\ seen' = IF f > FirstUnchosen(r) /\ \A a \in Acceptors : floor[a] > FirstUnchosen(r)
+                    THEN seen \cup {"jump"} ELSE seen
   /\ UNCHANGED <<prom, vote, floor, phase, from, next, blocked, faults, restarts, msgs>>
   /\ Reports(r)
 
@@ -569,17 +580,27 @@ Recoverable ==
   \A s \in Slots, Q \in Q1 :
     IsChosen(s) => \E a \in Q : vote[a][s].bal > 0 \/ ~MayPromise(a, s)
 
-\* The value is kept where a replica can get it again: each chosen slot is
+\* The value is kept where the protocol looks for it: each chosen slot is
 \* held by a replica (learned, or released below the floor of the journal
-\* fold), or it is at or above the point every later campaign asks from
-\* (`FloorPoint` never falls) and an acceptor still holds a readable vote
-\* of its value, which that campaign's tally reports.
+\* fold), or it is at or above the point every later campaign and
+\* `Recover` ask from (`FloorPoint` never falls) and an acceptor still holds
+\* a readable vote of its value. A slot below that point that no replica
+\* holds breaks it, even while acceptors still hold its votes: no step
+\* reads them again.
 ValueKept ==
   \A s \in Slots :
     IsChosen(s) =>
       \/ \E r \in Replicas : Holds(r, s)
       \/ /\ s >= FloorPoint
          /\ \E a \in Acceptors : s >= floor[a] /\ vote[a][s].val = ChosenVal(s)
+
+\* The value is not lost: each chosen slot is held by a replica, or an
+\* acceptor still holds a readable vote of its value above its floor.
+ValueNotLost ==
+  \A s \in Slots :
+    IsChosen(s) =>
+      \/ \E r \in Replicas : Holds(r, s)
+      \/ \E a \in Acceptors : s >= floor[a] /\ vote[a][s].val = ChosenVal(s)
 
 \* The vote watermark of acceptor a: its last vote, faulty votes too, or its
 \* floor minus 1.
