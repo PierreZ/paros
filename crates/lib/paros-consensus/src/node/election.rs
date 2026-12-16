@@ -586,15 +586,16 @@ impl ColocatedNode {
     /// again on each tick while it is open, as a campaign re-sends its
     /// `Prepare` (a message can be lost).
     pub(super) fn send_fence_prepare(&mut self) {
-        let me = self.config.id;
         let Some(fence) = self.proposer.fence() else {
             return;
         };
         let (ballot, from) = fence.prepare();
+        // The fence counted the leader's own promise when it opened, so the
+        // leader is never one of its targets.
         let targets: Vec<NodeId> = fence
             .targets()
             .into_iter()
-            .filter(|id| *id != me && self.in_pool(*id))
+            .filter(|id| self.in_pool(*id))
             .collect();
         let wire_config = self.wire_config_of(&self.belief.config().clone());
         self.send_prepare(targets, ballot, from, wire_config);

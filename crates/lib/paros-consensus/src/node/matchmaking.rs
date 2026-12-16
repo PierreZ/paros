@@ -774,26 +774,23 @@ impl ColocatedNode {
             "every prior configuration is drawn from the node pool"
         );
         self.matchmaking = None;
-        if self.role != NodeRole::Leader {
+        if self.role == NodeRole::Leader {
+            // A leader's move (MMP §4.4): the next step of its ballot is
+            // registered, and no ballot lies between them. Its promise still
+            // sits at its ballot (`assert_leader_invariants`): a later
+            // ballot ends the move before it gets here.
+            assert!(
+                self.acceptor.promised() == self.ballot,
+                "a move completes with the leader's promise at its ballot"
+            );
+            self.bypass_phase1(config, &prior);
+        } else {
             self.start_phase1(config, prior.clone(), abandonable);
             // The boundary crossed: Phase 1 is open, or already won.
             assert!(
                 self.role != NodeRole::Follower,
                 "a completed matchmaking campaigns on"
             );
-        } else if self.acceptor.promised() > self.ballot {
-            // A later ballot passed this leader's promise during its move
-            // (a Commit carries it): its acceptor may not promise the next
-            // step, so the leadership ends and a later campaign goes above.
-            probe!(
-                reachable,
-                "reconfigure: a passed promise ends a leader's move"
-            );
-            self.become_follower(None);
-        } else {
-            // A leader's move (MMP §4.4): the next step of its ballot is
-            // registered, and no ballot lies between them.
-            self.bypass_phase1(config, &prior);
         }
         MatchStep::Completed {
             prior,

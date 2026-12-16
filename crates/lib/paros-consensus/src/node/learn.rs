@@ -123,10 +123,13 @@ impl ColocatedNode {
         self.acceptor
             .learn_chosen(slot, ballot, command, &mut self.pending_writes);
         // A live campaign's promise sits at its ballot
-        // (`assert_invariants`): a candidate that learns a slot chosen
-        // above its ballot can no longer accept its own rounds, so its
-        // campaign is over, as a higher `Prepare` ends it in `on_prepare`.
-        if self.role == NodeRole::Candidate && self.acceptor.promised() != self.ballot {
+        // (`assert_invariants`), and so does a moving leader's: a move is
+        // the campaign of the next step of its ballot. A node that learns a
+        // slot chosen above its ballot can no longer promise that ballot or
+        // its next step, so its campaign or its leadership is over, as a
+        // higher `Prepare` ends it in `on_prepare`.
+        let campaigning = self.role == NodeRole::Candidate || self.matchmaking.is_some();
+        if campaigning && self.acceptor.promised() != self.ballot {
             probe!(
                 reachable,
                 "learn: a slot chosen above a campaign's ballot closes it"
@@ -136,6 +139,10 @@ impl ColocatedNode {
         assert!(
             self.role != NodeRole::Candidate || self.acceptor.promised() == self.ballot,
             "a learned slot leaves a live campaign's promise at its ballot"
+        );
+        assert!(
+            self.matchmaking.is_none() || self.acceptor.promised() == self.ballot,
+            "a learned slot leaves a moving leader's promise at its ballot"
         );
         self.replica.learn(&self.acceptor, slot, command);
         self.close_chosen_round(slot, ballot, command);

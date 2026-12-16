@@ -654,6 +654,15 @@ impl ColocatedNode {
             ),
             "a leader's only matchmaking is its move to the next step of its ballot"
         );
+        // A moving leader's promise sits at its ballot, as a campaign's
+        // does: every path that raises the promise past it ends the
+        // leadership (a higher `Prepare`, an `Accept` from another leader, a
+        // slot learned chosen above it in `learn`), so `bypass_phase1` may
+        // promise the next step.
+        assert!(
+            self.matchmaking.is_none() || self.acceptor.promised() == self.ballot,
+            "a moving leader's promise sits at its ballot"
+        );
         assert!(
             self.leader == Some(self.config.id),
             "a leader knows itself as leader"

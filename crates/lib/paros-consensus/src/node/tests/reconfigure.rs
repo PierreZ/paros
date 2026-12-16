@@ -607,8 +607,9 @@ fn a_window_held_by_one_column_or_one_row_of_a_grid_proves_nothing() {
 }
 
 /// A later ballot passes the promise of a moving leader (a `Commit` carries
-/// it): its acceptor may not promise the next step, so the matchmaker
-/// quorum of the move ends the leadership instead of a switch.
+/// it): its acceptor may not promise the next step, so the move ends the
+/// leadership at once, as a slot chosen above a candidate's ballot ends
+/// its campaign. The matchmakers' late answers switch nothing.
 #[test]
 fn a_passed_promise_ends_a_move() {
     let (mut nodes, mut mms) = deployed_cluster();
@@ -620,7 +621,8 @@ fn a_passed_promise_ends_a_move() {
     let requests = drain_match_requests(&mut nodes[0]);
     nodes[0].step(commit(1, ballot(b.round + 5, 1), 40, ucmd(1, 1, 9)));
     nodes[0].ready().advance();
-    assert!(nodes[0].is_leader(), "a Commit does not depose the leader");
+    assert_eq!(nodes[0].role(), NodeRole::Follower, "the move ends");
+    assert!(nodes[0].matchmaking_role().is_none(), "no move stays open");
     for reply in matchmake(&mut mms, requests) {
         nodes[0].on_match_reply(reply);
     }
@@ -654,6 +656,33 @@ fn a_second_move_waits_for_the_fence_of_the_first() {
     pump(&mut nodes, 0);
     assert!(nodes[0].proposer().fence().is_none());
     assert!(nodes[0].may_bypass_phase1(), "the fence is covered");
+}
+
+/// A leader whose log lost a round it allocated (neither chosen nor open)
+/// does not move: the switch would fill that slot with a `Noop`, and the
+/// slot may hold a value chosen at its ballot. It campaigns instead, and a
+/// full Phase 1 reports the slot.
+#[test]
+fn a_leader_with_a_dropped_round_campaigns_instead_of_moving() {
+    let (mut nodes, _mms) = deployed_cluster();
+    let b = nodes[0].ballot();
+    assert!(matches!(
+        nodes[0].propose_entry(entry(1, 1, 1)),
+        ProposeResult::Accepted(_)
+    ));
+    let slot = Slot(nodes[0].proposer.next_slot().0 - 1);
+    drain(&mut nodes[0]);
+    assert!(nodes[0].allocated_slots_held());
+    nodes[0].proposer.rounds_mut().close(slot);
+    assert!(
+        !nodes[0].allocated_slots_held(),
+        "slot {slot} is neither chosen nor open"
+    );
+    let ReconfigureResult::Started(to) = nodes[0].reconfigure(&cfg(&[0, 1, 3])) else {
+        panic!("a matchmaker leader starts a reconfiguration");
+    };
+    assert_ne!(to, b.next_step(), "no move over a dropped round");
+    assert!(to.round > b.round, "a fresh campaign");
 }
 
 /// A round a leader opens under an open fence runs colocated, even on a
