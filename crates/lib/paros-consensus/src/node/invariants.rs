@@ -47,16 +47,6 @@ impl ColocatedNode {
             marks.2 <= self.first_unchosen(),
             "the compaction floor never outruns the chosen prefix"
         );
-        // An acceptor drops a vote only where its replica holds the slot or
-        // dropped it at a fold (the replica-watermark model).
-        assert!(
-            self.acceptor.first_slot() <= self.learned.floor(),
-            "node {}: the acceptor floor never passes the learned floor \
-             (acceptor floor {}, learned floor {})",
-            self.config.id,
-            self.acceptor.first_slot(),
-            self.learned.floor()
-        );
         marks
     }
 
@@ -140,6 +130,16 @@ impl ColocatedNode {
         assert!(
             self.acceptor.first_slot() <= self.first_unchosen(),
             "the compaction floor never outruns the chosen prefix"
+        );
+        // The acceptor floor follows the fold of this node's own replica
+        // (`compact` and `on_trimmed_to` raise both in one batch).
+        assert!(
+            self.acceptor.first_slot() <= self.learned.floor(),
+            "node {}: the acceptor floor never passes the learned floor \
+             (acceptor floor {}, learned floor {})",
+            self.config.id,
+            self.acceptor.first_slot(),
+            self.learned.floor()
         );
         // The replica's and the proposer's own maps against the acceptor's
         // floor.
@@ -325,6 +325,14 @@ impl ColocatedNode {
         for slot in ends.into_iter().flatten() {
             let record = self.learned.record(*slot);
             assert!(record.is_some(), "a chosen slot holds its learned record");
+            // A learn writes the vote of its slot too (`learn_chosen`): the
+            // GC fence counts it.
+            assert!(
+                *slot < self.acceptor.first_slot()
+                    || self.acceptor.record(*slot).is_some()
+                    || self.acceptor.faulty().contains_key(slot),
+                "a chosen slot holds a vote"
+            );
         }
         // The retained bytes bound the last chosen record's weight: a slip
         // of the byte count on a middle record, which the acceptor's own

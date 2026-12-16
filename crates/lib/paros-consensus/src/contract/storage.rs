@@ -66,7 +66,8 @@ pub trait Storage {
     /// [`WriteOp::TrimmedTo`](crate::WriteOp::TrimmedTo)).
     fn learned_first(&self) -> Slot;
 
-    /// The last slot of the learned log, or `None` when it holds no record.
+    /// The last slot of the learned log, a readable or a faulty record, or
+    /// `None` when it holds no record.
     fn learned_last(&self) -> Option<Slot>;
 
     /// The learned records whose value a boot scan found lost: the replica

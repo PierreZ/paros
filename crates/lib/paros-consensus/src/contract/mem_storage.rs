@@ -254,7 +254,8 @@ impl Storage for MemStorage {
         self.learned_first
     }
     fn learned_last(&self) -> Option<Slot> {
-        self.learned.keys().next_back().copied()
+        let readable = self.learned.keys().next_back().copied();
+        readable.max(self.learned_faulty.iter().max().copied())
     }
     fn learned_faulty(&self) -> Vec<Slot> {
         self.learned_faulty.clone()

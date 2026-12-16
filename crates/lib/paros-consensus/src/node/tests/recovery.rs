@@ -868,3 +868,25 @@ fn a_boot_learns_again_the_records_above_its_chosen_index() {
     assert_eq!(m.replica().chosen_index(), Some(Slot(2)));
     assert_eq!(m.replica().journal(), nodes[0].replica().journal());
 }
+
+/// A slot learned out of order, above a gap, is known chosen at boot too:
+/// a faulty vote of that slot heals from its learned record, though the walk
+/// has not passed it yet.
+#[test]
+fn a_faulty_vote_above_a_gap_heals_at_boot() {
+    let nodes = cluster_with_three_chosen();
+    let mut storage = MemStorage::from_node(&nodes[1]);
+    storage.hard_state.chosen_index = Some(Slot(0));
+    storage.learned.remove(&Slot(1));
+    storage.rot(Slot(2));
+    let n = ColocatedNode::new(&storage, Limits::DEFAULT);
+    assert_eq!(n.replica().chosen_index(), Some(Slot(0)), "slot 1 is a gap");
+    assert!(
+        n.acceptor().faulty().is_empty(),
+        "the vote of slot 2 healed"
+    );
+    assert_eq!(
+        n.acceptor().record(Slot(2)),
+        nodes[1].acceptor().record(Slot(2))
+    );
+}

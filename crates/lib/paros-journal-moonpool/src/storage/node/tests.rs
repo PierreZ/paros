@@ -530,3 +530,51 @@ fn the_beats_repair_a_store_that_takes_no_write() {
         assert_eq!(gap(), 0, "the scrub of the beat repairs the gap");
     });
 }
+
+/// A raised floor of the replica clears the learned keys below it only once
+/// the metainfo that raised it is durable: a batch may land without its
+/// metainfo. Until then the keys stay in the journal, a load never reads
+/// them, and the scrub of an idle store clears them before it reads, so a
+/// rot there is no damage of the store.
+#[test]
+fn learned_keys_below_a_durable_floor_are_cleared_before_a_scrub() {
+    let dir = Dir::new("node-learned-below-floor");
+    run(async {
+        let mut store = formatted(&dir, JournalConfig::small()).await;
+        store.load().await.expect("load");
+        let first = vec![
+            WriteOp::Acceptor(AcceptorWrite::SetPromise(ballot(1, 2))),
+            accept(0, ballot(1, 2), write(0, b"the vote")),
+            learn(0, ballot(1, 2), write(0, b"rotten-below-the-floor")),
+            WriteOp::SetChosenIndex(Slot(0)),
+        ];
+        let floor = vec![WriteOp::Truncate {
+            first: Slot(1),
+            sealed: JournalState::default(),
+        }];
+        store.persist(&first).await.expect("persist");
+        store.persist(&floor).await.expect("persist");
+        drop(store);
+        let mut store = NodeStore::new(
+            TokioStorageProvider::new(),
+            dir.path(),
+            ID,
+            JournalConfig::small(),
+        );
+        let image = store.load().await.expect("load").expect("a mark");
+        assert_eq!(image.learned_first(), Slot(1));
+        // The key below the floor rots while the idle store runs.
+        damage(&dir, b"rotten-below-the-floor");
+        for _ in 0..crate::storage::SCRUB_EVERY {
+            store
+                .scrub()
+                .await
+                .expect("a beat clears the keys below the floor");
+        }
+        let image = store.load().await.expect("load").expect("a mark");
+        let mut reference = MemStorage::new(config());
+        reference.apply(&first);
+        reference.apply(&floor);
+        same_as(&image, &reference);
+    });
+}

@@ -13,8 +13,8 @@ a measure in the core and a refusal in the driver. The measure is in the tree
 - The replica keeps no chosen map. It holds the set of chosen slots and reads each chosen
   command through the port `replica::ChosenLog`, from its learned log (`replica/learned.rs`).
 
-Since #1791 (C5 code) a `ColocatedNode` keeps its learned log apart from the acceptor's records,
-so a node holds each retained command two times in memory: a vote and a learned record. The memory still grows with the log:
+A `ColocatedNode` keeps its learned log apart from the acceptor's records (#1791), so a node
+holds each retained command two times in memory: a vote and a learned record. The memory still grows with the log:
 every record from the compaction floor (`Acceptor::first_slot`) to the highest accepted slot
 stays in memory until a `Truncate` raises the floor. Nothing bounds it.
 

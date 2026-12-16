@@ -39,6 +39,30 @@ pub enum AcceptorWrite<V> {
     },
 }
 
+/// The order a relaxed write needs: it may be lost only as a suffix, so a
+/// learned record comes before every chosen index that covers it, and a lost
+/// suffix never leaves a durable chosen index above a missing record. One
+/// pass, with the highest chosen index written so far.
+///
+/// # Panics
+///
+/// If a [`WriteOp::Learned`] comes after a [`WriteOp::SetChosenIndex`] at or
+/// above its slot: a programmer error of the core.
+pub(crate) fn assert_learns_before_chosen_index(writes: &[WriteOp]) {
+    let mut chosen: Option<Slot> = None;
+    for op in writes {
+        match op {
+            WriteOp::SetChosenIndex(index) => chosen = chosen.max(Some(*index)),
+            WriteOp::Learned { slot, .. } => assert!(
+                chosen.is_none_or(|index| index < *slot),
+                "a learned record comes before the chosen index that covers it \
+                 (slot {slot}, chosen index {chosen:?})"
+            ),
+            _ => {}
+        }
+    }
+}
+
 /// A single semantic durable write the driver must apply to stable storage,
 /// **in order**, before sending the batch's messages. The writes of one
 /// batch ([`crate::Ready::writes`], [`crate::replica_node::ReplicaReady::writes`])

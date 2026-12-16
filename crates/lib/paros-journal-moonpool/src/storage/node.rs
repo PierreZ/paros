@@ -449,11 +449,37 @@ impl<P: LocalStorageProvider> Storage for NodeStore<P> {
         if !self.beats.is_multiple_of(SCRUB_EVERY) {
             return Ok(());
         }
-        let Some((journal, _)) = &mut self.open else {
+        let Some((journal, meta)) = &mut self.open else {
             return Ok(());
         };
+        // The learned keys below the durable floor are dead before the scrub
+        // reads the journal: a load never reads them, so their damage is
+        // none of the store's (an idle store writes no batch that clears
+        // them).
+        let floor = meta.learned_first;
+        let mut cleared = Ok(());
+        if floor > self.cleared {
+            let mut batch = Batch::new();
+            batch.clear(
+                learned_key(self.cleared)..learned_key(floor),
+                meta.hard.max_promised_ballot.round,
+            );
+            // The metainfo witnesses the batch, as in `persist`.
+            batch.set_meta(meta.encode()?);
+            cleared = journal
+                .commit(batch)
+                .await
+                .map_err(|failed| commit_failed("a clear of a node did not commit", failed));
+            if cleared.is_ok() {
+                self.cleared = floor;
+            }
+        }
         // A merge removes the damage that the scrub cannot repair.
-        let scrubbed = match scrub(journal).await {
+        let scrubbed = match cleared {
+            Ok(()) => scrub(journal).await,
+            failed => failed,
+        };
+        let scrubbed = match scrubbed {
             Ok(()) => merge(journal).await,
             failed => failed,
         };

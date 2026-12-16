@@ -738,3 +738,26 @@ fn a_late_accept_below_a_learned_ballot_is_refused() {
         "the late Accept leaves the record of the chosen command"
     );
 }
+
+/// The acceptor floor follows the fold of the node's own replica, so a
+/// store whose acceptor floor passed its learned floor fails the boot.
+#[test]
+#[should_panic(expected = "the acceptor floor never passes the learned floor")]
+fn an_acceptor_floor_above_the_learned_floor_fails_the_invariants() {
+    let nodes = cluster_with_three_chosen();
+    let mut storage = MemStorage::from_node(&nodes[1]);
+    storage.first_slot = Slot(2);
+    storage.accepted.retain(|slot, _| *slot >= Slot(2));
+    let _ = ColocatedNode::new(&storage, Limits::DEFAULT);
+}
+
+/// A vote of the chosen prefix that the disk lost in silence (no faulty
+/// identity either) fails the boot: the GC fence counts those votes.
+#[test]
+#[should_panic(expected = "every retained slot below the chosen prefix has a durable vote")]
+fn a_silent_hole_in_the_votes_of_the_chosen_prefix_refuses_to_boot() {
+    let nodes = cluster_with_three_chosen();
+    let mut storage = MemStorage::from_node(&nodes[1]);
+    storage.accepted.remove(&Slot(1));
+    let _ = ColocatedNode::new(&storage, Limits::DEFAULT);
+}

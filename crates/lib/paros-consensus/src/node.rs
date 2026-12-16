@@ -473,8 +473,7 @@ pub struct ColocatedNode {
     /// Leader-only, volatile, `None` on plain Multi-Paxos.
     gc: Option<Collector>,
     /// The round every later campaign opens strictly above, raised by a
-    /// `Stale` matchmaking refusal to the refuser's highest registered round,
-    /// and by a slot learned chosen above this node's ballot to its round.
+    /// `Stale` matchmaking refusal to the refuser's highest registered round.
     /// Volatile: a restart starts from the durable promise again. Without it
     /// a candidate refused at round `r` re-registers at `r + 1`, is refused
     /// again by the same higher registration, and leapfrogs one round per

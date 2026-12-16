@@ -1,4 +1,4 @@
-use super::{AcceptorWrite, MustSync, WriteOp};
+use super::{AcceptorWrite, MustSync, WriteOp, assert_learns_before_chosen_index};
 use crate::journal::{Command, Entry, LeaderUuid, Seq};
 use crate::types::{Ballot, NodeId, Slot, Value};
 
@@ -83,4 +83,20 @@ fn one_synced_op_makes_the_batch_synced() {
         assert_eq!(MustSync::for_batch(&first), MustSync::Sync);
         assert_eq!(MustSync::for_batch(&last), MustSync::Sync);
     }
+}
+
+#[test]
+fn a_learn_before_its_chosen_index_passes_the_order_check() {
+    assert_learns_before_chosen_index(&[
+        learned(3),
+        WriteOp::SetChosenIndex(Slot(3)),
+        learned(5),
+        WriteOp::SetChosenIndex(Slot(4)),
+    ]);
+}
+
+#[test]
+#[should_panic(expected = "a learned record comes before the chosen index that covers it")]
+fn a_learn_after_the_chosen_index_that_covers_it_fails_the_order_check() {
+    assert_learns_before_chosen_index(&[WriteOp::SetChosenIndex(Slot(3)), learned(3)]);
 }
