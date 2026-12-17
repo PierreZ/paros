@@ -637,6 +637,10 @@ fn a_boot_with_unbatchers_sends_the_results_to_them_in_turn() {
     }
     assert_eq!(
         unbatchers,
-        [Some(UnbatcherId(0)), Some(UnbatcherId(1)), Some(UnbatcherId(0))]
+        [
+            Some(UnbatcherId(0)),
+            Some(UnbatcherId(1)),
+            Some(UnbatcherId(0))
+        ]
     );
 }

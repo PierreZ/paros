@@ -304,6 +304,43 @@ pub struct ParosJournal {
 }
 
 impl ParosJournal {
+    /// Runs the stateless `task`: a journal controller, a batcher or an
+    /// unbatcher. None keeps anything: a crash of its process loses only
+    /// what it holds, the handles send their requests again, and a
+    /// controller learns the journal again from the feedback of its tasks.
+    async fn stateless<N: paros_journal::ports::Network>(
+        self,
+        ctx: &SimContext,
+        config: &JournalConfig,
+        task: &Task,
+        topology: &Topology,
+        network: N,
+        recorder: &Recorder,
+    ) -> Result<(), TaskError> {
+        let clock = MoonpoolClock(ctx.time().clone());
+        if task.role == CONTROLLER {
+            // The controller runs each handover, so a planted break of a
+            // handover lives in its network.
+            let network = Ordered {
+                inner: Planted {
+                    inner: network,
+                    planted: self.planted,
+                    one_host: None,
+                },
+            };
+            // The controller holds the reconfigurer of the matchmaker set:
+            // its future lives on the heap.
+            return Box::pin(controller(ctx, config, task, &network, clock, self.level)).await;
+        }
+        let index = stateless_index(topology, task);
+        let network = RecordedNetwork::new(network, recorder.clone(), Arc::new(|| {}));
+        if task.role == BATCHER {
+            run_batcher(config, index, network, clock).await
+        } else {
+            run_unbatcher(config, index, network).await
+        }
+    }
+
     /// The network of a node, as the run sees it: the planted break of a
     /// change, the check that every configuration in force is declared,
     /// and the recorder of its promises, votes and reports.
@@ -938,31 +975,9 @@ impl Tasks for ParosJournal {
         let blank = blank && !self.rebook_wiped;
         let (driver, network) = runtime(ctx, &config, &task.address, &task_address(task)).await?;
         let clock = MoonpoolClock(ctx.time().clone());
-        let ran = if task.role == BATCHER || task.role == UNBATCHER {
-            // A batcher and an unbatcher keep nothing: a crash of their
-            // process loses only what they hold, and the handles send their
-            // requests again.
-            let index = stateless_index(topology, task);
-            let network = RecordedNetwork::new(network, recorder.clone(), Arc::new(|| {}));
-            if task.role == BATCHER {
-                beside(driver, run_batcher(&config, index, network, clock)).await
-            } else {
-                beside(driver, run_unbatcher(&config, index, network)).await
-            }
-        } else if task.role == CONTROLLER {
-            // The controller runs each handover, so a planted break of a
-            // handover lives in its network.
-            let network = Ordered {
-                inner: Planted {
-                    inner: network,
-                    planted: self.planted,
-                    one_host: None,
-                },
-            };
-            // The controller holds the reconfigurer of the matchmaker set:
-            // its future lives on the heap.
-            let controller = Box::pin(controller(ctx, &config, task, &network, clock, self.level));
-            beside(driver, controller).await
+        let ran = if [CONTROLLER, BATCHER, UNBATCHER].contains(&task.role) {
+            let stateless = self.stateless(ctx, &config, task, topology, network, &recorder);
+            beside(driver, stateless).await
         } else if matchmaker {
             let inner = disks.matchmaker(ctx, task.id);
             let storage = RecordedMatchmakerStorage::new(inner.await.map_err(disk)?, &recorder);

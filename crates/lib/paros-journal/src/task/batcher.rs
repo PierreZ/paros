@@ -380,12 +380,12 @@ mod tests {
         now(lane.beat(&network, BEAT));
         network.take();
         // Node 3 got no batch of this batcher: its refusal is late noise.
-        let late = Packet::NotLeader {
+        let noise = Packet::NotLeader {
             from: NodeId(3),
             hint: Some(NodeId(2)),
             requests: vec![request(1)],
         };
-        now(lane.take(&network, late, BEAT));
+        now(lane.take(&network, noise, BEAT));
         assert_eq!(lane.leader, NodeId(1));
         now(lane.beat(&network, BEAT * 2));
         assert_eq!(network.take(), []);

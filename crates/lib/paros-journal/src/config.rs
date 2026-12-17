@@ -137,9 +137,8 @@ pub struct Tunables {
     /// asks every task for its feedback and evaluates its rules once.
     /// Floor: above zero.
     pub controller_tick: Duration,
-    /// The most records one write carries. A node refuses a larger write
-    /// ([`ClientAnswer::TooLarge`](crate::wire::ClientAnswer::TooLarge)),
-    /// and a read page carries at most this many records. Floor: above
+    /// The most records one write carries. A node drops a batch whose
+    /// writes carry more ([`Tunables::fits_batch`]), and a read page carries at most this many records. Floor: above
     /// zero.
     ///
     /// With [`Tunables::write_bytes`], it bounds every packet of the
