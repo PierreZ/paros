@@ -5,9 +5,9 @@
 //! survives a crash — so the stage never blanks a node out and the player can
 //! see what a restart is about to read back.
 
-use paros_consensus::NodeId;
 use paros_consensus::matchmaker::ReconfigurerPhase;
 use paros_consensus::membership::QuorumSystem;
+use paros_consensus::{NodeId, Slot};
 
 use crate::paxos::view::{
     AttemptView, ChosenView, ClientView, ElectionView, GapView, GcView, GridCellView,
@@ -52,11 +52,10 @@ impl World {
             leader: None,
             promised: Some(show_ballot(disk.hard_state().max_promised_ballot)),
             accepted: disk
-                .records()
-                .iter()
+                .log()
                 .map(|(slot, (ballot, command))| {
-                    let chosen = disk.hard_state().chosen_index.is_some_and(|ci| *slot <= ci);
-                    SlotView::accepted(*slot, *ballot, command, chosen, disk.has_applied(*slot))
+                    let chosen = disk.hard_state().chosen_index.is_some_and(|ci| slot <= ci);
+                    SlotView::accepted(slot, *ballot, command, chosen, disk.has_applied(slot))
                 })
                 .collect(),
             chosen_index: disk.hard_state().chosen_index.map(|s| s.0),
@@ -99,18 +98,36 @@ impl World {
         let Some(node) = self.nodes[index].as_ref() else {
             return self.crashed_node_view(index, wiped);
         };
-        let accepted = node
+        // The node's log: at each slot its newest record, the acceptor's
+        // vote or, where the replica knows the slot chosen, the learned
+        // record if its ballot is higher. A vote at or above the ballot of
+        // the decision holds the chosen value (P2c); a vote below it can
+        // hold another, and the learned record replaces it in the view.
+        let slots: std::collections::BTreeSet<Slot> = node
             .acceptor()
             .records()
-            .iter()
-            .map(|(slot, (ballot, command))| {
-                SlotView::accepted(
-                    *slot,
-                    *ballot,
+            .keys()
+            .chain(node.replica().chosen().iter())
+            .copied()
+            .collect();
+        let accepted = slots
+            .into_iter()
+            .filter_map(|slot| {
+                let chosen = node.replica().is_chosen(slot);
+                let vote = node.acceptor().record(slot).map(|(at, c)| (*at, c));
+                let learned = node.learned_record(slot).filter(|_| chosen);
+                let (ballot, command) = match (vote, learned) {
+                    (Some(vote), Some(learned)) if vote.0 >= learned.0 => vote,
+                    (_, Some(learned)) => learned,
+                    (vote, None) => vote?,
+                };
+                Some(SlotView::accepted(
+                    slot,
+                    ballot,
                     command,
-                    node.replica().is_chosen(*slot),
-                    disk.has_applied(*slot),
-                )
+                    chosen,
+                    disk.has_applied(slot),
+                ))
             })
             .collect();
         let timeout = node.election_timeout();

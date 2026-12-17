@@ -6,6 +6,9 @@ use super::{
     HeldReads, Limits, MatchmakerId, NodeId, NodeRole, Proposer, ProxyId, ReadBasis, Replica, Seq,
     Slot, StoredConfig,
 };
+use crate::replica::ChosenLog;
+#[cfg(test)]
+use crate::replica::learned::LearnedLog;
 
 impl ColocatedNode {
     /// The slots this leader currently holds **delegated** to a proxy, with
@@ -165,19 +168,26 @@ impl ColocatedNode {
         &self.acceptor
     }
 
-    /// The bytes of the records this node's acceptor holds in memory, from
-    /// the compaction floor up ([`Acceptor::retained_bytes`]): the node's one
-    /// copy of the retained log. A driver reads it to bound that memory:
+    /// The bytes of the records this node holds in memory: the votes of its
+    /// acceptor from the acceptor floor up ([`Acceptor::retained_bytes`]),
+    /// and the learned log of its replica from the replica's floor up. A
+    /// driver reads it to bound that memory:
     /// above a limit of its own, it refuses a client before it calls
     /// `propose`, and a `Truncate` brings the sum down (#1153 (retained log
     /// memory)). The core sets no limit and refuses nothing for it.
     #[must_use]
     pub fn retained_bytes(&self) -> u64 {
-        self.acceptor.retained_bytes()
+        self.acceptor.retained_bytes() + self.learned.retained_bytes()
+    }
+
+    /// The node's replica's learned log, for the crate's own checks.
+    #[cfg(test)]
+    pub(crate) fn learned(&self) -> &LearnedLog {
+        &self.learned
     }
 
     /// Every slot this node knows chosen (contiguous or not) with its
-    /// command, in slot order, read from the acceptor's records: what a
+    /// command, in slot order, read from the learned log: what a
     /// driver or an oracle observes of the chosen log.
     ///
     /// # Panics
@@ -188,22 +198,30 @@ impl ColocatedNode {
         self.replica.chosen().iter().map(|slot| {
             let command = self
                 .replica
-                .chosen_at(&self.acceptor, *slot)
+                .chosen_at(&self.learned, *slot)
                 .expect("a slot known chosen is read from its record");
             (*slot, command)
         })
     }
 
     /// The command chosen at `slot`, if this node knows it chosen and holds
-    /// it: read from the acceptor's record, the node's one copy of the
-    /// retained log (`Replica::chosen_at` over the acceptor).
+    /// it: read from the replica's learned log (`Replica::chosen_at`).
     ///
     /// # Panics
     ///
     /// If a slot known chosen has no retained record: a programmer error.
     #[must_use]
     pub fn chosen_at(&self, slot: Slot) -> Option<&Command> {
-        self.replica.chosen_at(&self.acceptor, slot)
+        self.replica.chosen_at(&self.learned, slot)
+    }
+
+    /// The learned record at `slot`, if the replica holds one: the ballot
+    /// the slot was learned at and its command. Apart from the acceptor's
+    /// vote at `slot` ([`Acceptor::record`](crate::acceptor::Acceptor::record)),
+    /// which can hold another value at a lower ballot.
+    #[must_use]
+    pub fn learned_record(&self, slot: Slot) -> Option<(Ballot, &Command)> {
+        self.learned.record(slot)
     }
 
     /// The node's **replica** role: the chosen log, the contiguous apply
@@ -222,7 +240,7 @@ impl ColocatedNode {
     /// If the journal fold's index points at a write it does not hold: a programmer error.
     #[must_use]
     pub fn read_log(&self, from: Seq, limit: usize, max_bytes: usize) -> crate::replica::LogRead {
-        self.replica.read(&self.acceptor, from, limit, max_bytes)
+        self.replica.read(&self.learned, from, limit, max_bytes)
     }
 
     /// The node's **proposer** role: the open Phase 1, the CTRL repair

@@ -1,6 +1,5 @@
 use super::*;
 use crate::contract::write::WriteOp;
-use crate::journal::state::JournalState;
 use crate::journal::{Command, Entry, LeaderUuid, Seq};
 use crate::types::{NodeId, Value};
 
@@ -54,12 +53,12 @@ fn the_vote_watermark_is_the_highest_slot_voted_and_survives_truncation() {
     acceptor.record_accepted(Slot(1), ballot(1), command(1), &mut writes);
     assert_eq!(acceptor.vote_watermark(), Some(Slot(3)));
     // Truncating past every record: the floor stands in for the votes.
-    acceptor.truncate(Slot(4), JournalState::default(), &mut writes);
+    acceptor.raise_floor(Slot(4), &mut writes);
     assert!(acceptor.records().is_empty());
     assert_eq!(acceptor.vote_watermark(), Some(Slot(3)));
     // Truncating to a floor above the old watermark raises it: every
     // slot below the floor was chosen, hence voted.
-    acceptor.truncate(Slot(6), JournalState::default(), &mut writes);
+    acceptor.raise_floor(Slot(6), &mut writes);
     assert_eq!(acceptor.vote_watermark(), Some(Slot(5)));
     // A faulty entry — identity known, value lost — was voted too.
     let mut faulty = BTreeMap::new();
@@ -70,8 +69,7 @@ fn the_vote_watermark_is_the_highest_slot_voted_and_survives_truncation() {
 
 /// The role classification `write.rs` states: every durable change an
 /// acceptor makes is emitted by the acceptor itself, and every op it
-/// emits needs an fsync. `truncate` and `install` used to change the
-/// floor and emit nothing, leaving the wiring to remember the write.
+/// emits needs an fsync.
 #[test]
 fn every_acceptor_mutation_emits_its_own_fsynced_write() {
     let mut acceptor = Acceptor::new(Ballot::zero(), BTreeMap::new(), Slot(0), BTreeMap::new());
@@ -79,26 +77,22 @@ fn every_acceptor_mutation_emits_its_own_fsynced_write() {
     acceptor.set_promise(ballot(1), &mut writes);
     acceptor.record_accepted(Slot(0), ballot(1), command(0), &mut writes);
     acceptor.record_accepted(Slot(1), ballot(1), command(1), &mut writes);
-    acceptor.truncate(Slot(1), JournalState::default(), &mut writes);
+    acceptor.raise_floor(Slot(1), &mut writes);
     assert_eq!(acceptor.first_slot(), Slot(1));
     assert!(
-        matches!(writes.last(), Some(WriteOp::Truncate { first, .. }) if *first == Slot(1)),
-        "the truncation is durable"
+        matches!(
+            writes.last(),
+            Some(WriteOp::AcceptorFloor(first)) if *first == Slot(1)
+        ),
+        "the floor raise is durable"
     );
-    acceptor.trim_to(Slot(5), JournalState::default(), &mut writes);
+    acceptor.raise_floor(Slot(5), &mut writes);
     assert_eq!(acceptor.first_slot(), Slot(5));
     assert!(acceptor.records().is_empty(), "the dropped prefix is gone");
     assert_eq!(
         acceptor.promised(),
         ballot(1),
-        "a trim-point jump never moves the promise"
-    );
-    assert!(
-        matches!(
-            writes.last(),
-            Some(WriteOp::TrimmedTo { point, .. }) if *point == Slot(5)
-        ),
-        "the jump is durable"
+        "a floor raise never moves the promise"
     );
     assert!(
         writes.iter().all(WriteOp::needs_sync),
@@ -432,19 +426,19 @@ fn the_retained_bytes_follow_every_record_written_and_dropped() {
         12,
         "a control command weighs nothing"
     );
-    acceptor.truncate(Slot(1), JournalState::default(), &mut writes);
+    acceptor.raise_floor(Slot(1), &mut writes);
     assert_eq!(
         acceptor.retained_bytes(),
         9,
-        "a truncation drops the bytes below the floor"
+        "a floor raise drops the bytes below the floor"
     );
-    acceptor.trim_to(Slot(3), JournalState::default(), &mut writes);
+    acceptor.raise_floor(Slot(3), &mut writes);
     assert_eq!(
         acceptor.retained_bytes(),
         0,
-        "a trim-point jump drops the bytes below its point"
+        "a floor raise drops the bytes below its slot"
     );
-    acceptor.trim_to(Slot(4), JournalState::default(), &mut writes);
+    acceptor.raise_floor(Slot(4), &mut writes);
     assert!(acceptor.records().is_empty());
     assert_eq!(acceptor.retained_bytes(), 0, "no record, no byte");
 }

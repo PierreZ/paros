@@ -262,14 +262,19 @@ fn fault(
             node: id,
             upto,
             led,
+            lost,
         } => {
             sizes.restarts += 1;
+            for s in lost {
+                sizes.bound(Slot(s.0 + 1));
+            }
             (
                 "restart",
                 vec![
                     ("node", node(*id)),
                     ("upto", slot(*upto)),
                     ("led", bal(led.unwrap_or_else(Ballot::zero))),
+                    ("lost", Value::Set(lost.iter().map(|s| slot(*s)).collect())),
                 ],
             )
         }
@@ -523,6 +528,10 @@ fn faults(
                     ("bal", bal(*ballot)),
                 ],
             )
+        }
+        ClusterEvent::RotLearned { node: id, slot: s } => {
+            sizes.bound(Slot(s.0 + 1));
+            ("rotlearned", vec![("node", node(*id)), ("slot", slot(*s))])
         }
         _ => return None,
     })

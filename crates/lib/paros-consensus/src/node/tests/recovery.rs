@@ -18,13 +18,16 @@ fn keep_slot3_undecided(to: NodeId, m: &Message, isolate_node2: bool) -> bool {
 }
 
 /// Build a 3-node cluster with slots 0..=2 chosen everywhere, then reboot
-/// `victim` with the accepted records in `rotted` classified faulty (value
+/// `victim` with the votes and learned records in `rotted` classified faulty (value
 /// lost, identity kept).
 fn rebooted_with_rot(rotted: &[u64]) -> ColocatedNode {
     let nodes = cluster_with_three_chosen();
     let mut storage = MemStorage::from_node(&nodes[1]);
     for &slot in rotted {
+        // Both copies of the slot rot: a readable learned record heals the
+        // vote at boot.
         storage.rot(Slot(slot));
+        storage.rot_learned(Slot(slot));
     }
     ColocatedNode::new(&storage, Limits::DEFAULT)
 }
@@ -271,7 +274,7 @@ fn recovery_timeout_steps_the_leader_down() {
 fn faulty_chosen_slot_heals_via_catchup() {
     let nodes = cluster_with_three_chosen();
     let mut storage = MemStorage::from_node(&nodes[1]);
-    storage.rot(Slot(1));
+    storage.rot_learned(Slot(1));
     let mut n = ColocatedNode::new(&storage, Limits::DEFAULT);
     // The fold stops at the rotted slot: it is chosen, its value is not
     // here, and folding past it would judge slot 2 against the wrong state.
@@ -300,7 +303,7 @@ fn faulty_chosen_slot_heals_via_catchup() {
     let mut entries = BTreeMap::new();
     for s in 1..=2u64 {
         let (b, c) = nodes[0]
-            .acceptor()
+            .learned()
             .records()
             .get(&Slot(s))
             .cloned()
@@ -312,7 +315,7 @@ fn faulty_chosen_slot_heals_via_catchup() {
         entries,
     });
     assert!(
-        n.acceptor().faulty().is_empty(),
+        n.learned().faulty().is_empty(),
         "the faulty record was healed"
     );
     assert_eq!(n.replica().fold_hole(), None, "the fold runs to the end");
@@ -330,10 +333,10 @@ fn a_fresh_leader_heals_a_faulty_chosen_slot_from_its_promises() {
     let mut nodes = cluster_with_three_chosen();
     let expected = nodes[0].replica().journal();
     let mut storage = MemStorage::from_node(&nodes[1]);
-    storage.rot(Slot(1));
+    storage.rot_learned(Slot(1));
     nodes[1] = ColocatedNode::new(&storage, Limits::DEFAULT);
     assert_eq!(nodes[1].replica().fold_hole(), Some(Slot(1)));
-    assert_eq!(nodes[1].acceptor().faulty().len(), 1);
+    assert_eq!(nodes[1].learned().faulty().len(), 1);
 
     campaign(&mut nodes[1]);
     let q = drain(&mut nodes[1]);
@@ -361,12 +364,12 @@ fn a_fresh_leader_heals_a_faulty_chosen_slot_from_its_promises() {
 fn a_faulty_chosen_record_holds_the_walk_until_the_fold_heals() {
     let nodes = cluster_with_three_chosen();
     let mut storage = MemStorage::from_node(&nodes[1]);
-    storage.rot(Slot(1));
+    storage.rot_learned(Slot(1));
     let mut n = ColocatedNode::new(&storage, Limits::DEFAULT);
     let _ = drain(&mut n);
     let record = |s: u64| {
         nodes[0]
-            .acceptor()
+            .learned()
             .records()
             .get(&Slot(s))
             .cloned()
@@ -393,7 +396,7 @@ fn a_faulty_chosen_record_holds_the_walk_until_the_fold_heals() {
         from: NodeId(0),
         entries: BTreeMap::from([(Slot(1), record(1))]),
     });
-    assert!(n.acceptor().faulty().is_empty(), "the record healed");
+    assert!(n.learned().faulty().is_empty(), "the record healed");
     assert_eq!(n.replica().chosen_index(), Some(Slot(3)));
     assert_eq!(n.replica().folded(), Slot(4));
     let (_, committed) = drain_with(&mut n, |r| {
@@ -415,7 +418,7 @@ fn a_faulty_chosen_record_holds_the_walk_until_the_fold_heals() {
 fn serve_catchup_stops_at_the_servers_own_faulty_hole() {
     let nodes = cluster_with_three_chosen();
     let mut storage = MemStorage::from_node(&nodes[1]);
-    storage.rot(Slot(1));
+    storage.rot_learned(Slot(1));
     let mut n = ColocatedNode::new(&storage, Limits::DEFAULT);
     n.step(Message::CatchUpRequest {
         from: NodeId(2),
@@ -441,9 +444,9 @@ fn serve_catchup_stops_at_the_servers_own_faulty_hole() {
 fn a_trim_point_jump_drops_a_faulty_record_below_it() {
     let nodes = cluster_with_three_chosen();
     let mut storage = MemStorage::from_node(&nodes[1]);
-    storage.rot(Slot(1));
+    storage.rot_learned(Slot(1));
     let mut n = ColocatedNode::new(&storage, Limits::DEFAULT);
-    assert!(!n.acceptor().faulty().is_empty());
+    assert!(!n.learned().faulty().is_empty());
     let chosen = n.hard_state().chosen_index;
 
     // A trim point is taken only as the answer to an open request: the node
@@ -460,9 +463,10 @@ fn a_trim_point_jump_drops_a_faulty_record_below_it() {
         state: crate::journal::JournalState::default(),
     });
     assert!(
-        n.acceptor().faulty().is_empty(),
+        n.learned().faulty().is_empty(),
         "the rotted copy went with the prefix"
     );
+    assert_eq!(n.learned().floor(), Slot(2));
     assert_eq!(n.acceptor().first_slot(), Slot(2));
     assert_eq!(
         n.hard_state().chosen_index,
@@ -786,4 +790,133 @@ fn a_leadership_a_higher_ballot_passed_decides_no_repair() {
             .any(|(_, m)| matches!(m, Message::Accept { slot: Slot(0), .. })),
         "a passed leadership sends no repair Accept"
     );
+}
+
+/// A faulty vote inside the learned prefix is no hole of the chosen log:
+/// the replica reads the slot from its learned record, so the fold runs on
+/// and no catch-up is pulled. The boot writes the vote again from that
+/// record, at the ballot the disk kept.
+#[test]
+fn a_faulty_vote_inside_the_learned_prefix_heals_at_boot() {
+    let nodes = cluster_with_three_chosen();
+    let mut storage = MemStorage::from_node(&nodes[1]);
+    let lost = storage.rot(Slot(1));
+    let mut n = ColocatedNode::new(&storage, Limits::DEFAULT);
+    assert!(n.acceptor().faulty().is_empty(), "the vote healed");
+    assert_eq!(
+        n.acceptor().record(Slot(1)),
+        nodes[1].acceptor().record(Slot(1)),
+        "the healed vote is the vote the disk lost"
+    );
+    assert_eq!(n.acceptor().record(Slot(1)).map(|(b, _)| *b), Some(lost));
+    assert_eq!(n.replica().fold_hole(), None, "the fold runs to the end");
+    assert_eq!(n.replica().folded(), Slot(3));
+    assert_eq!(n.replica().journal(), nodes[0].replica().journal());
+    let writes = n.ready().writes().to_vec();
+    assert!(
+        writes.iter().any(|op| matches!(
+            op,
+            WriteOp::Acceptor(AcceptorWrite::AppendAccepted { slot: Slot(1), .. })
+        )),
+        "the boot writes the vote again"
+    );
+}
+
+/// A learn is a relaxed write, and the chosen index after it too. A crash
+/// that keeps the learned records and loses the chosen index boots a node
+/// that learns those records again: its walk passes them, and the first
+/// batch writes the chosen index back and no learned record. A crash that
+/// loses a learned suffix with the chosen index over it boots a node that
+/// lacks the slot until a later learn brings it.
+#[test]
+fn a_boot_learns_again_the_records_above_its_chosen_index() {
+    let nodes = cluster_with_three_chosen();
+    let mut kept = MemStorage::from_node(&nodes[1]);
+    kept.hard_state.chosen_index = Some(Slot(0));
+    let mut n = ColocatedNode::new(&kept, Limits::DEFAULT);
+    assert_eq!(n.replica().chosen_index(), Some(Slot(2)));
+    assert_eq!(n.replica().folded(), Slot(3));
+    assert_eq!(n.replica().journal(), nodes[0].replica().journal());
+    let writes = n.ready().writes().to_vec();
+    assert!(
+        writes.contains(&WriteOp::SetChosenIndex(Slot(2))),
+        "the first batch writes the chosen index back"
+    );
+    assert!(
+        !writes
+            .iter()
+            .any(|op| matches!(op, WriteOp::Learned { .. })),
+        "a record read back is not written again"
+    );
+
+    let mut lost = MemStorage::from_node(&nodes[1]);
+    lost.hard_state.chosen_index = Some(Slot(1));
+    lost.learned.remove(&Slot(2));
+    let mut m = ColocatedNode::new(&lost, Limits::DEFAULT);
+    assert_eq!(m.replica().chosen_index(), Some(Slot(1)));
+    assert!(!m.replica().is_chosen(Slot(2)));
+    let (ballot, command) = nodes[0]
+        .learned()
+        .records()
+        .get(&Slot(2))
+        .cloned()
+        .expect("chosen");
+    m.step(Message::CatchUpResponse {
+        from: NodeId(0),
+        entries: BTreeMap::from([(Slot(2), (ballot, command))]),
+    });
+    assert_eq!(m.replica().chosen_index(), Some(Slot(2)));
+    assert_eq!(m.replica().journal(), nodes[0].replica().journal());
+}
+
+/// A slot learned out of order, above a gap, is known chosen at boot too:
+/// a faulty vote of that slot heals from its learned record, though the walk
+/// has not passed it yet.
+#[test]
+fn a_faulty_vote_above_a_gap_heals_at_boot() {
+    let nodes = cluster_with_three_chosen();
+    let mut storage = MemStorage::from_node(&nodes[1]);
+    storage.hard_state.chosen_index = Some(Slot(0));
+    storage.learned.remove(&Slot(1));
+    storage.rot(Slot(2));
+    let n = ColocatedNode::new(&storage, Limits::DEFAULT);
+    assert_eq!(n.replica().chosen_index(), Some(Slot(0)), "slot 1 is a gap");
+    assert!(
+        n.acceptor().faulty().is_empty(),
+        "the vote of slot 2 healed"
+    );
+    assert_eq!(
+        n.acceptor().record(Slot(2)),
+        nodes[1].acceptor().record(Slot(2))
+    );
+}
+
+/// A faulty learned record above the durable chosen index is a record the
+/// crash may have lost: the boot treats the slot as not learned, and only a
+/// slot of the chosen prefix is a faulty hole.
+#[test]
+fn a_faulty_learned_record_above_the_chosen_index_is_not_learned() {
+    let nodes = cluster_with_three_chosen();
+    let mut storage = MemStorage::from_node(&nodes[1]);
+    storage.hard_state.chosen_index = Some(Slot(1));
+    storage.rot_learned(Slot(2));
+    let n = ColocatedNode::new(&storage, Limits::DEFAULT);
+    assert!(n.learned().faulty().is_empty(), "no hole above the prefix");
+    assert_eq!(n.replica().chosen_index(), Some(Slot(1)));
+    assert!(!n.replica().is_chosen(Slot(2)));
+    assert_eq!(n.replica().fold_hole(), None);
+}
+
+/// The view of the learned log: a chosen slot reads its learned record (the
+/// ballot that chose it and its command), apart from the vote.
+#[test]
+fn the_learned_record_of_a_chosen_slot_is_in_view() {
+    let nodes = cluster_with_three_chosen();
+    let (ballot, command) = nodes[1].learned_record(Slot(1)).expect("slot 1 is learned");
+    assert_eq!(
+        nodes[1].learned().records().get(&Slot(1)),
+        Some(&(ballot, command.clone()))
+    );
+    assert_eq!(nodes[1].chosen_at(Slot(1)), Some(command));
+    assert_eq!(nodes[1].learned_record(Slot(9)), None);
 }

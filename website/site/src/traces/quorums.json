@@ -39894,7 +39894,7 @@
           "says": "Node 4 gets the chosen slots that it did not have from Node 2.",
           "notes": [
             "Node 4 receives a catch-up from node 2 carrying 1 decided slot(s). Its applied prefix ends at nothing.",
-            "Slot 0 is chosen. 2 of the 5 acceptors voted for alpha at ballot 1.4. A Phase-2 quorum here is 3 of 5. This decision is final. No later ballot can decide this slot differently.",
+            "Slot 0 is chosen. 2 of the 5 acceptors voted for alpha at ballot 1.0. A Phase-2 quorum here is 3 of 5. This decision is final. No later ballot can decide this slot differently.",
             "Node 4 applies slot 0 = alpha. Its contiguous prefix now ends at slot 0."
           ],
           "fields": [
@@ -42721,7 +42721,7 @@
               {
                 "slot": 1,
                 "value": "bravo",
-                "state": "accepted"
+                "state": "chosen"
               }
             ],
             [
@@ -42842,7 +42842,7 @@
               {
                 "slot": 1,
                 "value": "bravo",
-                "state": "accepted"
+                "state": "chosen"
               }
             ],
             [
@@ -43037,7 +43037,7 @@
               {
                 "slot": 1,
                 "value": "bravo",
-                "state": "accepted"
+                "state": "chosen"
               }
             ],
             [
@@ -43222,7 +43222,7 @@
               {
                 "slot": 1,
                 "value": "bravo",
-                "state": "accepted"
+                "state": "chosen"
               }
             ],
             [
@@ -43400,7 +43400,7 @@
               {
                 "slot": 1,
                 "value": "bravo",
-                "state": "accepted"
+                "state": "chosen"
               }
             ],
             [
@@ -43581,7 +43581,7 @@
               {
                 "slot": 1,
                 "value": "bravo",
-                "state": "accepted"
+                "state": "chosen"
               }
             ],
             [
@@ -43757,7 +43757,7 @@
               {
                 "slot": 1,
                 "value": "bravo",
-                "state": "accepted"
+                "state": "chosen"
               }
             ],
             [
@@ -43922,7 +43922,7 @@
               {
                 "slot": 1,
                 "value": "bravo",
-                "state": "accepted"
+                "state": "chosen"
               }
             ],
             [
@@ -44079,7 +44079,7 @@
               {
                 "slot": 1,
                 "value": "bravo",
-                "state": "accepted"
+                "state": "chosen"
               }
             ],
             [
@@ -44228,7 +44228,7 @@
               {
                 "slot": 1,
                 "value": "bravo",
-                "state": "accepted"
+                "state": "chosen"
               }
             ],
             [
@@ -44388,7 +44388,7 @@
               {
                 "slot": 1,
                 "value": "bravo",
-                "state": "accepted"
+                "state": "chosen"
               }
             ],
             [
@@ -44544,7 +44544,7 @@
               {
                 "slot": 1,
                 "value": "bravo",
-                "state": "accepted"
+                "state": "chosen"
               }
             ],
             [
@@ -44712,7 +44712,7 @@
               {
                 "slot": 1,
                 "value": "bravo",
-                "state": "accepted"
+                "state": "chosen"
               }
             ],
             [
@@ -44869,7 +44869,7 @@
               {
                 "slot": 1,
                 "value": "bravo",
-                "state": "accepted"
+                "state": "chosen"
               }
             ],
             [
@@ -45019,7 +45019,7 @@
               {
                 "slot": 1,
                 "value": "bravo",
-                "state": "accepted"
+                "state": "chosen"
               }
             ],
             [
@@ -45172,7 +45172,7 @@
               {
                 "slot": 1,
                 "value": "bravo",
-                "state": "accepted"
+                "state": "chosen"
               },
               {
                 "slot": 2,
@@ -45337,7 +45337,7 @@
               {
                 "slot": 1,
                 "value": "bravo",
-                "state": "accepted"
+                "state": "chosen"
               },
               {
                 "slot": 2,
@@ -45495,7 +45495,7 @@
               {
                 "slot": 1,
                 "value": "bravo",
-                "state": "accepted"
+                "state": "chosen"
               },
               {
                 "slot": 2,
@@ -45666,7 +45666,7 @@
               {
                 "slot": 1,
                 "value": "bravo",
-                "state": "accepted"
+                "state": "chosen"
               },
               {
                 "slot": 2,
@@ -45829,7 +45829,7 @@
               {
                 "slot": 1,
                 "value": "bravo",
-                "state": "accepted"
+                "state": "chosen"
               },
               {
                 "slot": 2,
@@ -45986,7 +45986,7 @@
               {
                 "slot": 1,
                 "value": "bravo",
-                "state": "accepted"
+                "state": "chosen"
               },
               {
                 "slot": 2,
@@ -46066,8 +46066,7 @@
           "says": "Node 3 learns that slot 2 = charlie is chosen.",
           "notes": [
             "Node 3 receives a Commit: slot 2 is chosen as charlie at ballot 2.4. It held charlie at 2.4 there.",
-            "Node 3 learns that slot 2 is chosen as charlie at ballot 2.4.",
-            "Node 3 now knows slot 2 is chosen while slot 0 is not. Its applied prefix stops below the hole. No catch-up can help, because nobody holds slot 0 to replay."
+            "Node 3 learns that slot 2 is chosen as charlie at ballot 2.4."
           ],
           "fields": [
             {
@@ -46135,7 +46134,7 @@
               {
                 "slot": 1,
                 "value": "bravo",
-                "state": "accepted"
+                "state": "chosen"
               },
               {
                 "slot": 2,
@@ -46335,7 +46334,7 @@
           "at": 62
         }
       ],
-      "outcome": "Nodes 2, 4: slot 0 = alpha, slot 1 = bravo, slot 2 = charlie. Node 3: slot 2 = charlie.",
+      "outcome": "Nodes 2, 4: slot 0 = alpha, slot 1 = bravo, slot 2 = charlie. Node 3: slot 1 = bravo, slot 2 = charlie.",
       "tour": {
         "chapter": "majority",
         "title": "Who must answer"

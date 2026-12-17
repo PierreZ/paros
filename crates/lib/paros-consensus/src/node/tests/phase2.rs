@@ -444,10 +444,12 @@ fn a_round_inside_the_leaders_chosen_prefix_runs_colocated() {
         _ => true,
     });
     assert!(nodes[0].replica.is_chosen(Slot(3)));
-    // Node 0 reboots with its copy of slot 3 rotted: the slot stays inside
-    // its chosen prefix, but its value is lost.
+    // Node 0 reboots with both of its copies of slot 3 rotted, its vote and
+    // its learned record: the slot stays inside its chosen prefix, but its
+    // value is lost.
     let mut storage = MemStorage::from_node(&nodes[0]);
     storage.rot(Slot(3));
+    storage.rot_learned(Slot(3));
     nodes[0] = ColocatedNode::new(&storage, Limits::DEFAULT);
     assert_eq!(nodes[0].first_unchosen(), Slot(4));
     assert!(!nodes[0].replica.is_chosen(Slot(3)));

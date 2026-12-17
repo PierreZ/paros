@@ -18,13 +18,13 @@
 //! handover and the unbounded Multi-Paxos log are the same role over
 //! different `V`. Its two durable ops are named by [`AcceptorWrite`]; the
 //! caller's batch type only has to say where they sit (`W: From<_>`). The
-//! two *retention* ops, [`crate::WriteOp::Truncate`] and [`crate::WriteOp::TrimmedTo`],
-//! live in their own module (`acceptor/retention.rs`) and still speak the
-//! node batch's own language: a log that compacts is the multi-slot
-//! deployment's concern, and they stay methods of this role because the
-//! role that moves the floor emits the write that makes it durable (see
-//! that module's doc for why a separate retention *type* was not the
-//! answer).
+//! *retention* op, [`crate::WriteOp::AcceptorFloor`], lives in its own module
+//! (`acceptor/retention.rs`) and still speaks the node batch's own language:
+//! a log that compacts is the multi-slot deployment's concern, and it stays a
+//! method of this role because the role that moves the floor emits the write
+//! that makes it durable. A learn reaches the acceptor only as a record of
+//! the chosen value (`Acceptor::learn_chosen`): the matchmaker GC fence
+//! counts a learned prefix as votes of `C_b` (`node/gc.rs`).
 //!
 //! It knows nothing about leadership, elections, replicas, matchmakers, the
 //! network, timers, randomness, or *why* a `Prepare` arrived — the
@@ -388,7 +388,7 @@ impl<V: Clone + PartialEq + Weigh> Acceptor<V> {
     /// that is too low would be the bug — it cannot be, because every vote
     /// this acceptor cast is either retained, faulty, or below the floor.
     /// Monotone across [`Acceptor::record_accepted`] and
-    /// [`Acceptor::truncate`] (asserted at both). The TLA+ model
+    /// `Acceptor::raise_floor` (asserted at both). The TLA+ model
     /// `specs/tla/truncation/` checks this as `WatermarkCovers`: with the
     /// floor left out, a compacted acceptor reports a watermark below a
     /// slot that it voted.

@@ -33,6 +33,7 @@ impl ReplicaReady<'_> {
             !writes.iter().any(|w| matches!(w, WriteOp::Acceptor(_))),
             "a replica persists no acceptor op"
         );
+        crate::contract::write::assert_learns_before_chosen_index(writes);
         writes
     }
 

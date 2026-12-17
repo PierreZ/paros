@@ -25,19 +25,21 @@ replica can crash, restart and lag; it is healed from the acceptors, never from 
 
 | Role | State | Durable? |
 |---|---|---|
-| `ReplicaNode` | the chosen log (learned records), the chosen index, the floor, the journal fold with its client table | the learned records and the floor yes (`WriteOp::Learned`, `Truncate`, `TrimmedTo`); the chosen index relaxed (`SetChosenIndex`); never a `WriteOp::Acceptor` op. The fold and the client table are rebuilt from the records |
+| `ReplicaNode` | the chosen log (learned records), the chosen index, the floor, the journal fold with its client table | the floor yes (`Truncate`, `TrimmedTo`); the learned records and the chosen index relaxed (`WriteOp::Learned`, `SetChosenIndex`): a crash may lose what no fsync covered, above the durable chosen index, and the replica learns it again; never a `WriteOp::Acceptor` op. The fold and the client table are rebuilt from the records |
 | `ReplicaNode` | a `QuorumReads` tally for the reads it serves | no |
 | Acceptor (bare) | its votes, **and** a chosen index and chosen prefix | yes |
 
 A replica answers no `Prepare` and no `Accept`, is never in `Config::peers` or the node pool,
 acks no beat and counts toward no quorum (the `replica_node.rs` module doc).
 
-**Why an acceptor keeps a chosen index anyway.** The module doc derives it from the code, coupling
-by coupling: a chosen value becomes the authoritative record before the chosen index moves
-(`mark_chosen`); the compaction floor moves only inside the chosen prefix; the repair probe and
-the election recovery skip chosen slots; the GC fence counts chosen indices; catch-up is served
-from the chosen prefix; and the journal fold is judged at apply.
-So every acceptor stays a learner, and the replica tier adds read capacity on top.
+**What still ties an acceptor to a chosen index.** A learn writes the learned log of the node's
+replica half (`replica/learned.rs`), and catch-up is served from that learned log, by a node as by
+a `ReplicaNode`. The module doc lists what is left, coupling by coupling: a learn still writes the
+acceptor's record of the chosen value (the GC fence needs it until GC counts replicas, Matchmaker
+Paxos §3.5 scenario 3); the acceptor floor follows the replica's floor at a compaction or a jump
+(`WriteOp::AcceptorFloor`); the repair probe and the election recovery skip chosen slots; the GC
+fence counts chosen indices; and the journal fold is judged at apply. #1791 (C5 code) moves the
+floor and the recovery to the replicas' watermark next.
 
 ## 4. Normal flow
 
@@ -113,7 +115,7 @@ replica waits until its prefix covers the maximum vote watermark of a row, and s
 | The replica's state machine | `paros-consensus/src/replica_node.rs`: `ReplicaNode`, `step` (a `Read` is held until the prefix covers it), `tick`, `read_log`, `ready` |
 | The prefix and the fold (shared with nodes) | `paros-consensus/src/replica.rs`: `Replica`, `Replica::from_boot` |
 | The TLA+ model | `specs/tla/compartments/` (#1190 (rework 6.10)): the walk in slot order (`walk_skip`), the refold at boot (`boot_keep`), the leaderless read of a replica that never votes (`read_local`, `read_replicas`) |
-| Acceptors that only vote (designed, not built: #1791) | `specs/tla/replica-watermark/`: replicas report a chosen watermark, the acceptor floor follows the watermark of `f + 1` replicas, a replica heals from peer replicas |
+| Acceptors that only vote (#1791, part built: the learned log of a node) | `paros-consensus/src/replica/learned.rs`: `LearnedLog`; the model `specs/tla/replica-watermark/`: replicas report a chosen watermark, the acceptor floor follows the watermark of `f + 1` replicas, a replica heals from peer replicas |
 
 **Judges today:**
 

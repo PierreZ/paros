@@ -42,9 +42,9 @@ pub const HELD_BACK: u64 = 2;
 struct Durable {
     /// The durable promise.
     promise: Ballot,
-    /// The first slot that the node keeps.
+    /// The acceptor's floor: the first slot whose vote the node keeps.
     first: Slot,
-    /// The ballot of each record.
+    /// The ballot of each vote.
     records: BTreeMap<Slot, Ballot>,
 }
 
@@ -55,12 +55,10 @@ impl Durable {
             WriteOp::Acceptor(AcceptorWrite::SetPromise(ballot)) => {
                 self.promise = self.promise.max(*ballot);
             }
-            WriteOp::Acceptor(AcceptorWrite::AppendAccepted { slot, ballot, .. })
-            | WriteOp::Learned { slot, ballot, .. } => {
+            WriteOp::Acceptor(AcceptorWrite::AppendAccepted { slot, ballot, .. }) => {
                 self.records.insert(*slot, *ballot);
             }
-            WriteOp::Truncate { first, .. } => self.first = self.first.max(*first),
-            WriteOp::TrimmedTo { point, .. } => self.first = self.first.max(*point),
+            WriteOp::AcceptorFloor(first) => self.first = self.first.max(*first),
             _ => {}
         }
         self.records = self.records.split_off(&self.first);

@@ -14,12 +14,12 @@ use crate::journal::state::JournalState;
 use crate::membership::AcceptorConfig;
 use crate::types::{Ballot, Slot};
 
-/// The two durable writes an [`Acceptor`](crate::acceptor::Acceptor) makes,
+/// The durable writes an [`Acceptor`](crate::acceptor::Acceptor) makes,
 /// over whatever value that deployment's log carries.
 ///
-/// They are the acceptor role's whole durable surface — a promise raise
-/// (Phase 1) and an accepted record (Phase 2, an upsert-by-slot: a chosen
-/// value overwrites any stale lower-ballot accept) — named once here so a
+/// They are the voting surface of the acceptor role — a promise raise
+/// (Phase 1) and an accepted record (Phase 2, an upsert-by-slot: a higher
+/// ballot overwrites a lower one) — named once here so a
 /// second deployment over another value type reuses the *ops* along with the
 /// role, and its own batch type only has to say where they sit.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -39,43 +39,65 @@ pub enum AcceptorWrite<V> {
     },
 }
 
+/// The order a relaxed write needs: it may be lost only as a suffix, so a
+/// learned record comes before every chosen index that covers it, and a lost
+/// suffix never leaves a durable chosen index above a missing record. One
+/// pass, with the highest chosen index written so far.
+///
+/// # Panics
+///
+/// If a [`WriteOp::Learned`] comes after a [`WriteOp::SetChosenIndex`] at or
+/// above its slot: a programmer error of the core.
+pub(crate) fn assert_learns_before_chosen_index(writes: &[WriteOp]) {
+    let mut chosen: Option<Slot> = None;
+    for op in writes {
+        match op {
+            WriteOp::SetChosenIndex(index) => chosen = chosen.max(Some(*index)),
+            WriteOp::Learned { slot, .. } => assert!(
+                chosen.is_none_or(|index| index < *slot),
+                "a learned record comes before the chosen index that covers it \
+                 (slot {slot}, chosen index {chosen:?})"
+            ),
+            _ => {}
+        }
+    }
+}
+
 /// A single semantic durable write the driver must apply to stable storage,
 /// **in order**, before sending the batch's messages. The writes of one
 /// batch ([`crate::Ready::writes`], [`crate::replica_node::ReplicaReady::writes`])
-/// are **atomic**: a crash keeps all of them or none of them, never a prefix. Only the relaxed
-/// [`SetChosenIndex`](WriteOp::SetChosenIndex) that no fsync covered yet may
-/// be lost, as a suffix ([`MustSync::Relaxed`]).
+/// are **atomic**: a crash keeps all of them or none of them, never a prefix,
+/// with one exception. The relaxed [`Learned`](WriteOp::Learned) and
+/// [`SetChosenIndex`](WriteOp::SetChosenIndex) ops that no fsync covered yet
+/// may be lost as a suffix of ops, inside a batch or across batches
+/// ([`MustSync::Relaxed`]); the core orders them so that such a loss never
+/// leaves a chosen index above a missing record
+/// (`assert_learns_before_chosen_index`).
 ///
 /// The variants map one-to-one onto the durable state:
 /// [`Acceptor`](WriteOp::Acceptor) carries the acceptor role's own two ops
 /// over this deployment's value ([`AcceptorWrite`]),
-/// [`SetChosenIndex`](WriteOp::SetChosenIndex)
-/// advances the contiguous commit index, and [`Truncate`](WriteOp::Truncate)
-/// drops the compacted log prefix.
+/// [`AcceptorFloor`](WriteOp::AcceptorFloor) raises the acceptor's floor,
+/// [`Learned`](WriteOp::Learned) writes a record of the replica's learned
+/// log, [`SetChosenIndex`](WriteOp::SetChosenIndex) advances the contiguous
+/// commit index, and [`Truncate`](WriteOp::Truncate) and
+/// [`TrimmedTo`](WriteOp::TrimmedTo) move the floor of the learned log.
 ///
 /// # Which role emits which op
 ///
-/// The classification is role-shaped, and stays that way: **every op that
-/// [`needs_sync`](WriteOp::needs_sync) is emitted by
-/// [`Acceptor`](crate::acceptor::Acceptor)** — the promise, the accepted
-/// record, the truncation and the trim-point jump are all mutations of the
-/// acceptor's own durable state, and each is emitted by the method that makes
-/// it, never pushed beside the call by the wiring.
-/// [`Replica`](crate::replica::Replica) emits exactly one op, the relaxed
-/// [`SetChosenIndex`](WriteOp::SetChosenIndex), from its apply walk;
-/// [`Proposer`](crate::proposer::Proposer) emits none at all — it holds no
-/// durable state. That is the answer to "is persist-before-send an acceptor
-/// property": it is, and a second deployment that reuses `Acceptor` gets the
-/// whole durable surface with the role.
-///
-/// The one deployment without an `Acceptor` that still keeps a log, the
-/// [`ReplicaNode`](crate::ReplicaNode) (#144), emits
-/// [`Learned`](WriteOp::Learned) in place of the accepted record, and the
-/// floor-moving ops its prefix needs ([`Truncate`](WriteOp::Truncate),
-/// [`TrimmedTo`](WriteOp::TrimmedTo)) — never an
-/// [`Acceptor`](WriteOp::Acceptor) op. Nothing it sends is predicated on
-/// its writes (it sends only catch-up requests), so its fsync buys only
-/// that the boot read-back finds every record below the chosen index.
+/// The classification is role-shaped, and stays that way. The acceptor's
+/// own durable state (the promise, the accepted records, the acceptor floor)
+/// moves only by an [`Acceptor`](WriteOp::Acceptor) or
+/// [`AcceptorFloor`](WriteOp::AcceptorFloor) op, emitted by
+/// [`Acceptor`](crate::acceptor::Acceptor) in the method that makes the
+/// change. The replica's learned log (Compartmentalized Paxos §3.3: a
+/// replica learns) moves only by
+/// [`Learned`](WriteOp::Learned), [`SetChosenIndex`](WriteOp::SetChosenIndex),
+/// [`Truncate`](WriteOp::Truncate) and [`TrimmedTo`](WriteOp::TrimmedTo).
+/// [`Proposer`](crate::proposer::Proposer) emits no log op: it holds no
+/// log. A [`ColocatedNode`](crate::ColocatedNode) runs both an acceptor and a
+/// replica, so its store keeps two logs; a
+/// [`ReplicaNode`](crate::ReplicaNode) (#144) keeps only the learned log.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum WriteOp {
@@ -84,14 +106,11 @@ pub enum WriteOp {
     /// lower-ballot accept for a now-chosen slot is load-bearing for restart
     /// safety (see [`crate::ColocatedNode`]).
     Acceptor(AcceptorWrite<Command>),
-    /// Persist the `(ballot, command)` **chosen** at `slot` on a node that
-    /// is not an acceptor — a [`crate::ReplicaNode`] (#144). The same durable
-    /// record shape as [`AcceptorWrite::AppendAccepted`] (a boot scan reads
-    /// both back through [`crate::Storage::accepted`]), and never a vote: a
-    /// replica answers no `Prepare` and sits in no configuration, so nothing
-    /// ever counts this record toward a quorum. A distinct op so a driver and
-    /// an audit can tell a learned record from an accepted one — an audit
-    /// that folds durable accepts into a quorum oracle must not fold this.
+    /// Persist the `(ballot, command)` **chosen** at `slot` in the replica's
+    /// learned log, read back through [`crate::Storage::learned`]. Never a
+    /// vote: the learned log is apart from the acceptor's records, and
+    /// nothing counts it toward a quorum, so an audit that folds durable
+    /// accepts into a quorum oracle must not fold this.
     Learned {
         /// The chosen slot.
         slot: Slot,
@@ -100,10 +119,16 @@ pub enum WriteOp {
         /// The chosen command.
         command: Command,
     },
+    /// Raise the acceptor's floor to `slot`, and drop every accepted record
+    /// and faulty entry below it. Monotonically non-decreasing. Emitted by
+    /// the log's acceptor ([`crate::acceptor::Acceptor`]) only; the slot
+    /// comes from a replica's fold (Compartmentalized Paxos §3.3,
+    /// `specs/tla/replica-watermark/`).
+    AcceptorFloor(Slot),
     /// Advance the durable chosen index (commit index) to `slot`.
     SetChosenIndex(Slot),
-    /// Truncate the log below `first`, discarding the compacted prefix, and
-    /// record `first` as the durable compaction floor. Decided by the log (a
+    /// Truncate the learned log below `first`, discarding the compacted
+    /// prefix, and record `first` as the durable floor of the learned log. Decided by the log (a
     /// `Control::Truncate` the walk reached, see
     /// `crate::ColocatedNode::compact`); `first` always sits within the chosen
     /// prefix, so nothing undecided is dropped.
@@ -119,9 +144,9 @@ pub enum WriteOp {
         sealed: JournalState,
     },
     /// Jump below the trim point (#186, [`crate::Message::TrimmedTo`]):
-    /// record `point` as the durable compaction floor and at least
-    /// `point - 1` as the durable chosen index, drop every record below
-    /// `point`, and seal `state`. No bytes and no ballot: the promise does
+    /// record `point` as the durable floor of the learned log and at least
+    /// `point - 1` as the durable chosen index, drop every learned record
+    /// below `point`, and seal `state`. No bytes and no ballot: the promise does
     /// not move.
     TrimmedTo {
         /// The trim point: the first slot still retained.
@@ -235,9 +260,14 @@ impl From<AcceptorWrite<Command>> for WriteOp {
 ///
 /// A promise-raise or an accepted-append is a safety-critical durable write: a
 /// crash that loses it lets a node renege on a promise or vote, so it requires an
-/// fsync. A batch that only advances the chosen index carries no new promise or
-/// vote — the chosen value is already durable from the accept that preceded it —
-/// so it may use a relaxed (non-fsync) write and be safely re-derived on restart.
+/// fsync. A batch that only learns chosen slots and advances the chosen index
+/// carries no new promise or vote — the chosen value is already durable in the
+/// quorum of votes that chose it — so it may use a relaxed (non-fsync) write
+/// that a store may lose, but only as a suffix of its writes:
+/// a crash that loses it makes the replica forget what it learned above its
+/// durable chosen index, and it learns those slots again. A learned record
+/// always comes before the chosen index that covers it, so a lost suffix never
+/// leaves a chosen index above a missing record.
 ///
 /// A truncate is also fsync'd: it must land in the same flush as (and after) any
 /// chosen-index advance in the batch, else a crash could leave a durable floor
@@ -247,7 +277,8 @@ impl From<AcceptorWrite<Command>> for WriteOp {
 pub enum MustSync {
     /// The batch raises a promise or appends an accept: fsync before sending.
     Sync,
-    /// The batch only advances the chosen index: a relaxed write is safe.
+    /// The batch only learns chosen slots and advances the chosen index: a
+    /// relaxed write is safe.
     Relaxed,
 }
 
@@ -278,15 +309,16 @@ impl MustSync {
 }
 
 impl WriteOp {
-    /// Whether this op requires an fsync (a promise-raise, an accepted or
-    /// learned record, a truncate, a trim-point jump, or a registration
-    /// fence, a won ballot, a retire mark or a stored configuration).
+    /// Whether this op requires an fsync (a promise-raise, an accepted
+    /// record, an acceptor floor, a truncate, a trim-point jump, or a
+    /// registration fence, a won ballot, a retire mark or a stored
+    /// configuration). A learned record and the chosen index are relaxed.
     #[must_use]
     pub fn needs_sync(&self) -> bool {
         matches!(
             self,
             WriteOp::Acceptor(_)
-                | WriteOp::Learned { .. }
+                | WriteOp::AcceptorFloor(_)
                 | WriteOp::Truncate { .. }
                 | WriteOp::TrimmedTo { .. }
                 | WriteOp::RegistrationFence(_)

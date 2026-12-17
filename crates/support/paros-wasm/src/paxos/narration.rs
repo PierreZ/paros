@@ -199,6 +199,8 @@ pub(crate) struct NodeSnapshot {
     chosen: BTreeMap<Slot, Command>,
     chosen_index: Option<Slot>,
     first_unchosen: Slot,
+    /// The ballot each chosen slot was learned at.
+    learned_at: BTreeMap<Slot, Ballot>,
     /// The compaction floor: the first slot still retained.
     floor: Slot,
     role: Option<NodeRole>,
@@ -228,6 +230,10 @@ impl NodeSnapshot {
             chosen: node
                 .chosen_commands()
                 .map(|(slot, command)| (slot, command.clone()))
+                .collect(),
+            learned_at: node
+                .chosen_commands()
+                .filter_map(|(slot, _)| node.learned_record(slot).map(|(at, _)| (slot, at)))
                 .collect(),
             chosen_index: node.replica().chosen_index(),
             first_unchosen: node.replica().first_unchosen(),
@@ -611,7 +617,7 @@ pub(crate) fn describe(
         if before.chosen.contains_key(slot) {
             continue;
         }
-        let ballot = after.records.get(slot).map_or(after.ballot, |(b, _)| *b);
+        let ballot = after.learned_at.get(slot).copied().unwrap_or(after.ballot);
         let text = if let Some(votes) = before.votes.get(slot) {
             format!(
                 "Slot {} is chosen. {} of the {members} acceptors voted for {} at ballot {}. {} \

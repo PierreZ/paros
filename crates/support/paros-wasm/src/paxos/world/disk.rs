@@ -41,7 +41,7 @@
 //! engine refuses to boot it (see `World::restart`): nothing a peer can send
 //! gives back a promise.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use paros_consensus::contract::{AcceptorWrite, RetireMark, StoredConfig};
 use paros_consensus::journal::{Command, JournalState};
@@ -52,10 +52,16 @@ use paros_consensus::{Ballot, Config, HardState, Slot, Storage, WriteOp};
 pub struct Disk {
     config: Config,
     hard_state: HardState,
+    /// The acceptor's votes and their floor.
     records: BTreeMap<Slot, (Ballot, Command)>,
     first_slot: Slot,
-    /// The journal state sealed at the floor (#204): what the replica folds
-    /// the retained log from.
+    /// The replica's learned log, its floor and its rotted records: a copy
+    /// apart from the acceptor's records.
+    learned: BTreeMap<Slot, (Ballot, Command)>,
+    learned_first: Slot,
+    learned_faulty: BTreeSet<Slot>,
+    /// The journal state sealed at the learned floor (#204): what the replica
+    /// folds the retained log from.
     sealed: JournalState,
     applied: Vec<(Slot, Command)>,
     /// The **faulty** records: value lost, identity — the slot and the ballot
@@ -86,6 +92,9 @@ impl Disk {
             hard_state: HardState::default(),
             records: BTreeMap::new(),
             first_slot: Slot(0),
+            learned: BTreeMap::new(),
+            learned_first: Slot(0),
+            learned_faulty: BTreeSet::new(),
             sealed: JournalState::default(),
             applied: Vec::new(),
             faulty: BTreeMap::new(),
@@ -112,9 +121,15 @@ impl Disk {
         disk.hard_state.chosen_index = chosen_index;
         disk.records = records;
         if let Some(upto) = chosen_index {
-            disk.applied = disk
+            // The node learned its chosen prefix: the replica keeps a copy.
+            disk.learned = disk
                 .records
                 .range(..=upto)
+                .map(|(slot, record)| (*slot, record.clone()))
+                .collect();
+            disk.applied = disk
+                .learned
+                .iter()
                 .map(|(slot, (_, command))| (*slot, command.clone()))
                 .collect();
         }
@@ -137,6 +152,25 @@ impl Disk {
     #[must_use]
     pub fn records(&self) -> &BTreeMap<Slot, (Ballot, Command)> {
         &self.records
+    }
+
+    /// The node's log on disk, in slot order: at each slot its newest
+    /// record, the vote or the learned record, the higher ballot first.
+    pub fn log(&self) -> impl Iterator<Item = (Slot, &(Ballot, Command))> + '_ {
+        let slots: BTreeSet<Slot> = self
+            .records
+            .keys()
+            .chain(self.learned.keys())
+            .copied()
+            .collect();
+        slots.into_iter().filter_map(|slot| {
+            let record = match (self.records.get(&slot), self.learned.get(&slot)) {
+                (Some(vote), Some(learned)) if vote.0 >= learned.0 => vote,
+                (_, Some(learned)) => learned,
+                (vote, None) => vote?,
+            };
+            Some((slot, record))
+        })
     }
 
     /// The faulty records: the slots whose value is lost and whose identity
@@ -164,12 +198,17 @@ impl Disk {
     /// boot reads the entry back through [`Storage::faulty_entries`], so the
     /// node reports `faulty` for that slot rather than `have` — and never
     /// `none`, which is the misreport that would let a later ballot decide a
-    /// second value for a slot a quorum may already have decided.
+    /// second value for a slot a quorum may already have decided. The fault
+    /// hits the slot's learned copy too, when the node learned it: the
+    /// replica pulls that one again from a peer.
     pub fn corrupt(&mut self, slot: Slot) -> bool {
         let Some((ballot, _)) = self.records.remove(&slot) else {
             return false;
         };
         self.faulty.insert(slot, ballot);
+        if self.learned.remove(&slot).is_some() {
+            self.learned_faulty.insert(slot);
+        }
         true
     }
 
@@ -180,6 +219,9 @@ impl Disk {
         self.hard_state = HardState::default();
         self.records.clear();
         self.faulty.clear();
+        self.learned.clear();
+        self.learned_faulty.clear();
+        self.learned_first = Slot(0);
         self.sealed = JournalState::default();
         self.applied.clear();
         self.first_slot = Slot(0);
@@ -190,10 +232,10 @@ impl Disk {
         self.stored_config = None;
     }
 
-    /// The compaction floor: the first slot still retained.
+    /// The compaction floor: the first slot the learned log still keeps.
     #[must_use]
     pub fn floor(&self) -> Slot {
-        self.first_slot
+        self.learned_first
     }
 
     /// The application's log, in the order it was applied.
@@ -217,26 +259,32 @@ impl Disk {
                 slot,
                 ballot,
                 value,
-            })
-            | WriteOp::Learned {
-                slot,
-                ballot,
-                command: value,
-            } => {
+            }) => {
                 // A record written over a faulty entry **is** the repair: the
                 // value is readable again, so the slot leaves the faulty set
                 // and the next boot reports `have` for it.
                 self.faulty.remove(slot);
                 self.records.insert(*slot, (*ballot, value.clone()));
             }
+            WriteOp::Learned {
+                slot,
+                ballot,
+                command,
+            } => {
+                self.learned_faulty.remove(slot);
+                self.learned.insert(*slot, (*ballot, command.clone()));
+            }
+            WriteOp::AcceptorFloor(first) => {
+                self.first_slot = self.first_slot.max(*first);
+                self.records.retain(|slot, _| *slot >= self.first_slot);
+                self.faulty.retain(|slot, _| *slot >= self.first_slot);
+            }
             WriteOp::SetChosenIndex(slot) => {
                 self.hard_state.chosen_index = Some(*slot);
             }
             WriteOp::Truncate { first, sealed } => {
                 self.seal(*first, sealed.clone());
-                self.first_slot = self.first_slot.max(*first);
-                self.records.retain(|slot, _| *slot >= self.first_slot);
-                self.faulty.retain(|slot, _| *slot >= self.first_slot);
+                self.raise_learned_floor(*first);
             }
             WriteOp::TrimmedTo { point, state } => {
                 self.seal(*point, state.clone());
@@ -244,9 +292,7 @@ impl Disk {
                 if self.hard_state.chosen_index.is_none_or(|ci| ci < boundary) {
                     self.hard_state.chosen_index = Some(boundary);
                 }
-                self.first_slot = self.first_slot.max(*point);
-                self.records.retain(|slot, _| *slot >= self.first_slot);
-                self.faulty.retain(|slot, _| *slot >= self.first_slot);
+                self.raise_learned_floor(*point);
             }
             WriteOp::RegistrationFence(ballot) => {
                 self.registration_fence = self.registration_fence.max(*ballot);
@@ -272,9 +318,16 @@ impl Disk {
 
     /// The state sealed at `floor` lands with it, never with a lower one.
     fn seal(&mut self, floor: Slot, sealed: JournalState) {
-        if floor >= self.first_slot {
+        if floor >= self.learned_first {
             self.sealed = sealed;
         }
+    }
+
+    fn raise_learned_floor(&mut self, first: Slot) {
+        self.learned_first = self.learned_first.max(first);
+        self.learned.retain(|slot, _| *slot >= self.learned_first);
+        self.learned_faulty
+            .retain(|slot| *slot >= self.learned_first);
     }
 
     /// Provision the journal to `owner`'s uuid, as if a `SetLeader` had
@@ -283,7 +336,7 @@ impl Disk {
     /// journal's writer from its first move. Only a disk that has sealed
     /// nothing yet is provisioned.
     pub fn provision_owner(&mut self, owner: crate::paxos::world::ClientId) {
-        if self.sealed == JournalState::default() && self.first_slot == Slot(0) {
+        if self.sealed == JournalState::default() && self.learned_first == Slot(0) {
             self.sealed = JournalState {
                 leader: Some(owner.uuid()),
                 term: 1,
@@ -310,6 +363,26 @@ impl Storage for Disk {
         // A faulty entry is a record this node accepted: it bounds the scan
         // exactly like a readable one, it is simply unreadable.
         self.records.keys().chain(self.faulty.keys()).max().copied()
+    }
+
+    fn learned(&self, slot: Slot) -> Option<(Ballot, Command)> {
+        self.learned.get(&slot).cloned()
+    }
+
+    fn learned_first(&self) -> Slot {
+        self.learned_first
+    }
+
+    fn learned_last(&self) -> Option<Slot> {
+        self.learned
+            .keys()
+            .chain(self.learned_faulty.iter())
+            .max()
+            .copied()
+    }
+
+    fn learned_faulty(&self) -> Vec<Slot> {
+        self.learned_faulty.iter().copied().collect()
     }
 
     fn sealed_state(&self) -> JournalState {

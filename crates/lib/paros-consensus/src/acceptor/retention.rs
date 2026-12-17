@@ -1,89 +1,47 @@
-//! Log retention — the two ops that move the acceptor's compaction floor.
+//! Log retention — the one op that moves the acceptor's compaction floor.
 //!
 //! A module, not a role. The floor belongs to the acceptor's windows (the
-//! records and the faulty set both raise it), and the rule pinned by
-//! `every_acceptor_mutation_emits_its_own_fsynced_write` is that the role
-//! that moves durable state emits the write that makes it durable: a
-//! separate retention *type* would either reach into the acceptor's windows
-//! or leave the floor and its write in two hands, which is the ordering bug
-//! the rule exists to prevent. So the ops stay methods of [`Acceptor`]; what
-//! this file separates is the concern — truncation decided by consensus and
-//! the jump below a peer's trim point — from the voting state machine
-//! beside it. The two callers differ only in the durable op they emit
-//! beside the same private `drop_prefix`.
-//!
-//! Both ops emit a [`WriteOp`] of the journal's log, so they exist only on
-//! the log's acceptor, `Acceptor<Command>`: the acceptor of another value,
-//! such as the handover decree's, cannot push a log write.
+//! records and the faulty set both raise it), and the role that moves
+//! durable state emits the write that makes it durable, so the op stays a
+//! method of [`Acceptor`]. The caller hands it a slot below which every
+//! slot is chosen and held by the replica's learned log, and the acceptor
+//! drops its votes there (`specs/tla/replica-watermark/`, `RaiseFloor`).
 
 use super::Acceptor;
 use crate::contract::write::WriteOp;
 use crate::journal::Command;
-use crate::journal::state::JournalState;
 use crate::types::{Slot, Weigh};
 
 impl Acceptor<Command> {
     /// Drop every record and faulty entry below `first`, raise the floor to
-    /// it, and emit the durable [`WriteOp::Truncate`] carrying `sealed` (the
-    /// journal state the dropped slots folded to, #204). A decided
-    /// truncation: the caller has already established that the prefix is
-    /// chosen and applied. The TLA+ model `specs/tla/truncation/` checks
-    /// this as `FloorChosen` and `FloorTruncated`: each slot below a floor
-    /// is chosen, and at or below a chosen `Truncate`.
+    /// it, and emit the durable [`WriteOp::AcceptorFloor`]. The promise
+    /// does not move: a floor carries no ballot, and a raise that took one
+    /// could lower the promise below a ballot this acceptor already promised
+    /// (control `trim_promise` of `specs/tla/truncation/`).
     ///
     /// # Panics
     ///
-    /// If `first` is below the floor held.
-    pub(crate) fn truncate(
-        &mut self,
-        first: Slot,
-        sealed: JournalState,
-        writes: &mut Vec<WriteOp>,
-    ) {
+    /// If `first` is not above the floor held.
+    pub(crate) fn raise_floor(&mut self, first: Slot, writes: &mut Vec<WriteOp>) {
+        assert!(
+            first > self.first_slot(),
+            "a floor raise moves the floor up"
+        );
         let promised = self.promised();
         self.drop_prefix(first);
-        writes.push(WriteOp::Truncate { first, sealed });
+        writes.push(WriteOp::AcceptorFloor(first));
         assert!(
             self.first_slot() == first,
-            "a truncation lands the floor on its slot"
+            "a floor raise lands the floor on its slot"
         );
         assert!(
             self.promised() == promised,
-            "a truncation never moves the promise"
-        );
-    }
-
-    /// Jump below the trim point (#186): drop every record and faulty
-    /// entry below `point` (everything there is chosen, and the log is
-    /// trimmed cluster-wide), raise the floor to it, and emit the durable
-    /// [`WriteOp::TrimmedTo`]. The promise does not move. The caller owns
-    /// everything outside the acceptor — the replica's prefix jump, the
-    /// proposer's blocked work. A jump that took the promise of the peer
-    /// could lower it below a ballot this acceptor already promised, and
-    /// two values get chosen at one slot (`Agreement`, control
-    /// `trim_promise` of `specs/tla/truncation/`).
-    ///
-    /// # Panics
-    ///
-    /// If `point` is below the floor held.
-    pub(crate) fn trim_to(&mut self, point: Slot, state: JournalState, writes: &mut Vec<WriteOp>) {
-        let promised = self.promised();
-        self.drop_prefix(point);
-        writes.push(WriteOp::TrimmedTo { point, state });
-        assert!(
-            self.first_slot() == point,
-            "a trim jump lands the floor on its point"
-        );
-        // The trim-point jump carries no ballot: the promise never moves.
-        assert!(
-            self.promised() == promised,
-            "a trim jump never moves the promise"
+            "a floor raise never moves the promise"
         );
     }
 
     /// Drop every record and faulty entry below `first` and raise the floor
-    /// to it. The floor never moves backward. The two callers differ only in
-    /// the durable op they emit beside it.
+    /// to it. The floor never moves backward.
     fn drop_prefix(&mut self, first: Slot) {
         assert!(
             first >= self.first_slot(),

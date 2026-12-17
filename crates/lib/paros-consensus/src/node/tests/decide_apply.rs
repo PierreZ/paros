@@ -48,8 +48,8 @@ fn leader_streams_multiple_slots_and_all_nodes_agree() {
         assert_eq!(summed, 3, "three one-byte records are retained");
         assert_eq!(
             n.retained_bytes(),
-            summed,
-            "the retained bytes are the records' bytes"
+            2 * summed,
+            "the retained bytes are the bytes of the votes and of the learned records"
         );
         assert_eq!(
             n.hard_state().chosen_index,
@@ -120,7 +120,7 @@ fn accepted_fingerprint_must_match_the_inflight_command() {
 
 #[test]
 fn restart_rebuilds_state_from_hard_state() {
-    // A node that had chosen slots 0..=1 and accepted (uncommitted) slot 2
+    // A node that had voted for slots 0..=2 and learned slots 0..=1 chosen
     // recovers ballot, next_slot, and dedup tables on construction.
     let mut accepted = BTreeMap::new();
     accepted.insert(Slot(0), (ballot(2, 0), ucmd(1, 1, 10)));
@@ -130,9 +130,14 @@ fn restart_rebuilds_state_from_hard_state() {
         max_promised_ballot: ballot(2, 0),
         chosen_index: Some(Slot(1)),
     };
+    let learned = accepted
+        .range(..Slot(2))
+        .map(|(s, r)| (*s, r.clone()))
+        .collect();
     let storage = MemStorage {
         hard_state,
         accepted,
+        learned,
         ..MemStorage::for_node(1, &[0, 1, 2])
     };
     let n = ColocatedNode::new(&storage, Limits::DEFAULT);

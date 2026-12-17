@@ -13,20 +13,17 @@ impl ColocatedNode {
     /// wiring takes to [`crate::acceptor::Acceptor::record_accepted`] (which
     /// tallies an in-place repair of a faulty entry itself).
     pub(super) fn record_accepted(&mut self, slot: Slot, ballot: Ballot, command: Command) {
-        // Agreement on every write path (P2c): the record of a chosen slot is
-        // the node's one copy of the chosen command, which the replica reads
-        // back through its `ChosenLog` port, so no write may replace it with
-        // another command. A wire `Accept` is judged before it gets here; a
-        // re-proposal, a column move or a recovery of this node's own is
-        // judged here.
-        if self.replica.is_chosen(slot) {
-            assert!(
-                self.acceptor
-                    .record(slot)
-                    .is_none_or(|(_, held)| *held == command),
-                "a write at a chosen slot carries the chosen command"
-            );
-        }
+        // Agreement on every write path (P2c): every ballot above the
+        // choosing one proposes the chosen command, so a vote at a slot
+        // this node learned chosen carries it. A wire `Accept` is judged
+        // before it gets here; a re-proposal, a column move or a recovery of
+        // this node's own is judged here.
+        assert!(
+            self.replica
+                .chosen_at(&self.learned, slot)
+                .is_none_or(|chosen| *chosen == command),
+            "a write at a chosen slot carries the chosen command"
+        );
         let writes = self.pending_writes.len();
         self.acceptor
             .record_accepted(slot, ballot, command, &mut self.pending_writes);
@@ -451,7 +448,7 @@ impl ColocatedNode {
             "the need is at or below the first unchosen slot"
         );
         assert!(
-            need >= self.acceptor.first_slot(),
+            need >= self.learned.floor(),
             "a node never misses a slot below its floor"
         );
         need

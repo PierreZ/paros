@@ -414,6 +414,10 @@ const COMPARTMENTS: &[Rule] = &[
 /// The rules of the faulty entries of CTRL of `truncation/`.
 const FAULTS: &[Rule] = &[
     exists!("a boot reads a faulty record", ClusterEvent::Rot { .. }),
+    exists!(
+        "a boot reads a faulty learned record",
+        ClusterEvent::RotLearned { .. }
+    ),
     exists!("a promise reports a faulty record", ClusterEvent::Page { faulty, .. } if !faulty.is_empty()),
     exists!(
         "a promise comes in pages",

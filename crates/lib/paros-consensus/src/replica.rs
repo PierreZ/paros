@@ -37,14 +37,13 @@
 //! (seed 16921589310752617664); with the journal fold it would judge every
 //! later write against the wrong next position.
 //!
-//! **One copy of the retained log.** The replica holds no command. It
-//! reads the command chosen at a slot through a port, [`ChosenLog`], that
-//! the deployment hands it on each call: on a node the acceptor's records
-//! (every record of a slot known chosen carries the chosen command, the P2c
-//! chain), on a replica node the records it learned. A role must not read
-//! another role, so the replica sees the port, never the acceptor. Before
-//! this, a node held each retained command two times (#1101 (one copy of the
-//! retained log)).
+//! **The learned log.** The replica holds no command. It reads the command
+//! chosen at a slot through a port, [`ChosenLog`], that the deployment hands
+//! it on each call: the learned log (`replica/learned.rs`) that a
+//! `ReplicaNode` and the replica half of a `ColocatedNode` each keep
+//! (Compartmentalized Paxos §3.3: a replica learns). A node also keeps the
+//! acceptor's record of each learn (`node/learn.rs`), so it holds each
+//! retained command two times.
 //!
 //! It knows nothing about ballots, promises, leadership, quorums or the
 //! network. Durable changes are emitted as [`WriteOp`]s into the caller's
@@ -53,6 +52,7 @@
 //! Hard `assert!`s throughout (the crate's `AGENTS.md`, *Hard `assert!` only*).
 
 pub(crate) mod catch_up;
+pub(crate) mod learned;
 
 use std::collections::{BTreeMap, BTreeSet};
 

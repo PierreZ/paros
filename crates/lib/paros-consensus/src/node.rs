@@ -55,7 +55,8 @@ use crate::membership::{AcceptorConfig, MatchmakerId, MatchmakerSet, ProxyId};
 use crate::proposer::Proposer;
 use crate::quorum_read::{HeldReads, ReadBasis, ReadState};
 use crate::replica::catch_up::CatchUp;
-use crate::replica::{Replica, UnbatcherTurn};
+use crate::replica::learned::LearnedLog;
+use crate::replica::{ChosenLog, Replica, UnbatcherTurn};
 use crate::types::{Ballot, NodeId, Slot};
 
 /// Election timeouts a leader's blocked repair probe may stay open before the
@@ -342,6 +343,11 @@ pub struct ColocatedNode {
     /// log (see [`ColocatedNode::new`]); persisted one delta at a time through the
     /// [`WriteOp`]s it emits into this node's batch.
     acceptor: Acceptor<Command>,
+    /// The replica's **learned log** ([`crate::replica::learned::LearnedLog`]):
+    /// the records of the slots this node learned chosen, apart from the
+    /// acceptor's votes (Compartmentalized Paxos §3.3). The replica reads the
+    /// chosen commands through it, and catch-up is served from it.
+    learned: LearnedLog,
     /// The **replica** component ([`crate::replica::Replica`]): the chosen
     /// log, the durable chosen index, the contiguous apply walk and the
     /// journal state it folds.
@@ -728,10 +734,10 @@ impl ColocatedNode {
     #[cfg_attr(feature = "tracing", tracing::instrument(level = "debug", skip_all, fields(node = self.config.id.0, up_to = up_to.0)))]
     pub(crate) fn compact(&mut self, up_to: Slot) -> Slot {
         self.assert_landed();
-        let Some(highest_drop) = self.replica.compaction_floor(&self.acceptor, up_to) else {
-            return self.acceptor.first_slot();
+        let Some(highest_drop) = self.replica.compaction_floor(&self.learned, up_to) else {
+            return self.learned.floor();
         };
-        let old_floor = self.acceptor.first_slot();
+        let old_floor = self.learned.floor();
         let first = Slot(highest_drop.0 + 1).max(old_floor);
         if first <= old_floor {
             return old_floor;
@@ -739,22 +745,26 @@ impl ColocatedNode {
         // A faulty entry below the floor is dropped with the prefix: only
         // chosen slots are dropped, and a trim is decided, so no peer will
         // ever need this node's copy of a slot below it.
-        let sealed = self.replica.truncate(&self.acceptor, first);
-        self.acceptor
-            .truncate(first, sealed, &mut self.pending_writes);
+        let sealed = self.replica.truncate(&self.learned, first);
+        self.learned.drop_below(first);
+        self.pending_writes
+            .push(WriteOp::Truncate { first, sealed });
+        // The acceptor floor follows the fold of this node's replica: it
+        // sits at the learned floor, below `first`.
+        self.acceptor.raise_floor(first, &mut self.pending_writes);
         self.proposer.rounds_mut().retain_from(first);
         // Postconditions: the floor strictly rose (the no-op path returned
         // above) and stayed clamped inside the chosen prefix.
         assert!(
-            self.acceptor.first_slot() > old_floor,
+            self.learned.floor() > old_floor,
             "compaction raised the floor"
         );
         assert!(
-            self.acceptor.first_slot() <= self.first_unchosen(),
+            self.learned.floor() <= self.first_unchosen(),
             "compaction never drops an undecided slot"
         );
         self.assert_invariants();
-        self.acceptor.first_slot()
+        self.learned.floor()
     }
 
     /// A scrub found this node's durable copy of `slot` damaged (#362
@@ -1023,14 +1033,13 @@ impl ColocatedNode {
         if let Some(first_faulty) = self.replica.fold_hole() {
             // The hole is inside the retained, chosen-or-faulty prefix.
             assert!(
-                first_faulty >= self.acceptor.first_slot(),
+                first_faulty >= self.learned.floor(),
                 "a repair hole is retained"
             );
             // A faulty **chosen** record leaves a hole in the servable log
             // (catch-up replay stops at it — per-slot attribution — and the
-            // journal fold stops at it, holding the walk; the fold's hole
-            // outlives the faulty mark when an election's re-proposal repaired
-            // the record without this node learning it chosen). Pull the decided range from peers so the record
+            // journal fold stops at it, holding the walk). Pull the decided
+            // range from peers so the record
             // itself heals; a peer that has it chosen serves it, one that
             // trimmed past it answers `TrimmedTo`, and this node's own next
             // election covers it either way (the campaign range starts at the
@@ -1137,15 +1146,6 @@ impl ColocatedNode {
     // ---- crate-internal accessors used by `Ready` (not public API) ----
 
     pub(crate) fn pending_writes(&self) -> &[WriteOp] {
-        // Negative space: a colocated node never writes a replica's learned
-        // record; its chosen values land as authoritative accepted records.
-        assert!(
-            !self
-                .pending_writes
-                .iter()
-                .any(|w| matches!(w, WriteOp::Learned { .. })),
-            "a colocated node persists no learned record"
-        );
         &self.pending_writes
     }
 
@@ -1200,9 +1200,9 @@ impl ColocatedNode {
         // since the walk read it (a compacted one is gone).
         assert!(
             committed.iter().all(|Committed { slot, ballot, .. }| self
-                .acceptor
+                .learned
                 .record(*slot)
-                .is_none_or(|(recorded, _)| recorded >= ballot)),
+                .is_none_or(|(recorded, _)| recorded >= *ballot)),
             "an applied entry's record ballot never falls after the walk"
         );
         committed

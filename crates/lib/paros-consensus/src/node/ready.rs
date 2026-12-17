@@ -29,9 +29,11 @@ use crate::types::{Ballot, NodeId, Slot};
 ///    **The batch is atomic**: a crash keeps all of its writes or none of
 ///    them, never a prefix (for example, one checksummed record for each
 ///    batch). The one exception is the relaxed
+///    [`Learned`](WriteOp::Learned) and
 ///    [`SetChosenIndex`](WriteOp::SetChosenIndex): a crash may lose a
-///    suffix of the relaxed writes that no fsync covered yet, which only
-///    lowers the chosen index. The core reads back what a whole batch made true: a
+///    suffix of the relaxed ops that no fsync covered yet, inside a batch or
+///    across batches, which only lowers the chosen index and drops learned
+///    records above it. The core reads back what a whole batch made true: a
 ///    store that keeps a prefix of a batch can leave a node with a promise and
 ///    without the registration fence of the same campaign.
 /// 2. **Send** [`Ready::messages`] to peers — *only after* step 1 is durable. A
@@ -130,6 +132,10 @@ impl<'a> Ready<'a> {
                 .is_none_or(|ci| Some(*ci) <= self.node.replica().chosen_index()),
             "a batch persists no chosen index past the one in memory"
         );
+        // A relaxed write may be lost only as a suffix, so a learned record
+        // comes before every chosen index that covers it: a lost suffix never
+        // leaves a durable chosen index above a missing record.
+        crate::contract::write::assert_learns_before_chosen_index(writes);
         let floors: Vec<Slot> = writes
             .iter()
             .filter_map(|op| match op {
@@ -145,7 +151,7 @@ impl<'a> Ready<'a> {
         assert!(
             floors
                 .last()
-                .is_none_or(|floor| *floor == self.node.acceptor().first_slot()),
+                .is_none_or(|floor| *floor == self.node.learned.floor()),
             "a batch's last floor is the floor in memory"
         );
         writes

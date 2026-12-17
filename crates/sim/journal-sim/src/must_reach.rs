@@ -521,8 +521,12 @@ pub const MUST_REACH: &[Must] = &[
         "a faulty entry is repaired in place by a new leader (rule 8)",
     ),
     mark(
-        "acceptor: an Accept inside the chosen prefix heals a faulty chosen record",
-        "a faulty chosen record is repaired in place by an Accept of the leader",
+        "learn: a learn heals a faulty learned record",
+        "a faulty learned record is written again by a later learn (catch-up, a Chosen or a Phase 1 heal)",
+    ),
+    mark(
+        "boot: a faulty vote of a learned slot heals from its learned record",
+        "a faulty vote of a chosen slot is written again at boot from the node's learned record",
     ),
     mark(
         "journal-sim: the journal healed after a damage",

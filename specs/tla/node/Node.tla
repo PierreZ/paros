@@ -14,7 +14,8 @@
 (*   - the log (`multi-paxos/`): Phase 1 from the first slot the owner     *)
 (*     does not hold, the frontier, the recovery with the `Noop` gap fill, *)
 (*     Phase 2, the learns, the records of a learn (`mark_chosen`), and a  *)
-(*     restart that keeps the disk and a prefix of the chosen index;       *)
+(*     restart that keeps the disk: the votes, and the learned log apart   *)
+(*     from them (Compartmentalized Paxos §3.3: a replica learns);         *)
 (*   - matchmaking (`matchmaker/`): a ballot selects a configuration,      *)
 (*     registers it, and closes on a matchmaker quorum; Phase 1 needs a    *)
 (*     quorum of every configuration of `H_b` but the ones that only       *)
@@ -684,7 +685,9 @@ Accept(a, b, s, v) ==
 \* node can learn it at that ballot before a quorum votes there. It is no
 \* vote: it sends no 2b. The code also never lowers a recorded ballot
 \* (`mark_chosen` keeps a held record of v at b or above); no check here
-\* needs that rule, so the model leaves it out.
+\* needs that rule, so the model leaves it out. The matchmaker GC fence
+\* needs this record (`node/gc.rs`): it counts the learned prefix of a
+\* Phase-2 quorum of `C_b` as votes a later Phase 1 of `C_b` finds.
 Record(n, b, s, v) ==
   /\ n \in Learners
   /\ Live(n)
@@ -700,8 +703,10 @@ Record(n, b, s, v) ==
 \* Phase-2 quorum chose v at, above its prefix (the proposer's own tally). A slot below its
 \* floor is not learned. It holds v as its record already: the record of a
 \* learn reaches the disk in the same batch, before the learn
-\* (`mark_chosen`). With `Hold = "decide"`, v is chosen at a ballot whose
-\* fence is met (the decision hold of a move).
+\* (`mark_chosen`). The learned record goes to the node's learned log,
+\* apart from the votes (Compartmentalized Paxos §3.3: a replica learns).
+\* With `Hold = "decide"`, v is chosen at a ballot whose fence is met (the
+\* decision hold of a move).
 Learn(n, s, v) ==
   /\ n \in Learners
   /\ Live(n)
@@ -714,25 +719,31 @@ Learn(n, s, v) ==
                  floorVars, repVars, readVars>>
 
 \* The frontier node n reads from its disk at a boot (`node/boot.rs`): one
-\* past its highest record, and at least its first slot not held.
+\* past its highest vote or learned record, and at least its first slot not
+\* held.
 BootFrontier(n, kept) ==
-  LET voted == {s \in Slots : vote[n][s].bal > 0}
+  LET voted == {s \in Slots : vote[n][s].bal > 0 \/ kept[s] # None}
       unheld == IF \A s \in Slots : s < floor[n] \/ kept[s] # None THEN NS
                 ELSE CHOOSE s \in Slots : ~(s < floor[n] \/ kept[s] # None)
                                          /\ \A t \in Slots : t < s => t < floor[n] \/ kept[t] # None
   IN IF voted = {} THEN unheld ELSE Max({Max(voted) + 1, unheld})
 
-\* Node n boots again from its disk. The promise, the records and the floor
-\* are durable before any answer. The chosen index is a relaxed write
-\* (`MustSync::Relaxed`): a crash may lose a part of the learned prefix, so
-\* the node keeps the slots below `upto`, and it held each of them. Its
-\* campaigns die, it leads no ballot, and its frontier comes from its disk. Its fold has no hole
-\* until a boot reads a record faulty again, and its read basis ends. A
-\* read of a client reader goes on: its reader is not the node.
-Restart(n, upto) ==
-  LET kept == [s \in Slots |-> IF s >= upto THEN None ELSE learned[n][s]] IN
+\* Node n boots again from its disk. The promise, the votes and the floor
+\* are durable before any answer. A learned record and the chosen index are
+\* relaxed writes (`MustSync::Relaxed`): the node boots on a durable prefix,
+\* below `upto`, that it held, and learns again each learned record above
+\* it that it reads back (`LearnedLog::boot`). A learned record above `upto`
+\* that the crash lost, or that the boot reads faulty, is lost: the node no
+\* longer knows its slot chosen, and learns it again. Its campaigns die, it leads no ballot,
+\* and its frontier comes from its disk. Its fold has no hole until a boot
+\* reads a learned record faulty again (`RotLearned`), and its read basis
+\* ends. A read of a client reader goes on: its reader is not the node.
+Restart(n, upto, lost) ==
+  LET kept == [s \in Slots |-> IF s \in lost THEN None ELSE learned[n][s]] IN
   /\ Live(n)
   /\ restarts < Restarts
+  /\ \A s \in Slots : s < upto => Holds(n, s)
+  /\ \A s \in lost : s >= upto /\ learned[n][s] # None
   /\ restarts' = restarts + 1
   /\ learned' = [learned EXCEPT ![n] = kept]
   /\ phase' = [b \in Ballots |-> IF Owner[b] = n /\ phase[b] = "p1" THEN "dead" ELSE phase[b]]
@@ -741,8 +752,8 @@ Restart(n, upto) ==
   /\ rotted' = [rotted EXCEPT ![n] = {}]
   /\ hole' = [hole EXCEPT ![n] = -1]
   /\ rbasis' = [rbasis EXCEPT ![n] = NoBasis]
-  /\ UNCHANGED <<prom, vote, front, won, msgs, proxyVars, mmVars, floor, fold, faults, repVars,
-                 racks, rds, acked>>
+  /\ UNCHANGED <<prom, vote, front, won, msgs, proxyVars, mmVars, floor, fold, faults,
+                 repVars, racks, rds, acked>>
 
 \* Leader n stops leading: a higher promise, `CheckQuorum`, a beat, a `Nack`
 \* that a proxy relayed, or its driver (`step_down`). It keeps its frontier.
@@ -951,19 +962,27 @@ Trim(n, f) ==
   /\ Raise(n, f)
   /\ nxt' = [nxt EXCEPT ![n] = IF @ < f THEN f ELSE @]
 
-\* A boot of node n reads its record of slot s faulty (CTRL): the record
-\* keeps its ballot b and loses its value. The node keeps its chosen index
-\* over the slot; its fold stops at the hole until a peer brings the value
-\* back.
+\* A boot of node n reads its vote of slot s faulty (CTRL): the vote keeps
+\* its ballot b and loses its value. The learned log does not change.
 Rot(n, s, b) ==
   /\ Live(n)
   /\ faults < Faults
   /\ b > 0 /\ vote[n][s].bal = b
   /\ faults' = faults + 1
   /\ vote' = [vote EXCEPT ![n][s] = [bal |-> b, val |-> Lost]]
-  /\ rotted' = [rotted EXCEPT ![n] = IF learned[n][s] # None THEN @ \cup {s} ELSE @]
   /\ UNCHANGED <<prom, learned, phase, front, won, msgs, restarts, leadVars, proxyVars, mmVars,
-                 floor, fold, hole, repVars, readVars>>
+                 floor, fold, rotted, hole, repVars, readVars>>
+
+\* A boot of node n reads its learned record of slot s faulty, inside the
+\* prefix it boots on. The node keeps its chosen index over the slot; its
+\* fold stops at the hole until a peer brings the value back.
+RotLearned(n, s) ==
+  /\ Live(n)
+  /\ faults < Faults
+  /\ learned[n][s] # None /\ s < FirstUnheld(n)
+  /\ faults' = faults + 1
+  /\ rotted' = [rotted EXCEPT ![n] = @ \cup {s}]
+  /\ UNCHANGED <<logVars, leadVars, proxyVars, mmVars, floor, fold, hole, repVars, readVars>>
 
 \* The fold of node n stops at slot s, a slot of its prefix that a boot read
 \* faulty, or runs to the end (s = -1).
@@ -1148,7 +1167,10 @@ Next ==
   \/ \E n \in Acceptors, s \in Slots, v \in Values : Allocate(n, s, v)
   \/ \E a \in Acceptors, b \in Ballots, s \in Slots, v \in Values : Accept(a, b, s, v) \/ Record(a, b, s, v)
   \/ \E a \in Acceptors, s \in Slots, v \in Values : Learn(a, s, v)
-  \/ \E a \in Acceptors, upto \in 0..NS : Restart(a, upto)
+  \* `upto = 0` is the widest restart: it may lose any learned record. The
+  \* trace names the code's own `upto` (`NodeTrace.tla`).
+  \/ \E a \in Acceptors :
+       \E lost \in SUBSET {s \in Slots : learned[a][s] # None} : Restart(a, 0, lost)
   \/ \E n \in Acceptors : StepDown(n)
   \/ \E b \in Ballots, s \in Slots, p \in Proxies : Delegate(b, s, p)
   \/ \E p \in Proxies, b \in Ballots, s \in Slots, v \in Values : Fanout(p, b, s, v)
@@ -1158,6 +1180,7 @@ Next ==
   \/ Floors /\ \E s \in Slots, high, first \in 0..MaxPos : Fold(s, high, first)
   \/ Floors /\ \E a \in Acceptors, f \in 1..NS : Compact(a, f) \/ Trim(a, f)
   \/ \E a \in Acceptors, s \in Slots, b \in Ballots : Rot(a, s, b)
+  \/ \E a \in Acceptors, s \in Slots : RotLearned(a, s)
   \/ \E a \in Acceptors, s \in -1..(NS - 1) : Hole(a, s)
   \/ \E r \in Replicas, b \in Ballots, s \in Slots, v \in Values : RLearn(r, b, s, v)
   \/ \E r \in Replicas, s \in Slots : RApply(r, s)
@@ -1428,5 +1451,6 @@ NoMovedLearn == ~\E n \in Acceptors, s \in Slots, b \in Ballots :
 NoNoopChosen == ~\E s \in Slots : Chosen(s, Noop)
 \* A proxy commits a round.
 NoProxyCommit == ~\E m \in msgs : m.type = "commit"
+NoFoldHole == \A n \in Acceptors : hole[n] = -1
 NoBlockedFill == ~\E s \in Slots, n \in Acceptors : Faulty(vote[n][s]) /\ IsChosen(s)
 =============================================================================

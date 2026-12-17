@@ -57689,7 +57689,7 @@
               {
                 "slot": 2,
                 "value": "charlie",
-                "state": "accepted"
+                "state": "chosen"
               }
             ],
             [
@@ -57799,7 +57799,7 @@
               {
                 "slot": 2,
                 "value": "charlie",
-                "state": "accepted"
+                "state": "chosen"
               }
             ],
             [
@@ -57937,7 +57937,7 @@
               {
                 "slot": 2,
                 "value": "charlie",
-                "state": "accepted"
+                "state": "chosen"
               }
             ],
             [
@@ -58083,7 +58083,7 @@
               {
                 "slot": 2,
                 "value": "charlie",
-                "state": "accepted"
+                "state": "chosen"
               }
             ],
             [
@@ -58224,7 +58224,7 @@
               {
                 "slot": 2,
                 "value": "charlie",
-                "state": "accepted"
+                "state": "chosen"
               }
             ],
             [
@@ -58358,7 +58358,7 @@
               {
                 "slot": 2,
                 "value": "charlie",
-                "state": "accepted"
+                "state": "chosen"
               }
             ],
             [
@@ -58491,7 +58491,7 @@
               {
                 "slot": 2,
                 "value": "charlie",
-                "state": "accepted"
+                "state": "chosen"
               }
             ],
             [
@@ -58579,10 +58579,9 @@
             "Node 0 receives a catch-up from node 1 carrying 2 decided slot(s). Its applied prefix ends at slot 0.",
             "Node 0 raises its durable promise from 1.0 to 2.1. The promise is durable before anything leaves.",
             "Node 0 replaces its record for slot 1. It held bravo at ballot 1.0, and it now holds Noop at ballot 2.1. The record at the higher ballot replaces the record at the lower one, and that rule makes a restart safe.",
-            "Node 0 replaces its record for slot 2. It held charlie at ballot 1.0, and it now holds charlie at ballot 2.1. The record at the higher ballot replaces the record at the lower one, and that rule makes a restart safe.",
             "Node 0 learns that slot 1 is chosen as Noop at ballot 2.1.",
-            "Node 0 learns that slot 2 is chosen as charlie at ballot 2.1.",
-            "Node 0 applies slot 1 = Noop, slot 2 = charlie. Its contiguous prefix now ends at slot 2."
+            "Node 0 applies slot 1 = Noop, slot 2 = charlie. Its contiguous prefix now ends at slot 2. Some of those slots were chosen earlier and could not be applied. A state machine executes in log order, so a hole in front of them held them back.",
+            "Node 0 has no hole left: its chosen prefix is contiguous again."
           ],
           "fields": [
             {
@@ -58672,8 +58671,7 @@
               "promise": "2.1",
               "writes": [
                 "promise 2.1",
-                "slot 1: chosen Noop at 2.1",
-                "slot 2: chosen charlie at 2.1"
+                "slot 1: chosen Noop at 2.1"
               ]
             },
             {

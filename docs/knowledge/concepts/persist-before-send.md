@@ -34,12 +34,14 @@ two queues, and nothing in a plain API orders them.
 |---|---|---|
 | The promise (`HardState::max_promised_ballot`) | yes, fsync before any `Promise` | `contract/hard_state.rs` |
 | An accepted record (`AcceptorWrite::AppendAccepted`) | yes, fsync before its `Accepted` | `contract/write.rs` |
-| A learned record (`WriteOp::Learned`), a truncate, a trim-point jump | yes, fsync | `contract/write.rs` |
-| The chosen index (`WriteOp::SetChosenIndex`) | relaxed: no fsync needed | `contract/write.rs` |
+| An acceptor floor (`WriteOp::AcceptorFloor`), a truncate, a trim-point jump | yes, fsync | `contract/write.rs` |
+| A learned record (`WriteOp::Learned`) and the chosen index (`WriteOp::SetChosenIndex`) | relaxed: no fsync needed | `contract/write.rs` |
 
-The chosen index can be relaxed because it is derived: "the chosen value is already durable from
-the accept that preceded it" (the `MustSync` doc). A crash that loses it lets the node learn the
-prefix again by catch-up.
+A learned record and the chosen index can be relaxed because the chosen value is already durable
+in the quorum of votes that chose it (the `MustSync` doc). A learned record comes before the chosen
+index that covers it, and a store loses only a suffix of its relaxed writes, so a crash never leaves
+a chosen index above a missing record. A crash that loses them lets the node learn those slots again
+by catch-up.
 
 ## 4. Normal flow
 

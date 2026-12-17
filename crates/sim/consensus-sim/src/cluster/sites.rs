@@ -24,6 +24,9 @@ pub(super) struct NodeSite {
     history: Vec<DiskStep>,
     /// The steps of `history` that an fsync covers: a crash keeps them.
     synced: usize,
+    /// The learned records that the crashes since the last boot lost: they
+    /// were relaxed writes no fsync covered (`MustSync::Relaxed`).
+    lost_learned: Vec<paros_consensus::Slot>,
 }
 
 /// One change of a node's disk.
@@ -31,8 +34,10 @@ pub(super) struct NodeSite {
 enum DiskStep {
     /// The disk took a write.
     Write(WriteOp),
-    /// The disk lost the value of the record at this slot.
+    /// The disk lost the value of the vote at this slot.
     Rot(paros_consensus::Slot),
+    /// The disk lost the value of the learned record at this slot.
+    RotLearned(paros_consensus::Slot),
 }
 
 impl NodeSite {
@@ -44,6 +49,7 @@ impl NodeSite {
             live: None,
             history: Vec::new(),
             synced: 0,
+            lost_learned: Vec::new(),
         }
     }
 
@@ -72,19 +78,27 @@ impl NodeSite {
         self.history.push(DiskStep::Rot(slot));
     }
 
+    /// The disk loses the value of the learned record at `slot`: the
+    /// replica pulls it again. Damage like [`rot`](Self::rot).
+    pub(super) fn rot_learned(&mut self, slot: paros_consensus::Slot) {
+        self.disk.rot_learned(slot);
+        self.history.push(DiskStep::RotLearned(slot));
+    }
+
     /// The node crashes: its memory is gone. The disk keeps every step an
     /// fsync covers and the first `keep` steps after them (`None`: all of
     /// them). The writes apply in order, so a crash keeps a prefix. A
     /// mutant may damage the disk more.
     pub(super) fn crash(&mut self, mutant: Option<Mutant>, keep: Option<usize>) {
         self.live = None;
+        let learned_before = self.learned_slots();
         if let Some(keep) = keep {
             let tail = self.history.split_off(self.synced);
             let before = tail.len();
             let mut kept = 0;
             for step in tail {
                 match step {
-                    DiskStep::Rot(_) => self.history.push(step),
+                    DiskStep::Rot(_) | DiskStep::RotLearned(_) => self.history.push(step),
                     DiskStep::Write(_) if kept < keep => {
                         kept += 1;
                         self.history.push(step);
@@ -101,6 +115,33 @@ impl NodeSite {
             Some(Mutant::ForgetVotes) => self.forget_votes(),
             _ => {}
         }
+        let learned_after = self.learned_slots();
+        self.lost_learned
+            .extend(learned_before.difference(&learned_after));
+    }
+
+    /// The slots of the learned log, readable or faulty.
+    fn learned_slots(&self) -> std::collections::BTreeSet<paros_consensus::Slot> {
+        use paros_consensus::Storage;
+        let mut slots: std::collections::BTreeSet<_> =
+            self.disk.learned_faulty().into_iter().collect();
+        if let Some(last) = self.disk.learned_last() {
+            slots.extend(
+                (self.disk.learned_first().0..=last.0)
+                    .map(paros_consensus::Slot)
+                    .filter(|slot| self.disk.learned(*slot).is_some()),
+            );
+        }
+        slots
+    }
+
+    /// The learned records that the crashes since the last boot lost, for
+    /// the trace of the boot.
+    pub(super) fn take_lost_learned(&mut self) -> Vec<paros_consensus::Slot> {
+        let mut lost = std::mem::take(&mut self.lost_learned);
+        lost.sort_unstable();
+        lost.dedup();
+        lost
     }
 
     /// [`Mutant::LoseChosenIndex`]: the disk loses its last chosen-index
@@ -148,6 +189,13 @@ impl NodeSite {
                 DiskStep::Write(op) => disk.apply(std::slice::from_ref(op)),
                 DiskStep::Rot(slot) => {
                     let _ = disk.rot(*slot);
+                }
+                // A crash may have lost the relaxed write of the record the
+                // damage hit: nothing is left to damage.
+                DiskStep::RotLearned(slot) => {
+                    if paros_consensus::Storage::learned(&disk, *slot).is_some() {
+                        disk.rot_learned(*slot);
+                    }
                 }
             }
         }

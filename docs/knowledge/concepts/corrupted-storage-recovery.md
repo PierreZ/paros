@@ -33,6 +33,7 @@ overwrite a committed entry. CTRL is "safe + highly available in all cases".
 |---|---|---|
 | Store (`paros-storage` on `moonpool-journal`, at the tag `v0.2.0-alpha.1`) | each entry's identity apart from its value; two checksummed copies of the metainfo | yes |
 | Acceptor | its readable records, and the `faulty` set: slot → ballot of a record it can no longer read | the records yes; the faulty set is rebuilt by the boot scan |
+| Replica half of a node (`replica/learned.rs`) | its learned records, and the `faulty` set of learned records it can no longer read | the records yes (relaxed writes); the faulty set is rebuilt by the boot scan |
 | Leader (`Election`, then `RepairProbe`) | per faulty slot: the `have` reports, the qualifying answers, the blocked slots | no |
 
 The store follows [PAR §3.3] (CLSTORE). It tells a torn write (never acknowledged: discarded) from
@@ -83,8 +84,13 @@ order.
 
 ## 5. Recovery flow
 
-- **A chosen slot lost locally.** Catch-up heals it: the node pulls from its first unhealed slot,
-  and a peer never serves past its own faulty slot ([catch-up](catch-up.md)).
+- **A chosen slot lost locally.** A faulty learned record is a hole of the chosen log. Catch-up
+  heals it: the node pulls from its first unhealed slot, and a peer never serves past its own
+  faulty slot ([catch-up](catch-up.md)). A `Commit` of the slot or a Phase 1 heal of a new leader
+  heals it too.
+- **A faulty vote inside the learned prefix.** The replica reads the slot from its learned
+  record, so nothing waits on the vote. The boot writes the vote again from that record
+  (`heal_faulty_votes` in `node/boot.rs`), as a learn of the slot writes it.
 - **A leader that cannot finish.** A repair probe that stays blocked for
   `REPAIR_TIMEOUT_ELECTIONS` election timeouts makes the leader resign, so another node, perhaps
   the holder of the missing copy, can try ([PAR §4], LogCabin's recovery timeout).
@@ -162,8 +168,9 @@ for every other slot.
 
 - `consensus-sim`'s `Action::Rot` (`cluster/faults.rs`): a disk loses the value of one record and
   keeps its identity; the split floor makes half the rots strike where a trim point must resolve
-  them. Flavors `Flavor::disk_faults` and `Flavor::disk_faults_three`; sites "cluster: a disk
-  rotted a chosen record", "cluster: a disk rotted a record below a peer's floor" and "cluster: a
+  them. Each rot also rots one learned record. Flavors `Flavor::disk_faults` and
+  `Flavor::disk_faults_three`; sites "cluster: a disk rotted a chosen record", "cluster: a disk
+  rotted a learned record", "cluster: a disk rotted a record below a peer's floor" and "cluster: a
   scrub wrote a rotted record again".
 - `ONE_VALUE` judges each step; `Mutant::HideFaulty` (a `Promise` that drops its faulty records)
   is refused by the trace check (`specs/tla/node/FaultsTrace.tla`).

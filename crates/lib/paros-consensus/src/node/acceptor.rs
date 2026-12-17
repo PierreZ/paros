@@ -243,38 +243,19 @@ impl ColocatedNode {
                 self.follow_ballot(ballot, config);
                 self.acceptor.set_promise(ballot, &mut self.pending_writes);
                 let vhash = command_fingerprint(&command);
-                // An accept landing *inside* the durable chosen prefix with no
-                // servable chosen record is the in-place repair of a faulty
-                // chosen record (the only way the slot can be missing from
-                // `chosen` below `chosen_index`). Learn it as chosen, exactly
-                // as a boot rebuild would (an accepted record at or below the
-                // chosen index carries the chosen value — the P2c chain).
-                // Recording it as accepted alone was a real deadlock: clearing
-                // `faulty` disarmed the catch-up pull and every later election
-                // campaigns from above the prefix, so nothing ever refilled
-                // the slot and `serve_catchup` stopped at it forever —
-                // freezing any follower whose own prefix needs it.
-                if slot < self.first_unchosen() && !self.replica.is_chosen(slot) {
-                    probe!(
-                        reachable,
-                        "acceptor: an Accept inside the chosen prefix heals a faulty chosen record"
+                // Agreement (P2c): once a value is chosen at a slot, every
+                // later ballot proposes it there, so an `Accept` for a
+                // slot chosen here carries the chosen command. A correct
+                // leader cannot send another one (decision 30, the trust
+                // rule): its Phase 1 met a quorum that holds the chosen
+                // value. Another command is a detected safety violation.
+                if let Some(known) = self.replica.chosen_at(&self.learned, slot) {
+                    assert!(
+                        *known == command,
+                        "an Accept for a chosen slot carries the chosen command"
                     );
-                    self.mark_chosen(slot, &command, ballot);
-                } else {
-                    // Agreement (P2c): once a value is chosen at a slot, every
-                    // later ballot proposes it there, so an `Accept` for a
-                    // slot chosen here carries the chosen command. A correct
-                    // leader cannot send another one (decision 30, the trust
-                    // rule): its Phase 1 met a quorum that holds the chosen
-                    // value. Another command is a detected safety violation.
-                    if let Some(known) = self.replica.chosen_at(&self.acceptor, slot) {
-                        assert!(
-                            *known == command,
-                            "an Accept for a chosen slot carries the chosen command"
-                        );
-                    }
-                    self.record_accepted(slot, ballot, command);
                 }
+                self.record_accepted(slot, ballot, command);
                 // The `Accepted` reply's durability claim: the promise sits
                 // exactly at the accepted ballot, and the matching
                 // `AppendAccepted` write is in this same batch

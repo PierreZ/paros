@@ -212,12 +212,12 @@ fn an_empty_recovery_page_fails_the_invariants() {
 fn a_fold_past_a_faulty_slot_fails_the_invariants() {
     let nodes = cluster_with_three_chosen();
     let mut storage = MemStorage::from_node(&nodes[1]);
-    storage.rot(Slot(1));
+    storage.rot_learned(Slot(1));
     let mut n = ColocatedNode::new(&storage, Limits::DEFAULT);
     assert_eq!(n.replica.fold_hole(), Some(Slot(1)));
-    // A log that holds slot 1, unlike this node's acceptor: only a bug
+    // A log that holds slot 1, unlike this node's learned log: only a bug
     // hands the replica a slot its own records cannot read.
-    let mut log = n.acceptor.records().clone();
+    let mut log = n.learned.records().clone();
     log.insert(Slot(1), (ballot(1, 1), ucmd(1, 2, 20)));
     n.replica.learn(&log, Slot(1), &ucmd(1, 2, 20));
     n.assert_invariants();
@@ -364,11 +364,13 @@ fn a_batch_that_repeats_a_trim_point_fails_its_check() {
 
 /// A durable log with a silent hole under its chosen index refuses to boot.
 #[test]
-#[should_panic(expected = "every retained slot below the chosen prefix has a durable record")]
+#[should_panic(
+    expected = "every retained slot below the chosen prefix has a durable learned record"
+)]
 fn a_silent_hole_under_the_chosen_index_refuses_to_boot() {
     let nodes = cluster_with_three_chosen();
     let mut storage = MemStorage::from_node(&nodes[1]);
-    storage.accepted.remove(&Slot(1));
+    storage.learned.remove(&Slot(1));
     let _ = ColocatedNode::new(&storage, Limits::DEFAULT);
 }
 
@@ -477,15 +479,15 @@ fn an_accept_for_a_chosen_slot_with_the_chosen_command_lands() {
 }
 
 /// The read side of the chosen/record pair: a chosen slot that lost its
-/// record breaks the check (the record is the node's one copy).
+/// learned record breaks the check.
 #[test]
-#[should_panic(expected = "a chosen slot holds its authoritative accepted record")]
+#[should_panic(expected = "a chosen slot holds its learned record")]
 fn a_chosen_slot_with_no_record_breaks_the_check() {
     let mut nodes = cluster_with_three_chosen();
     let n = &mut nodes[1];
-    // A log that holds slot 5, unlike this node's acceptor: only a bug
+    // A log that holds slot 5, unlike this node's learned log: only a bug
     // hands the replica a slot its own records cannot read.
-    let mut log = n.acceptor.records().clone();
+    let mut log = n.learned.records().clone();
     log.insert(Slot(5), (ballot(1, 1), ucmd(1, 9, 99)));
     n.replica.learn(&log, Slot(5), &ucmd(1, 9, 99));
     n.assert_invariants();
@@ -717,4 +719,45 @@ fn a_won_ballot_never_falls_in_the_store() {
     let mut storage = MemStorage::for_node(1, &[0, 1, 2]);
     storage.apply(&[WriteOp::Phase2Opened(ballot(2, 1))]);
     storage.apply(&[WriteOp::Phase2Opened(ballot(2, 1))]);
+}
+
+/// A late `Accept` below the ballot a node learned a slot at is a correct
+/// peer's message (a deposed leader's round still in flight): the learn
+/// raised the promise to the choosing ballot, so the `Accept` is refused
+/// and the record of the chosen command stays.
+#[test]
+fn a_late_accept_below_a_learned_ballot_is_refused() {
+    let mut n = node(0, &[0, 1, 2]);
+    let chosen = ucmd(5, 1, 9);
+    n.step(commit(1, ballot(5, 1), 0, chosen.clone()));
+    assert_eq!(n.acceptor().promised(), ballot(5, 1));
+    n.step(accept(2, ballot(3, 2), 0, ucmd(6, 1, 7)));
+    assert_eq!(
+        n.acceptor().record(Slot(0)),
+        Some(&(ballot(5, 1), chosen)),
+        "the late Accept leaves the record of the chosen command"
+    );
+}
+
+/// The acceptor floor follows the fold of the node's own replica, so a
+/// store whose acceptor floor passed its learned floor fails the boot.
+#[test]
+#[should_panic(expected = "the acceptor floor never passes the learned floor")]
+fn an_acceptor_floor_above_the_learned_floor_fails_the_invariants() {
+    let nodes = cluster_with_three_chosen();
+    let mut storage = MemStorage::from_node(&nodes[1]);
+    storage.first_slot = Slot(2);
+    storage.accepted.retain(|slot, _| *slot >= Slot(2));
+    let _ = ColocatedNode::new(&storage, Limits::DEFAULT);
+}
+
+/// A vote of the chosen prefix that the disk lost in silence (no faulty
+/// identity either) fails the boot: the GC fence counts those votes.
+#[test]
+#[should_panic(expected = "every retained slot below the chosen prefix has a durable vote")]
+fn a_silent_hole_in_the_votes_of_the_chosen_prefix_refuses_to_boot() {
+    let nodes = cluster_with_three_chosen();
+    let mut storage = MemStorage::from_node(&nodes[1]);
+    storage.accepted.remove(&Slot(1));
+    let _ = ColocatedNode::new(&storage, Limits::DEFAULT);
 }
