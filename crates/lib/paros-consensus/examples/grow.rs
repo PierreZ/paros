@@ -325,14 +325,23 @@ fn survive_a_crash(cluster: &mut Cluster) -> NodeId {
     );
 
     // Node 1 boots as a follower: leadership is never durable. Its disk
-    // still holds "charlie" at the slot of the `Noop`. The catch-up makes
-    // its record agree with the log it serves.
+    // still holds the vote "charlie" at the slot of the `Noop`. The catch-up
+    // teaches it the `Noop`, and the floor point of the leader's beat (two
+    // learners hold the slot on disk) drops the old vote: an acceptor keeps
+    // no vote below it.
     cluster.restart(N1);
     assert!(!cluster.node(N1).is_leader());
     cluster.tick();
-    let (_, command) = cluster.disk(N1).accepted(lost).expect("a record");
+    let (_, command) = cluster.disk(N1).learned(lost).expect("a learned record");
     assert_eq!(command, Command::Noop);
-    println!("   node 1 restarts as a follower; its record of slot {lost} becomes the Noop");
+    assert!(cluster.node(N1).acceptor().first_slot() > lost);
+    assert!(
+        cluster.disk(N1).accepted(lost).is_none(),
+        "the old vote is gone"
+    );
+    println!(
+        "   node 1 restarts as a follower; it learns the Noop at slot {lost}, and the floor point drops its old vote"
+    );
     check(cluster, 3);
     N2
 }
