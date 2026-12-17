@@ -561,6 +561,7 @@ fn the_leader_answers_the_clients_and_a_follower_does_not() {
     let client = Request {
         client: ClientId(7),
         id: RequestId(1),
+        reply_to: crate::journal::ClientAddress::default(),
         op: Op::Write(write(1, 10)),
     };
     let anonymous = Request::anonymous(Op::Write(write(2, 20)));

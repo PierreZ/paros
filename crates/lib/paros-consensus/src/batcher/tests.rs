@@ -21,6 +21,7 @@ fn write(id: u64, n: usize) -> Request {
     Request {
         client: ClientId(1),
         id: RequestId(id),
+        reply_to: crate::journal::ClientAddress::default(),
         op: Op::Write(Entry {
             leader: LeaderUuid::UNSET,
             seq: Seq(0),
@@ -36,6 +37,7 @@ fn control(id: u64) -> Request {
     Request {
         client: ClientId(1),
         id: RequestId(id),
+        reply_to: crate::journal::ClientAddress::default(),
         op: Op::Control(Control::Truncate {
             leader: LeaderUuid::UNSET,
             up_to: Seq(0),
@@ -156,6 +158,7 @@ fn reply(client: u64, slot: u64) -> Reply {
     Reply {
         client: ClientId(client),
         id: RequestId(1),
+        reply_to: crate::journal::ClientAddress::default(),
         slot: Slot(slot),
         outcome: Outcome::Stale,
     }

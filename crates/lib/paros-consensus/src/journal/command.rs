@@ -2,7 +2,7 @@
 
 use crate::types::{FNV_OFFSET, Fingerprint, Value, Weigh, fnv1a};
 
-use super::ids::{ClientId, LeaderUuid, RequestId, Seq};
+use super::ids::{ClientAddress, ClientId, LeaderUuid, RequestId, Seq};
 
 /// A journal **`Write`**, one request of a slot's batch (#204): the
 /// `records`, to be accepted at position `seq` iff `leader` is the
@@ -115,6 +115,8 @@ pub struct Request {
     pub client: ClientId,
     /// The client's id for this request: it grows with each new request.
     pub id: RequestId,
+    /// Where the client listens for the reply ([`ClientAddress`]).
+    pub reply_to: ClientAddress,
     /// What the request asks.
     pub op: Op,
 }
@@ -127,6 +129,7 @@ impl Request {
         Self {
             client: ClientId::UNSET,
             id: RequestId(0),
+            reply_to: ClientAddress::default(),
             op,
         }
     }
@@ -210,7 +213,8 @@ impl Entry {
 /// A stable fingerprint of the complete consensus value identity.
 ///
 /// Unlike application-level value hashes, this includes the command variant,
-/// the leader uuid, the position, every record's length
+/// the client, its request id and reply address, the leader uuid, the
+/// position, every record's length
 /// and bytes, and control metadata. It
 /// is carried by [`crate::Message::Accepted`] so a leader never credits an ack
 /// for a different command at the same `(slot, ballot)`.
@@ -224,6 +228,8 @@ pub fn command_fingerprint(command: &Command) -> u64 {
             for request in requests {
                 hash = fnv1a(hash, &request.client.0.to_le_bytes());
                 hash = fnv1a(hash, &request.id.0.to_le_bytes());
+                hash = fnv1a(hash, &(request.reply_to.0.len() as u64).to_le_bytes());
+                hash = fnv1a(hash, &request.reply_to.0);
                 hash = op_fingerprint(hash, &request.op);
             }
             hash

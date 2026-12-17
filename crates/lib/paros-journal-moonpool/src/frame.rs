@@ -59,6 +59,11 @@ const UUID: usize = 19;
 /// count of a write.
 const ENTRY_FIXED: usize = 4 * VARINT + UUID + 3 * VARINT;
 
+/// The most bytes of the client fields of one request: its client, its
+/// request id, and the address that its client listens at, with its
+/// length.
+const REQUEST_FIXED: usize = 3 * VARINT + ADDRESS_BYTES;
+
 /// The most bytes of the fixed fields of a configuration (an acceptor
 /// configuration or a matchmaker set): its tags, its generation, its
 /// quorum system with the shape of a grid, its `f`, its proxy and replica
@@ -125,7 +130,7 @@ pub fn body_bytes(config: &JournalConfig) -> usize {
     let command = tunables
         .write_records
         .saturating_mul(VARINT)
-        .saturating_add(ENTRY_FIXED);
+        .saturating_add(ENTRY_FIXED + REQUEST_FIXED);
     // A page of commands: each entry with its fixed fields, and at most one
     // write's worth of record bytes in all. The page byte budget is at most
     // one write, and an entry alone above it is one write.
@@ -158,7 +163,8 @@ mod tests {
 
     use paros_consensus::contract::Party;
     use paros_consensus::journal::{
-        ClientId, Command, Entry, JournalId, JournalView, LeaderUuid, Op, Request, RequestId, Seq,
+        ClientAddress, ClientId, Command, Entry, JournalId, JournalView, LeaderUuid, Op, Request,
+        RequestId, Seq,
     };
     use paros_consensus::matchmaker::{
         FromMatchmaker, MatchOutcome, MatchReply, Registration, RegistrationKind,
@@ -228,6 +234,7 @@ mod tests {
         Command::single(Request {
             client: ClientId(u64::MAX),
             id: RequestId(u64::MAX),
+            reply_to: ClientAddress(vec![b'a'; ADDRESS_BYTES]),
             op: Op::Write(Entry {
                 leader: LeaderUuid(u128::MAX),
                 seq: Seq(u64::MAX),
