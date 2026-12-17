@@ -392,10 +392,18 @@ impl ColocatedNode {
     }
 
     /// Whether every slot this leadership allocated is chosen here or still
-    /// has its open round.
+    /// has its open round. Below the acceptor floor every slot is chosen
+    /// (`f + 1` learners hold it) and the raise dropped its round, so the
+    /// range starts there when the floor is above the chosen prefix.
     pub(super) fn allocated_slots_held(&self) -> bool {
         let rounds = self.proposer.rounds().by_slot();
-        (self.first_unchosen().0..self.proposer.next_slot().0)
+        let start = self.first_unchosen().max(self.acceptor.first_slot());
+        probe!(
+            sometimes,
+            start > self.first_unchosen(),
+            "reconfigure: a move checks its slots from an acceptor floor above its chosen prefix"
+        );
+        (start.0..self.proposer.next_slot().0)
             .map(Slot)
             .all(|slot| self.replica.is_chosen(slot) || rounds.contains_key(&slot))
     }

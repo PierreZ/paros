@@ -687,6 +687,31 @@ fn a_leader_with_a_dropped_round_campaigns_instead_of_moving() {
     assert!(to.round > b.round, "a fresh campaign");
 }
 
+/// A leader whose acceptor floor rose above its chosen prefix (a floor
+/// point: `f + 1` learners hold the slots, the raise dropped their rounds)
+/// still holds every slot it allocated from the floor up, and moves.
+#[test]
+fn a_leader_with_an_acceptor_floor_above_its_prefix_still_moves() {
+    let (mut nodes, _mms) = deployed_cluster();
+    let b = nodes[0].ballot();
+    for seq in 1..=2u8 {
+        assert!(matches!(
+            nodes[0].propose_entry(entry(1, u64::from(seq), seq)),
+            ProposeResult::Accepted(_)
+        ));
+    }
+    drain(&mut nodes[0]);
+    let point = nodes[0].proposer.next_slot();
+    assert!(point > nodes[0].first_unchosen(), "the rounds are open here");
+    nodes[0].raise_acceptor_floor(point);
+    drain(&mut nodes[0]);
+    assert!(nodes[0].allocated_slots_held());
+    let ReconfigureResult::Started(to) = nodes[0].reconfigure(&cfg(&[0, 1, 3])) else {
+        panic!("a matchmaker leader starts a reconfiguration");
+    };
+    assert_eq!(to, b.next_step(), "the leader moves");
+}
+
 /// A round a leader opens under an open fence runs colocated, even on a
 /// configuration with proxies: a proxy decides on its own tally and would
 /// pass the decision hold. Once the fence is covered, rounds go to the
