@@ -1259,16 +1259,20 @@ impl ColocatedNode {
                 "a Nack at no work in flight leaves the role alone"
             );
         }
-        // The sender's acceptor floor is a floor point it heard: a candidate
-        // that missed the beats which carried it learns it here, and its
-        // next campaign asks from a slot that the peers can promise. Without
-        // it, a below-floor Nack ends each campaign of a lagging candidate,
-        // while its own promise refuses every other leader.
+        // The sender's acceptor floor (a floor point it heard, or its fold
+        // floor): every slot below it is chosen. A candidate that missed the
+        // beats which carried the point learns it here, and its next
+        // campaign asks from a higher point (`specs/tla/replica-watermark/`,
+        // `AskAgain`; `node/` `TaughtFloor`). Without it, a below-floor Nack
+        // ends each campaign of a lagging candidate, while its own promise
+        // refuses every other leader.
         probe!(
             sometimes,
             floor > self.acceptor.first_slot(),
             "phase1: a Nack teaches an acceptor floor above this node's"
         );
-        self.hear_floor_point(from, floor);
+        if self.in_pool(from) {
+            self.raise_acceptor_floor(floor);
+        }
     }
 }

@@ -866,6 +866,46 @@ fn a_recover_at_a_blocked_slot_waits_for_the_probe() {
     )));
 }
 
+/// A leader's own stall at a slot its repair probe holds opens no new
+/// round: the repair timeout resigns it (CTRL), with the same ballot.
+#[test]
+fn a_leader_stalled_at_a_blocked_slot_keeps_its_ballot_until_the_repair_timeout() {
+    let mut n = node(0, &[0, 1, 2]);
+    campaign(&mut n);
+    let _ = drain(&mut n);
+    let won = n.ballot();
+    let mut faulty = BTreeMap::new();
+    faulty.insert(Slot(0), ballot(0, 2));
+    n.step(promise_page(2, won, BTreeMap::new(), faulty, None));
+    assert_eq!(n.counters().blocked_repairs, 1, "slot 0 waits for node 1");
+    // Slot 1 is chosen above the blocked slot: the leader's log stalls.
+    n.step(messages::commit(2, ballot(0, 2), 1, Command::Noop));
+    let _ = drain(&mut n);
+    n.set_election_timeout(5);
+    let ack = Message::HeartbeatAck {
+        from: NodeId(2),
+        ballot: won,
+        chosen: None,
+        watermark: None,
+        chosen_watermark: Slot(0),
+    };
+    let mut ticks = 0;
+    while n.is_leader() {
+        assert!(ticks < 100, "the repair timeout resigns the leader");
+        assert_eq!(n.ballot(), won, "no new round while the probe holds slot 0");
+        n.step(ack.clone());
+        n.tick();
+        let _ = drain(&mut n);
+        ticks += 1;
+    }
+    assert_eq!(
+        n.counters().repair.step_downs,
+        1,
+        "the repair timeout resigned it"
+    );
+    assert!(ticks >= 15, "it waited three election timeouts: {ticks}");
+}
+
 /// A straggler's promise resolves a blocked slot that the replica already
 /// learned: the repair round proposes the chosen command (P2c), and the
 /// leader keeps its leadership.

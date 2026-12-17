@@ -180,5 +180,7 @@ Depth: module docs of `matchmaking.rs`, `node/matchmaking.rs`, `node/reconfigure
   reports a watermark that an fsync covers (`WriteOp::Report`), the leader takes the `f + 1`-th
   highest report (`AcceptorConfig::floor_point`) and carries it on its beats, and an acceptor drops
   its votes below it. Phase 1 asks from the acceptor floor; the learners serve the slots below it.
+  A `Nack` carries the sender's acceptor floor, and the receiver raises its own to it: a candidate
+  whose floor lags asks again from a higher point (`AskAgain` of `specs/tla/replica-watermark/`).
 - **The allocator frontier is durable by construction**: a leader records every round it opens
   (`record_own_round`).

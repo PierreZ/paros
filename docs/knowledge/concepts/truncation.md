@@ -136,8 +136,9 @@ The compaction floor and the GC watermark never wait on each other: one is per n
 - The models `specs/tla/truncation/` and `specs/tla/truncation-reconfig/`, and the trace spec `specs/tla/node/TruncationTrace.tla`.
 - `specs/tla/replica-watermark/`, the acceptor floor on the watermark of `f + 1` learners when
   acceptors only vote (#1791): the acceptor floor is its own op, `WriteOp::AcceptorFloor`; it
-  follows the floor point that a leader's beat carries, and the learned floor at a compaction or a
-  jump. `specs/tla/node/` traces it (`RaiseFloor`, `Report`).
+  follows the floor point that a leader's beat carries, the learned floor at a compaction or a
+  jump, and the acceptor floor that a peer's `Nack` carries. `specs/tla/node/` traces it
+  (`RaiseFloor`, `TaughtFloor`, `Report`).
 - `consensus-sim`'s flavors `Flavor::compaction` and `Flavor::compartments_compacting`, with the
   sites "cluster: a node's disk dropped a truncated prefix", "cluster: a node jumped to a trim
   point" and "cluster: a truncate raised first_seq".

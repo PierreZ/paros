@@ -1092,6 +1092,14 @@ RaiseVotes(n, f) ==
 \* beat carried or that the leader computed (`raise_acceptor_floor`).
 RaiseFloor(n, f) == f <= FloorPoint /\ RaiseVotes(n, f)
 
+\* Node n raises its acceptor floor to the floor that a peer's `Nack`
+\* carried (`on_nack`): a refused candidate asks again from a higher point
+\* (`replica-watermark/`, `AskAgain`). An acceptor floor never goes down,
+\* so a late `Nack` carries at most the sender's floor now.
+TaughtFloor(n, f) ==
+  /\ \E p \in Acceptors : afloor[p] >= f
+  /\ RaiseVotes(n, f)
+
 \* The point up to which some learner holds every slot, with no hole: what
 \* a report would carry. `Next` raises the acceptor floor to it and keeps
 \* no reports, so the reports cost no states; a trace names each report
@@ -1288,6 +1296,8 @@ Next ==
   \* A raise of the acceptor floor to the point that the learners hold: a
   \* lower one is a step of the same kind, with fewer slots.
   \/ Floors /\ Points /\ \E a \in Acceptors : RaiseVotes(a, HeldPoint)
+  \* A `Nack` of m teaches n the acceptor floor of m.
+  \/ Floors /\ Points /\ \E n, m \in Acceptors : TaughtFloor(n, afloor[m])
   \/ \E a \in Acceptors, s \in Slots, b \in Ballots : Rot(a, s, b)
   \/ \E a \in Acceptors, s \in Slots : RotLearned(a, s)
   \/ \E a \in Acceptors, s \in -1..(NS - 1) : Hole(a, s)

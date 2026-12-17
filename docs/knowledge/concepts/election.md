@@ -96,7 +96,8 @@ sequenceDiagram
   records at its ballot. The next leader's Phase 1 reports them like any other value.
 - **An acceptor truncated the range.** It answers `Nack` without raising its promise
   (`PrepareOutcome::BelowFloor`). It never sends a short `Promise`, because a short report
-  would let the gap fill overwrite a chosen value.
+  would let the gap fill overwrite a chosen value. The `Nack` carries its acceptor floor, and the
+  candidate raises its own floor to it, so its next campaign asks from that higher point.
 
 ## 6. Why it is safe
 

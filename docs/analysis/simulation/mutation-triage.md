@@ -232,9 +232,9 @@ onto a node whose allocator frontier is below the point, or onto a leader with
 an open repair probe. On the current harness, each mutant applied by hand, at
 the weekly 300 seeds:
 
-- `RepairProbe::blocked -> {0}`: caught in seeds 181..=200 ("a slot learned
-  chosen leaves the repair probe": a leader learns slot 0 while its probe
-  waits on a later slot). The harness changed since the first run.
+- `RepairProbe::blocked -> {0}`: caught in seeds 181..=200 by a check that
+  is now removed (a learn no longer frees a blocked slot, #1791 part 3). The
+  harness changed since the first run.
 - `Proposer::raise_next_slot -> ()`: caught in seeds 1..=20 ("a trim-point
   jump carries the allocator past the dropped prefix"). Without the scenario
   below, the catch hung on one of only 4 jumps in the 300 seeds.
