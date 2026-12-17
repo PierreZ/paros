@@ -80,14 +80,26 @@ impl ColocatedNode {
         }
     }
 
-    /// Raise the acceptor floor to `point`, a floor point a leader carried
-    /// or the floor of this node's own fold: drop the votes below it, and
+    /// Raise the acceptor floor to `point`, a floor point a leader carried,
+    /// the acceptor floor a pooled peer's `Nack` carried, or the floor of
+    /// this node's own fold: drop the votes below it, and
     /// the work of the proposer there (the slots are chosen, and `f + 1`
     /// replicas hold them). A point at or below the floor moves nothing.
     pub(super) fn raise_acceptor_floor(&mut self, point: Slot) {
         if point <= self.acceptor.first_slot() {
             return;
         }
+        // A blocked repair below the point is resolved: f + 1 replicas hold
+        // the slot, so it is chosen and no vote there is needed again. With
+        // a learn that frees no blocked slot, this raise (or a trim-point
+        // jump) is the way a blocked slot leaves before the repair timeout.
+        probe!(
+            sometimes,
+            self.proposer
+                .probe()
+                .is_some_and(|probe| probe.blocked().first().is_some_and(|s| *s < point)),
+            "watermark: a floor raise drops a repair probe's blocked slot"
+        );
         self.acceptor.raise_floor(point, &mut self.pending_writes);
         self.proposer.rounds_mut().retain_from(point);
         self.proposer.probe_retain_from(point);

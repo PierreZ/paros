@@ -84,5 +84,11 @@ live                   pass       ci
 live_zero              violation  ci
 # Control: on the run of `live`, a refused candidate never asks again. Breaks `EndsOnceCalm`.
 live_noretry           violation  ci
+# `EndsOnceCalm` with one faulty acceptor record and no replica loss: a `Recover` at a slot
+# that the repair probe holds waits for the probe (`RecoverWait = "probe"`).
+live_rot               pass       ci
+# Control: on the run of `live_rot`, that `Recover` opens Phase 1 again and drops the probe;
+# a quorum that answered before the straggler blocks the slot again. Breaks `EndsOnceCalm`.
+live_restart           violation  ci
 # More liveness checks are in `replica-watermark-live/`, and the two-ballot safety check
 # `safety` is in `replica-watermark-ballots/`.

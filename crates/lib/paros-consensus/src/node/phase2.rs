@@ -197,14 +197,21 @@ impl ColocatedNode {
             slot < self.proposer.next_slot(),
             "an accept round opens below the allocator frontier"
         );
-        // Re-deciding a chosen slot is guarded by the recovery/repair callers;
-        // the propose path can only violate it in the acknowledged still-Leader
-        // window after a higher-ballot `Commit` passed the allocator (see the
-        // role-couplings note in `assert_invariants`), so the check carries the
-        // same promise gate.
+        // P2c: a round at a slot this node learned chosen proposes the chosen
+        // command. Recovery may re-open such a slot (Phase 1 runs from the
+        // floor point, not from the replica), and a straggler's promise can
+        // resolve a repair there; both carry the chosen command. The propose
+        // path can only break it in the acknowledged still-Leader window after
+        // a higher-ballot `Commit` passed the allocator (see the role-couplings
+        // note in `assert_invariants`), so the check carries the same promise
+        // gate.
         assert!(
-            self.ballot < self.acceptor.promised() || !self.replica.is_chosen(slot),
-            "an accept round never re-opens a chosen slot"
+            self.ballot < self.acceptor.promised()
+                || self
+                    .replica
+                    .chosen_at(&self.learned, slot)
+                    .is_none_or(|chosen| chosen == &command),
+            "an accept round at a chosen slot proposes the chosen command"
         );
         // A named column is one the active grid has; a majority names none. The core derives its own through the
         // membership boundary, and a driver's override is checked against

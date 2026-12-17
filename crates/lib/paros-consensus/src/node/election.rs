@@ -286,36 +286,19 @@ impl ColocatedNode {
         );
         assert!(self.proposer.election().is_none(), "one Phase 1 per ballot");
 
-        // The campaign's recovery range starts at this node's first *faulty*
-        // slot when that sits below the contiguous prefix (Stage 8): a rotted
-        // chosen record leaves a hole this node may be the only one able to
-        // ask about — the Promise response IS the recovery query, so the
-        // node's own Phase 1 covers the hole and the quorum's reports heal it
-        // (see the prefix-heal step in `try_become_leader`). It starts at
-        // the fold's hole too: an accept that rewrote the rotted record
-        // cleared its faulty mark but not the hole, which no catch-up heals
-        // once no node holds the slot chosen (witness 11946559099387280463:
-        // a leader's own re-proposal repaired its record of slot 0, its
-        // next election opened at slot 1, and every node's prefix froze
-        // below slot 0 for good).
-        // A faulty slot under the prefix is covered by the fold's hole
-        // (`assert_invariants`, #343), and one at or above it by the prefix.
-        // Below the acceptor floor every slot is chosen and held by `f + 1`
-        // replicas (a floor point), or folded away: the campaign asks from
-        // the floor, and the replica pulls the slots below it from a peer
-        // (`specs/tla/replica-watermark/`, `FromPoints`).
+        // The campaign asks from the floor point it heard (its acceptor
+        // floor): below it every slot is chosen and held by `f + 1`
+        // replicas (or folded away), and a replica pulls those slots from a peer
+        // (`specs/tla/replica-watermark/`, `FromPoints`). At and above it,
+        // the leader reads the votes of a Phase 1 quorum and never what its
+        // colocated replica learned (Compartmentalized Paxos §3.3: a leader
+        // and a replica are separate roles, #1791 (C5 code)). The Promise
+        // answers cover a faulty chosen record above the point too: a chosen
+        // value has votes on a quorum, which meets the promise quorum, and
+        // the prefix heal below gives the highest-ballot report to the
+        // replica.
         let floor = self.acceptor.first_slot();
-        let from_slot = self.catch_up_need().max(floor);
-        assert!(
-            from_slot <= self.first_unchosen().max(floor),
-            "a campaign's recovery range starts at or below the chosen prefix or the floor"
-        );
-        assert!(
-            self.replica
-                .fold_hole()
-                .is_none_or(|hole| from_slot <= hole || hole < floor),
-            "a campaign's recovery range covers the fold's hole above the floor"
-        );
+        let from_slot = floor;
         probe!(
             sometimes,
             floor > self.first_unchosen(),
@@ -380,8 +363,11 @@ impl ColocatedNode {
         // those slots chosen serves them, healing us even if this election does not
         // win (a won election gap-fills only *accepted* slots it can re-proposes;
         // this learns *chosen* ones outright). Harmless when we are not behind — a
-        // peer with nothing past `from_slot` simply sends nothing.
-        let request = self.catch_up_request(from_slot);
+        // peer with nothing past the need simply sends nothing. The replica
+        // asks from its own need, which may sit below the floor point: a
+        // peer replica serves the slots there.
+        let need = self.catch_up_need();
+        let request = self.catch_up_request(need);
         self.broadcast(request);
         self.try_become_leader();
         // Phase 1 is open, or it was already won (a configuration this node's
@@ -702,15 +688,25 @@ impl ColocatedNode {
         );
         for decision in decisions {
             let slot = decision.slot;
-            // The probe opens with no chosen slot and none below the floor
-            // (`close_phase1` in `try_become_leader`). Later, a slot leaves it when this node
-            // learns it chosen (`probe_resolved_elsewhere` in `learn`) and
-            // when a trim-point jump drops it (`probe_retain_from`); a
-            // compaction drops only chosen slots, which left already. So a
-            // decision is for a slot not chosen, above the floor.
+            // The probe opens with no slot below the floor (`close_phase1` in
+            // `try_become_leader`), and a raise drops what falls below its
+            // point (`probe_retain_from`). A slot this node's replica learned
+            // may stay in the probe: its decision is the chosen command
+            // (P2c: a Case 1 report above the choosing ballot carries it).
             assert!(
-                !self.replica.is_chosen(slot),
-                "a repair decision is for a slot not chosen yet"
+                decision.command.is_none()
+                    || self
+                        .replica
+                        .chosen_at(&self.learned, slot)
+                        .is_none_or(|chosen| decision.command.as_ref() == Some(chosen)),
+                "a repair decision at a chosen slot proposes the chosen command"
+            );
+            // A chosen slot has votes on a quorum, so a promise quorum that
+            // reports no vote there cannot close it: no-vote (Case 2) decides
+            // only slots nobody chose.
+            assert!(
+                decision.command.is_some() || self.replica.chosen_at(&self.learned, slot).is_none(),
+                "a quorum of no vote never resolves a chosen slot"
             );
             assert!(
                 slot >= self.acceptor.first_slot(),
@@ -784,18 +780,14 @@ impl ColocatedNode {
         let me = self.config.id;
         // Close the campaign: the tally becomes the leadership's, and the
         // faulty-reported slots it could not decide (Case 3) go to the repair
-        // probe — except those already chosen here, whose value re-replicates
-        // through the normal commit/catch-up paths and repairs the faulty
-        // copies in place, and those below the compaction floor: a trim-point
-        // jump during the campaign (`on_trimmed_to` takes one on a candidate)
-        // or a compaction moved the floor past them, so they are chosen and
-        // no longer retained here (`Replica::is_chosen` is false below the
-        // floor). The probe holds only retained slots, as
-        // `probe_retain_from` keeps it at a later jump.
+        // probe, except those below the floor point (the acceptor floor): a
+        // raise during the campaign moved the floor past them, so they are
+        // chosen and `f + 1` replicas hold them. A slot that this node's
+        // replica learned is not skipped: the leader reads votes, not its
+        // replica (#1791 (C5 code)), and a later raise past the slot drops
+        // it from the probe (`probe_retain_from`).
         let floor = self.acceptor.first_slot();
-        let outcome = self
-            .proposer
-            .close_phase1(|slot| slot < floor || self.replica.is_chosen(slot));
+        let outcome = self.proposer.close_phase1(|slot| slot < floor);
         // Post-win restatement of the pool half of the win condition (the
         // quorum half is restated by the component, the ballot half in the
         // postcondition block below): every counted promise came from the
@@ -841,14 +833,14 @@ impl ColocatedNode {
             .next_back()
             .copied()
             .max(outcome.highest_reported);
-        // The campaign range can reach below the contiguous prefix (a faulty
-        // chosen slot extends it), so the allocator clamps at the prefix: a
-        // below-prefix report never pulls `next_slot` into chosen territory.
-        // It clamps at the acceptor floor too: below it every slot is chosen
-        // and held by f + 1 learners, no acceptor reports a vote there, and
-        // the leader learns those slots from the learners
-        // (`node/recover.rs`), never by a round.
-        let settled = self.first_unchosen().max(self.acceptor.first_slot());
+        // The allocator clamps at the acceptor floor (the floor point), where
+        // the campaign range starts: below it every slot is chosen and held
+        // by f + 1 learners, no acceptor reports a vote there, and the leader
+        // learns those slots from the learners (`node/recover.rs`), never by
+        // a round. Above it the allocator starts past every reported slot;
+        // a slot this node's replica learned there is recovered at its
+        // chosen command (P2c), so the leader reads no replica here.
+        let settled = self.acceptor.first_slot();
         probe!(
             sometimes,
             settled > self.first_unchosen(),
@@ -917,12 +909,12 @@ impl ColocatedNode {
         // stays blocked and resolves through the probe like any other.
         self.heal_chosen_prefix(&outcome.recovered, &outcome.blocked);
 
-        // A round below the first unchosen slot (a CTRL repair of the
-        // chosen prefix) is not proposed again: its slot is chosen, so the
-        // move loses no value. Below the acceptor floor no slot is filled:
-        // each is chosen, and no acceptor holds its vote to report it, so a
-        // `Noop` there would overwrite a chosen value.
-        let recovery_start = self.first_unchosen().max(self.acceptor.first_slot());
+        // Recovery starts at the floor point (the acceptor floor), where the
+        // Phase 1 range starts. Below it no slot is filled: each is chosen,
+        // and no acceptor holds its vote to report it, so a `Noop` there
+        // would overwrite a chosen value. Above it a chosen slot has a vote
+        // in the promise quorum, so it is re-proposed (P2c), never filled.
+        let recovery_start = self.acceptor.first_slot();
         let recovered: BTreeMap<Slot, Command> = outcome
             .recovered
             .into_iter()
@@ -1149,7 +1141,11 @@ impl ColocatedNode {
 
             // A previous page can decide and compact slots underneath the
             // continuation (especially in a single-node cluster), so each slot
-            // is re-checked at the instant its round starts.
+            // is re-checked at the instant its round starts. The skip of a
+            // slot this node's replica learned is a kept coupling: a move's
+            // bypass recovery starts at the chosen prefix and needs it, and
+            // for an election's recovery it only saves a round that P2c
+            // makes safe.
             if slot < self.acceptor.first_slot() || self.replica.is_chosen(slot) {
                 probe!(
                     reachable,
@@ -1225,9 +1221,11 @@ impl ColocatedNode {
     /// re-prepare: that (with the randomized timeout) is the dueling-proposer
     /// livelock fix. The next campaign's round comes from durable local state
     /// alone: retaining a wire-reported promise would let one garbage Nack pin
-    /// every future campaign.
+    /// every future campaign. The Nack's `floor` is a different fact: every
+    /// slot below it is chosen, at any ballot, so a pooled sender (correct by
+    /// the trust rule, decision 30) raises this node's acceptor floor to it.
     #[cfg_attr(feature = "tracing", tracing::instrument(level = "trace", skip_all, fields(node = self.config.id.0, from = from.0, round = ballot.round, slot = slot.0)))]
-    pub(super) fn on_nack(&mut self, from: NodeId, ballot: Ballot, slot: Slot) {
+    pub(super) fn on_nack(&mut self, from: NodeId, ballot: Ballot, slot: Slot, floor: Slot) {
         if !self.in_pool(from) {
             return;
         }
@@ -1263,5 +1261,18 @@ impl ColocatedNode {
                 "a Nack at no work in flight leaves the role alone"
             );
         }
+        // The sender's acceptor floor (a floor point it heard, or its fold
+        // floor): every slot below it is chosen. A candidate that missed the
+        // beats which carried the point learns it here, and its next
+        // campaign asks from a higher point (`specs/tla/replica-watermark/`,
+        // `AskAgain`; `node/` `TaughtFloor`). Without it, a below-floor Nack
+        // ends each campaign of a lagging candidate, while its own promise
+        // refuses every other leader.
+        probe!(
+            sometimes,
+            floor > self.acceptor.first_slot(),
+            "phase1: a Nack teaches an acceptor floor above this node's"
+        );
+        self.raise_acceptor_floor(floor);
     }
 }

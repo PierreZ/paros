@@ -8,9 +8,12 @@
 //! a follower sends `Recover` to the leader it follows, and the leader (on
 //! its own stall, or on a `Recover` at or above its own first unchosen
 //! slot) opens a campaign at a fresh ballot with the configuration it
-//! leads. The new ballot's Phase 1 reports every vote at the stalled slot,
-//! and its gap fill proposes a `Noop` where nothing was voted, so the hole
-//! closes whatever Phase-2 message was lost or whichever acceptor died.
+//! leads. A slot that the leader's repair probe holds (CTRL Case 3) is the
+//! exception: the probe decides it, or the repair timeout resigns the
+//! leadership, and a new round would drop the probe and its clock. The new
+//! ballot's Phase 1 reports every vote at the stalled slot, and its gap
+//! fill proposes a `Noop` where nothing was voted, so the hole closes
+//! whatever Phase-2 message was lost or whichever acceptor died.
 //! A slot below the leader's first unchosen slot is chosen already: the
 //! learner pulls it from a peer on the leader's beat (`node/replication.rs`)
 //! and the leader ignores the `Recover`.
@@ -90,6 +93,16 @@ impl ColocatedNode {
             return;
         }
         match self.role {
+            NodeRole::Leader if self.probe_holds(at) => {
+                // The leader's own stall at a slot its repair probe holds:
+                // the probe decides it, or the repair timeout resigns the
+                // leadership (CTRL). A new round would drop the probe and
+                // its clock, so the timeout would never fire.
+                probe!(
+                    reachable,
+                    "recover: a leader stalled at a slot its repair probe holds waits for the probe"
+                );
+            }
             NodeRole::Leader => self.recover_by_new_round(),
             NodeRole::Follower => {
                 let Some(leader) = self.leader.filter(|leader| *leader != self.config.id) else {
@@ -113,9 +126,17 @@ impl ColocatedNode {
         }
     }
 
-    /// A learner's `Recover`: a new round when this node leads at `ballot`
-    /// and does not know `slot` chosen. Anything else is stale or served by
-    /// the learner's pull.
+    /// Whether this leadership's repair probe holds `slot` blocked (Case 3).
+    fn probe_holds(&self, slot: Slot) -> bool {
+        self.proposer
+            .probe()
+            .is_some_and(|probe| probe.blocked().contains(&slot))
+    }
+
+    /// A learner's `Recover`: a new round when this node leads at `ballot`,
+    /// does not know `slot` chosen and its repair probe does not hold it.
+    /// Anything else is stale, served by the learner's pull, or waits for
+    /// the probe.
     pub(super) fn on_recover(&mut self, ballot: Ballot, slot: Slot) {
         if self.role != NodeRole::Leader || ballot != self.ballot {
             probe!(
@@ -132,6 +153,18 @@ impl ColocatedNode {
             probe!(
                 reachable,
                 "recover: the leader ignores a Recover below its first unchosen slot"
+            );
+            return;
+        }
+        if self.probe_holds(slot) {
+            // The repair probe of this leadership holds the slot (Case 3):
+            // it keeps asking the members that did not answer, and it
+            // decides the slot, or the repair timeout ends the leadership. A
+            // new round would discard the probe, and a quorum that answers
+            // the next campaign before the straggler blocks the slot again.
+            probe!(
+                reachable,
+                "recover: a Recover at a slot that the repair probe holds waits for the probe"
             );
             return;
         }

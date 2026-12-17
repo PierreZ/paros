@@ -876,6 +876,11 @@ pub enum Mutant {
     /// another way than the rules give. Caught by
     /// [`JOURNAL_FOLD`](crate::oracle::journal::JOURNAL_FOLD).
     CorruptTrimJump,
+    /// The network raises by one the acceptor floor of each `Nack` it
+    /// delivers: the receiver drops its votes at a slot that its sender
+    /// does not know chosen. The trace check refuses the taught raise
+    /// (`NodeTrace.tla`, `TaughtFloor`).
+    InflateNackFloor,
     /// The network empties the client table of the journal state that a
     /// trim-point jump carries. A copy of a request that ran below the
     /// point then runs again on the node that jumps. Caught by

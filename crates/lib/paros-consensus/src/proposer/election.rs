@@ -651,18 +651,17 @@ impl<Id: Copy + Ord, V: Clone + PartialEq> Proposer<Id, V> {
 
     /// Close the won Phase 1: hand its tally to the leadership and open the
     /// repair probe for every faulty-reported slot the tally could not
-    /// decide (Case 3). `is_chosen` names the slots already decided here or
-    /// below the caller's compaction floor — a faulty report at one of them
-    /// needs no probe: the value re-replicates
-    /// through the normal commit/catch-up paths, repairing the faulty copies
-    /// in place. Every Phase-2 round and the re-send cursor are reset: a
+    /// decide (Case 3). `below_floor` names the slots below the caller's
+    /// acceptor floor (the floor point) — a faulty report at one of them
+    /// needs no probe: `f + 1` learners hold the slot, and it re-replicates
+    /// through catch-up. Every Phase-2 round and the re-send cursor are reset: a
     /// fresh leadership starts with nothing in flight.
     ///
     /// # Panics
     ///
     /// If no Phase 1 is open, if it is not covered, or if a probe is
     /// already open (a candidate holds none).
-    pub fn close_phase1(&mut self, is_chosen: impl Fn(Slot) -> bool) -> Phase1Outcome<Id, V> {
+    pub fn close_phase1(&mut self, below_floor: impl Fn(Slot) -> bool) -> Phase1Outcome<Id, V> {
         let e = self
             .election
             .take()
@@ -686,7 +685,7 @@ impl<Id: Copy + Ord, V: Clone + PartialEq> Proposer<Id, V> {
         let mut probe_have: BTreeMap<Slot, (Ballot, V)> = BTreeMap::new();
         let mut probe_faulty: BTreeMap<Slot, BTreeMap<Id, Ballot>> = BTreeMap::new();
         for (slot, reporters) in &e.faulty_reports {
-            if is_chosen(*slot) {
+            if below_floor(*slot) {
                 continue;
             }
             let have = e.recovered.get(slot);

@@ -75,7 +75,9 @@ sequenceDiagram
 - **A lost `Accept` or `Accepted`.** One election timeout later the leader opens a new round. A
   follower that saw the gap sends `Recover`, which makes the leader do the same; the leader
   ignores a `Recover` below its own first unchosen slot, because it knows that slot chosen, and
-  the follower learns it from a peer (catch-up).
+  the follower learns it from a peer (catch-up). A slot that the leader's repair probe holds
+  (CTRL Case 3) gets no new round either: the probe decides it, or the repair timeout resigns
+  the leader.
 - **A dead acceptor of a grid column or a dead proxy leader.** The new ballot gives each slot the
   next column and the next proxy leader: at round `n`, slot `s` goes to the pair `k = s + n`,
   proxy `k mod p` and column `(k / p) mod cols` (`AcceptorConfig::proxy_of`, `column_of`). In

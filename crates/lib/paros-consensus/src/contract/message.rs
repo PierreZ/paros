@@ -348,8 +348,9 @@ pub enum Message {
         from: NodeId,
         /// The rejected ballot, echoed from the `Prepare`/`Accept` that was
         /// refused (matches the proposer's in-flight campaign or accept round).
-        /// The winning promise does not travel with it: a `Nack` only ends
-        /// the refused campaign or round. The next campaign opens above the
+        /// The winning promise does not travel with it: a `Nack` ends the
+        /// refused campaign or round, and teaches only the sender's acceptor
+        /// floor (`floor`). The next campaign opens above the
         /// highest ballot this node promised and above the round floor that
         /// the matchmakers taught (`round_floor`). Both rules are the trust
         /// rule (decision 30): a pooled peer is correct, so a ballot that it
@@ -358,6 +359,17 @@ pub enum Message {
         /// The contested slot: the `Accept`'s slot, or the `Prepare`'s
         /// `from_slot` when a `Prepare` is refused.
         slot: Slot,
+        /// The sender's acceptor floor: a floor point it heard, or its own
+        /// fold floor at a compaction or a trim-point jump. Below it every
+        /// slot is chosen, and the learners serve it (catch-up or
+        /// `TrimmedTo`): a fact at any ballot. The receiver raises its own
+        /// acceptor floor to it, so a refused candidate asks its next Phase 1
+        /// from a higher point (`specs/tla/replica-watermark/`, `AskAgain`).
+        /// Slot 0 teaches nothing. The wire formats are not frozen: peers
+        /// run the same version (postcard is positional, so `serde(default)`
+        /// serves only a self-describing format).
+        #[cfg_attr(feature = "serde", serde(default))]
+        floor: Slot,
     },
 
     // ---- Learning ----

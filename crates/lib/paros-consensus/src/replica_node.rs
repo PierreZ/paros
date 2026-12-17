@@ -98,12 +98,14 @@
 //!    below a point must refuse a Phase 1 below it. The acceptor floor is
 //!    the higher of the floor point and this floor; it is never below the
 //!    learned floor.
-//! 2. **The CTRL repair probe and the election recovery skip chosen slots**
-//!    (`close_phase1(|slot| replica.is_chosen(slot))` and the recovery
-//!    pump, `node/election.rs`): a faulty-reported slot already chosen
-//!    re-replicates through commit and catch-up instead of blocking the
-//!    leadership, and a recovered slot chosen underneath a page is not
-//!    re-proposed.
+//! 2. **The recovery pump skips a slot chosen underneath a page**
+//!    (`pump_leader_recovery`, `node/election.rs`): a recovered slot that
+//!    its replica learned is not proposed again. A move's Phase 1 bypass
+//!    (`node/reconfigure.rs`) needs it: its recovery starts at the chosen
+//!    prefix and fills the slots it does not carry. The campaign itself
+//!    reads no replica: it asks Phase 1 from the floor point, and a
+//!    faulty-reported slot stays in the CTRL repair probe until a floor
+//!    point passes it (#1791 (C5 code)).
 //! 3. **The GC fence counts chosen indices** (`HeartbeatAck.chosen`,
 //!    `node/gc.rs`): the condition that lets a configuration be forgotten
 //!    is a Phase-2 quorum of `C_b` whose chosen index covers the election

@@ -8,3 +8,12 @@
 # default run: three acceptors on a majority, two replicas, `Keep = 2`, `Losses = 1`, no
 # symmetry. A comment says where a check differs.
 #
+# NB = 1, NS = 2, no rot fault.
+live_two               pass       ci
+# As live_two, with damaged replica logs too (`LossKinds = {"wipe", "damage"}`).
+live_damage            pass       ci
+# NB = 2, NS = 1, one rot fault on any acceptor.
+live_mixed             pass       ci
+# Control: a campaign from the highest watermark of one replica strands a slot when that
+# replica loses its log.
+live_top               violation  ci

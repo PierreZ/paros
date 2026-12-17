@@ -14695,10 +14695,10 @@
             },
             {
               "name": "from slot",
-              "value": "1"
+              "value": "0"
             }
           ],
-          "voice": "I want to be the leader with ballot 2.0. Promise that you will not accept a lower ballot from slot 1 on, and tell me your votes.",
+          "voice": "I want to be the leader with ballot 2.0. Promise that you will not accept a lower ballot from slot 0 on, and tell me your votes.",
           "state": [
             [
               "empty"
@@ -14884,10 +14884,10 @@
             },
             {
               "name": "from slot",
-              "value": "1"
+              "value": "0"
             }
           ],
-          "voice": "I want to be the leader with ballot 2.0. Promise that you will not accept a lower ballot from slot 1 on, and tell me your votes.",
+          "voice": "I want to be the leader with ballot 2.0. Promise that you will not accept a lower ballot from slot 0 on, and tell me your votes.",
           "state": [
             [
               "empty"
@@ -15721,14 +15721,14 @@
             },
             {
               "name": "from slot",
-              "value": "1"
+              "value": "0"
             },
             {
               "name": "votes",
-              "value": "none"
+              "value": "slot 0 = alpha at 1.0"
             }
           ],
-          "voice": "I promise ballot 2.0. I have no vote from slot 1 on.",
+          "voice": "I promise ballot 2.0. My votes: slot 0 = alpha at 1.0.",
           "state": [
             [
               "empty"
@@ -15884,14 +15884,14 @@
             },
             {
               "name": "from slot",
-              "value": "1"
+              "value": "0"
             },
             {
               "name": "votes",
-              "value": "none"
+              "value": "slot 0 = alpha at 1.0"
             }
           ],
-          "voice": "I promise ballot 2.0. I have no vote from slot 1 on.",
+          "voice": "I promise ballot 2.0. My votes: slot 0 = alpha at 1.0.",
           "state": [
             [
               "empty"
@@ -37805,10 +37805,10 @@
             },
             {
               "name": "from slot",
-              "value": "3"
+              "value": "0"
             }
           ],
-          "voice": "I want to be the leader with ballot 2.0. Promise that you will not accept a lower ballot from slot 3 on, and tell me your votes.",
+          "voice": "I want to be the leader with ballot 2.0. Promise that you will not accept a lower ballot from slot 0 on, and tell me your votes.",
           "state": [
             [
               "empty"
@@ -38046,10 +38046,10 @@
             },
             {
               "name": "from slot",
-              "value": "3"
+              "value": "0"
             }
           ],
-          "voice": "I want to be the leader with ballot 2.0. Promise that you will not accept a lower ballot from slot 3 on, and tell me your votes.",
+          "voice": "I want to be the leader with ballot 2.0. Promise that you will not accept a lower ballot from slot 0 on, and tell me your votes.",
           "state": [
             [
               "empty"
@@ -39143,14 +39143,14 @@
             },
             {
               "name": "from slot",
-              "value": "3"
+              "value": "0"
             },
             {
               "name": "votes",
-              "value": "none"
+              "value": "slot 0 = alpha at 1.0; slot 1 = bravo at 1.0; slot 2 = charlie; delta at 1.0"
             }
           ],
-          "voice": "I promise ballot 2.0. I have no vote from slot 3 on.",
+          "voice": "I promise ballot 2.0. My votes: slot 0 = alpha at 1.0; slot 1 = bravo at 1.0; slot 2 = charlie; delta at 1.0.",
           "state": [
             [
               "empty"
@@ -39358,14 +39358,14 @@
             },
             {
               "name": "from slot",
-              "value": "3"
+              "value": "0"
             },
             {
               "name": "votes",
-              "value": "none"
+              "value": "slot 0 = alpha at 1.0; slot 1 = bravo at 1.0; slot 2 = charlie; delta at 1.0"
             }
           ],
-          "voice": "I promise ballot 2.0. I have no vote from slot 3 on.",
+          "voice": "I promise ballot 2.0. My votes: slot 0 = alpha at 1.0; slot 1 = bravo at 1.0; slot 2 = charlie; delta at 1.0.",
           "state": [
             [
               "empty"

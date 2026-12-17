@@ -62,12 +62,17 @@
 (*   FloorGuard, Watermark, Tally, Retry: as in `truncation/`.             *)
 (*   Faults     how many faulty acceptor records a boot may find (in the   *)
 (*              whole run), on the acceptors `RotNodes` only.              *)
+(*   RecoverWait "probe": a `Recover` at a slot that the repair probe      *)
+(*              holds opens no new round; the probe decides the slot       *)
+(*              (`node/recover.rs`). "restart": a control, it opens Phase *)
+(*              1 again, which drops the probe; a quorum that answered    *)
+(*              before the straggler blocks the slot again.               *)
 (***************************************************************************)
 EXTENDS Integers, FiniteSets
 
 CONSTANTS Acceptors, Replicas, Commands, Cuts, CutAt, Noop, Lost,
           NB, NS, Q1, Q2, Keep, Losses, LossKinds, From, FloorFrom, TrimFrom, Report, Restarts, CompactRule,
-          FloorGuard, Watermark, Tally, Retry, Faults, RotNodes
+          FloorGuard, Watermark, Tally, Retry, Faults, RotNodes, RecoverWait
 
 Ballots == 1..NB
 Slots == 0..(NS - 1)
@@ -85,6 +90,7 @@ ASSUME FloorGuard \in {"nack", "ignore"}
 ASSUME Watermark \in {"floor", "votes"}
 ASSUME Tally \in {"ctrl", "none"}
 ASSUME Retry \in {"jump", "none"}
+ASSUME RecoverWait \in {"probe", "restart"}
 ASSUME Keep \in 1..Cardinality(Replicas)
 ASSUME LossKinds \subseteq {"wipe", "damage"}
 ASSUME RotNodes \subseteq Acceptors
@@ -397,7 +403,7 @@ Recover(r) ==
   LET s == FirstUnchosen(r)
   IN /\ s < NS
      /\ LET b == Max({c \in Ballots : phase[c] # "idle"} \cup {0})
-        IN b > 0 /\ phase[b] = "p2" /\ s < next[b]
+        IN b > 0 /\ phase[b] = "p2" /\ s < next[b] /\ s \notin blocked[b]
      /\ IsChosen(s)
      /\ s >= RecoverPoint
      /\ \E Q \in Q1 :
@@ -409,6 +415,24 @@ Recover(r) ==
   /\ seen' = seen \cup {"recover"}
   /\ UNCHANGED <<prom, vote, floor, rfloor, phase, from, next, blocked, faults, restarts, msgs>>
   /\ Reports(r)
+
+\* The control `RecoverWait = "restart"`: a `Recover` at a slot that the
+\* repair probe holds opens Phase 1 again. The probe and its blocked slots
+\* are gone, and the next `Win` may count the promises that came before the
+\* straggler's. Its guards are those of `Recover`, with the blocked slot
+\* in place of a free one. The code opens a fresh ballot; the model sends
+\* the leader's own ballot back to Phase 1, which drops the same probe and
+\* keeps the promises that answered before.
+RecoverRestart(r) ==
+  LET s == FirstUnchosen(r)
+      b == Max({c \in Ballots : phase[c] # "idle"} \cup {0})
+  IN /\ RecoverWait = "restart"
+     /\ s < NS
+     /\ b > 0 /\ phase[b] = "p2" /\ s < next[b] /\ s \in blocked[b]
+     /\ s >= RecoverPoint
+     /\ phase' = [phase EXCEPT ![b] = "p1"]
+     /\ blocked' = [blocked EXCEPT ![b] = {}]
+     /\ UNCHANGED <<prom, vote, floor, rlog, rfloor, from, next, faults, hit, wm, seen, restarts, msgs>>
 
 \* Replica r catches up its first missing slot from peer replica p, below
 \* the leader's point; at or above it, a replica sends `Recover`.
@@ -504,7 +528,7 @@ Next ==
   \/ \E a \in Acceptors, b \in Ballots, s \in Slots : Accept(a, b, s)
   \/ \E b \in Ballots, s \in Slots : Probe(b, s)
   \/ \E a \in Acceptors : RaiseFloor(a)
-  \/ \E r \in Replicas : Commit(r) \/ Recover(r)
+  \/ \E r \in Replicas : Commit(r) \/ Recover(r) \/ RecoverRestart(r)
   \/ \E r \in Replicas, s \in Slots : Compact(r, s) \/ Damage(r, s)
   \/ \E r \in Replicas : TrimTo(r) \/ Wipe(r) \/ Restart(r)
   \/ \E r, p \in Replicas : r # p /\ CatchUp(r, p)
@@ -528,6 +552,7 @@ Fairness ==
   /\ \A r \in Replicas :
        /\ WF_vars(TrimTo(r))
        /\ WF_vars(Recover(r))
+       /\ WF_vars(RecoverRestart(r))
        /\ \A p \in Replicas \ {r} : WF_vars(CatchUp(r, p))
 
 LiveSpec == Spec /\ Fairness

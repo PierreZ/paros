@@ -104,6 +104,15 @@ pub fn records_new_value(events: &[ClusterEvent], k: usize) -> bool {
     held != Some(cmd)
 }
 
+/// A raise of the acceptor floor that a `Nack` taught (`TaughtFloor`).
+/// Only a lagging candidate takes it, so the flavors whose walks reach it
+/// (`multi-paxos`, `disk-faults-3`) ask for it beside the rules of their
+/// spec, and the other flavors of the spec do not.
+pub const TAUGHT: Rule = exists!(
+    "a Nack teaches an acceptor floor",
+    ClusterEvent::FloorTaught { .. }
+);
+
 /// The log specs that keep the restarts.
 const RESTART: Rule = exists!(
     "a node boots again from its disk",
@@ -566,5 +575,6 @@ mod tests {
         ] {
             assert!(spec.rules().iter().all(|rule| !rule.met(&[])), "{spec:?}");
         }
+        assert!(!TAUGHT.met(&[]));
     }
 }

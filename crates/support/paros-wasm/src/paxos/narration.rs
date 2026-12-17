@@ -360,7 +360,9 @@ fn phase2_receipt(to: NodeId, message: &Message, before: &NodeSnapshot) -> Optio
                 from.0
             )
         }
-        Message::Nack { from, ballot, slot } => format!(
+        Message::Nack {
+            from, ballot, slot, ..
+        } => format!(
             "{node} receives a Nack from node {}: its ballot {} was refused at slot {}.",
             from.0,
             show_ballot(*ballot),

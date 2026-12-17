@@ -397,6 +397,7 @@ fn a_nack_is_not_a_proxy_s_to_hear() {
         from: NodeId(1),
         ballot: ballot(1, 0),
         slot: Slot(3),
+        floor: Slot(0),
     });
     assert_eq!(drain(&mut proxy), []);
     assert!(proxy.is_pending(Slot(3), ballot(1, 0)));

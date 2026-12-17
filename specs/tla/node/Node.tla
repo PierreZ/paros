@@ -318,12 +318,15 @@ FirstUnheld(n) ==
   IF \A s \in Slots : Holds(n, s) THEN NS
   ELSE CHOOSE s \in Slots : ~Holds(n, s) /\ \A t \in Slots : t < s => Holds(n, t)
 
-\* Where a campaign of node n starts: the hole of its fold, or the first
-\* slot it does not hold (`open_campaign`, `Replica::fold_hole`), and at
-\* least its acceptor floor: below it, the node holds no vote to ask about.
+\* Where a campaign of node n starts: its acceptor floor, the floor point
+\* it heard (`open_campaign`). A leader reads votes, not what its replica
+\* learned (#1791 (C5 code)): below the floor the node holds no vote to ask
+\* about, and at or above it a Phase 1 quorum reports every chosen value.
+\* The control "held" starts at the first slot its replica does not hold
+\* instead, below the floor.
 From(n) ==
   LET held == IF hole[n] >= 0 THEN hole[n] ELSE FirstUnheld(n)
-  IN IF Alloc = "held" THEN held ELSE Max({held, afloor[n]})
+  IN IF Alloc = "held" THEN held ELSE afloor[n]
 
 Readable(v) == v.bal > 0 /\ v.val # Lost
 Faulty(v) == v.bal > 0 /\ v.val = Lost
@@ -1089,6 +1092,14 @@ RaiseVotes(n, f) ==
 \* beat carried or that the leader computed (`raise_acceptor_floor`).
 RaiseFloor(n, f) == f <= FloorPoint /\ RaiseVotes(n, f)
 
+\* Node n raises its acceptor floor to the floor f that a `Nack` of m
+\* carried (`on_nack`): a refused candidate asks again from a higher point
+\* (`replica-watermark/`, `AskAgain`). An acceptor floor never goes down,
+\* so a late `Nack` carries at most the floor of m now.
+TaughtFloor(n, m, f) ==
+  /\ afloor[m] >= f
+  /\ RaiseVotes(n, f)
+
 \* The point up to which some learner holds every slot, with no hole: what
 \* a report would carry. `Next` raises the acceptor floor to it and keeps
 \* no reports, so the reports cost no states; a trace names each report
@@ -1285,6 +1296,8 @@ Next ==
   \* A raise of the acceptor floor to the point that the learners hold: a
   \* lower one is a step of the same kind, with fewer slots.
   \/ Floors /\ Points /\ \E a \in Acceptors : RaiseVotes(a, HeldPoint)
+  \* A `Nack` of m teaches n the acceptor floor of m.
+  \/ Floors /\ Points /\ \E n, m \in Acceptors : TaughtFloor(n, m, afloor[m])
   \/ \E a \in Acceptors, s \in Slots, b \in Ballots : Rot(a, s, b)
   \/ \E a \in Acceptors, s \in Slots : RotLearned(a, s)
   \/ \E a \in Acceptors, s \in -1..(NS - 1) : Hole(a, s)
@@ -1565,5 +1578,13 @@ NoProxyCommit == ~\E m \in msgs : m.type = "commit"
 NoFoldHole == \A n \in Acceptors : hole[n] = -1
 \* A node raises its acceptor floor to the floor point, above its learned floor.
 NoFloorPointRaise == \A n \in Acceptors : afloor[n] = floor[n]
+
+\* Reach: a node takes the floor that a `Nack` of a peer taught, above the
+\* point that the learners hold and above its own fold floor (`TaughtFloor`).
+NoTaughtFloor ==
+  [][\A n, m \in Acceptors :
+       ~(/\ afloor[m] > Max({afloor[n], HeldPoint, floor[n]})
+         /\ afloor'[n] = afloor[m]
+         /\ floor'[n] = floor[n])]_vars
 NoBlockedFill == ~\E s \in Slots, n \in Acceptors : Faulty(vote[n][s]) /\ IsChosen(s)
 =============================================================================

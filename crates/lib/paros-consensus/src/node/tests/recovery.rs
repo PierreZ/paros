@@ -756,6 +756,211 @@ fn a_trim_point_jump_resolves_a_blocked_repair_below_it() {
     );
 }
 
+/// A leader reads votes, not what its colocated replica learned (#1791 (C5
+/// code), Compartmentalized Paxos §3.3): a `Commit` that its replica learns
+/// leaves a blocked slot in the repair probe, and only a floor point past
+/// the slot drops it.
+#[test]
+fn a_learned_slot_stays_blocked_until_the_floor_point_passes_it() {
+    let mut n = node(0, &[0, 1, 2]);
+    campaign(&mut n);
+    let _ = drain(&mut n);
+    let mut faulty = BTreeMap::new();
+    faulty.insert(Slot(0), ballot(0, 2));
+    n.step(promise_page(2, n.ballot(), BTreeMap::new(), faulty, None));
+    assert!(n.is_leader());
+    assert_eq!(n.counters().blocked_repairs, 1, "slot 0 waits for node 1");
+
+    n.step(messages::commit(1, ballot(0, 1), 0, Command::Noop));
+    let _ = drain(&mut n);
+    assert!(n.replica.is_chosen(Slot(0)), "the replica learned slot 0");
+    assert!(
+        n.proposer()
+            .probe()
+            .is_some_and(|probe| probe.blocked().contains(&Slot(0))),
+        "the leader does not read its replica: slot 0 stays blocked"
+    );
+
+    n.raise_acceptor_floor(Slot(1));
+    assert!(
+        n.proposer().probe().is_none(),
+        "the floor point dropped slot 0"
+    );
+    assert_eq!(n.counters().blocked_repairs, 0);
+    assert!(n.is_leader(), "the raise keeps the leadership");
+}
+
+/// End to end: a blocked slot that the replicas learned leaves the repair
+/// probe through the floor point of the beats, before the repair timeout.
+#[test]
+fn the_floor_point_of_the_beats_closes_a_learned_blocked_slot() {
+    let mut n = node(0, &[0, 1, 2]);
+    campaign(&mut n);
+    let _ = drain(&mut n);
+    let won = n.ballot();
+    let mut faulty = BTreeMap::new();
+    faulty.insert(Slot(0), ballot(0, 2));
+    n.step(promise_page(2, won, BTreeMap::new(), faulty, None));
+    assert_eq!(n.counters().blocked_repairs, 1, "slot 0 waits for node 1");
+    n.step(messages::commit(1, ballot(0, 1), 0, Command::Noop));
+    let _ = drain(&mut n);
+    assert_eq!(n.replica().first_unchosen(), Slot(1));
+
+    // Node 1's acks and the leader's own report: f + 1 replicas hold slot
+    // 0. Each ack also keeps the leader's quorum window.
+    let ack = Message::HeartbeatAck {
+        from: NodeId(1),
+        ballot: won,
+        chosen: None,
+        watermark: None,
+        chosen_watermark: Slot(1),
+    };
+    let mut q = Vec::new();
+    for _ in 0..2 {
+        n.step(ack.clone());
+        let _ = drain(&mut n);
+        n.tick();
+        q.extend(drain(&mut n));
+    }
+    assert_eq!(n.acceptor().first_slot(), Slot(1), "the floor point is 1");
+    assert!(n.proposer().probe().is_none(), "the raise closed the probe");
+    assert_eq!(n.counters().blocked_repairs, 0);
+    assert!(n.is_leader());
+    assert!(
+        !q.iter()
+            .any(|(_, m)| matches!(m, Message::Accept { slot, .. } if *slot == Slot(0))),
+        "no repair round opens at slot 0"
+    );
+}
+
+/// A learner's `Recover` at a slot the repair probe holds opens no new
+/// round: the probe decides the slot when the straggler answers.
+#[test]
+fn a_recover_at_a_blocked_slot_waits_for_the_probe() {
+    let mut n = node(0, &[0, 1, 2]);
+    campaign(&mut n);
+    let _ = drain(&mut n);
+    let won = n.ballot();
+    let mut faulty = BTreeMap::new();
+    faulty.insert(Slot(0), ballot(0, 2));
+    n.step(promise_page(2, won, BTreeMap::new(), faulty, None));
+    assert_eq!(n.counters().blocked_repairs, 1, "slot 0 waits for node 1");
+
+    n.step(Message::Recover {
+        from: NodeId(1),
+        ballot: won,
+        slot: Slot(0),
+    });
+    let _ = drain(&mut n);
+    assert!(n.is_leader(), "the leadership stays");
+    assert_eq!(n.ballot(), won, "no new round");
+    assert_eq!(n.counters().blocked_repairs, 1);
+
+    // The straggler answers with no vote: Case 2 decides a Noop.
+    n.step(promise_page(1, won, BTreeMap::new(), BTreeMap::new(), None));
+    let q = drain(&mut n);
+    assert!(n.proposer().probe().is_none(), "the probe closed");
+    assert!(q.iter().any(|(_, m)| matches!(
+        m,
+        Message::Accept { slot, command, .. } if *slot == Slot(0) && *command == Command::Noop
+    )));
+}
+
+/// A leader's own stall at a slot its repair probe holds opens no new
+/// round: the repair timeout resigns it (CTRL), with the same ballot.
+#[test]
+fn a_leader_stalled_at_a_blocked_slot_keeps_its_ballot_until_the_repair_timeout() {
+    let mut n = node(0, &[0, 1, 2]);
+    campaign(&mut n);
+    let _ = drain(&mut n);
+    let won = n.ballot();
+    let mut faulty = BTreeMap::new();
+    faulty.insert(Slot(0), ballot(0, 2));
+    n.step(promise_page(2, won, BTreeMap::new(), faulty, None));
+    assert_eq!(n.counters().blocked_repairs, 1, "slot 0 waits for node 1");
+    // Slot 1 is chosen above the blocked slot: the leader's log stalls.
+    n.step(messages::commit(2, ballot(0, 2), 1, Command::Noop));
+    let _ = drain(&mut n);
+    n.set_election_timeout(5);
+    let ack = Message::HeartbeatAck {
+        from: NodeId(2),
+        ballot: won,
+        chosen: None,
+        watermark: None,
+        chosen_watermark: Slot(0),
+    };
+    let mut ticks = 0;
+    while n.is_leader() {
+        assert!(ticks < 100, "the repair timeout resigns the leader");
+        assert_eq!(n.ballot(), won, "no new round while the probe holds slot 0");
+        n.step(ack.clone());
+        n.tick();
+        let _ = drain(&mut n);
+        ticks += 1;
+    }
+    assert_eq!(
+        n.counters().repair.step_downs,
+        1,
+        "the repair timeout resigned it"
+    );
+    assert!(ticks >= 15, "it waited three election timeouts: {ticks}");
+}
+
+/// A straggler's promise resolves a blocked slot that the replica already
+/// learned: the repair round proposes the chosen command (P2c), and the
+/// leader keeps its leadership.
+#[test]
+fn a_straggler_resolves_a_learned_blocked_slot_with_the_chosen_command() {
+    let mut n = node(0, &[0, 1, 2]);
+    campaign(&mut n);
+    let _ = drain(&mut n);
+    let won = n.ballot();
+    let mut faulty = BTreeMap::new();
+    faulty.insert(Slot(0), ballot(0, 1));
+    n.step(promise_page(2, won, BTreeMap::new(), faulty, None));
+    assert!(n.is_leader());
+    assert_eq!(n.counters().blocked_repairs, 1, "slot 0 waits for node 1");
+
+    n.step(messages::commit(1, ballot(0, 1), 0, Command::Noop));
+    let _ = drain(&mut n);
+    assert!(n.replica.is_chosen(Slot(0)), "the replica learned slot 0");
+
+    let mut accepted = BTreeMap::new();
+    accepted.insert(Slot(0), (ballot(0, 1), Command::Noop));
+    n.step(promise_page(1, won, accepted, BTreeMap::new(), None));
+    let q = drain(&mut n);
+    assert!(n.is_leader(), "the straggler keeps the leadership");
+    assert!(n.proposer().probe().is_none(), "slot 0 is resolved");
+    assert!(
+        q.iter().any(|(_, m)| matches!(
+            m,
+            Message::Accept { slot, command, .. } if *slot == Slot(0) && *command == Command::Noop
+        )),
+        "the repair round proposes the chosen command"
+    );
+}
+
+/// A campaign asks Phase 1 from its floor point, not from what its replica
+/// learned: the leader recovers a chosen slot above the point from the votes
+/// of its promise quorum.
+#[test]
+fn a_campaign_asks_from_the_floor_point_not_from_its_replica() {
+    let mut nodes = cluster_with_three_chosen();
+    assert!(
+        nodes[1].replica.is_chosen(Slot(2)),
+        "node 1 learned slots 0..=2"
+    );
+    assert_eq!(nodes[1].acceptor().first_slot(), Slot(0));
+    campaign(&mut nodes[1]);
+    let q = drain(&mut nodes[1]);
+    assert!(
+        q.iter()
+            .filter(|(_, m)| matches!(m, Message::Prepare { .. }))
+            .all(|(_, m)| matches!(m, Message::Prepare { from_slot, .. } if *from_slot == Slot(0))),
+        "the Prepare asks from the floor point"
+    );
+}
+
 /// A leadership that a higher ballot passed decides no blocked repair: the
 /// straggler's answer folds into the probe, and no repair round opens.
 #[test]

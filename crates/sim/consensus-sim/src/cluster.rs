@@ -63,7 +63,7 @@ use crate::oracle::quorum::Phase2Rule;
 use crate::oracle::reads::Reads;
 
 pub use flavor::{Flavor, Mutant, SEEDS, Steer};
-pub use trace::{ClusterEvent, Cmd, Rule, Spec};
+pub use trace::{ClusterEvent, Cmd, Rule, Spec, TAUGHT};
 
 /// The coverage sites of the cluster. A walk names the ones its flavor must
 /// reach with [`moonpool_walk::Walk::expect_sometimes`].
@@ -608,6 +608,9 @@ impl Model for Cluster {
                     Wire::Paxos(mut msg) => {
                         tamper(mutant, &mut msg, false);
                         self.judge_jump(id, &msg);
+                        if let Message::Nack { from, floor, .. } = &msg {
+                            self.tracer.taught(id, *from, *floor);
+                        }
                         let node = self.node_mut(id).live.as_mut().expect("a live node");
                         node.step(msg);
                     }
@@ -1640,7 +1643,8 @@ impl Cluster {
             .filter(|_| self.flavor.matchmakers > 0)
             .and_then(ColocatedNode::read_basis)
             .map(|basis| (basis.since, basis.fence));
-        // A campaign of the batch starts at the hole of the fold.
+        // The hole of the fold: `node/` reads it in `From` only under the
+        // control `Alloc = "held"`; a campaign starts at the acceptor floor.
         let hole = site
             .live
             .as_ref()
@@ -2751,6 +2755,9 @@ fn tamper(mutant: Option<Mutant>, msg: &mut Message, to_replica: bool) {
         }
         (Some(Mutant::DropTrimTable), Message::TrimmedTo { state, .. }) => {
             state.clients.clear();
+        }
+        (Some(Mutant::InflateNackFloor), Message::Nack { floor, .. }) => {
+            *floor = Slot(floor.0 + 1);
         }
         _ => {}
     }

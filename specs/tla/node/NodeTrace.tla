@@ -277,6 +277,8 @@ Step ==
   \/ e.event = "report" /\ IsNode("node") /\ Has("wm") /\ e.wm \in 0..NS
        /\ Report(e.node, e.wm)
   \/ e.event = "afloor" /\ IsNode("node") /\ IsFloor /\ RaiseFloor(e.node, e.floor)
+  \/ e.event = "taught" /\ IsNode("node") /\ IsNode("from") /\ IsFloor
+       /\ TaughtFloor(e.node, e.from, e.floor)
   \/ e.event = "rot" /\ IsNode("node") /\ IsSlot /\ IsBallot /\ Rot(e.node, e.slot, e.bal)
   \/ e.event = "rotlearned" /\ IsNode("node") /\ IsSlot /\ RotLearned(e.node, e.slot)
   \/ e.event = "hole" /\ IsNode("node") /\ Has("slot") /\ e.slot \in -1..(NS - 1)

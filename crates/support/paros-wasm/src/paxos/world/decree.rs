@@ -796,6 +796,8 @@ impl DecreeWorld {
                     from: to,
                     ballot,
                     slot: DECREE,
+                    // A single decree never raises an acceptor floor.
+                    floor: Slot(0),
                 },
             }
         };
@@ -872,6 +874,7 @@ impl DecreeWorld {
                     from: to,
                     ballot,
                     slot,
+                    floor: Slot(0),
                 },
             }
         };

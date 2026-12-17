@@ -551,8 +551,11 @@ impl ColocatedNode {
                 ..
             } => self.on_accepted(from, ballot, slot, vhash),
             Message::Nack {
-                from, ballot, slot, ..
-            } => self.on_nack(from, ballot, slot),
+                from,
+                ballot,
+                slot,
+                floor,
+            } => self.on_nack(from, ballot, slot, floor),
             Message::Commit {
                 from,
                 ballot,

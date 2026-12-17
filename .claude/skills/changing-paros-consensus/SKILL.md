@@ -48,7 +48,7 @@ A component must not learn something merely because the deployment colocates
 it: the proposer builds no message and knows no role, the acceptor never reads
 the chosen prefix, the replica never sees a tally. If a role needs a fact,
 `ColocatedNode` hands it in (the acceptor's own records when a Phase 1 opens,
-an "is this slot chosen" predicate when a probe closes). A new quorum shape is
+a "below the floor" predicate when Phase 1 closes). A new quorum shape is
 a `QuorumSystem` variant, never a rewritten tally or fan-out. A grid's column
 (`column_of`) and a read's row (`row_of`) are chosen in `membership/` and
 nowhere else; a client reader (`reader::Reader`) runs beside any process,

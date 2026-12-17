@@ -4327,7 +4327,7 @@
             "Node 1's election timeout fires. It waited long enough without hearing from a leader. A timeout is not a safety decision. A timeout costs one round and nothing more.",
             "Node 1 becomes a candidate at ballot 2.1: it wants the whole log suffix.",
             "Node 1 raises its durable promise from 1.0 to 2.1. The promise is durable before anything leaves.",
-            "Node 1 campaigns at ballot 2.1. It sends one Prepare to 2 peers, and it claims every slot from 1 at once. Phase 1 asks about no value. It asks what the acceptors have already accepted.",
+            "Node 1 campaigns at ballot 2.1. It sends one Prepare to 2 peers, and it claims every slot from 0 at once. Phase 1 asks about no value. It asks what the acceptors have already accepted.",
             "Node 1 asks 2 peers for any slot from 1 it may have missed. It does not claim to be behind. A decision reaches a follower only as a commit watermark. A watermark that it did not receive looks the same as a watermark that was never set."
           ],
           "fields": [],
@@ -4437,7 +4437,7 @@
           },
           "says": "The Prepare from Node 1 to Node 0 is lost. Node 0 does not get it.",
           "notes": [
-            "Prepare at 2.1 for slots from 1 is lost. The protocol must treat a lost message and a partition the same way."
+            "Prepare at 2.1 for slots from 0 is lost. The protocol must treat a lost message and a partition the same way."
           ],
           "fields": [
             {
@@ -4446,10 +4446,10 @@
             },
             {
               "name": "from slot",
-              "value": "1"
+              "value": "0"
             }
           ],
-          "voice": "I want to be the leader with ballot 2.1. Promise that you will not accept a lower ballot from slot 1 on, and tell me your votes.",
+          "voice": "I want to be the leader with ballot 2.1. Promise that you will not accept a lower ballot from slot 0 on, and tell me your votes.",
           "state": [
             [
               "down"
@@ -4641,8 +4641,8 @@
           },
           "says": "Node 2 promises ballot 2.1. From now on, it refuses every lower ballot.",
           "notes": [
-            "Node 2 receives Prepare 2.1 for every slot from 1. Its promise was 1.0. It holds 1 accepted record to report.",
-            "Node 2 raises its durable promise from 1.0 to 2.1, and reports what it accepted: nothing. Every ballot below 2.1 is fenced out here from now on."
+            "Node 2 receives Prepare 2.1 for every slot from 0. Its promise was 1.0. It holds 1 accepted record to report.",
+            "Node 2 raises its durable promise from 1.0 to 2.1, and reports the 1 value it accepted. A new leader must re-propose that report. It must not overwrite it."
           ],
           "fields": [
             {
@@ -4651,10 +4651,10 @@
             },
             {
               "name": "from slot",
-              "value": "1"
+              "value": "0"
             }
           ],
-          "voice": "I want to be the leader with ballot 2.1. Promise that you will not accept a lower ballot from slot 1 on, and tell me your votes.",
+          "voice": "I want to be the leader with ballot 2.1. Promise that you will not accept a lower ballot from slot 0 on, and tell me your votes.",
           "state": [
             [
               "down"
@@ -4833,7 +4833,7 @@
           },
           "says": "Node 1 gets a promise for ballot 2.1 from Node 2. Node 1 has promises from a majority of the nodes, so Phase 1 is done. It is now the leader at ballot 2.1.",
           "notes": [
-            "Node 1 receives a Promise for ballot 2.1 from node 2. The Promise reports the 0 accepted values it holds at or above the slot the Prepare asked about.",
+            "Node 1 receives a Promise for ballot 2.1 from node 2. The Promise reports the 1 accepted value it holds at or above the slot the Prepare asked about.",
             "Node 1 is the leader at ballot 2.1. A promise quorum answered its Prepare. No ballot below 2.1 can decide anything now, and node 1 may run Phase 2 alone.",
             "Node 1 replaces its record for slot 1. It held bravo at ballot 1.0, and it now holds bravo at ballot 2.1. The record at the higher ballot replaces the record at the lower one, and that rule makes a restart safe.",
             "Node 1 proposes bravo for slot 1 at ballot 2.1, to 2 acceptors. No second Phase 1 is needed. The ballot it holds already covers the whole log suffix."
@@ -4845,14 +4845,14 @@
             },
             {
               "name": "from slot",
-              "value": "1"
+              "value": "0"
             },
             {
               "name": "votes",
-              "value": "none"
+              "value": "slot 0 = alpha at 1.0"
             }
           ],
-          "voice": "I promise ballot 2.1. I have no vote from slot 1 on.",
+          "voice": "I promise ballot 2.1. My votes: slot 0 = alpha at 1.0.",
           "state": [
             [
               "down"
@@ -8307,7 +8307,7 @@
             "Node 1's election timeout fires. It waited long enough without hearing from a leader. A timeout is not a safety decision. A timeout costs one round and nothing more.",
             "Node 1 becomes a candidate at ballot 2.1: it wants the whole log suffix.",
             "Node 1 raises its durable promise from 1.0 to 2.1. The promise is durable before anything leaves.",
-            "Node 1 campaigns at ballot 2.1. It sends one Prepare to 2 peers, and it claims every slot from 1 at once. Phase 1 asks about no value. It asks what the acceptors have already accepted.",
+            "Node 1 campaigns at ballot 2.1. It sends one Prepare to 2 peers, and it claims every slot from 0 at once. Phase 1 asks about no value. It asks what the acceptors have already accepted.",
             "Node 1 asks 2 peers for any slot from 1 it may have missed. It does not claim to be behind. A decision reaches a follower only as a commit watermark. A watermark that it did not receive looks the same as a watermark that was never set."
           ],
           "fields": [],
@@ -8429,7 +8429,7 @@
           },
           "says": "The Prepare from Node 1 to Node 0 is lost. Node 0 does not get it.",
           "notes": [
-            "Prepare at 2.1 for slots from 1 is lost. The protocol must treat a lost message and a partition the same way."
+            "Prepare at 2.1 for slots from 0 is lost. The protocol must treat a lost message and a partition the same way."
           ],
           "fields": [
             {
@@ -8438,10 +8438,10 @@
             },
             {
               "name": "from slot",
-              "value": "1"
+              "value": "0"
             }
           ],
-          "voice": "I want to be the leader with ballot 2.1. Promise that you will not accept a lower ballot from slot 1 on, and tell me your votes.",
+          "voice": "I want to be the leader with ballot 2.1. Promise that you will not accept a lower ballot from slot 0 on, and tell me your votes.",
           "state": [
             [
               "down"
@@ -8657,8 +8657,8 @@
           },
           "says": "Node 2 promises ballot 2.1. From now on, it refuses every lower ballot.",
           "notes": [
-            "Node 2 receives Prepare 2.1 for every slot from 1. Its promise was 1.0. It holds 2 accepted records to report.",
-            "Node 2 raises its durable promise from 1.0 to 2.1, and reports the 1 value it accepted. A new leader must re-propose that report. It must not overwrite it."
+            "Node 2 receives Prepare 2.1 for every slot from 0. Its promise was 1.0. It holds 2 accepted records to report.",
+            "Node 2 raises its durable promise from 1.0 to 2.1, and reports the 2 values it accepted. A new leader must re-propose that report. It must not overwrite it."
           ],
           "fields": [
             {
@@ -8667,10 +8667,10 @@
             },
             {
               "name": "from slot",
-              "value": "1"
+              "value": "0"
             }
           ],
-          "voice": "I want to be the leader with ballot 2.1. Promise that you will not accept a lower ballot from slot 1 on, and tell me your votes.",
+          "voice": "I want to be the leader with ballot 2.1. Promise that you will not accept a lower ballot from slot 0 on, and tell me your votes.",
           "state": [
             [
               "down"
@@ -8873,7 +8873,7 @@
           },
           "says": "Node 1 gets a promise for ballot 2.1 from Node 2. Node 1 has promises from a majority of the nodes, so Phase 1 is done. It is now the leader at ballot 2.1.",
           "notes": [
-            "Node 1 receives a Promise for ballot 2.1 from node 2. The Promise reports the 1 accepted value it holds at or above the slot the Prepare asked about.",
+            "Node 1 receives a Promise for ballot 2.1 from node 2. The Promise reports the 2 accepted values it holds at or above the slot the Prepare asked about.",
             "Node 1 is the leader at ballot 2.1. A promise quorum answered its Prepare. No ballot below 2.1 can decide anything now, and node 1 may run Phase 2 alone.",
             "Node 1 records slot 1 = Noop at ballot 2.1. The vote is durable before the Accepted that reports it leaves.",
             "Node 1 proposes a Noop for slot 1 at ballot 2.1, to 2 acceptors. Its promise quorum reported nothing for that slot. Quorum intersection makes that silence safe to act on: an acceptor that promised would have reported any value already chosen there."
@@ -8885,14 +8885,14 @@
             },
             {
               "name": "from slot",
-              "value": "1"
+              "value": "0"
             },
             {
               "name": "votes",
-              "value": "slot 2 = charlie at 1.0"
+              "value": "slot 0 = alpha at 1.0; slot 2 = charlie at 1.0"
             }
           ],
-          "voice": "I promise ballot 2.1. My votes: slot 2 = charlie at 1.0.",
+          "voice": "I promise ballot 2.1. My votes: slot 0 = alpha at 1.0; slot 2 = charlie at 1.0.",
           "state": [
             [
               "down"
@@ -16389,7 +16389,7 @@
             "Node 1's election timeout fires. It waited long enough without hearing from a leader. A timeout is not a safety decision. A timeout costs one round and nothing more.",
             "Node 1 becomes a candidate at ballot 2.1: it wants the whole log suffix.",
             "Node 1 raises its durable promise from 1.0 to 2.1. The promise is durable before anything leaves.",
-            "Node 1 campaigns at ballot 2.1. It sends one Prepare to 2 peers, and it claims every slot from 1 at once. Phase 1 asks about no value. It asks what the acceptors have already accepted.",
+            "Node 1 campaigns at ballot 2.1. It sends one Prepare to 2 peers, and it claims every slot from 0 at once. Phase 1 asks about no value. It asks what the acceptors have already accepted.",
             "Node 1 asks 2 peers for any slot from 1 it may have missed. It does not claim to be behind. A decision reaches a follower only as a commit watermark. A watermark that it did not receive looks the same as a watermark that was never set."
           ],
           "fields": [],
@@ -16494,7 +16494,7 @@
           },
           "says": "The Prepare from Node 1 to Node 0 is lost. Node 0 does not get it.",
           "notes": [
-            "Prepare at 2.1 for slots from 1 is lost. The protocol must treat a lost message and a partition the same way."
+            "Prepare at 2.1 for slots from 0 is lost. The protocol must treat a lost message and a partition the same way."
           ],
           "fields": [
             {
@@ -16503,10 +16503,10 @@
             },
             {
               "name": "from slot",
-              "value": "1"
+              "value": "0"
             }
           ],
-          "voice": "I want to be the leader with ballot 2.1. Promise that you will not accept a lower ballot from slot 1 on, and tell me your votes.",
+          "voice": "I want to be the leader with ballot 2.1. Promise that you will not accept a lower ballot from slot 0 on, and tell me your votes.",
           "state": [
             [
               "down"
@@ -16597,8 +16597,8 @@
           },
           "says": "Node 2 promises ballot 2.1. From now on, it refuses every lower ballot.",
           "notes": [
-            "Node 2 receives Prepare 2.1 for every slot from 1. Its promise was 1.0. It holds 1 accepted record to report.",
-            "Node 2 raises its durable promise from 1.0 to 2.1, and reports what it accepted: nothing. Every ballot below 2.1 is fenced out here from now on."
+            "Node 2 receives Prepare 2.1 for every slot from 0. Its promise was 1.0. It holds 1 accepted record to report.",
+            "Node 2 raises its durable promise from 1.0 to 2.1, and reports the 1 value it accepted. A new leader must re-propose that report. It must not overwrite it."
           ],
           "fields": [
             {
@@ -16607,10 +16607,10 @@
             },
             {
               "name": "from slot",
-              "value": "1"
+              "value": "0"
             }
           ],
-          "voice": "I want to be the leader with ballot 2.1. Promise that you will not accept a lower ballot from slot 1 on, and tell me your votes.",
+          "voice": "I want to be the leader with ballot 2.1. Promise that you will not accept a lower ballot from slot 0 on, and tell me your votes.",
           "state": [
             [
               "down"
@@ -16878,7 +16878,7 @@
           },
           "says": "Node 1 gets a promise for ballot 2.1 from Node 2. Node 1 has promises from a majority of the nodes, so Phase 1 is done. It is now the leader at ballot 2.1.",
           "notes": [
-            "Node 1 receives a Promise for ballot 2.1 from node 2. The Promise reports the 0 accepted values it holds at or above the slot the Prepare asked about.",
+            "Node 1 receives a Promise for ballot 2.1 from node 2. The Promise reports the 1 accepted value it holds at or above the slot the Prepare asked about.",
             "Node 1 is the leader at ballot 2.1. A promise quorum answered its Prepare. No ballot below 2.1 can decide anything now, and node 1 may run Phase 2 alone."
           ],
           "fields": [
@@ -16888,14 +16888,14 @@
             },
             {
               "name": "from slot",
-              "value": "1"
+              "value": "0"
             },
             {
               "name": "votes",
-              "value": "none"
+              "value": "slot 0 = alpha at 1.0"
             }
           ],
-          "voice": "I promise ballot 2.1. I have no vote from slot 1 on.",
+          "voice": "I promise ballot 2.1. My votes: slot 0 = alpha at 1.0.",
           "state": [
             [
               "down"
@@ -20086,7 +20086,7 @@
             "Node 1's election timeout fires. It waited long enough without hearing from a leader. A timeout is not a safety decision. A timeout costs one round and nothing more.",
             "Node 1 becomes a candidate at ballot 2.1: it wants the whole log suffix.",
             "Node 1 raises its durable promise from 1.0 to 2.1. The promise is durable before anything leaves.",
-            "Node 1 campaigns at ballot 2.1. It sends one Prepare to 2 peers, and it claims every slot from 1 at once. Phase 1 asks about no value. It asks what the acceptors have already accepted.",
+            "Node 1 campaigns at ballot 2.1. It sends one Prepare to 2 peers, and it claims every slot from 0 at once. Phase 1 asks about no value. It asks what the acceptors have already accepted.",
             "Node 1 asks 2 peers for any slot from 1 it may have missed. It does not claim to be behind. A decision reaches a follower only as a commit watermark. A watermark that it did not receive looks the same as a watermark that was never set."
           ],
           "fields": [],
@@ -20191,7 +20191,7 @@
           },
           "says": "The Prepare from Node 1 to Node 0 is lost. Node 0 does not get it.",
           "notes": [
-            "Prepare at 2.1 for slots from 1 is lost. The protocol must treat a lost message and a partition the same way."
+            "Prepare at 2.1 for slots from 0 is lost. The protocol must treat a lost message and a partition the same way."
           ],
           "fields": [
             {
@@ -20200,10 +20200,10 @@
             },
             {
               "name": "from slot",
-              "value": "1"
+              "value": "0"
             }
           ],
-          "voice": "I want to be the leader with ballot 2.1. Promise that you will not accept a lower ballot from slot 1 on, and tell me your votes.",
+          "voice": "I want to be the leader with ballot 2.1. Promise that you will not accept a lower ballot from slot 0 on, and tell me your votes.",
           "state": [
             [
               "down"
@@ -20294,8 +20294,8 @@
           },
           "says": "Node 2 promises ballot 2.1. From now on, it refuses every lower ballot.",
           "notes": [
-            "Node 2 receives Prepare 2.1 for every slot from 1. Its promise was 1.0. It holds 1 accepted record to report.",
-            "Node 2 raises its durable promise from 1.0 to 2.1, and reports what it accepted: nothing. Every ballot below 2.1 is fenced out here from now on."
+            "Node 2 receives Prepare 2.1 for every slot from 0. Its promise was 1.0. It holds 1 accepted record to report.",
+            "Node 2 raises its durable promise from 1.0 to 2.1, and reports the 1 value it accepted. A new leader must re-propose that report. It must not overwrite it."
           ],
           "fields": [
             {
@@ -20304,10 +20304,10 @@
             },
             {
               "name": "from slot",
-              "value": "1"
+              "value": "0"
             }
           ],
-          "voice": "I want to be the leader with ballot 2.1. Promise that you will not accept a lower ballot from slot 1 on, and tell me your votes.",
+          "voice": "I want to be the leader with ballot 2.1. Promise that you will not accept a lower ballot from slot 0 on, and tell me your votes.",
           "state": [
             [
               "down"
@@ -20575,7 +20575,7 @@
           },
           "says": "Node 1 gets a promise for ballot 2.1 from Node 2. Node 1 has promises from a majority of the nodes, so Phase 1 is done. It is now the leader at ballot 2.1.",
           "notes": [
-            "Node 1 receives a Promise for ballot 2.1 from node 2. The Promise reports the 0 accepted values it holds at or above the slot the Prepare asked about.",
+            "Node 1 receives a Promise for ballot 2.1 from node 2. The Promise reports the 1 accepted value it holds at or above the slot the Prepare asked about.",
             "Node 1 is the leader at ballot 2.1. A promise quorum answered its Prepare. No ballot below 2.1 can decide anything now, and node 1 may run Phase 2 alone."
           ],
           "fields": [
@@ -20585,14 +20585,14 @@
             },
             {
               "name": "from slot",
-              "value": "1"
+              "value": "0"
             },
             {
               "name": "votes",
-              "value": "none"
+              "value": "slot 0 = alpha at 1.0"
             }
           ],
-          "voice": "I promise ballot 2.1. I have no vote from slot 1 on.",
+          "voice": "I promise ballot 2.1. My votes: slot 0 = alpha at 1.0.",
           "state": [
             [
               "down"
@@ -29087,7 +29087,7 @@
             "Node 1's election timeout fires. It waited long enough without hearing from a leader. A timeout is not a safety decision. A timeout costs one round and nothing more.",
             "Node 1 becomes a candidate at ballot 2.1: it wants the whole log suffix.",
             "Node 1 raises its durable promise from 1.0 to 2.1. The promise is durable before anything leaves.",
-            "Node 1 campaigns at ballot 2.1. It sends one Prepare to 2 peers, and it claims every slot from 1 at once. Phase 1 asks about no value. It asks what the acceptors have already accepted.",
+            "Node 1 campaigns at ballot 2.1. It sends one Prepare to 2 peers, and it claims every slot from 0 at once. Phase 1 asks about no value. It asks what the acceptors have already accepted.",
             "Node 1 asks 2 peers for any slot from 1 it may have missed. It does not claim to be behind. A decision reaches a follower only as a commit watermark. A watermark that it did not receive looks the same as a watermark that was never set."
           ],
           "fields": [],
@@ -29200,7 +29200,7 @@
           },
           "says": "The Prepare from Node 1 to Node 0 is lost. Node 0 does not get it.",
           "notes": [
-            "Prepare at 2.1 for slots from 1 is lost. The protocol must treat a lost message and a partition the same way."
+            "Prepare at 2.1 for slots from 0 is lost. The protocol must treat a lost message and a partition the same way."
           ],
           "fields": [
             {
@@ -29209,10 +29209,10 @@
             },
             {
               "name": "from slot",
-              "value": "1"
+              "value": "0"
             }
           ],
-          "voice": "I want to be the leader with ballot 2.1. Promise that you will not accept a lower ballot from slot 1 on, and tell me your votes.",
+          "voice": "I want to be the leader with ballot 2.1. Promise that you will not accept a lower ballot from slot 0 on, and tell me your votes.",
           "state": [
             [
               "leader 1.0"
@@ -29311,8 +29311,8 @@
           },
           "says": "Node 2 promises ballot 2.1. From now on, it refuses every lower ballot.",
           "notes": [
-            "Node 2 receives Prepare 2.1 for every slot from 1. Its promise was 1.0. It holds 1 accepted record to report.",
-            "Node 2 raises its durable promise from 1.0 to 2.1, and reports what it accepted: nothing. Every ballot below 2.1 is fenced out here from now on."
+            "Node 2 receives Prepare 2.1 for every slot from 0. Its promise was 1.0. It holds 1 accepted record to report.",
+            "Node 2 raises its durable promise from 1.0 to 2.1, and reports the 1 value it accepted. A new leader must re-propose that report. It must not overwrite it."
           ],
           "fields": [
             {
@@ -29321,10 +29321,10 @@
             },
             {
               "name": "from slot",
-              "value": "1"
+              "value": "0"
             }
           ],
-          "voice": "I want to be the leader with ballot 2.1. Promise that you will not accept a lower ballot from slot 1 on, and tell me your votes.",
+          "voice": "I want to be the leader with ballot 2.1. Promise that you will not accept a lower ballot from slot 0 on, and tell me your votes.",
           "state": [
             [
               "leader 1.0"
@@ -29616,7 +29616,7 @@
           },
           "says": "Node 1 gets a promise for ballot 2.1 from Node 2. Node 1 has promises from a majority of the nodes, so Phase 1 is done. It is now the leader at ballot 2.1.",
           "notes": [
-            "Node 1 receives a Promise for ballot 2.1 from node 2. The Promise reports the 0 accepted values it holds at or above the slot the Prepare asked about.",
+            "Node 1 receives a Promise for ballot 2.1 from node 2. The Promise reports the 1 accepted value it holds at or above the slot the Prepare asked about.",
             "Node 1 is the leader at ballot 2.1. A promise quorum answered its Prepare. No ballot below 2.1 can decide anything now, and node 1 may run Phase 2 alone."
           ],
           "fields": [
@@ -29626,14 +29626,14 @@
             },
             {
               "name": "from slot",
-              "value": "1"
+              "value": "0"
             },
             {
               "name": "votes",
-              "value": "none"
+              "value": "slot 0 = alpha at 1.0"
             }
           ],
-          "voice": "I promise ballot 2.1. I have no vote from slot 1 on.",
+          "voice": "I promise ballot 2.1. My votes: slot 0 = alpha at 1.0.",
           "state": [
             [
               "leader 1.0"
@@ -31708,7 +31708,7 @@
             "Node 1's election timeout fires. It waited long enough without hearing from a leader. A timeout is not a safety decision. A timeout costs one round and nothing more.",
             "Node 1 becomes a candidate at ballot 2.1: it wants the whole log suffix.",
             "Node 1 raises its durable promise from 1.0 to 2.1. The promise is durable before anything leaves.",
-            "Node 1 campaigns at ballot 2.1. It sends one Prepare to 2 peers, and it claims every slot from 1 at once. Phase 1 asks about no value. It asks what the acceptors have already accepted.",
+            "Node 1 campaigns at ballot 2.1. It sends one Prepare to 2 peers, and it claims every slot from 0 at once. Phase 1 asks about no value. It asks what the acceptors have already accepted.",
             "Node 1 asks 2 peers for any slot from 1 it may have missed. It does not claim to be behind. A decision reaches a follower only as a commit watermark. A watermark that it did not receive looks the same as a watermark that was never set."
           ],
           "fields": [],
@@ -31821,9 +31821,9 @@
           },
           "says": "Node 0 promises ballot 2.1. From now on, it refuses every lower ballot. Node 0 is not the leader now.",
           "notes": [
-            "Node 0 receives Prepare 2.1 for every slot from 1. Its promise was 1.0. It holds 1 accepted record to report.",
+            "Node 0 receives Prepare 2.1 for every slot from 0. Its promise was 1.0. It holds 1 accepted record to report.",
             "Node 0 becomes a follower again. Its rounds are volatile, so they go with the leadership. Nobody re-sends what it had in flight.",
-            "Node 0 raises its durable promise from 1.0 to 2.1, and reports what it accepted: nothing. Every ballot below 2.1 is fenced out here from now on."
+            "Node 0 raises its durable promise from 1.0 to 2.1, and reports the 1 value it accepted. A new leader must re-propose that report. It must not overwrite it."
           ],
           "fields": [
             {
@@ -31832,10 +31832,10 @@
             },
             {
               "name": "from slot",
-              "value": "1"
+              "value": "0"
             }
           ],
-          "voice": "I want to be the leader with ballot 2.1. Promise that you will not accept a lower ballot from slot 1 on, and tell me your votes.",
+          "voice": "I want to be the leader with ballot 2.1. Promise that you will not accept a lower ballot from slot 0 on, and tell me your votes.",
           "state": [
             [
               "promise 2.1"
@@ -31945,8 +31945,8 @@
           },
           "says": "Node 2 promises ballot 2.1. From now on, it refuses every lower ballot.",
           "notes": [
-            "Node 2 receives Prepare 2.1 for every slot from 1. Its promise was 1.0. It holds 1 accepted record to report.",
-            "Node 2 raises its durable promise from 1.0 to 2.1, and reports what it accepted: nothing. Every ballot below 2.1 is fenced out here from now on."
+            "Node 2 receives Prepare 2.1 for every slot from 0. Its promise was 1.0. It holds 1 accepted record to report.",
+            "Node 2 raises its durable promise from 1.0 to 2.1, and reports the 1 value it accepted. A new leader must re-propose that report. It must not overwrite it."
           ],
           "fields": [
             {
@@ -31955,10 +31955,10 @@
             },
             {
               "name": "from slot",
-              "value": "1"
+              "value": "0"
             }
           ],
-          "voice": "I want to be the leader with ballot 2.1. Promise that you will not accept a lower ballot from slot 1 on, and tell me your votes.",
+          "voice": "I want to be the leader with ballot 2.1. Promise that you will not accept a lower ballot from slot 0 on, and tell me your votes.",
           "state": [
             [
               "promise 2.1"
@@ -32274,7 +32274,7 @@
           },
           "says": "Node 1 gets a promise for ballot 2.1 from Node 0. Node 1 has promises from a majority of the nodes, so Phase 1 is done. It is now the leader at ballot 2.1.",
           "notes": [
-            "Node 1 receives a Promise for ballot 2.1 from node 0. The Promise reports the 0 accepted values it holds at or above the slot the Prepare asked about.",
+            "Node 1 receives a Promise for ballot 2.1 from node 0. The Promise reports the 1 accepted value it holds at or above the slot the Prepare asked about.",
             "Node 1 is the leader at ballot 2.1. A promise quorum answered its Prepare. No ballot below 2.1 can decide anything now, and node 1 may run Phase 2 alone."
           ],
           "fields": [
@@ -32284,14 +32284,14 @@
             },
             {
               "name": "from slot",
-              "value": "1"
+              "value": "0"
             },
             {
               "name": "votes",
-              "value": "none"
+              "value": "slot 0 = alpha at 1.0"
             }
           ],
-          "voice": "I promise ballot 2.1. I have no vote from slot 1 on.",
+          "voice": "I promise ballot 2.1. My votes: slot 0 = alpha at 1.0.",
           "state": [
             [
               "promise 2.1"
@@ -32385,7 +32385,7 @@
           },
           "says": "Node 1 gets a promise for ballot 2.1 from Node 2.",
           "notes": [
-            "Node 1 receives a Promise for ballot 2.1 from node 2. The Promise reports the 0 accepted values it holds at or above the slot the Prepare asked about."
+            "Node 1 receives a Promise for ballot 2.1 from node 2. The Promise reports the 1 accepted value it holds at or above the slot the Prepare asked about."
           ],
           "fields": [
             {
@@ -32394,14 +32394,14 @@
             },
             {
               "name": "from slot",
-              "value": "1"
+              "value": "0"
             },
             {
               "name": "votes",
-              "value": "none"
+              "value": "slot 0 = alpha at 1.0"
             }
           ],
-          "voice": "I promise ballot 2.1. I have no vote from slot 1 on.",
+          "voice": "I promise ballot 2.1. My votes: slot 0 = alpha at 1.0.",
           "state": [
             [
               "promise 2.1"
@@ -37248,7 +37248,7 @@
             "Node 1's election timeout fires. It waited long enough without hearing from a leader. A timeout is not a safety decision. A timeout costs one round and nothing more.",
             "Node 1 becomes a candidate at ballot 2.1: it wants the whole log suffix.",
             "Node 1 raises its durable promise from 1.0 to 2.1. The promise is durable before anything leaves.",
-            "Node 1 campaigns at ballot 2.1. It sends one Prepare to 4 peers, and it claims every slot from 1 at once. Phase 1 asks about no value. It asks what the acceptors have already accepted.",
+            "Node 1 campaigns at ballot 2.1. It sends one Prepare to 4 peers, and it claims every slot from 0 at once. Phase 1 asks about no value. It asks what the acceptors have already accepted.",
             "Node 1 asks 4 peers for any slot from 1 it may have missed. It does not claim to be behind. A decision reaches a follower only as a commit watermark. A watermark that it did not receive looks the same as a watermark that was never set."
           ],
           "fields": [],
@@ -37422,7 +37422,7 @@
           },
           "says": "The Prepare from Node 1 to Node 0 is lost. Node 0 does not get it.",
           "notes": [
-            "Prepare at 2.1 for slots from 1 is lost. The protocol must treat a lost message and a partition the same way."
+            "Prepare at 2.1 for slots from 0 is lost. The protocol must treat a lost message and a partition the same way."
           ],
           "fields": [
             {
@@ -37431,10 +37431,10 @@
             },
             {
               "name": "from slot",
-              "value": "1"
+              "value": "0"
             }
           ],
-          "voice": "I want to be the leader with ballot 2.1. Promise that you will not accept a lower ballot from slot 1 on, and tell me your votes.",
+          "voice": "I want to be the leader with ballot 2.1. Promise that you will not accept a lower ballot from slot 0 on, and tell me your votes.",
           "state": [
             [
               "down"
@@ -37754,8 +37754,8 @@
           },
           "says": "Node 2 promises ballot 2.1. From now on, it refuses every lower ballot.",
           "notes": [
-            "Node 2 receives Prepare 2.1 for every slot from 1. Its promise was 1.0. It holds 1 accepted record to report.",
-            "Node 2 raises its durable promise from 1.0 to 2.1, and reports what it accepted: nothing. Every ballot below 2.1 is fenced out here from now on."
+            "Node 2 receives Prepare 2.1 for every slot from 0. Its promise was 1.0. It holds 1 accepted record to report.",
+            "Node 2 raises its durable promise from 1.0 to 2.1, and reports the 1 value it accepted. A new leader must re-propose that report. It must not overwrite it."
           ],
           "fields": [
             {
@@ -37764,10 +37764,10 @@
             },
             {
               "name": "from slot",
-              "value": "1"
+              "value": "0"
             }
           ],
-          "voice": "I want to be the leader with ballot 2.1. Promise that you will not accept a lower ballot from slot 1 on, and tell me your votes.",
+          "voice": "I want to be the leader with ballot 2.1. Promise that you will not accept a lower ballot from slot 0 on, and tell me your votes.",
           "state": [
             [
               "down"
@@ -37922,8 +37922,8 @@
           },
           "says": "Node 3 promises ballot 2.1. From now on, it refuses every lower ballot.",
           "notes": [
-            "Node 3 receives Prepare 2.1 for every slot from 1. Its promise was 1.0. It holds 1 accepted record to report.",
-            "Node 3 raises its durable promise from 1.0 to 2.1, and reports what it accepted: nothing. Every ballot below 2.1 is fenced out here from now on."
+            "Node 3 receives Prepare 2.1 for every slot from 0. Its promise was 1.0. It holds 1 accepted record to report.",
+            "Node 3 raises its durable promise from 1.0 to 2.1, and reports the 1 value it accepted. A new leader must re-propose that report. It must not overwrite it."
           ],
           "fields": [
             {
@@ -37932,10 +37932,10 @@
             },
             {
               "name": "from slot",
-              "value": "1"
+              "value": "0"
             }
           ],
-          "voice": "I want to be the leader with ballot 2.1. Promise that you will not accept a lower ballot from slot 1 on, and tell me your votes.",
+          "voice": "I want to be the leader with ballot 2.1. Promise that you will not accept a lower ballot from slot 0 on, and tell me your votes.",
           "state": [
             [
               "down"
@@ -38090,8 +38090,8 @@
           },
           "says": "Node 4 promises ballot 2.1. From now on, it refuses every lower ballot.",
           "notes": [
-            "Node 4 receives Prepare 2.1 for every slot from 1. Its promise was 1.0. It holds 1 accepted record to report.",
-            "Node 4 raises its durable promise from 1.0 to 2.1, and reports what it accepted: nothing. Every ballot below 2.1 is fenced out here from now on."
+            "Node 4 receives Prepare 2.1 for every slot from 0. Its promise was 1.0. It holds 1 accepted record to report.",
+            "Node 4 raises its durable promise from 1.0 to 2.1, and reports the 1 value it accepted. A new leader must re-propose that report. It must not overwrite it."
           ],
           "fields": [
             {
@@ -38100,10 +38100,10 @@
             },
             {
               "name": "from slot",
-              "value": "1"
+              "value": "0"
             }
           ],
-          "voice": "I want to be the leader with ballot 2.1. Promise that you will not accept a lower ballot from slot 1 on, and tell me your votes.",
+          "voice": "I want to be the leader with ballot 2.1. Promise that you will not accept a lower ballot from slot 0 on, and tell me your votes.",
           "state": [
             [
               "down"
@@ -38690,7 +38690,7 @@
           },
           "says": "Node 1 gets a promise for ballot 2.1 from Node 2.",
           "notes": [
-            "Node 1 receives a Promise for ballot 2.1 from node 2. The Promise reports the 0 accepted values it holds at or above the slot the Prepare asked about."
+            "Node 1 receives a Promise for ballot 2.1 from node 2. The Promise reports the 1 accepted value it holds at or above the slot the Prepare asked about."
           ],
           "fields": [
             {
@@ -38699,14 +38699,14 @@
             },
             {
               "name": "from slot",
-              "value": "1"
+              "value": "0"
             },
             {
               "name": "votes",
-              "value": "none"
+              "value": "slot 0 = alpha at 1.0"
             }
           ],
-          "voice": "I promise ballot 2.1. I have no vote from slot 1 on.",
+          "voice": "I promise ballot 2.1. My votes: slot 0 = alpha at 1.0.",
           "state": [
             [
               "down"
@@ -38837,7 +38837,7 @@
           },
           "says": "Node 1 gets a promise for ballot 2.1 from Node 3. Node 1 has promises from a majority of the nodes, so Phase 1 is done. It is now the leader at ballot 2.1.",
           "notes": [
-            "Node 1 receives a Promise for ballot 2.1 from node 3. The Promise reports the 0 accepted values it holds at or above the slot the Prepare asked about.",
+            "Node 1 receives a Promise for ballot 2.1 from node 3. The Promise reports the 1 accepted value it holds at or above the slot the Prepare asked about.",
             "Node 1 is the leader at ballot 2.1. A promise quorum answered its Prepare. No ballot below 2.1 can decide anything now, and node 1 may run Phase 2 alone.",
             "Node 1 replaces its record for slot 1. It held bravo at ballot 1.0, and it now holds bravo at ballot 2.1. The record at the higher ballot replaces the record at the lower one, and that rule makes a restart safe.",
             "Node 1 proposes bravo for slot 1 at ballot 2.1, to 4 acceptors. No second Phase 1 is needed. The ballot it holds already covers the whole log suffix."
@@ -38849,14 +38849,14 @@
             },
             {
               "name": "from slot",
-              "value": "1"
+              "value": "0"
             },
             {
               "name": "votes",
-              "value": "none"
+              "value": "slot 0 = alpha at 1.0"
             }
           ],
-          "voice": "I promise ballot 2.1. I have no vote from slot 1 on.",
+          "voice": "I promise ballot 2.1. My votes: slot 0 = alpha at 1.0.",
           "state": [
             [
               "down"
@@ -39015,7 +39015,7 @@
           },
           "says": "Node 1 gets a promise for ballot 2.1 from Node 4.",
           "notes": [
-            "Node 1 receives a Promise for ballot 2.1 from node 4. The Promise reports the 0 accepted values it holds at or above the slot the Prepare asked about."
+            "Node 1 receives a Promise for ballot 2.1 from node 4. The Promise reports the 1 accepted value it holds at or above the slot the Prepare asked about."
           ],
           "fields": [
             {
@@ -39024,14 +39024,14 @@
             },
             {
               "name": "from slot",
-              "value": "1"
+              "value": "0"
             },
             {
               "name": "votes",
-              "value": "none"
+              "value": "slot 0 = alpha at 1.0"
             }
           ],
-          "voice": "I promise ballot 2.1. I have no vote from slot 1 on.",
+          "voice": "I promise ballot 2.1. My votes: slot 0 = alpha at 1.0.",
           "state": [
             [
               "down"
@@ -39964,7 +39964,7 @@
             "Node 2's election timeout fires. It waited long enough without hearing from a leader. A timeout is not a safety decision. A timeout costs one round and nothing more.",
             "Node 2 becomes a candidate at ballot 3.2: it wants the whole log suffix.",
             "Node 2 raises its durable promise from 2.1 to 3.2. The promise is durable before anything leaves.",
-            "Node 2 campaigns at ballot 3.2. It sends one Prepare to 4 peers, and it claims every slot from 1 at once. Phase 1 asks about no value. It asks what the acceptors have already accepted.",
+            "Node 2 campaigns at ballot 3.2. It sends one Prepare to 4 peers, and it claims every slot from 0 at once. Phase 1 asks about no value. It asks what the acceptors have already accepted.",
             "Node 2 asks 4 peers for any slot from 1 it may have missed. It does not claim to be behind. A decision reaches a follower only as a commit watermark. A watermark that it did not receive looks the same as a watermark that was never set."
           ],
           "fields": [],
@@ -40130,7 +40130,7 @@
           },
           "says": "The Prepare from Node 2 to Node 0 is lost. Node 0 does not get it.",
           "notes": [
-            "Prepare at 3.2 for slots from 1 is lost. The protocol must treat a lost message and a partition the same way."
+            "Prepare at 3.2 for slots from 0 is lost. The protocol must treat a lost message and a partition the same way."
           ],
           "fields": [
             {
@@ -40139,10 +40139,10 @@
             },
             {
               "name": "from slot",
-              "value": "1"
+              "value": "0"
             }
           ],
-          "voice": "I want to be the leader with ballot 3.2. Promise that you will not accept a lower ballot from slot 1 on, and tell me your votes.",
+          "voice": "I want to be the leader with ballot 3.2. Promise that you will not accept a lower ballot from slot 0 on, and tell me your votes.",
           "state": [
             [
               "down"
@@ -40294,7 +40294,7 @@
           },
           "says": "The Prepare from Node 2 to Node 1 is lost. Node 1 does not get it.",
           "notes": [
-            "Prepare at 3.2 for slots from 1 is lost. The protocol must treat a lost message and a partition the same way."
+            "Prepare at 3.2 for slots from 0 is lost. The protocol must treat a lost message and a partition the same way."
           ],
           "fields": [
             {
@@ -40303,10 +40303,10 @@
             },
             {
               "name": "from slot",
-              "value": "1"
+              "value": "0"
             }
           ],
-          "voice": "I want to be the leader with ballot 3.2. Promise that you will not accept a lower ballot from slot 1 on, and tell me your votes.",
+          "voice": "I want to be the leader with ballot 3.2. Promise that you will not accept a lower ballot from slot 0 on, and tell me your votes.",
           "state": [
             [
               "down"
@@ -40730,8 +40730,8 @@
           },
           "says": "Node 3 promises ballot 3.2. From now on, it refuses every lower ballot.",
           "notes": [
-            "Node 3 receives Prepare 3.2 for every slot from 1. Its promise was 2.1. It holds 1 accepted record to report.",
-            "Node 3 raises its durable promise from 2.1 to 3.2, and reports what it accepted: nothing. Every ballot below 3.2 is fenced out here from now on."
+            "Node 3 receives Prepare 3.2 for every slot from 0. Its promise was 2.1. It holds 1 accepted record to report.",
+            "Node 3 raises its durable promise from 2.1 to 3.2, and reports the 1 value it accepted. A new leader must re-propose that report. It must not overwrite it."
           ],
           "fields": [
             {
@@ -40740,10 +40740,10 @@
             },
             {
               "name": "from slot",
-              "value": "1"
+              "value": "0"
             }
           ],
-          "voice": "I want to be the leader with ballot 3.2. Promise that you will not accept a lower ballot from slot 1 on, and tell me your votes.",
+          "voice": "I want to be the leader with ballot 3.2. Promise that you will not accept a lower ballot from slot 0 on, and tell me your votes.",
           "state": [
             [
               "down"
@@ -40874,8 +40874,8 @@
           },
           "says": "Node 4 promises ballot 3.2. From now on, it refuses every lower ballot.",
           "notes": [
-            "Node 4 receives Prepare 3.2 for every slot from 1. Its promise was 2.1. It holds 1 accepted record to report.",
-            "Node 4 raises its durable promise from 2.1 to 3.2, and reports what it accepted: nothing. Every ballot below 3.2 is fenced out here from now on."
+            "Node 4 receives Prepare 3.2 for every slot from 0. Its promise was 2.1. It holds 1 accepted record to report.",
+            "Node 4 raises its durable promise from 2.1 to 3.2, and reports the 1 value it accepted. A new leader must re-propose that report. It must not overwrite it."
           ],
           "fields": [
             {
@@ -40884,10 +40884,10 @@
             },
             {
               "name": "from slot",
-              "value": "1"
+              "value": "0"
             }
           ],
-          "voice": "I want to be the leader with ballot 3.2. Promise that you will not accept a lower ballot from slot 1 on, and tell me your votes.",
+          "voice": "I want to be the leader with ballot 3.2. Promise that you will not accept a lower ballot from slot 0 on, and tell me your votes.",
           "state": [
             [
               "down"
@@ -41266,7 +41266,7 @@
           },
           "says": "Node 2 gets a promise for ballot 3.2 from Node 3.",
           "notes": [
-            "Node 2 receives a Promise for ballot 3.2 from node 3. The Promise reports the 0 accepted values it holds at or above the slot the Prepare asked about."
+            "Node 2 receives a Promise for ballot 3.2 from node 3. The Promise reports the 1 accepted value it holds at or above the slot the Prepare asked about."
           ],
           "fields": [
             {
@@ -41275,14 +41275,14 @@
             },
             {
               "name": "from slot",
-              "value": "1"
+              "value": "0"
             },
             {
               "name": "votes",
-              "value": "none"
+              "value": "slot 0 = alpha at 1.0"
             }
           ],
-          "voice": "I promise ballot 3.2. I have no vote from slot 1 on.",
+          "voice": "I promise ballot 3.2. My votes: slot 0 = alpha at 1.0.",
           "state": [
             [
               "down"
@@ -41397,7 +41397,7 @@
           },
           "says": "Node 2 gets a promise for ballot 3.2 from Node 4. Node 2 has promises from a majority of the nodes, so Phase 1 is done. It is now the leader at ballot 3.2.",
           "notes": [
-            "Node 2 receives a Promise for ballot 3.2 from node 4. The Promise reports the 0 accepted values it holds at or above the slot the Prepare asked about.",
+            "Node 2 receives a Promise for ballot 3.2 from node 4. The Promise reports the 1 accepted value it holds at or above the slot the Prepare asked about.",
             "Node 2 is the leader at ballot 3.2. A promise quorum answered its Prepare. No ballot below 3.2 can decide anything now, and node 2 may run Phase 2 alone.",
             "Node 2 replaces its record for slot 1. It held bravo at ballot 2.1, and it now holds bravo at ballot 3.2. The record at the higher ballot replaces the record at the lower one, and that rule makes a restart safe.",
             "Node 2 proposes bravo for slot 1 at ballot 3.2, to 4 acceptors. No second Phase 1 is needed. The ballot it holds already covers the whole log suffix."
@@ -41409,14 +41409,14 @@
             },
             {
               "name": "from slot",
-              "value": "1"
+              "value": "0"
             },
             {
               "name": "votes",
-              "value": "none"
+              "value": "slot 0 = alpha at 1.0"
             }
           ],
-          "voice": "I promise ballot 3.2. I have no vote from slot 1 on.",
+          "voice": "I promise ballot 3.2. My votes: slot 0 = alpha at 1.0.",
           "state": [
             [
               "down"
@@ -55657,7 +55657,7 @@
             "Node 1's election timeout fires. It waited long enough without hearing from a leader. A timeout is not a safety decision. A timeout costs one round and nothing more.",
             "Node 1 becomes a candidate at ballot 2.1: it wants the whole log suffix.",
             "Node 1 raises its durable promise from 1.0 to 2.1. The promise is durable before anything leaves.",
-            "Node 1 campaigns at ballot 2.1. It sends one Prepare to 2 peers, and it claims every slot from 1 at once. Phase 1 asks about no value. It asks what the acceptors have already accepted.",
+            "Node 1 campaigns at ballot 2.1. It sends one Prepare to 2 peers, and it claims every slot from 0 at once. Phase 1 asks about no value. It asks what the acceptors have already accepted.",
             "Node 1 asks 2 peers for any slot from 1 it may have missed. It does not claim to be behind. A decision reaches a follower only as a commit watermark. A watermark that it did not receive looks the same as a watermark that was never set."
           ],
           "fields": [],
@@ -55779,7 +55779,7 @@
           },
           "says": "The Prepare from Node 1 to Node 0 is lost. Node 0 does not get it.",
           "notes": [
-            "Prepare at 2.1 for slots from 1 is lost. The protocol must treat a lost message and a partition the same way."
+            "Prepare at 2.1 for slots from 0 is lost. The protocol must treat a lost message and a partition the same way."
           ],
           "fields": [
             {
@@ -55788,10 +55788,10 @@
             },
             {
               "name": "from slot",
-              "value": "1"
+              "value": "0"
             }
           ],
-          "voice": "I want to be the leader with ballot 2.1. Promise that you will not accept a lower ballot from slot 1 on, and tell me your votes.",
+          "voice": "I want to be the leader with ballot 2.1. Promise that you will not accept a lower ballot from slot 0 on, and tell me your votes.",
           "state": [
             [
               "down"
@@ -56007,8 +56007,8 @@
           },
           "says": "Node 2 promises ballot 2.1. From now on, it refuses every lower ballot.",
           "notes": [
-            "Node 2 receives Prepare 2.1 for every slot from 1. Its promise was 1.0. It holds 2 accepted records to report.",
-            "Node 2 raises its durable promise from 1.0 to 2.1, and reports the 1 value it accepted. A new leader must re-propose that report. It must not overwrite it."
+            "Node 2 receives Prepare 2.1 for every slot from 0. Its promise was 1.0. It holds 2 accepted records to report.",
+            "Node 2 raises its durable promise from 1.0 to 2.1, and reports the 2 values it accepted. A new leader must re-propose that report. It must not overwrite it."
           ],
           "fields": [
             {
@@ -56017,10 +56017,10 @@
             },
             {
               "name": "from slot",
-              "value": "1"
+              "value": "0"
             }
           ],
-          "voice": "I want to be the leader with ballot 2.1. Promise that you will not accept a lower ballot from slot 1 on, and tell me your votes.",
+          "voice": "I want to be the leader with ballot 2.1. Promise that you will not accept a lower ballot from slot 0 on, and tell me your votes.",
           "state": [
             [
               "down"
@@ -56223,7 +56223,7 @@
           },
           "says": "Node 1 gets a promise for ballot 2.1 from Node 2. Node 1 has promises from a majority of the nodes, so Phase 1 is done. It is now the leader at ballot 2.1.",
           "notes": [
-            "Node 1 receives a Promise for ballot 2.1 from node 2. The Promise reports the 1 accepted value it holds at or above the slot the Prepare asked about.",
+            "Node 1 receives a Promise for ballot 2.1 from node 2. The Promise reports the 2 accepted values it holds at or above the slot the Prepare asked about.",
             "Node 1 is the leader at ballot 2.1. A promise quorum answered its Prepare. No ballot below 2.1 can decide anything now, and node 1 may run Phase 2 alone.",
             "Node 1 records slot 1 = Noop at ballot 2.1. The vote is durable before the Accepted that reports it leaves.",
             "Node 1 replaces its record for slot 2. It held charlie at ballot 1.0, and it now holds charlie at ballot 2.1. The record at the higher ballot replaces the record at the lower one, and that rule makes a restart safe.",
@@ -56237,14 +56237,14 @@
             },
             {
               "name": "from slot",
-              "value": "1"
+              "value": "0"
             },
             {
               "name": "votes",
-              "value": "slot 2 = charlie at 1.0"
+              "value": "slot 0 = alpha at 1.0; slot 2 = charlie at 1.0"
             }
           ],
-          "voice": "I promise ballot 2.1. My votes: slot 2 = charlie at 1.0.",
+          "voice": "I promise ballot 2.1. My votes: slot 0 = alpha at 1.0; slot 2 = charlie at 1.0.",
           "state": [
             [
               "down"

@@ -548,49 +548,6 @@ fn a_straggler_faulty_report_keeps_only_its_own_slot_blocked() {
     assert!(p.resolve_probe().is_empty(), "Case 3: slot 1 waits");
 }
 
-/// A slot decided through another path leaves the probe. The probe never
-/// decides that slot again. The probe keeps its clock while a slot stays
-/// blocked, and closes with its clock when no slot stays blocked. A slot
-/// the probe does not hold changes nothing. A closed probe decides nothing.
-#[test]
-fn a_slot_resolved_elsewhere_leaves_the_probe() {
-    let mut p = blocked_on_two_slots();
-    assert_eq!(p.tick_probe(), Some(1));
-    p.probe_resolved_elsewhere(Slot(9));
-    assert_eq!(blocked_slots(&p), vec![Slot(0), Slot(1)]);
-    p.probe_resolved_elsewhere(Slot(0));
-    assert_eq!(blocked_slots(&p), vec![Slot(1)]);
-    assert_eq!(p.probe_elapsed(), Some(1), "the clock runs on");
-    // Node 4's answer makes both slots decidable. Only slot 1 is still the
-    // probe's: slot 0 is not proposed a second time.
-    assert_eq!(
-        fold_empty_probe(&mut p, 4, ballot(1, 0), Slot(0)),
-        PromiseFold::Answered
-    );
-    assert_eq!(
-        p.resolve_probe(),
-        vec![ProbeDecision {
-            slot: Slot(1),
-            command: None,
-        }]
-    );
-    assert!(p.probe().is_none());
-
-    let mut p = blocked_on_two_slots();
-    assert_eq!(p.tick_probe(), Some(1));
-    p.probe_resolved_elsewhere(Slot(0));
-    p.probe_resolved_elsewhere(Slot(1));
-    assert!(
-        p.probe().is_none(),
-        "the last blocked slot closes the probe"
-    );
-    assert_eq!(p.probe_elapsed(), None, "the clock closes with the probe");
-    assert_eq!(p.tick_probe(), None);
-    assert!(p.resolve_probe().is_empty(), "no probe: no decision");
-    p.probe_resolved_elsewhere(Slot(1));
-    assert!(p.probe().is_none(), "no probe: nothing to resolve");
-}
-
 /// A trim-point jump drops every blocked slot below the point. The probe
 /// keeps the slots at or above it, with its clock, and never decides a
 /// dropped slot. A jump past every blocked slot closes the probe.

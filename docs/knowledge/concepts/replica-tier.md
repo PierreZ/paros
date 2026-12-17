@@ -45,9 +45,11 @@ logs are the only copies of a slot, and the learners serve one another. The modu
 what is left, coupling by coupling: a learn above the acceptor floor still writes the acceptor's
 record of the chosen value (the GC fence needs it until GC counts the learners, Matchmaker Paxos
 §3.5 scenario 3, #1781 (GC on the learners' watermark)); a compaction or a jump raises the acceptor floor too
-(`WriteOp::AcceptorFloor`); the repair probe and the election recovery skip chosen slots; the GC
-fence counts chosen indices; and the journal fold is judged at apply. #1791 (C5 code) part 3
-moves the election recovery and the repair probe to the floor point.
+(`WriteOp::AcceptorFloor`); the recovery pump does not propose again a slot that the node's
+replica learned under a page (a move's Phase 1 bypass needs it); the GC fence counts chosen
+indices; and the journal fold is judged at apply. The campaign reads no replica: it asks Phase 1
+from the floor point, and a faulty-reported slot stays in the CTRL repair probe until a floor
+point passes it (#1791 (C5 code) part 3).
 
 ## 4. Normal flow
 
