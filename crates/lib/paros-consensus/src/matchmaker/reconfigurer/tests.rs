@@ -842,19 +842,24 @@ fn ask_retire(mm: &mut Matchmaker, node: u64, watermark: Ballot, g: u64) -> bool
     })
 }
 
-/// #1002 (retire fence gaps): the retired nodes cross a handover. The
-/// frozen members' records are unioned in the reconstruction
-/// (the close of the freeze), and every member of the successor holds the union once
-/// it activates, the spare included, across a restart too. So a
-/// registration that names a retired node is refused in the new
-/// generation as in the old one.
+/// #1002 (retire fence gaps): a completed retirement crosses a handover,
+/// and the record of a check that did not complete stays behind
+/// (`specs/tla/handover-scalars/`, `named`). The reconstruction (the close
+/// of the freeze) keeps the retired nodes that every frozen member holds,
+/// and every member of the successor holds exactly those once it activates,
+/// the spare included, across a restart too. So a registration that names
+/// a retired node is refused in the new generation as in the old one, and
+/// one that names a node a single member held is not.
 #[test]
-fn a_handover_carries_every_retired_node_to_the_successor() {
+fn a_handover_carries_only_completed_retirements_to_the_successor() {
     use crate::matchmaker::{MatchOutcome, MatchRefusal};
     let mut pool = pool(4, &[0, 1, 2]);
-    // Node 8 retired at matchmaker 0 only, node 9 at matchmaker 1 only: a
-    // check that never finished. The union still carries both.
-    assert!(ask_retire(&mut pool[0], 8, Ballot::zero(), 0));
+    // Node 8 retired at every matchmaker: a completed check. Node 9 at
+    // matchmaker 1 only: a check that never finished, while matchmakers 0
+    // and 2 may still take a configuration that names node 9.
+    for mm in pool.iter_mut().take(3) {
+        assert!(ask_retire(mm, 8, Ballot::zero(), 0));
+    }
     assert!(ask_retire(&mut pool[1], 9, Ballot::zero(), 0));
     let mut r = MatchmakerReconfigurer::new(NodeId(7), 7);
     r.start(&set(0, &[0, 1, 2]), ids(&[0, 1, 3]))
@@ -868,16 +873,19 @@ fn a_handover_carries_every_retired_node_to_the_successor() {
         let retired = &pool[i].hard_state().journal.retired;
         assert_eq!(
             retired.iter().map(|n| n.0).collect::<Vec<_>>(),
-            vec![8, 9],
-            "member {i} holds the union of the retired nodes"
+            vec![8],
+            "member {i} holds only the completed retirement"
         );
     }
-    // The spare refuses a registration naming a retired node, and so does
-    // its restart from the durable image.
-    let names_nine = AcceptorConfig::new(
-        vec![NodeId(1), NodeId(2), NodeId(9)],
-        QuorumSystem::Majority,
-    );
+    // The spare refuses a registration naming the retired node and takes
+    // one naming the node of the unfinished check, and so does its restart
+    // from the durable image.
+    let naming = |node: u64| {
+        AcceptorConfig::new(
+            vec![NodeId(1), NodeId(2), NodeId(node)],
+            QuorumSystem::Majority,
+        )
+    };
     let rebooted = Matchmaker::new(
         &MatchmakerConfig {
             id: MatchmakerId(3),
@@ -887,26 +895,30 @@ fn a_handover_carries_every_retired_node_to_the_successor() {
         Limits::DEFAULT,
     );
     for mut mm in [pool[3].clone(), rebooted] {
-        mm.step(MatchRequest::new(
-            NodeId(1),
-            Ballot {
-                round: 60,
-                node: NodeId(1),
-                step: 0,
-            },
-            names_nine.clone(),
-            MatchmakerGeneration(1),
-        ));
-        let ready = mm.ready();
-        let replies = ready.match_replies().to_vec();
-        ready.advance();
+        let mut ask = |round: u64, node: u64| {
+            mm.step(MatchRequest::new(
+                NodeId(1),
+                Ballot {
+                    round,
+                    node: NodeId(1),
+                    step: 0,
+                },
+                naming(node),
+                MatchmakerGeneration(1),
+            ));
+            let ready = mm.ready();
+            let replies = ready.match_replies().to_vec();
+            ready.advance();
+            replies[0].outcome.clone()
+        };
         assert!(matches!(
-            replies[0].outcome,
+            ask(60, 8),
             MatchOutcome::Refused(MatchRefusal::Retired {
-                node: NodeId(9),
+                node: NodeId(8),
                 ..
             })
         ));
+        assert!(matches!(ask(61, 9), MatchOutcome::Registered { .. }));
     }
 }
 

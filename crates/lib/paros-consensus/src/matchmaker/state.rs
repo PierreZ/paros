@@ -64,8 +64,9 @@ pub struct JournalRegistry {
     /// The journal's registrations at or above `gc_watermark` (for a
     /// reconstruction: the union over the frozen quorum).
     pub history: BTreeMap<Ballot, Registration>,
-    /// The retired nodes of the journal (for a reconstruction: the union
-    /// over the frozen quorum, see `JournalScalars::retired`).
+    /// The retired nodes of the journal (for a reconstruction: the nodes
+    /// that every member of the frozen quorum holds, see
+    /// `JournalScalars::retired`).
     #[cfg_attr(feature = "serde", serde(default))]
     pub retired: BTreeSet<NodeId>,
 }
@@ -132,8 +133,10 @@ pub struct JournalScalars {
     /// retained registration at or above the floor named it. A retirement
     /// is final: a removed node id is never booked again
     /// (`specs/tla/retire-fence`, `Rebook = FALSE`). Written before the
-    /// answer leaves, carried into every successor generation (the union
-    /// over the frozen quorum). Every
+    /// answer leaves, carried into every successor generation when every
+    /// member of the frozen quorum holds it (a completed retirement always
+    /// is; the record of a check that did not complete stays behind,
+    /// `specs/tla/handover-scalars/`). Every
     /// registration naming a retired node is refused
     /// ([`MatchRefusal::Retired`](super::MatchRefusal::Retired)): a node
     /// retires only once every matchmaker of the set holds it here, so no
