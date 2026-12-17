@@ -41,7 +41,7 @@ read-replica 2
 reconfig-guards 0.5
 reads 19
 reads-live 10
-replica-watermark 12
+replica-watermark 16
 replica-watermark-ballots 13
 replica-watermark-live 17
 retire-fence 20

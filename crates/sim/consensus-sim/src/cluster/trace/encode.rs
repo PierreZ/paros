@@ -415,6 +415,21 @@ fn floor(sizes: &mut Sizes, event: &ClusterEvent) -> Option<(&'static str, Field
             sizes.bound(*floor);
             ("afloor", vec![("node", node(*id)), ("floor", slot(*floor))])
         }
+        ClusterEvent::FloorTaught {
+            node: id,
+            from,
+            floor,
+        } => {
+            sizes.bound(*floor);
+            (
+                "taught",
+                vec![
+                    ("node", node(*id)),
+                    ("from", node(*from)),
+                    ("floor", slot(*floor)),
+                ],
+            )
+        }
         ClusterEvent::Report {
             node: id,
             watermark,

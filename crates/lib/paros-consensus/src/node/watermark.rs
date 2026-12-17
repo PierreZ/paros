@@ -80,8 +80,9 @@ impl ColocatedNode {
         }
     }
 
-    /// Raise the acceptor floor to `point`, a floor point a leader carried
-    /// or the floor of this node's own fold: drop the votes below it, and
+    /// Raise the acceptor floor to `point`, a floor point a leader carried,
+    /// the acceptor floor a pooled peer's `Nack` carried, or the floor of
+    /// this node's own fold: drop the votes below it, and
     /// the work of the proposer there (the slots are chosen, and `f + 1`
     /// replicas hold them). A point at or below the floor moves nothing.
     pub(super) fn raise_acceptor_floor(&mut self, point: Slot) {

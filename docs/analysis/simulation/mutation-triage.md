@@ -232,9 +232,11 @@ onto a node whose allocator frontier is below the point, or onto a leader with
 an open repair probe. On the current harness, each mutant applied by hand, at
 the weekly 300 seeds:
 
-- `RepairProbe::blocked -> {0}`: caught in seeds 181..=200 by a check that
-  is now removed (a learn no longer frees a blocked slot, #1791 part 3). The
-  harness changed since the first run.
+- `RepairProbe::blocked -> {0}`: caught by the unit tests
+  `recovery_timeout_steps_the_leader_down`,
+  `a_straggler_faulty_report_keeps_only_its_own_slot_blocked` and
+  `a_trim_point_jump_keeps_only_the_blocked_slots_above_it` (applied by hand
+  for #1791 (C5 code); the seed check that caught it first is removed).
 - `Proposer::raise_next_slot -> ()`: caught in seeds 1..=20 ("a trim-point
   jump carries the allocator past the dropped prefix"). Without the scenario
   below, the catch hung on one of only 4 jumps in the 300 seeds.

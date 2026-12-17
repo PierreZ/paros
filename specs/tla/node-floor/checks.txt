@@ -23,6 +23,9 @@ trim_any         violation  ci
 # A node raises its acceptor floor to the floor point that the learners
 # reported, above its learned floor (Compartmentalized Paxos §3.3).
 reach_floor_point violation ci
+# A node takes the acceptor floor that a peer's `Nack` taught, above the point that the
+# learners hold and above its own fold floor (`TaughtFloor`, `NoTaughtFloor`).
+reach_taught     violation  ci
 # The floors check with the raise of the acceptor floor to the point that
 # the learners hold: no slot below an acceptor floor is unchosen
 # (`FloorChosen`), and no vote stays below it (`NoRecordBelowFloor`).

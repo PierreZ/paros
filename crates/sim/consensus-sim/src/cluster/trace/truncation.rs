@@ -10,7 +10,7 @@
 //! log, so every party folds a slot the same way; the tracer asserts it.
 
 use paros_consensus::journal::Outcome;
-use paros_consensus::{Slot, WriteOp};
+use paros_consensus::{NodeId, Slot, WriteOp};
 
 use super::{Batch, ClusterEvent, Tracer};
 use crate::oracle::journal::JOURNAL_FOLD;
@@ -23,18 +23,31 @@ pub(super) fn keeps(event: &ClusterEvent) -> bool {
             | ClusterEvent::Compact { .. }
             | ClusterEvent::Trim { .. }
             | ClusterEvent::FloorRaise { .. }
+            | ClusterEvent::FloorTaught { .. }
             | ClusterEvent::Report { .. }
             | ClusterEvent::ReplicaReport { .. }
     )
 }
 
 impl Tracer {
-    /// `report` and `afloor`: the watermark that the batch reported, then
-    /// each raise of the acceptor floor that is not the floor of a
-    /// compaction or of a jump of the batch (those raise it themselves). A
-    /// raise comes before the floors and the learns of its batch: the
-    /// floor point arrives on a beat, before the commits it carries.
-    pub(super) fn reports(batch: &Batch<'_>, events: &mut Vec<ClusterEvent>) {
+    /// Node `id` stepped a `Nack` of `from` that carried `floor`: a raise
+    /// of its next batch to that floor is a `taught` step.
+    pub(in crate::cluster) fn taught(&mut self, id: NodeId, from: NodeId, floor: Slot) {
+        self.taught.entry(id).or_default().push((from, floor));
+    }
+
+    /// `report`, `afloor` and `taught`: the watermark that the batch
+    /// reported, then each raise of the acceptor floor that is not the
+    /// floor of a compaction or of a jump of the batch (those raise it
+    /// themselves): `taught` when a `Nack` of the batch carried that floor,
+    /// `afloor` otherwise. A raise comes before the floors and the learns
+    /// of its batch: the floor point arrives on a beat, before the commits
+    /// it carries.
+    pub(super) fn reports(
+        batch: &Batch<'_>,
+        taught: &[(NodeId, Slot)],
+        events: &mut Vec<ClusterEvent>,
+    ) {
         for op in batch.writes {
             if let WriteOp::Report(watermark) = op {
                 events.push(ClusterEvent::Report {
@@ -54,10 +67,18 @@ impl Tracer {
             if let WriteOp::AcceptorFloor(floor) = op
                 && !own(*floor)
             {
-                events.push(ClusterEvent::FloorRaise {
-                    node: batch.id,
-                    floor: *floor,
-                });
+                let event = match taught.iter().find(|(_, f)| f == floor) {
+                    Some((from, _)) => ClusterEvent::FloorTaught {
+                        node: batch.id,
+                        from: *from,
+                        floor: *floor,
+                    },
+                    None => ClusterEvent::FloorRaise {
+                        node: batch.id,
+                        floor: *floor,
+                    },
+                };
+                events.push(event);
             }
         }
     }

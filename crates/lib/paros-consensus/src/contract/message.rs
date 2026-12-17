@@ -348,8 +348,9 @@ pub enum Message {
         from: NodeId,
         /// The rejected ballot, echoed from the `Prepare`/`Accept` that was
         /// refused (matches the proposer's in-flight campaign or accept round).
-        /// The winning promise does not travel with it: a `Nack` only ends
-        /// the refused campaign or round. The next campaign opens above the
+        /// The winning promise does not travel with it: a `Nack` ends the
+        /// refused campaign or round, and teaches only the sender's acceptor
+        /// floor (`floor`). The next campaign opens above the
         /// highest ballot this node promised and above the round floor that
         /// the matchmakers taught (`round_floor`). Both rules are the trust
         /// rule (decision 30): a pooled peer is correct, so a ballot that it

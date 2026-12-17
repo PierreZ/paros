@@ -10,9 +10,10 @@
 //! slot) opens a campaign at a fresh ballot with the configuration it
 //! leads. A slot that the leader's repair probe holds (CTRL Case 3) is the
 //! exception: the probe decides it, or the repair timeout resigns the
-//! leadership, and a new round would drop the probe and its clock. The new ballot's Phase 1 reports every vote at the stalled slot,
-//! and its gap fill proposes a `Noop` where nothing was voted, so the hole
-//! closes whatever Phase-2 message was lost or whichever acceptor died.
+//! leadership, and a new round would drop the probe and its clock. The new
+//! ballot's Phase 1 reports every vote at the stalled slot, and its gap
+//! fill proposes a `Noop` where nothing was voted, so the hole closes
+//! whatever Phase-2 message was lost or whichever acceptor died.
 //! A slot below the leader's first unchosen slot is chosen already: the
 //! learner pulls it from a peer on the leader's beat (`node/replication.rs`)
 //! and the leader ignores the `Recover`.

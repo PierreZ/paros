@@ -85,7 +85,7 @@ use paros_consensus::matchmaker::{GcRequest, MatchPurpose, MatchRequest};
 use paros_consensus::membership::{MatchmakerId, MatchmakerSet, ProxyId};
 use paros_consensus::{Ballot, Message, NodeId, Slot, WriteOp};
 
-pub use rules::Rule;
+pub use rules::{Rule, TAUGHT};
 
 /// What the tracer reads of a matchmaker before a handover's request.
 pub(super) fn handover_before(matchmaker: &paros_consensus::Matchmaker) -> handover::Before {
@@ -319,6 +319,13 @@ pub enum ClusterEvent {
     /// the learners reported (`WriteOp::AcceptorFloor` with no compaction
     /// or jump in its batch, `RaiseFloor`).
     FloorRaise { node: NodeId, floor: Slot },
+    /// `node` raised its acceptor floor to `floor`, the acceptor floor that
+    /// a `Nack` of `from` carried (`on_nack`, `TaughtFloor`).
+    FloorTaught {
+        node: NodeId,
+        from: NodeId,
+        floor: Slot,
+    },
     /// `node` reported `watermark` durable on a beat answer
     /// (`WriteOp::Report`, `Report`).
     Report { node: NodeId, watermark: Slot },
@@ -434,6 +441,9 @@ pub(super) struct Batch<'a> {
 /// The mirror of what the tracer recorded. See the module documentation.
 #[derive(Debug, Default)]
 pub(super) struct Tracer {
+    /// The floors that a `Nack` stepped since the node's last batch
+    /// carried, with their senders ([`Tracer::taught`]).
+    taught: BTreeMap<NodeId, Vec<(NodeId, Slot)>>,
     prepared: BTreeSet<Ballot>,
     won: BTreeSet<Ballot>,
     proposed: BTreeSet<(Ballot, Slot)>,
@@ -506,7 +516,8 @@ impl Tracer {
                 self.vote(batch.id, leads, *slot, *ballot, Cmd::of(value), &mut events);
             }
         }
-        Self::reports(batch, &mut events);
+        let taught = self.taught.remove(&batch.id).unwrap_or_default();
+        Self::reports(batch, &taught, &mut events);
         Self::trims(batch, &mut events);
         for &(slot, cmd) in &batch.learned {
             self.learned.entry(batch.id).or_default().insert(slot);
@@ -643,6 +654,7 @@ impl Tracer {
         self.fences.remove(&id);
         self.basis.remove(&id);
         self.holes.remove(&id);
+        self.taught.remove(&id);
         // A learned record comes before the chosen index that covers it, so
         // a crash loses only records above the durable prefix.
         assert!(

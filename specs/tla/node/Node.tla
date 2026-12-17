@@ -1092,12 +1092,12 @@ RaiseVotes(n, f) ==
 \* beat carried or that the leader computed (`raise_acceptor_floor`).
 RaiseFloor(n, f) == f <= FloorPoint /\ RaiseVotes(n, f)
 
-\* Node n raises its acceptor floor to the floor that a peer's `Nack`
+\* Node n raises its acceptor floor to the floor f that a `Nack` of m
 \* carried (`on_nack`): a refused candidate asks again from a higher point
 \* (`replica-watermark/`, `AskAgain`). An acceptor floor never goes down,
-\* so a late `Nack` carries at most the sender's floor now.
-TaughtFloor(n, f) ==
-  /\ \E p \in Acceptors : afloor[p] >= f
+\* so a late `Nack` carries at most the floor of m now.
+TaughtFloor(n, m, f) ==
+  /\ afloor[m] >= f
   /\ RaiseVotes(n, f)
 
 \* The point up to which some learner holds every slot, with no hole: what
@@ -1297,7 +1297,7 @@ Next ==
   \* lower one is a step of the same kind, with fewer slots.
   \/ Floors /\ Points /\ \E a \in Acceptors : RaiseVotes(a, HeldPoint)
   \* A `Nack` of m teaches n the acceptor floor of m.
-  \/ Floors /\ Points /\ \E n, m \in Acceptors : TaughtFloor(n, afloor[m])
+  \/ Floors /\ Points /\ \E n, m \in Acceptors : TaughtFloor(n, m, afloor[m])
   \/ \E a \in Acceptors, s \in Slots, b \in Ballots : Rot(a, s, b)
   \/ \E a \in Acceptors, s \in Slots : RotLearned(a, s)
   \/ \E a \in Acceptors, s \in -1..(NS - 1) : Hole(a, s)
@@ -1578,5 +1578,13 @@ NoProxyCommit == ~\E m \in msgs : m.type = "commit"
 NoFoldHole == \A n \in Acceptors : hole[n] = -1
 \* A node raises its acceptor floor to the floor point, above its learned floor.
 NoFloorPointRaise == \A n \in Acceptors : afloor[n] = floor[n]
+
+\* Reach: a node takes the floor that a `Nack` of a peer taught, above the
+\* point that the learners hold and above its own fold floor (`TaughtFloor`).
+NoTaughtFloor ==
+  [][\A n, m \in Acceptors :
+       ~(/\ afloor[m] > Max({afloor[n], HeldPoint, floor[n]})
+         /\ afloor'[n] = afloor[m]
+         /\ floor'[n] = floor[n])]_vars
 NoBlockedFill == ~\E s \in Slots, n \in Acceptors : Faulty(vote[n][s]) /\ IsChosen(s)
 =============================================================================

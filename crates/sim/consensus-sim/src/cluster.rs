@@ -63,7 +63,7 @@ use crate::oracle::quorum::Phase2Rule;
 use crate::oracle::reads::Reads;
 
 pub use flavor::{Flavor, Mutant, SEEDS, Steer};
-pub use trace::{ClusterEvent, Cmd, Rule, Spec};
+pub use trace::{ClusterEvent, Cmd, Rule, Spec, TAUGHT};
 
 /// The coverage sites of the cluster. A walk names the ones its flavor must
 /// reach with [`moonpool_walk::Walk::expect_sometimes`].
@@ -608,6 +608,9 @@ impl Model for Cluster {
                     Wire::Paxos(mut msg) => {
                         tamper(mutant, &mut msg, false);
                         self.judge_jump(id, &msg);
+                        if let Message::Nack { from, floor, .. } = &msg {
+                            self.tracer.taught(id, *from, *floor);
+                        }
                         let node = self.node_mut(id).live.as_mut().expect("a live node");
                         node.step(msg);
                     }

@@ -105,7 +105,7 @@
 //!    prefix and fills the slots it does not carry. The campaign itself
 //!    reads no replica: it asks Phase 1 from the floor point, and a
 //!    faulty-reported slot stays in the CTRL repair probe until a floor
-//!    point passes it (#1791 (C5 code), part 3).
+//!    point passes it (#1791 (C5 code)).
 //! 3. **The GC fence counts chosen indices** (`HeartbeatAck.chosen`,
 //!    `node/gc.rs`): the condition that lets a configuration be forgotten
 //!    is a Phase-2 quorum of `C_b` whose chosen index covers the election

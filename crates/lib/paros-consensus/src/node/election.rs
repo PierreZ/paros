@@ -1221,7 +1221,9 @@ impl ColocatedNode {
     /// re-prepare: that (with the randomized timeout) is the dueling-proposer
     /// livelock fix. The next campaign's round comes from durable local state
     /// alone: retaining a wire-reported promise would let one garbage Nack pin
-    /// every future campaign.
+    /// every future campaign. The Nack's `floor` is a different fact: every
+    /// slot below it is chosen, at any ballot, so a pooled sender (correct by
+    /// the trust rule, decision 30) raises this node's acceptor floor to it.
     #[cfg_attr(feature = "tracing", tracing::instrument(level = "trace", skip_all, fields(node = self.config.id.0, from = from.0, round = ballot.round, slot = slot.0)))]
     pub(super) fn on_nack(&mut self, from: NodeId, ballot: Ballot, slot: Slot, floor: Slot) {
         if !self.in_pool(from) {
@@ -1271,8 +1273,6 @@ impl ColocatedNode {
             floor > self.acceptor.first_slot(),
             "phase1: a Nack teaches an acceptor floor above this node's"
         );
-        if self.in_pool(from) {
-            self.raise_acceptor_floor(floor);
-        }
+        self.raise_acceptor_floor(floor);
     }
 }

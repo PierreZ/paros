@@ -14,7 +14,7 @@
 //! checked cluster walk).
 
 use consensus_sim::batcher::{self, BatchEvent, BatchModel, BatchMutant};
-use consensus_sim::cluster::{Cluster, ClusterEvent, Flavor, Mutant, Rule, Spec, Steer};
+use consensus_sim::cluster::{Cluster, ClusterEvent, Flavor, Mutant, Rule, Spec, Steer, TAUGHT};
 use consensus_sim::decree::{self, DecreeEvent, DecreeModel, DecreeMutant};
 use consensus_sim::trace::{Trace, TraceCheck, Verdict, mutate, require_tlc, spec};
 use moonpool_walk::Walk;
@@ -242,9 +242,16 @@ fn kept(spec: Spec, run: &moonpool_walk::Run<Cluster>) -> Vec<ClusterEvent> {
 /// search ends with a rule unmet: the spec would accept the walks with
 /// that rule never judged.
 fn accepts(spec: Spec, flavor: &Flavor) {
+    accepts_with(spec, flavor, &[]);
+}
+
+/// [`accepts`], with the rules `extra` of this flavor beside the rules of
+/// `spec`.
+fn accepts_with(spec: Spec, flavor: &Flavor, extra: &[Rule]) {
     let check = spec.check();
     require_tlc(&check);
-    let rules = spec.rules();
+    let mut rules = spec.rules();
+    rules.extend_from_slice(extra);
     let first = knob("TRACE_FROM", 1);
     let chaos = knob("TRACE_CHAOS", 150);
     let walk = |seed| {
@@ -292,7 +299,7 @@ fn accepts(spec: Spec, flavor: &Flavor) {
 
 #[test]
 fn tlc_accepts_the_multi_paxos_walks() {
-    accepts(Spec::MultiPaxos, &Flavor::multi_paxos());
+    accepts_with(Spec::MultiPaxos, &Flavor::multi_paxos(), &[TAUGHT]);
 }
 
 #[test]
@@ -352,7 +359,7 @@ fn tlc_accepts_the_read_replica_walks() {
 #[test]
 fn tlc_accepts_the_disk_fault_walks() {
     accepts(Spec::Faults, &Flavor::disk_faults());
-    accepts(Spec::Faults, &Flavor::disk_faults_three());
+    accepts_with(Spec::Faults, &Flavor::disk_faults_three(), &[TAUGHT]);
     accepts(Spec::Faults, &Flavor::disk_faults_proxies());
 }
 
