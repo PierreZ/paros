@@ -151,6 +151,7 @@ impl Cluster {
         vec![Request {
             client: CLIENT,
             id: RequestId(self.next_request),
+            reply_to: paros::consensus::journal::ClientAddress::default(),
             op,
         }]
     }

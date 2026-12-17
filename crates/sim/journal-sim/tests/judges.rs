@@ -3472,3 +3472,32 @@ fn a_move_outside_the_drawn_pool_is_judged_on_the_drawn_pool() {
     });
     h.assert_red("inputs", at, "outside the pool is refused");
 }
+
+/// The result of request `request` of `client`, with `outcome`.
+fn reply(client: u64, request: u64, outcome: &str) -> Event {
+    Event::Reply {
+        client,
+        request,
+        outcome: outcome.to_owned(),
+    }
+}
+
+#[test]
+fn copies_of_a_request_with_one_outcome_are_green() {
+    let mut h = correct();
+    // A result to an unbatcher and a copy answered from the client table
+    // name the same outcome; another request names its own.
+    h.push(reply(7, 1, "Accepted { seq: 3, count: 1 }"));
+    h.push(reply(7, 1, "Accepted { seq: 3, count: 1 }"));
+    h.push(reply(7, 2, "Refused"));
+    h.push(reply(8, 1, "Refused"));
+    h.assert_green();
+}
+
+#[test]
+fn a_request_that_runs_two_times_is_red() {
+    let mut h = correct();
+    h.push(reply(7, 1, "Accepted { seq: 3, count: 1 }"));
+    let at = h.push(reply(7, 1, "Duplicate { seq: 3, count: 1 }"));
+    h.assert_red("once", at, "ran two times");
+}

@@ -42,8 +42,8 @@ use crate::address;
 use crate::frame::frame_bytes;
 use crate::methods::{
     AskFeedbackMethod, CallAnswerMethod, CleanUpMethod, Envelope, FeedbackMethod, Kind,
-    MatchMethod, MatchmakerAnswerMethod, OperateMethod, PeerMethod, ReadMethod, ReconfigureMethod,
-    SetLeaderMethod, TruncateMethod, WriteMethod, decode, encode,
+    MatchMethod, MatchmakerAnswerMethod, NotLeaderMethod, OperateMethod, PeerMethod, ProposeMethod,
+    ReadMethod, ReconfigureMethod, ReplyMethod, ResultsMethod, SubmitMethod, decode, encode,
 };
 
 /// The most packets that wait for one task. A packet beyond it is dropped,
@@ -94,15 +94,17 @@ impl<P: RpcProviders> JournalRpc<P> {
             inlet::<P, MatchMethod>(rpc, Kind::Match)?,
             inlet::<P, CleanUpMethod>(rpc, Kind::CleanUp)?,
             inlet::<P, ReconfigureMethod>(rpc, Kind::Reconfigure)?,
-            inlet::<P, WriteMethod>(rpc, Kind::Write)?,
             inlet::<P, ReadMethod>(rpc, Kind::Read)?,
-            inlet::<P, SetLeaderMethod>(rpc, Kind::SetLeader)?,
-            inlet::<P, TruncateMethod>(rpc, Kind::Truncate)?,
             inlet::<P, MatchmakerAnswerMethod>(rpc, Kind::MatchmakerAnswer)?,
             inlet::<P, CallAnswerMethod>(rpc, Kind::CallAnswer)?,
             inlet::<P, OperateMethod>(rpc, Kind::Operate)?,
             inlet::<P, AskFeedbackMethod>(rpc, Kind::AskFeedback)?,
             inlet::<P, FeedbackMethod>(rpc, Kind::Feedback)?,
+            inlet::<P, SubmitMethod>(rpc, Kind::Submit)?,
+            inlet::<P, ProposeMethod>(rpc, Kind::Propose)?,
+            inlet::<P, NotLeaderMethod>(rpc, Kind::NotLeader)?,
+            inlet::<P, ResultsMethod>(rpc, Kind::Results)?,
+            inlet::<P, ReplyMethod>(rpc, Kind::Reply)?,
         ];
         Ok(Self {
             rpc: rpc.clone(),
@@ -470,10 +472,7 @@ impl<P: RpcProviders> RpcNetwork<P> {
             kind @ Kind::Match => self.send_as::<MatchMethod>(kind, socket, envelope),
             kind @ Kind::CleanUp => self.send_as::<CleanUpMethod>(kind, socket, envelope),
             kind @ Kind::Reconfigure => self.send_as::<ReconfigureMethod>(kind, socket, envelope),
-            kind @ Kind::Write => self.send_as::<WriteMethod>(kind, socket, envelope),
             kind @ Kind::Read => self.send_as::<ReadMethod>(kind, socket, envelope),
-            kind @ Kind::SetLeader => self.send_as::<SetLeaderMethod>(kind, socket, envelope),
-            kind @ Kind::Truncate => self.send_as::<TruncateMethod>(kind, socket, envelope),
             kind @ Kind::MatchmakerAnswer => {
                 self.send_as::<MatchmakerAnswerMethod>(kind, socket, envelope)
             }
@@ -481,6 +480,11 @@ impl<P: RpcProviders> RpcNetwork<P> {
             kind @ Kind::Operate => self.send_as::<OperateMethod>(kind, socket, envelope),
             kind @ Kind::AskFeedback => self.send_as::<AskFeedbackMethod>(kind, socket, envelope),
             kind @ Kind::Feedback => self.send_as::<FeedbackMethod>(kind, socket, envelope),
+            kind @ Kind::Submit => self.send_as::<SubmitMethod>(kind, socket, envelope),
+            kind @ Kind::Propose => self.send_as::<ProposeMethod>(kind, socket, envelope),
+            kind @ Kind::NotLeader => self.send_as::<NotLeaderMethod>(kind, socket, envelope),
+            kind @ Kind::Results => self.send_as::<ResultsMethod>(kind, socket, envelope),
+            kind @ Kind::Reply => self.send_as::<ReplyMethod>(kind, socket, envelope),
         };
         sent.map_err(io::Error::other)
     }

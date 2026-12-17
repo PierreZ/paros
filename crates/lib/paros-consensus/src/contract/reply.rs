@@ -22,7 +22,7 @@
 //! same answer each time.
 
 use crate::journal::state::Outcome;
-use crate::journal::{ClientId, RequestId};
+use crate::journal::{ClientAddress, ClientId, RequestId};
 #[cfg(doc)]
 use crate::membership::ReplicaId;
 use crate::membership::UnbatcherId;
@@ -36,6 +36,9 @@ pub struct Reply {
     pub client: ClientId,
     /// The client's id for the request.
     pub id: RequestId,
+    /// Where the client listens: the request's own
+    /// [`Request::reply_to`](crate::journal::Request::reply_to).
+    pub reply_to: ClientAddress,
     /// The slot the request was chosen in.
     pub slot: Slot,
     /// What the journal did with it. Never a [`Outcome::Repeat`] or an

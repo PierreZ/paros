@@ -83,6 +83,16 @@ impl ClientId {
     }
 }
 
+/// Where a **client listens** for its replies: opaque bytes that only the
+/// driver reads (a network address), carried in each request and in its
+/// [`Reply`](crate::contract::reply::Reply). A reply can so reach its client
+/// from a replica or an unbatcher that never saw the client's packet, as
+/// frankenpaxos carries `clientAddress` in each command id. Empty for a
+/// request of no client.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct ClientAddress(pub Vec<u8>);
+
 /// A client's id for one request: it grows with each new request of the
 /// client, and a re-sent request keeps it. The client table keeps the
 /// highest one executed for each client.

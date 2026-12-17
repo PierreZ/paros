@@ -1,7 +1,7 @@
 //! The protocol of one journal: the packets between its tasks, and between
 //! a handle and a node.
 //!
-//! The protocol has ten calls:
+//! The protocol has these calls:
 //!
 //! - one between nodes: [`Packet::Peer`], a consensus [`Message`];
 //! - three to a matchmaker: match, clean up and reconfigure, the three
@@ -9,7 +9,7 @@
 //!   [`Packet::FromMatchmaker`]. A node sends the first two; a journal
 //!   controller, the one owner of the matchmaker set, runs the handover
 //!   and sends the third;
-//! - the four calls of the handle, [`ClientCall`] in [`Packet::Call`],
+//! - the read of a handle, [`ClientCall::Read`] in [`Packet::Call`],
 //!   answered by [`Packet::Answer`];
 //! - the calls of an operator that changes the members, [`ClientCall`]
 //!   too: read the members, reconfigure, retire, and, to a journal
@@ -17,7 +17,17 @@
 //!   that tells a node the matchmaker set in force. A network may carry
 //!   them as one call;
 //! - the feedback of a node or a matchmaker to a journal controller:
-//!   [`Packet::AskFeedback`], answered by [`Packet::Feedback`].
+//!   [`Packet::AskFeedback`], answered by [`Packet::Feedback`];
+//! - the request path of Compartmentalized Paxos (§3.3, §4.1, §4.2), for
+//!   a write, a set leader and a truncate of a handle: the handle sends a
+//!   [`Request`] to a batcher ([`Packet::Submit`]), a
+//!   batcher sends a batch to the leader ([`Packet::Propose`]), a node
+//!   that does not lead sends it back ([`Packet::NotLeader`]), the leader
+//!   sends the results of a slot to an unbatcher ([`Packet::Results`]),
+//!   and the unbatcher sends each result to its client
+//!   ([`Packet::Reply`]). With no batcher, a handle proposes its request
+//!   to a node itself; with no unbatcher, the leader replies to each
+//!   client itself.
 //!
 //! A packet carries the types of paros-consensus as they are. How a packet
 //! becomes bytes is the network's choice: the moonpool crate puts it in
@@ -25,7 +35,8 @@
 //! `serde` derives. One journal, no tenant, no token.
 
 use paros_consensus::contract::feedback::{MatchmakerFeedback, NodeFeedback};
-use paros_consensus::journal::{JournalView, LeaderUuid, Outcome, Seq};
+use paros_consensus::contract::reply::{Reply, ResultBatch};
+use paros_consensus::journal::{JournalView, Request, Seq};
 use paros_consensus::matchmaker::{FromMatchmaker, ToMatchmaker};
 use paros_consensus::membership::{MatchmakerGeneration, MatchmakerId, MatchmakerSet};
 use paros_consensus::{Ballot, Message, NodeId, Value};
@@ -43,12 +54,12 @@ pub enum Packet {
         /// The message of the core.
         message: Message,
     },
-    /// Calls 2 to 4: a request from a node to a matchmaker. The request
+    /// A request from a node to a matchmaker. The request
     /// names its sender.
     ToMatchmaker(ToMatchmaker),
     /// The answer of a matchmaker to a node.
     FromMatchmaker(FromMatchmaker),
-    /// Calls 5 to 8: a call of a handle.
+    /// A read of a handle, or a call of an operator or a controller.
     Call {
         /// Where the answer goes.
         reply_to: Address,
@@ -72,6 +83,35 @@ pub enum Packet {
     /// The feedback of a node or a matchmaker, to the controller that
     /// asked.
     Feedback(Feedback),
+    /// A handle's request to a batcher.
+    Submit(Request),
+    /// A batch of requests to the node believed to lead, from a batcher or
+    /// (with no batcher) from a handle: the leader proposes it as one slot.
+    Propose {
+        /// Where a refusal goes: the batcher or the handle that sent it.
+        reply_to: Address,
+        /// The requests, at most [`Tunables::batch_requests`] of them,
+        /// with at most one write's worth of records and bytes together.
+        ///
+        /// [`Tunables::batch_requests`]: crate::config::Tunables::batch_requests
+        requests: Vec<Request>,
+    },
+    /// A node that does not lead gives a batch back, with the leader it
+    /// believes in.
+    NotLeader {
+        /// The node that gives the batch back: a sender counts a refusal
+        /// only from the node it sent the batch to, as the network may
+        /// repeat a packet or bring it late.
+        from: NodeId,
+        /// The node it believes leads.
+        hint: Option<NodeId>,
+        /// The requests of the batch, as they came.
+        requests: Vec<Request>,
+    },
+    /// The results of one slot, from the leader to an unbatcher.
+    Results(ResultBatch),
+    /// The result of one request, to its client.
+    Reply(Reply),
 }
 
 /// What a task reports to a journal controller: the feedback of its role,
@@ -89,44 +129,17 @@ pub enum Feedback {
     Matchmaker(MatchmakerFeedback),
 }
 
-/// The four calls of a handle.
+/// The calls of a handle that are not requests: a read, and the calls of
+/// an operator or a controller.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum ClientCall {
-    /// Append `records` at `seq`, under the writer `leader`.
-    Write {
-        /// The writer fence.
-        leader: LeaderUuid,
-        /// The position of the first record.
-        seq: Seq,
-        /// The records, in order.
-        records: Vec<Value>,
-    },
     /// Read at most `max` records from `from`.
     Read {
         /// The first position to read.
         from: Seq,
         /// The most records to return.
         max: usize,
-    },
-    /// Make `new` the writer, if `old` is the current one.
-    SetLeader {
-        /// The writer from now.
-        new: LeaderUuid,
-        /// The writer the caller believes current.
-        old: Option<LeaderUuid>,
-    },
-    /// Let every record below `up_to` go, under the writer `leader`, but
-    /// none at or above `seen`.
-    Truncate {
-        /// The writer fence.
-        leader: LeaderUuid,
-        /// The first position the caller still needs.
-        up_to: Seq,
-        /// The `next_seq` of the latest view the caller saw. A copy of the
-        /// call that the network delivers after more writes trims no record
-        /// written after that view.
-        seen: Seq,
     },
     /// An operator call: the configuration in force, as the leader knows
     /// it.
@@ -259,9 +272,6 @@ pub enum RetireWait {
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum ClientAnswer {
-    /// The verdict of the journal on a write, a set leader or a truncate,
-    /// from the slot that holds the call.
-    Applied(Outcome),
     /// A page of records from `from`, read at a linearizable point. A page
     /// carries at most the write limits of the journal, so it is never
     /// larger than one write.
@@ -282,9 +292,6 @@ pub enum ClientAnswer {
     /// known yet, or records that this node does not hold): nothing
     /// happened. Ask again, here or elsewhere.
     NotServed,
-    /// The slot of the call holds another command: the call was not
-    /// applied there, and its leadership was lost.
-    Lost,
     /// The configuration in force.
     Members(Members),
     /// The reconfiguration started at this ballot. It is done when the
@@ -303,8 +310,4 @@ pub enum ClientAnswer {
     RetireWaits(RetireWait),
     /// The node stopped leading at the ballot of the call.
     SteppedDown,
-    /// The write carries more records or more bytes than the write limits
-    /// of the journal (`Tunables::write_records`, `Tunables::write_bytes`):
-    /// nothing happened. The same write is refused each time; split it.
-    TooLarge,
 }

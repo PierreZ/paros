@@ -15,7 +15,9 @@ use paros_consensus::membership::MatchmakerId;
 use paros_journal::config::{Address, JournalConfig, Role};
 use paros_journal::handle::Handle;
 use paros_journal::ports::{Clock, Network};
-use paros_journal::task::{Policy, TaskError, run_controller, run_matchmaker, run_node};
+use paros_journal::task::{
+    Policy, TaskError, run_batcher, run_controller, run_matchmaker, run_node, run_unbatcher,
+};
 use paros_journal::wire::Packet;
 
 use super::clock::{Draws, VirtualClock};
@@ -81,8 +83,30 @@ impl Machines {
                 Role::Node(id) => self.spawn_node(executor, id, later.contains(&id)),
                 Role::Matchmaker(id) => self.spawn_matchmaker(executor, id),
                 Role::Controller(id) => self.spawn_controller(executor, id, policy),
+                Role::Batcher(index) => self.spawn_batcher(executor, index),
+                Role::Unbatcher(index) => self.spawn_unbatcher(executor, index),
             }
         }
+    }
+
+    /// Runs batcher `index`: it keeps nothing on disk.
+    fn spawn_batcher(&self, executor: &mut Executor, index: usize) {
+        let (config, clock) = (self.config.clone(), self.clock.clone());
+        let network = self.wire(&config.batchers[index]);
+        executor.spawn(async move {
+            let stopped = run_batcher(&config, index, network, clock).await;
+            panic!("the batcher stopped: {stopped:?}");
+        });
+    }
+
+    /// Runs unbatcher `index`: it keeps nothing on disk.
+    fn spawn_unbatcher(&self, executor: &mut Executor, index: usize) {
+        let config = self.config.clone();
+        let network = self.wire(&config.unbatchers[index]);
+        executor.spawn(async move {
+            let stopped = run_unbatcher(&config, index, network).await;
+            panic!("the unbatcher stopped: {stopped:?}");
+        });
     }
 
     /// Runs the journal controller `id` with `policy`, once

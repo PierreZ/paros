@@ -476,6 +476,7 @@ impl BatchModel {
         Request {
             client: client(token.0),
             id: RequestId(token.1 + 1),
+            reply_to: paros_consensus::journal::ClientAddress::default(),
             op: Op::Write(Entry {
                 leader: LeaderUuid::UNSET,
                 seq: Seq(0),

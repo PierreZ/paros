@@ -18,7 +18,7 @@
 //! use paros_consensus::contract::MemStorage;
 //! use paros_consensus::batcher::Unbatcher;
 //! use paros_consensus::journal::{
-//!     ClientId, Control, Entry, JournalId, LeaderUuid, Op, Outcome, Request, RequestId, Seq,
+//!     ClientAddress, ClientId, Control, Entry, JournalId, LeaderUuid, Op, Outcome, Request, RequestId, Seq,
 //! };
 //! use paros_consensus::node::ProposeResult;
 //! use paros_consensus::{ColocatedNode, Config, Limits, Message, NodeId, Value};
@@ -79,11 +79,12 @@
 //! let client = ClientId(1);
 //! let writer = LeaderUuid(7);
 //! let set_leader = Op::Control(Control::SetLeader { new: writer, old: None });
-//! let claim = Request { client, id: RequestId(1), op: set_leader };
+//! let reply_to = ClientAddress(b"client-1".to_vec());
+//! let claim = Request { client, id: RequestId(1), reply_to: reply_to.clone(), op: set_leader };
 //! assert!(matches!(nodes[0].propose(vec![claim]), ProposeResult::Accepted(_)));
 //! run(&mut nodes, 0);
 //! let entry = Entry { leader: writer, seq: Seq(0), records: vec![Value::from(b"hello".to_vec())] };
-//! let write = Request { client, id: RequestId(2), op: Op::Write(entry) };
+//! let write = Request { client, id: RequestId(2), reply_to, op: Op::Write(entry) };
 //! assert!(matches!(nodes[0].propose(vec![write]), ProposeResult::Accepted(_)));
 //! run(&mut nodes, 0);
 //!

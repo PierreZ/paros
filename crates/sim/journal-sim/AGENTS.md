@@ -12,8 +12,11 @@ journal plan: <https://claude.ai/artifact/MwHhXTvf22h5sRTFfnHhZS>, tab
   shares its code.
 - `src/event.rs`: the one event stream and its `Registry`, in the state of
   the iteration, outside the simulated processes, so it survives reboots.
-- `src/judge.rs` and `src/judge/`: the six judges (chain, fresh reads,
-  fence, inputs, votes, settle; votes also turns red on any event of a wiped
+- `src/judge.rs` and `src/judge/`: the seven judges (chain, fresh reads,
+  fence, inputs, votes, once, settle; once turns red when two results of
+  one request of the client table name two outcomes (`Event::Reply`, from
+  every result that a node or an unbatcher sends): the request ran two
+  times; votes also turns red on any event of a wiped
   acceptor, on a record below the promise that is not a catch-up, a
   rewrite of a held vote or the write-back of a damaged record, and on the
   send of a vote written below the promise: a stale accept). Pure state
@@ -152,12 +155,15 @@ journal plan: <https://claude.ai/artifact/MwHhXTvf22h5sRTFfnHhZS>, tab
   (`handover_stall`), so a handover given up in its decree is finished on
   a new round that adopts the earlier vote; half of the seeds run small
   pages of the core (`core_pages`: recovery, promise, re-send and apply
-  pages of 1 to 8 entries), so a long one walks its continuation. Three
+  pages of 1 to 8 entries), so a long one walks its continuation. Each
+  seed draws zero to two batchers and zero to two unbatchers
+  (`MOST_BATCHERS`): with none, the handle sends its requests to the node
+  it believes leads, and the leader replies to it. Three
   groups of processes (`Tasks::groups`): the nodes and spare nodes
   (`Dynamic`: the journal declares them), the matchmakers and spare
   matchmakers (`Dynamic`, reboot only: #1770 (matchmaker faults in
-  journal-sim)), and one or two journal controllers (`Random`: they hold
-  nothing). A seed that wipes disks (`workload::wipes_on`, from the wipe
+  journal-sim)), and the stateless tasks: one or two journal controllers,
+  the batchers and the unbatchers (`Random`: they hold nothing). A seed that wipes disks (`workload::wipes_on`, from the wipe
   level) has a spare node at least. The operator moves the journal on wipe
   seeds too: it names no lost node (`System::may_book`, which reads the
   wipes of the fault timeline, so a wipe that did not reach its next boot

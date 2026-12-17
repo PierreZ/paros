@@ -10,8 +10,13 @@ data; both do nothing outside a simulation. With the `assertions` feature
 (on by default) it also uses `moonpool-assertions`, for observation only.
 
 - `src/probe.rs` → `probe!(reachable, "paros-journal: ...")`: the
-  must-reach marks. Each answer and refusal that a node sends
-  (`mark_answer` in `task/node.rs`), each step of a matchmaker handover
+  must-reach marks. Each answer and refusal that a node sends to a read
+  or an operator call (`mark_answer` in `task/node.rs`), each outcome
+  that a client hears for a request (`mark_outcome` in `handle.rs`), each
+  step of the request path (a leader proposes a batch, a node gives one
+  back, a batcher sends, follows a hint or moves on after a re-send, a
+  batcher or a client drops a repeated copy or refusal, an unbatcher
+  scatters, a client sends a request again), each step of a matchmaker handover
   (`mark_step` in `task/controller/handover.rs`), each decision of the controller
   (`mark_decision` in `task/controller.rs`), a node that refuses a blank
   storage, a write applied across a move. journal-sim's must-reach list
@@ -22,8 +27,11 @@ data; both do nothing outside a simulation. With the `assertions` feature
 
 - `src/config.rs` → `JournalConfig` (the id, the address of each task, the
   first configuration `members`, the `Tunables`, with the write limits
-  `write_records` and `write_bytes` and `Tunables::fits`), `Role`,
-  `Address`; `Replication` (`JournalConfig::replication`: `Single` when the
+  `write_records` and `write_bytes` and `Tunables::fits`, the batch
+  limit `batch_requests` and `Tunables::fits_batch`, the re-send delay
+  `resend`), `batchers` and `unbatchers` (either may be empty), `Role`,
+  `Address` (`to_client`/`from_client`: the bytes that a request carries
+  for its reply); `Replication` (`JournalConfig::replication`: `Single` when the
   first configuration names one node, else `Replicated`; a node refuses
   every move of a single journal and a move of a replicated one to fewer
   than `Replication::LEAST` nodes, `ChangeRefusal::Replication`);
@@ -38,7 +46,10 @@ data; both do nothing outside a simulation. With the `assertions` feature
   types are. `Network::host` has no default, so a wrapper must forward it
   (a lost `host` makes `shard!` name addresses that a simulation does not
   know, and it protects nothing).
-- `src/wire.rs` → `Packet` (the ten calls, the last the feedback to a controller), `Feedback`, `ClientCall`, `ClientAnswer`,
+- `src/wire.rs` → `Packet` (the calls between tasks, the feedback to a
+  controller, and the request path: `Submit`, `Propose`, `NotLeader`,
+  `Results`, `Reply`), `Feedback`, `ClientCall` (a read and the operator
+  calls), `ClientAnswer`,
   and for the operator `Members` (with the matchmaker set in force),
   `ChangeRefusal`, `RetireWait`.
 - `src/shard.rs` → the shards of a journal, each with the rule
@@ -70,8 +81,22 @@ data; both do nothing outside a simulation. With the `assertions` feature
   of the new set that hold the bootstrap, then every member (Pierre,
   2026-12-14, #1764 (adopt the fault engine): the leader alone declares the
   nodes).
-- `src/task.rs` + `src/task/` → `run_node`, `run_matchmaker` and
-  `run_controller`: one plain loop each. A node storage loads as
+- `src/task.rs` + `src/task/` → `run_node`, `run_matchmaker`,
+  `run_controller`, `run_batcher` and `run_unbatcher`: one plain loop each.
+  A node proposes each `Propose` batch as one slot (a batch above the
+  limits is dropped: a correct sender never makes one), gives it back as
+  `NotLeader` when it does not lead, and sends the results of each slot
+  that its colocated replica answers to an unbatcher, or each `Reply` to
+  its client. `task/batcher.rs` holds one lane of the core `Batcher`,
+  flushes it at `batch_requests` or at its beat, follows hints, holds a
+  refused batch until its next beat, and moves to the next node when a
+  client sends again a request that it sent to the node it believes
+  leads. The network may repeat a packet, so the batcher keeps where each
+  request is: it drops a copy that it holds or sent less than `resend`
+  ago, and a refusal (`NotLeader` names its node) counts only for the
+  requests it sent to that node and still waits for. A handle likewise
+  follows only the refusal of the node it sent its last copy to.
+  `task/unbatcher.rs` scatters. Neither keeps anything on disk. A node storage loads as
   `Option<Image>`: `None` (no identity mark: wiped, or never formatted)
   and a mark of another node or journal are `TaskError::Blank` and
   `TaskError::NotItsStorage`, so a wiped node never runs under its old id.
@@ -112,8 +137,13 @@ data; both do nothing outside a simulation. With the `assertions` feature
   controller teaches it the set in force.
 - `src/handle.rs` → `Handle` (write, read, set_leader, truncate; members,
   reconfigure, retire, hand_over_matchmakers, which goes to the controllers), its `Receiver`, `Written`, `Page`, `CallError`. A
-  call that left for a node and got no answer is `Unknown` and is never sent
-  again by the handle. `reconfigure` is a compare-and-set on the `since` of
+  write, a set leader and a truncate are requests of the client table: the
+  handle speaks as a pseudonym (a `ClientId` drawn at random, one request
+  in flight, ids that count up), sends the request to a batcher drawn at
+  random or to the node it believes leads, and sends the same request
+  again after `resend` with no reply; it answers `Unknown` only at the
+  call timeout. A read or an operator call that got no answer is
+  `Unknown` and is never sent again by the handle. `reconfigure` is a compare-and-set on the `since` of
   the configuration in force; `retire` goes to the node itself, which
   retires on the floor that a leader's beat carried (`may_retire_heard`),
   and `run_node` then returns `Ok(())`. `Written` and `Page` come from
