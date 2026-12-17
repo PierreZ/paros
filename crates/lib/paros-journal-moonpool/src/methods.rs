@@ -1,13 +1,15 @@
 //! The protocol of the journal on moonpool-rpc: one protobuf envelope, and
 //! one one-way method for each kind of packet.
 //!
-//! The packets of [`paros_journal::wire`] are thirteen methods: a message
+//! The packets of [`paros_journal::wire`] are fifteen methods: a message
 //! between nodes, the three requests to a matchmaker (match, clean up,
-//! reconfigure), the four calls of a handle, one for the calls of an
-//! operator that changes the members (read the members, reconfigure,
-//! retire), the two kinds of answers (of a matchmaker, of a node to a
-//! handle), and the two packets between a task and a journal controller
-//! (the question and the feedback). Each
+//! reconfigure), the read of a handle, one for the calls of an operator
+//! that changes the members (read the members, reconfigure, retire), the
+//! two kinds of answers (of a matchmaker, of a node to a handle), the two
+//! packets between a task and a journal controller (the question and the
+//! feedback), and the five packets of the request path (a request to a
+//! batcher, a batch to the leader, a batch given back, the results of a
+//! slot to an unbatcher, the reply to a client). Each
 //! method is one-way: the journal answers with a packet of its own, sent
 //! when the batch that decides it is durable, never as the reply of the
 //! RPC.
@@ -49,14 +51,8 @@ pub enum Kind {
     CleanUp,
     /// A reconfiguration request to a matchmaker.
     Reconfigure,
-    /// A write of a handle.
-    Write,
     /// A read of a handle.
     Read,
-    /// A set leader of a handle.
-    SetLeader,
-    /// A truncate of a handle.
-    Truncate,
     /// The answer of a matchmaker.
     MatchmakerAnswer,
     /// The answer of a node to a handle.
@@ -67,24 +63,36 @@ pub enum Kind {
     AskFeedback,
     /// The feedback of a task, to a journal controller.
     Feedback,
+    /// A request of a handle, to a batcher.
+    Submit,
+    /// A batch of requests, to the node believed to lead.
+    Propose,
+    /// A batch that a node that does not lead gives back.
+    NotLeader,
+    /// The results of a slot, to an unbatcher.
+    Results,
+    /// The result of one request, to its client.
+    Reply,
 }
 
 impl Kind {
     /// Every kind, in the order of the method ids.
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 15] = [
         Self::Peer,
         Self::Match,
         Self::CleanUp,
         Self::Reconfigure,
-        Self::Write,
         Self::Read,
-        Self::SetLeader,
-        Self::Truncate,
         Self::MatchmakerAnswer,
         Self::CallAnswer,
         Self::Operate,
         Self::AskFeedback,
         Self::Feedback,
+        Self::Submit,
+        Self::Propose,
+        Self::NotLeader,
+        Self::Results,
+        Self::Reply,
     ];
 
     /// The kind of `packet`.
@@ -99,10 +107,7 @@ impl Kind {
                 FromMatchmaker::Match(_) | FromMatchmaker::Gc(_) | FromMatchmaker::Reconfigure(_),
             ) => Self::MatchmakerAnswer,
             Packet::Call { call, .. } => match call {
-                ClientCall::Write { .. } => Self::Write,
                 ClientCall::Read { .. } => Self::Read,
-                ClientCall::SetLeader { .. } => Self::SetLeader,
-                ClientCall::Truncate { .. } => Self::Truncate,
                 ClientCall::Members
                 | ClientCall::Reconfigure { .. }
                 | ClientCall::Retire
@@ -113,6 +118,11 @@ impl Kind {
             Packet::Answer { .. } => Self::CallAnswer,
             Packet::AskFeedback { .. } => Self::AskFeedback,
             Packet::Feedback(_) => Self::Feedback,
+            Packet::Submit(_) => Self::Submit,
+            Packet::Propose { .. } => Self::Propose,
+            Packet::NotLeader { .. } => Self::NotLeader,
+            Packet::Results(_) => Self::Results,
+            Packet::Reply(_) => Self::Reply,
         }
     }
 
@@ -151,52 +161,34 @@ macro_rules! method {
 }
 
 method!(
-    /// Call 1: a message between nodes.
+    /// A message between nodes.
     PeerMethod,
     Kind::Peer,
     "journal.peer"
 );
 method!(
-    /// Call 2: a match request to a matchmaker.
+    /// A match request to a matchmaker.
     MatchMethod,
     Kind::Match,
     "journal.match"
 );
 method!(
-    /// Call 3: a clean-up request to a matchmaker.
+    /// A clean-up request to a matchmaker.
     CleanUpMethod,
     Kind::CleanUp,
     "journal.clean_up"
 );
 method!(
-    /// Call 4: a reconfiguration request to a matchmaker.
+    /// A reconfiguration request to a matchmaker.
     ReconfigureMethod,
     Kind::Reconfigure,
     "journal.reconfigure"
 );
 method!(
-    /// Call 5: a write of a handle.
-    WriteMethod,
-    Kind::Write,
-    "journal.write"
-);
-method!(
-    /// Call 6: a read of a handle.
+    /// A read of a handle.
     ReadMethod,
     Kind::Read,
     "journal.read"
-);
-method!(
-    /// Call 7: a set leader of a handle.
-    SetLeaderMethod,
-    Kind::SetLeader,
-    "journal.set_leader"
-);
-method!(
-    /// Call 8: a truncate of a handle.
-    TruncateMethod,
-    Kind::Truncate,
-    "journal.truncate"
 );
 method!(
     /// The answer of a matchmaker to a node.
@@ -211,7 +203,7 @@ method!(
     "journal.call_answer"
 );
 method!(
-    /// Call 9: a call of an operator to a node.
+    /// A call of an operator to a node.
     OperateMethod,
     Kind::Operate,
     "journal.operate"
@@ -228,6 +220,36 @@ method!(
     FeedbackMethod,
     Kind::Feedback,
     "journal.feedback"
+);
+method!(
+    /// A request of a handle, to a batcher.
+    SubmitMethod,
+    Kind::Submit,
+    "journal.submit"
+);
+method!(
+    /// A batch of requests, to the node believed to lead.
+    ProposeMethod,
+    Kind::Propose,
+    "journal.propose"
+);
+method!(
+    /// A batch that a node that does not lead gives back.
+    NotLeaderMethod,
+    Kind::NotLeader,
+    "journal.not_leader"
+);
+method!(
+    /// The results of a slot, to an unbatcher.
+    ResultsMethod,
+    Kind::Results,
+    "journal.results"
+);
+method!(
+    /// The result of one request, to its client.
+    ReplyMethod,
+    Kind::Reply,
+    "journal.reply"
 );
 
 /// The bytes of `packet` in the encoding of the core.
@@ -261,9 +283,14 @@ mod tests {
         }
     }
 
-    use paros_consensus::journal::{JournalView, LeaderUuid, Outcome, Seq};
-    use paros_consensus::membership::{MatchmakerGeneration, MatchmakerId, MatchmakerSet};
-    use paros_consensus::{Message, NodeId, Value};
+    use paros_consensus::contract::reply::{Reply, ResultBatch};
+    use paros_consensus::journal::{
+        ClientId, Entry, JournalView, LeaderUuid, Op, Outcome, Request, RequestId, Seq,
+    };
+    use paros_consensus::membership::{
+        MatchmakerGeneration, MatchmakerId, MatchmakerSet, UnbatcherId,
+    };
+    use paros_consensus::{Message, NodeId, Slot, Value};
     use paros_journal::config::Address;
     use paros_journal::wire::ClientAnswer;
 
@@ -281,26 +308,24 @@ mod tests {
                     ctx: 4,
                 },
             },
-            Packet::Call {
-                reply_to: Address::from("10.0.0.1:6000/program"),
-                id: 9,
-                call: ClientCall::Write {
-                    leader: LeaderUuid(7),
-                    seq: Seq(2),
-                    records: vec![Value::from(b"alpha".to_vec())],
-                },
+            Packet::Submit(request()),
+            Packet::Propose {
+                reply_to: Address::from("10.0.0.1:6000/batcher-0"),
+                requests: vec![request(), request()],
             },
-            Packet::Answer {
-                id: 9,
-                answer: ClientAnswer::Applied(Outcome::Accepted {
+            Packet::NotLeader {
+                hint: Some(NodeId(2)),
+                requests: vec![request()],
+            },
+            Packet::Results(ResultBatch {
+                unbatcher: Some(UnbatcherId(1)),
+                slot: Slot(4),
+                replies: vec![reply(Outcome::Accepted {
                     seq: Seq(2),
                     count: 1,
-                }),
-            },
-            Packet::Answer {
-                id: 10,
-                answer: ClientAnswer::Applied(Outcome::Refused(view)),
-            },
+                })],
+            }),
+            Packet::Reply(reply(Outcome::Refused(view))),
             Packet::Call {
                 reply_to: Address::from("10.0.0.1:6000/operator"),
                 id: 12,
@@ -360,6 +385,32 @@ mod tests {
                 },
             },
         ]
+    }
+
+    /// A write of a client.
+    fn request() -> Request {
+        Request {
+            client: ClientId(3),
+            id: RequestId(9),
+            reply_to: Address::from("10.0.0.1:6000/program").to_client(),
+            op: Op::Write(Entry {
+                leader: LeaderUuid(7),
+                seq: Seq(2),
+                records: vec![Value::from(b"alpha".to_vec())],
+            }),
+        }
+    }
+
+    /// The reply to [`request`].
+    fn reply(outcome: Outcome) -> Reply {
+        let request = request();
+        Reply {
+            client: request.client,
+            id: request.id,
+            reply_to: request.reply_to,
+            slot: Slot(4),
+            outcome,
+        }
     }
 
     /// The feedback of an active matchmaker.

@@ -7,8 +7,10 @@
 //! every packet fit:
 //!
 //! - a write carries at most `Tunables::write_records` records and
-//!   `Tunables::write_bytes` bytes (the node refuses a larger one), and a
-//!   read page carries at most as much;
+//!   `Tunables::write_bytes` bytes (the handle refuses a larger one), a
+//!   batch carries at most `Tunables::batch_requests` requests and as many
+//!   records and bytes together (the node drops a larger one), and a read
+//!   page carries at most as much;
 //! - a promise page and a catch-up page of the core carry at most
 //!   `Limits::promise_page` and [`CATCHUP_BATCH`] entries, and at most one
 //!   write's worth of bytes (`JournalConfig::core_limits`); a registry page
@@ -125,12 +127,14 @@ pub fn body_bytes(config: &JournalConfig) -> usize {
     let pool = config.nodes.len() + config.matchmakers.len();
     // A configuration names at most the whole pool.
     let configuration = CONFIG_FIXED + pool * VARINT;
-    // The fixed fields of one command and the length of each of its
-    // records; its record bytes are counted once for the whole page.
+    // One command is a batch: the fixed fields of each of its requests
+    // and the length of each of its records (at most one write's worth
+    // in the whole batch); its record bytes are counted once for the whole
+    // page. The results of a slot, a reply for each request, fit it too.
     let command = tunables
-        .write_records
-        .saturating_mul(VARINT)
-        .saturating_add(ENTRY_FIXED + REQUEST_FIXED);
+        .batch_requests
+        .saturating_mul(ENTRY_FIXED + REQUEST_FIXED)
+        .saturating_add(tunables.write_records.saturating_mul(VARINT));
     // A page of commands: each entry with its fixed fields, and at most one
     // write's worth of record bytes in all. The page byte budget is at most
     // one write, and an entry alone above it is one write.
@@ -162,19 +166,21 @@ mod tests {
     use std::collections::BTreeMap;
 
     use paros_consensus::contract::Party;
+    use paros_consensus::contract::reply::{Reply, ResultBatch};
     use paros_consensus::journal::{
-        ClientAddress, ClientId, Command, Entry, JournalId, JournalView, LeaderUuid, Op, Request,
-        RequestId, Seq,
+        ClientAddress, ClientId, Command, Entry, JournalId, JournalView, LeaderUuid, Op, Outcome,
+        Request, RequestId, Seq,
     };
     use paros_consensus::matchmaker::{
         FromMatchmaker, MatchOutcome, MatchReply, Registration, RegistrationKind,
     };
     use paros_consensus::membership::{
         AcceptorConfig, MatchmakerGeneration, MatchmakerId, MatchmakerSet, QuorumSystem,
+        UnbatcherId,
     };
     use paros_consensus::{Ballot, Message, NodeId, Slot, Value};
     use paros_journal::config::{Address, Tunables};
-    use paros_journal::wire::{ClientAnswer, ClientCall, Members, Packet};
+    use paros_journal::wire::{ClientAnswer, Members, Packet};
     use prost::Message as _;
 
     use super::*;
@@ -209,8 +215,9 @@ mod tests {
             let config = journal(nodes, matchmakers);
             let frame = frame_bytes(&config) as usize;
             assert!(frame > config.tunables.write_bytes);
-            // The fixed fields of a page cost less than a tenth of a write.
-            assert!(frame < config.tunables.write_bytes / 10 * 11, "{frame}");
+            // The fixed fields of a page of batches cost less than an eighth
+            // of a write.
+            assert!(frame < config.tunables.write_bytes / 8 * 9, "{frame}");
         }
     }
 
@@ -230,8 +237,10 @@ mod tests {
         records
     }
 
-    fn command(records: Vec<Value>) -> Command {
-        Command::single(Request {
+    /// The largest batch: `records` in its first request, and the most
+    /// requests of the largest ids beside it.
+    fn batch(tunables: &Tunables, records: Vec<Value>) -> Vec<Request> {
+        let request = |records| Request {
             client: ClientId(u64::MAX),
             id: RequestId(u64::MAX),
             reply_to: ClientAddress(vec![b'a'; ADDRESS_BYTES]),
@@ -240,7 +249,39 @@ mod tests {
                 seq: Seq(u64::MAX),
                 records,
             }),
-        })
+        };
+        let mut requests = vec![request(records)];
+        requests.resize(tunables.batch_requests, request(Vec::new()));
+        assert!(tunables.fits_batch(&requests));
+        requests
+    }
+
+    fn command(tunables: &Tunables, records: Vec<Value>) -> Command {
+        Command::Batch(batch(tunables, records))
+    }
+
+    /// The results of the largest batch.
+    fn results(tunables: &Tunables) -> ResultBatch {
+        let view = JournalView {
+            leader: Some(LeaderUuid(u128::MAX)),
+            next_seq: Seq(u64::MAX),
+            first_seq: Seq(u64::MAX),
+        };
+        let replies = batch(tunables, Vec::new())
+            .into_iter()
+            .map(|request| Reply {
+                client: request.client,
+                id: request.id,
+                reply_to: request.reply_to,
+                slot: Slot(u64::MAX),
+                outcome: Outcome::Refused(view),
+            })
+            .collect();
+        ResultBatch {
+            unbatcher: Some(UnbatcherId(u64::MAX)),
+            slot: Slot(u64::MAX),
+            replies,
+        }
     }
 
     fn ballot() -> Ballot {
@@ -256,7 +297,8 @@ mod tests {
     /// limits, a read page, an accept with a configuration of the whole
     /// pool, and the control packets ([`control`]).
     fn largest(config: &JournalConfig, parts: usize) -> Vec<Packet> {
-        let write = records(&config.tunables, parts);
+        let tunables = &config.tunables;
+        let write = records(tunables, parts);
         // The largest page under the byte budget: one write at the limits,
         // and every other entry with the most records and no byte.
         let empty = vec![Value::new(Vec::new()); config.tunables.write_records];
@@ -264,7 +306,10 @@ mod tests {
             (0..len)
                 .map(|i| {
                     let records = if i == 0 { write.clone() } else { empty.clone() };
-                    (Slot(u64::MAX - i as u64), (ballot(), command(records)))
+                    (
+                        Slot(u64::MAX - i as u64),
+                        (ballot(), command(tunables, records)),
+                    )
                 })
                 .collect()
         };
@@ -302,19 +347,21 @@ mod tests {
                 leader: NodeId(u64::MAX),
                 ballot: ballot(),
                 slot: Slot(u64::MAX),
-                command: command(write.clone()),
+                command: command(tunables, write.clone()),
                 config: Some(whole.clone()),
                 chosen: Slot(u64::MAX),
             }),
-            Packet::Call {
+            Packet::Submit(batch(tunables, write.clone()).swap_remove(0)),
+            Packet::Propose {
                 reply_to,
-                id: u64::MAX,
-                call: ClientCall::Write {
-                    leader: LeaderUuid(u128::MAX),
-                    seq: Seq(u64::MAX),
-                    records: write.clone(),
-                },
+                requests: batch(tunables, write.clone()),
             },
+            Packet::NotLeader {
+                hint: Some(NodeId(u64::MAX)),
+                requests: batch(tunables, write.clone()),
+            },
+            Packet::Results(results(tunables)),
+            Packet::Reply(results(tunables).replies.swap_remove(0)),
             Packet::Answer {
                 id: u64::MAX,
                 answer: ClientAnswer::Records {
@@ -411,6 +458,10 @@ mod tests {
         wide.tunables.write_records = 4096;
         wide.tunables.write_bytes = 4096;
         assert_fits(&wide);
+        let mut batches = journal(5, 4);
+        batches.tunables.batch_requests = 256;
+        batches.tunables.write_bytes = 4096;
+        assert_fits(&batches);
     }
 
     #[test]
