@@ -620,11 +620,13 @@ where
     /// Does the node take the call `id` of `reply_to`? Only its first copy:
     /// the network may deliver a packet two times (the contract of
     /// [`Network`]), and a handle never sends a call again under the same
-    /// id. A copy changes no record: a write names its position, a set
-    /// leader is a compare-and-set, and a truncate never trims past the end
-    /// its caller saw. But a copy that the node takes after it answered the
-    /// first one (for example "not the leader") can still apply, so the
-    /// caller would see a refusal of a call that took effect. The node
+    /// id. The calls are reads and operator calls (writes, set leaders and
+    /// truncates are requests of the client table, which runs each once). A
+    /// read changes nothing; an operator call is a compare-and-set (a
+    /// reconfigure on its `since`, a step down on its ballot). But a copy
+    /// that the node takes after it answered the first one (for example
+    /// "not the leader") can still apply, so the caller would see a refusal
+    /// of a call that took effect. The node
     /// remembers a call as long as it keeps a call that waits
     /// (`pending_ticks`). A copy that comes later (a cut held it back) or
     /// after a restart of the node is taken again: known limit L25.

@@ -137,6 +137,16 @@ impl<'a> Lane<'a> {
     async fn take<N: Network>(&mut self, network: &N, packet: Packet, now: Duration) {
         match packet {
             Packet::Submit(request) => {
+                // A request that no node takes would sink the batch it
+                // rides in: it goes no further, and its client hears
+                // nothing. A handle never sends one.
+                if !self
+                    .config
+                    .tunables
+                    .fits_batch(std::slice::from_ref(&request))
+                {
+                    return;
+                }
                 if !self.copy_goes(&request, now) {
                     return;
                 }

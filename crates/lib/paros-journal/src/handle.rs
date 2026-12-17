@@ -173,7 +173,9 @@ impl<N: Network, C: Clock> Handle<N, C> {
     ///
     /// # Panics
     ///
-    /// When the journal has no node, or a tunable is below its floor
+    /// When the journal has no node, when `me` is longer than
+    /// [`REPLY_ADDRESS_BYTES`](crate::config::REPLY_ADDRESS_BYTES), or a
+    /// tunable is below its floor
     /// ([`Tunables::assert_valid`](crate::config::Tunables::assert_valid)):
     /// a programmer error.
     pub fn new(
@@ -184,6 +186,10 @@ impl<N: Network, C: Clock> Handle<N, C> {
         random: &impl Random,
     ) -> (Self, Receiver<N, C>) {
         assert!(!config.nodes.is_empty(), "a journal has a node");
+        assert!(
+            me.to_client().0.len() <= crate::config::REPLY_ADDRESS_BYTES,
+            "the address of a handle fits a reply address"
+        );
         config.tunables.assert_valid();
         let inner = Arc::new(Inner {
             config,
@@ -529,18 +535,18 @@ impl<N: Network, C: Clock> Handle<N, C> {
             if left.is_zero() {
                 return Err(CallError::Unknown);
             }
+            if inner.config.batchers.is_empty() && !inner.config.nodes.contains_key(&target) {
+                // A hint that names no node of the journal: forget it, and
+                // ask the first node.
+                *inner.first_mut() = None;
+                target = nodes[0];
+            }
             if copies > 0 {
                 probe!(reachable, "paros-journal: a client sends a request again");
             }
             copies += 1;
             if inner.config.batchers.is_empty() {
-                let Some(address) = inner.config.nodes.get(&target) else {
-                    // A hint that names no node of the journal: forget it,
-                    // and ask the first node.
-                    *inner.first_mut() = None;
-                    target = nodes[0];
-                    continue;
-                };
+                let address = &inner.config.nodes[&target];
                 let packet = Packet::Propose {
                     reply_to: inner.me.clone(),
                     requests: vec![request.clone()],
@@ -1319,16 +1325,29 @@ mod tests {
     struct Path {
         sent: Mutex<Vec<(Address, Packet)>>,
         respond: Respond,
+        /// Before each answer, a late refusal of a node that got no copy.
+        noise: std::sync::atomic::AtomicBool,
         handle: Mutex<Option<Arc<Inner<Path, Ticking>>>>,
     }
 
     impl Network for Path {
         fn send(&self, to: &Address, packet: Packet) -> impl Future<Output = io::Result<()>> {
             let back = (self.respond)(to, &packet);
+            let proposed = match &packet {
+                Packet::Propose { requests, .. } => requests.clone(),
+                _ => Vec::new(),
+            };
             self.sent.lock().unwrap().push((to.clone(), packet));
             if let Some(back) = back
                 && let Some(inner) = self.handle.lock().unwrap().as_ref()
             {
+                if self.noise.load(std::sync::atomic::Ordering::Relaxed) && !proposed.is_empty() {
+                    inner.deliver(Packet::NotLeader {
+                        from: NodeId(9),
+                        hint: Some(NodeId(2)),
+                        requests: proposed,
+                    });
+                }
                 inner.deliver(back);
             }
             std::future::ready(Ok(()))
@@ -1374,6 +1393,7 @@ mod tests {
         let network = Path {
             sent: Mutex::new(Vec::new()),
             respond,
+            noise: std::sync::atomic::AtomicBool::new(false),
             handle: Mutex::new(None),
         };
         let (handle, _receiver) = Handle::new(
@@ -1428,6 +1448,27 @@ mod tests {
             }
             _ => None,
         })
+    }
+
+    #[test]
+    fn a_reply_goes_in_front_of_a_stale_refusal_that_waits() {
+        let handle = path(
+            0,
+            node_1_replies(Outcome::Accepted {
+                seq: Seq(0),
+                count: 1,
+            }),
+        );
+        handle
+            .inner
+            .network
+            .noise
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        let answer = poll_once(handle.write(LeaderUuid(1), Seq(0), one_write()));
+        assert!(matches!(answer, Poll::Ready(Ok(_))), "{answer:?}");
+        let to: Vec<String> = trail(&handle).into_iter().map(|(to, _)| to).collect();
+        assert_eq!(to, ["node-1"], "one copy: the reply ended the request");
+        close(&handle);
     }
 
     #[test]
