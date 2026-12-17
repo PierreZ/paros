@@ -521,7 +521,10 @@ fn a_commit_teaches_the_chosen_value_and_leaves_a_stale_vote() {
         .acceptor()
         .record(Slot(0))
         .expect("node 1 still holds its vote");
-    assert!(*at < leader.ballot(), "the stale vote stays below the choosing ballot");
+    assert!(
+        *at < leader.ballot(),
+        "the stale vote stays below the choosing ballot"
+    );
     assert_ne!(*held, chosen, "and keeps its own value");
     assert_eq!(
         follower.chosen_at(Slot(0)),
