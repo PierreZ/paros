@@ -729,18 +729,33 @@ impl MatchmakerReconfigurer {
             "a freeze closes on its stop quorum"
         );
         // The reconstruction (§5): the maximum watermark, the union of
-        // every frozen registry at or above it, and the union of the
-        // retired nodes. A ballot reported twice carries one registration
-        // (the write-once ledger); the first seen is kept.
+        // every frozen registry at or above it, and the retired nodes that
+        // every frozen member holds. A ballot reported twice carries one
+        // registration (the write-once ledger); the first seen is kept.
         let mut registry = JournalRegistry::default();
         for frozen in acks.values() {
             registry.gc_watermark = registry.gc_watermark.max(frozen.gc_watermark);
-            // The retired nodes are the union over the frozen members
-            // (#1002 (retire fence gaps)). A node retires only once every
-            // member of the old set holds it, so every frozen quorum
-            // reports it.
-            registry.retired.extend(frozen.retired.iter().copied());
         }
+        // The retired nodes (#1002 (retire fence gaps)) are the ones that
+        // every frozen member of the stop quorum holds. A retirement
+        // completes only once every member of the old set holds it, and a
+        // frozen member answers no check, so every report holds a
+        // completed one. A node that only some members hold is a check that
+        // did not complete: a member that registered a configuration naming
+        // the node never agreed to it. A union would carry that record next
+        // to the configuration in force, and the successor would refuse
+        // every candidate (`specs/tla/handover-scalars/`, `named_union`).
+        // The check runs again on the successor.
+        registry.retired = acks
+            .values()
+            .map(|frozen| frozen.retired.clone())
+            .reduce(|held, retired| held.intersection(&retired).copied().collect())
+            .unwrap_or_default();
+        assert!(
+            acks.values()
+                .all(|frozen| registry.retired.is_subset(&frozen.retired)),
+            "a reconstruction carries only the retired nodes every frozen member holds"
+        );
         let mut disagreements: u64 = 0;
         let gc_watermark = registry.gc_watermark;
         for frozen in acks.values() {

@@ -142,8 +142,11 @@ the node counts only an answer to its own check: a probe raises no durable scala
 that restarts can draw the tag of a plain probe of its earlier life, and that probe's late
 answer recorded nothing (#1686 (stale probe answer as a retirement agreement)). Agreements of
 one matchmaker generation never add up with another's, and the
-retired nodes cross a handover as a union (decided on 2026-11-11 with option (b) of #1002, and
-on 2026-11-12 for every matchmaker; pruning dead beliefs was not chosen). The
+retired nodes that every frozen member of the stop quorum holds cross a handover (option (b) of
+#1002, decided on 2026-11-11, and on 2026-11-12 for every matchmaker; pruning dead beliefs was
+not chosen). A completed retirement is in every report. The record of a check that did not
+complete stays behind: a union would carry it next to a configuration in force that names the
+node, and the successor would refuse every candidate (`specs/tla/handover-scalars/`). The
 **operator's half** (#198): the watermark proves
 every configuration below it forgotten, never that no configuration above it names the node. The
 operator retires no node that a reconfiguration it asked for above the floor names, and asks no
