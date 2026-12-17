@@ -849,12 +849,11 @@ impl ColocatedNode {
         // the leader learns those slots from the learners
         // (`node/recover.rs`), never by a round.
         let settled = self.first_unchosen().max(self.acceptor.first_slot());
-        if settled > self.first_unchosen() {
-            probe!(
-                reachable,
-                "phase1: a win starts its allocator at an acceptor floor above its chosen prefix"
-            );
-        }
+        probe!(
+            sometimes,
+            settled > self.first_unchosen(),
+            "phase1: a win starts its allocator at an acceptor floor above its chosen prefix"
+        );
         self.proposer.set_next_slot(
             highest
                 .map_or(settled, |s| Slot(s.0.saturating_add(1)))

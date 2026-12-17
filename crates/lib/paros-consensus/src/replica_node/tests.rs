@@ -1511,10 +1511,13 @@ fn a_replica_serves_a_peer_a_page_of_its_learned_log() {
         )]
     );
     assert_eq!(replica.counters().served, 1);
-    // Its own pull, echoed back, is not served.
+    // Its own pull, echoed back, is not served: it counts as ignored.
+    let ignored = replica.counters().ignored;
     replica.step(Message::CatchUpRequest {
         from: NodeId(10),
         from_slot: Slot(0),
     });
     assert_eq!(sent_all(&mut replica), Vec::new());
+    assert_eq!(replica.counters().ignored, ignored + 1);
+    assert_eq!(replica.counters().served, 1);
 }

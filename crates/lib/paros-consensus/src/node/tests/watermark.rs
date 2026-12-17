@@ -4,6 +4,8 @@
 
 use super::*;
 use crate::contract::write::MustSync;
+use crate::membership::{MAX_ROLE_COUNT, ReplicaId};
+use crate::replica::report::Reporter;
 
 /// One batch of `n`: what it sends and what it writes.
 fn batch(n: &mut ColocatedNode) -> (Vec<(NodeId, Message)>, Vec<WriteOp>) {
@@ -127,6 +129,36 @@ fn a_report_of_a_node_outside_the_configuration_moves_no_point() {
     let (msgs, _) = batch(&mut nodes[0]);
     assert!(beat_floors(&msgs).iter().all(|f| *f == Slot(0)));
     assert_eq!(nodes[0].acceptor().first_slot(), Slot(0));
+}
+
+/// A plain deployment has no replica tier: a `ChosenWatermark` from an
+/// address outside the pool is no report.
+#[test]
+fn a_replica_report_on_a_plain_deployment_is_ignored() {
+    let mut nodes = two_chosen();
+    nodes[0].step(Message::ChosenWatermark {
+        from: NodeId(100),
+        replica: ReplicaId(0),
+        watermark: Slot(2),
+    });
+    assert_eq!(nodes[0].reports.of(Reporter::Replica(ReplicaId(0))), None);
+}
+
+/// A replica report is heard for a rank under the tier cap only.
+#[test]
+fn a_replica_report_above_the_tier_cap_is_ignored() {
+    let mut nodes = two_chosen();
+    let last = u64::try_from(MAX_ROLE_COUNT).expect("the cap fits a u64");
+    nodes[0].hear_report(Reporter::Replica(ReplicaId(last - 1)), Slot(2));
+    nodes[0].hear_report(Reporter::Replica(ReplicaId(last)), Slot(2));
+    assert_eq!(
+        nodes[0].reports.of(Reporter::Replica(ReplicaId(last - 1))),
+        Some(Slot(2))
+    );
+    assert_eq!(
+        nodes[0].reports.of(Reporter::Replica(ReplicaId(last))),
+        None
+    );
 }
 
 #[test]
