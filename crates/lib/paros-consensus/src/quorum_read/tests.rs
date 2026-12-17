@@ -1,4 +1,5 @@
 use super::*;
+use crate::membership::ReaderId;
 use crate::types::NodeId;
 
 /// Take the whole rounds as `(ctx, index)` pairs.
@@ -243,16 +244,16 @@ fn a_token_in_use_opens_nothing() {
 #[test]
 fn a_held_read_surfaces_once_its_index_is_covered() {
     let mut held = HeldReads::new();
-    held.hold(NodeId(9), &[1, 2], Some(Slot(3)), true, 0);
-    held.hold(NodeId(8), &[1], None, true, 0);
-    held.hold(NodeId(9), &[2], Some(Slot(3)), true, 1);
+    held.hold(ReaderId(9), &[1, 2], Some(Slot(3)), true, 0);
+    held.hold(ReaderId(8), &[1], None, true, 0);
+    held.hold(ReaderId(9), &[2], Some(Slot(3)), true, 1);
     assert_eq!(held.pending().len(), 3, "a duplicate is held once");
     assert_eq!(held.highest(), Some(Slot(3)));
     held.serve(|index| index <= Some(Slot(2)));
     assert_eq!(
         held.served(),
         &[ReadState {
-            reader: NodeId(8),
+            reader: ReaderId(8),
             ctx: 1,
             index: None
         }]
@@ -272,8 +273,8 @@ fn a_held_read_surfaces_once_its_index_is_covered() {
 #[test]
 fn a_held_read_expires_by_ttl() {
     let mut held = HeldReads::new();
-    held.hold(NodeId(9), &[1], Some(Slot(3)), true, 5);
-    held.hold(NodeId(9), &[2], Some(Slot(3)), true, 9);
+    held.hold(ReaderId(9), &[1], Some(Slot(3)), true, 5);
+    held.hold(ReaderId(9), &[2], Some(Slot(3)), true, 9);
     held.expire(13, 8);
     assert_eq!(held.pending().len(), 2, "at the window edge");
     held.expire(15, 8);
@@ -289,12 +290,12 @@ fn a_held_read_expires_by_ttl() {
 #[test]
 fn a_token_at_another_index_is_held_again_and_only_linearizable_reads_are_highest() {
     let mut held = HeldReads::new();
-    held.hold(NodeId(9), &[1], Some(Slot(3)), true, 0);
-    held.hold(NodeId(9), &[1], Some(Slot(5)), true, 0);
-    held.hold(NodeId(9), &[1], Some(Slot(3)), true, 1);
+    held.hold(ReaderId(9), &[1], Some(Slot(3)), true, 0);
+    held.hold(ReaderId(9), &[1], Some(Slot(5)), true, 0);
+    held.hold(ReaderId(9), &[1], Some(Slot(3)), true, 1);
     assert_eq!(held.pending().len(), 2, "one read per index");
     assert_eq!(held.highest(), Some(Slot(5)));
-    held.hold(NodeId(9), &[2], Some(Slot(9)), false, 1);
+    held.hold(ReaderId(9), &[2], Some(Slot(9)), false, 1);
     assert_eq!(held.pending().len(), 3);
     assert_eq!(
         held.highest(),

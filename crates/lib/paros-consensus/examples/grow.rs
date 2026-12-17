@@ -73,7 +73,7 @@ use paros_consensus::journal::{
 };
 use paros_consensus::matchmaker::{MatchmakerPhase, ReconfigurerStep};
 use paros_consensus::membership::{
-    AcceptorConfig, MatchmakerId, MatchmakerSet, ProxyId, QuorumSystem,
+    AcceptorConfig, MatchmakerId, MatchmakerSet, ProxyId, QuorumSystem, ReaderId,
 };
 use paros_consensus::node::{ProposeResult, ReconfigureRefusal, ReconfigureResult};
 use paros_consensus::quorum_read::{ReadOpen, ReadState};
@@ -427,7 +427,7 @@ fn grow_to_a_grid(cluster: &mut Cluster, leader: NodeId) {
     assert_eq!(
         reads,
         [ReadState {
-            reader: N3,
+            reader: ReaderId(N3.0),
             ctx: 1,
             index: Some(slot)
         }]

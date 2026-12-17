@@ -173,6 +173,8 @@ mod tests {
     use std::collections::BTreeMap;
 
     use paros_consensus::contract::Party;
+    use paros_consensus::contract::limits::READ_BATCH;
+    use paros_consensus::contract::message::ReadAt;
     use paros_consensus::contract::reply::{Reply, ResultBatch};
     use paros_consensus::journal::{
         ClientAddress, ClientId, Command, Entry, JournalId, JournalView, LeaderUuid, Op, Outcome,
@@ -182,12 +184,12 @@ mod tests {
         FromMatchmaker, MatchOutcome, MatchReply, Registration, RegistrationKind,
     };
     use paros_consensus::membership::{
-        AcceptorConfig, MatchmakerGeneration, MatchmakerId, MatchmakerSet, QuorumSystem,
+        AcceptorConfig, MatchmakerGeneration, MatchmakerId, MatchmakerSet, QuorumSystem, ReaderId,
         UnbatcherId,
     };
     use paros_consensus::{Ballot, Message, NodeId, Slot, Value};
     use paros_journal::config::{Address, Tunables};
-    use paros_journal::wire::{ClientAnswer, Members, Packet};
+    use paros_journal::wire::{ClientAnswer, Members, Packet, PageAsk};
     use prost::Message as _;
 
     use super::*;
@@ -302,7 +304,8 @@ mod tests {
     /// The largest packets of the journal of `config` with the largest
     /// ids: a full promise page and a full catch-up page, a write at the
     /// limits, a read page, an accept with a configuration of the whole
-    /// pool, and the control packets ([`control`]).
+    /// pool, a full `Read` of a reader with its pages and a refusal of a
+    /// full one, and the control packets ([`control`]).
     fn largest(config: &JournalConfig, parts: usize) -> Vec<Packet> {
         let tunables = &config.tunables;
         let write = records(tunables, parts);
@@ -326,6 +329,7 @@ mod tests {
             "[ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff%4294967295]:65535/{}",
             "t".repeat(TASK_NAME_BYTES)
         ));
+        let reply_to_read = reply_to.clone();
         let view = JournalView {
             leader: Some(LeaderUuid(u128::MAX)),
             next_seq: Seq(u64::MAX),
@@ -380,8 +384,46 @@ mod tests {
             },
         ]
         .into_iter()
+        .chain(reads(&whole, &reply_to_read))
         .chain(control(config))
         .collect()
+    }
+
+    /// The largest packets of a reader: a full `Read` with its pages, and
+    /// a refusal of it that carries the configuration `whole`.
+    fn reads(whole: &AcceptorConfig, reply_to: &Address) -> Vec<Packet> {
+        let peer = |message| Packet::Peer {
+            from: NodeId(u64::MAX),
+            message,
+        };
+        vec![
+            peer(Message::ReadRefused {
+                from: NodeId(u64::MAX),
+                ctxs: vec![u64::MAX; READ_BATCH],
+                config: whole.clone(),
+                since: ballot(),
+                fence: Some(Slot(u64::MAX)),
+            }),
+            Packet::Read {
+                reply_to: reply_to.clone(),
+                message: Message::Read {
+                    reply_to: ReaderId(u64::MAX),
+                    ctxs: vec![u64::MAX; READ_BATCH],
+                    at: ReadAt::Linearizable {
+                        index: Some(Slot(u64::MAX)),
+                        since: ballot(),
+                    },
+                },
+                pages: vec![
+                    PageAsk {
+                        ctx: u64::MAX,
+                        from: Seq(u64::MAX),
+                        max: usize::MAX,
+                    };
+                    READ_BATCH
+                ],
+            },
+        ]
     }
 
     /// The largest control packets of the journal of `config`: a full

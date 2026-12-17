@@ -478,11 +478,6 @@ impl ColocatedNode {
     ///
     /// [`Audience::resolve`]: crate::contract::message::Audience::resolve
     pub(super) fn is_own_echo(&self, msg: &Message) -> bool {
-        // A reader beside this node answers at this node's address: its
-        // `PreRead` and its `Read` are a client's, not an echo.
-        if matches!(msg, Message::PreRead { .. } | Message::Read { .. }) {
-            return false;
-        }
         msg.sender() == Party::Node(self.config.id)
     }
 
@@ -493,7 +488,8 @@ impl ColocatedNode {
     /// The node does not know the ids of the tier, so on a tier deployment
     /// any id outside the pool passes: a replica that teaches history
     /// (`on_catchup_response`, `on_trimmed_to`) is trusted as any correct
-    /// peer is under crash faults, and a reader never sends those messages.
+    /// peer is under crash faults. A reader has its own namespace
+    /// ([`crate::membership::ReaderId`]) and needs no check here.
     pub(super) fn is_reply_addressable(&self, node: NodeId) -> bool {
         let addressable = self.in_pool(node) || self.belief.config().has_replicas();
         if !self.belief.config().has_replicas() {
@@ -516,6 +512,7 @@ impl ColocatedNode {
         match party {
             Party::Node(node) => self.in_pool(node),
             Party::Proxy(proxy) => proxy.is_in(MAX_ROLE_COUNT),
+            Party::Reader(_) => false,
         }
     }
 

@@ -128,7 +128,7 @@ use crate::contract::storage::Storage;
 use crate::contract::write::WriteOp;
 use crate::journal::state::JournalState;
 use crate::journal::{Command, Seq};
-use crate::membership::{AcceptorConfig, MAX_ROLE_COUNT, ReplicaId};
+use crate::membership::{AcceptorConfig, MAX_ROLE_COUNT, ReaderId, ReplicaId};
 use crate::quorum_read::{HeldReads, ReadBasis};
 use crate::replica::catch_up::CatchUp;
 use crate::replica::catch_up::serve::{Served, serve};
@@ -429,11 +429,10 @@ impl ReplicaNode {
     /// replica's prefix covers its index, then surfaces through
     /// [`ReplicaReady::read_states`]. A replica with no basis answers a
     /// basis ask with nothing.
-    fn on_read(&mut self, reply_to: NodeId, ctxs: &[u64], at: ReadAt) {
-        // A replica answers any reader's address, as a node with a replica
-        // tier does (`is_reply_addressable`): a reader is a client, outside
-        // every pool, and the driver drops an address it does not know. A
-        // read batch is bounded.
+    fn on_read(&mut self, reply_to: ReaderId, ctxs: &[u64], at: ReadAt) {
+        // A reader is a client in its own namespace: the driver routes the
+        // answer and drops a reader it does not know. A read batch is
+        // bounded.
         if ctxs.len() > READ_BATCH {
             self.counters.ignored += 1;
             return;
@@ -465,7 +464,7 @@ impl ReplicaNode {
         };
         self.counters.refused_reads += ctxs.len() as u64;
         self.pending_messages.push((
-            Audience::Node(reply_to),
+            Audience::Reader(reply_to),
             Message::ReadRefused {
                 from: self.config.id,
                 ctxs: ctxs.to_vec(),
@@ -669,6 +668,7 @@ impl ReplicaNode {
         match party {
             Party::Node(node) => self.in_pool(node),
             Party::Proxy(proxy) => proxy.is_in(MAX_ROLE_COUNT),
+            Party::Reader(_) => false,
         }
     }
 

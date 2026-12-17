@@ -1,6 +1,6 @@
 # Leaderless quorum reads
 
-Group: Reads. Status: verified 2026-10-31; the Paxos Quorum Reads source added and verified 2026-11-22; the client reader of SRSM §3.4 (#1790) on 2026-12-16.
+Group: Reads. Status: verified 2026-10-31; the Paxos Quorum Reads source added and verified 2026-11-22; the client reader of SRSM §3.4 (#1790) on 2026-12-16; the reader's own namespace and the journal handle as the reader (#1792) on 2026-12-17.
 
 A linearizable read that never touches the leader and never reads a clock. A **client reader**
 asks a **Phase-1** quorum of acceptors for their **vote watermarks** (the highest slot each voted
@@ -8,7 +8,11 @@ in), takes the maximum, and sends `Read⟨x, i⟩` to one replica, which serves 
 applied prefix covers that index ([SRSM §3.4], after Paxos Quorum Reads [PQR §4]). Every write
 acknowledged before the read began is then visible to it. In paros every linearizable read takes
 this path (`reader::Reader`, #1790): there is no lease read and no read through the leader. A
-node reads through its colocated replica.
+node reads through its colocated replica. A reader is a client with a name of its own
+(`ReaderId`, as a proxy leader has `ProxyId`): `PreRead` and `Read` carry it, and the node or
+replica answers to `Audience::Reader`, which the driver resolves to the client's address. In
+paros-journal the handle is the reader: it sends its requests in `Packet::Read`, with the page
+each read asks for, and the node that serves a read answers the page.
 
 ## 1. Problem
 
@@ -174,6 +178,8 @@ and does not read the segment table at a matchmaker quorum on each read (decided
 | The watermark | `paros-consensus/src/acceptor.rs`: `Acceptor::vote_watermark` |
 | The cover check | `paros-consensus/src/replica.rs`: `Replica::covers` |
 | On a replica | `paros-consensus/src/replica_node.rs`: `ReplicaNode` on a `Message::Read` |
+| The reader's name | `paros-consensus/src/membership/ids.rs`: `ReaderId`; `contract/message.rs`: `Party::Reader`, `Audience::Reader` |
+| In the journal | `paros-journal/src/handle.rs`: `Handle::read` runs the `Reader`; `task/node.rs`: `take_read` and the answers of `drain` |
 | The decision | [`docs/journal/02-data-plane.md` at 1c225fd](https://github.com/PierreZ/paros/blob/1c225fd1f3b5ac57846a92bba8f8a375225fb071/docs/journal/02-data-plane.md) §J2.5 |
 
 **Judges today:**

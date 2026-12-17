@@ -16,9 +16,6 @@ node that a hint named, or the node after one that did not answer.
   knows one. It proposed nothing. The handle waits one beat and asks the hinted node. When
   there is no hint, or the hint names the node that answered, it asks the next node of the
   pool. A hint that names no node of the journal sends it to the first node of the pool.
-- A node that cannot serve a read now answers `NotServed` (it knows of no won leadership, or
-  it does not hold the records). Nothing happened. The handle waits one beat and asks the next
-  node.
 - Any other answer ends the call.
 
 Only `retire` goes to one named node: the node that retires. It follows no hint.
@@ -68,8 +65,13 @@ chosen and applied.
 | `Unknown` | See above. To find out, send the same write again at the same `seq`. `duplicate: true` says that the first copy was taken. `duplicate: false` says that it was not, and this copy is taken now. `Refused` with `next_seq` above `seq` says that another write took the position; with `next_seq` equal to `seq`, that `leader` is not the writer any more. `Truncated` says that the position is gone: the journal cannot tell. |
 
 **`read(from, max)`** reads at most `max` records from `from`, at a linearizable point: the
-view and the records hold every write that the journal took before the call. Any node may
-serve it (a leaderless read of Compartmentalized Paxos). A page holds at most the records and
+view and the records hold every write that the journal took before the call. The handle is the
+client reader of a leaderless read (Compartmentalized Paxos §3.4): it asks a node for its read
+basis, asks a row of the basis's acceptors for their vote watermarks, and sends the read with the
+page it asks for to one node at the maximum. That node answers the page once its replica executed
+the index. With no page within one read window (`READ_TTL_TICKS` ticks), or a `NotServed` from a
+node whose log no longer holds the records, the handle reads again at the next node, under a new
+token. A page holds at most the records and
 the bytes that one write may hold, so a short page is not the end of the journal: read on from
 `from + records.len()` until `view.next_seq`.
 

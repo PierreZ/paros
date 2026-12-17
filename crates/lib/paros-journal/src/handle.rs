@@ -14,8 +14,16 @@
 //! [`Tunables::call_timeout`](crate::config::Tunables::call_timeout), the
 //! request is [`CallError::Unknown`]: it may be applied later, or never.
 //!
-//! A read and the calls of an operator go to one node at a time and wait
-//! for its answer. A node that does not lead answers
+//! A read is the leaderless read of Compartmentalized Paxos §3.4: the
+//! handle is the client, and it runs the reader
+//! ([`paros_consensus::reader::Reader`]). The reader asks a row of
+//! acceptors for their vote watermarks, takes the maximum, and sends the
+//! read to one node at that index; the node answers with the page once its
+//! replica executed the index. With no page within one read window, the
+//! handle reads again at the next node.
+//!
+//! The calls of an operator go to one node at a time and wait for its
+//! answer. A node that does not lead answers
 //! [`ClientAnswer::NotLeader`] with a hint, and the handle asks the hinted
 //! node. Such a call that gets no answer in time is
 //! [`CallError::Unknown`], and the handle never sends it again.
@@ -41,19 +49,21 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use paros_consensus::Value;
+use paros_consensus::contract::limits::READ_TTL_TICKS;
 use paros_consensus::journal::{
     ClientId, Control, Entry, JournalView, LeaderUuid, Op, Outcome, Request, RequestId, Seq,
 };
-use paros_consensus::membership::{MatchmakerGeneration, MatchmakerId};
-use paros_consensus::{Ballot, NodeId};
+use paros_consensus::membership::{MatchmakerGeneration, MatchmakerId, ReaderId};
+use paros_consensus::quorum_read::ReadOpen;
+use paros_consensus::reader::Reader;
+use paros_consensus::{Ballot, Message, NodeId, Value};
 
 use crate::config::{Address, JournalConfig};
 use crate::ports::{Clock, Network, Random};
 use crate::race::{First, Mailbox, first};
 use crate::shard;
 use crate::task::after;
-use crate::wire::{ChangeRefusal, ClientAnswer, ClientCall, Members, Packet, RetireWait};
+use crate::wire::{ChangeRefusal, ClientAnswer, ClientCall, Members, Packet, PageAsk, RetireWait};
 
 pub use paros_journal_port::{Page, Written};
 
@@ -141,6 +151,11 @@ struct Inner<N, C> {
     /// request and the client id of each new pseudonym (splitmix64, seeded
     /// from the `Random` of [`Handle::new`]).
     draws: Mutex<u64>,
+    /// The reader of the handle (Compartmentalized Paxos §3.4), named by
+    /// an id drawn at random, and the time of its last tick.
+    reader: Mutex<(Reader, Duration)>,
+    /// The page that each open read asks for, by its token.
+    pages: Mutex<BTreeMap<u64, PageAsk>>,
 }
 
 /// What the request path brings back to a request that waits.
@@ -191,6 +206,8 @@ impl<N: Network, C: Clock> Handle<N, C> {
             "the address of a handle fits a reply address"
         );
         config.tunables.assert_valid();
+        let reader = Reader::new(ReaderId(random.between(0, u64::MAX)), 1);
+        let started = clock.now();
         let inner = Arc::new(Inner {
             config,
             me,
@@ -203,6 +220,8 @@ impl<N: Network, C: Clock> Handle<N, C> {
             requests: Mutex::new(BTreeMap::new()),
             idle: Mutex::new(Vec::new()),
             draws: Mutex::new(random.between(0, u64::MAX)),
+            reader: Mutex::new((reader, started)),
+            pages: Mutex::new(BTreeMap::new()),
         });
         let receiver = Receiver {
             inner: Arc::clone(&inner),
@@ -262,18 +281,101 @@ impl<N: Network, C: Clock> Handle<N, C> {
     /// [`CallError::Truncated`] when `from` is below `first_seq`, or
     /// [`CallError::Unknown`] when no answer came in time.
     pub async fn read(&self, from: Seq, max: usize) -> Result<Page, CallError> {
-        match self.ask(ClientCall::Read { from, max }).await? {
-            ClientAnswer::Records {
-                from,
-                records,
-                view,
-            } => Ok(Page {
-                from,
-                records,
-                view,
-            }),
-            ClientAnswer::Truncated(view) => Err(CallError::Truncated(view)),
-            answer => Err(CallError::Unexpected(answer)),
+        let inner = &self.inner;
+        let tunables = inner.config.tunables;
+        let deadline = inner.clock.now() + tunables.call_timeout;
+        let nodes: Vec<NodeId> = inner.config.nodes.keys().copied().collect();
+        let mut target = inner.first().unwrap_or(nodes[0]);
+        // A node holds a read for one read window, so a read that waits
+        // longer moves on to the next node.
+        let window = tunables.tick * u32::try_from(READ_TTL_TICKS).unwrap_or(u32::MAX);
+        loop {
+            let left = deadline.saturating_sub(inner.clock.now());
+            if left.is_zero() {
+                return Err(CallError::Unknown);
+            }
+            if !inner.config.nodes.contains_key(&target) {
+                // A hint that names no node of the journal: forget it, and
+                // read at the first node.
+                *inner.first_mut() = None;
+                target = nodes[0];
+            }
+            // Each try is a new read under a new token: a late answer to
+            // an earlier try finds no call, and is dropped.
+            let id = inner.next_id.fetch_add(1, Ordering::Relaxed);
+            // The reader drops its expired reads on its ticks: a handle
+            // whose reads end inside one tick ticks it here.
+            inner.tick_reader();
+            // The mailbox and the page wait before the read opens: the
+            // receiver may send its `Read` and take its answer at once.
+            let mailbox = Mailbox::new();
+            let mut pending = Pending::new(inner, id, Some(target), mailbox.clone());
+            let _asked = Asked::new(inner, PageAsk { ctx: id, from, max });
+            if inner.reader().0.read(id, target, None) == ReadOpen::TokenInUse {
+                // A read of a call that wrapped the ids round still holds
+                // this token: try the next one, at the same node.
+                pending.answered();
+                continue;
+            }
+            inner.pump_reader().await;
+            let until = inner.clock.now() + window.min(left);
+            let answer = loop {
+                let wait = until.saturating_sub(inner.clock.now());
+                if wait.is_zero() {
+                    break None;
+                }
+                match first(mailbox.take(), inner.clock.sleep(tunables.tick.min(wait))).await {
+                    First::Left(answer) => break Some(answer),
+                    First::Right(()) => {
+                        inner.tick_reader();
+                        inner.pump_reader().await;
+                    }
+                }
+            };
+            let Some(answer) = answer else {
+                // No page: the node may be down, or its read waits on a
+                // leader. The guard moves the next call past it.
+                probe!(
+                    reachable,
+                    "paros-journal: a client reads again at the next node"
+                );
+                target = after(&nodes, target);
+                continue;
+            };
+            pending.answered();
+            match answer {
+                ClientAnswer::Records {
+                    from,
+                    records,
+                    view,
+                } => {
+                    return Ok(Page {
+                        from,
+                        records,
+                        view,
+                    });
+                }
+                ClientAnswer::Truncated(view) => return Err(CallError::Truncated(view)),
+                ClientAnswer::NotServed => {
+                    // The node does not hold the records: read at the next
+                    // node, and the next call starts past this one too.
+                    let next = after(&nodes, target);
+                    {
+                        let mut first = inner.first_mut();
+                        if first.is_none_or(|node| node == target) {
+                            *first = Some(next);
+                        }
+                    }
+                    target = next;
+                    // Every node may answer at once: each hop waits one
+                    // tick, so the deadline comes.
+                    inner
+                        .clock
+                        .sleep(pause(inner, tunables.tick, deadline))
+                        .await;
+                }
+                answer => return Err(CallError::Unexpected(answer)),
+            }
         }
     }
 
@@ -642,10 +744,9 @@ impl<N: Network, C: Clock> Handle<N, C> {
             let mailbox = Mailbox::new();
             // Until this node answers, the call is pending: when it ends with
             // no answer (a timeout, or a caller that drops the call), the
-            // next call asks the node after it. The node may be down, or
-            // unable to serve in time (the core drops a read after its read
-            // window, with no answer). So each node gets its turn, and no
-            // node holds the handle for ever.
+            // next call asks the node after it. The node may be down. So
+            // each node gets its turn, and no node holds the handle for
+            // ever.
             let mut pending = Pending::new(inner, id, Some(target), mailbox.clone());
             let packet = Packet::Call {
                 reply_to: inner.me.clone(),
@@ -678,7 +779,7 @@ impl<N: Network, C: Clock> Handle<N, C> {
                         .sleep(pause(inner, tunables.tick, deadline))
                         .await;
                 }
-                ClientAnswer::NotLeader(_) | ClientAnswer::NotServed => {
+                ClientAnswer::NotLeader(_) => {
                     let next = after(&nodes, target);
                     // The next call starts past this node too, unless another
                     // call moved the handle on since.
@@ -694,8 +795,8 @@ impl<N: Network, C: Clock> Handle<N, C> {
                         .sleep(pause(inner, tunables.tick, deadline))
                         .await;
                 }
-                // A read or a refusal that any node can give: the node that
-                // the next call asks stays.
+                // An answer or a refusal that any node can give: the node
+                // that the next call asks stays.
                 answer => return Ok(answer),
             }
         }
@@ -846,6 +947,29 @@ impl<N, C> Drop for Speaking<'_, N, C> {
     }
 }
 
+/// The page that an open read asks for, kept in the handle while the read
+/// is open: the reader's `Read` carries it to the node.
+struct Asked<'a, N, C> {
+    inner: &'a Inner<N, C>,
+    ctx: u64,
+}
+
+impl<'a, N, C> Asked<'a, N, C> {
+    fn new(inner: &'a Inner<N, C>, page: PageAsk) -> Self {
+        inner.pages().insert(page.ctx, page);
+        Self {
+            inner,
+            ctx: page.ctx,
+        }
+    }
+}
+
+impl<N, C> Drop for Asked<'_, N, C> {
+    fn drop(&mut self) {
+        self.inner.pages().remove(&self.ctx);
+    }
+}
+
 /// One tick, or less when the deadline comes first.
 fn pause<N, C: Clock>(inner: &Inner<N, C>, tick: Duration, deadline: Duration) -> Duration {
     tick.min(deadline.saturating_sub(inner.clock.now()))
@@ -861,7 +985,10 @@ impl<N: Network, C: Clock> Receiver<N, C> {
     pub async fn run(self) -> io::Error {
         loop {
             match self.inner.network.receive().await {
-                Ok(packet) => self.inner.deliver(packet),
+                Ok(packet) => {
+                    self.inner.deliver(packet);
+                    self.inner.pump_reader().await;
+                }
                 Err(error) => return error,
             }
         }
@@ -869,6 +996,52 @@ impl<N: Network, C: Clock> Receiver<N, C> {
 }
 
 impl<N: Network, C: Clock> Inner<N, C> {
+    /// Sends what the reader released: each `PreRead` and `Read` to its
+    /// node, a `Read` with the page that each of its reads asks for.
+    async fn pump_reader(&self) {
+        let sent = self.reader().0.take_messages();
+        for (to, message) in sent {
+            let Some(address) = self.config.nodes.get(&to) else {
+                continue;
+            };
+            let pages = match &message {
+                Message::Read { ctxs, .. } => {
+                    let asked = self.pages();
+                    ctxs.iter()
+                        .filter_map(|ctx| asked.get(ctx).copied())
+                        .collect()
+                }
+                _ => Vec::new(),
+            };
+            let packet = Packet::Read {
+                reply_to: self.me.clone(),
+                message,
+                pages,
+            };
+            let _ = self.network.send(address, packet).await;
+        }
+    }
+
+    /// Ticks the reader once for each tick of the journal that passed since
+    /// its last tick: the calls that wait on reads share one clock.
+    fn tick_reader(&self) {
+        let tick = self.config.tunables.tick;
+        let now = self.clock.now();
+        let mut reader = self.reader();
+        // A handle that slept long ticks a read window at most: past it,
+        // every read of the reader has expired.
+        for _ in 0..=READ_TTL_TICKS {
+            if now.saturating_sub(reader.1) < tick {
+                break;
+            }
+            reader.0.tick();
+            reader.1 += tick;
+        }
+        if now.saturating_sub(reader.1) >= tick {
+            reader.1 = now;
+        }
+    }
+
     /// Sends `call` to `node` alone, and waits for its answer until the
     /// call timeout.
     async fn ask_at(&self, node: NodeId, call: ClientCall) -> Result<ClientAnswer, CallError> {
@@ -910,9 +1083,9 @@ impl<N: Network, C: Clock> Inner<N, C> {
 }
 
 impl<N, C> Inner<N, C> {
-    /// Hands `packet` to the call or the request that waits for it. Only
-    /// answers, replies and refused requests come to a handle; anything
-    /// else is not for it.
+    /// Hands `packet` to the call, the request or the reader that waits for
+    /// it. Only answers, replies, refused requests and the answers of
+    /// nodes to the reader come to a handle; anything else is not for it.
     fn deliver(&self, packet: Packet) {
         match packet {
             Packet::Answer { id, answer } => {
@@ -927,6 +1100,9 @@ impl<N, C> Inner<N, C> {
                     mailbox.put_over(Heard::Reply(reply.outcome));
                 }
             }
+            // An answer of a node to the reader: a `PreReadAck` or a
+            // `ReadRefused`.
+            Packet::Peer { message, .. } => self.reader().0.step(message),
             Packet::NotLeader {
                 from,
                 hint,
@@ -949,6 +1125,14 @@ impl<N, C> Inner<N, C> {
 
     fn first(&self) -> Option<NodeId> {
         *self.first_mut()
+    }
+
+    fn reader(&self) -> std::sync::MutexGuard<'_, (Reader, Duration)> {
+        self.reader.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn pages(&self) -> std::sync::MutexGuard<'_, BTreeMap<u64, PageAsk>> {
+        self.pages.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// The next call asks `node` first: a node that did not lead named it,
@@ -1078,8 +1262,10 @@ mod tests {
 
     use std::collections::BTreeSet;
 
+    use paros_consensus::Slot;
+    use paros_consensus::contract::message::ReadAt;
     use paros_consensus::journal::JournalId;
-    use paros_consensus::membership::MatchmakerId;
+    use paros_consensus::membership::{AcceptorConfig, MatchmakerId, QuorumSystem};
 
     use super::*;
 
@@ -1102,7 +1288,7 @@ mod tests {
         }
     }
 
-    /// A network where node 1 answers `NotServed` at once to each call and
+    /// A network where node 1 answers `NotLeader` with no hint at once to each call and
     /// the other nodes stay silent.
     struct Refusing {
         sent: Mutex<Vec<Address>>,
@@ -1116,7 +1302,7 @@ mod tests {
                 && let Some(inner) = self.answers.lock().unwrap().as_ref()
                 && let Some(mailbox) = inner.waiting().get(id)
             {
-                mailbox.put(ClientAnswer::NotServed);
+                mailbox.put(ClientAnswer::NotLeader(None));
             }
             std::future::ready(Ok(()))
         }
@@ -1212,9 +1398,11 @@ mod tests {
     #[test]
     fn the_handle_is_a_journal_for_the_libraries_above() {
         use paros_journal_port::{CallError as Port, Journal};
-        let (handle, _receiver) = handle(true);
-        let answer = poll_once(Journal::read(&handle, Seq(0), 1));
+        let reading = path(0, Box::new(|_, _| None));
+        let answer = poll_once(Journal::read(&reading, Seq(0), 1));
         assert_eq!(answer, Poll::Ready(Err(Port::Unknown)));
+        close(&reading);
+        let (handle, _receiver) = handle(true);
         let too_large = vec![Value::from(vec![0_u8; 1]); 1025];
         let answer = poll_once(Journal::write(&handle, LeaderUuid(1), Seq(0), too_large));
         assert_eq!(answer, Poll::Ready(Err(Port::TooLarge)));
@@ -1239,7 +1427,7 @@ mod tests {
     fn a_call_with_no_answer_moves_the_next_call_to_the_next_node() {
         let (handle, _receiver) = handle(true);
         for _ in 0..4 {
-            let answer = poll_once(handle.read(Seq(0), 1));
+            let answer = poll_once(handle.members());
             assert!(matches!(answer, Poll::Ready(Err(CallError::Unknown))));
         }
         assert_eq!(sent(&handle), ["node-1", "node-2", "node-3", "node-1"]);
@@ -1249,19 +1437,19 @@ mod tests {
     #[test]
     fn a_call_that_its_caller_drops_moves_the_next_call_to_the_next_node() {
         let (handle, _receiver) = handle(false);
-        assert!(poll_once(handle.read(Seq(0), 1)).is_pending());
+        assert!(poll_once(handle.members()).is_pending());
         assert!(
             handle.inner.waiting().is_empty(),
             "the dropped call took its mailbox"
         );
-        assert!(poll_once(handle.read(Seq(0), 1)).is_pending());
+        assert!(poll_once(handle.members()).is_pending());
         assert_eq!(sent(&handle), ["node-1", "node-2"]);
     }
 
     #[test]
     fn a_call_in_flight_does_not_move_the_other_calls() {
         let (handle, _receiver) = handle(false);
-        let mut call = Box::pin(handle.read(Seq(0), 1));
+        let mut call = Box::pin(handle.members());
         assert!(
             call.as_mut()
                 .poll(&mut Context::from_waker(Waker::noop()))
@@ -1269,12 +1457,12 @@ mod tests {
         );
         // While the call waits at node 1, a second call starts there too:
         // the first call moved nothing yet.
-        assert!(poll_once(handle.read(Seq(0), 1)).is_pending());
+        assert!(poll_once(handle.members()).is_pending());
         // Another call heard that node 3 leads; the first call then ends
         // with no answer, and leaves that knowledge in place.
         *handle.inner.first_mut() = Some(NodeId(3));
         drop(call);
-        assert!(poll_once(handle.read(Seq(0), 1)).is_pending());
+        assert!(poll_once(handle.members()).is_pending());
         assert_eq!(sent(&handle), ["node-1", "node-1", "node-3"]);
     }
 
@@ -1298,7 +1486,7 @@ mod tests {
         *handle.inner.network.answers.lock().unwrap() = Some(Arc::clone(&handle.inner));
         *handle.inner.first_mut() = Some(NodeId(1));
         for _ in 0..2 {
-            let answer = poll_once(handle.read(Seq(0), 1));
+            let answer = poll_once(handle.members());
             assert!(matches!(answer, Poll::Ready(Err(CallError::Unknown))));
         }
         let sent: Vec<String> = handle
@@ -1637,5 +1825,209 @@ mod tests {
     fn a_node_outside_the_journal_gives_the_first_node() {
         let nodes = [NodeId(1), NodeId(2), NodeId(3)];
         assert_eq!(after(&nodes, NodeId(9)), NodeId(1));
+    }
+
+    /// The nodes that the packets of a handle went to, in order, with each
+    /// run of one node once.
+    fn visited(handle: &Handle<Path, Ticking>) -> Vec<String> {
+        let mut nodes: Vec<String> = Vec::new();
+        for (to, _) in handle.inner.network.sent.lock().unwrap().iter() {
+            if nodes.last() != Some(&to.0) {
+                nodes.push(to.0.clone());
+            }
+        }
+        nodes
+    }
+
+    /// The node of an address of [`path`].
+    fn node_of(to: &Address) -> NodeId {
+        NodeId(to.0["node-".len()..].parse().expect("a node address"))
+    }
+
+    /// The view that [`play`] answers a page with.
+    const PLAYED: JournalView = JournalView {
+        leader: None,
+        next_seq: Seq(3),
+        first_seq: Seq(0),
+    };
+
+    /// Three nodes that answer a handle's reader at once: a basis of the
+    /// three under a majority, a watermark one slot above the node's id, and
+    /// a page of one record at the maximum. A node in `not_holding` answers
+    /// `NotServed` to the read.
+    fn play(to: &Address, packet: &Packet, not_holding: &[NodeId]) -> Option<Packet> {
+        let Packet::Read { message, pages, .. } = packet else {
+            return None;
+        };
+        let from = node_of(to);
+        let back = match message {
+            Message::Read {
+                ctxs,
+                at: ReadAt::Basis,
+                ..
+            } => Message::ReadRefused {
+                from,
+                ctxs: ctxs.clone(),
+                config: AcceptorConfig::new(
+                    vec![NodeId(1), NodeId(2), NodeId(3)],
+                    QuorumSystem::Majority,
+                ),
+                since: Ballot::zero(),
+                fence: None,
+            },
+            Message::PreRead { ctx, .. } => Message::PreReadAck {
+                from,
+                ctx: *ctx,
+                // Each node voted one slot higher than the one before it.
+                watermark: Some(Slot(from.0 + 1)),
+                config_since: None,
+            },
+            Message::Read {
+                ctxs,
+                at: ReadAt::Linearizable { index, .. },
+                ..
+            } => {
+                // Nodes 1 and 2 answered first: a majority, and the
+                // maximum of their watermarks.
+                assert_eq!(*index, Some(Slot(3)), "the maximum watermark");
+                assert_eq!(pages.len(), 1, "the page goes with the read");
+                let answer = if not_holding.contains(&from) {
+                    ClientAnswer::NotServed
+                } else {
+                    ClientAnswer::Records {
+                        from: pages[0].from,
+                        records: vec![Value::from(vec![7_u8])],
+                        view: PLAYED,
+                    }
+                };
+                return Some(Packet::Answer {
+                    id: ctxs[0],
+                    answer,
+                });
+            }
+            _ => return None,
+        };
+        Some(Packet::Peer {
+            from,
+            message: back,
+        })
+    }
+
+    /// The handle is the reader (Compartmentalized Paxos §3.4): it asks a
+    /// node for its basis, asks a row of the basis for its watermarks, and
+    /// sends the read to the node at the maximum, with the page it asks.
+    /// The node answers the page under the read's token.
+    #[test]
+    fn a_read_asks_a_basis_then_a_row_then_reads_at_the_maximum() {
+        let view = PLAYED;
+        let handle = path(0, Box::new(|to, packet| play(to, packet, &[])));
+        let answer = poll_once(handle.read(Seq(2), 5));
+        assert_eq!(
+            answer,
+            Poll::Ready(Ok(Page {
+                from: Seq(2),
+                records: vec![Value::from(vec![7_u8])],
+                view,
+            }))
+        );
+        let kinds: Vec<&str> = handle
+            .inner
+            .network
+            .sent
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(_, packet)| match packet {
+                Packet::Read {
+                    message:
+                        Message::Read {
+                            at: ReadAt::Basis, ..
+                        },
+                    ..
+                } => "basis",
+                Packet::Read {
+                    message: Message::PreRead { .. },
+                    ..
+                } => "pre-read",
+                Packet::Read {
+                    message: Message::Read { .. },
+                    ..
+                } => "read",
+                _ => "other",
+            })
+            .collect();
+        assert_eq!(kinds, ["basis", "pre-read", "pre-read", "pre-read", "read"]);
+        assert!(handle.inner.pages().is_empty(), "no page is left");
+        assert!(handle.inner.waiting().is_empty(), "no mailbox is left");
+        close(&handle);
+    }
+
+    /// A node whose log no longer holds the records answers `NotServed`:
+    /// the handle reads again at the next node, which serves the page, and
+    /// the next call starts there.
+    #[test]
+    fn a_read_not_served_reads_again_at_the_next_node() {
+        let handle = path(0, Box::new(|to, packet| play(to, packet, &[NodeId(1)])));
+        let answer = poll_once(handle.read(Seq(2), 5));
+        assert_eq!(
+            answer,
+            Poll::Ready(Ok(Page {
+                from: Seq(2),
+                records: vec![Value::from(vec![7_u8])],
+                view: PLAYED,
+            }))
+        );
+        let reads: Vec<String> = handle
+            .inner
+            .network
+            .sent
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, packet)| {
+                matches!(
+                    packet,
+                    Packet::Read {
+                        message: Message::Read {
+                            at: ReadAt::Linearizable { .. },
+                            ..
+                        },
+                        ..
+                    }
+                )
+            })
+            .map(|(to, _)| to.0.clone())
+            .collect();
+        assert_eq!(reads, ["node-1", "node-2"]);
+        assert_eq!(handle.inner.first(), Some(NodeId(2)));
+        assert!(handle.inner.pages().is_empty(), "no page is left");
+        close(&handle);
+    }
+
+    /// A read with no page within one read window reads again at the next
+    /// node, under a new token, until the call timeout.
+    #[test]
+    fn a_read_with_no_page_moves_on_each_read_window() {
+        let handle = path(0, Box::new(|_, _| None));
+        let answer = poll_once(handle.read(Seq(0), 1));
+        assert_eq!(answer, Poll::Ready(Err(CallError::Unknown)));
+        assert_eq!(visited(&handle), ["node-1", "node-2", "node-3"]);
+        let tokens: BTreeSet<u64> = handle
+            .inner
+            .network
+            .sent
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|(_, packet)| match packet {
+                Packet::Read { pages, .. } => pages.first().map(|page| page.ctx),
+                _ => None,
+            })
+            .collect();
+        assert!(tokens.is_empty(), "no basis came: no read left the handle");
+        assert!(handle.inner.pages().is_empty(), "no page is left");
+        // The next read starts past the last silent node.
+        assert_eq!(handle.inner.first(), Some(NodeId(1)));
+        close(&handle);
     }
 }

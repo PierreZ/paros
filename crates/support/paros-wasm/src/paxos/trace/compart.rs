@@ -17,7 +17,7 @@ use paros_consensus::contract::{Audience, MemStorage, ResultBatch};
 use paros_consensus::journal::{
     ClientId, Command, Entry, JournalId, Op, Outcome, Request, RequestId, Seq, WriterMode,
 };
-use paros_consensus::membership::{ProxyId, QuorumSystem, ReplicaId, UnbatcherId};
+use paros_consensus::membership::{ProxyId, QuorumSystem, ReaderId, ReplicaId, UnbatcherId};
 use paros_consensus::node::{Delegation, ProposeResult};
 use paros_consensus::reader::Reader;
 use paros_consensus::replica::{Committed, replies_of};
@@ -326,6 +326,8 @@ impl Run {
                         to.push(Who::Proxy(proxy.0));
                     }
                     to.extend(audience.resolve(&pool, NodeId(id)).into_iter().map(Who::of));
+                    // A reader sits beside its replica, at its address.
+                    to.extend(audience.reader().map(|r| Who::of(NodeId(r.0))));
                     sent.push((audience.clone(), message.clone(), to));
                 }
                 ready.advance();
@@ -359,8 +361,13 @@ impl Run {
                 let served: Vec<Option<Slot>> =
                     ready.read_states().iter().map(|read| read.index).collect();
                 for (audience, message) in ready.messages() {
-                    if let Audience::Node(to) = audience {
-                        out.push((vec![Who::of(*to)], message.clone()));
+                    match audience {
+                        Audience::Node(to) => out.push((vec![Who::of(*to)], message.clone())),
+                        // A reader sits beside its replica, at its address.
+                        Audience::Reader(r) => {
+                            out.push((vec![Who::of(NodeId(r.0))], message.clone()));
+                        }
+                        _ => {}
                     }
                 }
                 ready.advance();
@@ -395,7 +402,10 @@ impl Run {
         let index = usize::try_from(rank).expect("a small rank");
         let at = NodeId(REPLICA_BASE + rank);
         let basis = self.replicas[index].read_basis();
-        let reader = self.readers.entry(at).or_insert_with(|| Reader::new(at, 1));
+        let reader = self
+            .readers
+            .entry(at)
+            .or_insert_with(|| Reader::new(ReaderId(at.0), 1));
         if let Some(basis) = basis {
             reader.learn_basis(basis);
         }

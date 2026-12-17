@@ -191,7 +191,8 @@ Test only: `publish = false`, never a dependency of another crate.
     leader misses every message that would depose it (`deafens`) but hears each `Commit` (a
     `Commit` above its ballot ends its leadership).
   - `cluster/readers.rs` → the client readers (#1790): one `Reader` beside each node and
-    replica, at its address, that never crashes. `Action::Read` picks a live host, learns its
+    replica, named `ReaderId(host)`, that never crashes; `route` sends an answer to
+    `Audience::Reader` to its host's address. `Action::Read` picks a live host, learns its
     read basis, and reads (one in four a sequential read at the highest index answered so far)
     with the `Read` sent to the host or, one in four, to any node or replica, so that a replica
     on a newer basis refuses it (`reach::READ_REFUSED`). A reader's round carries one to four

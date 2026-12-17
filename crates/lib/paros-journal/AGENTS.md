@@ -47,9 +47,10 @@ data; both do nothing outside a simulation. With the `assertions` feature
   (a lost `host` makes `shard!` name addresses that a simulation does not
   know, and it protects nothing).
 - `src/wire.rs` → `Packet` (the calls between tasks, the feedback to a
-  controller, and the request path: `Submit`, `Propose`, `NotLeader`,
-  `Results`, `Reply`), `Feedback`, `ClientCall` (a read and the operator
-  calls), `ClientAnswer`,
+  controller, the request path: `Submit`, `Propose`, `NotLeader`,
+  `Results`, `Reply`, and the reads of a handle's reader: `Read` with a
+  `PageAsk` per read, answered in `Peer` and `Answer`), `Feedback`,
+  `ClientCall` (the operator calls), `ClientAnswer`,
   and for the operator `Members` (with the matchmaker set in force),
   `ChangeRefusal`, `RetireWait`.
 - `src/shard.rs` → the shards of a journal, each with the rule
@@ -142,8 +143,13 @@ data; both do nothing outside a simulation. With the `assertions` feature
   in flight, ids that count up), sends the request to a batcher drawn at
   random or to the node it believes leads, and sends the same request
   again after `resend` with no reply; it answers `Unknown` only at the
-  call timeout. A read or an operator call that got no answer is
-  `Unknown` and is never sent again by the handle. `reconfigure` is a compare-and-set on the `since` of
+  call timeout. A read runs the core `Reader` in the handle (named by a
+  `ReaderId` drawn at random, ticked by the clock, once per journal tick, at the start of each try
+  and while a read waits): a node keeps the address of each reader that asked it and the
+  page of each held read, and answers the page under the read's token;
+  with no page within one read window the handle reads again at the
+  next node. An operator call that got no answer is `Unknown` and is
+  never sent again by the handle. `reconfigure` is a compare-and-set on the `since` of
   the configuration in force; `retire` goes to the node itself, which
   retires on the floor that a leader's beat carried (`may_retire_heard`),
   and `run_node` then returns `Ok(())`. `Written` and `Page` come from

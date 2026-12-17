@@ -194,26 +194,47 @@ fn drain_writes(n: &mut ColocatedNode) -> Vec<WriteOp> {
 }
 
 /// [`drain`], also reading `extra` off the batch before it is cleared.
+/// The batch answers no reader ([`drain_all`] reads those).
 fn drain_with<'n, T>(
     n: &'n mut ColocatedNode,
     extra: impl FnOnce(&Ready<'n>) -> T,
 ) -> (Vec<(NodeId, Message)>, T) {
+    let (msgs, answers, extra) = drain_all(n, extra);
+    assert!(answers.is_empty(), "no reader is answered: {answers:?}");
+    (msgs, extra)
+}
+
+/// One batch of `n`, after it is advanced: what goes to nodes, what goes
+/// to readers, and `extra` read off the batch.
+#[expect(clippy::type_complexity, reason = "a test helper's three outputs")]
+fn drain_all<'n, T>(
+    n: &'n mut ColocatedNode,
+    extra: impl FnOnce(&Ready<'n>) -> T,
+) -> (
+    Vec<(NodeId, Message)>,
+    Vec<(crate::membership::ReaderId, Message)>,
+    T,
+) {
     let pool: Vec<NodeId> = n.config().pool().to_vec();
     let me = n.config().id;
     let ready = n.ready();
-    let msgs: Vec<(NodeId, Message)> = ready
-        .messages()
-        .iter()
-        .flat_map(|(audience, msg)| {
+    let mut msgs = Vec::new();
+    let mut answers = Vec::new();
+    for (audience, msg) in ready.messages() {
+        if let Some(reader) = audience.reader() {
+            answers.push((reader, msg.clone()));
+            continue;
+        }
+        msgs.extend(
             audience
                 .resolve(&pool, me)
                 .into_iter()
-                .map(move |to| (to, msg.clone()))
-        })
-        .collect();
+                .map(|to| (to, msg.clone())),
+        );
+    }
     let extra = extra(&ready);
     ready.advance();
-    (msgs, extra)
+    (msgs, answers, extra)
 }
 
 /// The chosen client value at `slot` on this node, if any (a control command has

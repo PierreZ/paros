@@ -4,7 +4,11 @@
 use super::*;
 use crate::contract::limits::READ_BATCH;
 use crate::contract::message::ReadAt;
+use crate::membership::ReaderId;
 use crate::reader::Reader;
+
+/// The reader the tests read as: a client, outside every pool.
+const READER: ReaderId = ReaderId(7);
 
 /// A grid cluster led by node 0 with slots `0..=2` chosen everywhere.
 fn grid_with_three_chosen() -> Vec<ColocatedNode> {
@@ -18,6 +22,30 @@ fn grid_with_three_chosen() -> Vec<ColocatedNode> {
         assert_eq!(n.hard_state().chosen_index, Some(Slot(2)));
     }
     nodes
+}
+
+/// One batch of `n`, after it is advanced: what goes to nodes, the answers
+/// to readers, and the reads served.
+#[expect(clippy::type_complexity, reason = "a test helper's three lists")]
+fn drain_reads(
+    n: &mut ColocatedNode,
+) -> (
+    Vec<(NodeId, Message)>,
+    Vec<(ReaderId, Message)>,
+    Vec<ReadState>,
+) {
+    drain_all(n, |ready| ready.read_states().to_vec())
+}
+
+/// The answers one batch of `n` sends to readers, after it is advanced.
+/// The batch sends no node anything.
+fn answers(n: &mut ColocatedNode) -> Vec<(ReaderId, Message)> {
+    let (to_nodes, to_readers, _) = drain_reads(n);
+    assert!(
+        to_nodes.is_empty(),
+        "no node is sent anything: {to_nodes:?}"
+    );
+    to_readers
 }
 
 /// Deliver what `reader` sends, by hand, until it is quiet: a `PreRead` to
@@ -42,9 +70,9 @@ fn run_reader(
             }
             let n = node_at(nodes, to);
             n.step(m);
-            let (out, reads) = drain_with(n, |ready| ready.read_states().to_vec());
+            let (_, answers, reads) = drain_reads(n);
             served.extend(reads);
-            for (dest, answer) in out {
+            for (dest, answer) in answers {
                 if dest != reader.id() {
                     continue;
                 }
@@ -61,9 +89,9 @@ fn run_reader(
     }
 }
 
-/// A reader at the address of node `at`, with the basis of node `at`.
+/// The reader [`READER`], with the basis of node `at`.
 fn reader_at(nodes: &[ColocatedNode], at: usize) -> Reader {
-    let mut reader = Reader::new(nodes[at].config().id, 1);
+    let mut reader = Reader::new(READER, 1);
     if let Some(basis) = nodes[at].read_basis() {
         reader.learn_basis(basis);
     }
@@ -87,7 +115,7 @@ fn a_read_completes_on_a_row_that_is_not_a_column() {
     assert_eq!(
         served,
         vec![ReadState {
-            reader: NodeId(4),
+            reader: READER,
             ctx: 1,
             index: Some(Slot(2)),
         }],
@@ -142,7 +170,7 @@ fn a_read_waits_for_the_replica_to_cover_the_index() {
     assert_eq!(
         nodes[replica].held_reads().pending(),
         vec![ReadState {
-            reader: replica_id,
+            reader: READER,
             ctx: 3,
             index: Some(Slot(3)),
         }],
@@ -165,7 +193,7 @@ fn a_read_waits_for_the_replica_to_cover_the_index() {
     assert_eq!(
         served,
         vec![ReadState {
-            reader: replica_id,
+            reader: READER,
             ctx: 3,
             index: Some(Slot(3)),
         }]
@@ -177,9 +205,8 @@ fn a_read_waits_for_the_replica_to_cover_the_index() {
 #[test]
 fn a_held_read_survives_a_role_change_and_expires_by_ttl() {
     let mut nodes = grid_with_three_chosen();
-    let me = nodes[0].config().id;
     nodes[0].step(Message::Read {
-        reply_to: me,
+        reply_to: READER,
         ctxs: vec![4],
         at: ReadAt::AtLeast(Some(Slot(9))),
     });
@@ -219,7 +246,7 @@ fn a_read_on_a_plain_cluster_completes_on_a_majority() {
     assert_eq!(
         served,
         vec![ReadState {
-            reader: NodeId(1),
+            reader: READER,
             ctx: 5,
             index: Some(Slot(2)),
         }]
@@ -232,7 +259,7 @@ fn a_read_on_a_plain_cluster_completes_on_a_majority() {
 #[test]
 fn a_sequential_read_waits_for_its_index_and_an_eventual_read_does_not() {
     let mut nodes = cluster_with_three_chosen();
-    let mut reader = Reader::new(NodeId(2), 1);
+    let mut reader = Reader::new(READER, 1);
     reader.read_at_least(1, NodeId(2), None);
     reader.read_at_least(2, NodeId(2), Some(Slot(2)));
     reader.read_at_least(3, NodeId(2), Some(Slot(3)));
@@ -254,26 +281,26 @@ fn a_node_refuses_a_read_on_an_older_basis() {
     let c6 = cfg(&[0, 1, 3]);
     let mut n = deployed_node(3, &[0, 1, 2, 3], &[0, 1, 2, 3], 1);
     n.step(Message::Read {
-        reply_to: NodeId(0),
+        reply_to: READER,
         ctxs: vec![],
         at: ReadAt::Basis,
     });
-    assert!(drain(&mut n).is_empty(), "no basis, no answer");
+    assert!(answers(&mut n).is_empty(), "no basis, no answer");
     n.step(beat(0, ballot(6, 0)).config(c6.clone()).fence(Slot(2)));
     let _ = drain(&mut n);
     n.step(Message::Read {
-        reply_to: NodeId(0),
+        reply_to: READER,
         ctxs: vec![1, 2],
         at: ReadAt::Linearizable {
             index: None,
             since: ballot(5, 0),
         },
     });
-    let sent = drain(&mut n);
+    let sent = answers(&mut n);
     assert_eq!(
         sent,
         vec![(
-            NodeId(0),
+            READER,
             Message::ReadRefused {
                 from: NodeId(3),
                 ctxs: vec![1, 2],
@@ -288,34 +315,29 @@ fn a_node_refuses_a_read_on_an_older_basis() {
         "a refused read is not held"
     );
     n.step(Message::Read {
-        reply_to: NodeId(0),
+        reply_to: READER,
         ctxs: vec![3],
         at: ReadAt::Linearizable {
             index: Some(Slot(7)),
             since: ballot(6, 0),
         },
     });
-    assert!(drain(&mut n).is_empty(), "nothing is left");
+    assert!(answers(&mut n).is_empty(), "nothing is left");
     assert_eq!(
         n.held_reads().pending().len(),
         1,
         "a read on the node's basis waits"
     );
-    // An answer to an arbitrary id, and an oversized batch, are dropped.
+    // An oversized batch is dropped.
     n.step(Message::Read {
-        reply_to: NodeId(9),
-        ctxs: vec![4],
-        at: ReadAt::AtLeast(Some(Slot(99))),
-    });
-    n.step(Message::Read {
-        reply_to: NodeId(0),
+        reply_to: READER,
         ctxs: (0..=READ_BATCH as u64).collect(),
         at: ReadAt::AtLeast(Some(Slot(99))),
     });
-    assert!(drain(&mut n).is_empty(), "nothing is left");
+    assert!(answers(&mut n).is_empty(), "nothing is left");
     assert_eq!(n.held_reads().pending().len(), 1);
     n.step(Message::Read {
-        reply_to: NodeId(0),
+        reply_to: READER,
         ctxs: (0..READ_BATCH as u64).collect(),
         at: ReadAt::AtLeast(Some(Slot(99))),
     });
@@ -335,7 +357,7 @@ fn a_leader_fills_its_frontier_to_a_held_read() {
     let mut nodes = cluster_with_three_chosen();
     for at in [1_usize, 0] {
         nodes[at].step(Message::Read {
-            reply_to: NodeId(2),
+            reply_to: READER,
             ctxs: vec![9],
             at: ReadAt::Linearizable {
                 index: Some(Slot(5)),
@@ -385,7 +407,7 @@ fn a_far_index_is_filled_one_page_a_tick() {
     let _ = drain(&mut nodes[0]);
     let frontier = nodes[0].proposer().next_slot();
     nodes[0].step(Message::Read {
-        reply_to: NodeId(2),
+        reply_to: READER,
         ctxs: vec![9],
         at: ReadAt::Linearizable {
             index: Some(Slot(frontier.0 + 5)),
@@ -492,10 +514,10 @@ fn a_rebooted_acceptor_answers_a_pre_read_with_its_promise() {
     let mut n = ColocatedNode::new(&storage, Limits::DEFAULT);
     assert_eq!(n.belief_source(), BeliefSource::Bootstrap);
     n.step(Message::PreRead {
-        reply_to: NodeId(0),
+        reply_to: READER,
         ctx: 7,
     });
-    let fences: Vec<_> = drain(&mut n)
+    let fences: Vec<_> = answers(&mut n)
         .into_iter()
         .filter_map(|(to, m)| match m {
             Message::PreReadAck {
@@ -508,7 +530,7 @@ fn a_rebooted_acceptor_answers_a_pre_read_with_its_promise() {
         .collect();
     assert_eq!(
         fences,
-        vec![(NodeId(0), Some(promised))],
+        vec![(READER, Some(promised))],
         "the answer carries the durable promise"
     );
 }
@@ -772,7 +794,7 @@ fn an_orphan_vote_rides_the_beat_ack_and_the_leader_fills_it() {
     assert_eq!(
         served,
         vec![ReadState {
-            reader: NodeId(0),
+            reader: READER,
             ctx: 7,
             index: Some(Slot(3)),
         }],
@@ -789,7 +811,7 @@ fn a_sequential_read_past_the_frontier_fills_nothing() {
     let _ = drain(&mut nodes[0]);
     let frontier = nodes[0].proposer().next_slot();
     nodes[0].step(Message::Read {
-        reply_to: NodeId(2),
+        reply_to: READER,
         ctxs: vec![9],
         at: ReadAt::AtLeast(Some(Slot(frontier.0 + 5))),
     });

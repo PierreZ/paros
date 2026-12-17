@@ -63,8 +63,13 @@ impl ReplicaReady<'_> {
                 },
                 "a replica sends only its own catch-up, its report and read refusals"
             );
+            // A read refusal goes to its reader, everything else to a node.
             assert!(
-                matches!(audience, Audience::Node(_)),
+                if matches!(message, Message::ReadRefused { .. }) {
+                    matches!(audience, Audience::Reader(_))
+                } else {
+                    matches!(audience, Audience::Node(_))
+                },
                 "a replica's message goes to one party"
             );
             if matches!(message, Message::CatchUpRequest { .. }) {

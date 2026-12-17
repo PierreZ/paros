@@ -9,8 +9,10 @@
 //!   [`Packet::FromMatchmaker`]. A node sends the first two; a journal
 //!   controller, the one owner of the matchmaker set, runs the handover
 //!   and sends the third;
-//! - the read of a handle, [`ClientCall::Read`] in [`Packet::Call`],
-//!   answered by [`Packet::Answer`];
+//! - the read of a handle (Compartmentalized Paxos §3.4): the reader of
+//!   the handle sends its `PreRead`s and `Read`s in [`Packet::Read`], the
+//!   nodes answer the reader in [`Packet::Peer`], and the node that serves
+//!   a read answers its page in [`Packet::Answer`];
 //! - the calls of an operator that changes the members, [`ClientCall`]
 //!   too: read the members, reconfigure, retire, and, to a journal
 //!   controller, hand the matchmakers over; and the act of a controller
@@ -47,7 +49,8 @@ use crate::config::Address;
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Packet {
-    /// Call 1: a message from node `from` to a node.
+    /// Call 1: a message from node `from` to a node, or to the reader of a
+    /// handle.
     Peer {
         /// The sender.
         from: NodeId,
@@ -59,7 +62,20 @@ pub enum Packet {
     ToMatchmaker(ToMatchmaker),
     /// The answer of a matchmaker to a node.
     FromMatchmaker(FromMatchmaker),
-    /// A read of a handle, or a call of an operator or a controller.
+    /// A `PreRead` or a `Read` of the reader of a handle
+    /// (Compartmentalized Paxos §3.4). The node answers the reader at
+    /// `reply_to` with [`Packet::Peer`], and answers a served read with the
+    /// page it asks in [`Packet::Answer`], under the read's token.
+    Read {
+        /// Where the answers go: the handle.
+        reply_to: Address,
+        /// The `PreRead` or the `Read`.
+        message: Message,
+        /// For a `Read`, the page that each of its reads asks for, at most
+        /// `READ_BATCH` of them.
+        pages: Vec<PageAsk>,
+    },
+    /// A call of an operator or a controller.
     Call {
         /// Where the answer goes.
         reply_to: Address,
@@ -68,9 +84,9 @@ pub enum Packet {
         /// The call.
         call: ClientCall,
     },
-    /// The answer to a call of a handle.
+    /// The answer to a call of a handle, or the page of a read it served.
     Answer {
-        /// The id of the call.
+        /// The id of the call, or the token of the read.
         id: u64,
         /// The answer.
         answer: ClientAnswer,
@@ -129,18 +145,24 @@ pub enum Feedback {
     Matchmaker(MatchmakerFeedback),
 }
 
-/// The calls of a handle that are not requests: a read, and the calls of
-/// an operator or a controller.
+/// The page that one read of a handle asks for: at most `max` records from
+/// `from`, at the read's linearizable point.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct PageAsk {
+    /// The token of the read, as its `Read` names it.
+    pub ctx: u64,
+    /// The first position to read.
+    pub from: Seq,
+    /// The most records to return.
+    pub max: usize,
+}
+
+/// The calls of a handle that are not requests or reads: the calls of an
+/// operator or a controller.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum ClientCall {
-    /// Read at most `max` records from `from`.
-    Read {
-        /// The first position to read.
-        from: Seq,
-        /// The most records to return.
-        max: usize,
-    },
     /// An operator call: the configuration in force, as the leader knows
     /// it.
     Members,
@@ -288,9 +310,8 @@ pub enum ClientAnswer {
     /// This node does not lead: the call was not proposed. The hint names
     /// the node that leads, if this node knows one.
     NotLeader(Option<NodeId>),
-    /// This node cannot serve the call now (a read with no won leadership
-    /// known yet, or records that this node does not hold): nothing
-    /// happened. Ask again, here or elsewhere.
+    /// This node served the read, but its log no longer holds the records
+    /// it asks for: nothing happened. Read again at another node.
     NotServed,
     /// The configuration in force.
     Members(Members),

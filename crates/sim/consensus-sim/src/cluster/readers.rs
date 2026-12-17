@@ -8,14 +8,27 @@
 //! holds the read serves it once it executed the index.
 //!
 //! A reader is a client process: a crash of its host does not end it. The
-//! answers to its address reach it whether the host is up or not.
+//! answers to its address reach it whether the host is up or not. The
+//! reader beside host `h` is named `ReaderId(h)`, and the deployment map
+//! routes its answers to the host's address ([`host_of`]).
 
 use moonpool_walk::{Cx, sometimes};
+use paros_consensus::membership::ReaderId;
 use paros_consensus::quorum_read::{ReadBasis, ReadOpen, ReadState};
 use paros_consensus::reader::Reader;
 use paros_consensus::{Ballot, Message, NodeId, Slot};
 
 use super::{Cluster, ClusterEvent, Envelope, Mutant, Party, Steer, Wire, reach};
+
+/// The name of the reader beside the host `host`.
+fn reader_at(host: NodeId) -> ReaderId {
+    ReaderId(host.0)
+}
+
+/// The host the reader `reader` sits beside.
+pub(super) fn host_of(reader: ReaderId) -> NodeId {
+    NodeId(reader.0)
+}
 
 /// A round a reader opened: its number, its reads, and its basis.
 type Opened = (u64, Vec<u64>, (Ballot, Option<Slot>));
@@ -80,7 +93,7 @@ impl Cluster {
         let reader = self
             .readers
             .entry(host)
-            .or_insert_with(|| Reader::new(host, flush_reads));
+            .or_insert_with(|| Reader::new(reader_at(host), flush_reads));
         if let Some(basis) = basis {
             reader.learn_basis(basis);
         }
@@ -255,9 +268,9 @@ impl Cluster {
         cx: &mut Cx<'_, Self>,
     ) {
         for state in states {
-            if let Some(event) = self
-                .tracer
-                .read_serve(at, state.reader, state.ctx, state.index)
+            if let Some(event) =
+                self.tracer
+                    .read_serve(at, host_of(state.reader), state.ctx, state.index)
             {
                 cx.record(event);
             }

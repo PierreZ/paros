@@ -119,6 +119,17 @@ impl ReplicaId {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct UnbatcherId(pub u64);
 
+/// Stable identity of a **reader** (Compartmentalized Paxos §3.4): the
+/// client side of a read ([`crate::reader::Reader`]). A reader sits beside
+/// its clients, outside the pool, so it has its own namespace, as a proxy
+/// leader has: the `PreRead` and `Read` it sends name it, and the driver
+/// turns it into an address, as it does a [`ProxyId`]. A reader chooses
+/// its own id (a journal handle draws it at random), so two readers with
+/// one id get each other's answers: a driver keeps the ids apart.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct ReaderId(pub u64);
+
 impl Fingerprint for Vec<MatchmakerId> {
     /// The identity a matchmaker set carries through Phase 2: an FNV-1a fold
     /// over the members, in their sorted order. The value a decree chooses is

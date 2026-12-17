@@ -1,7 +1,7 @@
 use super::*;
-use crate::membership::{AcceptorConfig, QuorumSystem};
+use crate::membership::{AcceptorConfig, QuorumSystem, ReaderId};
 
-const ME: NodeId = NodeId(100);
+const ME: ReaderId = ReaderId(100);
 const REPLICA: NodeId = NodeId(50);
 
 fn ballot(round: u64) -> Ballot {
@@ -277,7 +277,7 @@ fn reads_expire_and_tokens_are_checked() {
     assert_eq!(reader.counters().expired, 2);
     // Messages not for a reader change nothing.
     reader.step(Message::PreRead {
-        reply_to: NodeId(1),
+        reply_to: ReaderId(1),
         ctx: 0,
     });
     assert!(reader.rounds().is_empty());

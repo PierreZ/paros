@@ -173,9 +173,11 @@ impl World {
                 .messages()
                 .iter()
                 .flat_map(|(audience, message)| {
+                    // A reader sits beside its node, at its address.
                     audience
                         .resolve(pool, id)
                         .into_iter()
+                        .chain(audience.reader().map(|r| NodeId(r.0)))
                         .map(move |to| (to, message.clone()))
                 })
                 .collect(),

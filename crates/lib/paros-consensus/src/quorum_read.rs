@@ -81,8 +81,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::membership::{AcceptorConfig, QuorumSystem};
-use crate::types::{Ballot, NodeId, Slot};
+use crate::membership::{AcceptorConfig, QuorumSystem, ReaderId};
+use crate::types::{Ballot, Slot};
 
 /// The **read basis** (#260): the configuration a quorum read is judged
 /// over, the ballot it is bound to, and the fence of the leadership that
@@ -518,7 +518,7 @@ impl HeldReads {
     /// fails: a programmer error, never an operating condition.
     pub(crate) fn hold(
         &mut self,
-        reader: NodeId,
+        reader: ReaderId,
         ctxs: &[u64],
         index: Option<Slot>,
         linearizable: bool,
@@ -631,7 +631,7 @@ impl HeldReads {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ReadState {
     /// The reader that asked.
-    pub reader: NodeId,
+    pub reader: ReaderId,
     /// The reader's correlation token.
     pub ctx: u64,
     /// The read index (`None` = empty prefix). The replica's chosen index
