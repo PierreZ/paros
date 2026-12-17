@@ -91,7 +91,9 @@ use paros_consensus::membership::{MatchmakerGeneration, MatchmakerId};
 use paros_consensus::{NodeId, Value};
 use paros_journal::config::{Address, JournalConfig};
 use paros_journal::handle::{CallError, Handle};
-use paros_journal::task::{Policy, TaskError, run_controller, run_matchmaker, run_node};
+use paros_journal::task::{
+    Policy, TaskError, run_batcher, run_controller, run_matchmaker, run_node, run_unbatcher,
+};
 use paros_journal::wire::{ChangeRefusal, ClientCall, Packet, RetireWait};
 use paros_journal_moonpool::{JournalRpc, MoonpoolClock, MoonpoolRandom, RpcNetwork, storage};
 
@@ -131,6 +133,18 @@ const SPARE_MATCHMAKER: &str = "spare matchmaker";
 
 /// The role of a journal controller task.
 const CONTROLLER: &str = "controller";
+
+/// The role of a batcher task (Compartmentalized Paxos §4.1).
+const BATCHER: &str = "batcher";
+
+/// The role of an unbatcher task (§4.2).
+const UNBATCHER: &str = "unbatcher";
+
+/// The most batchers, and the most unbatchers, that a seed draws. A seed
+/// draws each count from zero: a journal with none sends the requests of
+/// its handle to the node it believes leads, and the replies from the
+/// leader.
+const MOST_BATCHERS: usize = 2;
 
 /// The thresholds of the controllers on half of the seeds: a feedback is
 /// fresh for two seconds of beats, a member is silent after two windows of
@@ -580,6 +594,17 @@ async fn controller<N: paros_journal::ports::Network>(
     }
 }
 
+/// The index of the batcher or unbatcher `task` in the configuration of
+/// the journal: its place among the tasks of its role.
+fn stateless_index(topology: &Topology, task: &Task) -> usize {
+    topology
+        .tasks
+        .iter()
+        .filter(|other| other.role == task.role)
+        .position(|other| other.id == task.id)
+        .expect("a task of the topology")
+}
+
 /// The matchmaker id of task `task`.
 fn matchmaker_id(task: TaskId) -> MatchmakerId {
     MatchmakerId(u64::from(task.0))
@@ -620,7 +645,11 @@ fn journal_config(ctx: &SimContext, topology: &Topology) -> JournalConfig {
     )
     .with_members(tasks(&[NODE]).map(|(id, _)| node_id(id)))
     .with_matchmaker_members(tasks(&[MATCHMAKER]).map(|(id, _)| matchmaker_id(id)))
-    .with_controllers(tasks(&[CONTROLLER]).map(|(id, address)| (node_id(id), address)));
+    .with_controllers(tasks(&[CONTROLLER]).map(|(id, address)| (node_id(id), address)))
+    .with_batchers(
+        tasks(&[BATCHER]).map(|(_, address)| address),
+        tasks(&[UNBATCHER]).map(|(_, address)| address),
+    );
     config.tunables.write_records = usize::try_from(limits.records).expect("a limit of a seed");
     config.tunables.write_bytes = usize::try_from(limits.bytes).expect("a limit of a seed");
     config.tunables.handover_stall_ticks =
@@ -791,11 +820,12 @@ impl Tasks for ParosJournal {
     /// and the spare nodes, which hold the data and declare it (`shard!`
     /// of the leader); the matchmakers and the spare matchmakers, whose set
     /// the journal controller declares, and which only reboot (#1770
-    /// (matchmaker faults in journal-sim)); and the journal controllers,
-    /// which hold nothing and take any fault at random. The nodes and the
-    /// matchmakers are spread: each runs on a machine of its own, as a
-    /// placement of a journal puts them, so each copy of a shard is on its
-    /// own machine. The controllers share their machines.
+    /// (matchmaker faults in journal-sim)); and the stateless tasks (the
+    /// journal controllers, the batchers and the unbatchers), which hold
+    /// nothing and take any fault at random. The nodes and the matchmakers
+    /// are spread: each runs on a machine of its own, as a placement of a
+    /// journal puts them, so each copy of a shard is on its own machine.
+    /// The stateless tasks share their machines.
     fn groups(&self) -> Vec<Group> {
         vec![
             Group {
@@ -815,8 +845,8 @@ impl Tasks for ParosJournal {
                 spread: true,
             },
             Group {
-                name: "controllers",
-                roles: &[CONTROLLER],
+                name: "stateless",
+                roles: &[CONTROLLER, BATCHER, UNBATCHER],
                 processes: 1..=2,
                 faults: GroupFaults::Random,
                 holds: Holds::Nothing,
@@ -857,11 +887,16 @@ impl Tasks for ParosJournal {
             .random_range(0..(matchmaker_processes - matchmakers).min(2) + 1);
         // Every seed runs its controllers, as a journal does.
         let controllers = ctx.random().random_range(1..3usize);
+        // Swarm: zero to two batchers and zero to two unbatchers.
+        let batchers = ctx.random().random_range(0..MOST_BATCHERS + 1);
+        let unbatchers = ctx.random().random_range(0..MOST_BATCHERS + 1);
         let mut roles = vec![NODE; nodes];
         roles.extend(vec![SPARE; spares]);
         roles.extend(vec![MATCHMAKER; matchmakers]);
         roles.extend(vec![SPARE_MATCHMAKER; spare_matchmakers]);
         roles.extend(vec![CONTROLLER; controllers]);
+        roles.extend(vec![BATCHER; batchers]);
+        roles.extend(vec![UNBATCHER; unbatchers]);
         Shape {
             roles,
             // The journal declares its own shards: its leader knows which
@@ -903,7 +938,18 @@ impl Tasks for ParosJournal {
         let blank = blank && !self.rebook_wiped;
         let (driver, network) = runtime(ctx, &config, &task.address, &task_address(task)).await?;
         let clock = MoonpoolClock(ctx.time().clone());
-        let ran = if task.role == CONTROLLER {
+        let ran = if task.role == BATCHER || task.role == UNBATCHER {
+            // A batcher and an unbatcher keep nothing: a crash of their
+            // process loses only what they hold, and the handles send their
+            // requests again.
+            let index = stateless_index(topology, task);
+            let network = RecordedNetwork::new(network, recorder.clone(), Arc::new(|| {}));
+            if task.role == BATCHER {
+                beside(driver, run_batcher(&config, index, network, clock)).await
+            } else {
+                beside(driver, run_unbatcher(&config, index, network)).await
+            }
+        } else if task.role == CONTROLLER {
             // The controller runs each handover, so a planted break of a
             // handover lives in its network.
             let network = Ordered {
@@ -1222,6 +1268,7 @@ fn refusal(error: CallError) -> Answer {
         CallError::WrongMode(at) => Answer::WrongMode(view(at)),
         CallError::TooLarge => Answer::TooLarge,
         error @ (CallError::Unexpected(_)
+        | CallError::Unfit(_)
         | CallError::ChangeRefused(_)
         | CallError::RetireWaits(_)) => {
             panic!("an answer that does not fit its call: {error:?}")

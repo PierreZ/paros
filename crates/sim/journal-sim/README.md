@@ -115,25 +115,33 @@ majorities).
 | count | `wrong mode` | a call with the unset leader uuid is refused |
 | count | `unknown` | a call with no answer is judged both ways |
 
-### The four calls, as a node answers them
+### The four calls, as a client hears them
 
 | Kind | Name | Proves |
 |---|---|---|
-| mark | `paros-journal: a node answers a write accepted` | a node acknowledges a write once its slot is chosen |
-| mark | `paros-journal: a node answers a write duplicate` | a node answers a retry with the first position |
-| mark | `paros-journal: a node answers a write refused` | the fence of the leader uuid refuses a write |
-| mark | `paros-journal: a node answers a write truncated` | a write below the first position is refused |
-| mark | `paros-journal: a node answers a set leader won` | a set leader is a compare and set that wins |
-| mark | `paros-journal: a node answers a set leader refused` | a set leader is a compare and set that loses |
-| mark | `paros-journal: a node answers a truncate applied` | a truncate is decided by Paxos |
-| mark | `paros-journal: a node answers a truncate refused` | a truncate is fenced like a write |
-| mark | `paros-journal: a node answers a call of the wrong mode` | a call of a journal of many writers is refused |
+| mark | `paros-journal: a client hears a write accepted` | a leader acknowledges a write once its slot is chosen |
+| mark | `paros-journal: a client hears a write duplicate` | a write at a taken position with its own records is answered with the first position |
+| mark | `paros-journal: a client hears a write refused` | the fence of the leader uuid refuses a write |
+| mark | `paros-journal: a client hears a write truncated` | a write below the first position is refused |
+| mark | `paros-journal: a client hears a set leader won` | a set leader is a compare and set that wins |
+| mark | `paros-journal: a client hears a set leader refused` | a set leader is a compare and set that loses |
+| mark | `paros-journal: a client hears a truncate applied` | a truncate is decided by Paxos |
+| mark | `paros-journal: a client hears a truncate refused` | a truncate is fenced like a write |
+| mark | `paros-journal: a client hears a call of the wrong mode` | a call of a journal of many writers is refused |
 | mark | `paros-journal: a node answers a read with records` | a read at its linearizable point returns a page |
 | mark | `paros-journal: a node answers a read truncated` | a read below the first position is refused |
 | mark | `paros-journal: a node answers not leader` | a node that does not lead names the leader it knows |
 | mark | `paros-journal: a node answers a read not served` | a node with no read basis does not serve a read |
-| mark | `paros-journal: a node answers a call lost` | a call whose slot another command took is lost, not applied |
 | mark | `paros-journal: a write is applied across a move` | a write proposed before a move is acknowledged after it |
+| mark | `paros-journal: a leader proposes a batch` | a leader proposes a batch of requests as one slot (§4.1) |
+| mark | `paros-journal: a node gives a batch back` | a node that does not lead gives a batch back to its sender, with a hint |
+| mark | `paros-journal: a batcher sends a batch` | a batcher sends a lane to the node it believes leads (§4.1) |
+| mark | `paros-journal: a batcher moves to the hinted leader` | a batcher follows the hint of a node that does not lead |
+| mark | `paros-journal: a batcher moves on after a client re-sent` | a batcher leaves a silent leader once a client sends a request again |
+| mark | `paros-journal: an unbatcher scatters the results of a slot` | an unbatcher sends each result of a slot to its client (§4.2) |
+| mark | `paros-journal: a client sends a request again` | a client with no reply sends the same request again, to another batcher or node |
+| mark | `journal: a client's last request is answered from the table` | a copy of a request that ran is answered from the client table, and runs no second time |
+| mark | `batcher: a held batch goes to a new leader` | a batch that a node gave back goes to the next leader |
 | mark | `journal-sim: a write is acknowledged across a move` | a client hears a write acknowledged after a move that ended while it waited |
 | mark | `journal-sim: a read is answered across a move` | a read dropped by a move is answered after it (the core drops a read whose configuration moved) |
 

@@ -309,6 +309,17 @@ pub enum Event {
         /// Its answer.
         answer: ChangeAnswer,
     },
+    /// A task sends the result of one request of the client table to its
+    /// client or to an unbatcher (Compartmentalized Paxos §3.3, §4.2). The
+    /// judge of one run per request reads it.
+    Reply {
+        /// The client of the request: a pseudonym of a handle.
+        client: u64,
+        /// The id of the request for its client.
+        request: u64,
+        /// The outcome that the result names, as text.
+        outcome: String,
+    },
     /// The next call or change falls into this input class
     /// ([`crate::inputs::CLASSES`]). No judge reads it: a campaign counts
     /// the classes, to show what the workload tried.
@@ -333,6 +344,7 @@ impl Event {
             Event::NodeReport { .. } => Some("node report"),
             Event::MatchmakerReport { .. } => Some("matchmaker report"),
             Event::SetChosen { .. } => Some("set chosen"),
+            Event::Reply { .. } => Some("reply"),
             Event::Call { .. }
             | Event::Answer { .. }
             | Event::AppendBlock { .. }

@@ -10,8 +10,9 @@
 //!   when a boot reads it back (a persist can fail after its batch is
 //!   durable), and the set whose registry a member installs.
 //! - [`RecordedNetwork`]: before a packet leaves, each promise and each
-//!   vote that it carries, and the feedback of a node or a matchmaker
-//!   ([`Report`]), when it changed.
+//!   vote that it carries, each result of a request (a reply, or the
+//!   results of a slot to an unbatcher), and the feedback of a node or a
+//!   matchmaker ([`Report`]), when it changed.
 //!
 //! The judge of votes reads the promises and the votes: a promise or a vote
 //! that leaves before it is durable turns the run red. The judge of the
@@ -267,6 +268,17 @@ impl<N> RecordedNetwork<N> {
     }
 }
 
+impl<N> RecordedNetwork<N> {
+    /// Records each result that leaves, for the judge of one run per
+    /// request.
+    fn replies(&self, replies: &[paros_consensus::contract::reply::Reply]) {
+        for reply in replies {
+            self.recorder
+                .sends_reply(reply.client.0, reply.id.0, format!("{:?}", reply.outcome));
+        }
+    }
+}
+
 /// What a task reports, as the event stream holds it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Report {
@@ -349,6 +361,8 @@ impl<N: Network> Network for RecordedNetwork<N> {
             Packet::Feedback(Feedback::Node(feedback)) => {
                 self.report(Report::Node(node_report(feedback)));
             }
+            Packet::Reply(reply) => self.replies(std::slice::from_ref(reply)),
+            Packet::Results(results) => self.replies(&results.replies),
             Packet::Feedback(Feedback::Matchmaker(feedback)) => {
                 self.report(Report::Matchmaker(matchmaker_report(feedback)));
             }
