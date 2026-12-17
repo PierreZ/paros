@@ -318,12 +318,15 @@ FirstUnheld(n) ==
   IF \A s \in Slots : Holds(n, s) THEN NS
   ELSE CHOOSE s \in Slots : ~Holds(n, s) /\ \A t \in Slots : t < s => Holds(n, t)
 
-\* Where a campaign of node n starts: the hole of its fold, or the first
-\* slot it does not hold (`open_campaign`, `Replica::fold_hole`), and at
-\* least its acceptor floor: below it, the node holds no vote to ask about.
+\* Where a campaign of node n starts: its acceptor floor, the floor point
+\* it heard (`open_campaign`). A leader reads votes, not what its replica
+\* learned (#1791 (C5 code)): below the floor the node holds no vote to ask
+\* about, and at or above it a Phase 1 quorum reports every chosen value.
+\* The control "held" starts at the first slot its replica does not hold
+\* instead, below the floor.
 From(n) ==
   LET held == IF hole[n] >= 0 THEN hole[n] ELSE FirstUnheld(n)
-  IN IF Alloc = "held" THEN held ELSE Max({held, afloor[n]})
+  IN IF Alloc = "held" THEN held ELSE afloor[n]
 
 Readable(v) == v.bal > 0 /\ v.val # Lost
 Faulty(v) == v.bal > 0 /\ v.val = Lost

@@ -351,35 +351,6 @@ impl<Id: Copy + Ord, V: Clone + PartialEq> Proposer<Id, V> {
         decisions
     }
 
-    /// A decision for `slot` arrived elsewhere (Case 1 through the commit
-    /// path rather than a straggler's `Promise`): drop it from the probe,
-    /// closing the probe — and with it its clock — when nothing stays
-    /// blocked.
-    ///
-    /// # Panics
-    ///
-    /// If an assertion on its own invariants, preconditions or postconditions
-    /// fails: a programmer error, never an operating condition.
-    pub(crate) fn probe_resolved_elsewhere(&mut self, slot: Slot) {
-        let Some(probe) = self.probe.as_mut() else {
-            return;
-        };
-        if !probe.blocked.remove(&slot) {
-            return;
-        }
-        probe.best_have.remove(&slot);
-        probe.faulty_reports.remove(&slot);
-        assert!(
-            !probe.blocked.contains(&slot),
-            "a resolved slot is no longer blocked"
-        );
-        if probe.blocked.is_empty() {
-            self.probe = None;
-        } else {
-            probe.assert_invariants();
-        }
-    }
-
     /// A trim-point jump dropped everything below `first`: a probe blocked
     /// below the boundary is resolved by the fold as well, and the probe
     /// closes when nothing stays blocked.

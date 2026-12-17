@@ -605,17 +605,17 @@ fn truncated_quorum_refuses_a_blind_candidate() {
     assert_eq!(nodes[0].acceptor().first_slot(), Slot(3));
     assert_eq!(nodes[1].acceptor().first_slot(), Slot(3));
 
-    // Node 2, blind to slot 2, campaigns: its Prepare's from_slot is 2, below the
-    // quorum's floor (3).
+    // Node 2, blind to slot 2, campaigns: its Prepare's from_slot is its
+    // floor point (0), below the quorum's floor (3).
     campaign(&mut nodes[2]);
     assert_eq!(nodes[2].role(), NodeRole::Candidate);
     let q = drain(&mut nodes[2]);
     assert!(
         q.iter().any(|(_, m)| matches!(
             m,
-            Message::Prepare { from_slot, .. } if *from_slot == Slot(2)
+            Message::Prepare { from_slot, .. } if *from_slot == Slot(0)
         )),
-        "node 2 prepares from its hole at slot 2"
+        "node 2 prepares from its floor point at slot 0"
     );
     deliver_all(&mut nodes, q);
 
@@ -697,9 +697,10 @@ fn a_candidate_that_learns_a_higher_ballot_commit_closes_its_campaign() {
         faulty: BTreeMap::new(),
         from: NodeId(1),
         ballot: b2,
-        // The fresh campaign solicits from `first_unchosen()` — slot 0 was
-        // chosen by the learned commit, so the probe starts at slot 1.
-        from_slot: Slot(1),
+        // The fresh campaign solicits from its floor point (slot 0): the
+        // leader reads votes, not what its replica learned (#1791 (C5
+        // code)), so slot 0 is asked again although it learned it chosen.
+        from_slot: Slot(0),
         accepted: reported,
         next_from_slot: None,
         won: None,

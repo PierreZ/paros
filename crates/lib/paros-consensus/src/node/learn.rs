@@ -51,8 +51,8 @@ impl ColocatedNode {
     }
 
     /// Record `(slot, entry)` as chosen: persist the learned record, hand
-    /// the fact to the replica, resolve a probe blocked on it, and
-    /// advance the contiguous chosen prefix. Idempotent.
+    /// the fact to the replica, and advance the contiguous chosen prefix.
+    /// Idempotent.
     ///
     /// **Chosen is not applied.** Two of the three callers hand this
     /// non-contiguous slots — `on_commit` takes whatever the network delivers,
@@ -145,15 +145,6 @@ impl ColocatedNode {
             .learn(slot, ballot, command, &mut self.pending_writes);
         self.replica.learn(&self.learned, slot, command);
         self.close_chosen_round(slot, ballot, command);
-        // A decision at a probe-blocked slot resolves it (Case 1 arriving
-        // through the commit path rather than a straggler's Promise).
-        self.proposer.probe_resolved_elsewhere(slot);
-        assert!(
-            self.proposer
-                .probe()
-                .is_none_or(|p| !p.blocked().contains(&slot)),
-            "a slot learned chosen leaves the repair probe"
-        );
         assert!(
             self.learned.record(slot).map(|(_, c)| c) == Some(command),
             "a learned slot holds the chosen command in the learned log"

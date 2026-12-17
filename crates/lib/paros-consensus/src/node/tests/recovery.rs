@@ -756,6 +756,61 @@ fn a_trim_point_jump_resolves_a_blocked_repair_below_it() {
     );
 }
 
+/// A leader reads votes, not what its colocated replica learned (#1791 (C5
+/// code), Compartmentalized Paxos §3.3): a `Commit` that its replica learns
+/// leaves a blocked slot in the repair probe, and only a floor point past
+/// the slot drops it.
+#[test]
+fn a_learned_slot_stays_blocked_until_the_floor_point_passes_it() {
+    let mut n = node(0, &[0, 1, 2]);
+    campaign(&mut n);
+    let _ = drain(&mut n);
+    let mut faulty = BTreeMap::new();
+    faulty.insert(Slot(0), ballot(0, 2));
+    n.step(promise_page(2, n.ballot(), BTreeMap::new(), faulty, None));
+    assert!(n.is_leader());
+    assert_eq!(n.counters().blocked_repairs, 1, "slot 0 waits for node 1");
+
+    n.step(messages::commit(1, ballot(0, 1), 0, Command::Noop));
+    let _ = drain(&mut n);
+    assert!(n.replica.is_chosen(Slot(0)), "the replica learned slot 0");
+    assert!(
+        n.proposer()
+            .probe()
+            .is_some_and(|probe| probe.blocked().contains(&Slot(0))),
+        "the leader does not read its replica: slot 0 stays blocked"
+    );
+
+    n.raise_acceptor_floor(Slot(1));
+    assert!(
+        n.proposer().probe().is_none(),
+        "the floor point dropped slot 0"
+    );
+    assert_eq!(n.counters().blocked_repairs, 0);
+    assert!(n.is_leader(), "the raise keeps the leadership");
+}
+
+/// A campaign asks Phase 1 from its floor point, not from what its replica
+/// learned: the leader recovers a chosen slot above the point from the votes
+/// of its promise quorum.
+#[test]
+fn a_campaign_asks_from_the_floor_point_not_from_its_replica() {
+    let mut nodes = cluster_with_three_chosen();
+    assert!(
+        nodes[1].replica.is_chosen(Slot(2)),
+        "node 1 learned slots 0..=2"
+    );
+    assert_eq!(nodes[1].acceptor().first_slot(), Slot(0));
+    campaign(&mut nodes[1]);
+    let q = drain(&mut nodes[1]);
+    assert!(
+        q.iter()
+            .filter(|(_, m)| matches!(m, Message::Prepare { .. }))
+            .all(|(_, m)| matches!(m, Message::Prepare { from_slot, .. } if *from_slot == Slot(0))),
+        "the Prepare asks from the floor point"
+    );
+}
+
 /// A leadership that a higher ballot passed decides no blocked repair: the
 /// straggler's answer folds into the probe, and no repair round opens.
 #[test]
