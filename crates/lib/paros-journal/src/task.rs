@@ -23,6 +23,10 @@
 //! stopped set on its own: the controller orders the finish toward its own
 //! target.
 //!
+//! A batcher ([`run_batcher`]) and an unbatcher ([`run_unbatcher`]) are
+//! the stateless tasks of the request path of Compartmentalized Paxos
+//! (§4.1, §4.2): they keep nothing on disk, and a journal may have none.
+//!
 //! A role holds its inputs while a batch is in flight: the loop takes the
 //! next input only once the batch is durable and sent (the flight rule
 //! of the journal plan). So a promise or a vote never leaves before
@@ -31,21 +35,29 @@
 //!
 //! [`JournalConfig::tasks`]: crate::config::JournalConfig::tasks
 
+mod batcher;
 mod controller;
 mod matchmaker;
 mod node;
+mod unbatcher;
 
+pub use batcher::run_batcher;
 pub use controller::run_controller;
 pub use matchmaker::run_matchmaker;
 pub use node::run_node;
 pub use paros_controller::Policy;
+pub use unbatcher::run_unbatcher;
 
 use std::io;
+use std::time::Duration;
 
 use paros_consensus::NodeId;
+use paros_consensus::contract::reply::Reply;
 use paros_consensus::journal::JournalId;
 
-use crate::config::Role;
+use crate::config::{Address, Role};
+use crate::ports::Network;
+use crate::wire::Packet;
 
 /// Why a task stopped.
 #[derive(Debug)]
@@ -100,3 +112,33 @@ impl std::fmt::Display for TaskError {
 }
 
 impl std::error::Error for TaskError {}
+
+/// Sends `reply` to the address that its request named. A request whose
+/// address is no address of this network gets no reply: a correct client
+/// never sends one.
+pub(crate) async fn send_reply<N: Network>(network: &N, reply: Reply) {
+    if let Some(address) = Address::from_client(&reply.reply_to) {
+        let _ = network.send(&address, Packet::Reply(reply)).await;
+    }
+}
+
+/// The node after `node` in `nodes`, in a circle. A `node` that is not in
+/// `nodes` gives the first node.
+///
+/// # Panics
+///
+/// When `nodes` is empty: a journal has a node.
+pub(crate) fn after(nodes: &[NodeId], node: NodeId) -> NodeId {
+    let next = nodes.iter().position(|id| *id == node).map_or(0, |i| i + 1);
+    nodes[next % nodes.len()]
+}
+
+/// The time of the beat after the beat due at `due`, at `now`. A task that
+/// stalled (a slow disk, a long drain) skips the beats it missed: run in a
+/// row, they would tick the election timer of a node past its end before
+/// the node reads the heartbeats that wait in its network, and a follower
+/// of a healthy leader would campaign.
+pub(crate) fn next_beat_after(due: Duration, tick: Duration, now: Duration) -> Duration {
+    let next = due + tick;
+    if next < now { now + tick } else { next }
+}

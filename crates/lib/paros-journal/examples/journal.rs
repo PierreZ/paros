@@ -1,5 +1,6 @@
 //! One journal in one process: three nodes, two spare nodes, three
-//! matchmakers, a spare matchmaker, a journal controller and a handle.
+//! matchmakers, a spare matchmaker, a journal controller, a batcher, an
+//! unbatcher and a handle.
 //!
 //! A program that is not paros uses the journal like this. It implements
 //! the four traits of `paros_journal::ports`, runs each task of the
@@ -43,13 +44,16 @@ fn main() {
     // a machine that comes back with an empty disk: it runs only then.
     // Four matchmakers: 0, 1 and 2 are the first set, and matchmaker 3 is
     // a spare. One journal controller, with an id that is not a node id: it
-    // owns the matchmaker set.
+    // owns the matchmaker set. One batcher puts the requests of the handle
+    // into slots, and one unbatcher sends the result of each request back
+    // to the handle (Compartmentalized Paxos §4.1, §4.2).
     let nodes = [1, 2, 3, 4, 5].map(|n| (NodeId(n), Address(format!("node-{n}"))));
     let matchmakers = [0, 1, 2, 3].map(|m| (MatchmakerId(m), Address(format!("matchmaker-{m}"))));
     let config = JournalConfig::new(JournalId(7), nodes, matchmakers)
         .with_members([NodeId(1), NodeId(2), NodeId(3)])
         .with_matchmaker_members([MatchmakerId(0), MatchmakerId(1), MatchmakerId(2)])
-        .with_controllers([(NodeId(100), Address::from("controller"))]);
+        .with_controllers([(NodeId(100), Address::from("controller"))])
+        .with_batchers([Address::from("batcher-0")], [Address::from("unbatcher-0")]);
     assert_eq!(config.spares(), [NodeId(4), NodeId(5)]);
     assert_eq!(config.spare_matchmakers(), [MatchmakerId(3)]);
     // A first configuration of three nodes: the journal is replicated, and

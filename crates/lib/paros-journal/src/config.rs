@@ -20,7 +20,7 @@ use std::fmt;
 use std::time::Duration;
 
 use paros_consensus::Config;
-use paros_consensus::journal::JournalId;
+use paros_consensus::journal::{ClientAddress, JournalId, Op, Request};
 use paros_consensus::matchmaker::MatchmakerConfig;
 use paros_consensus::membership::MatchmakerId;
 use paros_consensus::{Limits, NodeId, Value};
@@ -49,6 +49,24 @@ impl From<String> for Address {
     }
 }
 
+impl Address {
+    /// The address as a request carries it, for its reply
+    /// ([`Request::reply_to`](paros_consensus::journal::Request::reply_to)):
+    /// its bytes.
+    #[must_use]
+    pub fn to_client(&self) -> ClientAddress {
+        ClientAddress(self.0.as_bytes().to_vec())
+    }
+
+    /// The address that a request names for its reply, or `None` when its
+    /// bytes are not an address (a correct client never sends such a
+    /// request).
+    #[must_use]
+    pub fn from_client(address: &ClientAddress) -> Option<Self> {
+        String::from_utf8(address.0.clone()).ok().map(Self)
+    }
+}
+
 /// One task of a journal: the consensus role that it runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Role {
@@ -62,6 +80,12 @@ pub enum Role {
     /// of the matchmaker set. Its id is no node id: a matchmaker answers
     /// it at its address ([`JournalConfig::sender`]).
     Controller(NodeId),
+    /// A batcher of Compartmentalized Paxos (§4.1), by its index in
+    /// [`JournalConfig::batchers`]. It keeps nothing on disk.
+    Batcher(usize),
+    /// An unbatcher (§4.2), by its index in [`JournalConfig::unbatchers`].
+    /// It keeps nothing on disk.
+    Unbatcher(usize),
 }
 
 impl Role {
@@ -72,6 +96,8 @@ impl Role {
             Role::Node(_) => "node",
             Role::Matchmaker(_) => "matchmaker",
             Role::Controller(_) => "controller",
+            Role::Batcher(_) => "batcher",
+            Role::Unbatcher(_) => "unbatcher",
         }
     }
 }
@@ -128,15 +154,27 @@ pub struct Tunables {
     /// of its records. A node refuses a larger write, and a read page
     /// carries at most this many bytes. Floor: above zero.
     pub write_bytes: usize,
+    /// The most requests one batch carries (Compartmentalized Paxos §4.1,
+    /// the paper's batch size): a batcher flushes a lane that holds this
+    /// many, and a node refuses a larger batch. With the write limits it
+    /// bounds a slot's value: a batch's writes carry at most one write's
+    /// worth of records and bytes together. Floor: above zero.
+    pub batch_requests: usize,
+    /// How long a handle waits for the reply to a request before it sends
+    /// the same request again, to another batcher or node. The client
+    /// table runs a request once, however many copies reach the leader.
+    /// Floor: above zero.
+    pub resend: Duration,
 }
 
 impl Tunables {
     /// The default tunables: a beat every 50 ms, an election timeout of
     /// 10 to 20 beats, a call timeout of 3 s, a handover that may stall
     /// for 100 beats (5 s), at most 64 beats (3.2 s) between two re-sends
-    /// of the open rounds, a controller that beats every 250 ms, and a
-    /// write of at most 1,024 records and 10 MB (10,000,000 bytes, the
-    /// size limit of a `FoundationDB` transaction).
+    /// of the open rounds, a controller that beats every 250 ms, a write
+    /// of at most 1,024 records and 10 MB (10,000,000 bytes, the size limit
+    /// of a `FoundationDB` transaction), batches of at most 16 requests,
+    /// and a re-send of a request after 500 ms with no reply.
     pub const DEFAULT: Self = Self {
         tick: Duration::from_millis(50),
         election_ticks: (10, 20),
@@ -146,17 +184,38 @@ impl Tunables {
         controller_tick: Duration::from_millis(250),
         write_records: 1024,
         write_bytes: 10_000_000,
+        batch_requests: 16,
+        resend: Duration::from_millis(500),
     };
 
     /// Whether a write of `records` is inside the write limits
     /// ([`Tunables::write_records`], [`Tunables::write_bytes`]).
     #[must_use]
     pub fn fits(&self, records: &[Value]) -> bool {
-        let mut bytes = 0_usize;
+        self.fits_records(records.iter())
+    }
+
+    /// Whether `records` together are inside the write limits.
+    fn fits_records<'a>(&self, records: impl Iterator<Item = &'a Value>) -> bool {
+        let (mut count, mut bytes) = (0_usize, 0_usize);
         for record in records {
+            count = count.saturating_add(1);
             bytes = bytes.saturating_add(record.as_bytes().len());
         }
-        records.len() <= self.write_records && bytes <= self.write_bytes
+        count <= self.write_records && bytes <= self.write_bytes
+    }
+
+    /// Whether a batch of `requests` is inside the batch limits: one
+    /// request or more, at most [`Tunables::batch_requests`] of them, whose
+    /// writes carry at most one write's worth of records and bytes
+    /// together.
+    #[must_use]
+    pub fn fits_batch(&self, requests: &[Request]) -> bool {
+        let records = requests.iter().flat_map(|request| match &request.op {
+            Op::Write(entry) => entry.records.as_slice(),
+            Op::Control(_) => &[],
+        });
+        !requests.is_empty() && requests.len() <= self.batch_requests && self.fits_records(records)
     }
 }
 
@@ -188,6 +247,8 @@ impl Tunables {
         );
         assert!(self.write_records > 0, "a write carries a record");
         assert!(self.write_bytes > 0, "a write carries a byte");
+        assert!(self.batch_requests > 0, "a batch carries a request");
+        assert!(!self.resend.is_zero(), "a re-send waits above zero");
     }
 }
 
@@ -226,6 +287,17 @@ pub struct JournalConfig {
     /// [`JournalConfig::nodes`]. A journal with no controller never heals
     /// and never hands its matchmakers over.
     pub controllers: BTreeMap<NodeId, Address>,
+    /// The address of each batcher (Compartmentalized Paxos §4.1): a handle
+    /// sends each request to one drawn at random, and the batcher sends a
+    /// batch of requests to the leader. Empty: a handle sends each request
+    /// to the node it believes leads. A batcher keeps nothing on disk.
+    pub batchers: Vec<Address>,
+    /// The address of each unbatcher (§4.2), by its
+    /// [`UnbatcherId`](paros_consensus::membership::UnbatcherId), the index
+    /// here: the leader sends the results of a slot to one in turn, and the
+    /// unbatcher sends each result to its client. Empty: the leader sends
+    /// each result to its client. An unbatcher keeps nothing on disk.
+    pub unbatchers: Vec<Address>,
     /// The limits of the core. The tasks run the core under
     /// [`JournalConfig::core_limits`]: these, with a page byte budget of
     /// at most one write.
@@ -281,6 +353,8 @@ impl JournalConfig {
             matchmaker_members: matchmakers.keys().copied().collect(),
             matchmakers,
             controllers: BTreeMap::new(),
+            batchers: Vec::new(),
+            unbatchers: Vec::new(),
             limits: Limits::DEFAULT,
             tunables: Tunables::DEFAULT,
         };
@@ -387,6 +461,19 @@ impl JournalConfig {
         self
     }
 
+    /// The same journal, with these batchers (Compartmentalized Paxos §4.1)
+    /// and unbatchers (§4.2), each by its index. Either list may be empty.
+    #[must_use]
+    pub fn with_batchers(
+        mut self,
+        batchers: impl IntoIterator<Item = Address>,
+        unbatchers: impl IntoIterator<Item = Address>,
+    ) -> Self {
+        self.batchers = batchers.into_iter().collect();
+        self.unbatchers = unbatchers.into_iter().collect();
+        self
+    }
+
     /// The address of the node or of the journal controller `id`: where a
     /// matchmaker sends an answer to a request that `id` sent.
     #[must_use]
@@ -405,7 +492,8 @@ impl JournalConfig {
     }
 
     /// Every task of the journal, with its address: the nodes, the
-    /// matchmakers, then the journal controllers. A program runs each of
+    /// matchmakers, the journal controllers, the batchers, then the
+    /// unbatchers. A program runs each of
     /// them once.
     #[must_use]
     pub fn tasks(&self) -> Vec<(Role, Address)> {
@@ -421,7 +509,22 @@ impl JournalConfig {
             .controllers
             .iter()
             .map(|(id, address)| (Role::Controller(*id), address.clone()));
-        nodes.chain(matchmakers).chain(controllers).collect()
+        let batchers = self
+            .batchers
+            .iter()
+            .enumerate()
+            .map(|(index, address)| (Role::Batcher(index), address.clone()));
+        let unbatchers = self
+            .unbatchers
+            .iter()
+            .enumerate()
+            .map(|(index, address)| (Role::Unbatcher(index), address.clone()));
+        nodes
+            .chain(matchmakers)
+            .chain(controllers)
+            .chain(batchers)
+            .chain(unbatchers)
+            .collect()
     }
 
     /// The address of `role`, if the journal has it.
@@ -431,6 +534,8 @@ impl JournalConfig {
             Role::Node(id) => self.nodes.get(&id),
             Role::Matchmaker(id) => self.matchmakers.get(&id),
             Role::Controller(id) => self.controllers.get(&id),
+            Role::Batcher(index) => self.batchers.get(index),
+            Role::Unbatcher(index) => self.unbatchers.get(index),
         }
     }
 
@@ -446,6 +551,7 @@ impl JournalConfig {
         config.nodes = self.nodes.keys().copied().collect();
         config.matchmakers.clone_from(&self.matchmaker_members);
         config.matchmaker_pool = self.matchmakers.keys().copied().collect();
+        config.unbatcher_count = self.unbatchers.len();
         config.assert_valid();
         config
     }
