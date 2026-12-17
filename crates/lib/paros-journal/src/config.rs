@@ -234,6 +234,30 @@ pub struct JournalConfig {
     pub tunables: Tunables,
 }
 
+/// How many copies of its data a journal keeps. Its first configuration
+/// chooses it, and no move changes it (like the `single` redundancy mode of
+/// fdb, for local tests).
+///
+/// A move that would change it is refused
+/// ([`ChangeRefusal::Replication`](crate::wire::ChangeRefusal::Replication)):
+/// a single journal never moves, and a replicated journal never moves to
+/// fewer than [`Replication::LEAST`] nodes. A set of one or two nodes
+/// survives no failure: a damage that a copy elsewhere would heal, hidden
+/// since before the move, breaks it once the old members retire.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Replication {
+    /// One node holds the data, and the journal never moves.
+    Single,
+    /// Every move names [`Replication::LEAST`] nodes or more.
+    Replicated,
+}
+
+impl Replication {
+    /// The fewest nodes that a move of a replicated journal names: the
+    /// smallest set that survives one failure.
+    pub const LEAST: usize = 3;
+}
+
 impl JournalConfig {
     /// A journal with these nodes and matchmakers, the default limits and
     /// the default tunables. Every node is a member of the first
@@ -295,6 +319,18 @@ impl JournalConfig {
         Limits {
             page_bytes: self.limits.page_bytes.min(write_bytes),
             ..self.limits
+        }
+    }
+
+    /// The replication of the journal, chosen once by its first
+    /// configuration: [`Replication::Single`] when it names one node, else
+    /// [`Replication::Replicated`].
+    #[must_use]
+    pub fn replication(&self) -> Replication {
+        if self.members.len() == 1 {
+            Replication::Single
+        } else {
+            Replication::Replicated
         }
     }
 

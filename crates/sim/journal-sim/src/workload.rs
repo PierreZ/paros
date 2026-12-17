@@ -1454,6 +1454,9 @@ impl Workload for JournalWorkload {
         if let Some(pool) = self.system.pool(ctx) {
             registry.record(now_ms(ctx), Event::Pool(pool));
         }
+        if let Some(members) = self.system.first_members(ctx) {
+            registry.record(now_ms(ctx), Event::FirstMembers(members));
+        }
         let connection = self.system.connect(ctx).await?;
         let calls = AtomicU64::new(0);
         let edges = Edges::draw(ctx.random(), &Kind::enabled());

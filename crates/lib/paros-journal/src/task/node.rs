@@ -16,7 +16,7 @@ use paros_consensus::reader::Reader;
 use paros_consensus::replica::LogRead;
 use paros_consensus::{Ballot, ColocatedNode, Message, NodeId, Slot, WriteOp};
 
-use crate::config::{Address, JournalConfig, Role};
+use crate::config::{Address, JournalConfig, Replication, Role};
 use crate::ports::{Clock, Network, Random, Storage};
 use crate::race::{First, first};
 use crate::shard;
@@ -539,6 +539,23 @@ where
         let Ok(config) = AcceptorConfig::try_new(members, QuorumSystem::Majority) else {
             return ClientAnswer::ChangeRefused(ChangeRefusal::UnknownMember);
         };
+        match replication_refusal(self.config.replication(), &now.members, config.members()) {
+            Some(ReplicationRefusal::Single) => {
+                probe!(
+                    reachable,
+                    "paros-journal: a node refuses a change: a single journal"
+                );
+                return ClientAnswer::ChangeRefused(ChangeRefusal::Replication);
+            }
+            Some(ReplicationRefusal::BelowThree) => {
+                probe!(
+                    reachable,
+                    "paros-journal: a node refuses a change: below three nodes"
+                );
+                return ClientAnswer::ChangeRefused(ChangeRefusal::Replication);
+            }
+            None => {}
+        }
         let from = now.members;
         match self.core.order_configuration(&config) {
             OrderResult::Started(ballot) => {
@@ -1018,6 +1035,41 @@ fn mark_retire_wait(wait: RetireWait) {
     }
 }
 
+/// Why a move from the nodes `now` onto the nodes `target` (sorted, with no
+/// repeat) leaves the journal with no failure to survive.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ReplicationRefusal {
+    /// A single journal keeps its one node.
+    Single,
+    /// A replicated journal never moves to fewer than
+    /// [`Replication::LEAST`] nodes: such a set keeps no copy to heal a
+    /// hidden damage from once the old members retire.
+    BelowThree,
+}
+
+/// The refusal of a move from `now` onto `target` for the replication of
+/// the journal, if any. A target equal to `now` moves nothing, so the core
+/// answers it (`Unchanged`). The first configuration of the journal decides
+/// the replication (a first configuration of two nodes is replicated), so
+/// every node gives the same answer. The check comes after the shape check
+/// (`UnknownMember`) and before the core.
+fn replication_refusal(
+    replication: Replication,
+    now: &[NodeId],
+    target: &[NodeId],
+) -> Option<ReplicationRefusal> {
+    if target == now {
+        return None;
+    }
+    match replication {
+        Replication::Single => Some(ReplicationRefusal::Single),
+        Replication::Replicated if target.len() < Replication::LEAST => {
+            Some(ReplicationRefusal::BelowThree)
+        }
+        Replication::Replicated => None,
+    }
+}
+
 /// Marks each refusal of a change of the operator or of the controller.
 fn mark_change_refused(refusal: ChangeRefusal) {
     match refusal {
@@ -1054,8 +1106,10 @@ fn mark_change_refused(refusal: ChangeRefusal) {
         // Only a leader whose round counter reached its last value meets
         // `RoundExhausted`: no run opens that many rounds. Only a journal
         // controller refuses a handover while it runs one (`HandingOver`);
-        // a node never answers it.
-        ChangeRefusal::RoundExhausted | ChangeRefusal::HandingOver => {}
+        // a node never answers it. `reconfigure` marks each case of
+        // `Replication` where it refuses.
+        ChangeRefusal::RoundExhausted | ChangeRefusal::HandingOver | ChangeRefusal::Replication => {
+        }
     }
 }
 
@@ -1218,6 +1272,58 @@ mod tests {
             Packet::Answer { id: 7, answer } if *to == handle => Some(answer.clone()),
             _ => None,
         })
+    }
+
+    fn nodes(ids: &[u64]) -> Vec<NodeId> {
+        let config = AcceptorConfig::try_new(
+            ids.iter().copied().map(NodeId).collect(),
+            QuorumSystem::Majority,
+        )
+        .expect("a configuration");
+        config.members().to_vec()
+    }
+
+    #[test]
+    fn a_single_journal_refuses_every_move() {
+        let now = nodes(&[1]);
+        for target in [nodes(&[2]), nodes(&[1, 2, 3])] {
+            assert_eq!(
+                replication_refusal(Replication::Single, &now, &target),
+                Some(ReplicationRefusal::Single)
+            );
+        }
+    }
+
+    #[test]
+    fn a_single_journal_moved_onto_its_own_node_moves_nothing() {
+        let now = nodes(&[1]);
+        assert_eq!(
+            replication_refusal(Replication::Single, &now, &nodes(&[1, 1])),
+            None
+        );
+    }
+
+    #[test]
+    fn a_replicated_journal_refuses_fewer_than_three_nodes() {
+        let now = nodes(&[1, 2, 3]);
+        for target in [nodes(&[1]), nodes(&[1, 2]), nodes(&[4, 4, 5])] {
+            assert_eq!(
+                replication_refusal(Replication::Replicated, &now, &target),
+                Some(ReplicationRefusal::BelowThree),
+                "{target:?}"
+            );
+        }
+        assert_eq!(
+            replication_refusal(Replication::Replicated, &now, &nodes(&[2, 3, 4])),
+            None
+        );
+        // A first configuration of two nodes is replicated: a move onto
+        // itself moves nothing, so the core answers it.
+        let two = nodes(&[1, 2]);
+        assert_eq!(
+            replication_refusal(Replication::Replicated, &two, &two),
+            None
+        );
     }
 
     #[test]

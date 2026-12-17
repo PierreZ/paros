@@ -22,9 +22,10 @@ journal plan: <https://claude.ai/artifact/MwHhXTvf22h5sRTFfnHhZS>, tab
   leader or from a leader that never led, a change with no member, outside
   the pool or from a forged tag or generation, a retire of a node that
   retired) to its exact refusal: never an acceptance, never another
-  answer; no change is refused "round exhausted", and the pool of nodes is
-  the one that the topology drew (`Event::Pool`), never the system's own
-  answer. `fence` and `fresh reads` share `judge::Leaders`: a leader is
+  answer; a move to fewer than three nodes, and any move of a single
+  journal (`Event::FirstMembers`), never starts; no change is refused
+  "round exhausted", and the pool of nodes is the one that the topology
+  drew (`Event::Pool`), never the system's own answer. `fence` and `fresh reads` share `judge::Leaders`: a leader is
   replaced once a `Leader` answer or a view that names its successor
   proves it. `settle` is the judge of
   the quiet tail (Pierre, 2026-12-12: no excuses, the system always
@@ -138,7 +139,8 @@ journal plan: <https://claude.ai/artifact/MwHhXTvf22h5sRTFfnHhZS>, tab
 - `src/system.rs`, `src/campaign.rs`: what a system under test gives, and
   the run of many seeds at one level.
 - `src/under_test.rs` and `src/under_test/`: the system under test, one
-  journal of `paros-journal` (2F + 1 nodes, 0 to 3 spare nodes, 2M + 1
+  journal of `paros-journal` (2F + 1 nodes, or one node in a single
+  journal on `SINGLE_ODDS` of the seeds, 0 to 3 spare nodes, 2M + 1
   matchmakers and 0 to 2 spare matchmakers, drawn), run by the runner, with a handle as the client.
   Every network is `Framed`: a packet larger than the frame of the runtime
   (`PacketTooLarge`) fails the seed. A
@@ -223,7 +225,10 @@ journal plan: <https://claude.ai/artifact/MwHhXTvf22h5sRTFfnHhZS>, tab
   assertions and overflow checks on); the `test` job leaves them out.
 - `tests/must_reach.rs`: the list names real marks (each message is in a
   source, each count is a kind of journal-sim), every probe of
-  paros-journal is on it, and `README.md` holds the same list.
+  paros-journal is on it, `README.md` holds the same list, and each
+  listed mark has a name of its own among every mark of the sources
+  (moonpool names a mark longer than 63 bytes by its first 63 bytes and
+  "…").
 - `tests/judges.rs`: each judge on hand-written histories: the correct one
   is green, and each planted break is red at its event.
 - `tests/runner.rs`: the runner on its own small stand-in: acceptors of single-decree Paxos on the simulated disk

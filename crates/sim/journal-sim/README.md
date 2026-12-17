@@ -51,6 +51,15 @@ The fault levels stay inside what the journal can heal (Pierre,
 of what its F allows. No process is lost for good at any level, and moonpool
 never wipes the disk of a matchmaker process.
 
+One seed in eight runs a single journal (`Replication::Single` of
+paros-journal, like the `single` mode of fdb): its first configuration is one
+node, and the journal refuses every move. The fault engine takes no copy
+that the shard of the nodes needs, so that node only reboots; the other
+faults and the inputs stay as in a replicated seed. A replicated journal
+refuses a move to fewer than three nodes: such a set survives no failure,
+and a damage hidden since before the move breaks it once the old members
+retire.
+
 ## The nightly run
 
 A judge says that nothing wrong happened. It cannot say that the hard paths
@@ -166,6 +175,8 @@ majorities).
 | mark | `paros-journal: a node refuses a change: unchanged` | a move onto the members in force is refused |
 | mark | `paros-journal: a node refuses a change: unknown member` | a move outside the pool is refused |
 | mark | `paros-journal: a node refuses a change: retired member` | a move onto a node that a matchmaker holds retired is refused |
+| mark | `paros-journal: a node refuses a change: below three nodes` | a replicated journal never moves to a set that survives no failure |
+| mark | `paros-journal: a node refuses a change: a single journal` | a single journal keeps its one node |
 | mark | `paros-journal: a node answers retired` | a node retires once its retirement is checked |
 | mark | `paros-journal: a node answers a retire waits: member` | a member does not retire |
 | mark | `paros-journal: a node refuses a change: unproven` | a leader that has not proven its leadership starts no move |
