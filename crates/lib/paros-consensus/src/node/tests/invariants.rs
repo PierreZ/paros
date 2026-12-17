@@ -24,12 +24,12 @@ fn same_slot_same_ballot_different_command_trips_the_acceptor() {
     n.step(accept(1, ballot(1, 1), 0, ucmd(1, 1, 20)));
 }
 
-/// P2c at the acceptor: a value chosen at a *lower* ballot than the record this
-/// node holds is, by quorum intersection, the value it already accepted. A
-/// `Commit` that regresses the ballot with a different command is a broken
-/// decision, not a stale message.
+/// P2c at the learner: a value chosen at a *lower* ballot than the vote this
+/// node holds is, by quorum intersection, the value it voted for. A `Commit`
+/// that regresses the ballot with a different command is a broken decision,
+/// not a stale message.
 #[test]
-#[should_panic(expected = "an accept at or below the recorded ballot carries the recorded command")]
+#[should_panic(expected = "a vote at or above the choosing ballot carries the chosen command")]
 fn a_lower_ballot_decision_with_a_different_command_trips_the_acceptor() {
     let mut n = node(0, &[0, 1, 2]);
     n.step(accept(1, ballot(2, 1), 0, ucmd(1, 1, 10)));
@@ -38,7 +38,7 @@ fn a_lower_ballot_decision_with_a_different_command_trips_the_acceptor() {
 }
 
 /// The same regression with the *same* command is legal (the P2c chain): the
-/// slot is learned, and the record keeps its higher ballot. An acceptor's
+/// slot is learned, and the vote keeps its higher ballot. An acceptor's
 /// recorded ballot never falls: Phase 1 and the CTRL thresholds read it as
 /// the highest ballot it accepted (#529 (sets oracles after PR #515)).
 #[test]
@@ -722,21 +722,23 @@ fn a_won_ballot_never_falls_in_the_store() {
 }
 
 /// A late `Accept` below the ballot a node learned a slot at is a correct
-/// peer's message (a deposed leader's round still in flight): the learn
-/// raised the promise to the choosing ballot, so the `Accept` is refused
-/// and the record of the chosen command stays.
+/// peer's message (a deposed leader's round still in flight): a learn raises
+/// no promise, so the `Accept` lands as a vote, even with another command,
+/// and the learned record of the chosen command stays.
 #[test]
-fn a_late_accept_below_a_learned_ballot_is_refused() {
+fn a_late_accept_below_a_learned_ballot_lands_as_a_vote() {
     let mut n = node(0, &[0, 1, 2]);
     let chosen = ucmd(5, 1, 9);
-    n.step(commit(1, ballot(5, 1), 0, chosen.clone()));
-    assert_eq!(n.acceptor().promised(), ballot(5, 1));
-    n.step(accept(2, ballot(3, 2), 0, ucmd(6, 1, 7)));
+    n.step(commit(1, ballot(5, 1), 0, chosen));
+    assert_eq!(n.acceptor().promised(), Ballot::zero());
+    let late = ucmd(6, 1, 7);
+    n.step(accept(2, ballot(3, 2), 0, late.clone()));
     assert_eq!(
         n.acceptor().record(Slot(0)),
-        Some(&(ballot(5, 1), chosen)),
-        "the late Accept leaves the record of the chosen command"
+        Some(&(ballot(3, 2), late)),
+        "the late Accept is a vote"
     );
+    assert_eq!(chosen_at(&n, 0), Some(val(9)), "the chosen command stays");
 }
 
 /// The acceptor floor follows the fold of the node's own replica, so a
@@ -767,15 +769,4 @@ fn an_acceptor_floor_above_the_chosen_prefix_boots() {
         node.proposer().next_slot() >= Slot(5),
         "the allocator frontier starts at or past the acceptor floor"
     );
-}
-
-/// A vote of the chosen prefix that the disk lost in silence (no faulty
-/// identity either) fails the boot: the GC fence counts those votes.
-#[test]
-#[should_panic(expected = "every retained slot below the chosen prefix has a durable vote")]
-fn a_silent_hole_in_the_votes_of_the_chosen_prefix_refuses_to_boot() {
-    let nodes = cluster_with_three_chosen();
-    let mut storage = MemStorage::from_node(&nodes[1]);
-    storage.accepted.remove(&Slot(1));
-    let _ = ColocatedNode::new(&storage, Limits::DEFAULT);
 }

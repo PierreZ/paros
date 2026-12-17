@@ -164,8 +164,26 @@ fn gap_fill_releases_the_chosen_prefix_in_bounded_chunks() {
     campaign(&mut gapped);
     let gap_ballot = gapped.ballot();
     let _ = take_ready(&mut gapped);
-    gapped.step(promise(1, gap_ballot));
-    let _ = take_ready(&mut gapped);
+    // A learn writes no vote: the votes of the suffix are node 1's, a
+    // member of each quorum that chose it, and its promise reports them in
+    // bounded pages.
+    let mut from = 0_u64;
+    while from < SUFFIX_LEN {
+        let end = (from + PROMISE_BATCH as u64).min(SUFFIX_LEN);
+        let votes = (from.max(1)..end)
+            .map(|slot| (Slot(slot), (prior, command(slot))))
+            .collect();
+        let next = (end < SUFFIX_LEN).then_some(Slot(end));
+        gapped.step(
+            promise(1, gap_ballot)
+                .first_slot(Slot(from))
+                .accepted(votes)
+                .next(next),
+        );
+        let _ = take_ready(&mut gapped);
+        from = end;
+    }
+    assert_eq!(gapped.role(), NodeRole::Leader, "the suffix pages elect it");
     let noop = Command::Noop;
     gapped.step(accepted(1, gap_ballot, 0, command_fingerprint(&noop)));
     let mut prefix_pages = 0_usize;

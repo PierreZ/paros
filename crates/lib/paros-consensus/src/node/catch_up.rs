@@ -63,7 +63,7 @@ impl ColocatedNode {
     }
 
     /// Learn every decided entry a peer replayed to us. Each is chosen (durable,
-    /// quorum-decided), so `mark_chosen` records it authoritatively and advances
+    /// quorum-decided), so `mark_chosen` writes its learned record and advances
     /// the contiguous prefix — filling the hole a missed `Accept`+`Commit` left.
     #[cfg_attr(feature = "tracing", tracing::instrument(level = "trace", skip_all, fields(node = self.config.id.0, entries = entries.len())))]
     pub(super) fn on_catchup_response(

@@ -24,8 +24,7 @@ fn rebooted_with_rot(rotted: &[u64]) -> ColocatedNode {
     let nodes = cluster_with_three_chosen();
     let mut storage = MemStorage::from_node(&nodes[1]);
     for &slot in rotted {
-        // Both copies of the slot rot: a readable learned record heals the
-        // vote at boot.
+        // Both copies of the slot rot.
         storage.rot(Slot(slot));
         storage.rot_learned(Slot(slot));
     }
@@ -811,7 +810,7 @@ fn the_floor_point_of_the_beats_closes_a_learned_blocked_slot() {
     let ack = Message::HeartbeatAck {
         from: NodeId(1),
         ballot: won,
-        chosen: None,
+        floor: None,
         watermark: None,
         chosen_watermark: Slot(1),
     };
@@ -885,7 +884,7 @@ fn a_leader_stalled_at_a_blocked_slot_keeps_its_ballot_until_the_repair_timeout(
     let ack = Message::HeartbeatAck {
         from: NodeId(2),
         ballot: won,
-        chosen: None,
+        floor: None,
         watermark: None,
         chosen_watermark: Slot(0),
     };
@@ -961,70 +960,36 @@ fn a_campaign_asks_from_the_floor_point_not_from_its_replica() {
     );
 }
 
-/// A leadership that a higher ballot passed decides no blocked repair: the
-/// straggler's answer folds into the probe, and no repair round opens.
-#[test]
-fn a_leadership_a_higher_ballot_passed_decides_no_repair() {
-    let mut n = node(0, &[0, 1, 2]);
-    campaign(&mut n);
-    let _ = drain(&mut n);
-    let won = n.ballot();
-    let mut faulty = BTreeMap::new();
-    faulty.insert(Slot(0), ballot(0, 2));
-    n.step(promise_page(2, won, BTreeMap::new(), faulty, None));
-    assert!(n.is_leader());
-    assert_eq!(n.counters().blocked_repairs, 1, "slot 0 waits for node 1");
-    let _ = drain(&mut n);
-    n.step(Message::Commit {
-        from: Party::Node(NodeId(1)),
-        ballot: ballot(won.round + 1, 1),
-        slot: Slot(5),
-        command: ucmd(9, 5, 5),
-    });
-    let _ = drain(&mut n);
-    assert!(
-        n.ballot() < n.acceptor().promised(),
-        "the promise passed the ballot"
-    );
-    let repairs = n.counters().repair;
-    n.step(promise_page(1, won, BTreeMap::new(), BTreeMap::new(), None));
-    let out = drain(&mut n);
-    assert_eq!(n.counters().repair, repairs, "no repair is decided");
-    assert!(
-        !out.iter()
-            .any(|(_, m)| matches!(m, Message::Accept { slot: Slot(0), .. })),
-        "a passed leadership sends no repair Accept"
-    );
-}
-
 /// A faulty vote inside the learned prefix is no hole of the chosen log:
 /// the replica reads the slot from its learned record, so the fold runs on
-/// and no catch-up is pulled. The boot writes the vote again from that
-/// record, at the ballot the disk kept.
+/// and no catch-up is pulled. The vote stays faulty: a learn writes no vote,
+/// and only a Phase 2 writes it again.
 #[test]
-fn a_faulty_vote_inside_the_learned_prefix_heals_at_boot() {
+fn a_faulty_vote_inside_the_learned_prefix_stays_a_faulty_vote() {
     let nodes = cluster_with_three_chosen();
     let mut storage = MemStorage::from_node(&nodes[1]);
     let lost = storage.rot(Slot(1));
     let mut n = ColocatedNode::new(&storage, Limits::DEFAULT);
-    assert!(n.acceptor().faulty().is_empty(), "the vote healed");
     assert_eq!(
-        n.acceptor().record(Slot(1)),
-        nodes[1].acceptor().record(Slot(1)),
-        "the healed vote is the vote the disk lost"
+        n.acceptor().faulty().get(&Slot(1)),
+        Some(&lost),
+        "the vote stays faulty"
     );
-    assert_eq!(n.acceptor().record(Slot(1)).map(|(b, _)| *b), Some(lost));
     assert_eq!(n.replica().fold_hole(), None, "the fold runs to the end");
     assert_eq!(n.replica().folded(), Slot(3));
     assert_eq!(n.replica().journal(), nodes[0].replica().journal());
     let writes = n.ready().writes().to_vec();
     assert!(
-        writes.iter().any(|op| matches!(
-            op,
-            WriteOp::Acceptor(AcceptorWrite::AppendAccepted { slot: Slot(1), .. })
-        )),
-        "the boot writes the vote again"
+        !writes
+            .iter()
+            .any(|op| matches!(op, WriteOp::Acceptor(AcceptorWrite::AppendAccepted { .. }))),
+        "the boot writes no vote"
     );
+    let pulls = drain(&mut n)
+        .into_iter()
+        .filter(|(_, m)| matches!(m, Message::CatchUpRequest { .. }))
+        .count();
+    assert_eq!(pulls, 0, "no catch-up is pulled");
 }
 
 /// A learn is a relaxed write, and the chosen index after it too. A crash
@@ -1072,28 +1037,6 @@ fn a_boot_learns_again_the_records_above_its_chosen_index() {
     });
     assert_eq!(m.replica().chosen_index(), Some(Slot(2)));
     assert_eq!(m.replica().journal(), nodes[0].replica().journal());
-}
-
-/// A slot learned out of order, above a gap, is known chosen at boot too:
-/// a faulty vote of that slot heals from its learned record, though the walk
-/// has not passed it yet.
-#[test]
-fn a_faulty_vote_above_a_gap_heals_at_boot() {
-    let nodes = cluster_with_three_chosen();
-    let mut storage = MemStorage::from_node(&nodes[1]);
-    storage.hard_state.chosen_index = Some(Slot(0));
-    storage.learned.remove(&Slot(1));
-    storage.rot(Slot(2));
-    let n = ColocatedNode::new(&storage, Limits::DEFAULT);
-    assert_eq!(n.replica().chosen_index(), Some(Slot(0)), "slot 1 is a gap");
-    assert!(
-        n.acceptor().faulty().is_empty(),
-        "the vote of slot 2 healed"
-    );
-    assert_eq!(
-        n.acceptor().record(Slot(2)),
-        nodes[1].acceptor().record(Slot(2))
-    );
 }
 
 /// A faulty learned record above the durable chosen index is a record the

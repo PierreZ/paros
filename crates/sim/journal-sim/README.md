@@ -262,7 +262,6 @@ majorities).
 | mark | `journal-sim: every node holds a faulty slot at once` | helical damage: each node of the configuration in force holds a faulty slot at the same time, each slot keeps a majority of clean copies, and the journal heals after the faults stop (#1765) |
 | mark | `phase1: a fresh leader heals a faulty chosen slot from its promise quorum` | a faulty entry is repaired in place by a new leader (rule 8) |
 | mark | `learn: a learn heals a faulty learned record` | a faulty learned record is written again by a later learn (catch-up, a Chosen or a Phase 1 heal) |
-| mark | `boot: a faulty vote of a learned slot heals from its learned record` | a faulty vote of a chosen slot is written again at boot from the node's learned record |
 | mark | `journal-sim: the journal healed after a damage` | the journal settles after rot lost the state of a node |
 | count | `damaged` | a node that lost its state to rot never runs again under its id |
 

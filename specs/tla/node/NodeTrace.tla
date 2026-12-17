@@ -238,9 +238,6 @@ Step ==
   \/ e.event = "cover" /\ IsBallot /\ Cover(e.bal)
   \/ TPropose
   \/ TAccept
-  \/ e.event = "record" /\ IsNode("node") /\ IsBallot /\ IsSlot /\ IsValue
-       /\ vote[e.node][e.slot] # [bal |-> e.bal, val |-> e.val]
-       /\ Record(e.node, e.bal, e.slot, e.val)
   \/ TLearn
   \/ e.event = "restart" /\ IsNode("node") /\ Has("upto") /\ e.upto \in 0..NS
        /\ Has("led") /\ e.led = leads[e.node]

@@ -22,9 +22,8 @@
 //! (`acceptor/retention.rs`) and still speaks the node batch's own language:
 //! a log that compacts is the multi-slot deployment's concern, and it stays a
 //! method of this role because the role that moves the floor emits the write
-//! that makes it durable. A learn reaches the acceptor only as a record of
-//! the chosen value (`Acceptor::learn_chosen`): the matchmaker GC fence
-//! counts a learned prefix as votes of `C_b` (`node/gc.rs`).
+//! that makes it durable. A learn never reaches the acceptor: it only votes
+//! (Compartmentalized Paxos §3.3).
 //!
 //! It knows nothing about leadership, elections, replicas, matchmakers, the
 //! network, timers, randomness, or *why* a `Prepare` arrived — the
@@ -380,13 +379,9 @@ impl<V: Clone + PartialEq + Weigh> Acceptor<V> {
     /// floor (every truncated slot was chosen, hence voted). `None` only on a
     /// log that never voted anything.
     ///
-    /// paros records a *chosen* value as the authoritative accepted record
-    /// (`mark_chosen` → [`Acceptor::record_accepted`]), so a learner-only
-    /// record raises the watermark too. That is **conservative, never
-    /// unsafe**: a quorum read waits until the replica has applied the
-    /// watermark, so a watermark that is too high costs latency, and one
-    /// that is too low would be the bug — it cannot be, because every vote
-    /// this acceptor cast is either retained, faulty, or below the floor.
+    /// Only votes move it: a learn writes no vote. A watermark too low would
+    /// be the bug, and it cannot be one, because every vote this acceptor
+    /// cast is retained, faulty, or below the floor.
     /// Monotone across [`Acceptor::record_accepted`] and
     /// `Acceptor::raise_floor` (asserted at both). The TLA+ model
     /// `specs/tla/truncation/` checks this as `WatermarkCovers`: with the
@@ -729,80 +724,6 @@ impl<V: Clone + PartialEq + Weigh> Acceptor<V> {
             "a recorded slot is never faulty"
         );
         repaired
-    }
-
-    /// Learn that `command` is chosen at `slot` by `ballot` (the choosing
-    /// ballot a `Commit` or a catch-up carried) and hold it as the
-    /// record of the slot. Returns the ballot of the record held after the
-    /// learn.
-    ///
-    /// The recorded ballot of a slot never falls: Phase 1 and the CTRL
-    /// thresholds read each report as the highest ballot this acceptor
-    /// accepted (#529 (sets oracles after PR #515)). So:
-    ///
-    /// - A held record of `command` at `ballot` or above stays, and nothing
-    ///   is written.
-    /// - A faulty entry at a ballot above `ballot` is repaired at its own
-    ///   ballot: the acceptor voted there, and a vote above the choosing
-    ///   ballot carries the chosen value, so the repaired record is the vote
-    ///   it lost. Its ballot is not forgotten.
-    /// - Any other record is replaced by `command` at `ballot`.
-    ///
-    /// The promise is raised to the recorded ballot first, so the batch
-    /// carries the promise ahead of the record (the boot reads "the durable
-    /// promise dominates every accepted record").
-    ///
-    /// # Panics
-    ///
-    /// If `slot` is below the floor (the caller skips a slot it truncated),
-    /// or if a held record above `ballot` carries another command: two
-    /// values for one slot, a detected safety violation.
-    pub(crate) fn learn_chosen<W: From<AcceptorWrite<V>>>(
-        &mut self,
-        slot: Slot,
-        ballot: Ballot,
-        command: &V,
-        writes: &mut Vec<W>,
-    ) -> Ballot {
-        assert!(
-            !self.records.below_floor(slot),
-            "a learned slot lies at or above the compaction floor"
-        );
-        let lost = self.faulty.get(slot).copied();
-        let at = lost.map_or(ballot, |faulty| faulty.max(ballot));
-        assert!(
-            at >= ballot,
-            "a learn records at the choosing ballot or above"
-        );
-        self.set_promise(self.promised.max(at), writes);
-        let keeps = self
-            .records
-            .get(slot)
-            .is_some_and(|(held, recorded)| recorded == command && *held >= at);
-        if !keeps {
-            self.record_accepted(slot, at, command.clone(), writes);
-        }
-        let (held, recorded) = self
-            .records
-            .get(slot)
-            .expect("a learned slot holds its record");
-        // Postconditions: the chosen command is held, at the recorded
-        // ballot or above, under the promise, and the slot is no longer
-        // faulty.
-        assert!(
-            recorded == command,
-            "a learned slot holds the chosen command"
-        );
-        assert!(*held >= at, "a learn never lowers a recorded ballot");
-        assert!(
-            *held <= self.promised,
-            "the promise covers a learned record"
-        );
-        assert!(
-            !self.faulty.contains_key(slot),
-            "a learned slot is no longer faulty"
-        );
-        *held
     }
 
     /// The scrub's in-place repair (#362 (background scrubbing)): write the

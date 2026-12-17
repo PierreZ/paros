@@ -13,15 +13,18 @@ impl ColocatedNode {
     /// wiring takes to [`crate::acceptor::Acceptor::record_accepted`] (which
     /// tallies an in-place repair of a faulty entry itself).
     pub(super) fn record_accepted(&mut self, slot: Slot, ballot: Ballot, command: Command) {
-        // Agreement on every write path (P2c): every ballot above the
+        // Agreement on every write path (P2c): every ballot at or above the
         // choosing one proposes the chosen command, so a vote at a slot
-        // this node learned chosen carries it. A wire `Accept` is judged
-        // before it gets here; a re-proposal, a column move or a recovery of
-        // this node's own is judged here.
+        // this node learned chosen, at or above the learned ballot, carries
+        // it. A vote below that ballot is a deposed leader's round: a learn
+        // raises no promise, so it may land, and it may carry another
+        // command. A wire `Accept` is judged before it gets here; a
+        // re-proposal, a column move or a recovery of this node's own is
+        // judged here.
         assert!(
             self.replica
-                .chosen_at(&self.learned, slot)
-                .is_none_or(|chosen| *chosen == command),
+                .chosen_record_at(&self.learned, slot)
+                .is_none_or(|(at, chosen)| ballot < at || *chosen == command),
             "a write at a chosen slot carries the chosen command"
         );
         let writes = self.pending_writes.len();

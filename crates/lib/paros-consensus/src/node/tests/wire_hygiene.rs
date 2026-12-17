@@ -289,9 +289,9 @@ fn commit_from(from: Party, round: u64) -> Message {
 }
 
 /// A `Commit` from outside the pool, or from a proxy rank past the cap,
-/// teaches nothing: a learn raises the durable promise to the wire ballot,
-/// and one misrouted `Commit` at the top ballot would end every later
-/// campaign. The same `Commit` from a pooled node, or a proxy, is learned.
+/// teaches nothing: only a pooled peer or a proxy of the deployment reports
+/// a chosen slot. The same `Commit` from a pooled node, or a proxy, is
+/// learned.
 #[test]
 fn a_commit_from_a_stranger_is_ignored() {
     let mut n = follower();
@@ -300,13 +300,17 @@ fn a_commit_from_a_stranger_is_ignored() {
         Party::Proxy(ProxyId(MAX_ROLE_COUNT as u64)),
     ] {
         n.step(commit_from(stranger, u64::MAX));
-        assert_eq!(n.acceptor.promised(), Ballot::zero(), "{stranger:?}");
         assert!(n.replica.chosen().is_empty(), "{stranger:?}");
     }
     n.step(commit_from(Party::Proxy(ProxyId(0)), 3));
-    assert_eq!(n.acceptor.promised(), ballot(3, 0));
+    assert_eq!(n.replica.chosen().len(), 1);
     n.step(commit_from(Party::Node(NodeId(0)), 3));
     assert_eq!(n.replica.chosen().len(), 1);
+    assert_eq!(
+        n.acceptor.promised(),
+        Ballot::zero(),
+        "a learn raises no promise"
+    );
 }
 
 /// A `CatchUpResponse` from outside the pool teaches nothing; the same
@@ -322,13 +326,11 @@ fn a_catch_up_page_from_a_stranger_is_ignored() {
         from: NodeId(9),
         entries: entries.clone(),
     });
-    assert_eq!(n.acceptor.promised(), Ballot::zero());
     assert!(n.replica.chosen().is_empty());
     n.step(Message::CatchUpResponse {
         from: NodeId(2),
         entries,
     });
-    assert_eq!(n.acceptor.promised(), ballot(7, 0));
     assert_eq!(n.replica.chosen().len(), 1);
 }
 
@@ -532,7 +534,7 @@ fn the_sender_of_a_request_is_its_reply_address() {
     let ack = Message::HeartbeatAck {
         from: NodeId(4),
         ballot: ballot(1, 0),
-        chosen: None,
+        floor: None,
         watermark: None,
         chosen_watermark: Slot(0),
     };

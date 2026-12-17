@@ -316,10 +316,8 @@ Test only: `publish = false`, never a dependency of another crate.
   `tlc_refuses_the_edited_*` apply every edit of `trace::mutate` to the recorded walks of each
   trace spec (the first seed and the seeds that meet a new rule; 40 seeds of the decree and
   batcher walks) and require a refusal at or after the edited event; an invariant of the trace
-  that breaks there counts as a refusal. The tracer writes the record of a learn before the
-  learn, and the `Learn` of `node/` asks for it, so `LearnRecordsHeld`
-  holds at every state of a trace; the control drops the record of a learn and TLC refuses the
-  learn (`tlc_refuses_a_learn_with_no_record_*`). CI runs both in release in the `trace-edits`
+  that breaks there counts as a refusal. A learn writes no vote, so the tracer records a vote
+  only at or above the node's promise (it asserts so). CI runs the edits in release in the `trace-edits`
   job of `rust.yml`, not in the debug `test` job. A retiring or a reconfiguring walk has 250 quiet steps, a healing walk 120 (the order to
   replace a member follows the calm, and 250 quiet steps keep too many events), the others
   10: a retirement needs a leader that stands while its GC floor becomes effective, and a

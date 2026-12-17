@@ -134,13 +134,13 @@ impl ColocatedNode {
                 self.acceptor.promised() <= ballot,
                 "a beat ack never claims a promise above the acked ballot"
             );
-            // The chosen index rides the ack on a matchmaker deployment only
-            // (#123's GC counts it); a plain deployment's ack is unchanged.
-            let chosen = self
+            // The acceptor floor rides the ack on a matchmaker deployment
+            // only (#123's GC counts it); a plain deployment's ack is
+            // unchanged.
+            let floor = self
                 .config
                 .has_matchmakers()
-                .then_some(self.replica.chosen_index())
-                .flatten();
+                .then_some(self.acceptor.first_slot());
             // The vote watermark rides every ack, on every deployment: a
             // vote past the leader's frontier is an orphan that a read at
             // this node waits on, and only the leader can fill it
@@ -152,7 +152,7 @@ impl ColocatedNode {
                 Message::HeartbeatAck {
                     from: me,
                     ballot,
-                    chosen,
+                    floor,
                     watermark: self.acceptor.vote_watermark(),
                     chosen_watermark,
                 },
@@ -269,7 +269,7 @@ impl ColocatedNode {
         &mut self,
         from: NodeId,
         ballot: Ballot,
-        chosen: Option<Slot>,
+        floor: Option<Slot>,
         watermark: Option<Slot>,
         chosen_watermark: Slot,
     ) {
@@ -293,8 +293,8 @@ impl ColocatedNode {
             "a leader credits no campaign"
         );
         self.proposer.authority_mut().credit(from);
-        // The GC fence tally (#123): a configured member's chosen index.
-        self.note_peer_chosen(from, chosen);
+        // The GC fence tally (#123): a configured member's acceptor floor.
+        self.note_peer_floor(from, floor);
         // A watermark at or past the frontier is an orphan that a read at
         // `from` waits on.
         probe!(

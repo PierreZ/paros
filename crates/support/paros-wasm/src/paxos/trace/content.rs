@@ -1018,7 +1018,7 @@ mod tests {
             &Message::HeartbeatAck {
                 from: NodeId(1),
                 ballot: ballot(1, 0),
-                chosen: None,
+                floor: None,
                 watermark: None,
                 chosen_watermark: Slot(0),
             },

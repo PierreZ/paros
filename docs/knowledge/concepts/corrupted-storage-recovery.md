@@ -91,8 +91,9 @@ order.
   faulty slot ([catch-up](catch-up.md)). A `Commit` of the slot or a Phase 1 heal of a new leader
   heals it too.
 - **A faulty vote inside the learned prefix.** The replica reads the slot from its learned
-  record, so nothing waits on the vote. The boot writes the vote again from that record
-  (`heal_faulty_votes` in `node/boot.rs`), as a learn of the slot writes it.
+  record, so nothing waits on the vote. The vote stays faulty: a learn writes no vote
+  (Compartmentalized Paxos §3.3). A Phase 2 at the slot writes it again, and a raise of the
+  acceptor floor past the slot drops it.
 - **A leader that cannot finish.** A repair probe that stays blocked for
   `REPAIR_TIMEOUT_ELECTIONS` election timeouts makes the leader resign, so another node, perhaps
   the holder of the missing copy, can try ([PAR §4], LogCabin's recovery timeout).

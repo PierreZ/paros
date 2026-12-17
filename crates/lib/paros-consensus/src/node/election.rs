@@ -672,12 +672,6 @@ impl ColocatedNode {
             self.role == NodeRole::Leader,
             "only a leader resolves blocked repairs"
         );
-        // A leadership that a higher ballot passed opens no round, a repair
-        // round neither (`pump_leader_recovery`): its probe stays open
-        // until the deposing beat or nack ends the leadership.
-        if self.ballot < self.acceptor.promised() {
-            return;
-        }
         let decisions = self.proposer.resolve_probe();
         assert!(
             decisions.iter().all(|d| self
@@ -743,12 +737,8 @@ impl ColocatedNode {
     /// A campaign never wins below the node's own promise (#67/#88): a live
     /// campaign's promise sits at its ballot (`assert_invariants`), because
     /// every path that raises the promise past the ballot closes the
-    /// campaign, `mark_chosen` on a learned `Commit`/`CatchUpResponse`
-    /// included. That path once left the campaign open, and this gate
-    /// refused the stale win; a matchmaking phase then reached Phase 1 with
-    /// its promise past its ballot (witness 13099780746496209636 on PR #556
-    /// (tenant footprint)), so the campaign now closes where the promise
-    /// rises.
+    /// campaign, and a slot learned chosen above the ballot closes it too
+    /// (`mark_chosen` on a learned `Commit`/`CatchUpResponse`).
     /// Winning below the own promise would break "a leader's ballot >= its
     /// own promise": every self-accept is skipped (`start_accept_round`'s
     /// `ballot >= max_promised_ballot` check), so recovered slots reach
@@ -1111,13 +1101,6 @@ impl ColocatedNode {
     #[cfg_attr(feature = "tracing", tracing::instrument(level = "trace", skip_all, fields(node = self.config.id.0)))]
     pub(super) fn pump_leader_recovery(&mut self) {
         if self.role != NodeRole::Leader || self.pending_recovery_batch.is_some() {
-            return;
-        }
-        // A leadership that a higher ballot passed (its promise moved on a
-        // learned `Commit`) opens no round: none could be chosen, and its
-        // allocator may sit inside the chosen prefix. The deposing beat or
-        // nack demotes it, and the next leader recovers the slots.
-        if self.ballot < self.acceptor.promised() {
             return;
         }
         // An election's recovery — the P2c re-proposals and the gap fills —

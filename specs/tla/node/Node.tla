@@ -72,9 +72,12 @@
 (*   Gone        "won": a configuration leaves `H_b` only when the owner   *)
 (*               of each of its ballots promised `b` and that ballot never *)
 (*               won Phase 1. "any": it may leave whatever happened.       *)
-(*   Gc          "learned": the GC request waits for a Phase-2 quorum of   *)
-(*               `C_b` that holds the prefix below the frontier. "early":  *)
-(*               it goes at the win.                                       *)
+(*   Gc          "floor": the GC request waits for a Phase-2 quorum of     *)
+(*               `C_b` whose acceptor floor is at or above the frontier    *)
+(*               (MMP §3.5 scenario 3: `f + 1` learners hold the prefix,   *)
+(*               and the quorum refuses a `Prepare` below it).             *)
+(*               "learned": a Phase-2 quorum of `C_b` that learned the     *)
+(*               prefix (a learn writes no vote). "early": at the win.     *)
 (*   Retire      "effective": a node retires above a floor that a          *)
 (*               matchmaker quorum acked. "oneAck": one ack is enough, and *)
 (*               a new ballot can hear a configuration that needs it.      *)
@@ -88,8 +91,6 @@
 (*               counts the retained votes only.                           *)
 (*   Tally       "ctrl": a faulty report above the highest readable one    *)
 (*               blocks a slot. "none": a faulty report counts as no vote. *)
-(*   RecordAt    "chosen": a record keeps a value chosen at its ballot or  *)
-(*               below. "any": it keeps any value.                         *)
 (*   ReadCount   "quorum": a read is served on a Phase-1 quorum of the     *)
 (*               answers of its round. "one": on one answer.               *)
 (*   Fence       "promise": a read answer's fence is at or above the       *)
@@ -116,7 +117,7 @@
 (* restarts; `Faults`, the rotten records; `MaxPos`, the positions of the  *)
 (* fold; `Paged`, TRUE when a promise may come in pages; `Floors`, TRUE    *)
 (* when nodes compact and jump; `Points`, TRUE when nodes raise their      *)
-(* acceptor floor to the point the learners hold (with `Floors`);          *)
+(* acceptor floor to the point the learners hold;                          *)
 (* `Proxies`, the proxy leaders, and                                       *)
 (* `Crashes`, their crashes; `StepDowns`, TRUE when a leader may step     *)
 (* down; `Reads`, TRUE when nodes learn read bases and                     *)
@@ -130,7 +131,7 @@ CONSTANTS Acceptors, Learners, Commands, Noop, NB, NS, Owner,
           Replicas, Ctxs,
           Restarts, Faults, MaxPos, Paged, Floors, Proxies, Crashes, StepDowns, Reads,
           Alloc, Pick, Phase1, MatchCheck, Gone, Gc, Retire,
-          FloorGuard, Release, TrimPoint, Watermark, Tally, RecordAt,
+          FloorGuard, Release, TrimPoint, Watermark, Tally,
           ReadCount, Fence,
           Judge, Count, Moves, Hold, Points
 
@@ -150,14 +151,13 @@ ASSUME Alloc \in {"frontier", "prefix", "held"}
 ASSUME Pick \in {"highest", "lowest"}
 ASSUME Phase1 \in {"every", "own"}
 ASSUME Gone \in {"won", "any"}
-ASSUME Gc \in {"learned", "early"}
+ASSUME Gc \in {"floor", "learned", "early"}
 ASSUME Retire \in {"effective", "oneAck"}
 ASSUME FloorGuard \in {"nack", "ignore"}
 ASSUME Release \in {"fold", "none"}
 ASSUME TrimPoint \in {"floor", "any"}
 ASSUME Watermark \in {"floor", "votes"}
 ASSUME Tally \in {"ctrl", "none"}
-ASSUME RecordAt \in {"chosen", "any"}
 ASSUME ReadCount \in {"quorum", "one"}
 ASSUME Fence \in {"promise", "none"}
 ASSUME Judge \in {"carried", "belief"}
@@ -675,60 +675,33 @@ Probe(b, s, v) ==
   /\ UNCHANGED <<prom, vote, learned, phase, front, won, restarts, leadVars, proxyVars, mmVars,
                  floorVars, repVars, readVars>>
 
-\* Node a writes the record (b, v) at slot s. A member of `C_b`, or the
-\* owner of b, which records its own round (`record_own_round`), votes: the
-\* `Accept` is in `msgs`, the promise rises to b and a 2b goes out. A node
-\* that `C_b` does not name writes the record only for a value chosen at b
-\* or below (`mark_chosen` from a `Commit` of b): no vote, no 2b. A slot
-\* below the acceptor floor takes no record (`AcceptOutcome::BelowFloor`).
+\* Node a votes (b, v) at slot s: a member of `C_b`, or the owner of b,
+\* which records its own round (`record_own_round`). The `Accept` is in
+\* `msgs`, the promise rises to b and a 2b goes out. A slot below the
+\* acceptor floor takes no vote (`AcceptOutcome::BelowFloor`). A learn
+\* writes no vote (Compartmentalized Paxos §3.3: acceptors only vote).
 Accept(a, b, s, v) ==
   LET r == [bal |-> b, val |-> v] IN
   /\ Live(a)
   /\ s >= afloor[a]
   /\ prom[a] <= b
+  /\ a \in cfg[b] \/ a = Owner[b]
+  /\ [type |-> "2a", bal |-> b, slot |-> s, val |-> v] \in msgs
   /\ vote' = [vote EXCEPT ![a][s] = r]
-  /\ IF a \in cfg[b] \/ a = Owner[b]
-     THEN /\ [type |-> "2a", bal |-> b, slot |-> s, val |-> v] \in msgs
-          /\ prom' = [prom EXCEPT ![a] = b]
-          /\ msgs' = msgs \cup {[type |-> "2b", acc |-> a, bal |-> b, slot |-> s, val |-> v]}
-     ELSE /\ \E c \in 1..b : ChosenAt(c, s, v)
-          /\ prom' = [prom EXCEPT ![a] = b]
-          /\ UNCHANGED msgs
+  /\ prom' = [prom EXCEPT ![a] = b]
+  /\ msgs' = msgs \cup {[type |-> "2b", acc |-> a, bal |-> b, slot |-> s, val |-> v]}
   /\ UNCHANGED <<learned, phase, front, won, restarts, leadVars, proxyVars, mmVars, floorVars,
                  repVars, readVars>>
 
 -----------------------------------------------------------------------------
 (* Learns, records and restarts *)
 
-\* Node n keeps value v as its record of slot s at ballot b, below its
-\* promise (`mark_chosen` keeps the ballot of the `Commit` or of the
-\* catch-up that taught it the value). The value is chosen at b or below:
-\* a later leader proposes the chosen value again at its own ballot, so a
-\* node can learn it at that ballot before a quorum votes there. It is no
-\* vote: it sends no 2b. The code also never lowers a recorded ballot
-\* (`mark_chosen` keeps a held record of v at b or above); no check here
-\* needs that rule, so the model leaves it out. The matchmaker GC fence
-\* needs this record (`node/gc.rs`): it counts the learned prefix of a
-\* Phase-2 quorum of `C_b` as votes a later Phase 1 of `C_b` finds.
-Record(n, b, s, v) ==
-  /\ n \in Learners
-  /\ Live(n)
-  /\ s >= afloor[n]
-  /\ b < prom[n]
-  /\ RecordAt = "chosen" => \E c \in 1..b : ChosenAt(c, s, v)
-  /\ vote' = [vote EXCEPT ![n][s] = [bal |-> b, val |-> v]]
-  /\ UNCHANGED <<prom, learned, phase, front, won, msgs, restarts, leadVars, proxyVars, mmVars,
-                 floorVars, repVars, readVars>>
-
 \* Node n learns that v is chosen at slot s: a `Commit` or a catch-up
 \* taught it, and its chosen prefix grows by s; or n leads a ballot that a
 \* Phase-2 quorum chose v at, above its prefix (the proposer's own tally). A slot below its
-\* floor is not learned. It holds v as its record already: the record of a
-\* learn reaches the disk in the same batch, before the learn
-\* (`mark_chosen`). The learned record goes to the node's learned log,
-\* apart from the votes (Compartmentalized Paxos §3.3: a replica learns).
-\* Below its acceptor floor the node holds no record: it learns from a
-\* `Commit` or a catch-up alone (`learn_chosen` writes no vote there).
+\* floor is not learned. The learned record goes to the node's learned
+\* log, apart from the votes (Compartmentalized Paxos §3.3: a replica
+\* learns, an acceptor only votes).
 \* With `Hold = "decide"`, v is chosen at a ballot whose fence is met (the
 \* decision hold of a move).
 Learn(n, s, v) ==
@@ -737,9 +710,18 @@ Learn(n, s, v) ==
   \* Each test is a value, so TLC does not branch on its witnesses.
   /\ Chosen(s, v) = TRUE
   /\ Hold = "decide" => \E c \in Ballots : ChosenAt(c, s, v) /\ FenceMet(c)
-  /\ s >= afloor[n] => vote[n][s].val = v
+  \* A leader learns only a value chosen at its ballot or below: a slot
+  \* chosen above it ends its leadership first (`node/learn.rs`), as a
+  \* higher `Prepare` does (`StepDown`).
+  /\ leads[n] # 0 => \E c \in 1..leads[n] : ChosenAt(c, s, v)
   /\ learned' = [learned EXCEPT ![n][s] = v]
-  /\ UNCHANGED <<prom, vote, phase, front, won, msgs, restarts, leadVars, proxyVars, mmVars,
+  \* A campaign of n below every ballot v is chosen at dies: a learn
+  \* writes no vote and raises no promise, and the campaign could win on
+  \* a frontier inside the chosen prefix.
+  /\ phase' = [b \in Ballots |->
+                 IF Owner[b] = n /\ phase[b] = "p1" /\ ~\E c \in 1..b : ChosenAt(c, s, v)
+                 THEN "dead" ELSE phase[b]]
+  /\ UNCHANGED <<prom, vote, front, won, msgs, restarts, leadVars, proxyVars, mmVars,
                  floorVars, repVars, readVars>>
 
 \* The frontier node n reads from its disk at a boot (`node/boot.rs`): one
@@ -808,14 +790,23 @@ Exercises(n) == leads[n] # 0 /\ prom[n] = leads[n]
 -----------------------------------------------------------------------------
 (* GC and retirement *)
 
+\* A Phase-2 quorum of `C_b` whose acceptor floor is at or above the
+\* frontier of the Phase 1 of b: below it each slot is chosen, `f + 1`
+\* learners hold it (the floor point), and the quorum refuses a `Prepare`
+\* there (MMP §3.5 scenario 3; `node/gc.rs`).
+FloorCovered(b) == \E Q \in P2Quorums(cfg[b]) : \A a \in Q : afloor[a] >= front[b]
+
+\* A Phase-2 quorum of `C_b` that learned every slot below the frontier.
+LearnedCovered(b) ==
+  \E Q \in P2Quorums(cfg[b]) : \A a \in Q, s \in Slots : s < front[b] => Holds(a, s)
+
 \* The leader of ballot b asks the matchmakers to forget the ballots below
-\* b (`node/gc.rs`): it won, and a Phase-2 quorum of `C_b` holds every slot
-\* below the frontier of its Phase 1.
+\* b (`node/gc.rs`): it won, and its prefix is covered (`Gc`).
 GcAsk(b) ==
   /\ Led(b)
   /\ phase[b] # "fence"
-  /\ Gc = "learned" =>
-       \E Q \in P2Quorums(cfg[b]) : \A a \in Q, s \in Slots : s < front[b] => Holds(a, s)
+  /\ Gc = "floor" => FloorCovered(b)
+  /\ Gc = "learned" => LearnedCovered(b)
   /\ msgs' = msgs \cup {[type |-> "ga", bal |-> b]}
   /\ UNCHANGED <<prom, vote, learned, phase, front, won, restarts, leadVars, proxyVars, mmVars,
                  floorVars, repVars, readVars>>
@@ -1279,7 +1270,7 @@ Next ==
   \/ \E a \in Acceptors, b \in Ballots, lo \in 0..NS, hi \in 0..NS : Page(a, b, lo, hi)
   \/ \E b \in Ballots, s \in Slots, v \in Values : Probe(b, s, v)
   \/ \E n \in Acceptors, s \in Slots, v \in Values : Allocate(n, s, v)
-  \/ \E a \in Acceptors, b \in Ballots, s \in Slots, v \in Values : Accept(a, b, s, v) \/ Record(a, b, s, v)
+  \/ \E a \in Acceptors, b \in Ballots, s \in Slots, v \in Values : Accept(a, b, s, v)
   \/ \E a \in Acceptors, s \in Slots, v \in Values : Learn(a, s, v)
   \* `upto = 0` is the widest restart: it may lose any learned record. The
   \* trace names the code's own `upto` (`NodeTrace.tla`).
@@ -1295,9 +1286,9 @@ Next ==
   \/ Floors /\ \E a \in Acceptors, f \in 1..NS : Compact(a, f) \/ Trim(a, f)
   \* A raise of the acceptor floor to the point that the learners hold: a
   \* lower one is a step of the same kind, with fewer slots.
-  \/ Floors /\ Points /\ \E a \in Acceptors : RaiseVotes(a, HeldPoint)
+  \/ Points /\ \E a \in Acceptors : RaiseVotes(a, HeldPoint)
   \* A `Nack` of m teaches n the acceptor floor of m.
-  \/ Floors /\ Points /\ \E n, m \in Acceptors : TaughtFloor(n, m, afloor[m])
+  \/ Points /\ \E n, m \in Acceptors : TaughtFloor(n, m, afloor[m])
   \/ \E a \in Acceptors, s \in Slots, b \in Ballots : Rot(a, s, b)
   \/ \E a \in Acceptors, s \in Slots : RotLearned(a, s)
   \/ \E a \in Acceptors, s \in -1..(NS - 1) : Hole(a, s)
@@ -1322,12 +1313,6 @@ Agreement == \A s \in Slots, v, w \in Values : Chosen(s, v) /\ Chosen(s, w) => v
 
 \* What a node learned is chosen.
 LearnedChosen == \A n \in Acceptors, s \in Slots : learned[n][s] # None => Chosen(s, learned[n][s])
-
-\* A learned slot at or above the acceptor floor holds its record
-\* (`mark_chosen`), or a faulty copy of it that a boot read (`Rot`).
-LearnRecordsHeld ==
-  \A n \in Acceptors, s \in Slots :
-    learned[n][s] # None /\ s >= afloor[n] => vote[n][s].val \in {learned[n][s], Lost}
 
 \* One proposal for each slot and ballot.
 OneProposal ==
@@ -1533,12 +1518,10 @@ BasisWon == \A n \in Acceptors : rbasis[n].bal > 0 => rbasis[n].bal \in won
 \* The completed writes only grow.
 AckedGrows == [][acked' >= acked]_vars
 
-\* The GC request waits for a Phase-2 quorum of `C_b` that holds the prefix
-\* below the frontier (`node/gc.rs`).
-GcLearned ==
-  [][\A b \in Ballots :
-       [type |-> "ga", bal |-> b] \in msgs' \ msgs =>
-         \E Q \in P2Quorums(cfg[b]) : \A a \in Q, s \in Slots : s < front[b] => Holds(a, s)]_vars
+\* The GC request waits for a Phase-2 quorum of `C_b` whose acceptor floor
+\* is at or above the frontier (`node/gc.rs`).
+GcFloor ==
+  [][\A b \in Ballots : [type |-> "ga", bal |-> b] \in msgs' \ msgs => FloorCovered(b)]_vars
 
 \* A retired node takes no step of the log: its promise, records, learns,
 \* floor and leadership stay as they are for good.

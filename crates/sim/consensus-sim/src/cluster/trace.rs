@@ -23,9 +23,7 @@
 //!    proxy (`delegate`). A message the batch would send
 //!    is a step even when a crash stops the send: its writes are durable;
 //! 5. `accept`: each new vote the batch wrote (`own` when the node votes
-//!    at the ballot it leads); `record`: a vote record below the node's
-//!    promise, that only a learn writes (`mark_chosen` keeps the chosen
-//!    value as the slot's accepted record, at the ballot that chose it).
+//!    at the ballot it leads). A learn writes no vote.
 //!
 //! 6. `select`: the first registration the node sends for a ballot;
 //!    `gcask`: the first GC request at a watermark;
@@ -222,14 +220,6 @@ pub enum ClusterEvent {
         slot: Slot,
         cmd: Cmd,
         own: bool,
-    },
-    /// `node` learned `cmd` chosen at `ballot` and `slot`, and wrote it as
-    /// its accepted record, below its promise (`mark_chosen`).
-    Record {
-        node: NodeId,
-        ballot: Ballot,
-        slot: Slot,
-        cmd: Cmd,
     },
     /// `node`'s disk holds `cmd` chosen at `slot`.
     Learn { node: NodeId, slot: Slot, cmd: Cmd },
@@ -783,24 +773,20 @@ impl Tracer {
         if self.votes.insert((id, slot), vote) == Some(vote) {
             return;
         }
-        if self.promise.get(&id).is_some_and(|p| *p > ballot) {
-            // No acceptor votes below its promise: this is a learn.
-            events.push(ClusterEvent::Record {
-                node: id,
-                ballot,
-                slot,
-                cmd,
-            });
-        } else {
-            self.raise(id, ballot);
-            events.push(ClusterEvent::Accept {
-                acceptor: id,
-                ballot,
-                slot,
-                cmd,
-                own: leads == Some(ballot),
-            });
-        }
+        // An acceptor votes at or above its promise only: a learn writes
+        // no vote.
+        assert!(
+            self.promise.get(&id).is_none_or(|p| *p <= ballot),
+            "node {id:?} wrote a vote below its promise"
+        );
+        self.raise(id, ballot);
+        events.push(ClusterEvent::Accept {
+            acceptor: id,
+            ballot,
+            slot,
+            cmd,
+            own: leads == Some(ballot),
+        });
     }
 
     /// The events of one batch that proxy `id` sends: a round it opened,

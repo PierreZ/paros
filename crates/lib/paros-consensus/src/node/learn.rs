@@ -1,9 +1,8 @@
 //! The node's **learner wiring**: how a chosen value — decided by this
 //! node's own tally, by a peer's `Commit`, by a proxy leader's `Commit`
 //! (#142) or by a catch-up replay — reaches the replica's learned log, the
-//! [`Replica`](crate::replica::Replica) (the contiguous prefix) and the
-//! [`Acceptor`](crate::acceptor::Acceptor) (a record of the chosen value,
-//! which the matchmaker GC fence still needs), and how
+//! [`Replica`](crate::replica::Replica) (the contiguous prefix; a learn
+//! writes no vote), and how
 //! the prefix walk's consequences (a decided truncation, the reads waiting
 //! on the apply condition) are applied. The
 //! Phase-2 half — opening a round, fanning it out, folding the votes and
@@ -97,34 +96,28 @@ impl ColocatedNode {
                 "a decision at the open round's ballot carries the round's command"
             );
         }
-        // The acceptor owns the record rule (`Acceptor::learn_chosen`): the
-        // promise rises first, a held record of the chosen command at or
-        // above the choosing ballot stays, and a faulty entry is repaired at
-        // its own ballot when that is higher. A crash between the promise and
-        // the record must never leave a record above the promise: the boot
-        // re-asserts "the durable promise dominates every accepted record".
-        // The matchmaker GC fence needs this record: it counts the chosen
-        // index of a Phase-2 quorum of `C_b` as votes a later Phase 1 of
-        // `C_b` finds (`node/gc.rs`). Below the acceptor floor the votes
-        // are dropped: `f + 1` replicas hold the slot, and a Phase 1 there
-        // is refused.
-        if slot >= self.acceptor.first_slot() {
+        // P2c at this node's own vote: every ballot at or above the
+        // choosing one proposes the chosen command, so a vote this node
+        // cast at or above `ballot` carries it. A vote below it may carry
+        // another command (a round no quorum chose).
+        assert!(
             self.acceptor
-                .learn_chosen(slot, ballot, command, &mut self.pending_writes);
-        } else {
-            probe!(
-                reachable,
-                "learn: a slot below the acceptor floor is learned with no vote"
-            );
-        }
-        // A live campaign's promise sits at its ballot
-        // (`assert_invariants`), and so does a moving leader's: a move is
-        // the campaign of the next step of its ballot. A node that learns a
-        // slot chosen above its ballot can no longer promise that ballot or
-        // its next step, so its campaign or its leadership is over, as a
-        // higher `Prepare` ends it in `on_prepare`.
-        let campaigning = self.role == NodeRole::Candidate || self.matchmaking.is_some();
-        if campaigning && self.acceptor.promised() != self.ballot {
+                .record(slot)
+                .is_none_or(|(voted, held)| *voted < ballot || held == command),
+            "a vote at or above the choosing ballot carries the chosen command"
+        );
+        // A learn writes no vote (Compartmentalized Paxos §3.3: acceptors
+        // only vote, a replica learns). Below the acceptor floor `f + 1`
+        // learners hold the slot, and the matchmaker GC fence counts the
+        // acceptor floors of a Phase-2 quorum of `C_b` (`node/gc.rs`).
+        // A slot chosen above this node's ballot means a Phase-1 quorum
+        // promised that higher ballot, so its campaign, its move or its
+        // leadership is over, as a higher `Prepare` ends it in
+        // `on_prepare`. A learn writes no vote and raises no promise, so a
+        // leader that went on would allocate inside the chosen prefix
+        // (`specs/tla/node/`, `LeaderFrontier`).
+        let active = self.role != NodeRole::Follower || self.matchmaking.is_some();
+        if active && ballot > self.ballot {
             probe!(
                 reachable,
                 "learn: a slot chosen above a campaign's ballot closes it"
@@ -148,14 +141,6 @@ impl ColocatedNode {
         assert!(
             self.learned.record(slot).map(|(_, c)| c) == Some(command),
             "a learned slot holds the chosen command in the learned log"
-        );
-        // The chosen/accepted coupling: a chosen slot at or above the
-        // acceptor floor holds its record, at the same command. Checked
-        // before the walk below, which may compact this very slot away.
-        assert!(
-            slot < self.acceptor.first_slot()
-                || self.acceptor.record(slot).map(|(_, c)| c) == Some(command),
-            "a chosen slot's accepted record carries the chosen command"
         );
         self.advance_chosen_index();
     }
