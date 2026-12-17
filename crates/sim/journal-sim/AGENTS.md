@@ -22,7 +22,8 @@ journal plan: <https://claude.ai/artifact/MwHhXTvf22h5sRTFfnHhZS>, tab
   leader or from a leader that never led, a change with no member, outside
   the pool or from a forged tag or generation, a retire of a node that
   retired) to its exact refusal: never an acceptance, never another
-  answer; no change is refused "round exhausted", and the pool of nodes is
+  answer; a move to fewer than three nodes, and any move of a single
+  journal, never starts; no change is refused "round exhausted", and the pool of nodes is
   the one that the topology drew (`Event::Pool`), never the system's own
   answer. `fence` and `fresh reads` share `judge::Leaders`: a leader is
   replaced once a `Leader` answer or a view that names its successor
@@ -138,7 +139,8 @@ journal plan: <https://claude.ai/artifact/MwHhXTvf22h5sRTFfnHhZS>, tab
 - `src/system.rs`, `src/campaign.rs`: what a system under test gives, and
   the run of many seeds at one level.
 - `src/under_test.rs` and `src/under_test/`: the system under test, one
-  journal of `paros-journal` (2F + 1 nodes, 0 to 3 spare nodes, 2M + 1
+  journal of `paros-journal` (2F + 1 nodes, or one node in a single
+  journal on `SINGLE_ODDS` of the seeds, 0 to 3 spare nodes, 2M + 1
   matchmakers and 0 to 2 spare matchmakers, drawn), run by the runner, with a handle as the client.
   Every network is `Framed`: a packet larger than the frame of the runtime
   (`PacketTooLarge`) fails the seed. A

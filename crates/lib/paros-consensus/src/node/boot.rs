@@ -218,7 +218,7 @@ impl ColocatedNode {
             if let Some((ballot, command)) = self.learned.records().get(&slot).cloned() {
                 probe!(
                     reachable,
-                    "boot: a faulty vote heals from its learned record"
+                    "boot: a faulty vote of a learned slot heals from its learned record"
                 );
                 self.acceptor
                     .learn_chosen(slot, ballot, &command, &mut self.pending_writes);

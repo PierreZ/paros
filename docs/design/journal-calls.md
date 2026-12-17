@@ -114,6 +114,8 @@ a move is not done). The leader does not run a handover, so it cannot say whethe
 configuration in force is still the one bound to `since`. It returns the ballot of the move.
 The move is done when `members()` reports `members` bound to that ballot or a later one, and
 `moving` is false. The journal serves no write until it leads again on the new configuration.
+A set of one or two nodes survives no failure, so a replicated journal moves only onto three
+nodes or more; a single journal, chosen by a first configuration of one node, keeps that node.
 `hand_over_matchmakers(generation, matchmakers)` asks a journal controller, the one owner of
 the matchmaker set (#1766), to replace the set of `generation` with a set from the matchmaker
 pool; the handle asks each controller of `JournalConfig::controllers` in turn until one
@@ -131,6 +133,7 @@ writes during a handover. Both calls are refused with a `ChangeRefusal`; nothing
 | `Unproven` | both | Nothing proves that the configuration in force still answers the leader, or the controller has no fresh feedback that shows the set in force (it just started). Ask again after a beat. |
 | `RoundExhausted` | move | The round counter ran out. No run of this journal reaches it. |
 | `HandingOver` | handover | The controller runs a handover. One runs at a time in each controller. |
+| `Replication` | move | A replicated journal never moves to fewer than three nodes, and a single journal (`Replication::Single`, a first configuration of one node) never moves. Every node gives the same answer. |
 
 `Unknown` means that the move or the handover may start later, or never: read `members()`.
 

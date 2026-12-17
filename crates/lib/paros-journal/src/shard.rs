@@ -75,7 +75,7 @@ use paros_consensus::membership::MatchmakerId;
 use paros_consensus::{Ballot, NodeId};
 
 use crate::config::{Address, JournalConfig};
-use crate::wire::ClientAnswer;
+use crate::wire::{ChangeRefusal, ClientAnswer};
 
 /// A leader declares its view again every this many beats, also when it
 /// did not change: a deposed leader that declared late is then replaced
@@ -189,9 +189,15 @@ impl Bookings {
 /// copy of the call that the network repeated or that an earlier hop left
 /// at another node can still start the move there (L25 of
 /// `docs/design/known-limits.md`), so the booking stands until
-/// a later fence passes it.
+/// a later fence passes it. The one exception is a refusal for
+/// [`ChangeRefusal::Replication`]: it reads only the first configuration and
+/// the target, which every node holds alike, so no copy of the call starts
+/// the move anywhere.
 pub(crate) fn settles_booking(answer: &ClientAnswer) -> bool {
-    matches!(answer, ClientAnswer::Reconfiguring(_))
+    matches!(
+        answer,
+        ClientAnswer::Reconfiguring(_) | ClientAnswer::ChangeRefused(ChangeRefusal::Replication)
+    )
 }
 
 /// The name of the shard of the configuration `members` that `node` of
@@ -335,8 +341,11 @@ mod tests {
     }
 
     #[test]
-    fn only_a_start_settles_a_booking() {
+    fn only_a_start_or_a_static_refusal_settles_a_booking() {
         assert!(settles_booking(&ClientAnswer::Reconfiguring(ballot(4, 1))));
+        assert!(settles_booking(&ClientAnswer::ChangeRefused(
+            ChangeRefusal::Replication
+        )));
         for refusal in [
             ChangeRefusal::Stale,
             ChangeRefusal::Moving,
@@ -346,7 +355,6 @@ mod tests {
             ChangeRefusal::Unproven,
             ChangeRefusal::RoundExhausted,
             ChangeRefusal::HandingOver,
-            ChangeRefusal::Replication,
         ] {
             assert!(
                 !settles_booking(&ClientAnswer::ChangeRefused(refusal)),

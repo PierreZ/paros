@@ -7,7 +7,7 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use journal_sim::must_reach::{MUST_REACH, Seen};
+use journal_sim::must_reach::{MUST_REACH, SLOT_KEEPS, Seen, line, mark_name};
 
 /// The text of every `.rs` file under `dir`.
 fn sources(dir: &Path) -> Vec<(PathBuf, String)> {
@@ -154,16 +154,27 @@ fn the_readme_holds_the_list() {
     }
 }
 
-/// moonpool keeps the first 63 bytes of a mark's message: a longer one is
-/// cut in the hits, and the night never finds it whole.
+/// moonpool names a long mark by its first bytes: two listed marks with
+/// the same name would hide each other in the hits.
 #[test]
-fn every_mark_fits_a_slot_of_moonpool() {
+fn every_mark_has_its_own_name() {
+    let mut names = BTreeSet::new();
     for must in MUST_REACH {
         if let Seen::Mark(message) = must.seen {
             assert!(
-                message.len() <= 63,
-                "the mark {message:?} is longer than the 63 bytes that moonpool keeps"
+                names.insert(mark_name(message)),
+                "two marks share the name {:?}",
+                mark_name(message)
             );
         }
     }
+}
+
+/// A long mark matches the name of its cut slot in the hits.
+#[test]
+fn a_long_mark_matches_its_cut_name() {
+    let message = format!("{}é tail", "x".repeat(SLOT_KEEPS - 1));
+    let cut = format!("mark {}…", "x".repeat(SLOT_KEEPS - 1));
+    assert_eq!(format!("mark {}", mark_name(&message)), cut);
+    assert_eq!(line(Seen::Mark("short")), "mark short");
 }

@@ -525,7 +525,7 @@ pub const MUST_REACH: &[Must] = &[
         "helical damage: each node of the configuration in force holds a faulty slot at the same time, each slot keeps a majority of clean copies, and the journal heals after the faults stop (#1765)",
     ),
     mark(
-        "phase1: a fresh leader heals a faulty chosen slot",
+        "phase1: a fresh leader heals a faulty chosen slot from its promise quorum",
         "a faulty entry is repaired in place by a new leader (rule 8)",
     ),
     mark(
@@ -533,7 +533,7 @@ pub const MUST_REACH: &[Must] = &[
         "a faulty learned record is written again by a later learn (catch-up, a Chosen or a Phase 1 heal)",
     ),
     mark(
-        "boot: a faulty vote heals from its learned record",
+        "boot: a faulty vote of a learned slot heals from its learned record",
         "a faulty vote of a chosen slot is written again at boot from the node's learned record",
     ),
     mark(
@@ -576,11 +576,29 @@ pub fn hits(report: &Report) -> BTreeSet<String> {
     marks.chain(counts).collect()
 }
 
+/// The bytes of a mark's message that a slot of moonpool keeps.
+pub const SLOT_KEEPS: usize = 63;
+
+/// The name that moonpool gives the mark `message` in its results: the
+/// message whole when a slot keeps all of it, else its first
+/// [`SLOT_KEEPS`] bytes (at a character boundary) and "…".
+#[must_use]
+pub fn mark_name(message: &str) -> String {
+    if message.len() <= SLOT_KEEPS {
+        return message.to_owned();
+    }
+    let mut end = SLOT_KEEPS;
+    while !message.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}…", &message[..end])
+}
+
 /// The line of `seen` in the hits of [`hits`].
 #[must_use]
 pub fn line(seen: Seen) -> String {
     match seen {
-        Seen::Mark(message) => format!("mark {message}"),
+        Seen::Mark(message) => format!("mark {}", mark_name(message)),
         Seen::Count(kind) => format!("count {kind}"),
     }
 }
