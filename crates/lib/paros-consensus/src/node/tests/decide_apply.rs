@@ -354,9 +354,20 @@ fn a_hole_sends_recover_and_the_leader_judges_it() {
     // Node 2 hears the leader's beats (so it does not campaign) but its
     // pulls are lost, so the hole stays.
     nodes[2].set_election_timeout(2);
+    // The beats carry no floor point here: below an acceptor floor a hole
+    // pulls from every replica instead
+    // (`a_hole_below_the_acceptor_floor_pulls_from_every_replica`).
     let beat = |nodes: &mut [ColocatedNode; 3]| {
         nodes[0].tick();
-        let sent = drain(&mut nodes[0]);
+        let sent = drain(&mut nodes[0])
+            .into_iter()
+            .map(|(to, mut m)| {
+                if let Message::Heartbeat { floor, .. } = &mut m {
+                    *floor = Slot(0);
+                }
+                (to, m)
+            })
+            .collect();
         deliver_filtered(nodes, sent, |_, m| m.kind() != "CatchUpRequest");
         nodes[2].tick();
         drain(&mut nodes[2])
@@ -397,6 +408,73 @@ fn a_hole_sends_recover_and_the_leader_judges_it() {
     assert!(!nodes[0].is_leader(), "the Recover opens a new round");
     assert!(nodes[0].ballot() > leading);
     assert_eq!(nodes[0].counters().recover_rounds, 1);
+}
+
+/// A hole below the acceptor floor that a floor point raised: no round can
+/// recover it (the acceptors may have dropped its votes), so the stalled
+/// log pulls it from every peer and replica, and the leader ignores a
+/// `Recover` there.
+#[test]
+fn a_hole_below_the_acceptor_floor_pulls_from_every_replica() {
+    let mut nodes = cluster::<3>();
+    make_leader(&mut nodes, 0);
+    let leading = nodes[0].ballot();
+    let _ = nodes[0].propose_entry(entry(1, 1, 10));
+    let lost = drain(&mut nodes[0]);
+    deliver_filtered(&mut nodes, lost, |to, _| to != NodeId(2));
+    let _ = nodes[0].propose_entry(entry(1, 2, 20));
+    pump(&mut nodes, 0);
+    assert_eq!(chosen_at(&nodes[2], 0), None);
+    nodes[2].set_election_timeout(2);
+    let mut pulls = Vec::new();
+    for _ in 0..3 {
+        nodes[0].tick();
+        let sent = drain(&mut nodes[0]);
+        deliver_filtered(&mut nodes, sent, |_, m| m.kind() != "CatchUpRequest");
+        // The acks reach the leader: its floor point is the watermark of
+        // two members.
+        let acks = drain(&mut nodes[1]);
+        deliver_filtered(&mut nodes, acks, |to, m| {
+            to == NodeId(0) && m.kind() == "HeartbeatAck"
+        });
+        nodes[2].tick();
+        pulls.extend(drain(&mut nodes[2]));
+    }
+    assert!(
+        nodes[2].acceptor().first_slot() > Slot(0),
+        "the floor point raised node 2's acceptor floor over its hole"
+    );
+    assert!(
+        pulls.iter().all(|(_, m)| m.kind() != "Recover"),
+        "a hole below the acceptor floor sends no Recover: {pulls:?}"
+    );
+    let asked: Vec<NodeId> = pulls
+        .iter()
+        .filter(|(_, m)| {
+            matches!(
+                m,
+                Message::CatchUpRequest {
+                    from_slot: Slot(0),
+                    ..
+                }
+            )
+        })
+        .map(|(to, _)| *to)
+        .collect();
+    assert!(
+        asked.contains(&NodeId(0)) && asked.contains(&NodeId(1)),
+        "the stalled log pulls from every peer: {asked:?}"
+    );
+    // The leader ignores a `Recover` below its acceptor floor.
+    nodes[0].step(Message::Recover {
+        from: NodeId(2),
+        ballot: leading,
+        slot: Slot(0),
+    });
+    assert!(
+        nodes[0].is_leader(),
+        "a slot below the floor opens no new round"
+    );
 }
 
 /// A deployment of one acceptor wins each campaign in the call that opens

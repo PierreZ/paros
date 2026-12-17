@@ -740,15 +740,33 @@ fn a_late_accept_below_a_learned_ballot_is_refused() {
 }
 
 /// The acceptor floor follows the fold of the node's own replica, so a
-/// store whose acceptor floor passed its learned floor fails the boot.
+/// store whose learned floor passed its acceptor floor fails the boot.
 #[test]
-#[should_panic(expected = "the acceptor floor never passes the learned floor")]
-fn an_acceptor_floor_above_the_learned_floor_fails_the_invariants() {
+#[should_panic(expected = "the acceptor floor is at or above the learned floor")]
+fn a_learned_floor_above_the_acceptor_floor_fails_the_invariants() {
     let nodes = cluster_with_three_chosen();
     let mut storage = MemStorage::from_node(&nodes[1]);
-    storage.first_slot = Slot(2);
-    storage.accepted.retain(|slot, _| *slot >= Slot(2));
+    storage.learned_first = Slot(3);
+    storage.learned.clear();
+    storage.sealed = nodes[1].replica().journal();
     let _ = ColocatedNode::new(&storage, Limits::DEFAULT);
+}
+
+/// A floor point may carry the acceptor floor past the node's own chosen
+/// prefix: the node boots, and its next campaign asks from that floor.
+#[test]
+fn an_acceptor_floor_above_the_chosen_prefix_boots() {
+    let nodes = cluster_with_three_chosen();
+    let mut storage = MemStorage::from_node(&nodes[1]);
+    storage.first_slot = Slot(5);
+    storage.accepted.clear();
+    let node = ColocatedNode::new(&storage, Limits::DEFAULT);
+    assert_eq!(node.acceptor().first_slot(), Slot(5));
+    assert_eq!(node.replica().first_unchosen(), Slot(3));
+    assert!(
+        node.proposer().next_slot() >= Slot(5),
+        "the allocator frontier starts at or past the acceptor floor"
+    );
 }
 
 /// A vote of the chosen prefix that the disk lost in silence (no faulty

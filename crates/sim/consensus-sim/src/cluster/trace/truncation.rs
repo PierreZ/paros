@@ -19,11 +19,49 @@ use crate::oracle::journal::JOURNAL_FOLD;
 pub(super) fn keeps(event: &ClusterEvent) -> bool {
     matches!(
         event,
-        ClusterEvent::Fold { .. } | ClusterEvent::Compact { .. } | ClusterEvent::Trim { .. }
+        ClusterEvent::Fold { .. }
+            | ClusterEvent::Compact { .. }
+            | ClusterEvent::Trim { .. }
+            | ClusterEvent::FloorRaise { .. }
+            | ClusterEvent::Report { .. }
+            | ClusterEvent::ReplicaReport { .. }
     )
 }
 
 impl Tracer {
+    /// `report` and `afloor`: the watermark that the batch reported, then
+    /// each raise of the acceptor floor that is not the floor of a
+    /// compaction or of a jump of the batch (those raise it themselves). A
+    /// raise comes before the floors and the learns of its batch: the
+    /// floor point arrives on a beat, before the commits it carries.
+    pub(super) fn reports(batch: &Batch<'_>, events: &mut Vec<ClusterEvent>) {
+        for op in batch.writes {
+            if let WriteOp::Report(watermark) = op {
+                events.push(ClusterEvent::Report {
+                    node: batch.id,
+                    watermark: *watermark,
+                });
+            }
+        }
+        let own = |floor: Slot| {
+            batch.writes.iter().any(|op| match op {
+                WriteOp::Truncate { first, .. } => *first == floor,
+                WriteOp::TrimmedTo { point, .. } => *point == floor,
+                _ => false,
+            })
+        };
+        for op in batch.writes {
+            if let WriteOp::AcceptorFloor(floor) = op
+                && !own(*floor)
+            {
+                events.push(ClusterEvent::FloorRaise {
+                    node: batch.id,
+                    floor: *floor,
+                });
+            }
+        }
+    }
+
     /// `trim`: each trim point that the batch jumped to. A jump comes
     /// before the learns of its batch: the node learns from the point on.
     pub(super) fn trims(batch: &Batch<'_>, events: &mut Vec<ClusterEvent>) {

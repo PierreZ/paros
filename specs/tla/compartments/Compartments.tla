@@ -51,9 +51,10 @@
 (*     its chosen prefix in slot order and folds each slot into the        *)
 (*     journal state (`Replica::advance`, `JournalState`): a write gets    *)
 (*     `[next_seq, next_seq + n)` at apply.                                *)
-(*   - A replica restart keeps what it learned (`WriteOp::Learned`)      *)
-(*     and its chosen index as far as it reached the disk (the relaxed     *)
-(*     `SetChosenIndex`). The boot folds the state again from that prefix  *)
+(*   - A replica restart keeps its chosen index as far as it reached the *)
+(*     disk (the relaxed `SetChosenIndex`) and the slots below it; a       *)
+(*     learned record above it (the relaxed `WriteOp::Learned`) may be     *)
+(*     lost. The boot folds the state again from that prefix               *)
 (*     (`Replica::from_boot`, `refold`).                                   *)
 (*   - A read replica is not an acceptor: it never votes and counts in no  *)
 (*     quorum. A client reader (`reader.rs`) asks acceptors for their vote *)
@@ -458,8 +459,12 @@ Persist(r) ==
   /\ UNCHANGED <<learned, walked, state, restarts, reading, served>>
   /\ Unchanged_rest
 
-\* Replica r restarts: it keeps what it learned and the index on disk.
+\* Replica r restarts: it keeps the index on disk and the slots it folded
+\* below it. A learned record is a relaxed write too (`WriteOp::Learned`):
+\* the crash may lose any slot above the index, and the replica learns it
+\* again.
 Restart(r) ==
+  LET kept == Range(SubSeq(walked[r], 1, disk[r])) IN
   /\ restarts < Restarts
   /\ restarts' = restarts + 1
   /\ walked' = [walked EXCEPT ![r] = SubSeq(@, 1, disk[r])]
@@ -467,7 +472,8 @@ Restart(r) ==
        THEN state' = [state EXCEPT ![r] = FoldFrom(EmptyState, SubSeq(walked[r], 1, disk[r]))]
        ELSE UNCHANGED state
   /\ reading' = [reading EXCEPT ![r] = NoRead]
-  /\ UNCHANGED <<learned, disk, served>>
+  /\ \E more \in SUBSET (learned[r] \ kept) : learned' = [learned EXCEPT ![r] = kept \cup more]
+  /\ UNCHANGED <<disk, served>>
   /\ Unchanged_rest
 
 \* The writes that are complete: answered with a range.

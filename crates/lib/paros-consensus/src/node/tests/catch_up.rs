@@ -470,8 +470,9 @@ fn a_trim_point_jump_advances_over_an_out_of_order_chosen_slot() {
 /// A leader that never saw its successor's `Prepare` learns the
 /// successor's `Commit`s: its promise moves, its role does not. Among them
 /// is a `Truncate` whose apply compacts its floor past its own allocator
-/// frontier, so a client `Write` there would open a proposal below the
-/// floor ("a proposal never lands below the floor").
+/// frontier; the frontier follows the acceptor floor up
+/// (`raise_acceptor_floor`), and the passed ballot alone refuses a client
+/// `Write`.
 fn stale_leader_whose_floor_passed_its_frontier() -> [ColocatedNode; 3] {
     let mut nodes = cluster::<3>();
     make_leader(&mut nodes, 0);
@@ -527,8 +528,12 @@ fn stale_leader_whose_floor_passed_its_frontier() -> [ColocatedNode; 3] {
         "node 0's promise passed its ballot"
     );
     assert!(
-        nodes[0].acceptor().first_slot() > nodes[0].proposer().next_slot(),
-        "node 0's floor passed its allocator frontier: floor {:?}, frontier {:?}",
+        nodes[0].acceptor().first_slot() > Slot(4),
+        "node 0's floor passed its old allocator frontier"
+    );
+    assert!(
+        nodes[0].acceptor().first_slot() <= nodes[0].proposer().next_slot(),
+        "node 0's frontier followed its floor: floor {:?}, frontier {:?}",
         nodes[0].acceptor().first_slot(),
         nodes[0].proposer().next_slot()
     );
@@ -591,6 +596,7 @@ fn a_stalled_pull_asks_the_whole_pool_after_the_fallback() {
         config: None,
         fence: None,
         gc_floor: None,
+        floor: Slot(0),
     };
     let pulls = |n: &mut ColocatedNode, commit: Option<Slot>| -> Vec<NodeId> {
         n.step(beat(commit));

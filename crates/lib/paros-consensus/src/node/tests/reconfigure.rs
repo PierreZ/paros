@@ -208,6 +208,7 @@ fn a_second_reconfiguration_needs_a_proof_for_the_configuration_still_in_force()
         ballot: nodes[0].ballot(),
         chosen: None,
         watermark: None,
+        chosen_watermark: Slot(0),
     });
     drain(&mut nodes[0]);
     let result = nodes[0].reconfigure(&next);
@@ -592,6 +593,7 @@ fn a_window_held_by_one_column_or_one_row_of_a_grid_proves_nothing() {
         ballot: n.ballot(),
         chosen: None,
         watermark: None,
+        chosen_watermark: Slot(0),
     });
     drain(&mut n);
     assert_eq!(
@@ -683,6 +685,36 @@ fn a_leader_with_a_dropped_round_campaigns_instead_of_moving() {
     };
     assert_ne!(to, b.next_step(), "no move over a dropped round");
     assert!(to.round > b.round, "a fresh campaign");
+}
+
+/// A leader whose acceptor floor rose above its chosen prefix (in a run, a
+/// floor point: `f + 1` learners hold the slots, the raise dropped their
+/// rounds) still holds every slot it allocated from the floor up, and
+/// moves. The test raises the floor by hand: the state of the leader is
+/// built, not reached through reports.
+#[test]
+fn a_leader_with_an_acceptor_floor_above_its_prefix_still_moves() {
+    let (mut nodes, _mms) = deployed_cluster();
+    let b = nodes[0].ballot();
+    for seq in 1..=2u8 {
+        assert!(matches!(
+            nodes[0].propose_entry(entry(1, u64::from(seq), seq)),
+            ProposeResult::Accepted(_)
+        ));
+    }
+    drain(&mut nodes[0]);
+    let point = nodes[0].proposer.next_slot();
+    assert!(
+        point > nodes[0].first_unchosen(),
+        "the rounds are open here"
+    );
+    nodes[0].raise_acceptor_floor(point);
+    drain(&mut nodes[0]);
+    assert!(nodes[0].allocated_slots_held());
+    let ReconfigureResult::Started(to) = nodes[0].reconfigure(&cfg(&[0, 1, 3])) else {
+        panic!("a matchmaker leader starts a reconfiguration");
+    };
+    assert_eq!(to, b.next_step(), "the leader moves");
 }
 
 /// A round a leader opens under an open fence runs colocated, even on a

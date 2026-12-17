@@ -591,6 +591,30 @@ impl<Id: Copy + Ord> AcceptorConfig<Id> {
         self.failures
     }
 
+    /// The **floor point** of the learners' watermark `reports` (one per
+    /// learner that reported, in any order): the `f + 1`-th highest, or
+    /// [`Slot(0)`](Slot) when fewer than `f + 1` learners reported. With at
+    /// most `f` learner losses at once, a learner that reported at or above
+    /// the point still holds each slot below it (Compartmentalized Paxos
+    /// §3.3; `specs/tla/replica-watermark/`, `FloorPoint`).
+    ///
+    /// # Panics
+    ///
+    /// If an assertion on its own postcondition fails: a programmer error,
+    /// never an operating condition.
+    #[must_use]
+    pub(crate) fn floor_point(&self, reports: impl IntoIterator<Item = Slot>) -> Slot {
+        let keep = self.failures + 1;
+        let mut heard: Vec<Slot> = reports.into_iter().collect();
+        heard.sort_unstable_by(|a, b| b.cmp(a));
+        let point = heard.get(keep - 1).copied().unwrap_or(Slot(0));
+        assert!(
+            point == Slot(0) || heard.iter().filter(|w| **w >= point).count() >= keep,
+            "a floor point is below the reports of f + 1 learners"
+        );
+        point
+    }
+
     /// How many proxy leaders this configuration's leader delegates to
     /// (`ProxyId(0..proxy_count)`); zero runs Phase 2 colocated.
     #[must_use]

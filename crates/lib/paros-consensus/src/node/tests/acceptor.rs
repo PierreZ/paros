@@ -200,6 +200,7 @@ fn a_stale_beat_ack_does_not_hold_the_leadership() {
                     ballot: acked,
                     chosen: None,
                     watermark: None,
+                    chosen_watermark: Slot(0),
                 });
             }
         }

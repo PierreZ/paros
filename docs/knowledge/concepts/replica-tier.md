@@ -19,7 +19,9 @@ through the same path as writes, so they load the acceptors too.
 ## 2. Model
 
 The Multi-Paxos model. A chosen slot is immutable, so any node that holds it can serve it. A
-replica can crash, restart and lag; it is healed from the acceptors, never from another replica.
+replica can crash, restart and lag; it heals from any learner that holds the slots: a node or
+another replica (`replica/catch_up/serve.rs`). Below the acceptor floor the learners hold the only
+copies.
 
 ## 3. Roles and state
 
@@ -30,16 +32,22 @@ replica can crash, restart and lag; it is healed from the acceptors, never from 
 | Acceptor (bare) | its votes, **and** a chosen index and chosen prefix | yes |
 
 A replica answers no `Prepare` and no `Accept`, is never in `Config::peers` or the node pool,
-acks no beat and counts toward no quorum (the `replica_node.rs` module doc).
+and counts toward no quorum (the `replica_node.rs` module doc). It answers a beat with its
+watermark (`ChosenWatermark`), in a batch that an fsync covers (`WriteOp::Report`).
 
 **What still ties an acceptor to a chosen index.** A learn writes the learned log of the node's
 replica half (`replica/learned.rs`), and catch-up is served from that learned log, by a node as by
-a `ReplicaNode`. The module doc lists what is left, coupling by coupling: a learn still writes the
-acceptor's record of the chosen value (the GC fence needs it until GC counts replicas, Matchmaker
-Paxos §3.5 scenario 3); the acceptor floor follows the replica's floor at a compaction or a jump
+a `ReplicaNode`. The acceptor floor follows the **floor point** (`node/watermark.rs`): each
+learner reports its durable watermark on a beat answer, the leader takes the (f+1)-th highest
+report (over the replicas when the configuration in force has a tier, else over its members) and
+carries it on its beats, and every node drops its votes below it. Below that point, the learned
+logs are the only copies of a slot, and the learners serve one another. The module doc lists
+what is left, coupling by coupling: a learn above the acceptor floor still writes the acceptor's
+record of the chosen value (the GC fence needs it until GC counts the learners, Matchmaker Paxos
+§3.5 scenario 3, #1781 (GC on the learners' watermark)); a compaction or a jump raises the acceptor floor too
 (`WriteOp::AcceptorFloor`); the repair probe and the election recovery skip chosen slots; the GC
-fence counts chosen indices; and the journal fold is judged at apply. #1791 (C5 code) moves the
-floor and the recovery to the replicas' watermark next.
+fence counts chosen indices; and the journal fold is judged at apply. #1791 (C5 code) part 3
+moves the election recovery and the repair probe to the floor point.
 
 ## 4. Normal flow
 
@@ -78,8 +86,11 @@ sequenceDiagram
 ## 5. Recovery flow
 
 - **A missed `Commit`.** The next beat reveals the gap and the replica pulls it (catch-up card).
-- **A replica below the floor.** An acceptor answers its request with `TrimmedTo`; the replica
-  jumps its floor and chosen index to the point and takes the journal state.
+- **A replica below the floor.** A node or a peer replica answers its request with `TrimmedTo`;
+  the replica jumps its floor and chosen index to the point and takes the journal state.
+- **A log below the acceptor floor.** No acceptor holds a vote there, so no round recovers the
+  slot: a node sends its `CatchUpRequest` to every peer and replica, and a learner that holds the
+  slot answers (§3.3: f+1 learners reported it durable).
 - **A restart.** A boot scan reads the learned records back through the same `Storage` port, and
   `Replica::from_boot` rebuilds the prefix and the sealed state, as on a node. On `run_replica` the format
   marker and the boot checks apply (#147); a machine-hosted replica that lost its store boots
@@ -115,7 +126,7 @@ replica waits until its prefix covers the maximum vote watermark of a row, and s
 | The replica's state machine | `paros-consensus/src/replica_node.rs`: `ReplicaNode`, `step` (a `Read` is held until the prefix covers it), `tick`, `read_log`, `ready` |
 | The prefix and the fold (shared with nodes) | `paros-consensus/src/replica.rs`: `Replica`, `Replica::from_boot` |
 | The TLA+ model | `specs/tla/compartments/` (#1190 (rework 6.10)): the walk in slot order (`walk_skip`), the refold at boot (`boot_keep`), the leaderless read of a replica that never votes (`read_local`, `read_replicas`) |
-| Acceptors that only vote (#1791, part built: the learned log of a node) | `paros-consensus/src/replica/learned.rs`: `LearnedLog`; the model `specs/tla/replica-watermark/`: replicas report a chosen watermark, the acceptor floor follows the watermark of `f + 1` replicas, a replica heals from peer replicas |
+| Acceptors that only vote (#1791 (acceptors only vote), parts 1 and 2: the learned log of a node, the reports and the floor point) | `paros-consensus/src/replica/learned.rs`: `LearnedLog`; `node/watermark.rs`, `replica/report.rs`; the model `specs/tla/replica-watermark/`: replicas report a chosen watermark, the acceptor floor follows the watermark of `f + 1` replicas, a replica heals from peer replicas |
 
 **Judges today:**
 
@@ -145,8 +156,13 @@ replica waits until its prefix covers the maximum vote watermark of a row, and s
   served the reads of the last one, so a read could see slots not yet persisted or reported
   (witnesses 147148122662988833 and 12015710127796105877). Reads are now served from the fold the
   batch reported, then the next page is released (#550, commit `f2d71f5`).
-- **A replica as a source.** A replica serves no catch-up: the acceptors are the durable tier,
-  and a replica tier is healed from them (coupling 5 of the `replica_node.rs` module doc).
+- **Votes dropped too early.** A leader that took its floor point from fewer than `f + 1` reports
+  would let an acceptor drop the last vote of a slot that only `f` learners held. The count is
+  `AcceptorConfig::floor_point`; `FloorPoint` of `specs/tla/node/Node.tla` judges each raise of a
+  trace against it.
+- **A no-op fill below the acceptor floor.** A new leader that started its gap fill at its own
+  chosen prefix, below its acceptor floor, would propose no-ops into chosen slots whose votes are
+  gone. The win starts the allocator and the fill at the acceptor floor (`node/election.rs`).
 - **A replica in a quorum.** A replica id inside the node pool would let a learner be counted as a
   voter. The sim asserts it never is.
 

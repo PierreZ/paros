@@ -105,9 +105,18 @@ impl ColocatedNode {
         // re-asserts "the durable promise dominates every accepted record".
         // The matchmaker GC fence needs this record: it counts the chosen
         // index of a Phase-2 quorum of `C_b` as votes a later Phase 1 of
-        // `C_b` finds (`node/gc.rs`).
-        self.acceptor
-            .learn_chosen(slot, ballot, command, &mut self.pending_writes);
+        // `C_b` finds (`node/gc.rs`). Below the acceptor floor the votes
+        // are dropped: `f + 1` replicas hold the slot, and a Phase 1 there
+        // is refused.
+        if slot >= self.acceptor.first_slot() {
+            self.acceptor
+                .learn_chosen(slot, ballot, command, &mut self.pending_writes);
+        } else {
+            probe!(
+                reachable,
+                "learn: a slot below the acceptor floor is learned with no vote"
+            );
+        }
         // A live campaign's promise sits at its ballot
         // (`assert_invariants`), and so does a moving leader's: a move is
         // the campaign of the next step of its ballot. A node that learns a
@@ -149,11 +158,12 @@ impl ColocatedNode {
             self.learned.record(slot).map(|(_, c)| c) == Some(command),
             "a learned slot holds the chosen command in the learned log"
         );
-        // The chosen/accepted coupling: a chosen slot holds its record, at
-        // the same command. Checked before the walk below, which may compact
-        // this very slot away.
+        // The chosen/accepted coupling: a chosen slot at or above the
+        // acceptor floor holds its record, at the same command. Checked
+        // before the walk below, which may compact this very slot away.
         assert!(
-            self.acceptor.record(slot).map(|(_, c)| c) == Some(command),
+            slot < self.acceptor.first_slot()
+                || self.acceptor.record(slot).map(|(_, c)| c) == Some(command),
             "a chosen slot's accepted record carries the chosen command"
         );
         self.advance_chosen_index();

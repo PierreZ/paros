@@ -410,6 +410,12 @@ fn other_receipt(to: NodeId, message: &Message, before: &NodeSnapshot) -> String
             show_ballot(*ballot),
             from.0
         ),
+        Message::ChosenWatermark {
+            replica, watermark, ..
+        } => format!(
+            "{node} receives the watermark of replica {}: it holds every slot below slot {}.",
+            replica.0, watermark.0
+        ),
         Message::CatchUpRequest { from, from_slot } => format!(
             "{node} receives a catch-up request from node {}: it is missing everything from slot \
              {}.",

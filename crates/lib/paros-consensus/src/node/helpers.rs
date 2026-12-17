@@ -487,6 +487,10 @@ impl ColocatedNode {
     /// node of the pool, or, on a deployment with a replica tier, a replica
     /// (its id is outside the pool by construction; the driver routes it
     /// through the deployment map and drops an address it does not know).
+    /// The node does not know the ids of the tier, so on a tier deployment
+    /// any id outside the pool passes: a replica that teaches history
+    /// (`on_catchup_response`, `on_trimmed_to`) is trusted as any correct
+    /// peer is under crash faults, and a reader never sends those messages.
     pub(super) fn is_reply_addressable(&self, node: NodeId) -> bool {
         let addressable = self.in_pool(node) || self.belief.config().has_replicas();
         if !self.belief.config().has_replicas() {
@@ -559,8 +563,8 @@ impl ColocatedNode {
     pub(super) fn first_unchosen(&self) -> Slot {
         let first = self.replica.first_unchosen();
         assert!(
-            self.acceptor.first_slot() <= first,
-            "the compaction floor never passes the first unchosen slot"
+            self.learned.floor() <= first,
+            "the learned floor never passes the first unchosen slot"
         );
         first
     }

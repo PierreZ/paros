@@ -37,6 +37,7 @@ fn hear_leader(
         config: Some(config),
         fence: None,
         gc_floor,
+        floor: Slot(0),
     });
     node.ready().advance();
 }

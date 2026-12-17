@@ -55,6 +55,8 @@ RunFaults ==
   Cardinality(Events("rot")) + Cardinality(Events("rotlearned"))
 RunPaged == \E i \in Events("promise") : "upto" \in DOMAIN Trace[i]
 RunFloors == Events("compact") \cup Events("trim") \cup Events("fold") # {}
+\* The trace keeps the steps of the replicas.
+RunReplicas == Events("rlearn") # {}
 RunCrashes == Cardinality(Events("crash"))
 RunStepDowns == Events("stepdown") # {}
 RunMoves == Events("move") # {}
@@ -272,6 +274,9 @@ Step ==
        /\ (\A s \in Slots : s < e.floor => Holds(e.node, s))
        /\ Compact(e.node, e.floor)
   \/ e.event = "trim" /\ IsNode("node") /\ IsFloor /\ Trim(e.node, e.floor)
+  \/ e.event = "report" /\ IsNode("node") /\ Has("wm") /\ e.wm \in 0..NS
+       /\ Report(e.node, e.wm)
+  \/ e.event = "afloor" /\ IsNode("node") /\ IsFloor /\ RaiseFloor(e.node, e.floor)
   \/ e.event = "rot" /\ IsNode("node") /\ IsSlot /\ IsBallot /\ Rot(e.node, e.slot, e.bal)
   \/ e.event = "rotlearned" /\ IsNode("node") /\ IsSlot /\ RotLearned(e.node, e.slot)
   \/ e.event = "hole" /\ IsNode("node") /\ Has("slot") /\ e.slot \in -1..(NS - 1)
@@ -281,6 +286,9 @@ Step ==
   \/ e.event = "rapply" /\ IsRep /\ IsSlot /\ RApply(e.rep, e.slot)
   \/ e.event = "rcompact" /\ IsRep /\ IsFloor /\ RCompact(e.rep, e.floor)
   \/ e.event = "rtrim" /\ IsRep /\ IsFloor /\ RTrim(e.rep, e.floor)
+  \/ e.event = "rreport" /\ IsRep /\ Has("wm") /\ e.wm \in 0..NS
+       /\ (RunReplicas => \A s \in Slots : s < e.wm => RHolds(e.rep, s))
+       /\ RReport(e.rep, e.wm)
   \/ e.event = "rboot" /\ IsRep /\ Has("from") /\ e.from \in 0..NS /\ RBoot(e.rep, e.from)
   \/ TReadAck
   \/ TBasis

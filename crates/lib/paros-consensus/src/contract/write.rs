@@ -127,6 +127,15 @@ pub enum WriteOp {
     AcceptorFloor(Slot),
     /// Advance the durable chosen index (commit index) to `slot`.
     SetChosenIndex(Slot),
+    /// Sync the learned log before a **watermark report** of it leaves
+    /// (frankenpaxos's `ChosenWatermark`, `crate::replica::report`): every
+    /// slot below `watermark` is learned, readable and covered by a
+    /// [`SetChosenIndex`](WriteOp::SetChosenIndex) written before this op.
+    /// A marker with no state of its own: a store applies nothing for it,
+    /// and only fsyncs the batch ([`MustSync::Sync`]), so a crash never
+    /// loses a slot that a leader's floor point counts
+    /// (`specs/tla/replica-watermark/`, the control `report_before`).
+    Report(Slot),
     /// Truncate the learned log below `first`, discarding the compacted
     /// prefix, and record `first` as the durable floor of the learned log. Decided by the log (a
     /// `Control::Truncate` the walk reached, see
@@ -310,7 +319,7 @@ impl MustSync {
 
 impl WriteOp {
     /// Whether this op requires an fsync (a promise-raise, an accepted
-    /// record, an acceptor floor, a truncate, a trim-point jump, or a
+    /// record, an acceptor floor, a watermark report, a truncate, a trim-point jump, or a
     /// registration fence, a won ballot, a retire mark or a stored
     /// configuration). A learned record and the chosen index are relaxed.
     #[must_use]
@@ -319,6 +328,7 @@ impl WriteOp {
             self,
             WriteOp::Acceptor(_)
                 | WriteOp::AcceptorFloor(_)
+                | WriteOp::Report(_)
                 | WriteOp::Truncate { .. }
                 | WriteOp::TrimmedTo { .. }
                 | WriteOp::RegistrationFence(_)

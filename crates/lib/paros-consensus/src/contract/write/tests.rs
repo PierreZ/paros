@@ -31,6 +31,7 @@ fn promise_and_accept_need_fsync_learning_does_not() {
     assert!(promise().needs_sync());
     assert!(append(0).needs_sync());
     assert!(WriteOp::AcceptorFloor(Slot(1)).needs_sync());
+    assert!(WriteOp::Report(Slot(1)).needs_sync());
     assert!(!WriteOp::SetChosenIndex(Slot(0)).needs_sync());
     assert!(!learned(0).needs_sync());
     assert!(

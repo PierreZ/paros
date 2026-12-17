@@ -1,6 +1,7 @@
 use super::{Ballot, ColocatedNode, Message, NodeId, NodeRole, PULL_FALLBACK_BEATS, Slot};
 use crate::contract::message::Audience;
 use crate::membership::{AcceptorConfig, ProxyId};
+use crate::replica::report::Reporter;
 
 /// The leader's heartbeat cadence, in ticks: a leader beats on **every**
 /// tick ([`ColocatedNode::tick`] broadcasts unconditionally), so this is
@@ -45,6 +46,13 @@ impl ColocatedNode {
         // removed member outside the configuration stops answering only on
         // that evidence (`may_retire`), and the beat is what reaches it.
         let gc_floor = self.gc_effective().map(|(floor, _)| floor);
+        // The floor point rides every beat: this leader's own replica
+        // reports first, and its own acceptor takes the point too, as each
+        // follower's does.
+        let own = self.report_watermark();
+        self.hear_report(Reporter::Node(self.config.id), own);
+        let floor = self.floor_point();
+        self.raise_acceptor_floor(floor);
         if gc_floor.is_some() {
             assert!(
                 config.is_some(),
@@ -58,6 +66,7 @@ impl ColocatedNode {
             config,
             fence,
             gc_floor,
+            floor,
         };
         // The beat also reaches each proxy of the configuration: a proxy
         // forgets its rounds below the chosen watermark, and a round whose
@@ -117,9 +126,10 @@ impl ColocatedNode {
             // Ack the beat, echoing its ballot: the leader counts these toward
             // its `CheckQuorum` window. Below-promise beats fall through
             // unacked, so a deposed leader's window starves instead of
-            // refilling. No durable write precedes the ack — it claims only
-            // "my promise is at or below `ballot` right now", which is exactly
-            // what this restates (and promise monotonicity preserves).
+            // refilling. The ack claims "my promise is at or below
+            // `ballot` right now", which this restates (and promise monotonicity
+            // preserves). The only write before it is the synced report of its
+            // watermark (`report_watermark`), which the ack carries.
             assert!(
                 self.acceptor.promised() <= ballot,
                 "a beat ack never claims a promise above the acked ballot"
@@ -135,6 +145,8 @@ impl ColocatedNode {
             // vote past the leader's frontier is an orphan that a read at
             // this node waits on, and only the leader can fill it
             // (`on_heartbeat_ack`).
+            // The replica's report rides the ack, synced before it leaves.
+            let chosen_watermark = self.report_watermark();
             self.send(
                 from,
                 Message::HeartbeatAck {
@@ -142,6 +154,7 @@ impl ColocatedNode {
                     ballot,
                     chosen,
                     watermark: self.acceptor.vote_watermark(),
+                    chosen_watermark,
                 },
             );
         }
@@ -258,7 +271,11 @@ impl ColocatedNode {
         ballot: Ballot,
         chosen: Option<Slot>,
         watermark: Option<Slot>,
+        chosen_watermark: Slot,
     ) {
+        // A report is a fact, at any ballot: keep it before the gates of
+        // the window below.
+        self.hear_report(Reporter::Node(from), chosen_watermark);
         // Quorum sets are keyed by NodeId, over the **active configuration**:
         // a beat reaches the whole pool, but only a member's ack may count
         // toward the `CheckQuorum` window (a joining acceptor

@@ -37,8 +37,9 @@ impl ReplicaReady<'_> {
         writes
     }
 
-    /// Outbound messages: catch-up requests, each to one pooled node, and
-    /// read refusals, each to one reader.
+    /// Outbound messages: catch-up requests, each to one pooled node, the
+    /// answers to a peer's catch-up request, the report to the leader whose
+    /// beat it heard, and read refusals, each to one reader.
     ///
     /// # Panics
     ///
@@ -53,12 +54,14 @@ impl ReplicaReady<'_> {
         for (audience, message) in messages {
             assert!(
                 match message {
-                    Message::CatchUpRequest { from, .. } | Message::ReadRefused { from, .. } => {
-                        *from == me
-                    }
+                    Message::CatchUpRequest { from, .. }
+                    | Message::CatchUpResponse { from, .. }
+                    | Message::TrimmedTo { from, .. }
+                    | Message::ChosenWatermark { from, .. }
+                    | Message::ReadRefused { from, .. } => *from == me,
                     _ => false,
                 },
-                "a replica sends only its own catch-up requests and read refusals"
+                "a replica sends only its own catch-up, its report and read refusals"
             );
             assert!(
                 matches!(audience, Audience::Node(_)),

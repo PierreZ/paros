@@ -1,10 +1,9 @@
 use super::{BTreeMap, Ballot, ColocatedNode, Command, Message, NodeId, Slot};
 use crate::contract::write::WriteOp;
 use crate::journal::state::JournalState;
-use crate::replica::ChosenLog;
+use crate::replica::catch_up::serve::{Served, serve};
 
 use crate::contract::limits::CATCHUP_BATCH;
-use crate::types::Weigh;
 
 impl ColocatedNode {
     /// Serve a lagging peer's catch-up request by replaying the decided range.
@@ -40,123 +39,27 @@ impl ColocatedNode {
     #[cfg_attr(feature = "tracing", tracing::instrument(level = "trace", skip_all, fields(node = self.config.id.0, to = to.0, from_slot = from_slot.0)))]
     pub(super) fn serve_catchup(&mut self, to: NodeId, from_slot: Slot) {
         let me = self.config.id;
-        let Some(ci) = self.replica.chosen_index() else {
-            return;
-        };
-        // Below our floor the decided entries have been trimmed away, so no
-        // contiguous `CatchUpResponse` can replay them. Tell the peer where
-        // the retained log starts (#186): it jumps to our trim point, takes
-        // the journal state our log folded to below it (#204), and asks again
-        // from there. No bytes (paros runs no application) and no ballot (the
-        // peer's promise does not move, #180).
-        let point = self.learned.floor();
-        if from_slot < point {
-            self.send(
-                to,
-                Message::TrimmedTo {
-                    from: me,
-                    point,
-                    state: self.replica.journal_base(),
-                },
-            );
-            return;
-        }
-        if from_slot > ci {
-            return;
-        }
-        // Both early exits above bound the served range: it starts at or above
-        // our floor (entries below it are truncated) and reaches at most our
-        // contiguous chosen prefix (everything served is decided).
-        assert!(
-            from_slot >= self.learned.floor(),
-            "catch-up is served from at or above the floor"
-        );
-        assert!(
-            from_slot <= ci,
-            "catch-up is served from inside the chosen prefix"
-        );
-        let mut entries: BTreeMap<Slot, (Ballot, Command)> = BTreeMap::new();
-        let mut expected = from_slot;
-        let mut bytes = 0_u64;
-        let mut cut = false;
-        for slot in self.replica.chosen().range(from_slot..=ci) {
-            if entries.len() >= CATCHUP_BATCH {
-                break;
-            }
-            // Per-slot attribution (Stage 8): this node serves only what it can
-            // read. Its own faulty chosen record leaves a hole in `chosen`; the
-            // replay stops *at* the hole rather than skipping it — a response
-            // with a silent gap would let the requester's contiguous walk stall
-            // on a range this reply claimed to cover. Another peer (or its
-            // trim point) serves past the hole; faulty means silence, not
-            // garbage.
-            if *slot != expected {
-                probe!(
-                    reachable,
-                    "catch-up: a replay stops at the server's own faulty chosen record"
+        match serve(
+            &self.replica,
+            &self.learned,
+            from_slot,
+            self.limits.page_bytes,
+        ) {
+            Some(Served::Trimmed { point, state }) => {
+                self.send(
+                    to,
+                    Message::TrimmedTo {
+                        from: me,
+                        point,
+                        state,
+                    },
                 );
-                break;
             }
-            expected = Slot(slot.0 + 1);
-            // The command and the ballot it was learned at are the record
-            // of this slot in the replica's learned log: a slot known chosen
-            // holds its learned record.
-            let (ballot, command) = self
-                .learned
-                .record(*slot)
-                .expect("a chosen slot holds its learned record");
-            // The byte budget (`Limits::page_bytes`): a page always holds
-            // its first entry, so a command above the budget still crosses.
-            let weight = command.weight();
-            if !entries.is_empty() && bytes.saturating_add(weight) > self.limits.page_bytes {
-                probe!(
-                    reachable,
-                    "catch-up: a replay page stops at its byte budget"
-                );
-                cut = true;
-                break;
+            Some(Served::Page(entries)) => {
+                self.send(to, Message::CatchUpResponse { from: me, entries });
             }
-            bytes = bytes.saturating_add(weight);
-            entries.insert(*slot, (ballot, command.clone()));
+            None => {}
         }
-        if entries.is_empty() {
-            return;
-        }
-        // A replay page is bounded, contiguous from the requested slot, and
-        // decided end to end.
-        assert!(entries.len() <= CATCHUP_BATCH, "a catch-up page is bounded");
-        assert!(
-            entries.len() == 1 || bytes <= self.limits.page_bytes,
-            "a catch-up page honours its byte budget"
-        );
-        assert!(
-            entries.keys().next() == Some(&from_slot),
-            "a catch-up page starts at the requested slot"
-        );
-        assert!(
-            entries.keys().next_back().is_some_and(|last| *last <= ci),
-            "a catch-up page ends inside the chosen prefix"
-        );
-        assert!(
-            entries
-                .keys()
-                .zip(entries.keys().skip(1))
-                .all(|(a, b)| b.0 == a.0 + 1),
-            "a catch-up page is contiguous"
-        );
-        // A page stops only at its bound, at its byte budget, at the end of
-        // the prefix, or at the server's own hole: never short of a chosen
-        // slot it could serve (#269: a mutant that cut every page after one
-        // entry survived).
-        let last = *entries.keys().next_back().expect("a non-empty page");
-        assert!(
-            entries.len() == CATCHUP_BATCH
-                || cut
-                || last == ci
-                || !self.replica.chosen().contains(&Slot(last.0 + 1)),
-            "a catch-up page stops only at its bound, its byte budget, the prefix's end or a hole"
-        );
-        self.send(to, Message::CatchUpResponse { from: me, entries });
     }
 
     /// Learn every decided entry a peer replayed to us. Each is chosen (durable,
@@ -169,10 +72,12 @@ impl ColocatedNode {
         entries: BTreeMap<Slot, (Ballot, Command)>,
     ) {
         // Wire hygiene: each learned entry raises the durable promise to
-        // its ballot, so only a pooled peer teaches history. A correct peer
+        // its ballot, so only a pooled peer, or a replica of the tier (it
+        // holds the slots below the floor point that the acceptors
+        // dropped), teaches history. A correct peer
         // cuts each page at `CATCHUP_BATCH`, so a longer page is ignored
         // whole: no handler takes an input of unbounded size.
-        if !self.in_pool(from) || entries.len() > CATCHUP_BATCH {
+        if !self.is_reply_addressable(from) || entries.len() > CATCHUP_BATCH {
             return;
         }
         let chosen = self.replica.chosen_index();
@@ -207,8 +112,8 @@ impl ColocatedNode {
     #[cfg_attr(feature = "tracing", tracing::instrument(level = "trace", skip_all, fields(node = self.config.id.0, point = point.0)))]
     pub(super) fn on_trimmed_to(&mut self, from: NodeId, point: Slot, state: JournalState) {
         // Wire hygiene: a jump drops every record below `point`, so only a
-        // pooled peer's trim point moves the floor.
-        if !self.in_pool(from) || point <= self.learned.floor() {
+        // pooled peer's or a tier replica's trim point moves the floor.
+        if !self.is_reply_addressable(from) || point <= self.learned.floor() {
             return;
         }
         // A jump is taken only as the answer to an open request of this node
@@ -231,11 +136,6 @@ impl ColocatedNode {
             point,
             state: sealed,
         });
-        // The acceptor floor follows the fold of this node's replica: it
-        // sits at the learned floor, below the point.
-        self.acceptor.raise_floor(point, &mut self.pending_writes);
-        // The jump answers every request open below the point.
-        self.catch_up.answered();
         // A probe blocked below the point is resolved by the jump as well:
         // the slot is chosen and gone cluster-wide (#409, the split-floor
         // outage reaches it).
@@ -246,9 +146,11 @@ impl ColocatedNode {
                 .is_some_and(|probe| probe.blocked().first().is_some_and(|s| *s < point)),
             "catch-up: a trim-point jump resolves a repair probe's blocked slot"
         );
-        self.proposer.probe_retain_from(point);
-        self.proposer.rounds_mut().retain_from(point);
-        self.proposer.raise_next_slot(point);
+        // The acceptor floor follows the fold of this node's replica too,
+        // unless a floor point already carried it higher.
+        self.raise_acceptor_floor(point);
+        // The jump answers every request open below the point.
+        self.catch_up.answered();
         // Postconditions: the floor lands exactly on the point and never
         // regresses, the chosen index covers everything below it and never
         // rewinds, and the promise did not move.

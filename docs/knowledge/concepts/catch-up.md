@@ -81,6 +81,10 @@ leadership (the `on_heartbeat` comment).
 - **No leader.** A node whose election timer fires broadcasts a `CatchUpRequest` next to its
   `Prepare`s (`start_phase1`, `paros-consensus/src/node/election.rs`). It heals even if the election
   is lost.
+- **Below the acceptor floor.** An acceptor drops its votes below the floor point (the watermark
+  that `f + 1` learners reported durable), so no round can recover a slot there. A log that stalls
+  below its acceptor floor broadcasts its `CatchUpRequest` to every node and replica
+  (`tick_recover`, `node/recover.rs`), and a leader ignores a `Recover` below its floor.
 - **A server with a hole.** A server whose own chosen record is faulty stops its page **at** the
   hole, never past it: a page with a silent gap would claim a range it does not cover. Another
   peer, or a trim point, serves past it.
@@ -121,6 +125,8 @@ Phase-1 answers stay what they were (`"a trim-point jump never moves the promise
 | Serving, learning, the jump | `paros-consensus/src/node/catch_up.rs`: `CATCHUP_BATCH`, `on_catchup_request`, `serve_catchup`, `on_catchup_response`, `on_trimmed_to` |
 | The fallback bound | `paros-consensus/src/node.rs`: `PULL_FALLBACK_BEATS` |
 | The election's broadcast | `paros-consensus/src/node/election.rs`: `start_phase1` |
+| A replica of the tier as a server | `paros-consensus/src/replica/catch_up/serve.rs`: `serve` (a `ReplicaNode` answers the request from its learned records) |
+| The stall below the acceptor floor | `paros-consensus/src/node/recover.rs`: `tick_recover` |
 | The messages | `Message::CatchUpRequest`, `CatchUpResponse`, `TrimmedTo` |
 
 The rule is stated in the doc comments of `serve_catchup`, `on_trimmed_to` and `pull_gap`,

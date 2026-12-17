@@ -33,7 +33,10 @@ use crate::types::{Ballot, NodeId, Slot};
 ///    [`SetChosenIndex`](WriteOp::SetChosenIndex): a crash may lose a
 ///    suffix of the relaxed ops that no fsync covered yet, inside a batch or
 ///    across batches, which only lowers the chosen index and drops learned
-///    records above it. The core reads back what a whole batch made true: a
+///    records above it. A [`Report`](WriteOp::Report) needs an fsync: the
+///    batch that carries a learner's watermark makes every learned record
+///    below it durable, because the floor point that the leader takes from
+///    the reports lets every acceptor drop its votes there. The core reads back what a whole batch made true: a
 ///    store that keeps a prefix of a batch can leave a node with a promise and
 ///    without the registration fence of the same campaign.
 /// 2. **Send** [`Ready::messages`] to peers — *only after* step 1 is durable. A

@@ -292,6 +292,7 @@ fn close_window_alone(n: &mut ColocatedNode, from: &[u64]) {
             ballot: n.ballot(),
             chosen: None,
             watermark: None,
+            chosen_watermark: Slot(0),
         });
         drain(n);
     }
@@ -366,4 +367,5 @@ mod replication;
 mod retire_fence;
 mod silent;
 mod stored_config;
+mod watermark;
 mod wire_hygiene;

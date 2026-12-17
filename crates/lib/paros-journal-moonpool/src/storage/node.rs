@@ -373,6 +373,8 @@ impl<P: LocalStorageProvider> Storage for NodeStore<P> {
                     puts = puts.split_off(&next.first);
                 }
                 WriteOp::SetChosenIndex(slot) => next.hard.chosen_index = Some(*slot),
+                // A marker for the fsync: every batch commits durably here.
+                WriteOp::Report(_) => {}
                 WriteOp::Truncate { first, sealed } => {
                     next.sealed = sealed.clone();
                     next.learned_first = next.learned_first.max(*first);

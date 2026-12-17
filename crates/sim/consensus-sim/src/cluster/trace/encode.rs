@@ -411,6 +411,20 @@ fn floor(sizes: &mut Sizes, event: &ClusterEvent) -> Option<(&'static str, Field
             };
             (name, vec![("node", node(*id)), ("floor", slot(*floor))])
         }
+        ClusterEvent::FloorRaise { node: id, floor } => {
+            sizes.bound(*floor);
+            ("afloor", vec![("node", node(*id)), ("floor", slot(*floor))])
+        }
+        ClusterEvent::Report {
+            node: id,
+            watermark,
+        } => {
+            sizes.bound(*watermark);
+            (
+                "report",
+                vec![("node", node(*id)), ("wm", slot(*watermark))],
+            )
+        }
         _ => return None,
     })
 }
@@ -452,6 +466,13 @@ fn replica(
             (
                 if *jump { "rtrim" } else { "rcompact" },
                 vec![("rep", node(*replica)), ("floor", slot(*floor))],
+            )
+        }
+        ClusterEvent::ReplicaReport { replica, watermark } => {
+            sizes.bound(*watermark);
+            (
+                "rreport",
+                vec![("rep", node(*replica)), ("wm", slot(*watermark))],
             )
         }
         ClusterEvent::ReplicaBoot { replica, from } => {

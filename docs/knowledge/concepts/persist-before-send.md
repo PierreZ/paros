@@ -35,6 +35,7 @@ two queues, and nothing in a plain API orders them.
 | The promise (`HardState::max_promised_ballot`) | yes, fsync before any `Promise` | `contract/hard_state.rs` |
 | An accepted record (`AcceptorWrite::AppendAccepted`) | yes, fsync before its `Accepted` | `contract/write.rs` |
 | An acceptor floor (`WriteOp::AcceptorFloor`), a truncate, a trim-point jump | yes, fsync | `contract/write.rs` |
+| A learner's watermark report (`WriteOp::Report`): it makes the learned records below it durable before the `ChosenWatermark` or `HeartbeatAck` that carries it leaves | yes, fsync | `contract/write.rs` |
 | A learned record (`WriteOp::Learned`) and the chosen index (`WriteOp::SetChosenIndex`) | relaxed: no fsync needed | `contract/write.rs` |
 
 A learned record and the chosen index can be relaxed because the chosen value is already durable

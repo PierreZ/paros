@@ -467,6 +467,10 @@ fn write_view(op: &WriteOp) -> WriteView {
             ("SetChosenIndex", format!("chosen up to slot {}", slot.0))
         }
         WriteOp::Learned { slot, .. } => ("Learned", format!("slot {}", slot.0)),
+        WriteOp::Report(watermark) => (
+            "Report",
+            format!("sync before reporting slots below {}", watermark.0),
+        ),
         WriteOp::AcceptorFloor(first) => (
             "AcceptorFloor",
             format!("drop votes below slot {}", first.0),

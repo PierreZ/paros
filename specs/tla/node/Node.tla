@@ -62,6 +62,8 @@
 (* each other value is a control that `checks.txt` shows TLC refuses.      *)
 (*   Alloc       "frontier": fresh commands start at the frontier.         *)
 (*               "prefix": they start at the campaign's first slot.        *)
+(*               "held": a campaign starts at the first slot its owner     *)
+(*               does not hold, below its acceptor floor.                  *)
 (*   Pick        "highest": the recovery takes the highest reported vote.  *)
 (*               "lowest": it takes the lowest.                            *)
 (*   Phase1      "every": a Phase-1 quorum of each configuration of `H_b`. *)
@@ -113,7 +115,9 @@
 (* Bounds of a check (a trace sets each from its events): `Restarts`, the  *)
 (* restarts; `Faults`, the rotten records; `MaxPos`, the positions of the  *)
 (* fold; `Paged`, TRUE when a promise may come in pages; `Floors`, TRUE    *)
-(* when nodes compact and jump; `Proxies`, the proxy leaders, and         *)
+(* when nodes compact and jump; `Points`, TRUE when nodes raise their      *)
+(* acceptor floor to the point the learners hold (with `Floors`);          *)
+(* `Proxies`, the proxy leaders, and                                       *)
 (* `Crashes`, their crashes; `StepDowns`, TRUE when a leader may step     *)
 (* down; `Reads`, TRUE when nodes learn read bases and                     *)
 (* parties apply writes.                                                   *)
@@ -128,7 +132,7 @@ CONSTANTS Acceptors, Learners, Commands, Noop, NB, NS, Owner,
           Alloc, Pick, Phase1, MatchCheck, Gone, Gc, Retire,
           FloorGuard, Release, TrimPoint, Watermark, Tally, RecordAt,
           ReadCount, Fence,
-          Judge, Count, Moves, Hold
+          Judge, Count, Moves, Hold, Points
 
 Ballots == 1..NB
 Slots == 0..(NS - 1)
@@ -142,7 +146,7 @@ ASSUME Matchmaking \in BOOLEAN /\ Paged \in BOOLEAN /\ MatchCheck \in BOOLEAN
 ASSUME Floors \in BOOLEAN /\ StepDowns \in BOOLEAN /\ Reads \in BOOLEAN
 ASSUME Crashes \in Nat
 ASSUME Static \subseteq Acceptors /\ \A c \in Configs : c # {} /\ c \subseteq Acceptors
-ASSUME Alloc \in {"frontier", "prefix"}
+ASSUME Alloc \in {"frontier", "prefix", "held"}
 ASSUME Pick \in {"highest", "lowest"}
 ASSUME Phase1 \in {"every", "own"}
 ASSUME Gone \in {"won", "any"}
@@ -158,6 +162,7 @@ ASSUME ReadCount \in {"quorum", "one"}
 ASSUME Fence \in {"promise", "none"}
 ASSUME Judge \in {"carried", "belief"}
 ASSUME Count \in {"quorum", "short"}
+ASSUME Points \in BOOLEAN
 
 Vote == [bal : 0..NB, val : Values \cup {None, Lost}]
 NoVote == [bal |-> 0, val |-> None]
@@ -198,7 +203,10 @@ VARIABLES
   hist,     \* ballot: H_b, the configurations of its Phase 1
   retired,  \* the nodes that retired
   \* The compaction floor and CTRL.
-  floor,    \* node: the first slot it holds
+  floor,    \* node: the first slot of its learned log (its trim point)
+  afloor,   \* node: its acceptor floor, the first slot it holds a vote of
+  reported, \* node: the highest watermark it reported durable
+  rreported, \* replica: the highest watermark it reported durable
   fold,     \* the fold of the slots 0..Len(fold)-1: [high, first]
   rotted,   \* node: the slots of its prefix that a boot read faulty
   hole,     \* node: the slot its fold stops at (-1: none)
@@ -217,7 +225,9 @@ logVars == <<prom, vote, learned, phase, front, won, msgs, restarts>>
 leadVars == <<leads, nxt>>
 proxyVars == <<pbal, round, crashes>>
 mmVars == <<cfg, reg, wm, answers, matched, hist, retired>>
-floorVars == <<floor, fold, rotted, hole, faults>>
+\* The acceptor floor and the reports of the floor point.
+pointVars == <<afloor, reported, rreported>>
+floorVars == <<floor, pointVars, fold, rotted, hole, faults>>
 repVars == <<rlearned, rnext, rfloor>>
 readVars == <<rbasis, racks, rds, acked>>
 vars == <<logVars, leadVars, proxyVars, mmVars, floorVars, repVars, readVars>>
@@ -245,6 +255,9 @@ TypeOK ==
   /\ hist \in [Ballots -> SUBSET SUBSET Acceptors]
   /\ retired \subseteq Acceptors
   /\ floor \in [Acceptors -> 0..NS]
+  /\ afloor \in [Acceptors -> 0..NS]
+  /\ reported \in [Acceptors -> 0..NS]
+  /\ rreported \in [Replicas -> 0..NS]
   /\ rotted \in [Acceptors -> SUBSET Slots]
   /\ hole \in [Acceptors -> -1..(NS - 1)]
   /\ faults \in 0..Faults
@@ -276,6 +289,9 @@ Init ==
   /\ hist = [b \in Ballots |-> {}]
   /\ retired = {}
   /\ floor = [a \in Acceptors |-> 0]
+  /\ afloor = [a \in Acceptors |-> 0]
+  /\ reported = [a \in Acceptors |-> 0]
+  /\ rreported = [r \in Replicas |-> 0]
   /\ fold = <<>>
   /\ rotted = [a \in Acceptors |-> {}]
   /\ hole = [a \in Acceptors |-> -1]
@@ -303,8 +319,11 @@ FirstUnheld(n) ==
   ELSE CHOOSE s \in Slots : ~Holds(n, s) /\ \A t \in Slots : t < s => Holds(n, t)
 
 \* Where a campaign of node n starts: the hole of its fold, or the first
-\* slot it does not hold (`open_campaign`, `Replica::fold_hole`).
-From(n) == IF hole[n] >= 0 THEN hole[n] ELSE FirstUnheld(n)
+\* slot it does not hold (`open_campaign`, `Replica::fold_hole`), and at
+\* least its acceptor floor: below it, the node holds no vote to ask about.
+From(n) ==
+  LET held == IF hole[n] >= 0 THEN hole[n] ELSE FirstUnheld(n)
+  IN IF Alloc = "held" THEN held ELSE Max({held, afloor[n]})
 
 Readable(v) == v.bal > 0 /\ v.val # Lost
 Faulty(v) == v.bal > 0 /\ v.val = Lost
@@ -460,7 +479,7 @@ Page(a, b, lo, hi) ==
                           !.rep = [s \in Slots |-> IF lo <= s /\ s < hi THEN vote[a][s] ELSE @[s]]]
   IN /\ Live(a)
      /\ Matchmaking => a \in UNION hist[b] \cup cfg[b] \cup Owners(b)
-     /\ FloorGuard = "nack" => lo >= floor[a]
+     /\ FloorGuard = "nack" => lo >= afloor[a]
      /\ lo <= hi /\ hi <= NS
      /\ ~Paged => hi = NS
      /\ \/ \E m \in first \cup cont : msgs' = msgs \cup {Ext(m)}
@@ -527,7 +546,7 @@ Win(b) ==
        IN /\ Owner[b] \in acc
           /\ Phase1Quorum(b, acc)
           /\ front' = [front EXCEPT ![b] = f]
-          /\ nxt' = [nxt EXCEPT ![Owner[b]] = IF Alloc = "frontier" THEN f ELSE lo]
+          /\ nxt' = [nxt EXCEPT ![Owner[b]] = IF Alloc = "prefix" THEN lo ELSE f]
           /\ msgs' = msgs \cup {Refill(S, b, s) : s \in fill}
   /\ phase' = [phase EXCEPT ![b] = "p2"]
   /\ won' = won \cup {b}
@@ -555,7 +574,7 @@ PromisedAt(b) ==
 MoveKnown(b, K) ==
   LET o == Owner[b]
       f == nxt[o]
-      carried == {s \in Slots : vote[o][s].bal = b - 1 /\ learned[o][s] = None /\ s >= floor[o]}
+      carried == {s \in Slots : vote[o][s].bal = b - 1 /\ learned[o][s] = None /\ s >= afloor[o]}
                    \ K
   IN /\ Moves
      /\ Matchmaking
@@ -619,7 +638,7 @@ Cover(b) ==
 \* slot s and the messages, as a record [v, m].
 OwnRound(n, b, s, v, p) ==
   IF /\ p = b
-     /\ s >= floor[n]
+     /\ s >= afloor[n]
   THEN [v |-> [bal |-> b, val |-> v],
         m |-> {[type |-> "2b", acc |-> n, bal |-> b, slot |-> s, val |-> v]}]
   ELSE [v |-> vote[n][s], m |-> {}]
@@ -658,11 +677,11 @@ Probe(b, s, v) ==
 \* `Accept` is in `msgs`, the promise rises to b and a 2b goes out. A node
 \* that `C_b` does not name writes the record only for a value chosen at b
 \* or below (`mark_chosen` from a `Commit` of b): no vote, no 2b. A slot
-\* below the floor takes no record (`AcceptOutcome::BelowFloor`).
+\* below the acceptor floor takes no record (`AcceptOutcome::BelowFloor`).
 Accept(a, b, s, v) ==
   LET r == [bal |-> b, val |-> v] IN
   /\ Live(a)
-  /\ s >= floor[a]
+  /\ s >= afloor[a]
   /\ prom[a] <= b
   /\ vote' = [vote EXCEPT ![a][s] = r]
   /\ IF a \in cfg[b] \/ a = Owner[b]
@@ -691,7 +710,7 @@ Accept(a, b, s, v) ==
 Record(n, b, s, v) ==
   /\ n \in Learners
   /\ Live(n)
-  /\ s >= floor[n]
+  /\ s >= afloor[n]
   /\ b < prom[n]
   /\ RecordAt = "chosen" => \E c \in 1..b : ChosenAt(c, s, v)
   /\ vote' = [vote EXCEPT ![n][s] = [bal |-> b, val |-> v]]
@@ -705,6 +724,8 @@ Record(n, b, s, v) ==
 \* learn reaches the disk in the same batch, before the learn
 \* (`mark_chosen`). The learned record goes to the node's learned log,
 \* apart from the votes (Compartmentalized Paxos §3.3: a replica learns).
+\* Below its acceptor floor the node holds no record: it learns from a
+\* `Commit` or a catch-up alone (`learn_chosen` writes no vote there).
 \* With `Hold = "decide"`, v is chosen at a ballot whose fence is met (the
 \* decision hold of a move).
 Learn(n, s, v) ==
@@ -713,37 +734,39 @@ Learn(n, s, v) ==
   \* Each test is a value, so TLC does not branch on its witnesses.
   /\ Chosen(s, v) = TRUE
   /\ Hold = "decide" => \E c \in Ballots : ChosenAt(c, s, v) /\ FenceMet(c)
-  /\ vote[n][s].val = v
+  /\ s >= afloor[n] => vote[n][s].val = v
   /\ learned' = [learned EXCEPT ![n][s] = v]
   /\ UNCHANGED <<prom, vote, phase, front, won, msgs, restarts, leadVars, proxyVars, mmVars,
                  floorVars, repVars, readVars>>
 
 \* The frontier node n reads from its disk at a boot (`node/boot.rs`): one
 \* past its highest vote or learned record, and at least its first slot not
-\* held.
+\* held, and at least its acceptor floor.
 BootFrontier(n, kept) ==
   LET voted == {s \in Slots : vote[n][s].bal > 0 \/ kept[s] # None}
       unheld == IF \A s \in Slots : s < floor[n] \/ kept[s] # None THEN NS
                 ELSE CHOOSE s \in Slots : ~(s < floor[n] \/ kept[s] # None)
                                          /\ \A t \in Slots : t < s => t < floor[n] \/ kept[t] # None
-  IN IF voted = {} THEN unheld ELSE Max({Max(voted) + 1, unheld})
+  IN Max({afloor[n]} \cup IF voted = {} THEN {unheld} ELSE {Max(voted) + 1, unheld})
 
-\* Node n boots again from its disk. The promise, the votes and the floor
+\* Node n boots again from its disk. The promise, the votes and the floors
 \* are durable before any answer. A learned record and the chosen index are
 \* relaxed writes (`MustSync::Relaxed`): the node boots on a durable prefix,
 \* below `upto`, that it held, and learns again each learned record above
 \* it that it reads back (`LearnedLog::boot`). A learned record above `upto`
 \* that the crash lost, or that the boot reads faulty, is lost: the node no
-\* longer knows its slot chosen, and learns it again. Its campaigns die, it leads no ballot,
-\* and its frontier comes from its disk. Its fold has no hole until a boot
-\* reads a learned record faulty again (`RotLearned`), and its read basis
-\* ends. A read of a client reader goes on: its reader is not the node.
+\* longer knows its slot chosen, and learns it again. A report covers the
+\* records below it: it leaves in a synced batch (`WriteOp::Report`), so no
+\* crash loses them. Its campaigns die, it leads no ballot, and its
+\* frontier comes from its disk. Its fold has no hole until a boot reads a
+\* learned record faulty again (`RotLearned`), and its read basis ends. A
+\* read of a client reader goes on: its reader is not the node.
 Restart(n, upto, lost) ==
   LET kept == [s \in Slots |-> IF s \in lost THEN None ELSE learned[n][s]] IN
   /\ Live(n)
   /\ restarts < Restarts
   /\ \A s \in Slots : s < upto => Holds(n, s)
-  /\ \A s \in lost : s >= upto /\ learned[n][s] # None
+  /\ \A s \in lost : s >= upto /\ s >= reported[n] /\ learned[n][s] # None
   /\ restarts' = restarts + 1
   /\ learned' = [learned EXCEPT ![n] = kept]
   /\ phase' = [b \in Ballots |-> IF Owner[b] = n /\ phase[b] = "p1" THEN "dead" ELSE phase[b]]
@@ -752,8 +775,8 @@ Restart(n, upto, lost) ==
   /\ rotted' = [rotted EXCEPT ![n] = {}]
   /\ hole' = [hole EXCEPT ![n] = -1]
   /\ rbasis' = [rbasis EXCEPT ![n] = NoBasis]
-  /\ UNCHANGED <<prom, vote, front, won, msgs, proxyVars, mmVars, floor, fold, faults,
-                 repVars, racks, rds, acked>>
+  /\ UNCHANGED <<prom, vote, front, won, msgs, proxyVars, mmVars, floor, pointVars, fold,
+                 faults, repVars, racks, rds, acked>>
 
 \* Leader n stops leading: a higher promise, `CheckQuorum`, a beat, a `Nack`
 \* that a proxy relayed, or its driver (`step_down`). It keeps its frontier.
@@ -918,8 +941,8 @@ Fold(s, high, first) ==
   /\ first >= IF fold = <<>> THEN 0 ELSE F(Len(fold) - 1).first
   /\ first <= Max({NextSeq, high})
   /\ fold' = Append(fold, [high |-> high, first |-> first])
-  /\ UNCHANGED <<logVars, leadVars, proxyVars, mmVars, floor, rotted, hole, faults, repVars,
-                 readVars>>
+  /\ UNCHANGED <<logVars, leadVars, proxyVars, mmVars, floor, pointVars, rotted, hole, faults,
+                 repVars, readVars>>
 
 \* The fold released every record below floor f once node n folded each
 \* slot it holds from 0 up to some t: they are below `first_seq` after t.
@@ -931,26 +954,30 @@ Released(n, f) ==
           /\ \A u \in 0..t : Holds(n, u)
           /\ \A s \in 0..(f - 1) : F(s).high <= F(t).first
 
-\* Node n moves its floor to f: it drops its records and learned values
-\* below f, and the floor reaches the disk in the same write.
+\* Node n moves its floor to f: it drops its learned values below f, and
+\* its acceptor floor follows up to f: it drops its records below. The
+\* floors reach the disk in the same write.
 Raise(n, f) ==
+  LET af == Max({afloor[n], f}) IN
   /\ floor' = [floor EXCEPT ![n] = f]
-  /\ vote' = [vote EXCEPT ![n] = [s \in Slots |-> IF s < f THEN NoVote ELSE @[s]]]
+  /\ afloor' = [afloor EXCEPT ![n] = af]
+  /\ vote' = [vote EXCEPT ![n] = [s \in Slots |-> IF s < af THEN NoVote ELSE @[s]]]
   /\ learned' = [learned EXCEPT ![n] = [s \in Slots |-> IF s < f THEN None ELSE @[s]]]
-  /\ UNCHANGED <<prom, phase, front, won, msgs, restarts, leads, proxyVars, mmVars, fold,
-                 rotted, hole, faults, repVars, readVars>>
+  /\ UNCHANGED <<prom, phase, front, won, msgs, restarts, leads, proxyVars, mmVars, reported,
+                 rreported, fold, rotted, hole, faults, repVars, readVars>>
 
 \* Node n compacts below f (`ColocatedNode::compact`). The code compacts
 \* only below its chosen prefix. A floor that the fold released holds only
 \* chosen slots whose records the journal dropped, so a compaction over a
 \* slot the node does not hold is as safe as a trim jump there: that rule is
-\* in the trace binding.
+\* in the trace binding. The allocator frontier moves up to the acceptor
+\* floor (`raise_acceptor_floor`).
 Compact(n, f) ==
   /\ Live(n)
   /\ f > floor[n]
   /\ Released(n, f)
   /\ Raise(n, f)
-  /\ UNCHANGED nxt
+  /\ nxt' = [nxt EXCEPT ![n] = IF @ < afloor'[n] THEN afloor'[n] ELSE @]
 
 \* Node n jumps to the trim point f of a peer (`TrimmedTo`): some peer holds
 \* a floor at least as high. The jump carries no ballot. The allocator
@@ -971,7 +998,7 @@ Rot(n, s, b) ==
   /\ faults' = faults + 1
   /\ vote' = [vote EXCEPT ![n][s] = [bal |-> b, val |-> Lost]]
   /\ UNCHANGED <<prom, learned, phase, front, won, msgs, restarts, leadVars, proxyVars, mmVars,
-                 floor, fold, rotted, hole, repVars, readVars>>
+                 floor, pointVars, fold, rotted, hole, repVars, readVars>>
 
 \* A boot of node n reads its learned record of slot s faulty, inside the
 \* prefix it boots on. The node keeps its chosen index over the slot; its
@@ -982,7 +1009,8 @@ RotLearned(n, s) ==
   /\ learned[n][s] # None /\ s < FirstUnheld(n)
   /\ faults' = faults + 1
   /\ rotted' = [rotted EXCEPT ![n] = @ \cup {s}]
-  /\ UNCHANGED <<logVars, leadVars, proxyVars, mmVars, floor, fold, hole, repVars, readVars>>
+  /\ UNCHANGED <<logVars, leadVars, proxyVars, mmVars, floor, pointVars, fold, hole, repVars,
+                 readVars>>
 
 \* The fold of node n stops at slot s, a slot of its prefix that a boot read
 \* faulty, or runs to the end (s = -1).
@@ -990,14 +1018,89 @@ Hole(n, s) ==
   /\ \/ s = -1
      \/ s \in rotted[n] /\ s < FirstUnheld(n)
   /\ hole' = [hole EXCEPT ![n] = s]
-  /\ UNCHANGED <<logVars, leadVars, proxyVars, mmVars, floor, fold, rotted, faults, repVars,
-                 readVars>>
+  /\ UNCHANGED <<logVars, leadVars, proxyVars, mmVars, floor, pointVars, fold, rotted, faults,
+                 repVars, readVars>>
 
 -----------------------------------------------------------------------------
-(* The read replica *)
+(* The floor point (Compartmentalized Paxos §3.3) *)
+
+\* Configuration c still has a Phase-1 and a Phase-2 quorum once the
+\* acceptors `dead` are lost.
+Survives(c, dead) ==
+  /\ \E q \in P1Quorums(c) : q \cap dead = {}
+  /\ \E q \in P2Quorums(c) : q \cap dead = {}
+
+\* f of configuration c as the code sets it (`AcceptorConfig::build`): one
+\* when c survives the loss of any one acceptor, else zero.
+FailuresOf(c) == IF \A a \in c : Survives(c, {a}) THEN 1 ELSE 0
+
+\* The reports a floor point needs: f + 1, for the smallest f of the
+\* configurations of the run.
+Keep == 1 + Min({FailuresOf(c) : c \in Configs \cup {Static}})
+
+\* The floor point: the highest slot that `Keep` learners reported durable
+\* (`AcceptorConfig::floor_point`), or 0. The code counts the replica tier
+\* of the configuration in force, or its members; the model counts every
+\* learner, a looser bound that admits each trace of the code.
+\* `replica-watermark/` checks that the f + 1 count keeps each slot.
+FloorPoint ==
+  LET Reached(w) == Cardinality({n \in Acceptors : reported[n] >= w})
+                      + Cardinality({r \in Replicas : rreported[r] >= w}) >= Keep
+  IN Max({0} \cup {w \in 1..NS : Reached(w)})
+
+\* Node n reports watermark w on a beat answer: it holds every slot below
+\* w and its fold has no hole below w. The report leaves in a synced batch
+\* (`WriteOp::Report`), so the learned records below w survive a crash.
+Report(n, w) ==
+  /\ Live(n)
+  /\ w \in 0..NS
+  /\ \A s \in Slots : s < w => Holds(n, s)
+  /\ hole[n] = -1 \/ w <= hole[n]
+  /\ reported' = [reported EXCEPT ![n] = Max({@, w})]
+  /\ UNCHANGED <<logVars, leadVars, proxyVars, mmVars, floor, afloor, rreported, fold, rotted,
+                 hole, faults, repVars, readVars>>
 
 \* Replica r holds slot s: it learned it, or the slot is below its floor.
 RHolds(r, s) == s < rfloor[r] \/ rlearned[r][s] # None
+
+\* Replica r reports watermark w. `Next` reports the slots its walk folded;
+\* a trace that keeps the steps of the replica checks that it holds every
+\* slot below w (`NodeTrace.tla`), and a trace that leaves them out takes
+\* the report as it is: `FloorChosen` still judges the raise it allows.
+RReport(r, w) ==
+  /\ w \in 0..NS
+  /\ rreported' = [rreported EXCEPT ![r] = Max({@, w})]
+  /\ UNCHANGED <<logVars, leadVars, proxyVars, mmVars, floor, afloor, reported, fold, rotted, hole,
+                 faults, repVars, readVars>>
+
+\* Node n raises its acceptor floor to f: it drops its records below f.
+\* Its learned log keeps its slots: it serves them to the learners that
+\* lag. Its allocator frontier moves up to f.
+RaiseVotes(n, f) ==
+  /\ Live(n)
+  /\ afloor[n] < f
+  /\ afloor' = [afloor EXCEPT ![n] = f]
+  /\ vote' = [vote EXCEPT ![n] = [s \in Slots |-> IF s < f THEN NoVote ELSE @[s]]]
+  /\ nxt' = [nxt EXCEPT ![n] = IF @ < f THEN f ELSE @]
+  /\ UNCHANGED <<prom, learned, phase, front, won, msgs, restarts, leads, proxyVars, mmVars,
+                 floor, reported, rreported, fold, rotted, hole, faults, repVars, readVars>>
+
+\* Node n raises its acceptor floor to f, at most the floor point that a
+\* beat carried or that the leader computed (`raise_acceptor_floor`).
+RaiseFloor(n, f) == f <= FloorPoint /\ RaiseVotes(n, f)
+
+\* The point up to which some learner holds every slot, with no hole: what
+\* a report would carry. `Next` raises the acceptor floor to it and keeps
+\* no reports, so the reports cost no states; a trace names each report
+\* (`Report`, `RaiseFloor`). A restart may lose the slots after the raise:
+\* the model checks that the raise stays safe (`FloorChosen`), not that
+\* the learners keep the slots (`replica-watermark/` checks that).
+HeldPoint ==
+  Max({0} \cup {IF hole[n] >= 0 THEN hole[n] ELSE FirstUnheld(n) : n \in Learners}
+          \cup {rnext[r] : r \in Replicas})
+
+-----------------------------------------------------------------------------
+(* The read replica *)
 
 \* Replica r holds the value chosen at slot s at ballot b
 \* (`WriteOp::Learned`). It never votes and counts in no quorum.
@@ -1056,9 +1159,9 @@ DropAnswers(c) == racks' = {k \in racks : k.ctx # c}
 TopVote(a) == Max({s \in Slots : vote[a][s].bal > 0} \cup {-1})
 
 \* The vote watermark of node a (`Acceptor::vote_watermark`): its last
-\* record, or its floor minus 1 when it holds no record above its floor.
+\* record, or its acceptor floor minus 1 when it holds no record above it.
 VoteWatermark(a) ==
-  IF Watermark = "floor" /\ floor[a] - 1 > TopVote(a) THEN floor[a] - 1 ELSE TopVote(a)
+  IF Watermark = "floor" /\ afloor[a] - 1 > TopVote(a) THEN afloor[a] - 1 ELSE TopVote(a)
 
 \* The round c is open.
 Open(c) == rds[c].state = "open"
@@ -1179,6 +1282,9 @@ Next ==
   \/ Matchmaking /\ \E a \in Acceptors : Shutdown(a)
   \/ Floors /\ \E s \in Slots, high, first \in 0..MaxPos : Fold(s, high, first)
   \/ Floors /\ \E a \in Acceptors, f \in 1..NS : Compact(a, f) \/ Trim(a, f)
+  \* A raise of the acceptor floor to the point that the learners hold: a
+  \* lower one is a step of the same kind, with fewer slots.
+  \/ Floors /\ Points /\ \E a \in Acceptors : RaiseVotes(a, HeldPoint)
   \/ \E a \in Acceptors, s \in Slots, b \in Ballots : Rot(a, s, b)
   \/ \E a \in Acceptors, s \in Slots : RotLearned(a, s)
   \/ \E a \in Acceptors, s \in -1..(NS - 1) : Hole(a, s)
@@ -1204,18 +1310,22 @@ Agreement == \A s \in Slots, v, w \in Values : Chosen(s, v) /\ Chosen(s, w) => v
 \* What a node learned is chosen.
 LearnedChosen == \A n \in Acceptors, s \in Slots : learned[n][s] # None => Chosen(s, learned[n][s])
 
-\* A learned slot holds its record (`mark_chosen`), or a faulty copy of it
-\* that a boot read (`Rot`).
+\* A learned slot at or above the acceptor floor holds its record
+\* (`mark_chosen`), or a faulty copy of it that a boot read (`Rot`).
 LearnRecordsHeld ==
   \A n \in Acceptors, s \in Slots :
-    learned[n][s] # None => vote[n][s].val \in {learned[n][s], Lost}
+    learned[n][s] # None /\ s >= afloor[n] => vote[n][s].val \in {learned[n][s], Lost}
 
 \* One proposal for each slot and ballot.
 OneProposal ==
   \A m, n \in msgs : m.type = "2a" /\ n.type = "2a" /\ m.bal = n.bal /\ m.slot = n.slot => m = n
 
-\* Each slot below a floor is chosen.
-FloorChosen == \A a \in Acceptors, s \in Slots : s < floor[a] => IsChosen(s)
+\* Each slot below a floor is chosen, and the acceptor floor is at or above
+\* the learned floor.
+FloorChosen ==
+  \A a \in Acceptors :
+    /\ floor[a] <= afloor[a]
+    /\ \A s \in Slots : s < afloor[a] => IsChosen(s)
 
 \* Each floor is released by the fold: the records below it are below
 \* `first_seq` after some folded slot.
@@ -1340,7 +1450,7 @@ PageOrdered ==
 \* (`FloorGuard`: a lower page is refused with a nack).
 PromGrows == [][\A a \in Acceptors : prom'[a] >= prom[a]]_vars
 PromiseAboveFloor ==
-  [][\A m \in msgs' \ msgs : m.type = "1b" => m.from >= floor[m.acc]]_vars
+  [][\A m \in msgs' \ msgs : m.type = "1b" => m.from >= afloor[m.acc]]_vars
 
 \* A node that becomes the leader of b holds the promise b: a higher
 \* promise closed its campaign (`on_prepare`).
@@ -1352,12 +1462,12 @@ LeadAtPromise ==
 LeaderCoversOwn ==
   \A n \in Acceptors : Exercises(n) => \A s \in Slots : vote[n][s].bal > 0 => s < nxt[n]
 
-\* No record below a floor, and no record above the promise.
-NoRecordBelowFloor == \A a \in Acceptors, s \in Slots : s < floor[a] => vote[a][s] = NoVote
+\* No record below the acceptor floor, and no record above the promise.
+NoRecordBelowFloor == \A a \in Acceptors, s \in Slots : s < afloor[a] => vote[a][s] = NoVote
 PromiseCoversRecords == \A a \in Acceptors, s \in Slots : vote[a][s].bal <= prom[a]
 
 \* A floor never goes down.
-FloorGrows == [][\A a \in Acceptors : floor'[a] >= floor[a]]_vars
+FloorGrows == [][\A a \in Acceptors : floor'[a] >= floor[a] /\ afloor'[a] >= afloor[a]]_vars
 
 \* A delegation carries the value that its ballot proposed at its slot.
 DelegatedProposed ==
@@ -1422,7 +1532,8 @@ GcLearned ==
 RetiredStill ==
   [][\A a \in retired \cap retired' :
        /\ prom'[a] = prom[a] /\ vote'[a] = vote[a] /\ learned'[a] = learned[a]
-       /\ floor'[a] = floor[a] /\ leads'[a] = leads[a] /\ nxt'[a] = nxt[a]
+       /\ floor'[a] = floor[a] /\ afloor'[a] = afloor[a]
+       /\ leads'[a] = leads[a] /\ nxt'[a] = nxt[a]
        /\ rotted'[a] = rotted[a]]_vars
 
 \* Reachability controls: each must be violated.
@@ -1452,5 +1563,7 @@ NoNoopChosen == ~\E s \in Slots : Chosen(s, Noop)
 \* A proxy commits a round.
 NoProxyCommit == ~\E m \in msgs : m.type = "commit"
 NoFoldHole == \A n \in Acceptors : hole[n] = -1
+\* A node raises its acceptor floor to the floor point, above its learned floor.
+NoFloorPointRaise == \A n \in Acceptors : afloor[n] = floor[n]
 NoBlockedFill == ~\E s \in Slots, n \in Acceptors : Faulty(vote[n][s]) /\ IsChosen(s)
 =============================================================================

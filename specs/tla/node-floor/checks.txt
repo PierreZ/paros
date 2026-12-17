@@ -1,0 +1,35 @@
+# One TLC run for each line: <configuration> <expected result> <where it runs>
+#   expected: pass       TLC explores every state and finds no error
+#             violation  TLC must find that the invariant of the file is false
+#   where:    ci         scripts/check-tla.sh runs it (CI's `tla` workflow)
+#             long       only `scripts/check-tla.sh --all` runs it
+# A pass checks every invariant of the model; a control or a reach checks one.
+#
+# The floors of the model `Node.tla` of node/ (a link): the compaction floor,
+# the trim jump and the acceptor floor that follows the floor point of the
+# learners (Compartmentalized Paxos §3.3). node/ and node-more/ alone do not
+# fit in one CI job of the TLA workflow with them.
+#
+# The compaction floor and the trim jump (one ballot for the pass).
+# `compact_any` and `release_none` turn the release by the fold off: the
+# first finds a floor above a slot that is not chosen, the second a floor
+# that the fold did not release.
+floors_nb1       pass       ci
+reach_compaction violation  ci
+floor_guard_off  violation  ci
+compact_any      violation  ci
+release_none     violation  ci
+trim_any         violation  ci
+# A node raises its acceptor floor to the floor point that the learners
+# reported, above its learned floor (Compartmentalized Paxos §3.3).
+reach_floor_point violation ci
+# The floors check with the raise of the acceptor floor to the point that
+# the learners hold: no slot below an acceptor floor is unchosen
+# (`FloorChosen`), and no vote stays below it (`NoRecordBelowFloor`).
+floor_point      pass       ci
+# The same with two ballots on one learner: a campaign after a raise asks
+# from the acceptor floor, and its gap fill starts there.
+floor_point_nb2  pass       ci
+# Control: a campaign that asks from below its acceptor floor fills a
+# chosen slot whose votes are gone with a no-op (`NoFillChosen`).
+floor_held       violation  ci
