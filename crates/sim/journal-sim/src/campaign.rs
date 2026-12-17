@@ -196,7 +196,8 @@ impl Report {
     /// Did the coverage mark `message` hold on at least one seed?
     #[must_use]
     pub fn reached(&self, message: &str) -> bool {
-        self.reached.contains(message)
+        self.reached
+            .contains(&crate::must_reach::mark_name(message))
     }
 
     /// Did `judge` turn red on at least one seed?

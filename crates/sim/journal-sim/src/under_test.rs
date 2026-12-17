@@ -774,6 +774,10 @@ const NODE_PROCESSES: std::ops::RangeInclusive<usize> = 4..=8;
 /// matchmakers: three matchmakers at least, five and two spares at most.
 const MATCHMAKER_PROCESSES: std::ops::RangeInclusive<usize> = 3..=7;
 
+/// The share of the seeds that run a single journal: one node, no copy
+/// elsewhere (`paros_journal::config::Replication::Single`).
+const SINGLE_ODDS: f64 = 0.125;
+
 /// The most failures, one or two, that a set of `2f + 1` members on at most
 /// `processes` processes survives.
 fn most_failures(processes: usize) -> usize {
@@ -828,10 +832,18 @@ impl Tasks for ParosJournal {
         // a spare to heal onto.
         let node_processes = Topology::processes_in(ctx, "nodes");
         let least_spares = usize::from(wipes);
-        let f = ctx
-            .random()
-            .random_range(1..most_failures(node_processes - least_spares) + 1);
-        let nodes = 2 * f + 1;
+        // Swarm: a seed in `SINGLE_ODDS` runs a single journal
+        // (`Replication::Single`): one node, which no move ever leaves.
+        // The fault engine takes no copy that the shard needs, so the one
+        // node only reboots; the moves of the operator are refused.
+        let nodes = if ctx.random().random_bool(SINGLE_ODDS) {
+            1
+        } else {
+            let f = ctx
+                .random()
+                .random_range(1..most_failures(node_processes - least_spares) + 1);
+            2 * f + 1
+        };
         let spares = ctx
             .random()
             .random_range(least_spares..(node_processes - nodes).min(3) + 1);
@@ -1051,6 +1063,18 @@ impl System for ParosJournal {
                 .tasks
                 .iter()
                 .filter(|task| task.role == NODE || task.role == SPARE)
+                .map(|task| task.id)
+                .collect(),
+        )
+    }
+
+    fn first_members(&self, ctx: &SimContext) -> Option<Vec<TaskId>> {
+        let topology = Topology::drawn(ctx.state())?;
+        Some(
+            topology
+                .tasks
+                .iter()
+                .filter(|task| task.role == NODE)
                 .map(|task| task.id)
                 .collect(),
         )
@@ -1555,6 +1579,7 @@ fn change_refusal(error: CallError) -> ChangeAnswer {
             ChangeRefusal::Unproven => "unproven",
             ChangeRefusal::RoundExhausted => "round exhausted",
             ChangeRefusal::HandingOver => "handing over",
+            ChangeRefusal::Replication => "replication",
         }),
         CallError::RetireWaits(wait) => ChangeAnswer::Waits(match wait {
             RetireWait::Member => "member",

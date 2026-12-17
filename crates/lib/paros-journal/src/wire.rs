@@ -230,6 +230,11 @@ pub enum ChangeRefusal {
     /// The controller runs a handover of the matchmaker set: one runs at a
     /// time.
     HandingOver,
+    /// The move breaks the replication of the journal
+    /// ([`Replication`](crate::config::Replication)): a replicated journal
+    /// never moves to fewer than three nodes, and a single journal never
+    /// moves.
+    Replication,
 }
 
 /// Why a node does not retire yet. Nothing changed but, for

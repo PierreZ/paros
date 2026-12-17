@@ -180,7 +180,8 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23 and L28 ar
     passes it: the next call of the handle, or a leader bound to a later configuration in the
     controller's view. A refusal leaves it declared: it tells the state of one node, and a copy
     of the call that the network repeated (L25) or that an earlier hop left at another node
-    can still start the move. A booking of a handle that never calls again, or of a controller
+    can still start the move. A `Replication` refusal is the exception, and it ends the
+    booking: every node that passes the `Stale` fence gives the same answer. A booking of a handle that never calls again, or of a controller
     that restarted (it keeps its bookings in memory), stays declared for the rest of the run:
     the engine keeps a majority of its hosts, which are spares or members. A deposed leader
     still bound to the old fence can take a late copy of the call after the booking ended; it

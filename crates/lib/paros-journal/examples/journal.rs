@@ -26,7 +26,7 @@ use std::time::Duration;
 use paros_consensus::journal::{JournalId, LeaderUuid, Seq};
 use paros_consensus::membership::{MatchmakerGeneration, MatchmakerId};
 use paros_consensus::{NodeId, Value};
-use paros_journal::config::{Address, JournalConfig};
+use paros_journal::config::{Address, JournalConfig, Replication};
 use paros_journal::handle::{CallError, Handle};
 use paros_journal::ports::Clock;
 use paros_journal::task::{Policy, TaskError};
@@ -52,6 +52,9 @@ fn main() {
         .with_controllers([(NodeId(100), Address::from("controller"))]);
     assert_eq!(config.spares(), [NodeId(4), NodeId(5)]);
     assert_eq!(config.spare_matchmakers(), [MatchmakerId(3)]);
+    // A first configuration of three nodes: the journal is replicated, and
+    // it never moves to fewer than three nodes.
+    assert_eq!(config.replication(), Replication::Replicated);
 
     // 1. Run each task of the journal, with its own disk and its address,
     //    and a journal controller. The controller starts only after the
@@ -185,6 +188,18 @@ async fn change_members(handle: &Handle<Wire, VirtualClock>, machines: &Machines
         ids(&before.members),
         before.since
     );
+
+    println!("== reconfigure: a replicated journal never moves below three nodes");
+    // The journal is replicated: a set of one or two nodes survives no
+    // failure.
+    for small in [vec![NodeId(1)], vec![NodeId(1), NodeId(2)]] {
+        let refused = handle.reconfigure(before.since, small.clone()).await;
+        assert!(matches!(
+            refused,
+            Err(CallError::ChangeRefused(ChangeRefusal::Replication))
+        ));
+        println!("   refused: nodes {:?}", ids(&small));
+    }
 
     println!("== reconfigure: move the journal onto nodes 1, 2 and 4");
     let new = vec![NodeId(1), NodeId(2), NodeId(4)];

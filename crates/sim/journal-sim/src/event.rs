@@ -283,6 +283,11 @@ pub enum Event {
     /// does not take the pool from the system's own answer. A stream
     /// without it takes the pool from the first `Members` answer.
     Pool(Vec<crate::topology::TaskId>),
+    /// The nodes of the first configuration, as the topology of the seed
+    /// draws it. The workload records it once, before its first call: one
+    /// node makes a single journal, which never moves. A stream without it
+    /// learns that from the `Members` answers.
+    FirstMembers(Vec<crate::topology::TaskId>),
     /// The longest window of beats of a leader, in milliseconds: the
     /// `CheckQuorum` window at the top of the range of election timeouts.
     /// The workload records it before [`Event::Quiet`]. The judge of the
@@ -334,6 +339,7 @@ impl Event {
             | Event::Quiet
             | Event::Limits(_)
             | Event::Pool(_)
+            | Event::FirstMembers(_)
             | Event::Pace { .. }
             | Event::Poll
             | Event::Change { .. }

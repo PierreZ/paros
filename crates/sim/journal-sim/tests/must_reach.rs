@@ -7,7 +7,7 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use journal_sim::must_reach::{MUST_REACH, Seen};
+use journal_sim::must_reach::{MUST_REACH, SLOT_KEEPS, Seen, line, mark_name};
 
 /// The text of every `.rs` file under `dir`.
 fn sources(dir: &Path) -> Vec<(PathBuf, String)> {
@@ -152,4 +152,56 @@ fn the_readme_holds_the_list() {
         };
         assert!(readme.contains(&row), "the README lacks the row {row}");
     }
+}
+
+/// moonpool names a long mark by its first bytes: two marks with the
+/// same name would hide each other in the hits, and another mark with the
+/// name of a listed one would reach it in its place. So no two listed marks
+/// share a name, and no other message of a source starts with the kept
+/// bytes of a long listed mark.
+#[test]
+fn every_mark_has_its_own_name() {
+    let texts: Vec<String> = [
+        "../../lib/paros-journal/src",
+        "../../lib/paros-consensus/src",
+        "src",
+    ]
+    .iter()
+    .flat_map(|dir| sources(&crate_src(dir)))
+    .filter(|(path, _)| !path.ends_with("must_reach.rs"))
+    .map(|(_, text)| text)
+    .collect();
+    let mut names = BTreeSet::new();
+    for must in MUST_REACH {
+        let Seen::Mark(message) = must.seen else {
+            continue;
+        };
+        let name = mark_name(message);
+        assert!(
+            names.insert(name.clone()),
+            "two marks share the name {name:?}"
+        );
+        if message.len() <= SLOT_KEEPS {
+            continue;
+        }
+        let kept = format!("\"{}", name.trim_end_matches('…'));
+        let whole = format!("\"{message}\"");
+        for text in &texts {
+            for (at, _) in text.match_indices(&kept) {
+                assert!(
+                    text[at..].starts_with(&whole),
+                    "another message has the name {name:?} of a listed mark"
+                );
+            }
+        }
+    }
+}
+
+/// A long mark matches the name of its cut slot in the hits.
+#[test]
+fn a_long_mark_matches_its_cut_name() {
+    let message = format!("{}é tail", "x".repeat(SLOT_KEEPS - 1));
+    let cut = format!("mark {}…", "x".repeat(SLOT_KEEPS - 1));
+    assert_eq!(format!("mark {}", mark_name(&message)), cut);
+    assert_eq!(line(Seen::Mark("short")), "mark short");
 }
