@@ -23,6 +23,7 @@ named           pass       ci
 named_union     violation  ci
 named_keep      violation  ci
 named_merge     violation  ci
+reach_named     violation  ci
 # Registrations and GC floors across a handover, with no retirement.
 floor           pass       ci
 reach_floor     violation  ci

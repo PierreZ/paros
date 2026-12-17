@@ -638,7 +638,8 @@ Results (`handover-scalars/checks.txt`):
 | `named` | the code, with a configuration that names the node below and above the check floor | `NoRetiredNamed` and the other invariants pass (1.04 million states) |
 | `named_union` | the close takes the union of the reports | `NoRetiredNamed` violation |
 | `named_keep` | an activating member keeps its own record | `NoRetiredNamed` violation |
-| `named_merge` | both (the rule before 2026-12-17) | `NoRetiredNamed` violation |
+| `named_merge` | the union close, and the member keeps its own record | `NoRetiredNamed` violation |
+| `reach_named` | reachability: a retirement completes and crosses next to a registration below the floor that names the node | violation (reached) |
 | `reach_retire` | reachability: a retirement completes at generation 0 and every member of `M1` is active | violation (reached) |
 | `floor` | two ballots, GC floors, no retirement | `RegsAboveFloor`, `FloorMatched`, `NoServeNoChange` pass (212 thousand states) |
 | `reach_floor` | reachability: a member of `M1` activates with a floor and a registration above it | violation (reached) |

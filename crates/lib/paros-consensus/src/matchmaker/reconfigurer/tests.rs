@@ -854,13 +854,48 @@ fn ask_retire(mm: &mut Matchmaker, node: u64, watermark: Ballot, g: u64) -> bool
 fn a_handover_carries_only_completed_retirements_to_the_successor() {
     use crate::matchmaker::{MatchOutcome, MatchRefusal};
     let mut pool = pool(4, &[0, 1, 2]);
+    let naming = |node: u64| {
+        AcceptorConfig::new(
+            vec![NodeId(1), NodeId(2), NodeId(node)],
+            QuorumSystem::Majority,
+        )
+    };
+    let register = |mm: &mut Matchmaker, round: u64, node: u64, g: u64| {
+        mm.step(MatchRequest::new(
+            NodeId(1),
+            Ballot {
+                round,
+                node: NodeId(1),
+                step: 0,
+            },
+            naming(node),
+            MatchmakerGeneration(g),
+        ));
+        let ready = mm.ready();
+        let replies = ready.match_replies().to_vec();
+        ready.advance();
+        replies[0].outcome.clone()
+    };
     // Node 8 retired at every matchmaker: a completed check. Node 9 at
     // matchmaker 1 only: a check that never finished, while matchmakers 0
-    // and 2 may still take a configuration that names node 9.
+    // and 2, a majority, register a configuration that names node 9.
     for mm in pool.iter_mut().take(3) {
         assert!(ask_retire(mm, 8, Ballot::zero(), 0));
     }
     assert!(ask_retire(&mut pool[1], 9, Ballot::zero(), 0));
+    for i in [0, 2] {
+        assert!(matches!(
+            register(&mut pool[i], 40, 9, 0),
+            MatchOutcome::Registered { .. }
+        ));
+    }
+    assert!(matches!(
+        register(&mut pool[1], 40, 9, 0),
+        MatchOutcome::Refused(MatchRefusal::Retired {
+            node: NodeId(9),
+            ..
+        })
+    ));
     let mut r = MatchmakerReconfigurer::new(NodeId(7), 7);
     r.start(&set(0, &[0, 1, 2]), ids(&[0, 1, 3]))
         .expect("start");
@@ -880,12 +915,6 @@ fn a_handover_carries_only_completed_retirements_to_the_successor() {
     // The spare refuses a registration naming the retired node and takes
     // one naming the node of the unfinished check, and so does its restart
     // from the durable image.
-    let naming = |node: u64| {
-        AcceptorConfig::new(
-            vec![NodeId(1), NodeId(2), NodeId(node)],
-            QuorumSystem::Majority,
-        )
-    };
     let rebooted = Matchmaker::new(
         &MatchmakerConfig {
             id: MatchmakerId(3),
@@ -895,30 +924,17 @@ fn a_handover_carries_only_completed_retirements_to_the_successor() {
         Limits::DEFAULT,
     );
     for mut mm in [pool[3].clone(), rebooted] {
-        let mut ask = |round: u64, node: u64| {
-            mm.step(MatchRequest::new(
-                NodeId(1),
-                Ballot {
-                    round,
-                    node: NodeId(1),
-                    step: 0,
-                },
-                naming(node),
-                MatchmakerGeneration(1),
-            ));
-            let ready = mm.ready();
-            let replies = ready.match_replies().to_vec();
-            ready.advance();
-            replies[0].outcome.clone()
-        };
         assert!(matches!(
-            ask(60, 8),
+            register(&mut mm, 60, 8, 1),
             MatchOutcome::Refused(MatchRefusal::Retired {
                 node: NodeId(8),
                 ..
             })
         ));
-        assert!(matches!(ask(61, 9), MatchOutcome::Registered { .. }));
+        assert!(matches!(
+            register(&mut mm, 61, 9, 1),
+            MatchOutcome::Registered { .. }
+        ));
     }
 }
 

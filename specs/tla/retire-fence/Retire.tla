@@ -57,7 +57,9 @@
 (*         it out, not only one in force. With FALSE, `NoTombNamed` holds:   *)
 (*         no reconfiguration that opens names a node that a matchmaker      *)
 (*         holds retired. A retirement is final: no node comes back, and no  *)
-(*         matchmaker drops a retirement it recorded. An ordinary campaign   *)
+(*         matchmaker of the generation drops a record (the model has one    *)
+(*         generation; a handover carries only the records that every frozen *)
+(*         member holds, `handover-scalars/`). An ordinary campaign          *)
 (*         of a stale belief can still name such a node and be refused.      *)
 (*                                                                           *)
 (* Spare : the one exception to `Rebook = FALSE` (#1711, "spare again").     *)
@@ -757,7 +759,7 @@ RetiredOut ==
 
 \* A refusal is true: the matchmaker that refused b holds retired a node
 \* that the configuration of b names. No matchmaker drops a record of
-\* tomb: a retirement is final.
+\* tomb in its generation (the model has one).
 RefusedNamesTomb == \A b \in Ballots : \A m \in refused[b] : TombNames(m, b)
 
 \* No reconfiguration that opens names a node that a matchmaker holds

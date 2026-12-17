@@ -748,13 +748,8 @@ impl MatchmakerReconfigurer {
         // The check runs again on the successor.
         registry.retired = acks
             .values()
-            .map(|frozen| &frozen.retired)
-            .fold(None, |held: Option<BTreeSet<NodeId>>, retired| {
-                Some(held.map_or_else(
-                    || retired.clone(),
-                    |held| held.intersection(retired).copied().collect(),
-                ))
-            })
+            .map(|frozen| frozen.retired.clone())
+            .reduce(|held, retired| held.intersection(&retired).copied().collect())
             .unwrap_or_default();
         assert!(
             acks.values()

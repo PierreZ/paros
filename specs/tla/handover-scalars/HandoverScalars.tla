@@ -244,7 +244,9 @@ ActiveInSet == \A m \in Pool : phase[m] = "active" => m \in Set(gen[m])
 ChosenOnce == [][chosen # None => chosen' = chosen]_vars
 
 \* A configuration that a majority of M0 registered at or above the check
-\* floor names the node: no member that serves M1 holds the node retired.
+\* floor names the node (every ballot of `Names` at or above `Floor` is such
+\* a configuration; a check agrees only when none is retained, so the
+\* invariant asks no more than the code's contract): no member that serves M1 holds the node retired.
 \* Else M1 refuses every registration of that configuration, and a check
 \* that names the node never completes, so no candidate can run again.
 NoRetiredNamed ==
@@ -257,6 +259,14 @@ NoRetiredNamed ==
 NoRetireCarried ==
   ~ (/\ \E k \in done : k[2] = 0
      /\ \A m \in M1 : gen[m] = 1)
+\* A retirement completes at generation 0, every member of M1 is active, and
+\* a member of M1 holds a registration below the check floor that names
+\* the node: `RetireCarried` is not vacuous next to a configuration that
+\* names the node.
+NoNamedRetireCarried ==
+  ~ (/\ \E k \in done : k[2] = 0
+     /\ \A m \in M1 : gen[m] = 1
+     /\ \E m \in M1, b \in Names : b < Floor /\ b \in regs[m])
 \* A member of M1 activates with a GC floor and a registration above it
 \* that the handover carried.
 NoFloorCarried ==

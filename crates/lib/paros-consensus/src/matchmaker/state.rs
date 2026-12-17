@@ -130,9 +130,11 @@ pub struct JournalScalars {
     /// (retire fence gaps), decided on 2026-11-12): a node is retired once it
     /// asked a retirement check
     /// ([`MatchPurpose::Retire`](super::MatchPurpose::Retire)) and no
-    /// retained registration at or above the floor named it. A retirement
-    /// is final: a removed node id is never booked again
-    /// (`specs/tla/retire-fence`, `Rebook = FALSE`). Written before the
+    /// retained registration at or above the floor named it. A completed
+    /// retirement (every matchmaker of one generation holds the node) is
+    /// final: a removed node id is never booked again
+    /// (`specs/tla/retire-fence`, `Rebook = FALSE`). One matchmaker's
+    /// record is final only in its generation. Written before the
     /// answer leaves, carried into every successor generation when every
     /// member of the frozen quorum holds it (a completed retirement always
     /// is; the record of a check that did not complete stays behind,
