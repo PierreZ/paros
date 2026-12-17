@@ -462,6 +462,7 @@ fn a_beat_s_floor_above_its_ballot_is_ignored() {
         config: Some(cfg(&[1, 2])),
         fence: None,
         gc_floor: Some(floor),
+        floor: Slot(0),
     };
     n.step(beat(ballot(12, 1)));
     n.ready().advance();
@@ -538,6 +539,7 @@ fn a_check_that_closes_under_a_later_belief_lets_nothing_retire() {
         config: Some(cfg(&[1, 2])),
         fence: None,
         gc_floor: Some(w),
+        floor: Slot(0),
     };
     n.step(beat(w));
     n.ready().advance();

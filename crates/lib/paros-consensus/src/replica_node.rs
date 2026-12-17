@@ -17,17 +17,21 @@
 //! acceptors — adding a replica adds read capacity, never a vote.
 //!
 //! - **In:** `Commit` (from a leader or a proxy leader, the two alike), the
-//!   `CatchUpResponse` its own requests draw, the `TrimmedTo` a peer serves
-//!   when it asked below that peer's trim point, `Heartbeat` — for the
+//!   `CatchUpResponse` its own requests draw, the `TrimmedTo` a node serves
+//!   when it asked below that node's trim point, `Heartbeat` — for the
 //!   commit watermark, the leader hint and, on a matchmaker deployment, the
-//!   configuration in force and the read basis, never the ballot — and a
-//!   reader's `Read`. Every other message is not a replica's to hear and is
-//!   ignored.
+//!   configuration in force and the read basis, never the ballot — a
+//!   `CatchUpRequest` of a node or of a peer replica, and a reader's
+//!   `Read`. Every other message is not a replica's to hear and is ignored.
 //! - **Out:** `CatchUpRequest`, to the beat's sender when its watermark is
 //!   ahead of this replica's prefix, and on the driver's tick while a faulty
-//!   record is open; `ReadRefused`, to a reader whose read basis is older
-//!   than this replica's. A replica serves no peer: healing it is the acceptors' job, as healing a
-//!   lagging acceptor is.
+//!   record is open; `ChosenWatermark`, the answer to each beat: the
+//!   watermark of its learned log, which the batch that carries it covers
+//!   with an fsync ([`WriteOp::Report`]); `CatchUpResponse` or `TrimmedTo`
+//!   to a learner that asks (Compartmentalized Paxos §3.3: below the
+//!   leader's floor point the acceptors hold no vote, and the learners
+//!   heal one another); `ReadRefused`, to a reader whose read basis is
+//!   older than this replica's.
 //! - **Reads:** the journal read ([`ReplicaNode::read_log`], #185) is served
 //!   from this replica's own chosen prefix, so read load leaves the
 //!   acceptors; the leaderless read (§3.4) is a client's
@@ -67,27 +71,33 @@
 //! `mark_chosen` (`node/learn.rs`) writes the replica's learned log
 //! ([`WriteOp::Learned`]), the boot rebuilds the chosen prefix from it, and
 //! catch-up is served from it (`serve_catchup`, `node/catch_up.rs`), so a
-//! node serves what its replica learned, as a `ReplicaNode` does.
+//! node serves what its replica learned, as a `ReplicaNode` does. The
+//! acceptor floor follows the **floor point** (`node/watermark.rs`,
+//! `specs/tla/replica-watermark/`): each learner reports the watermark of
+//! its learned log, durable, on a beat answer; the leader takes the
+//! (f+1)-th highest report (over the replica tier when the configuration
+//! in force has one, else over its members) and carries it on its beats,
+//! and every node drops its votes below it. Below the floor point the
+//! learned logs of f+1 learners are the only copies of a slot.
 //!
-//! **Still load-bearing, until the leader carries the replicas' watermark
-//! (`specs/tla/replica-watermark/`) and GC counts replicas (Matchmaker
-//! Paxos §3.5, scenario 3):**
+//! **Still load-bearing, until GC counts the learners (Matchmaker Paxos
+//! §3.5, scenario 3, #1781 (GC on the learners' watermark)):**
 //!
-//! 0. **A learn writes a record of the chosen value.** `mark_chosen` also
-//!    hands the learn to the acceptor (`Acceptor::learn_chosen`): the
-//!    promise rises to the choosing ballot and the record of the slot
-//!    carries the chosen command. The GC fence (3 below) needs it: a later
-//!    Phase 1 of `C_b` must find the value of a slot that a Phase-2 quorum
-//!    of `C_b` reported chosen.
-//! 1. **The compaction floor moves only inside the chosen prefix.** A
+//! 0. **A learn writes a record of the chosen value** at or above the
+//!    acceptor floor. `mark_chosen` also hands the learn to the acceptor
+//!    (`Acceptor::learn_chosen`): the promise rises to the choosing ballot
+//!    and the record of the slot carries the chosen command. The GC fence
+//!    (3 below) needs it: a later Phase 1 of `C_b` must find the value of a
+//!    slot that a Phase-2 quorum of `C_b` reported chosen.
+//! 1. **A compaction and a trim jump raise the acceptor floor too.** A
 //!    decided `Truncate` is executed when the contiguous walk *applies* it
 //!    (`ColocatedNode::compact`, "compaction never drops an undecided
-//!    slot"), and the acceptor's below-floor `Nack` of a `Prepare` is sound
-//!    only because every slot below the floor is chosen — the paper's
-//!    acceptor-side persisted watermark. Without a chosen index an acceptor
-//!    could never truncate, and its log would grow without bound. The
-//!    acceptor's floor follows the replica's: a compaction or a jump of the
-//!    node raises it in the same batch ([`WriteOp::AcceptorFloor`]).
+//!    slot"), and the node's acceptor floor follows its learned floor up in
+//!    the same batch ([`WriteOp::AcceptorFloor`]): the GC fence counts the
+//!    chosen index as votes, so a node that dropped its learned records
+//!    below a point must refuse a Phase 1 below it. The acceptor floor is
+//!    the higher of the floor point and this floor; it is never below the
+//!    learned floor.
 //! 2. **The CTRL repair probe and the election recovery skip chosen slots**
 //!    (`close_phase1(|slot| replica.is_chosen(slot))` and the recovery
 //!    pump, `node/election.rs`): a faulty-reported slot already chosen
@@ -128,6 +138,7 @@ use crate::journal::{Command, Seq};
 use crate::membership::{AcceptorConfig, MAX_ROLE_COUNT, ReplicaId};
 use crate::quorum_read::{HeldReads, ReadBasis};
 use crate::replica::catch_up::CatchUp;
+use crate::replica::catch_up::serve::{Served, serve};
 use crate::replica::learned::{LearnedBoot, LearnedLog};
 use crate::replica::{Replica, UnbatcherTurn};
 use crate::types::{Ballot, NodeId, Slot};
@@ -143,6 +154,8 @@ pub struct ReplicaCounters {
     pub relearned: u64,
     /// `CatchUpRequest`s sent.
     pub catch_up_requests: u64,
+    /// `CatchUpRequest`s of a peer answered.
+    pub served: u64,
     /// Trim-point jumps taken (#186).
     pub trim_jumps: u64,
     /// Reads held here (`Read<x, i>`, §3.4).
@@ -204,6 +217,9 @@ pub struct ReplicaNode {
     /// The open pull of this replica's learner: a `TrimmedTo` is taken only
     /// when it answers a request below its point, as on a node. Volatile.
     catch_up: CatchUp,
+    /// The highest watermark this replica reported this incarnation,
+    /// synced before it left (`WriteOp::Report`). Volatile.
+    reported: Slot,
 }
 
 impl ReplicaNode {
@@ -263,6 +279,7 @@ impl ReplicaNode {
             unbatcher_turn: UnbatcherTurn::default(),
             counters: ReplicaCounters::default(),
             catch_up: CatchUp::default(),
+            reported: Slot(0),
         };
         for (slot, record) in above {
             let command = record.1.clone();
@@ -353,8 +370,8 @@ impl ReplicaNode {
                 }
             }
             Message::TrimmedTo { from, point, state } => self.on_trimmed_to(from, point, state),
-            // A replica is no acceptor: the floor a beat carries is for the
-            // acceptors it retires, not for it.
+            // A replica is no acceptor: the GC floor and the floor point a
+            // beat carries are for the acceptors, not for it.
             Message::Heartbeat {
                 from,
                 ballot,
@@ -362,7 +379,9 @@ impl ReplicaNode {
                 config,
                 fence,
                 gc_floor: _,
+                floor: _,
             } => self.on_heartbeat(from, ballot, commit, config, fence),
+            Message::CatchUpRequest { from, from_slot } => self.on_catchup_request(from, from_slot),
             Message::Read { reply_to, ctxs, at } => self.on_read(reply_to, &ctxs, at),
             _ => self.counters.ignored += 1,
         }
@@ -521,6 +540,59 @@ impl ReplicaNode {
         if commit > self.replica.chosen_index() {
             self.request_catch_up(from, self.replica.first_unchosen());
         }
+        // The replica's report answers the beat (frankenpaxos's
+        // `ChosenWatermark`), synced before it leaves.
+        let watermark = self.catch_up_need();
+        if watermark > self.reported {
+            self.pending_writes.push(WriteOp::Report(watermark));
+            self.reported = watermark;
+        }
+        self.pending_messages.push((
+            Audience::Node(from),
+            Message::ChosenWatermark {
+                from: self.config.id,
+                replica: self.id,
+                watermark,
+            },
+        ));
+        assert!(
+            watermark <= self.reported,
+            "a reported watermark is synced before it leaves"
+        );
+    }
+
+    /// A learner's pull (Compartmentalized Paxos §3.3: a replica heals from
+    /// a peer replica below the leader's floor point): the page of this
+    /// replica's learned log from `from_slot`, or its trim point. Any
+    /// address but its own: a node of the pool, or another replica of the
+    /// tier, which the driver routes and this replica cannot tell apart.
+    fn on_catchup_request(&mut self, from: NodeId, from_slot: Slot) {
+        if from == self.config.id {
+            self.counters.ignored += 1;
+            return;
+        }
+        let writes = self.pending_writes.len();
+        let me = self.config.id;
+        match serve(&self.replica, &self.log, from_slot, self.limits.page_bytes) {
+            Some(Served::Trimmed { point, state }) => self.pending_messages.push((
+                Audience::Node(from),
+                Message::TrimmedTo {
+                    from: me,
+                    point,
+                    state,
+                },
+            )),
+            Some(Served::Page(entries)) => self.pending_messages.push((
+                Audience::Node(from),
+                Message::CatchUpResponse { from: me, entries },
+            )),
+            None => return,
+        }
+        self.counters.served += 1;
+        assert!(
+            self.pending_writes.len() == writes,
+            "serving catch-up writes nothing"
+        );
     }
 
     /// The reads this replica holds until its prefix covers them (§3.4),
@@ -922,9 +994,13 @@ impl ReplicaNode {
         assert!(
             self.pending_messages.iter().all(|(_, m)| matches!(
                 m,
-                Message::CatchUpRequest { .. } | Message::ReadRefused { .. }
+                Message::CatchUpRequest { .. }
+                    | Message::CatchUpResponse { .. }
+                    | Message::TrimmedTo { .. }
+                    | Message::ChosenWatermark { .. }
+                    | Message::ReadRefused { .. }
             )),
-            "a replica sends nothing but catch-up requests and read refusals"
+            "a replica sends nothing but catch-up, its report and read refusals"
         );
     }
 

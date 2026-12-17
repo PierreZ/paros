@@ -208,6 +208,7 @@ fn a_second_reconfiguration_needs_a_proof_for_the_configuration_still_in_force()
         ballot: nodes[0].ballot(),
         chosen: None,
         watermark: None,
+        chosen_watermark: Slot(0),
     });
     drain(&mut nodes[0]);
     let result = nodes[0].reconfigure(&next);
@@ -592,6 +593,7 @@ fn a_window_held_by_one_column_or_one_row_of_a_grid_proves_nothing() {
         ballot: n.ballot(),
         chosen: None,
         watermark: None,
+        chosen_watermark: Slot(0),
     });
     drain(&mut n);
     assert_eq!(

@@ -282,6 +282,8 @@ impl Disk {
             WriteOp::SetChosenIndex(slot) => {
                 self.hard_state.chosen_index = Some(*slot);
             }
+            // A marker for the fsync: no state of its own.
+            WriteOp::Report(_) => {}
             WriteOp::Truncate { first, sealed } => {
                 self.seal(*first, sealed.clone());
                 self.raise_learned_floor(*first);

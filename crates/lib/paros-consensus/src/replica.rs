@@ -53,6 +53,7 @@
 
 pub(crate) mod catch_up;
 pub(crate) mod learned;
+pub(crate) mod report;
 
 use std::collections::{BTreeMap, BTreeSet};
 

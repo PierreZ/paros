@@ -8,7 +8,7 @@ use std::fmt;
 
 use crate::journal::Command;
 use crate::journal::state::JournalState;
-use crate::membership::{AcceptorConfig, ProxyId};
+use crate::membership::{AcceptorConfig, ProxyId, ReplicaId};
 use crate::types::{Ballot, NodeId, Slot};
 
 /// A **party** to the Phase-2 exchange: the address an `Accept` asks its
@@ -466,6 +466,14 @@ pub enum Message {
         /// Multi-Paxos**, and until the floor is effective.
         #[cfg_attr(feature = "serde", serde(default))]
         gc_floor: Option<Ballot>,
+        /// The leader's **floor point** (`crate::replica::report`): the
+        /// lowest watermark of the `f + 1` replicas that reported highest.
+        /// Every slot below it is chosen and held by one of them, so an
+        /// acceptor raises its floor to it and drops its votes below
+        /// (`specs/tla/replica-watermark/`, `RaiseFloor`). `Slot(0)` until
+        /// `f + 1` replicas reported.
+        #[cfg_attr(feature = "serde", serde(default))]
+        floor: Slot,
     },
 
     // ---- Leaderless reads (Paxos Quorum Reads, #143) ----
@@ -569,6 +577,29 @@ pub enum Message {
         /// `ChosenWatermark`).
         #[cfg_attr(feature = "serde", serde(default))]
         watermark: Option<Slot>,
+        /// The watermark of the follower's replica (frankenpaxos's
+        /// `ChosenWatermark`): every slot below it is learned, readable and
+        /// on disk there, synced before the ack left (`WriteOp::Report`).
+        /// The leader's floor point counts it when the configuration in
+        /// force has no replica tier.
+        #[cfg_attr(feature = "serde", serde(default))]
+        chosen_watermark: Slot,
+    },
+
+    /// A replica of the tier → the leader whose beat it heard: its
+    /// watermark (frankenpaxos's `ChosenWatermark`, Compartmentalized Paxos
+    /// §3.3). Every slot below `watermark` is learned, readable and on disk
+    /// at the replica, synced before this message left
+    /// (`WriteOp::Report`). The leader's floor point counts the reports of
+    /// the tier of the configuration in force. No durable obligation at the
+    /// leader: a report is a fact, at any ballot.
+    ChosenWatermark {
+        /// The replica's address (outside the pool).
+        from: NodeId,
+        /// The replica's place in the tier.
+        replica: ReplicaId,
+        /// The replica's watermark.
+        watermark: Slot,
     },
 
     // ---- Recovery (the `Recover` of frankenpaxos's Compartmentalized MultiPaxos) ----
@@ -624,7 +655,8 @@ impl Message {
             | Message::Heartbeat { from, .. }
             | Message::PreReadAck { from, .. }
             | Message::ReadRefused { from, .. }
-            | Message::HeartbeatAck { from, .. } => Party::Node(*from),
+            | Message::HeartbeatAck { from, .. }
+            | Message::ChosenWatermark { from, .. } => Party::Node(*from),
         }
     }
 
@@ -657,6 +689,7 @@ impl Message {
             Message::Read { .. } => "Read",
             Message::ReadRefused { .. } => "ReadRefused",
             Message::HeartbeatAck { .. } => "HeartbeatAck",
+            Message::ChosenWatermark { .. } => "ChosenWatermark",
         }
     }
 }

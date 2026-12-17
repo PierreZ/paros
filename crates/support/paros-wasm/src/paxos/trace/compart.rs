@@ -1404,6 +1404,10 @@ fn says(from: Who, to: Who, message: &Message) -> String {
             format!("{sender} tells {receiver} that it leads and how far the log is chosen.")
         }
         Message::HeartbeatAck { .. } => format!("{sender} answers the beat."),
+        Message::ChosenWatermark { watermark, .. } => format!(
+            "{sender} tells {receiver} that it holds every slot below slot {}.",
+            watermark.0
+        ),
         Message::PreRead { .. } => {
             format!("{sender} asks {receiver} for the highest slot that it voted in.")
         }

@@ -4,8 +4,9 @@
 //! records and the faulty set both raise it), and the role that moves
 //! durable state emits the write that makes it durable, so the op stays a
 //! method of [`Acceptor`]. The caller hands it a slot below which every
-//! slot is chosen and held by the replica's learned log, and the acceptor
-//! drops its votes there (`specs/tla/replica-watermark/`, `RaiseFloor`).
+//! slot is chosen and held by the learned logs of f+1 learners (the floor
+//! point), and the acceptor drops its votes there
+//! (`specs/tla/replica-watermark/`, `RaiseFloor`).
 
 use super::Acceptor;
 use crate::contract::write::WriteOp;

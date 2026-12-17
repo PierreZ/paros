@@ -315,6 +315,13 @@ pub enum ClusterEvent {
     /// `node` jumped to the trim point `floor` of a peer
     /// (`WriteOp::TrimmedTo`, `TrimTo`).
     Trim { node: NodeId, floor: Slot },
+    /// `node` raised its acceptor floor to `floor`, the floor point that
+    /// the learners reported (`WriteOp::AcceptorFloor` with no compaction
+    /// or jump in its batch, `RaiseFloor`).
+    FloorRaise { node: NodeId, floor: Slot },
+    /// `node` reported `watermark` durable on a beat answer
+    /// (`WriteOp::Report`, `Report`).
+    Report { node: NodeId, watermark: Slot },
     /// `matchmaker` froze its generation `generation` (`Stop`).
     MmStop {
         matchmaker: MatchmakerId,
@@ -392,6 +399,9 @@ pub enum ClusterEvent {
     },
     /// `replica` booted again; its fold is at `from`.
     ReplicaBoot { replica: NodeId, from: Slot },
+    /// `replica` reported `watermark` durable on a beat answer
+    /// (`WriteOp::Report`, `RReport`).
+    ReplicaReport { replica: NodeId, watermark: Slot },
 }
 
 /// What one persisted batch of a node holds, for the tracer.
@@ -496,6 +506,7 @@ impl Tracer {
                 self.vote(batch.id, leads, *slot, *ballot, Cmd::of(value), &mut events);
             }
         }
+        Self::reports(batch, &mut events);
         Self::trims(batch, &mut events);
         for &(slot, cmd) in &batch.learned {
             self.learned.entry(batch.id).or_default().insert(slot);

@@ -241,6 +241,10 @@ pub fn says_message(
             format!("{to} hears from the leader, {from}. The beat says how far the log is chosen.")
         }
         "HeartbeatAck" => format!("{to} gets an answer to its beat from {from}."),
+        "ChosenWatermark" => format!(
+            "{to} learns that {from} holds every slot below slot {}.",
+            message.slot.unwrap_or_default()
+        ),
         "PreRead" => format!("{from} asks {to} for the highest slot that {to} voted in."),
         "Read" => format!("{from} asks {to} to serve the read once {to} executed its index."),
         "ReadRefused" => format!("{to} learns that {from} reads on a newer basis."),

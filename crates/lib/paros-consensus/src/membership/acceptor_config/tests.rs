@@ -447,3 +447,23 @@ fn the_fallible_constructors_match_the_panicking_ones() {
         Ok(base.with_counts(MAX_ROLE_COUNT, MAX_ROLE_COUNT))
     );
 }
+
+/// The floor point is the `f + 1`-th highest report: `f` learners may lose
+/// what they reported and one that holds each slot below the point remains.
+#[test]
+fn the_floor_point_is_the_f_plus_one_th_highest_report() {
+    let reports = [Slot(9), Slot(4), Slot(7)];
+    let five = AcceptorConfig::new(nodes(1..=5), QuorumSystem::Majority);
+    assert_eq!(five.floor_point(reports), Slot(7), "f = 1 keeps two");
+    assert_eq!(five.clone().with_failures(2).floor_point(reports), Slot(4));
+    let one = AcceptorConfig::new(nodes(1..=1), QuorumSystem::Majority);
+    assert_eq!(one.floor_point(reports), Slot(9), "f = 0 keeps one");
+}
+
+/// Fewer than `f + 1` reports give no point.
+#[test]
+fn fewer_than_f_plus_one_reports_give_no_floor_point() {
+    let five = AcceptorConfig::new(nodes(1..=5), QuorumSystem::Majority).with_failures(2);
+    assert_eq!(five.floor_point([Slot(9), Slot(8)]), Slot(0));
+    assert_eq!(five.floor_point([]), Slot(0));
+}

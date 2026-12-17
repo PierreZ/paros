@@ -169,6 +169,12 @@ Depth: module docs of `matchmaking.rs`, `node/matchmaking.rs`, `node/reconfigure
   only by an election.
 - **Election gap fill**: a new leader re-proposes every reported slot *and* fills every
   unreported slot below its frontier with a `Noop`, because pipelining can strand a slot no one
-  would ever propose again, freezing the chosen prefix for every node.
+  would ever propose again, freezing the chosen prefix for every node. The fill and the allocator
+  start at the acceptor floor when it is above the leader's chosen prefix: the slots below it are
+  chosen and their votes are gone.
+- **The acceptor floor follows the floor point** (Compartmentalized Paxos §3.3): each learner
+  reports a watermark that an fsync covers (`WriteOp::Report`), the leader takes the `f + 1`-th
+  highest report (`AcceptorConfig::floor_point`) and carries it on its beats, and an acceptor drops
+  its votes below it. Phase 1 asks from the acceptor floor; the learners serve the slots below it.
 - **The allocator frontier is durable by construction**: a leader records every round it opens
   (`record_own_round`).

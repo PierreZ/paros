@@ -1,0 +1,227 @@
+//! The replicas' watermark reports, the leader's floor point and the
+//! acceptor floor it raises (`node/watermark.rs`,
+//! `specs/tla/replica-watermark/`).
+
+use super::*;
+use crate::contract::write::MustSync;
+
+/// One batch of `n`: what it sends and what it writes.
+fn batch(n: &mut ColocatedNode) -> (Vec<(NodeId, Message)>, Vec<WriteOp>) {
+    drain_with(n, |ready| ready.writes().to_vec())
+}
+
+/// The floor point that the beats of `msgs` carry.
+fn beat_floors(msgs: &[(NodeId, Message)]) -> Vec<Slot> {
+    msgs.iter()
+        .filter_map(|(_, m)| match m {
+            Message::Heartbeat { floor, .. } => Some(*floor),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A leader of a cluster of three with two slots chosen on every node.
+fn two_chosen() -> [ColocatedNode; 3] {
+    let mut nodes = cluster::<3>();
+    make_leader(&mut nodes, 0);
+    for seq in 1..=2 {
+        let _ = nodes[0].propose_entry(entry(1, seq, 10));
+        pump(&mut nodes, 0);
+    }
+    for node in &nodes {
+        assert_eq!(node.replica().first_unchosen(), Slot(2));
+    }
+    nodes
+}
+
+/// A beat whose floor point is `floor`.
+fn beat_with_floor(from: u64, b: Ballot, floor: Slot) -> Message {
+    let mut beat = beat(from, b);
+    if let Message::Heartbeat { floor: carried, .. } = &mut beat {
+        *carried = floor;
+    }
+    beat
+}
+
+#[test]
+fn a_follower_reports_its_watermark_on_the_ack_after_a_sync() {
+    let mut nodes = two_chosen();
+    let leading = nodes[0].ballot();
+    nodes[1].step(beat(0, leading));
+    let (msgs, writes) = batch(&mut nodes[1]);
+    let report: Vec<Slot> = msgs
+        .iter()
+        .filter_map(|(to, m)| match m {
+            Message::HeartbeatAck {
+                chosen_watermark, ..
+            } if *to == NodeId(0) => Some(*chosen_watermark),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(report, vec![Slot(2)], "the ack names the watermark");
+    assert!(
+        writes.contains(&WriteOp::Report(Slot(2))),
+        "the report is in the batch: {writes:?}"
+    );
+    assert_eq!(
+        MustSync::for_batch(&writes),
+        MustSync::Sync,
+        "the report is synced before it leaves"
+    );
+    // The same watermark again needs no second sync.
+    nodes[1].step(beat(0, leading));
+    let (_, writes) = batch(&mut nodes[1]);
+    assert!(
+        !writes.iter().any(|w| matches!(w, WriteOp::Report(_))),
+        "a report that did not rise writes nothing: {writes:?}"
+    );
+}
+
+#[test]
+fn the_leader_carries_the_floor_point_of_f_plus_one_members() {
+    let mut nodes = two_chosen();
+    // Only the leader's own report: one of the two it waits for (f = 1).
+    nodes[0].tick();
+    let (msgs, _) = batch(&mut nodes[0]);
+    assert!(beat_floors(&msgs).iter().all(|f| *f == Slot(0)));
+    // Node 1's ack names its watermark: two members reported slot 2.
+    nodes[0].step(Message::HeartbeatAck {
+        from: NodeId(1),
+        ballot: nodes[0].ballot(),
+        chosen: None,
+        watermark: None,
+        chosen_watermark: Slot(2),
+    });
+    let _ = drain(&mut nodes[0]);
+    nodes[0].tick();
+    let (msgs, writes) = batch(&mut nodes[0]);
+    let floors = beat_floors(&msgs);
+    assert!(!floors.is_empty() && floors.iter().all(|f| *f == Slot(2)));
+    assert!(
+        writes.contains(&WriteOp::AcceptorFloor(Slot(2))),
+        "the leader's own acceptor takes its point: {writes:?}"
+    );
+    assert_eq!(nodes[0].acceptor().first_slot(), Slot(2));
+    assert!(nodes[0].acceptor().record(Slot(1)).is_none());
+    // A follower takes the point from the beat and drops its votes below.
+    deliver_filtered(&mut nodes, msgs, |to, _| to == NodeId(2));
+    assert_eq!(nodes[2].acceptor().first_slot(), Slot(2));
+    assert!(nodes[2].acceptor().record(Slot(0)).is_none());
+    // The learned log keeps every slot: the replica's floor is the fold's.
+    assert_eq!(nodes[2].learned.floor(), Slot(0));
+    assert!(nodes[2].chosen_at(Slot(0)).is_some());
+}
+
+#[test]
+fn a_report_of_a_node_outside_the_configuration_moves_no_point() {
+    let mut nodes = two_chosen();
+    nodes[0].step(Message::HeartbeatAck {
+        from: NodeId(9),
+        ballot: nodes[0].ballot(),
+        chosen: None,
+        watermark: None,
+        chosen_watermark: Slot(2),
+    });
+    let _ = drain(&mut nodes[0]);
+    nodes[0].tick();
+    let (msgs, _) = batch(&mut nodes[0]);
+    assert!(beat_floors(&msgs).iter().all(|f| *f == Slot(0)));
+    assert_eq!(nodes[0].acceptor().first_slot(), Slot(0));
+}
+
+#[test]
+fn a_floor_point_at_any_ballot_raises_the_acceptor_floor_once() {
+    let mut n = node(2, &[0, 1, 2]);
+    // A stale beat below the promise still carries a fact.
+    n.step(prepare(1, ballot(5, 1)));
+    let _ = drain(&mut n);
+    n.step(beat_with_floor(0, ballot(1, 0), Slot(4)));
+    let (_, writes) = batch(&mut n);
+    assert_eq!(writes, vec![WriteOp::AcceptorFloor(Slot(4))]);
+    assert_eq!(n.acceptor().first_slot(), Slot(4));
+    assert!(n.proposer().next_slot() >= Slot(4));
+    // A lower point moves nothing; a stranger's point is ignored.
+    n.step(beat_with_floor(0, ballot(1, 0), Slot(3)));
+    n.step(beat_with_floor(9, ballot(1, 9), Slot(8)));
+    let (_, writes) = batch(&mut n);
+    assert!(writes.is_empty(), "{writes:?}");
+    assert_eq!(n.acceptor().first_slot(), Slot(4));
+}
+
+#[test]
+fn a_campaign_asks_from_an_acceptor_floor_above_its_prefix() {
+    let mut n = node(2, &[0, 1, 2]);
+    n.step(beat_with_floor(0, ballot(1, 0), Slot(4)));
+    let _ = drain(&mut n);
+    assert_eq!(n.replica().first_unchosen(), Slot(0));
+    campaign(&mut n);
+    let msgs = drain(&mut n);
+    let froms: Vec<Slot> = msgs
+        .iter()
+        .filter_map(|(_, m)| match m {
+            Message::Prepare { from_slot, .. } => Some(*from_slot),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        !froms.is_empty() && froms.iter().all(|f| *f == Slot(4)),
+        "{froms:?}"
+    );
+}
+
+#[test]
+fn a_slot_below_the_acceptor_floor_is_learned_with_no_vote() {
+    let mut n = node(2, &[0, 1, 2]);
+    n.step(beat_with_floor(0, ballot(1, 0), Slot(4)));
+    let _ = drain(&mut n);
+    n.step(commit(0, ballot(1, 0), 1, ucmd(1, 1, 7)));
+    let writes = drain_writes(&mut n);
+    assert!(
+        n.chosen_at(Slot(1)).is_some(),
+        "the replica learns the slot"
+    );
+    assert!(
+        !writes.iter().any(|w| matches!(w, WriteOp::Acceptor(_))),
+        "the acceptor writes no vote below its floor: {writes:?}"
+    );
+    assert!(n.acceptor().record(Slot(1)).is_none());
+}
+
+#[test]
+fn a_node_learns_a_page_from_a_replica_of_the_tier_only() {
+    let mut storage = MemStorage::for_node(2, &[0, 1, 2]);
+    storage.config.replica_count = 2;
+    let mut n = ColocatedNode::new(&storage, Limits::DEFAULT);
+    let page = || Message::CatchUpResponse {
+        from: NodeId(10),
+        entries: BTreeMap::from([(Slot(0), (ballot(1, 0), ucmd(1, 1, 7)))]),
+    };
+    n.step(page());
+    assert!(n.chosen_at(Slot(0)).is_some(), "a tier replica teaches");
+    // With no tier, an id outside the pool teaches nothing.
+    let mut plain = node(2, &[0, 1, 2]);
+    plain.step(page());
+    assert!(plain.chosen_at(Slot(0)).is_none());
+}
+
+#[test]
+fn a_win_above_its_prefix_fills_no_slot_below_the_acceptor_floor() {
+    let mut nodes = cluster::<3>();
+    for n in &mut nodes[1..] {
+        n.step(beat_with_floor(0, ballot(1, 0), Slot(4)));
+        let _ = drain(n);
+    }
+    campaign(&mut nodes[2]);
+    pump(&mut nodes, 2);
+    assert!(nodes[2].is_leader(), "node 2 wins");
+    assert!(
+        nodes[2].proposer().next_slot() >= Slot(4),
+        "the allocator starts at the acceptor floor, got {}",
+        nodes[2].proposer().next_slot()
+    );
+    for n in &nodes {
+        for slot in 0..4 {
+            assert_eq!(chosen_at(n, slot), None, "no Noop fills slot {slot}");
+        }
+    }
+}

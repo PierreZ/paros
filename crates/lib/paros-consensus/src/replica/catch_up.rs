@@ -4,6 +4,8 @@
 //! both hold one; each computes its own need (the lowest slot it misses)
 //! and hands it in.
 
+pub(crate) mod serve;
+
 use crate::types::Slot;
 
 /// The lowest slot a `CatchUpRequest` of this learner asked from since its

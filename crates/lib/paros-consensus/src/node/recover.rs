@@ -75,6 +75,20 @@ impl ColocatedNode {
             return;
         }
         self.recover.restart();
+        if at < self.acceptor.first_slot() {
+            // Below the acceptor floor no round can recover the slot: every
+            // acceptor may have dropped its votes there, and `f + 1`
+            // replicas hold it. The log pulls it from every peer and every
+            // replica of the tier (`specs/tla/replica-watermark/`,
+            // `CatchUp` below the point, `Recover` above it).
+            probe!(
+                reachable,
+                "recover: a log stalled below the acceptor floor pulls from every replica"
+            );
+            let request = self.catch_up_request(self.catch_up_need());
+            self.broadcast(request);
+            return;
+        }
         match self.role {
             NodeRole::Leader => self.recover_by_new_round(),
             NodeRole::Follower => {
@@ -110,9 +124,11 @@ impl ColocatedNode {
             );
             return;
         }
-        if slot < self.first_unchosen() {
-            // The slot is chosen here: the learner pulls it from a peer on
-            // the next beat, whose `commit` names it.
+        if slot < self.first_unchosen().max(self.acceptor.first_slot()) {
+            // The slot is chosen here, or below the acceptor floor: the
+            // learner pulls it from a peer on the next beat, whose `commit`
+            // names it, or from every replica once its log stalls below
+            // its own floor.
             probe!(
                 reachable,
                 "recover: the leader ignores a Recover below its first unchosen slot"

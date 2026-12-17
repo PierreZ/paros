@@ -120,6 +120,21 @@ impl NodeSite {
             .extend(learned_before.difference(&learned_after));
     }
 
+    /// Whether the learned record at `slot` survives any crash: the disk
+    /// holds it readable, and an fsync covers its last write.
+    pub(super) fn durable_learned(&self, slot: paros_consensus::Slot) -> bool {
+        use paros_consensus::Storage;
+        if self.disk.learned(slot).is_none() {
+            return false;
+        }
+        self.history
+            .iter()
+            .rposition(|step| {
+                matches!(step, DiskStep::Write(WriteOp::Learned { slot: s, .. }) if *s == slot)
+            })
+            .is_some_and(|last| last < self.synced)
+    }
+
     /// The slots of the learned log, readable or faulty.
     fn learned_slots(&self) -> std::collections::BTreeSet<paros_consensus::Slot> {
         use paros_consensus::Storage;
@@ -226,13 +241,68 @@ pub(super) struct ReplicaSite {
     pub(super) id: NodeId,
     pub(super) disk: MemStorage,
     pub(super) live: Option<ReplicaNode>,
+    config: Config,
+    /// Every write of the disk, in order: what a crash rebuilds it from.
+    history: Vec<WriteOp>,
+    /// The writes of `history` that an fsync covers: a crash keeps them.
+    synced: usize,
 }
 
 impl ReplicaSite {
     pub(super) fn new(id: NodeId, config: Config, limits: Limits) -> Self {
-        let disk = MemStorage::new(config);
+        let disk = MemStorage::new(config.clone());
         let live = Some(ReplicaNode::new(super::replica_rank(id), &disk, limits));
-        Self { id, disk, live }
+        Self {
+            id,
+            disk,
+            live,
+            config,
+            history: Vec::new(),
+            synced: 0,
+        }
+    }
+
+    /// The disk takes one write. It is volatile until the next
+    /// [`sync`](Self::sync).
+    pub(super) fn persist(&mut self, op: &WriteOp) {
+        self.disk.apply(std::slice::from_ref(op));
+        self.history.push(op.clone());
+    }
+
+    /// An fsync: every write so far survives a crash.
+    pub(super) fn sync(&mut self) {
+        self.synced = self.history.len();
+    }
+
+    /// How many writes no fsync covers yet.
+    pub(super) fn unsynced(&self) -> usize {
+        self.history.len() - self.synced
+    }
+
+    /// The replica crashes: its memory is gone, and the disk keeps every
+    /// write an fsync covers and the first `keep` writes after them
+    /// (`None`: all of them). The relaxed writes of its learned log are
+    /// all a replica writes with no fsync.
+    pub(super) fn crash(&mut self, keep: Option<usize>) {
+        self.live = None;
+        let Some(keep) = keep else {
+            return;
+        };
+        self.history.truncate(self.synced + keep);
+        let mut disk = MemStorage::new(self.config.clone());
+        disk.apply(&self.history);
+        self.disk = disk;
+    }
+
+    /// Whether the learned record at `slot` survives any crash.
+    pub(super) fn durable_learned(&self, slot: paros_consensus::Slot) -> bool {
+        use paros_consensus::Storage;
+        self.disk.learned(slot).is_some()
+            && self
+                .history
+                .iter()
+                .rposition(|op| matches!(op, WriteOp::Learned { slot: s, .. } if *s == slot))
+                .is_some_and(|last| last < self.synced)
     }
 }
 

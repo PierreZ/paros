@@ -377,6 +377,10 @@ fn other_message(message: &Message) -> Content {
             fields: vec![field("ballot", ballot_text(*ballot))],
             voice: format!("I still follow ballot {}.", show_ballot(*ballot)),
         },
+        Message::ChosenWatermark { watermark, .. } => Content {
+            fields: vec![field("watermark", watermark.0.to_string())],
+            voice: format!("I hold every slot below slot {} on my disk.", watermark.0),
+        },
         Message::PreRead { ctx, .. } => Content {
             fields: vec![field("read", ctx.to_string())],
             voice: "Before I read: what is the highest slot you voted for?".to_string(),
@@ -986,6 +990,7 @@ mod tests {
                 config: None,
                 fence: None,
                 gc_floor: None,
+                floor: Slot(0),
             },
             true,
         );
@@ -999,6 +1004,7 @@ mod tests {
                 config: None,
                 fence: None,
                 gc_floor: None,
+                floor: Slot(0),
             },
             true,
         );
@@ -1013,6 +1019,7 @@ mod tests {
                 ballot: ballot(1, 0),
                 chosen: None,
                 watermark: None,
+                chosen_watermark: Slot(0),
             },
             true,
         );

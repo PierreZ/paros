@@ -44,8 +44,8 @@ impl ColocatedNode {
             self.acceptor.first_slot(),
         );
         assert!(
-            marks.2 <= self.first_unchosen(),
-            "the compaction floor never outruns the chosen prefix"
+            marks.2 >= self.learned.floor(),
+            "the acceptor floor is at or above the learned floor"
         );
         marks
     }
@@ -125,21 +125,21 @@ impl ColocatedNode {
             );
         }
         self.assert_testimony_invariants();
-        // Ordering chain: only chosen slots are ever dropped, so the compaction
-        // floor never passes the first unchosen slot.
+        // The acceptor floor is the higher of the floor point a leader
+        // carried (`raise_acceptor_floor`) and the fold of this node's own
+        // replica (`compact` and `on_trimmed_to` raise both in one batch): it
+        // may pass the chosen prefix of this node, never its learned floor.
         assert!(
-            self.acceptor.first_slot() <= self.first_unchosen(),
-            "the compaction floor never outruns the chosen prefix"
-        );
-        // The acceptor floor follows the fold of this node's own replica
-        // (`compact` and `on_trimmed_to` raise both in one batch).
-        assert!(
-            self.acceptor.first_slot() <= self.learned.floor(),
-            "node {}: the acceptor floor never passes the learned floor \
+            self.acceptor.first_slot() >= self.learned.floor(),
+            "node {}: the acceptor floor is at or above the learned floor \
              (acceptor floor {}, learned floor {})",
             self.config.id,
             self.acceptor.first_slot(),
             self.learned.floor()
+        );
+        assert!(
+            self.learned.floor() <= self.first_unchosen(),
+            "the learned floor never outruns the chosen prefix"
         );
         // The replica's and the proposer's own maps against the acceptor's
         // floor.

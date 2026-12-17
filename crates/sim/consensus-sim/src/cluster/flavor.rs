@@ -316,6 +316,7 @@ impl Flavor {
                 reach::COMPACTED,
                 reach::TRUNCATE_MOVED,
                 reach::LOST_UNSYNCED,
+                reach::REPLICA_LOST_UNSYNCED,
             ],
             ..Self::multi_paxos()
         }

@@ -62,6 +62,10 @@ pub(in crate::cluster) fn replica_writes(
                 floor: *floor,
                 jump: false,
             }),
+            WriteOp::Report(watermark) if !before => Some(ClusterEvent::ReplicaReport {
+                replica,
+                watermark: *watermark,
+            }),
             _ => None,
         })
         .collect()

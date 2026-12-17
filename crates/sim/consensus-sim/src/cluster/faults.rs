@@ -58,6 +58,7 @@ impl Cluster {
             .flat_map(|last| disk.learned_first().0..=last.0)
             .map(Slot)
             .filter(|slot| disk.learned(*slot).is_some() && !learned_faulty.contains(slot))
+            .filter(|slot| self.learned_elsewhere(id, *slot))
             .collect();
         if let Some(&slot) = cx.rng().pick(&learned) {
             sometimes!(true, reach::ROT_LEARNED);
@@ -89,6 +90,21 @@ impl Cluster {
         }
     }
 
+    /// Whether the slot survives the rot of `id`'s learned record. While
+    /// every acceptor keeps its vote of the slot, a campaign learns it
+    /// again. Below the leader's floor point the acceptors drop their
+    /// votes, and the learned logs are the only copies of the slot: a rot
+    /// never takes the last durable one, or the trim point of a peer that
+    /// folded it (Compartmentalized Paxos §3.3: at most f of the f+1
+    /// learners that report a slot fail).
+    fn learned_elsewhere(&self, id: NodeId, slot: Slot) -> bool {
+        self.nodes.iter().all(|site| site.disk.first_slot() <= slot)
+            || self.nodes.iter().any(|site| {
+                site.id != id && (site.durable_learned(slot) || site.disk.learned_first() > slot)
+            })
+            || self.replicas.iter().any(|site| site.durable_learned(slot))
+    }
+
     /// The split floor: each slot that a node already trimmed, that a
     /// second node still holds a readable copy of, and that a node which
     /// did not trim it has not learned chosen. That node learns the slot
@@ -98,24 +114,24 @@ impl Cluster {
         let trimmed = self
             .nodes
             .iter()
-            .map(|site| site.disk.first_slot())
+            .map(|site| site.disk.learned_first())
             .max()
             .unwrap_or(Slot(0));
         let lowest = self
             .nodes
             .iter()
-            .map(|site| site.disk.first_slot())
+            .map(|site| site.disk.learned_first())
             .min()
             .unwrap_or(Slot(0));
         (lowest.0..trimmed.0)
             .map(Slot)
             .filter(|slot| {
-                let below = |site: &&super::sites::NodeSite| site.disk.first_slot() <= *slot;
+                let below = |site: &&super::sites::NodeSite| site.disk.learned_first() <= *slot;
                 let held = self
                     .nodes
                     .iter()
                     .filter(below)
-                    .any(|site| site.disk.accepted(*slot).is_some());
+                    .any(|site| holds(site, *slot));
                 let lagging = self.nodes.iter().filter(below).any(|site| {
                     site.disk
                         .hard_state()
@@ -138,13 +154,15 @@ impl Cluster {
         let holders: Vec<NodeId> = self
             .nodes
             .iter()
-            .filter(|site| site.disk.first_slot() <= slot && site.disk.accepted(slot).is_some())
+            .filter(|site| site.disk.learned_first() <= slot && holds(site, slot))
             .map(|site| site.id)
             .collect();
         assert!(!holders.is_empty(), "a split slot has a readable copy");
         sometimes!(true, reach::ROT_SPLIT_FLOOR);
         for &id in &holders {
-            self.node_mut(id).rot(slot);
+            if self.node(id).disk.accepted(slot).is_some() {
+                self.node_mut(id).rot(slot);
+            }
             // The learned copy goes too: only the trim point is left.
             if self.node(id).disk.learned(slot).is_some() {
                 self.node_mut(id).rot_learned(slot);
@@ -157,7 +175,7 @@ impl Cluster {
         let down: Vec<NodeId> = self
             .nodes
             .iter()
-            .filter(|site| holders.contains(&site.id) || site.disk.first_slot() > slot)
+            .filter(|site| holders.contains(&site.id) || site.disk.learned_first() > slot)
             .map(|site| site.id)
             .collect();
         for id in down {
@@ -190,4 +208,10 @@ impl Cluster {
         }
         self.node(id).live.is_some()
     }
+}
+
+/// Whether a disk holds a readable copy of `slot`: its vote, or its
+/// learned record (the only copy once its acceptor floor passed the slot).
+fn holds(site: &super::sites::NodeSite, slot: Slot) -> bool {
+    site.disk.accepted(slot).is_some() || site.disk.learned(slot).is_some()
 }

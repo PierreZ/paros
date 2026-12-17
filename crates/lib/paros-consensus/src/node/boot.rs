@@ -21,6 +21,7 @@ use crate::quorum_read::HeldReads;
 use crate::replica::UnbatcherTurn;
 use crate::replica::catch_up::CatchUp;
 use crate::replica::learned::{LearnedBoot, LearnedLog};
+use crate::replica::report::Reports;
 use crate::types::NodeId;
 
 impl ColocatedNode {
@@ -105,14 +106,16 @@ impl ColocatedNode {
 
         // Next free slot: one past the highest accepted entry (readable or
         // faulty) or learned record, or (when both logs are empty, e.g.
-        // fully truncated) one past the durable chosen index.
+        // fully truncated) one past the durable chosen index; at least the
+        // acceptor floor, which a floor point may have carried past the
+        // chosen prefix.
         let next_slot = next_free_slot(
             accepted
                 .keys()
                 .chain(faulty.keys())
                 .chain(learned_above.keys())
                 .copied(),
-            first_unchosen,
+            first_unchosen.max(first_slot),
         );
 
         let pool = config.pool().to_vec();
@@ -158,6 +161,8 @@ impl ColocatedNode {
             pull_beats: 0,
             recover: RecoverClock::default(),
             catch_up: CatchUp::default(),
+            reported: Slot(0),
+            reports: Reports::default(),
             election_timeout: 0,
             needs_election_timeout: true,
             counters: NodeCounters::default(),
@@ -427,17 +432,14 @@ fn read_back_log<S: Storage>(storage: &S, node: NodeId, promised: Ballot) -> Boo
     (first_slot, accepted, faulty)
 }
 
-/// One past the highest slot of `held`, and never inside the chosen prefix
-/// that ends below `first_unchosen`.
-fn next_free_slot(held: impl Iterator<Item = Slot>, first_unchosen: Slot) -> Slot {
-    let next_slot = held
-        .max()
-        .map_or(first_unchosen, |s| Slot(s.0 + 1))
-        .max(first_unchosen);
+/// One past the highest slot of `held`, and never below `lowest`: the
+/// first slot that is neither chosen nor below the acceptor floor.
+fn next_free_slot(held: impl Iterator<Item = Slot>, lowest: Slot) -> Slot {
+    let next_slot = held.max().map_or(lowest, |s| Slot(s.0 + 1)).max(lowest);
     assert!(
-        next_slot >= first_unchosen,
-        "the rebuilt next slot never falls inside the chosen prefix \
-         (next slot {next_slot}, first unchosen slot {first_unchosen})"
+        next_slot >= lowest,
+        "the rebuilt next slot never falls inside the chosen prefix or below the floor \
+         (next slot {next_slot}, lowest free slot {lowest})"
     );
     next_slot
 }

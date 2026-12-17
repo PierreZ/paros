@@ -157,6 +157,9 @@ pub mod reach {
     /// node with one first, and `drain_node` crashes a node in that window
     /// at `CRASH_ODDS_DENSE`.
     pub const LOST_UNSYNCED: &str = "cluster: a crash lost a write no fsync covered";
+    /// A replica's crash lost a learned record that no fsync covered.
+    pub const REPLICA_LOST_UNSYNCED: &str =
+        "cluster: a replica's crash lost a write no fsync covered";
     /// A node campaigned while a leader stood.
     pub const USURPED: &str = "cluster: a node campaigned while a leader stood";
     /// A leader missed a message that would depose it.
@@ -714,7 +717,19 @@ impl Model for Cluster {
                 let event = trace::Tracer::proxy_crash(id);
                 cx.record(event);
             }
-            Party::Replica(id) => self.replica_mut(id).live = None,
+            Party::Replica(id) => {
+                let unsynced = self.replica(id).unsynced();
+                let keep = (unsynced > 0 && cx.rng().chance(1, 2))
+                    .then(|| Self::index(cx.rng().below(unsynced as u64)));
+                sometimes!(
+                    keep.is_some_and(|k| k < unsynced),
+                    reach::REPLICA_LOST_UNSYNCED
+                );
+                let who = format!("replica {}", id.0);
+                self.replica_mut(id).crash(keep);
+                let index = self.replica(id).disk.hard_state().chosen_index;
+                self.ledger.crashed(&who, index);
+            }
             Party::Owner(index) => self.crash_owner(index),
             Party::Matchmaker(id) => {
                 // A `LaterWipe` walk keeps the last spare for a matchmaker
@@ -759,7 +774,15 @@ impl Model for Cluster {
                     // The registry is durable: a replica that boots admits
                     // again the late nodes it admitted.
                     let _ = replica.extend_pool(&admitted);
-                    let from = replica.replica().folded();
+                    // The boot folds the durable prefix; the learned records
+                    // above it that it reads back it learns again, and its
+                    // walk reports them as it folds them.
+                    let from = site
+                        .disk
+                        .hard_state()
+                        .chosen_index
+                        .map_or(Slot(0), |ci| Slot(ci.0 + 1))
+                        .max(paros_consensus::Storage::learned_first(&site.disk));
                     site.live = Some(replica);
                     cx.record(ClusterEvent::ReplicaBoot { replica: id, from });
                     self.drain_replica(id, cx);
@@ -2017,7 +2040,11 @@ impl Cluster {
                     !matches!(op, WriteOp::Acceptor(_)),
                     "a replica never writes a vote"
                 );
-                site.disk.apply(std::slice::from_ref(op));
+                site.persist(op);
+            }
+            let synced = MustSync::for_batch(&writes) == MustSync::Sync;
+            if synced {
+                site.sync();
             }
             for event in trace::replica_writes(id, &writes, true) {
                 cx.record(event);
@@ -2025,6 +2052,9 @@ impl Cluster {
             let index = site.disk.hard_state().chosen_index;
             self.fold_digest(digest);
             self.ledger.disk_chosen(&who, index);
+            if synced {
+                self.ledger.synced(&who, index);
+            }
             for envelope in out {
                 cx.send(envelope);
             }
@@ -3002,9 +3032,20 @@ fn compact_past_fold(chosen: Option<Slot>, writes: &mut [WriteOp]) {
         })
         .chain(chosen)
         .max();
+    let Some(top) = top else {
+        return;
+    };
+    let past = Slot(top.0 + 1);
+    let compacts = writes
+        .iter()
+        .any(|op| matches!(op, WriteOp::Truncate { .. }));
+    // The acceptor floor of the compaction follows it, as the node's own
+    // compaction raises it in the same batch.
     for op in writes {
-        if let (WriteOp::Truncate { first, .. }, Some(top)) = (op, top) {
-            *first = (*first).max(Slot(top.0 + 1));
+        match op {
+            WriteOp::Truncate { first, .. } => *first = (*first).max(past),
+            WriteOp::AcceptorFloor(floor) if compacts => *floor = (*floor).max(past),
+            _ => {}
         }
     }
 }

@@ -300,21 +300,26 @@ impl ColocatedNode {
         // below slot 0 for good).
         // A faulty slot under the prefix is covered by the fold's hole
         // (`assert_invariants`, #343), and one at or above it by the prefix.
-        let from_slot = self
-            .replica
-            .fold_hole()
-            .map_or(self.first_unchosen(), |hole| {
-                hole.min(self.first_unchosen())
-            });
+        // Below the acceptor floor every slot is chosen and held by `f + 1`
+        // replicas (a floor point), or folded away: the campaign asks from
+        // the floor, and the replica pulls the slots below it from a peer
+        // (`specs/tla/replica-watermark/`, `FromPoints`).
+        let floor = self.acceptor.first_slot();
+        let from_slot = self.catch_up_need().max(floor);
         assert!(
-            from_slot <= self.first_unchosen(),
-            "a campaign's recovery range starts at or below the chosen prefix"
+            from_slot <= self.first_unchosen().max(floor),
+            "a campaign's recovery range starts at or below the chosen prefix or the floor"
         );
         assert!(
             self.replica
                 .fold_hole()
-                .is_none_or(|hole| from_slot <= hole),
-            "a campaign's recovery range covers the fold's hole"
+                .is_none_or(|hole| from_slot <= hole || hole < floor),
+            "a campaign's recovery range covers the fold's hole above the floor"
+        );
+        probe!(
+            sometimes,
+            floor > self.first_unchosen(),
+            "phase1: a campaign asks from an acceptor floor above its chosen prefix"
         );
         let wire_config = self.wire_config_of(&config);
         // The candidate is its own first acceptor: its records seed the P2c
@@ -839,10 +844,21 @@ impl ColocatedNode {
         // The campaign range can reach below the contiguous prefix (a faulty
         // chosen slot extends it), so the allocator clamps at the prefix: a
         // below-prefix report never pulls `next_slot` into chosen territory.
+        // It clamps at the acceptor floor too: below it every slot is chosen
+        // and held by f + 1 learners, no acceptor reports a vote there, and
+        // the leader learns those slots from the learners
+        // (`node/recover.rs`), never by a round.
+        let settled = self.first_unchosen().max(self.acceptor.first_slot());
+        if settled > self.first_unchosen() {
+            probe!(
+                reachable,
+                "phase1: a win starts its allocator at an acceptor floor above its chosen prefix"
+            );
+        }
         self.proposer.set_next_slot(
             highest
-                .map_or(self.first_unchosen(), |s| Slot(s.0.saturating_add(1)))
-                .max(self.first_unchosen()),
+                .map_or(settled, |s| Slot(s.0.saturating_add(1)))
+                .max(settled),
         );
         // The fresh-leader fence: nothing decided under an earlier ballot can
         // sit above `next_slot - 1` (the prepare quorum reported it all). An
@@ -904,8 +920,10 @@ impl ColocatedNode {
 
         // A round below the first unchosen slot (a CTRL repair of the
         // chosen prefix) is not proposed again: its slot is chosen, so the
-        // move loses no value.
-        let recovery_start = self.first_unchosen();
+        // move loses no value. Below the acceptor floor no slot is filled:
+        // each is chosen, and no acceptor holds its vote to report it, so a
+        // `Noop` there would overwrite a chosen value.
+        let recovery_start = self.first_unchosen().max(self.acceptor.first_slot());
         let recovered: BTreeMap<Slot, Command> = outcome
             .recovered
             .into_iter()
@@ -1036,8 +1054,9 @@ impl ColocatedNode {
         );
         // A round below the first unchosen slot (a CTRL repair of the
         // chosen prefix) is not proposed again: its slot is chosen, so the
-        // move loses no value.
-        let recovery_start = self.first_unchosen();
+        // move loses no value. Below the acceptor floor every slot is
+        // chosen too, and no `Noop` fills it.
+        let recovery_start = self.first_unchosen().max(self.acceptor.first_slot());
         self.proposer.open_recovery(
             recovered,
             BTreeSet::new(),

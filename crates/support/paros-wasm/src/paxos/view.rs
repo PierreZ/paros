@@ -838,6 +838,13 @@ fn other_shape(message: &paros_consensus::Message) -> Shape {
             None,
             format!("HeartbeatAck {}", show_ballot(*ballot)),
         ),
+        M::ChosenWatermark { watermark, .. } => (
+            "ChosenWatermark",
+            "heartbeat",
+            None,
+            Some(*watermark),
+            format!("ChosenWatermark below slot {}", watermark.0),
+        ),
         M::PreRead { ctx, .. } => (
             "PreRead",
             "read",
@@ -859,24 +866,14 @@ fn other_shape(message: &paros_consensus::Message) -> Shape {
             let (index, text) = match at {
                 ReadAt::Linearizable { index, .. } => (
                     *index,
-                    format!(
-                        "Read {}: serve at {}",
-                        ctxs_text(ctxs),
-                        index.map_or_else(
-                            || "the empty log".to_string(),
-                            |s| format!("slot {}", s.0)
-                        )
-                    ),
+                    format!("Read {}: serve at {}", ctxs_text(ctxs), read_index(*index)),
                 ),
                 ReadAt::AtLeast(index) => (
                     *index,
                     format!(
                         "Read {}: serve at least at {}",
                         ctxs_text(ctxs),
-                        index.map_or_else(
-                            || "the empty log".to_string(),
-                            |s| format!("slot {}", s.0)
-                        )
+                        read_index(*index)
                     ),
                 ),
                 ReadAt::Basis => (None, "Read: which basis do you read on?".to_string()),
@@ -892,6 +889,11 @@ fn other_shape(message: &paros_consensus::Message) -> Shape {
         ),
         _ => ("Other", "other", None, None, "a message".to_string()),
     }
+}
+
+/// The index of a `Read`, as `slot 4` or `the empty log`.
+fn read_index(index: Option<paros_consensus::Slot>) -> String {
+    index.map_or_else(|| "the empty log".to_string(), |s| format!("slot {}", s.0))
 }
 
 /// The tokens of a `Read`, as `#1, #2`.
@@ -957,6 +959,7 @@ fn is_reply(message: &paros_consensus::Message) -> bool {
             | M::Nack { .. }
             | M::HeartbeatAck { .. }
             | M::CatchUpResponse { .. }
+            | M::ChosenWatermark { .. }
             | M::TrimmedTo { .. }
             | M::PreReadAck { .. }
             | M::ReadRefused { .. }

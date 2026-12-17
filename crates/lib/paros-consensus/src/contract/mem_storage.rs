@@ -122,6 +122,8 @@ impl MemStorage {
                 self.learned.insert(*slot, (*ballot, command.clone()));
             }
             WriteOp::SetChosenIndex(slot) => self.hard_state.chosen_index = Some(*slot),
+            // A marker for the fsync: no state of its own.
+            WriteOp::Report(_) => {}
             WriteOp::Truncate { first, sealed } => {
                 self.sealed = sealed.clone();
                 self.raise_learned_floor(*first);

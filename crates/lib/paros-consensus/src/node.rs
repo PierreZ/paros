@@ -27,6 +27,7 @@ mod reconfigure;
 mod recover;
 mod replication;
 mod view;
+mod watermark;
 
 use crate::replica::Committed;
 use std::collections::BTreeMap;
@@ -56,6 +57,7 @@ use crate::proposer::Proposer;
 use crate::quorum_read::{HeldReads, ReadBasis, ReadState};
 use crate::replica::catch_up::CatchUp;
 use crate::replica::learned::LearnedLog;
+use crate::replica::report::Reports;
 use crate::replica::{ChosenLog, Replica, UnbatcherTurn};
 use crate::types::{Ballot, NodeId, Slot};
 
@@ -412,6 +414,13 @@ pub struct ColocatedNode {
     /// when it answers a request below its point (#1100 (contract and
     /// assertions)). Volatile.
     catch_up: CatchUp,
+    /// The highest watermark this node's replica reported this
+    /// incarnation, synced before it left (`WriteOp::Report`). Volatile: a
+    /// restart reports again, with a sync.
+    reported: Slot,
+    /// The highest report of each replica this node heard
+    /// ([`Reports`]): what its floor point counts while it leads.
+    reports: Reports,
     /// Driver-supplied randomized election timeout, in ticks. `0` disables the
     /// election clock (the sentinel until the driver seeds one).
     election_timeout: u64,
@@ -561,15 +570,25 @@ impl ColocatedNode {
                 config,
                 fence,
                 gc_floor,
-            } => self.on_heartbeat(from, ballot, commit, config, fence, gc_floor),
+                floor,
+            } => {
+                self.hear_floor_point(from, floor);
+                self.on_heartbeat(from, ballot, commit, config, fence, gc_floor);
+            }
             Message::HeartbeatAck {
                 from,
                 ballot,
                 chosen,
                 watermark,
+                chosen_watermark,
             } => {
-                self.on_heartbeat_ack(from, ballot, chosen, watermark);
+                self.on_heartbeat_ack(from, ballot, chosen, watermark, chosen_watermark);
             }
+            Message::ChosenWatermark {
+                from,
+                replica,
+                watermark,
+            } => self.on_chosen_watermark(from, replica, watermark),
             Message::PreRead { reply_to, ctx } => self.on_pre_read(reply_to, ctx),
             Message::Read { reply_to, ctxs, at } => self.on_read(reply_to, &ctxs, at),
             // A reader's answers go to the reader, never to a node.
@@ -749,10 +768,9 @@ impl ColocatedNode {
         self.learned.drop_below(first);
         self.pending_writes
             .push(WriteOp::Truncate { first, sealed });
-        // The acceptor floor follows the fold of this node's replica: it
-        // sits at the learned floor, below `first`.
-        self.acceptor.raise_floor(first, &mut self.pending_writes);
-        self.proposer.rounds_mut().retain_from(first);
+        // The acceptor floor follows the fold of this node's replica too,
+        // unless a floor point already carried it higher.
+        self.raise_acceptor_floor(first);
         // Postconditions: the floor strictly rose (the no-op path returned
         // above) and stayed clamped inside the chosen prefix.
         assert!(
@@ -1170,6 +1188,8 @@ impl ColocatedNode {
                 | Message::ReadRefused { from, .. } => *from == me,
                 Message::Commit { from, .. } => *from == Party::Node(me),
                 Message::Accept { leader, .. } => *leader == me,
+                // Only a replica of the tier sends its report alone.
+                Message::ChosenWatermark { .. } => false,
             }),
             "a node sends only in its own name"
         );

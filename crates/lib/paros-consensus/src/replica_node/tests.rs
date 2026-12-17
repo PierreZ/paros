@@ -489,8 +489,18 @@ fn a_replica_inside_the_pool_refuses_to_boot() {
 
 // ---- driver-facing helpers for a replica outside the `Tier` -----------------
 
-/// What one batch of `replica` sends, by addressee, after it is advanced.
+/// What one batch of `replica` sends, by addressee, after it is advanced,
+/// but its reports to the leader (`sent_all` keeps them).
 fn sent(replica: &mut ReplicaNode) -> Vec<(NodeId, Message)> {
+    sent_all(replica)
+        .into_iter()
+        .filter(|(_, m)| !matches!(m, Message::ChosenWatermark { .. }))
+        .collect()
+}
+
+/// Everything one batch of `replica` sends, its reports included, after
+/// it is advanced.
+fn sent_all(replica: &mut ReplicaNode) -> Vec<(NodeId, Message)> {
     let ready = replica.ready();
     let out = ready
         .messages()
@@ -571,6 +581,7 @@ fn heartbeat(
         config,
         fence,
         gc_floor: None,
+        floor: Slot(0),
     }
 }
 
@@ -1384,4 +1395,126 @@ fn a_replica_request_answered_by_entries_closes_the_trim_point_gate() {
             && matches!(m, Message::CatchUpRequest { from_slot, .. } if *from_slot == Slot(3))),
         "the replica asks from the first slot it misses: {asked:?}"
     );
+}
+
+/// A replica answers a beat with its watermark, the report of
+/// frankenpaxos's `ChosenWatermark`, and syncs its learned log first.
+#[test]
+fn a_replica_answers_a_beat_with_its_synced_watermark() {
+    let mut replica = plain_replica(Limits::DEFAULT);
+    for slot in 0..2 {
+        replica.step(Message::Commit {
+            from: Party::Node(NodeId(0)),
+            ballot: ballot(1),
+            slot: Slot(slot),
+            command: cmd(slot + 1),
+        });
+    }
+    let _ = sent_all(&mut replica);
+    replica.step(heartbeat(1, 1, Some(Slot(1)), None, None));
+    let ready = replica.ready();
+    let writes = ready.writes().to_vec();
+    ready.advance();
+    assert!(writes.contains(&WriteOp::Report(Slot(2))), "{writes:?}");
+    assert_eq!(
+        crate::contract::write::MustSync::for_batch(&writes),
+        crate::contract::write::MustSync::Sync
+    );
+    replica.step(heartbeat(1, 1, Some(Slot(1)), None, None));
+    let out = sent_all(&mut replica);
+    assert_eq!(
+        out,
+        vec![(
+            NodeId(1),
+            Message::ChosenWatermark {
+                from: NodeId(10),
+                replica: crate::membership::ReplicaId(0),
+                watermark: Slot(2),
+            }
+        )],
+        "the report goes to the beat's sender"
+    );
+}
+
+/// With a replica tier, the leader's floor point is the lowest watermark of
+/// the `f + 1` replicas that reported highest, and the acceptors drop
+/// their votes below it; the colocated replicas keep their learned logs.
+#[test]
+fn the_floor_point_of_a_tier_counts_its_replicas() {
+    let mut tier = Tier::new();
+    tier.elect();
+    for seq in 1..=3 {
+        tier.propose(seq, |_, _| true);
+    }
+    tier.beat(|_, _| true);
+    tier.beat(|_, _| true);
+    for node in &tier.nodes {
+        assert_eq!(
+            node.acceptor().first_slot(),
+            Slot(3),
+            "every acceptor took the point"
+        );
+        assert!(node.acceptor().record(Slot(0)).is_none());
+        assert!(
+            node.chosen_at(Slot(0)).is_some(),
+            "the learned log keeps slot 0"
+        );
+    }
+}
+
+/// With a replica tier, the reports of the nodes move no floor point: one
+/// replica that reported nothing holds it at zero (f = 1, two replicas).
+#[test]
+fn a_tier_floor_point_waits_for_f_plus_one_replicas() {
+    let mut tier = Tier::new();
+    tier.elect();
+    for seq in 1..=3 {
+        tier.propose(seq, |_, _| true);
+    }
+    let not_from_replica_11 = |_: NodeId, m: &Message| !matches!(m, Message::ChosenWatermark { from, .. } if *from == NodeId(11));
+    tier.beat(not_from_replica_11);
+    tier.beat(not_from_replica_11);
+    for node in &tier.nodes {
+        assert_eq!(node.acceptor().first_slot(), Slot(0));
+    }
+}
+
+/// A replica serves a peer's pull from its learned log (Compartmentalized
+/// Paxos §3.3: a replica heals from a peer replica).
+#[test]
+fn a_replica_serves_a_peer_a_page_of_its_learned_log() {
+    let mut replica = plain_replica(Limits::DEFAULT);
+    for slot in 0..2 {
+        replica.step(Message::Commit {
+            from: Party::Node(NodeId(0)),
+            ballot: ballot(1),
+            slot: Slot(slot),
+            command: cmd(slot + 1),
+        });
+    }
+    let _ = sent_all(&mut replica);
+    replica.step(Message::CatchUpRequest {
+        from: NodeId(11),
+        from_slot: Slot(0),
+    });
+    let out = sent_all(&mut replica);
+    let expected: BTreeMap<Slot, (Ballot, Command)> =
+        (0..2).map(|s| (Slot(s), (ballot(1), cmd(s + 1)))).collect();
+    assert_eq!(
+        out,
+        vec![(
+            NodeId(11),
+            Message::CatchUpResponse {
+                from: NodeId(10),
+                entries: expected,
+            }
+        )]
+    );
+    assert_eq!(replica.counters().served, 1);
+    // Its own pull, echoed back, is not served.
+    replica.step(Message::CatchUpRequest {
+        from: NodeId(10),
+        from_slot: Slot(0),
+    });
+    assert_eq!(sent_all(&mut replica), Vec::new());
 }
