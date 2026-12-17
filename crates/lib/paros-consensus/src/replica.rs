@@ -195,6 +195,7 @@ pub fn replies_of(committed: &Committed) -> Vec<Reply> {
             Some(Reply {
                 client: request.client,
                 id: request.id,
+                reply_to: request.reply_to.clone(),
                 slot: committed.slot,
                 outcome,
             })

@@ -1,14 +1,24 @@
 //! The handle: the four calls of a journal, as a program makes them.
 //!
-//! A handle sends each call to a node of the journal and waits for the
-//! answer. It finds the node that leads by itself: a node that does not
-//! lead answers [`ClientAnswer::NotLeader`] with a hint, and nothing was
-//! proposed, so the handle asks the hinted node. A call that gets no
-//! answer within [`Tunables::call_timeout`](crate::config::Tunables::call_timeout)
-//! is [`CallError::Unknown`]: it may be applied later, or never. The handle
-//! never sends a call again after it left for a node that may apply it: the
-//! program decides that, and a write sent again under the same position is
-//! answered as a duplicate by the journal.
+//! A write, a set leader and a truncate are **requests** of the client
+//! table (Compartmentalized Paxos §3.3). The handle speaks as a pseudonym,
+//! a client id drawn at random with one request in flight and ids that
+//! count up, like a frankenpaxos client. It sends each request to a batcher
+//! drawn at random (§4.1), or, with no batcher, to the node that leads as
+//! far as it knows: a node that does not lead gives the request back with
+//! a hint. The result comes from the leader or an unbatcher (§4.2). With no
+//! result within [`Tunables::resend`](crate::config::Tunables::resend), the
+//! handle sends the same request again (the same client and id) to another
+//! batcher or the next node: the client table runs it once, and answers
+//! each copy with the outcome of the first run. With no result within
+//! [`Tunables::call_timeout`](crate::config::Tunables::call_timeout), the
+//! request is [`CallError::Unknown`]: it may be applied later, or never.
+//!
+//! A read and the calls of an operator go to one node at a time and wait
+//! for its answer. A node that does not lead answers
+//! [`ClientAnswer::NotLeader`] with a hint, and the handle asks the hinted
+//! node. Such a call that gets no answer in time is
+//! [`CallError::Unknown`], and the handle never sends it again.
 //!
 //! A handle has its own address. Its answers come through a [`Receiver`],
 //! which the program runs beside its calls.
@@ -32,7 +42,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use paros_consensus::Value;
-use paros_consensus::journal::{JournalView, LeaderUuid, Outcome, Seq};
+use paros_consensus::journal::{
+    ClientId, Control, Entry, JournalView, LeaderUuid, Op, Outcome, Request, RequestId, Seq,
+};
 use paros_consensus::membership::{MatchmakerGeneration, MatchmakerId};
 use paros_consensus::{Ballot, NodeId};
 
@@ -40,6 +52,7 @@ use crate::config::{Address, JournalConfig};
 use crate::ports::{Clock, Network, Random};
 use crate::race::{First, Mailbox, first};
 use crate::shard;
+use crate::task::after;
 use crate::wire::{ChangeRefusal, ClientAnswer, ClientCall, Members, Packet, RetireWait};
 
 pub use paros_journal_port::{Page, Written};
@@ -73,6 +86,9 @@ pub enum CallError {
     /// A node answered with an answer that does not fit the call. A
     /// correct journal never does this.
     Unexpected(ClientAnswer),
+    /// A request got an outcome that does not fit it. A correct journal
+    /// never does this.
+    Unfit(Outcome),
 }
 
 /// The handle of one journal. Clone it to share it: the clones use the same
@@ -117,6 +133,34 @@ struct Inner<N, C> {
     /// The moves that this handle and its clones booked and whose shards
     /// still stand ([`shard::Bookings`]).
     booked: Mutex<shard::Bookings>,
+    /// The requests that wait for their reply, by client and id.
+    requests: Mutex<BTreeMap<(ClientId, RequestId), Mailbox<Heard>>>,
+    /// The pseudonyms that no request uses now.
+    idle: Mutex<Vec<Pseudonym>>,
+    /// The state of the generator that draws a batcher for each copy of a
+    /// request and the client id of each new pseudonym (splitmix64, seeded
+    /// from the `Random` of [`Handle::new`]).
+    draws: Mutex<u64>,
+}
+
+/// What the request path brings back to a request that waits.
+enum Heard {
+    /// The outcome of the request, from the slot that ran it first.
+    Reply(Outcome),
+    /// The node `from` does not lead, and names the node `hint` that it
+    /// believes leads.
+    NotLeader { from: NodeId, hint: Option<NodeId> },
+}
+
+/// One client of the client table (Compartmentalized Paxos §3.3) that a
+/// handle speaks as, like a pseudonym of a frankenpaxos client: it has at
+/// most one request in flight, and its ids count up. So the table never
+/// drops a request that still waits (`Outcome::Stale`), however many
+/// requests the handle runs at once.
+#[derive(Clone, Copy, Debug)]
+struct Pseudonym {
+    client: ClientId,
+    next: RequestId,
 }
 
 impl<N: Network, C: Clock> Handle<N, C> {
@@ -129,7 +173,9 @@ impl<N: Network, C: Clock> Handle<N, C> {
     ///
     /// # Panics
     ///
-    /// When the journal has no node, or a tunable is below its floor
+    /// When the journal has no node, when `me` is longer than
+    /// [`REPLY_ADDRESS_BYTES`](crate::config::REPLY_ADDRESS_BYTES), or a
+    /// tunable is below its floor
     /// ([`Tunables::assert_valid`](crate::config::Tunables::assert_valid)):
     /// a programmer error.
     pub fn new(
@@ -140,6 +186,10 @@ impl<N: Network, C: Clock> Handle<N, C> {
         random: &impl Random,
     ) -> (Self, Receiver<N, C>) {
         assert!(!config.nodes.is_empty(), "a journal has a node");
+        assert!(
+            me.to_client().0.len() <= crate::config::REPLY_ADDRESS_BYTES,
+            "the address of a handle fits a reply address"
+        );
         config.tunables.assert_valid();
         let inner = Arc::new(Inner {
             config,
@@ -150,6 +200,9 @@ impl<N: Network, C: Clock> Handle<N, C> {
             waiting: Mutex::new(BTreeMap::new()),
             first: Mutex::new(None),
             booked: Mutex::new(shard::Bookings::default()),
+            requests: Mutex::new(BTreeMap::new()),
+            idle: Mutex::new(Vec::new()),
+            draws: Mutex::new(random.between(0, u64::MAX)),
         });
         let receiver = Receiver {
             inner: Arc::clone(&inner),
@@ -174,28 +227,28 @@ impl<N: Network, C: Clock> Handle<N, C> {
         if !self.inner.config.tunables.fits(&records) {
             return Err(CallError::TooLarge);
         }
-        let call = ClientCall::Write {
+        let op = Op::Write(Entry {
             leader,
             seq,
             records,
-        };
-        match self.ask(call).await? {
-            // An answer at another position is not the answer to this call:
-            // the call stays unknown.
-            ClientAnswer::Applied(
-                Outcome::Accepted { seq: at, .. } | Outcome::Duplicate { seq: at, .. },
-            ) if at != seq => Err(CallError::Unknown),
-            ClientAnswer::Applied(Outcome::Accepted { seq, count }) => Ok(Written {
+        });
+        match self.request(op).await? {
+            // A single writer names the position: an answer at another one
+            // is not the answer to this call, and the call stays unknown.
+            Outcome::Accepted { seq: at, .. } | Outcome::Duplicate { seq: at, .. } if at != seq => {
+                Err(CallError::Unknown)
+            }
+            Outcome::Accepted { seq, count } => Ok(Written {
                 seq,
                 count,
                 duplicate: false,
             }),
-            ClientAnswer::Applied(Outcome::Duplicate { seq, count }) => Ok(Written {
+            Outcome::Duplicate { seq, count } => Ok(Written {
                 seq,
                 count,
                 duplicate: true,
             }),
-            answer => Err(refusal(answer)),
+            outcome => Err(refusal(outcome)),
         }
     }
 
@@ -235,9 +288,12 @@ impl<N: Network, C: Clock> Handle<N, C> {
         new: LeaderUuid,
         old: Option<LeaderUuid>,
     ) -> Result<JournalView, CallError> {
-        match self.ask(ClientCall::SetLeader { new, old }).await? {
-            ClientAnswer::Applied(Outcome::Leader(view)) => Ok(view),
-            answer => Err(refusal(answer)),
+        match self
+            .request(Op::Control(Control::SetLeader { new, old }))
+            .await?
+        {
+            Outcome::Leader(view) => Ok(view),
+            outcome => Err(refusal(outcome)),
         }
     }
 
@@ -260,15 +316,15 @@ impl<N: Network, C: Clock> Handle<N, C> {
         seen: Seq,
     ) -> Result<JournalView, CallError> {
         match self
-            .ask(ClientCall::Truncate {
+            .request(Op::Control(Control::Truncate {
                 leader,
                 up_to,
                 seen,
-            })
+            }))
             .await?
         {
-            ClientAnswer::Applied(Outcome::Trimmed(view)) => Ok(view),
-            answer => Err(refusal(answer)),
+            Outcome::Trimmed(view) => Ok(view),
+            outcome => Err(refusal(outcome)),
         }
     }
 
@@ -450,6 +506,117 @@ impl<N: Network, C: Clock> Handle<N, C> {
         Err(CallError::Unknown)
     }
 
+    /// Runs `op` as a request of the client table: to a batcher drawn at
+    /// random (Compartmentalized Paxos §4.1), or, with no batcher, to the
+    /// node that leads as far as this handle knows. The reply comes from
+    /// the leader or an unbatcher. With no reply within
+    /// [`Tunables::resend`](crate::config::Tunables::resend), the handle
+    /// sends the same request again (the same client and id) to another
+    /// batcher or the next node: the client table runs it once, and answers
+    /// each copy with the outcome of the first run. With no reply before
+    /// the call timeout, the request is [`CallError::Unknown`].
+    async fn request(&self, op: Op) -> Result<Outcome, CallError> {
+        let inner = &self.inner;
+        let tunables = inner.config.tunables;
+        let deadline = inner.clock.now() + tunables.call_timeout;
+        let nodes: Vec<NodeId> = inner.config.nodes.keys().copied().collect();
+        let pseudonym = Speaking::new(inner);
+        let request = Request {
+            client: pseudonym.client,
+            id: pseudonym.id,
+            reply_to: inner.me.to_client(),
+            op,
+        };
+        let mailbox = pseudonym.mailbox.clone();
+        let mut target = inner.first().unwrap_or(nodes[0]);
+        let mut copies = 0_u32;
+        loop {
+            let left = deadline.saturating_sub(inner.clock.now());
+            if left.is_zero() {
+                return Err(CallError::Unknown);
+            }
+            if inner.config.batchers.is_empty() && !inner.config.nodes.contains_key(&target) {
+                // A hint that names no node of the journal: forget it, and
+                // ask the first node.
+                *inner.first_mut() = None;
+                target = nodes[0];
+            }
+            if copies > 0 {
+                probe!(reachable, "paros-journal: a client sends a request again");
+            }
+            copies += 1;
+            if inner.config.batchers.is_empty() {
+                let address = &inner.config.nodes[&target];
+                let packet = Packet::Propose {
+                    reply_to: inner.me.clone(),
+                    requests: vec![request.clone()],
+                };
+                let _ = inner.network.send(address, packet).await;
+            } else {
+                let batchers = &inner.config.batchers;
+                let count = u64::try_from(batchers.len()).unwrap_or(u64::MAX);
+                let index = usize::try_from(inner.draw() % count).unwrap_or(0);
+                let _ = inner
+                    .network
+                    .send(&batchers[index], Packet::Submit(request.clone()))
+                    .await;
+            }
+            let until = inner.clock.now() + tunables.resend.min(left);
+            let heard = loop {
+                let wait = until.saturating_sub(inner.clock.now());
+                match first(mailbox.take(), inner.clock.sleep(wait)).await {
+                    // A refusal that a node other than the target sent: a
+                    // copy that the network repeated or brought late. The
+                    // target may still take this copy.
+                    First::Left(Heard::NotLeader { from, .. }) if from != target => {
+                        probe!(reachable, "paros-journal: a client ignores a stale refusal");
+                    }
+                    heard => break heard,
+                }
+            };
+            match heard {
+                First::Left(Heard::Reply(outcome)) => {
+                    mark_outcome(&outcome);
+                    if inner.config.batchers.is_empty() {
+                        // Only the leader proposes a request: the next
+                        // request goes to it first.
+                        *inner.first_mut() = Some(target);
+                    }
+                    return Ok(outcome);
+                }
+                First::Left(Heard::NotLeader { hint, .. }) => {
+                    match hint {
+                        Some(hint) if hint != target => target = hint,
+                        _ => target = after(&nodes, target),
+                    }
+                    inner.move_first(target);
+                    // Two nodes with stale beliefs can name each other: each
+                    // hop waits one tick, so the nodes beat and the deadline
+                    // comes.
+                    inner
+                        .clock
+                        .sleep(pause(inner, tunables.tick, deadline))
+                        .await;
+                }
+                // No reply: a batcher or its leader may be down. The next
+                // copy goes to a batcher drawn again.
+                First::Right(()) if !inner.config.batchers.is_empty() => {}
+                First::Right(()) => {
+                    // No reply: the node may be down. The next copy goes to
+                    // the next node.
+                    let next = after(&nodes, target);
+                    {
+                        let mut first = inner.first_mut();
+                        if first.is_none_or(|node| node == target) {
+                            *first = Some(next);
+                        }
+                    }
+                    target = next;
+                }
+            }
+        }
+    }
+
     /// Sends `call` to the node that leads, as far as this handle knows,
     /// and follows the hints of the nodes that do not lead, until an answer
     /// comes or the call timeout passes.
@@ -527,13 +694,6 @@ impl<N: Network, C: Clock> Handle<N, C> {
                         .sleep(pause(inner, tunables.tick, deadline))
                         .await;
                 }
-                ClientAnswer::Lost => return Err(CallError::Unknown),
-                answer @ ClientAnswer::Applied(_) => {
-                    // Only the leader applies a call: the next call asks it
-                    // first.
-                    *inner.first_mut() = Some(target);
-                    return Ok(answer);
-                }
                 // A read or a refusal that any node can give: the node that
                 // the next call asks stays.
                 answer => return Ok(answer),
@@ -592,6 +752,100 @@ impl<N, C> Drop for Pending<'_, N, C> {
     }
 }
 
+/// Marks each outcome of a write, a set leader or a truncate that a client
+/// hears: the simulation must reach each one.
+fn mark_outcome(outcome: &Outcome) {
+    match outcome {
+        Outcome::Accepted { .. } => {
+            probe!(reachable, "paros-journal: a client hears a write accepted");
+        }
+        Outcome::Duplicate { .. } => {
+            probe!(reachable, "paros-journal: a client hears a write duplicate");
+        }
+        Outcome::Refused(_) => {
+            probe!(reachable, "paros-journal: a client hears a write refused");
+        }
+        Outcome::Truncated(_) => {
+            probe!(reachable, "paros-journal: a client hears a write truncated");
+        }
+        Outcome::Leader(_) => {
+            probe!(reachable, "paros-journal: a client hears a set leader won");
+        }
+        Outcome::LeaderRefused(_) => {
+            probe!(
+                reachable,
+                "paros-journal: a client hears a set leader refused"
+            );
+        }
+        Outcome::Trimmed(_) => {
+            probe!(
+                reachable,
+                "paros-journal: a client hears a truncate applied"
+            );
+        }
+        Outcome::TruncateRefused(_) => {
+            probe!(
+                reachable,
+                "paros-journal: a client hears a truncate refused"
+            );
+        }
+        Outcome::WrongMode(_) => {
+            probe!(
+                reachable,
+                "paros-journal: a client hears a call of the wrong mode"
+            );
+        }
+        // A reply never carries these: a copy of a request gets the outcome
+        // of its first run, and a stale one gets no reply
+        // (`paros_consensus::contract::reply::Reply`). The handle takes
+        // either as an outcome that does not fit the call.
+        Outcome::Repeat(_) | Outcome::Stale => {}
+    }
+}
+
+/// A request in flight under a pseudonym of the handle: it takes an idle
+/// pseudonym (or draws a new one) and its next id, and waits for the reply
+/// in a mailbox. When it ends, however it ends, the pseudonym goes back
+/// with the next id, and the mailbox leaves the handle. A copy of the
+/// request that is still in flight then is older than the next request of
+/// the pseudonym: if it runs after it, the client table drops it.
+struct Speaking<'a, N, C> {
+    inner: &'a Inner<N, C>,
+    client: ClientId,
+    id: RequestId,
+    mailbox: Mailbox<Heard>,
+}
+
+impl<'a, N, C> Speaking<'a, N, C> {
+    fn new(inner: &'a Inner<N, C>) -> Self {
+        let pseudonym = inner.idle().pop().unwrap_or_else(|| Pseudonym {
+            // Zero is no client: the client table passes such a request by.
+            client: ClientId(inner.draw().max(1)),
+            next: RequestId(0),
+        });
+        let mailbox = Mailbox::new();
+        inner
+            .requests()
+            .insert((pseudonym.client, pseudonym.next), mailbox.clone());
+        Self {
+            inner,
+            client: pseudonym.client,
+            id: pseudonym.next,
+            mailbox,
+        }
+    }
+}
+
+impl<N, C> Drop for Speaking<'_, N, C> {
+    fn drop(&mut self) {
+        self.inner.requests().remove(&(self.client, self.id));
+        self.inner.idle().push(Pseudonym {
+            client: self.client,
+            next: RequestId(self.id.0 + 1),
+        });
+    }
+}
+
 /// One tick, or less when the deadline comes first.
 fn pause<N, C: Clock>(inner: &Inner<N, C>, tick: Duration, deadline: Duration) -> Duration {
     tick.min(deadline.saturating_sub(inner.clock.now()))
@@ -607,13 +861,7 @@ impl<N: Network, C: Clock> Receiver<N, C> {
     pub async fn run(self) -> io::Error {
         loop {
             match self.inner.network.receive().await {
-                Ok(Packet::Answer { id, answer }) => {
-                    if let Some(mailbox) = self.inner.waiting().get(&id) {
-                        mailbox.put(answer);
-                    }
-                }
-                // Only answers come to a handle; anything else is not for it.
-                Ok(_) => {}
+                Ok(packet) => self.inner.deliver(packet),
                 Err(error) => return error,
             }
         }
@@ -662,6 +910,39 @@ impl<N: Network, C: Clock> Inner<N, C> {
 }
 
 impl<N, C> Inner<N, C> {
+    /// Hands `packet` to the call or the request that waits for it. Only
+    /// answers, replies and refused requests come to a handle; anything
+    /// else is not for it.
+    fn deliver(&self, packet: Packet) {
+        match packet {
+            Packet::Answer { id, answer } => {
+                if let Some(mailbox) = self.waiting().get(&id) {
+                    mailbox.put(answer);
+                }
+            }
+            Packet::Reply(reply) => {
+                if let Some(mailbox) = self.requests().get(&(reply.client, reply.id)) {
+                    // A reply ends the request: it goes in front of a
+                    // refusal that still waits there.
+                    mailbox.put_over(Heard::Reply(reply.outcome));
+                }
+            }
+            Packet::NotLeader {
+                from,
+                hint,
+                requests,
+            } => {
+                let waiting = self.requests();
+                for request in requests {
+                    if let Some(mailbox) = waiting.get(&(request.client, request.id)) {
+                        mailbox.put(Heard::NotLeader { from, hint });
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
     fn waiting(&self) -> std::sync::MutexGuard<'_, BTreeMap<u64, Mailbox<ClientAnswer>>> {
         self.waiting.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -670,33 +951,46 @@ impl<N, C> Inner<N, C> {
         *self.first_mut()
     }
 
+    /// The next call asks `node` first: a node that did not lead named it,
+    /// or it comes after one.
+    fn move_first(&self, node: NodeId) {
+        *self.first_mut() = Some(node);
+    }
+
+    fn requests(
+        &self,
+    ) -> std::sync::MutexGuard<'_, BTreeMap<(ClientId, RequestId), Mailbox<Heard>>> {
+        self.requests.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn idle(&self) -> std::sync::MutexGuard<'_, Vec<Pseudonym>> {
+        self.idle.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The next value of the generator of the handle (splitmix64).
+    fn draw(&self) -> u64 {
+        let mut state = self.draws.lock().unwrap_or_else(PoisonError::into_inner);
+        *state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = *state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+
     fn first_mut(&self) -> std::sync::MutexGuard<'_, Option<NodeId>> {
         self.first.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
-/// The node after `target` in `nodes`, in a circle. A `target` that is not
-/// in `nodes` gives the first node.
-fn after(nodes: &[NodeId], target: NodeId) -> NodeId {
-    let next = nodes
-        .iter()
-        .position(|id| *id == target)
-        .map_or(0, |i| i + 1);
-    nodes[next % nodes.len()]
-}
-
-/// The refusal that an answer of a node names.
-fn refusal(answer: ClientAnswer) -> CallError {
-    match answer {
-        ClientAnswer::Applied(Outcome::Refused(view)) => CallError::Refused(view),
-        ClientAnswer::Applied(Outcome::Truncated(view)) | ClientAnswer::Truncated(view) => {
-            CallError::Truncated(view)
-        }
-        ClientAnswer::Applied(Outcome::LeaderRefused(view)) => CallError::LeaderRefused(view),
-        ClientAnswer::Applied(Outcome::TruncateRefused(view)) => CallError::TruncateRefused(view),
-        ClientAnswer::Applied(Outcome::WrongMode(view)) => CallError::WrongMode(view),
-        ClientAnswer::TooLarge => CallError::TooLarge,
-        answer => CallError::Unexpected(answer),
+/// The refusal that the outcome of a request names.
+fn refusal(outcome: Outcome) -> CallError {
+    match outcome {
+        Outcome::Refused(view) => CallError::Refused(view),
+        Outcome::Truncated(view) => CallError::Truncated(view),
+        Outcome::LeaderRefused(view) => CallError::LeaderRefused(view),
+        Outcome::TruncateRefused(view) => CallError::TruncateRefused(view),
+        Outcome::WrongMode(view) => CallError::WrongMode(view),
+        outcome => CallError::Unfit(outcome),
     }
 }
 
@@ -762,9 +1056,10 @@ fn to_port(error: &CallError) -> paros_journal_port::CallError {
         CallError::WrongMode(view) => Port::WrongMode(*view),
         CallError::TooLarge => Port::TooLarge,
         CallError::Unknown => Port::Unknown,
-        CallError::ChangeRefused(_) | CallError::RetireWaits(_) | CallError::Unexpected(_) => {
-            Port::Unexpected
-        }
+        CallError::ChangeRefused(_)
+        | CallError::RetireWaits(_)
+        | CallError::Unexpected(_)
+        | CallError::Unfit(_) => Port::Unexpected,
     }
 }
 
@@ -780,6 +1075,8 @@ mod tests {
     use std::future::Future;
     use std::pin::pin;
     use std::task::{Context, Poll, Waker};
+
+    use std::collections::BTreeSet;
 
     use paros_consensus::journal::JournalId;
     use paros_consensus::membership::MatchmakerId;
@@ -1018,19 +1315,40 @@ mod tests {
         *handle.inner.network.answers.lock().unwrap() = None;
     }
 
-    /// A network whose node 1 answers every call with `answer`.
-    struct Answering {
-        answer: ClientAnswer,
-        answers: Mutex<Option<Arc<Inner<Answering, Still>>>>,
+    /// What a [`Path`] network sends back for a packet that leaves the
+    /// handle, if anything.
+    type Respond = Box<dyn Fn(&Address, &Packet) -> Option<Packet>>;
+
+    /// A network of the request path: it records each packet that leaves
+    /// the handle, and hands what `respond` gives back to the handle at
+    /// once.
+    struct Path {
+        sent: Mutex<Vec<(Address, Packet)>>,
+        respond: Respond,
+        /// Before each answer, a late refusal of a node that got no copy.
+        noise: std::sync::atomic::AtomicBool,
+        handle: Mutex<Option<Arc<Inner<Path, Ticking>>>>,
     }
 
-    impl Network for Answering {
+    impl Network for Path {
         fn send(&self, to: &Address, packet: Packet) -> impl Future<Output = io::Result<()>> {
-            if let (Packet::Call { id, .. }, "node-1") = (&packet, to.0.as_str())
-                && let Some(inner) = self.answers.lock().unwrap().as_ref()
-                && let Some(mailbox) = inner.waiting().get(id)
+            let back = (self.respond)(to, &packet);
+            let proposed = match &packet {
+                Packet::Propose { requests, .. } => requests.clone(),
+                _ => Vec::new(),
+            };
+            self.sent.lock().unwrap().push((to.clone(), packet));
+            if let Some(back) = back
+                && let Some(inner) = self.handle.lock().unwrap().as_ref()
             {
-                mailbox.put(self.answer.clone());
+                if self.noise.load(std::sync::atomic::Ordering::Relaxed) && !proposed.is_empty() {
+                    inner.deliver(Packet::NotLeader {
+                        from: NodeId(9),
+                        hint: Some(NodeId(2)),
+                        requests: proposed,
+                    });
+                }
+                inner.deliver(back);
             }
             std::future::ready(Ok(()))
         }
@@ -1044,36 +1362,267 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_write_answer_at_another_position_is_not_this_calls_answer() {
+    /// A clock whose sleeps end at once and move it on by their length,
+    /// or, once frozen, never end.
+    #[derive(Default)]
+    struct Ticking {
+        now: Mutex<Duration>,
+        frozen: std::sync::atomic::AtomicBool,
+    }
+
+    impl Clock for Ticking {
+        fn now(&self) -> Duration {
+            *self.now.lock().unwrap()
+        }
+
+        async fn sleep(&self, duration: Duration) {
+            if self.frozen.load(Ordering::Relaxed) {
+                std::future::pending::<()>().await;
+            }
+            *self.now.lock().unwrap() += duration;
+        }
+    }
+
+    /// A handle on a [`Path`] network, with `batchers`.
+    fn path(batchers: usize, respond: Respond) -> Handle<Path, Ticking> {
         let nodes = [1, 2, 3].map(|n| (NodeId(n), Address(format!("node-{n}"))));
         let matchmakers = [(MatchmakerId(0), Address::from("matchmaker-0"))];
-        let config = JournalConfig::new(JournalId(7), nodes, matchmakers);
+        let batchers = (0..batchers).map(|b| Address(format!("batcher-{b}")));
+        let config =
+            JournalConfig::new(JournalId(7), nodes, matchmakers).with_batchers(batchers, []);
+        let network = Path {
+            sent: Mutex::new(Vec::new()),
+            respond,
+            noise: std::sync::atomic::AtomicBool::new(false),
+            handle: Mutex::new(None),
+        };
+        let (handle, _receiver) = Handle::new(
+            config,
+            Address::from("client"),
+            network,
+            Ticking::default(),
+            &Zero,
+        );
+        *handle.inner.network.handle.lock().unwrap() = Some(Arc::clone(&handle.inner));
+        handle
+    }
+
+    /// Where each packet went, and the requests that it carried.
+    fn trail(handle: &Handle<Path, Ticking>) -> Vec<(String, Vec<(ClientId, RequestId)>)> {
+        let sent = handle.inner.network.sent.lock().unwrap();
+        sent.iter()
+            .map(|(to, packet)| {
+                let requests = match packet {
+                    Packet::Propose { requests, .. } => requests.clone(),
+                    Packet::Submit(request) => vec![request.clone()],
+                    _ => Vec::new(),
+                };
+                let ids = requests.iter().map(|r| (r.client, r.id)).collect();
+                (to.0.clone(), ids)
+            })
+            .collect()
+    }
+
+    /// Breaks the cycle between the handle and its network.
+    fn close(handle: &Handle<Path, Ticking>) {
+        *handle.inner.network.handle.lock().unwrap() = None;
+    }
+
+    fn one_write() -> Vec<Value> {
+        vec![Value::new(vec![1])]
+    }
+
+    /// The reply of the leader to each request of a batch that reaches node
+    /// 1, with `outcome`.
+    fn node_1_replies(outcome: Outcome) -> Respond {
+        Box::new(move |to, packet| match (to.0.as_str(), packet) {
+            ("node-1", Packet::Propose { requests, .. }) => {
+                let request = &requests[0];
+                Some(Packet::Reply(paros_consensus::contract::reply::Reply {
+                    client: request.client,
+                    id: request.id,
+                    reply_to: request.reply_to.clone(),
+                    slot: paros_consensus::Slot(0),
+                    outcome: outcome.clone(),
+                }))
+            }
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn a_reply_goes_in_front_of_a_stale_refusal_that_waits() {
+        let handle = path(
+            0,
+            node_1_replies(Outcome::Accepted {
+                seq: Seq(0),
+                count: 1,
+            }),
+        );
+        handle
+            .inner
+            .network
+            .noise
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        let answer = poll_once(handle.write(LeaderUuid(1), Seq(0), one_write()));
+        assert!(matches!(answer, Poll::Ready(Ok(_))), "{answer:?}");
+        let to: Vec<String> = trail(&handle).into_iter().map(|(to, _)| to).collect();
+        assert_eq!(to, ["node-1"], "one copy: the reply ended the request");
+        close(&handle);
+    }
+
+    #[test]
+    fn a_request_with_no_reply_goes_again_to_the_next_node_until_its_deadline() {
+        let handle = path(0, Box::new(|_, _| None));
+        let answer = poll_once(handle.write(LeaderUuid(1), Seq(0), one_write()));
+        assert_eq!(answer, Poll::Ready(Err(CallError::Unknown)));
+        let trail = trail(&handle);
+        // A copy each 500 ms over the 3 s of the call: six copies of the
+        // same request, round the nodes.
+        let to: Vec<&str> = trail.iter().map(|(to, _)| to.as_str()).collect();
+        assert_eq!(
+            to,
+            ["node-1", "node-2", "node-3", "node-1", "node-2", "node-3"]
+        );
+        let first = trail[0].1.clone();
+        assert_eq!(first.len(), 1);
+        assert!(first[0].0.is_set(), "a request names its client");
+        assert!(trail.iter().all(|(_, ids)| *ids == first), "{trail:?}");
+        // The pseudonym is free again, at its next id.
+        let idle = handle.inner.idle().clone();
+        assert_eq!(idle.len(), 1);
+        assert_eq!(
+            (idle[0].client, idle[0].next.0),
+            (first[0].0, first[0].1.0 + 1)
+        );
+        assert!(handle.inner.requests().is_empty(), "no mailbox is left");
+        close(&handle);
+    }
+
+    #[test]
+    fn a_request_goes_to_a_batcher_when_the_journal_has_one() {
+        let handle = path(2, Box::new(|_, _| None));
+        let answer = poll_once(handle.truncate(LeaderUuid(1), Seq(1), Seq(1)));
+        assert_eq!(answer, Poll::Ready(Err(CallError::Unknown)));
+        let trail = trail(&handle);
+        assert_eq!(trail.len(), 6);
+        assert!(
+            trail.iter().all(|(to, _)| to.starts_with("batcher-")),
+            "{trail:?}"
+        );
+        close(&handle);
+    }
+
+    #[test]
+    fn a_node_that_does_not_lead_sends_the_request_to_the_hinted_node() {
+        let handle = path(
+            0,
+            Box::new(|to, packet| match (to.0.as_str(), packet) {
+                ("node-1", Packet::Propose { requests, .. }) => Some(Packet::NotLeader {
+                    from: NodeId(1),
+                    hint: Some(NodeId(3)),
+                    requests: requests.clone(),
+                }),
+                ("node-3", Packet::Propose { requests, .. }) => {
+                    let request = &requests[0];
+                    Some(Packet::Reply(paros_consensus::contract::reply::Reply {
+                        client: request.client,
+                        id: request.id,
+                        reply_to: request.reply_to.clone(),
+                        slot: paros_consensus::Slot(4),
+                        outcome: Outcome::Leader(JournalView {
+                            leader: Some(LeaderUuid(2)),
+                            next_seq: Seq(0),
+                            first_seq: Seq(0),
+                        }),
+                    }))
+                }
+                _ => None,
+            }),
+        );
+        let answer = poll_once(handle.set_leader(LeaderUuid(2), None));
+        assert!(matches!(answer, Poll::Ready(Ok(_))), "{answer:?}");
+        let to: Vec<String> = trail(&handle).into_iter().map(|(to, _)| to).collect();
+        assert_eq!(to, ["node-1", "node-3"]);
+        // The next request asks node 3 first.
+        assert_eq!(handle.inner.first(), Some(NodeId(3)));
+        close(&handle);
+    }
+
+    #[test]
+    fn a_refusal_from_another_node_than_the_target_is_ignored() {
+        let handle = path(
+            0,
+            Box::new(|to, packet| match (to.0.as_str(), packet) {
+                // Node 1 is down, and a late refusal of node 2 comes back.
+                ("node-1", Packet::Propose { requests, .. }) => Some(Packet::NotLeader {
+                    from: NodeId(2),
+                    hint: Some(NodeId(3)),
+                    requests: requests.clone(),
+                }),
+                _ => None,
+            }),
+        );
+        let answer = poll_once(handle.set_leader(LeaderUuid(2), None));
+        assert!(matches!(answer, Poll::Ready(Err(_))), "{answer:?}");
+        let to: Vec<String> = trail(&handle).into_iter().map(|(to, _)| to).collect();
+        // The refusal does not send the request to node 3 at once: each
+        // copy waits a resend period, then goes to the next node.
+        assert_eq!(&to[..3], ["node-1", "node-2", "node-3"]);
+        close(&handle);
+    }
+
+    #[test]
+    fn a_write_answer_at_another_position_is_not_this_calls_answer() {
         for (at, expected) in [(5, None), (9, Some(CallError::Unknown))] {
-            let network = Answering {
-                answer: ClientAnswer::Applied(Outcome::Accepted {
+            let handle = path(
+                0,
+                node_1_replies(Outcome::Accepted {
                     seq: Seq(at),
                     count: 1,
                 }),
-                answers: Mutex::new(None),
-            };
-            let (handle, _receiver) = Handle::new(
-                config.clone(),
-                Address::from("client"),
-                network,
-                Still { sleeps_end: true },
-                &Zero,
             );
-            *handle.inner.network.answers.lock().unwrap() = Some(Arc::clone(&handle.inner));
-            *handle.inner.first_mut() = Some(NodeId(1));
-            let answer = poll_once(handle.write(LeaderUuid(1), Seq(5), vec![Value::new(vec![1])]));
-            *handle.inner.network.answers.lock().unwrap() = None;
+            let answer = poll_once(handle.write(LeaderUuid(1), Seq(5), one_write()));
+            close(&handle);
             match (answer, expected) {
                 (Poll::Ready(Ok(written)), None) => assert_eq!(written.seq, Seq(5)),
                 (Poll::Ready(Err(error)), Some(expected)) => assert_eq!(error, expected),
                 (answer, _) => panic!("answer at {at}: {answer:?}"),
             }
         }
+    }
+
+    #[test]
+    fn an_outcome_that_does_not_fit_the_call_is_unfit() {
+        let stale = Outcome::Stale;
+        let handle = path(0, node_1_replies(stale.clone()));
+        let answer = poll_once(handle.write(LeaderUuid(1), Seq(0), one_write()));
+        close(&handle);
+        assert_eq!(answer, Poll::Ready(Err(CallError::Unfit(stale))));
+    }
+
+    #[test]
+    fn requests_at_once_speak_as_two_clients_and_one_after_the_other_as_one() {
+        let handle = path(0, Box::new(|_, _| None));
+        let mut cx = Context::from_waker(Waker::noop());
+        // A clock that never moves: both requests stay in flight.
+        handle.inner.clock.frozen.store(true, Ordering::Relaxed);
+        let mut one = Box::pin(handle.write(LeaderUuid(1), Seq(0), one_write()));
+        let mut two = Box::pin(handle.write(LeaderUuid(1), Seq(1), one_write()));
+        let _ = one.as_mut().poll(&mut cx);
+        let _ = two.as_mut().poll(&mut cx);
+        drop((one, two));
+        let trail_two = trail(&handle);
+        assert_ne!(trail_two[0].1[0].0, trail_two[1].1[0].0, "two pseudonyms");
+        assert_eq!(handle.inner.idle().len(), 2);
+        // One after the other: the second request reuses an idle pseudonym.
+        let mut three = Box::pin(handle.write(LeaderUuid(1), Seq(2), one_write()));
+        let _ = three.as_mut().poll(&mut cx);
+        drop(three);
+        let trail = trail(&handle);
+        let pseudonyms: BTreeSet<ClientId> = trail.iter().map(|(_, ids)| ids[0].0).collect();
+        assert_eq!(pseudonyms.len(), 2, "{trail:?}");
+        close(&handle);
     }
 
     #[test]

@@ -316,6 +316,7 @@ fn client_write(id: u64, seq: u64, records: &[&[u8]]) -> Command {
     Command::single(crate::journal::Request {
         client: crate::journal::ClientId(7),
         id: crate::journal::RequestId(id),
+        reply_to: crate::journal::ClientAddress::default(),
         op: crate::journal::Op::Write(Entry {
             leader: LeaderUuid(1),
             seq: Seq(seq),

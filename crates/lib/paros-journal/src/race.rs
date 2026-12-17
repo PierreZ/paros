@@ -69,6 +69,16 @@ impl<T> Mailbox<T> {
         }
     }
 
+    /// Puts `value` in the mailbox in place of a value already there, and
+    /// wakes its receiver: a value that must not wait behind a weaker one.
+    pub(crate) fn put_over(&self, value: T) {
+        let mut inner = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        inner.value = Some(value);
+        if let Some(waker) = inner.waker.take() {
+            waker.wake();
+        }
+    }
+
     /// Waits for the value.
     pub(crate) async fn take(&self) -> T {
         std::future::poll_fn(|cx| {

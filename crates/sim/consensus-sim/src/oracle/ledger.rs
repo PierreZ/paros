@@ -479,6 +479,7 @@ mod tests {
         Command::single(Request {
             client: ClientId(7),
             id: RequestId(u64::from(byte)),
+            reply_to: paros_consensus::journal::ClientAddress::default(),
             op: Op::Write(Entry {
                 leader: LeaderUuid(1),
                 seq: Seq(0),
@@ -597,6 +598,7 @@ mod tests {
         let reply = |id, slot, outcome| Reply {
             client: ClientId(7),
             id: RequestId(id),
+            reply_to: paros_consensus::journal::ClientAddress::default(),
             slot: Slot(slot),
             outcome,
         };

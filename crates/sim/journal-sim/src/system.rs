@@ -162,10 +162,11 @@ pub trait JournalClient: Send + Sync {
     /// Sends one call and waits for its answer, at most `timeout`.
     ///
     /// The client gives up after `timeout` and returns [`Answer::Unknown`].
-    /// It never sends a call again by itself: the workload decides when a
-    /// call is sent again, so that each send is an event of the stream. A
-    /// retry has the same operation, and the system must see it as the
-    /// same call.
+    /// The system may send copies of one call by itself (the handle sends
+    /// a request again under the same id), and runs them at most once; the
+    /// workload decides when a call is sent again under a new event of the
+    /// stream. A retry has the same operation, and the system must see it
+    /// as the same call.
     async fn call(&self, op: &Operation, timeout: Duration) -> Answer;
 
     /// Sends one change of members and waits for its answer, at most

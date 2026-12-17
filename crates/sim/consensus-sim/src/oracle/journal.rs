@@ -293,6 +293,7 @@ mod tests {
         Request {
             client: ClientId(client),
             id: RequestId(id),
+            reply_to: paros_consensus::journal::ClientAddress::default(),
             op,
         }
     }

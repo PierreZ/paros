@@ -62,25 +62,19 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23 and L28 ar
   looks like a catch-up and stays green. It adds no vote to a majority, so it cannot make a
   second value chosen: a later leader meets the majority that chose, and its higher vote. The
   judge reads only what the acceptor writes and sends; it does not ask the node why it wrote.
-- **L25. A node takes each client call once only while it remembers it** (#1731 (a repeated
+- **L25. A node takes each operator call once only while it remembers it** (#1731 (a repeated
   Truncate trims an acknowledged block)). The network may repeat a packet, so a node takes only
-  the first copy of a call (by sender and call id) and drops the others. It remembers a call for
-  `pending_ticks`, as long as it keeps a call that waits, and a restart forgets it. A copy that
-  comes after that time changes no record: a `Write` names its position (paros-journal is
-  single-writer), a `SetLeader` is a compare-and-set, and a `Truncate` never trims past the end
-  its caller saw. But the copy can apply after the node answered the first one with a
-  refusal such as "not the leader", so the caller can see a refusal of a call that took effect.
-  The network of paros-journal-moonpool sends the two copies of a repeated packet one after the
-  other, as two frames, so a cut that falls between them and lasts longer than `pending_ticks`
-  brings the copy late. A sender that restarts at the same address draws the first id of its
-  calls at random (the journal controller since #1729 (controller across restarts), the handle
-  since the fresh review C5 of the stage 1 close-out): with ids that count from zero again, the
-  node would drop the new call as a copy of the old one, and the answer to the old call would
-  reach the new call. A handle also takes a write answer only at the position it asked for. The refused-then-applied case is red in the chain judge
-  of journal-sim (a refused truncate allows no `first_seq`); no seed has reached it, since a
-  copy must come after `pending_ticks`. A call that takes effect at most once, whatever the
-  delay (a table of the applied calls in the replicated state), is a change of the core: it
-  needs Pierre's go.
+  the first copy of a read or an operator call (by sender and call id) and drops the others. It
+  remembers a call for `pending_ticks`, as long as it keeps a call that waits, and a restart
+  forgets it. A copy that comes after that time is a compare-and-set (a reconfigure on its
+  `since`, a step down on its ballot), so it changes nothing that its caller did not ask; but
+  the copy can apply after the node answered the first one with a refusal, so the caller can see
+  a refusal of a call that took effect. A sender that restarts at the same address draws the
+  first id of its calls at random (the journal controller since #1729 (controller across
+  restarts), the handle since the fresh review C5 of the stage 1 close-out). A write, a set
+  leader and a truncate are not such calls: they are requests of the client table, which runs
+  each request once and answers every copy, however late, with the outcome of its first run (the
+  judge `once` of journal-sim).
 - **L26. A matchmaker of an old set may never learn its successor** (found by the quiet-tail
   judge of journal-sim, C1 of the stage 1 close-out, 2026-12-12). **Closed** on 2026-12-14
   (#1769 (the controller runs the handover)): a handover publishes the chosen set to a quorum
@@ -184,3 +178,14 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23 and L28 ar
   - A leader declares at most `OLDER` older prior configurations, each in a shard of its own. A
     leader with more prior configurations leaves the oldest undeclared, and the declared check
     of journal-sim turns the seed red: no seed found one.
+- **L31. The client table never forgets a client** (#1792 (batchers, unbatchers and replies in
+  paros-journal)). Writes, set leaders and truncates are requests of the client table
+  (Compartmentalized Paxos §3.3): the journal state keeps the last request and its outcome for
+  each `ClientId` that ever sent one, as the frankenpaxos replica does, and no rule removes an
+  entry. A handle speaks as one pseudonym for each request it has in flight at one time and uses
+  its pseudonyms again, but each new handle (a restart of its process) draws new ones. So the
+  table grows with the handles that ever ran. It lives in the sealed state of each node store and
+  in each `TrimmedTo`; no frame or storage bound counts it, and a table larger than a frame stops
+  the catch-up of a node that is below the floor. Forgetting a client is a rule that the papers
+  do not give (a late copy of a forgotten client's request would run again), so it needs a
+  model first.

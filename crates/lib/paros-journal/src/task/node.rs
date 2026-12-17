@@ -5,10 +5,10 @@
 mod handover;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::time::Duration;
 
 use moonpool_buggify::hint;
-use paros_consensus::journal::{Command, Control, Entry, Op, Outcome, Request};
+use paros_consensus::contract::reply::ResultBatch;
+use paros_consensus::journal::{Command, Op, Request};
 use paros_consensus::membership::{AcceptorConfig, QuorumSystem};
 use paros_consensus::node::{OrderResult, ProposeResult, ReconfigureRefusal};
 use paros_consensus::quorum_read::ReadOpen;
@@ -20,7 +20,7 @@ use crate::config::{Address, JournalConfig, Replication, Role};
 use crate::ports::{Clock, Network, Random, Storage};
 use crate::race::{First, first};
 use crate::shard;
-use crate::task::TaskError;
+use crate::task::{TaskError, next_beat_after, send_reply};
 
 use crate::wire::{ChangeRefusal, ClientAnswer, ClientCall, Feedback, Members, Packet, RetireWait};
 
@@ -29,22 +29,24 @@ use crate::wire::{ChangeRefusal, ClientAnswer, ClientCall, Feedback, Members, Pa
 /// the configuration it leads with.
 type Declared = (Vec<Vec<String>>, Option<Vec<String>>, Vec<String>);
 
-/// A call that waits for its slot or for its read.
+/// A call that waits for its answer: a read, by its sender and id.
 struct Waiting {
     reply_to: Address,
     id: u64,
     /// The tick of the node when the call came.
     since: u64,
-    /// The members of the configuration in force when the call came: an
-    /// answer under other members crossed a move. (A new ballot with the
-    /// same members is an election, not a move.)
-    members: Vec<NodeId>,
 }
 
-/// A write, a set leader or a truncate that waits for its slot.
+/// A batch that this node proposed, until its slot is chosen or for
+/// [`Tunables::pending_ticks`](crate::config::Tunables::pending_ticks).
 struct Proposed {
-    call: Waiting,
     command: Command,
+    /// The members of the configuration in force when the batch came: a
+    /// slot chosen under other members crossed a move. (A new ballot with
+    /// the same members is an election, not a move.)
+    members: Vec<NodeId>,
+    /// The tick of the node when the batch came.
+    since: u64,
 }
 
 /// A read that waits for its linearizable point.
@@ -171,7 +173,8 @@ where
             of,
         });
     }
-    let core = ColocatedNode::new(&image, config.core_limits());
+    let core = ColocatedNode::new(&image, config.core_limits())
+        .with_unbatcher_count(config.unbatchers.len());
     drop(image);
     let mut node = Node {
         id,
@@ -231,16 +234,6 @@ where
     }
 }
 
-/// The time of the beat after the beat due at `due`, at `now`. A node that
-/// stalled (a slow disk, a long drain) skips the beats it missed: run in a
-/// row, they would tick the election timer past its end before the node
-/// reads the heartbeats that wait in its network, and a follower of a
-/// healthy leader would campaign.
-fn next_beat_after(due: Duration, tick: Duration, now: Duration) -> Duration {
-    let next = due + tick;
-    if next < now { now + tick } else { next }
-}
-
 impl<S, N> Node<'_, S, N>
 where
     S: Storage<Write = WriteOp>,
@@ -265,6 +258,7 @@ where
                 }
                 self.call(reply_to, id, call).await?;
             }
+            Packet::Propose { reply_to, requests } => self.propose(reply_to, requests).await,
             Packet::AskFeedback { reply_to } => {
                 // The declaration follows the feedback it answers with.
                 self.declare_now();
@@ -273,7 +267,13 @@ where
             }
             // A matchmaker request, an answer to a handle or a feedback has
             // no business at a node: a correct peer does not send it here.
-            Packet::ToMatchmaker(_) | Packet::Answer { .. } | Packet::Feedback(_) => {}
+            Packet::ToMatchmaker(_)
+            | Packet::Answer { .. }
+            | Packet::Feedback(_)
+            | Packet::Submit(_)
+            | Packet::NotLeader { .. }
+            | Packet::Results(_)
+            | Packet::Reply(_) => {}
         }
         Ok(Flow::Go)
     }
@@ -607,7 +607,8 @@ where
         let now = self.core.ticks();
         let keep = self.config.tunables.pending_ticks;
         let fresh = |call: &Waiting| now.saturating_sub(call.since) <= keep;
-        self.proposed.retain(|_, proposed| fresh(&proposed.call));
+        self.proposed
+            .retain(|_, proposed| now.saturating_sub(proposed.since) <= keep);
         self.reading.retain(|_, reading| fresh(&reading.call));
         self.taken
             .retain(|_, since| now.saturating_sub(*since) <= keep);
@@ -619,11 +620,13 @@ where
     /// Does the node take the call `id` of `reply_to`? Only its first copy:
     /// the network may deliver a packet two times (the contract of
     /// [`Network`]), and a handle never sends a call again under the same
-    /// id. A copy changes no record: a write names its position, a set
-    /// leader is a compare-and-set, and a truncate never trims past the end
-    /// its caller saw. But a copy that the node takes after it answered the
-    /// first one (for example "not the leader") can still apply, so the
-    /// caller would see a refusal of a call that took effect. The node
+    /// id. The calls are reads and operator calls (writes, set leaders and
+    /// truncates are requests of the client table, which runs each once). A
+    /// read changes nothing; an operator call is a compare-and-set (a
+    /// reconfigure on its `since`, a step down on its ballot). But a copy
+    /// that the node takes after it answered the first one (for example
+    /// "not the leader") can still apply, so the caller would see a refusal
+    /// of a call that took effect. The node
     /// remembers a call as long as it keeps a call that waits
     /// (`pending_ticks`). A copy that comes later (a cut held it back) or
     /// after a restart of the node is taken again: known limit L25.
@@ -678,7 +681,7 @@ where
             }
             Err(call) => call,
         };
-        let op = match call {
+        match call {
             ClientCall::Read { from, max } => {
                 let token = self.next_read;
                 self.next_read += 1;
@@ -696,34 +699,7 @@ where
                         self.answer(&reply_to, id, ClientAnswer::NotServed).await;
                     }
                 }
-                return Ok(());
             }
-            ClientCall::Write { ref records, .. } if !self.config.tunables.fits(records) => {
-                // A larger write would make a page of the core larger than
-                // a frame of the network, and that page would be lost on
-                // each try.
-                self.answer(&reply_to, id, ClientAnswer::TooLarge).await;
-                return Ok(());
-            }
-            ClientCall::Write {
-                leader,
-                seq,
-                records,
-            } => Op::Write(Entry {
-                leader,
-                seq,
-                records,
-            }),
-            ClientCall::SetLeader { new, old } => Op::Control(Control::SetLeader { new, old }),
-            ClientCall::Truncate {
-                leader,
-                up_to,
-                seen,
-            } => Op::Control(Control::Truncate {
-                leader,
-                up_to,
-                seen,
-            }),
             // `take` answers a retirement, and `change` the calls that
             // change or read the members. A handover is a call to a journal
             // controller, the one owner of the matchmaker set: a node
@@ -733,25 +709,43 @@ where
             | ClientCall::Reconfigure { .. }
             | ClientCall::Publish { .. }
             | ClientCall::StepDown { .. }
-            | ClientCall::HandOver { .. } => return Ok(()),
-        };
-        // A node proposes each call alone and answers it from its own
-        // walk: the request has no client id, so the client table and the
-        // replies of the replicas pass it by.
-        let request = Request::anonymous(op);
-        let command = Command::single(request.clone());
-        let proposed = self.core.propose(vec![request]);
-        match proposed {
-            ProposeResult::Accepted(slot) => {
-                let call = self.waiting(reply_to, id);
-                self.proposed.insert(slot, Proposed { call, command });
-            }
-            ProposeResult::NotLeader(hint) => {
-                self.answer(&reply_to, id, ClientAnswer::NotLeader(hint))
-                    .await;
-            }
+            | ClientCall::HandOver { .. } => {}
         }
         Ok(())
+    }
+
+    /// A batch of a batcher or of a handle: the leader proposes it as one
+    /// slot, and its results go out with the slot's apply
+    /// ([`Self::drain`]); a node that does not lead gives it back. A batch
+    /// above the limits is dropped: a correct sender never sends one, and
+    /// its slot could not fit a frame of the network.
+    async fn propose(&mut self, reply_to: Address, requests: Vec<Request>) {
+        if !self.config.tunables.fits_batch(&requests) {
+            return;
+        }
+        let command = Command::Batch(requests.clone());
+        match self.core.propose(requests.clone()) {
+            ProposeResult::Accepted(slot) => {
+                probe!(reachable, "paros-journal: a leader proposes a batch");
+                self.proposed.insert(
+                    slot,
+                    Proposed {
+                        command,
+                        members: self.core.acceptors().members().to_vec(),
+                        since: self.core.ticks(),
+                    },
+                );
+            }
+            ProposeResult::NotLeader(hint) => {
+                probe!(reachable, "paros-journal: a node gives a batch back");
+                let packet = Packet::NotLeader {
+                    from: self.id,
+                    hint,
+                    requests,
+                };
+                let _ = self.network.send(&reply_to, packet).await;
+            }
+        }
     }
 
     fn waiting(&self, reply_to: Address, id: u64) -> Waiting {
@@ -759,7 +753,6 @@ where
             reply_to,
             id,
             since: self.core.ticks(),
-            members: self.core.acceptors().members().to_vec(),
         }
     }
 
@@ -796,6 +789,7 @@ where
             let messages = ready.messages().to_vec();
             let to_matchmakers = ready.to_matchmakers();
             let committed = ready.committed().to_vec();
+            let results = ready.results().to_vec();
             let served: Vec<u64> = ready
                 .read_states()
                 .iter()
@@ -842,27 +836,26 @@ where
                     let _ = self.network.send(address, packet).await;
                 }
             }
-            // 3. Learn: the slots that this batch decided, and the reads
-            //    that it served.
-            let mut answers = Vec::new();
+            // 3. Learn: the slots that this batch decided, their results,
+            //    and the reads that it served.
             for committed in committed {
-                if let Some(proposed) = self.proposed.remove(&committed.slot) {
-                    let answer = if committed.command == proposed.command {
-                        if matches!(proposed.command.requests()[0].op, Op::Write(_))
-                            && proposed.call.members != self.core.acceptors().members()
-                        {
-                            probe!(reachable, "paros-journal: a write is applied across a move");
-                        }
-                        let [outcome] = <[Outcome; 1]>::try_from(committed.outcomes)
-                            .unwrap_or_else(|_| unreachable!("a node proposes one request a slot"));
-                        ClientAnswer::Applied(outcome)
-                    } else {
-                        ClientAnswer::Lost
-                    };
-                    answers.push((proposed.call, answer));
+                if let Some(proposed) = self.proposed.remove(&committed.slot)
+                    && committed.command == proposed.command
+                    && proposed
+                        .command
+                        .requests()
+                        .iter()
+                        .any(|request| matches!(request.op, Op::Write(_)))
+                    && proposed.members != self.core.acceptors().members()
+                {
+                    probe!(reachable, "paros-journal: a write is applied across a move");
                 }
             }
+            for batch in results {
+                self.send_results(batch).await;
+            }
             self.core.advance_recovery();
+            let mut answers = Vec::new();
             for token in served {
                 if let Some(reading) = self.reading.remove(&token) {
                     let answer = self.page(&reading);
@@ -871,6 +864,24 @@ where
             }
             for (call, answer) in answers {
                 self.answer(&call.reply_to, call.id, answer).await;
+            }
+        }
+    }
+
+    /// The results of one slot: to the unbatcher that the core named, or,
+    /// with no unbatcher, each to its client.
+    async fn send_results(&self, batch: ResultBatch) {
+        match batch.unbatcher {
+            Some(unbatcher) => {
+                let index = usize::try_from(unbatcher.0).unwrap_or(usize::MAX);
+                if let Some(address) = self.config.unbatchers.get(index) {
+                    let _ = self.network.send(address, Packet::Results(batch)).await;
+                }
+            }
+            None => {
+                for reply in batch.replies {
+                    send_reply(&self.network, reply).await;
+                }
             }
         }
     }
@@ -903,11 +914,10 @@ where
 }
 
 /// Marks each kind of answer that a node sends: the simulation must reach
-/// every answer and every refusal of the four calls and of the calls of an
+/// every answer and every refusal of a read and of the calls of an
 /// operator.
 fn mark_answer(answer: &ClientAnswer) {
     match answer {
-        ClientAnswer::Applied(outcome) => mark_outcome(outcome),
         ClientAnswer::Records { .. } => {
             probe!(
                 reachable,
@@ -922,9 +932,6 @@ fn mark_answer(answer: &ClientAnswer) {
         }
         ClientAnswer::NotServed => {
             probe!(reachable, "paros-journal: a node answers a read not served");
-        }
-        ClientAnswer::Lost => {
-            probe!(reachable, "paros-journal: a node answers a call lost");
         }
         ClientAnswer::Members(_) => {
             probe!(reachable, "paros-journal: a node answers the members");
@@ -945,62 +952,6 @@ fn mark_answer(answer: &ClientAnswer) {
         ClientAnswer::RetireWaits(wait) => mark_retire_wait(*wait),
         ClientAnswer::SteppedDown => {
             probe!(reachable, "paros-journal: a node answers stepped down");
-        }
-        // The handle refuses a write above the limits before it sends it,
-        // so only a client that is not the handle meets this refusal (the
-        // test `a_node_refuses_a_write_above_the_limits_whoever_sends_it`).
-        // journal-sim counts the refusal that its client sees ("too large").
-        ClientAnswer::TooLarge => {}
-    }
-}
-
-/// Marks each outcome of a write, a set leader or a truncate that a node
-/// answers.
-fn mark_outcome(outcome: &Outcome) {
-    match outcome {
-        Outcome::Accepted { .. } => {
-            probe!(reachable, "paros-journal: a node answers a write accepted");
-        }
-        Outcome::Duplicate { .. } => {
-            probe!(reachable, "paros-journal: a node answers a write duplicate");
-        }
-        Outcome::Refused(_) => {
-            probe!(reachable, "paros-journal: a node answers a write refused");
-        }
-        Outcome::Truncated(_) => {
-            probe!(reachable, "paros-journal: a node answers a write truncated");
-        }
-        Outcome::Leader(_) => {
-            probe!(reachable, "paros-journal: a node answers a set leader won");
-        }
-        Outcome::LeaderRefused(_) => {
-            probe!(
-                reachable,
-                "paros-journal: a node answers a set leader refused"
-            );
-        }
-        Outcome::Trimmed(_) => {
-            probe!(
-                reachable,
-                "paros-journal: a node answers a truncate applied"
-            );
-        }
-        Outcome::TruncateRefused(_) => {
-            probe!(
-                reachable,
-                "paros-journal: a node answers a truncate refused"
-            );
-        }
-        Outcome::WrongMode(_) => {
-            probe!(
-                reachable,
-                "paros-journal: a node answers a call of the wrong mode"
-            );
-        }
-        // A node proposes anonymous requests: the client table never
-        // judges them, so no answer is a repeat or a stale request.
-        Outcome::Repeat(_) | Outcome::Stale => {
-            unreachable!("an anonymous request skips the client table")
         }
     }
 }
@@ -1123,10 +1074,11 @@ mod tests {
 
     use paros_consensus::Value;
     use paros_consensus::contract::MemStorage;
-    use paros_consensus::journal::{JournalId, LeaderUuid, Seq};
+    use paros_consensus::journal::{ClientAddress, Entry, JournalId, LeaderUuid, Seq};
     use paros_consensus::membership::{MatchmakerGeneration, MatchmakerId, MatchmakerSet};
 
     use super::*;
+    use crate::config::REPLY_ADDRESS_BYTES;
 
     /// A node storage: its writes are the writes of the core.
     struct NodeDisk(Option<MemStorage>);
@@ -1246,13 +1198,24 @@ mod tests {
 
     /// The answer that node 1 of `config` sends to a handle for `call`.
     fn answer_of(config: &JournalConfig, call: ClientCall) -> Option<ClientAnswer> {
-        let script = Script::default();
         let handle = Address::from("handle");
-        script.inbox.lock().unwrap().push_back(Packet::Call {
+        let packet = Packet::Call {
             reply_to: handle.clone(),
             id: 7,
             call,
-        });
+        };
+        sent_after(config, packet)
+            .into_iter()
+            .find_map(|(to, packet)| match packet {
+                Packet::Answer { id: 7, answer } if to == handle => Some(answer),
+                _ => None,
+            })
+    }
+
+    /// The packets that node 1 of `config` sends after it takes `packet`.
+    fn sent_after(config: &JournalConfig, packet: Packet) -> Vec<(Address, Packet)> {
+        let script = Script::default();
+        script.inbox.lock().unwrap().push_back(packet);
         let image = MemStorage::new(config.node_config(NodeId(1)));
         let run = run_node(
             config,
@@ -1267,11 +1230,7 @@ mod tests {
         for _ in 0..4 {
             assert!(run.as_mut().poll(&mut cx).is_pending(), "the node runs");
         }
-        let sent = script.sent.lock().unwrap();
-        sent.iter().find_map(|(to, packet)| match packet {
-            Packet::Answer { id: 7, answer } if *to == handle => Some(answer.clone()),
-            _ => None,
-        })
+        script.sent.lock().unwrap().clone()
     }
 
     fn nodes(ids: &[u64]) -> Vec<NodeId> {
@@ -1327,32 +1286,50 @@ mod tests {
     }
 
     #[test]
-    fn a_node_refuses_a_write_above_the_limits_whoever_sends_it() {
+    fn a_node_drops_a_batch_above_the_limits_whoever_sends_it() {
         let mut config = journal(1);
         config.tunables.write_records = 2;
         config.tunables.write_bytes = 4;
-        let write = |records: Vec<Value>| ClientCall::Write {
-            leader: LeaderUuid(1),
-            seq: Seq(0),
-            records,
+        config.tunables.batch_requests = 2;
+        let write = |records: Vec<Value>| {
+            Request::anonymous(Op::Write(Entry {
+                leader: LeaderUuid(1),
+                seq: Seq(0),
+                records,
+            }))
         };
         let record = |len: usize| Value::new(vec![1; len]);
-        assert_eq!(
-            answer_of(&config, write(vec![record(3), record(2)])),
-            Some(ClientAnswer::TooLarge),
+        let batcher = Address::from("batcher");
+        let given_back = |requests: Vec<Request>| {
+            let packet = Packet::Propose {
+                reply_to: batcher.clone(),
+                requests,
+            };
+            sent_after(&config, packet)
+                .into_iter()
+                .any(|(to, packet)| to == batcher && matches!(packet, Packet::NotLeader { .. }))
+        };
+        assert!(
+            !given_back(vec![write(vec![record(3), record(2)])]),
             "one byte too many"
         );
-        assert_eq!(
-            answer_of(&config, write(vec![record(0); 3])),
-            Some(ClientAnswer::TooLarge),
-            "one record too many"
+        assert!(
+            !given_back(vec![write(vec![record(0)]), write(vec![record(0); 2])]),
+            "one record too many, over two writes"
         );
-        // A write inside the limits is proposed: this node does not lead,
-        // so it answers with no leader known.
-        assert_eq!(
-            answer_of(&config, write(vec![record(2), record(2)])),
-            Some(ClientAnswer::NotLeader(None))
-        );
+        assert!(!given_back(vec![write(vec![]); 3]), "one request too many");
+        assert!(!given_back(vec![]), "no request");
+        let mut far = write(vec![record(0)]);
+        far.reply_to = ClientAddress(vec![b'a'; REPLY_ADDRESS_BYTES + 1]);
+        assert!(!given_back(vec![far.clone()]), "a reply address too long");
+        far.reply_to.0.pop();
+        assert!(given_back(vec![far]), "the longest reply address");
+        // A batch inside the limits is proposed: this node does not lead,
+        // so it gives the batch back.
+        assert!(given_back(vec![
+            write(vec![record(2)]),
+            write(vec![record(2)])
+        ]));
     }
 
     #[test]
@@ -1409,14 +1386,10 @@ mod tests {
         let config = journal(1);
         let script = Script::default();
         let handle = Address::from("handle");
-        let truncate = Packet::Call {
+        let members = Packet::Call {
             reply_to: handle.clone(),
             id: 7,
-            call: ClientCall::Truncate {
-                leader: LeaderUuid(1),
-                up_to: Seq(3),
-                seen: Seq(3),
-            },
+            call: ClientCall::Members,
         };
         // The network delivers the call two times, then one more call.
         let next = Packet::Call {
@@ -1428,7 +1401,7 @@ mod tests {
             .inbox
             .lock()
             .unwrap()
-            .extend([truncate.clone(), truncate, next]);
+            .extend([members.clone(), members, next]);
         let image = MemStorage::new(config.node_config(NodeId(1)));
         let run = run_node(
             &config,
@@ -1451,7 +1424,7 @@ mod tests {
                 })
                 .count()
         };
-        // This node does not lead: it answers the truncate once, and the
+        // This node does not lead: it answers the call once, and the
         // next call still gets its answer.
         assert_eq!(answers(7), 1, "one answer to the call: {sent:?}");
         assert_eq!(answers(8), 1, "the next call is taken: {sent:?}");

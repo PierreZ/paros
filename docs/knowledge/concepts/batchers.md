@@ -118,6 +118,7 @@ control `table_none`, a replica without the table runs a write two times) and th
 | The client table | `paros-consensus/src/journal/state.rs`: `JournalState::apply` |
 | The reply | `paros-consensus/src/contract/reply.rs`: `Reply`, `ResultBatch`; `replica.rs`: `replies_of` |
 | The TLA+ models | `specs/tla/batcher/` (traced by `BatcherTrace.tla`) and `specs/tla/compartments/` |
+| The journal tasks | `paros-journal/src/task/batcher.rs` (`run_batcher`), `task/unbatcher.rs` (`run_unbatcher`); the handle's pseudonyms and re-sends in `handle.rs` |
 
 **Judges today:**
 
@@ -132,21 +133,33 @@ control `table_none`, a replica without the table runs a write two times) and th
 - The cluster walks: the journal oracle folds each request through its own client table, and
   "a reply gives a request the outcome it got when it ran" and "the replica of a slot answers
   its clients" judge every reply.
+- journal-sim draws zero to two batchers and zero to two unbatchers per seed, under every fault
+  level. Its judge `once` turns red when two results of one request name two outcomes (the
+  request ran two times).
 - Core probes "batcher: a write goes alone", "batcher: a held batch goes to a new leader",
   "unbatcher: a result batch answers several clients", "journal: an older request of a client
   is dropped" and "journal: a client's last request is answered from the table".
 
 **Divergences from the sources:**
 
-- [SRSM §4.1] sends to a random batcher. paros leaves the choice of a batcher to the driver.
-- paros-journal still proposes each call alone, as a request of no client, and answers it from
-  its own walk; its move to the reply path is #1792 (C6).
+- [SRSM §4.1] sends to a random batcher. The core leaves the choice of a batcher to the driver;
+  the handle of paros-journal draws one at random for each copy of a request.
+- frankenpaxos's batcher asks the leaders who leads when a batch comes back. A batcher of
+  paros-journal follows the hint of the node that gave the batch back, and moves to the next
+  node when a client sends again a request that it sent to the node it believes leads (that
+  node may be down).
 
 ## 10. Pitfalls
 
 - **A client with two requests in flight.** The table keeps one request per client: a request
   below the last one that ran is dropped as stale and gets no reply. A client has one request in
-  flight, as in the paper.
+  flight, as in the paper. The handle of paros-journal runs many calls at once, so it speaks as
+  one pseudonym for each call in flight, like a frankenpaxos client.
+- **A refusal that the network repeats.** A batcher that sends a refused batch again for each
+  refusal it hears doubles the copies at each hop when the network repeats packets: the copies
+  fill the inboxes of the nodes, the votes come late, and the leader opens round after round. A
+  refusal names its node, and the batcher holds only the requests that it sent to that node and
+  still waits for.
 - **A shared waiter that breaks replay.** A batcher that parked on the address book's watch
   channel added a second waiter there, and tokio spread the waiters in an order the seed did not
   decide; same-seed replay broke. The batcher reads the cached book instead (commit `544e289`).

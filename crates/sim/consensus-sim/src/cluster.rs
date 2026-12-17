@@ -2283,6 +2283,7 @@ impl Cluster {
         let request = Request {
             client: CLAIMER,
             id: RequestId(self.next_claim),
+            reply_to: paros_consensus::journal::ClientAddress::default(),
             op: Op::Control(Control::SetLeader { new, old }),
         };
         let node = self.node_mut(leader).live.as_mut().expect("a leader is up");
@@ -2688,6 +2689,7 @@ impl Client {
         Request {
             client: WRITER,
             id: RequestId(self.last_id),
+            reply_to: paros_consensus::journal::ClientAddress::default(),
             op,
         }
     }

@@ -361,6 +361,16 @@ impl Recorder {
         });
     }
 
+    /// The network takes the result of request `request` of `client`,
+    /// with its outcome as text, before its bytes leave.
+    pub fn sends_reply(&self, client: u64, request: u64, outcome: String) {
+        self.record(Event::Reply {
+            client,
+            request,
+            outcome,
+        });
+    }
+
     /// The network takes a message that carries a vote, before its bytes
     /// leave.
     pub fn sends_vote(&self, slot: u64, ballot: Ballot, value: u64) {

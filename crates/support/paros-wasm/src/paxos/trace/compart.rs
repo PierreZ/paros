@@ -974,6 +974,7 @@ impl Run {
             let request = Request {
                 client: ClientId(*writer),
                 id: RequestId(1),
+                reply_to: paros_consensus::journal::ClientAddress::default(),
                 op: Op::Write(write_of(&[value])),
             };
             let flushed = self.batcher.push(JournalId::UNSET, request);

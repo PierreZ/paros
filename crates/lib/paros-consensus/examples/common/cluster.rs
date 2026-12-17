@@ -651,6 +651,7 @@ impl Cluster {
         Request {
             client: ClientId(1),
             id: RequestId(self.next_request),
+            reply_to: paros_consensus::journal::ClientAddress::default(),
             op,
         }
     }
