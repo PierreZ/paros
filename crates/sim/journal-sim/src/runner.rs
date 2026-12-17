@@ -242,10 +242,20 @@ impl Recorder {
     }
 
     /// The task booted and read `promise`, `votes` and the `damaged`
-    /// records from its storage.
-    pub fn booted(&self, promise: Ballot, votes: Vec<VoteRecord>, damaged: Vec<DamagedRecord>) {
+    /// records from its storage, and `learned_faulty` learned records whose
+    /// value rotted. A faulty vote and a faulty learned record are each a
+    /// record the core heals from its peers: an acceptor keeps its votes
+    /// only above the floor point, and below it the learned record is the
+    /// copy of the slot on this node.
+    pub fn booted(
+        &self,
+        promise: Ballot,
+        votes: Vec<VoteRecord>,
+        damaged: Vec<DamagedRecord>,
+        learned_faulty: usize,
+    ) {
         moonpool_sim::assert_sometimes!(
-            !damaged.is_empty(),
+            !damaged.is_empty() || learned_faulty > 0,
             "journal-sim: a node boots with a faulty record"
         );
         self.record(Event::Boot {
