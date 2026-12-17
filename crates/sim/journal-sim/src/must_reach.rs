@@ -148,7 +148,7 @@ pub const MUST_REACH: &[Must] = &[
     ),
     mark(
         "paros-journal: a node answers a read not served",
-        "a node with no read basis does not serve a read",
+        "a node whose log no longer holds the records of a read does not serve it",
     ),
     mark(
         "paros-journal: a write is applied across a move",
@@ -194,6 +194,12 @@ pub const MUST_REACH: &[Must] = &[
     mark(
         "paros-journal: a client sends a request again",
         "a client with no reply sends the same request again, to another batcher or node",
+    ),
+    // The leaderless read (Compartmentalized Paxos §3.4): the client is
+    // the reader.
+    mark(
+        "paros-journal: a client reads again at the next node",
+        "a client with no page within a read window reads at the next node",
     ),
     mark(
         "journal: a client's last request is answered from the table",

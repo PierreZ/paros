@@ -131,7 +131,7 @@ majorities).
 | mark | `paros-journal: a node answers a read with records` | a read at its linearizable point returns a page |
 | mark | `paros-journal: a node answers a read truncated` | a read below the first position is refused |
 | mark | `paros-journal: a node answers not leader` | a node that does not lead names the leader it knows |
-| mark | `paros-journal: a node answers a read not served` | a node with no read basis does not serve a read |
+| mark | `paros-journal: a node answers a read not served` | a node whose log no longer holds the records of a read does not serve it |
 | mark | `paros-journal: a write is applied across a move` | a write proposed before a move is acknowledged after it |
 | mark | `paros-journal: a leader proposes a batch` | a leader proposes a batch of requests as one slot (§4.1) |
 | mark | `paros-journal: a node gives a batch back` | a node that does not lead gives a batch back to its sender, with a hint |
@@ -143,6 +143,7 @@ majorities).
 | mark | `paros-journal: a client ignores a stale refusal` | a client follows only the refusal of the node it sent its last copy to |
 | mark | `paros-journal: an unbatcher scatters the results of a slot` | an unbatcher sends each result of a slot to its client (§4.2) |
 | mark | `paros-journal: a client sends a request again` | a client with no reply sends the same request again, to another batcher or node |
+| mark | `paros-journal: a client reads again at the next node` | a client with no page within a read window reads at the next node |
 | mark | `journal: a client's last request is answered from the table` | a copy of a request that ran is answered from the client table, and runs no second time |
 | mark | `batcher: a held batch goes to a new leader` | a batch that a node gave back goes to the next leader |
 | mark | `journal-sim: a write is acknowledged across a move` | a client hears a write acknowledged after a move that ended while it waited |

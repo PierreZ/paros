@@ -1028,7 +1028,7 @@ mod tests {
         assert_eq!(ack.voice, "I still follow ballot 1.0.");
         let pre = node_message(
             &Message::PreRead {
-                reply_to: NodeId(7),
+                reply_to: paros_consensus::membership::ReaderId(7),
                 ctx: 11,
             },
             true,

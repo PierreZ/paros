@@ -1162,9 +1162,7 @@ impl ColocatedNode {
         // A node speaks only in its own name.
         assert!(
             self.pending_messages.iter().all(|(_, m)| match m {
-                Message::Prepare { reply_to, .. }
-                | Message::PreRead { reply_to, .. }
-                | Message::Read { reply_to, .. } => *reply_to == me,
+                Message::Prepare { reply_to, .. } => *reply_to == me,
                 Message::Promise { from, .. }
                 | Message::Accepted { from, .. }
                 | Message::Nack { from, .. }
@@ -1178,10 +1176,21 @@ impl ColocatedNode {
                 | Message::ReadRefused { from, .. } => *from == me,
                 Message::Commit { from, .. } => *from == Party::Node(me),
                 Message::Accept { leader, .. } => *leader == me,
-                // Only a replica of the tier sends its report alone.
-                Message::ChosenWatermark { .. } => false,
+                // Only a replica of the tier sends its report alone, and
+                // only a reader asks for a read.
+                Message::ChosenWatermark { .. }
+                | Message::PreRead { .. }
+                | Message::Read { .. } => false,
             }),
             "a node sends only in its own name"
+        );
+        // A reader's answer goes to the reader, and only there.
+        assert!(
+            self.pending_messages.iter().all(|(audience, m)| {
+                matches!(m, Message::PreReadAck { .. } | Message::ReadRefused { .. })
+                    == matches!(audience, Audience::Reader(_))
+            }),
+            "a node answers a reader in the reader's own name"
         );
         &self.pending_messages
     }

@@ -2949,6 +2949,20 @@ fn route(
             });
             continue;
         }
+        // The deployment map puts each reader beside its host, at the
+        // host's address (`cluster/readers.rs`).
+        if let Some(reader) = audience.reader() {
+            let host = readers::host_of(reader);
+            out.push(Envelope {
+                to: if replicas.contains(&host) {
+                    Party::Replica(host)
+                } else {
+                    Party::Node(host)
+                },
+                msg: Wire::Paxos(msg.clone()),
+            });
+            continue;
+        }
         if let Audience::Node(to) = audience
             && replicas.contains(to)
         {

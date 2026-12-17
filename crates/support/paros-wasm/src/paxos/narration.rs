@@ -436,8 +436,8 @@ fn other_receipt(to: NodeId, message: &Message, before: &NodeSnapshot) -> String
             from.0, point.0, before.floor.0
         ),
         Message::PreRead { reply_to, ctx } => format!(
-            "{node} receives one question from node {} for read #{ctx}: what is the highest slot \
-             you have voted in? An answer writes nothing down and moves no promise.",
+            "{node} receives one question from the reader beside node {} for read #{ctx}: what is \
+             the highest slot you have voted in? An answer writes nothing down and moves no promise.",
             reply_to.0
         ),
         Message::PreReadAck {

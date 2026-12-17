@@ -27,7 +27,7 @@ use paros_consensus::matchmaker::{
     FromMatchmaker, MatchmakerConfig, MemRegistry, ReconfigureReply, ReconfigureRequest,
     ToMatchmaker,
 };
-use paros_consensus::membership::{MatchmakerId, ProxyId, ReplicaId};
+use paros_consensus::membership::{MatchmakerId, ProxyId, ReaderId, ReplicaId};
 use paros_consensus::node::ProposeResult;
 use paros_consensus::quorum_read::{ReadOpen, ReadState};
 use paros_consensus::reader::Reader;
@@ -98,10 +98,10 @@ pub struct Cluster {
     next_request: u64,
     /// The quorum reads each node served: the `read_states` bucket.
     reads: BTreeMap<NodeId, Vec<ReadState>>,
-    /// The client readers, each beside the node whose address it answers
-    /// at: the `PreReadAck`s and `ReadRefused`s to that address go to the
-    /// reader.
-    readers: BTreeMap<NodeId, Reader>,
+    /// The client readers, each beside a node and named after it
+    /// (`ReaderId(node)`): the `PreReadAck`s and `ReadRefused`s to that
+    /// name go to the reader.
+    readers: BTreeMap<ReaderId, Reader>,
     /// The peer messages that reached a running process since the last
     /// [`Cluster::take_delivered`].
     delivered: Delivered,
@@ -245,8 +245,10 @@ impl Cluster {
                     .into_iter()
                     .map(Party::Node)
                     .collect();
-                // A proxy leader has an id of its own, outside the pool.
+                // A proxy leader and a reader have ids of their own,
+                // outside the pool.
                 to.extend(audience.proxy().map(Party::Proxy));
+                to.extend(audience.reader().map(Party::Reader));
                 // A replica is a learner too, outside the pool.
                 if *audience == Audience::Learners {
                     to.extend(self.replicas.keys().copied().map(Party::Node));
@@ -290,11 +292,11 @@ impl Cluster {
     /// replica persists what it learned, then sends (it only asks a node
     /// for the slots it misses), then reports what its walk moved over.
     /// Put what the reader at `id` sends on the wire.
-    fn pump_reader(&mut self, id: NodeId) {
+    fn pump_reader(&mut self, id: ReaderId) {
         let sent = self.readers.get_mut(&id).expect("a reader").take_messages();
         for (to, message) in sent {
             self.wire.push_back(Packet::Peer {
-                from: Party::Node(id),
+                from: Party::Reader(id),
                 to: Party::Node(to),
                 message,
             });
@@ -307,12 +309,13 @@ impl Cluster {
     /// ([`Cluster::take_reads`]). Call [`Cluster::settle`] to run it.
     pub fn read(&mut self, at: NodeId, ctx: u64, row: Option<usize>) -> ReadOpen {
         let basis = self.node(at).read_basis();
-        let reader = self.readers.entry(at).or_insert_with(|| Reader::new(at, 1));
+        let me = ReaderId(at.0);
+        let reader = self.readers.entry(me).or_insert_with(|| Reader::new(me, 1));
         if let Some(basis) = basis {
             reader.learn_basis(basis);
         }
         let opened = reader.read(ctx, at, row);
-        self.pump_reader(at);
+        self.pump_reader(me);
         opened
     }
 
@@ -328,10 +331,16 @@ impl Cluster {
             }
             disk.apply(ready.writes());
             for (audience, message) in ready.messages() {
-                for to in audience.resolve(&pool, id) {
+                let mut to: Vec<Party> = audience
+                    .resolve(&pool, id)
+                    .into_iter()
+                    .map(Party::Node)
+                    .collect();
+                to.extend(audience.reader().map(Party::Reader));
+                for to in to {
                     self.wire.push_back(Packet::Peer {
                         from: Party::Node(id),
-                        to: Party::Node(to),
+                        to,
                         message: message.clone(),
                     });
                 }
@@ -477,6 +486,7 @@ impl Cluster {
         let running = match to {
             Party::Node(id) => self.nodes.contains_key(&id) || self.replicas.contains_key(&id),
             Party::Proxy(id) => self.proxies.contains_key(&id),
+            Party::Reader(id) => self.readers.contains_key(&id),
         };
         if self.trace {
             let fate = match (kept, running) {
@@ -495,13 +505,7 @@ impl Cluster {
             .entry((from, to, message.kind()))
             .or_default() += 1;
         match to {
-            Party::Node(id)
-                if self.readers.contains_key(&id)
-                    && matches!(
-                        message,
-                        Message::PreReadAck { .. } | Message::ReadRefused { .. }
-                    ) =>
-            {
+            Party::Reader(id) => {
                 self.readers.get_mut(&id).expect("checked").step(message);
                 self.pump_reader(id);
             }
@@ -731,11 +735,12 @@ fn trace_request(to: MatchmakerId, request: &ToMatchmaker) {
 }
 
 /// A party as the trace prints it: `3` for a node or a replica, `proxy 1`
-/// for a proxy leader.
+/// for a proxy leader, `reader 3` for the reader beside node 3.
 fn name(party: Party) -> String {
     match party {
         Party::Node(id) => id.to_string(),
         Party::Proxy(id) => format!("proxy {}", id.0),
+        Party::Reader(id) => format!("reader {}", id.0),
     }
 }
 

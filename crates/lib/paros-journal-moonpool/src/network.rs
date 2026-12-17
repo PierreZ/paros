@@ -684,7 +684,7 @@ mod tests {
         Packet::Peer {
             from: NodeId(1),
             message: Message::PreRead {
-                reply_to: NodeId(1),
+                reply_to: paros_consensus::membership::ReaderId(1),
                 ctx,
             },
         }

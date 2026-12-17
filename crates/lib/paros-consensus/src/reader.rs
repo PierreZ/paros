@@ -1,7 +1,7 @@
 //! **The reader** (Compartmentalized Paxos §3.4, §3.6, §4.1): the client
 //! side of a read. It is a sans-IO role like a [`crate::batcher::Batcher`]:
 //! a driver beside the clients holds one, hands it the reads they ask,
-//! routes to it the `PreReadAck`s and `ReadRefused`s that name its address,
+//! routes to it the `PreReadAck`s and `ReadRefused`s that name it,
 //! and sends what [`Reader::take_messages`] returns.
 //!
 //! A **linearizable** read ([`Reader::read`]) goes through two steps:
@@ -40,6 +40,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::contract::limits::{READ_BATCH, READ_TTL_TICKS};
 use crate::contract::message::{Message, ReadAt};
+use crate::membership::ReaderId;
 use crate::quorum_read::{PreReadFold, QuorumReads, ReadBasis, ReadOpen};
 use crate::types::{Ballot, NodeId, Slot};
 
@@ -78,8 +79,8 @@ pub struct ReaderCounters {
 /// The client side of a read: see the module doc.
 #[derive(Clone, Debug)]
 pub struct Reader {
-    /// The address the answers come back to.
-    me: NodeId,
+    /// The reader the answers come back to.
+    me: ReaderId,
     /// A lane flushes once it holds this many reads. At least 1.
     flush_reads: usize,
     /// The basis the reader reads on.
@@ -105,15 +106,15 @@ pub struct Reader {
 }
 
 impl Reader {
-    /// A reader at the address `me` (the answers of acceptors and replicas
-    /// come back to it). Each round of `PreRead`s carries up to
+    /// A reader named `me` (the answers of acceptors and replicas come
+    /// back to it). Each round of `PreRead`s carries up to
     /// `flush_reads` reads.
     ///
     /// # Panics
     ///
     /// If `flush_reads` is 0 or above `READ_BATCH`.
     #[must_use]
-    pub fn new(me: NodeId, flush_reads: usize) -> Self {
+    pub fn new(me: ReaderId, flush_reads: usize) -> Self {
         assert!(flush_reads >= 1, "a read batch holds at least one read");
         assert!(flush_reads <= READ_BATCH, "a read batch fits one Read");
         Self {
@@ -133,9 +134,9 @@ impl Reader {
         }
     }
 
-    /// The reader's address.
+    /// The reader's name.
     #[must_use]
-    pub fn id(&self) -> NodeId {
+    pub fn id(&self) -> ReaderId {
         self.me
     }
 

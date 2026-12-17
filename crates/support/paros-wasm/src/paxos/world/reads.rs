@@ -4,6 +4,7 @@
 //! ([`paros_consensus::reader::Reader`]) beside the node it asks: the
 //! reader asks a row of acceptors, then sends the read to the node.
 
+use paros_consensus::membership::ReaderId;
 use paros_consensus::quorum_read::ReadState;
 use paros_consensus::reader::Reader;
 use paros_consensus::{Message, NodeId, Slot};
@@ -53,7 +54,12 @@ impl World {
             issued,
             served_at: None,
         });
-        let reader = self.readers.entry(id).or_insert_with(|| Reader::new(id, 1));
+        // The reader beside `id` is named after it, and the world routes
+        // its answers to `id`'s address.
+        let reader = self
+            .readers
+            .entry(id)
+            .or_insert_with(|| Reader::new(ReaderId(id.0), 1));
         if let Some(basis) = basis {
             reader.learn_basis(basis);
         }

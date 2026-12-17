@@ -64,7 +64,9 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23 and L28 ar
   judge reads only what the acceptor writes and sends; it does not ask the node why it wrote.
 - **L25. A node takes each operator call once only while it remembers it** (#1731 (a repeated
   Truncate trims an acknowledged block)). The network may repeat a packet, so a node takes only
-  the first copy of a read or an operator call (by sender and call id) and drops the others. It
+  the first copy of an operator call (by sender and call id) and drops the others. The
+  `PreRead`s and `Read`s of a handle's reader are not deduplicated: a repeated one asks again,
+  and a served read whose page was already answered finds no page to answer. It
   remembers a call for `pending_ticks`, as long as it keeps a call that waits, and a restart
   forgets it. A copy that comes after that time is a compare-and-set (a reconfigure on its
   `since`, a step down on its ballot), so it changes nothing that its caller did not ask; but

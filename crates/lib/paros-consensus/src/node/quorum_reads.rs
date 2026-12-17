@@ -13,10 +13,12 @@
 //! [`Replica`]: crate::replica::Replica
 //! [`Ready::read_states`]: crate::Ready::read_states
 
-use super::{ColocatedNode, Message, NodeId, NodeRole, Slot};
+use super::{ColocatedNode, Message, NodeRole, Slot};
 use crate::contract::limits::{READ_BATCH, READ_TTL_TICKS};
+use crate::contract::message::Audience;
 use crate::contract::message::ReadAt;
 use crate::journal::Command;
+use crate::membership::ReaderId;
 use crate::node::{Delegation, ProposeResult};
 
 impl ColocatedNode {
@@ -26,34 +28,30 @@ impl ColocatedNode {
     /// only "I have voted this high", which the durable log already holds.
     /// Answered by every pooled node, member of the reader's configuration
     /// or not (the reader's tally counts only its row; acceptor guards are
-    /// pool-based), to a pooled reader or a replica (#144: a replica reads
-    /// the same way).
+    /// pool-based). The answer goes to the reader's own namespace
+    /// ([`Audience::Reader`]): the driver routes it to the client.
     ///
     /// A rebooted node answers too, before it hears a leadership: the fence of its answer is its durable promise when that is
     /// above its belief (`wire_read_fence`), so the answer ends every read
     /// on a basis below a campaign it promised before the crash
     /// (`specs/tla/reads/`, `reboot_promise_open`).
     #[cfg_attr(feature = "tracing", tracing::instrument(level = "trace", skip_all, fields(node = self.config.id.0, from = reply_to.0, ctx)))]
-    pub(super) fn on_pre_read(&mut self, reply_to: NodeId, ctx: u64) {
-        // Wire hygiene: an ack never answers an arbitrary id.
-        if !self.is_reply_addressable(reply_to) {
-            return;
-        }
+    pub(super) fn on_pre_read(&mut self, reply_to: ReaderId, ctx: u64) {
         // A leader's own vote may be the orphan the reader waits on: the
         // reader cannot fill it, so the leader fills it before it answers.
         // The answer itself stays a pure reply.
         self.fill_to_watermark(self.acceptor.vote_watermark());
         let writes_at_entry = self.pending_writes.len();
         let config_since = self.wire_read_fence();
-        self.send(
-            reply_to,
+        self.pending_messages.push((
+            Audience::Reader(reply_to),
             Message::PreReadAck {
                 from: self.config.id,
                 ctx,
                 watermark: self.acceptor.vote_watermark(),
                 config_since,
             },
-        );
+        ));
         // Negative space: a watermark answer is a pure reply.
         assert!(
             self.pending_writes.len() == writes_at_entry,
@@ -68,10 +66,9 @@ impl ColocatedNode {
     /// until the chosen prefix covers its index. A node with no basis
     /// answers a basis ask with nothing: the reader asks again on its tick.
     #[cfg_attr(feature = "tracing", tracing::instrument(level = "trace", skip_all, fields(node = self.config.id.0, from = reply_to.0)))]
-    pub(super) fn on_read(&mut self, reply_to: NodeId, ctxs: &[u64], at: ReadAt) {
-        // Wire hygiene: an answer never goes to an arbitrary id, and a read
-        // batch is bounded.
-        if !self.is_reply_addressable(reply_to) || ctxs.len() > READ_BATCH {
+    pub(super) fn on_read(&mut self, reply_to: ReaderId, ctxs: &[u64], at: ReadAt) {
+        // Wire hygiene: a read batch is bounded.
+        if ctxs.len() > READ_BATCH {
             return;
         }
         let writes_at_entry = self.pending_writes.len();
@@ -110,8 +107,8 @@ impl ColocatedNode {
                         !ctxs.is_empty(),
                         "read: a replica refuses a read on an older basis"
                     );
-                    self.send(
-                        reply_to,
+                    self.pending_messages.push((
+                        Audience::Reader(reply_to),
                         Message::ReadRefused {
                             from: self.config.id,
                             ctxs: ctxs.to_vec(),
@@ -119,7 +116,7 @@ impl ColocatedNode {
                             since: basis.since,
                             fence: basis.fence,
                         },
-                    );
+                    ));
                 }
             }
         }

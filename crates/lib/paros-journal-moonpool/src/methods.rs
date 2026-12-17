@@ -51,7 +51,7 @@ pub enum Kind {
     CleanUp,
     /// A reconfiguration request to a matchmaker.
     Reconfigure,
-    /// A read of a handle.
+    /// A `PreRead` or a `Read` of the reader of a handle.
     Read,
     /// The answer of a matchmaker.
     MatchmakerAnswer,
@@ -106,8 +106,8 @@ impl Kind {
             Packet::FromMatchmaker(
                 FromMatchmaker::Match(_) | FromMatchmaker::Gc(_) | FromMatchmaker::Reconfigure(_),
             ) => Self::MatchmakerAnswer,
+            Packet::Read { .. } => Self::Read,
             Packet::Call { call, .. } => match call {
-                ClientCall::Read { .. } => Self::Read,
                 ClientCall::Members
                 | ClientCall::Reconfigure { .. }
                 | ClientCall::Retire
@@ -288,11 +288,48 @@ mod tests {
         ClientId, Entry, JournalView, LeaderUuid, Op, Outcome, Request, RequestId, Seq,
     };
     use paros_consensus::membership::{
-        MatchmakerGeneration, MatchmakerId, MatchmakerSet, UnbatcherId,
+        MatchmakerGeneration, MatchmakerId, MatchmakerSet, ReaderId, UnbatcherId,
     };
     use paros_consensus::{Message, NodeId, Slot, Value};
     use paros_journal::config::Address;
     use paros_journal::wire::ClientAnswer;
+
+    /// The packets of a reader: a `PreRead`, a `Read` with its page, and
+    /// an answer of a node.
+    fn reads() -> Vec<Packet> {
+        vec![
+            Packet::Read {
+                reply_to: Address::from("10.0.0.1:6000/client"),
+                message: Message::PreRead {
+                    reply_to: ReaderId(1),
+                    ctx: 4,
+                },
+                pages: Vec::new(),
+            },
+            Packet::Read {
+                reply_to: Address::from("10.0.0.1:6000/client"),
+                message: Message::Read {
+                    reply_to: ReaderId(1),
+                    ctxs: vec![5],
+                    at: paros_consensus::contract::message::ReadAt::Basis,
+                },
+                pages: vec![paros_journal::wire::PageAsk {
+                    ctx: 5,
+                    from: Seq(1),
+                    max: 8,
+                }],
+            },
+            Packet::Peer {
+                from: NodeId(1),
+                message: Message::PreReadAck {
+                    from: NodeId(1),
+                    ctx: 4,
+                    watermark: Some(Slot(3)),
+                    config_since: None,
+                },
+            },
+        ]
+    }
 
     fn packets() -> Vec<Packet> {
         let view = JournalView {
@@ -301,13 +338,6 @@ mod tests {
             first_seq: Seq(1),
         };
         vec![
-            Packet::Peer {
-                from: NodeId(1),
-                message: Message::PreRead {
-                    reply_to: NodeId(1),
-                    ctx: 4,
-                },
-            },
             Packet::Submit(request()),
             Packet::Propose {
                 reply_to: Address::from("10.0.0.1:6000/batcher-0"),
@@ -386,6 +416,9 @@ mod tests {
                 },
             },
         ]
+        .into_iter()
+        .chain(reads())
+        .collect()
     }
 
     /// A write of a client.

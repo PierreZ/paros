@@ -8,7 +8,7 @@ use std::fmt;
 
 use crate::journal::Command;
 use crate::journal::state::JournalState;
-use crate::membership::{AcceptorConfig, ProxyId, ReplicaId};
+use crate::membership::{AcceptorConfig, ProxyId, ReaderId, ReplicaId};
 use crate::types::{Ballot, NodeId, Slot};
 
 /// A **party** to the Phase-2 exchange: the address an `Accept` asks its
@@ -24,6 +24,8 @@ pub enum Party {
     Node(NodeId),
     /// A proxy leader of the deployment.
     Proxy(ProxyId),
+    /// A reader: the client side of a read.
+    Reader(ReaderId),
 }
 
 impl Party {
@@ -33,6 +35,7 @@ impl Party {
         match self {
             Party::Node(node) => Audience::Node(node),
             Party::Proxy(proxy) => Audience::Proxy(proxy),
+            Party::Reader(reader) => Audience::Reader(reader),
         }
     }
 
@@ -41,7 +44,7 @@ impl Party {
     pub fn node(self) -> Option<NodeId> {
         match self {
             Party::Node(node) => Some(node),
-            Party::Proxy(_) => None,
+            Party::Proxy(_) | Party::Reader(_) => None,
         }
     }
 }
@@ -51,6 +54,7 @@ impl fmt::Display for Party {
         match self {
             Party::Node(node) => write!(f, "node:{}", node.0),
             Party::Proxy(proxy) => write!(f, "proxy:{}", proxy.0),
+            Party::Reader(reader) => write!(f, "reader:{}", reader.0),
         }
     }
 }
@@ -83,6 +87,11 @@ pub enum Audience {
     /// resolves the id to a process exactly as it resolves
     /// [`Audience::Learners`] from the pool.
     Proxy(ProxyId),
+    /// One reader, by id: the answers to its `PreRead` and `Read`
+    /// (`PreReadAck`, `ReadRefused`, and the reads a replica surfaces). A
+    /// reader has its own namespace, as a proxy has: the driver resolves it
+    /// to the address of the reader.
+    Reader(ReaderId),
     /// The Phase-2 addressees of `config` in `column`
     /// ([`AcceptorConfig::phase2_addressees`]) — an `Accept`'s fan-out. A
     /// removed node is never contacted for a new ballot's accepts. The
@@ -144,9 +153,13 @@ impl Audience {
 
     fn resolve_excluding(&self, pool: &[NodeId], me: Option<NodeId>) -> Vec<NodeId> {
         let resolved = self.resolve_unfiltered(pool, me);
-        // A proxy audience names no node, and a broadcast never loops back.
+        // A proxy or reader audience names no node, and a broadcast never
+        // loops back.
         if self.proxy().is_some() {
             assert!(resolved.is_empty(), "a proxy audience resolves to no node");
+        }
+        if self.reader().is_some() {
+            assert!(resolved.is_empty(), "a reader audience resolves to no node");
         }
         if let (Some(me), false) = (me, matches!(self, Audience::Node(_))) {
             assert!(
@@ -161,7 +174,7 @@ impl Audience {
     fn resolve_unfiltered(&self, pool: &[NodeId], me: Option<NodeId>) -> Vec<NodeId> {
         match self {
             Audience::Node(to) => vec![*to],
-            Audience::Proxy(_) => Vec::new(),
+            Audience::Proxy(_) | Audience::Reader(_) => Vec::new(),
             Audience::AcceptorsOf { config, column } => config
                 .phase2_addressees(*column)
                 .into_iter()
@@ -176,7 +189,22 @@ impl Audience {
     pub fn proxy(&self) -> Option<ProxyId> {
         match self {
             Audience::Proxy(proxy) => Some(*proxy),
-            Audience::Node(_) | Audience::AcceptorsOf { .. } | Audience::Learners => None,
+            Audience::Node(_)
+            | Audience::Reader(_)
+            | Audience::AcceptorsOf { .. }
+            | Audience::Learners => None,
+        }
+    }
+
+    /// The reader this audience names, if it is a reader audience.
+    #[must_use]
+    pub fn reader(&self) -> Option<ReaderId> {
+        match self {
+            Audience::Reader(reader) => Some(*reader),
+            Audience::Node(_)
+            | Audience::Proxy(_)
+            | Audience::AcceptorsOf { .. }
+            | Audience::Learners => None,
         }
     }
 }
@@ -499,8 +527,8 @@ pub enum Message {
     /// answers over the configuration of its basis, and ends the round if an
     /// answer names a newer ballot.
     PreRead {
-        /// Where the `PreReadAck` is addressed. The reply address alone.
-        reply_to: NodeId,
+        /// The reader the `PreReadAck` is addressed to.
+        reply_to: ReaderId,
         /// The reader's correlation token, echoed by the ack.
         ctx: u64,
     },
@@ -537,8 +565,8 @@ pub enum Message {
     /// [`Message::ReadRefused`] instead, and so does every replica with a
     /// basis to a [`ReadAt::Basis`] ask.
     Read {
-        /// The reader's address.
-        reply_to: NodeId,
+        /// The reader that sent it.
+        reply_to: ReaderId,
         /// The reader's tokens, one for each read of the batch.
         ctxs: Vec<u64>,
         /// What the reader asks.
@@ -640,22 +668,24 @@ impl Message {
     /// The party that sent this message: the `from` of a reply, the
     /// `reply_to` of a request (a `Prepare`, an `Accept` or a `PreRead`
     /// names its sender as the place its answer goes). A delegated `Accept`
-    /// and a proxy's `Commit` name a proxy; every other message names a
-    /// node.
+    /// and a proxy's `Commit` name a proxy, a `PreRead` and a `Read` name a
+    /// reader, and every other message names a node.
     ///
     /// ```
     /// use paros_consensus::contract::Party;
-    /// use paros_consensus::{Message, NodeId};
+    /// use paros_consensus::membership::ReaderId;
+    /// use paros_consensus::Message;
     ///
-    /// let message = Message::PreRead { reply_to: NodeId(1), ctx: 7 };
-    /// assert_eq!(message.sender(), Party::Node(NodeId(1)));
+    /// let message = Message::PreRead { reply_to: ReaderId(1), ctx: 7 };
+    /// assert_eq!(message.sender(), Party::Reader(ReaderId(1)));
     /// ```
     #[must_use]
     pub fn sender(&self) -> Party {
         match self {
-            Message::Prepare { reply_to, .. }
-            | Message::PreRead { reply_to, .. }
-            | Message::Read { reply_to, .. } => Party::Node(*reply_to),
+            Message::Prepare { reply_to, .. } => Party::Node(*reply_to),
+            Message::PreRead { reply_to, .. } | Message::Read { reply_to, .. } => {
+                Party::Reader(*reply_to)
+            }
             Message::Accept { reply_to, .. } => *reply_to,
             Message::Commit { from, .. } => *from,
             Message::Promise { from, .. }
@@ -678,9 +708,10 @@ impl Message {
     /// variant, and the name never changes with the fields.
     ///
     /// ```
-    /// use paros_consensus::{Message, NodeId};
+    /// use paros_consensus::membership::ReaderId;
+    /// use paros_consensus::Message;
     ///
-    /// let message = Message::PreRead { reply_to: NodeId(1), ctx: 7 };
+    /// let message = Message::PreRead { reply_to: ReaderId(1), ctx: 7 };
     /// assert_eq!(message.kind(), "PreRead");
     /// ```
     #[must_use]

@@ -57,7 +57,7 @@ impl Tracer {
         events: &mut Vec<ClusterEvent>,
     ) {
         let (
-            Audience::Node(reader),
+            Audience::Reader(reader),
             Message::PreReadAck {
                 from,
                 ctx,
@@ -68,7 +68,8 @@ impl Tracer {
         else {
             return;
         };
-        let Some(&token) = self.read_rounds.get(&(*reader, *ctx)) else {
+        let host = super::super::readers::host_of(*reader);
+        let Some(&token) = self.read_rounds.get(&(host, *ctx)) else {
             return;
         };
         if self.read_acks.insert((*from, token)) {

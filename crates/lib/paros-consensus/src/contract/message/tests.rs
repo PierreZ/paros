@@ -1,5 +1,5 @@
 use super::{Audience, Party};
-use crate::membership::ProxyId;
+use crate::membership::{ProxyId, ReaderId};
 use crate::types::NodeId;
 
 /// A party writes its namespace before its number. A node and a proxy with
@@ -59,8 +59,9 @@ fn a_message_names_its_variant() {
     assert_eq!(recover.kind(), "Recover");
     assert_eq!(recover.sender(), crate::contract::Party::Node(NodeId(1)));
     let read = Message::PreRead {
-        reply_to: NodeId(1),
+        reply_to: ReaderId(1),
         ctx: 7,
     };
     assert_eq!(read.kind(), "PreRead");
+    assert_eq!(read.sender(), crate::contract::Party::Reader(ReaderId(1)));
 }

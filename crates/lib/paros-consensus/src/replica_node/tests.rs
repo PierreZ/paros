@@ -12,7 +12,7 @@ use crate::journal::state::{JournalState, WriterMode};
 use std::collections::BTreeMap;
 
 use crate::journal::{Command, Control, Entry, LeaderUuid, Seq};
-use crate::membership::{AcceptorConfig, MatchmakerId, ProxyId, QuorumSystem};
+use crate::membership::{AcceptorConfig, MatchmakerId, ProxyId, QuorumSystem, ReaderId};
 use crate::node::ColocatedNode;
 use crate::quorum_read::{ReadBasis, ReadState};
 use crate::replica::LogRead;
@@ -316,7 +316,7 @@ fn a_replica_serves_a_read_once_it_applied_the_index() {
     assert_eq!(
         tier.served[0],
         vec![ReadState {
-            reader: NodeId(0),
+            reader: READER,
             ctx: 7,
             index: Some(Slot(2))
         }]
@@ -498,20 +498,47 @@ fn sent(replica: &mut ReplicaNode) -> Vec<(NodeId, Message)> {
         .collect()
 }
 
-/// Everything one batch of `replica` sends, its reports included, after
-/// it is advanced.
+/// Everything one batch of `replica` sends to nodes, its reports included,
+/// after it is advanced. The batch answers no reader ([`answers`] reads
+/// those).
 fn sent_all(replica: &mut ReplicaNode) -> Vec<(NodeId, Message)> {
+    let (to_nodes, to_readers) = out(replica);
+    assert!(
+        to_readers.is_empty(),
+        "no reader is answered: {to_readers:?}"
+    );
+    to_nodes
+}
+
+/// The answers one batch of `replica` sends to readers, after it is
+/// advanced. The batch sends no node anything but its reports.
+fn answers(replica: &mut ReplicaNode) -> Vec<(ReaderId, Message)> {
+    let (to_nodes, to_readers) = out(replica);
+    assert!(
+        to_nodes
+            .iter()
+            .all(|(_, m)| matches!(m, Message::ChosenWatermark { .. })),
+        "no node is sent anything but a report: {to_nodes:?}"
+    );
+    to_readers
+}
+
+/// One batch of `replica`, after it is advanced: what goes to nodes, and
+/// what goes to readers.
+#[expect(clippy::type_complexity, reason = "a test helper's two lists")]
+fn out(replica: &mut ReplicaNode) -> (Vec<(NodeId, Message)>, Vec<(ReaderId, Message)>) {
     let ready = replica.ready();
-    let out = ready
-        .messages()
-        .iter()
-        .map(|(audience, msg)| match audience {
-            Audience::Node(to) => (*to, msg.clone()),
-            other => panic!("a replica addresses one node at a time, not {other:?}"),
-        })
-        .collect();
+    let mut to_nodes = Vec::new();
+    let mut to_readers = Vec::new();
+    for (audience, msg) in ready.messages() {
+        match audience {
+            Audience::Node(to) => to_nodes.push((*to, msg.clone())),
+            Audience::Reader(to) => to_readers.push((*to, msg.clone())),
+            other => panic!("a replica addresses one node or reader at a time, not {other:?}"),
+        }
+    }
     ready.advance();
-    out
+    (to_nodes, to_readers)
 }
 
 /// The reads one batch of `replica` surfaces, after it is advanced.
@@ -529,10 +556,13 @@ fn addressees(out: &[(NodeId, Message)]) -> Vec<u64> {
     to
 }
 
-/// A `Read` of the reader at node 0.
+/// The reader the tests read as.
+const READER: ReaderId = ReaderId(0);
+
+/// A `Read` of the reader [`READER`].
 fn read(ctxs: &[u64], at: ReadAt) -> Message {
     Message::Read {
-        reply_to: NodeId(0),
+        reply_to: READER,
         ctxs: ctxs.to_vec(),
         at,
     }
@@ -659,7 +689,7 @@ fn a_fresh_replica_names_its_boot_config_and_the_bootstrap_acceptors() {
 #[test]
 fn a_replica_keeps_an_open_read_for_the_read_window() {
     let served = vec![ReadState {
-        reader: NodeId(0),
+        reader: READER,
         ctx: 1,
         index: Some(Slot(0)),
     }];
@@ -827,7 +857,7 @@ fn a_replica_ignores_pre_read_acks_and_oversized_reads() {
     assert_eq!(
         reads(&mut replica),
         vec![ReadState {
-            reader: NodeId(0),
+            reader: READER,
             ctx: 5,
             index: None
         }],
@@ -892,9 +922,9 @@ fn a_matchmaker_replica_gives_the_basis_a_beat_carries() {
         fence: Some(Slot(5)),
     };
     replica.step(read(&[], ReadAt::Basis));
-    assert_eq!(sent(&mut replica), vec![(NodeId(0), refusal(vec![]))]);
+    assert_eq!(answers(&mut replica), vec![(READER, refusal(vec![]))]);
     replica.step(read(&[7, 8], linearizable(Some(Slot(5)), 1)));
-    assert_eq!(sent(&mut replica), vec![(NodeId(0), refusal(vec![7, 8]))]);
+    assert_eq!(answers(&mut replica), vec![(READER, refusal(vec![7, 8]))]);
     assert_eq!(replica.counters().refused_reads, 2);
     replica.step(read(&[9], linearizable(Some(Slot(5)), 2)));
     assert!(sent(&mut replica).is_empty(), "nothing is left");
@@ -956,7 +986,7 @@ fn a_matchmaker_replica_holds_a_read_on_a_newer_basis() {
     assert_eq!(
         reads(&mut replica),
         vec![ReadState {
-            reader: NodeId(0),
+            reader: READER,
             ctx: 7,
             index: None
         }]
