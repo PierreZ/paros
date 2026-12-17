@@ -58,6 +58,18 @@ for dir in "${dirs[@]}"; do
     status=1
     continue
   fi
+  # Every configuration of the folder has its line: a file with no line is
+  # a check that never runs. A `*Trace.cfg` is the trace check of a spec,
+  # which consensus-sim runs (`crates/sim/consensus-sim/tests/traces.rs`).
+  for cfg in "$dir"/*.cfg; do
+    [ -e "$cfg" ] || continue
+    name=$(basename "$cfg" .cfg)
+    case "$name" in *Trace) continue ;; esac
+    if ! grep -qE "^$name[[:space:]]" "$manifest"; then
+      echo "FAIL  $dir/$name.cfg: no line in checks.txt" >&2
+      status=1
+    fi
+  done
   started=$SECONDS
   while read -r name expected where rest; do
     case "$name" in '' | '#'*) continue ;; esac
