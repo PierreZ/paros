@@ -191,9 +191,9 @@ lists two of them under "Protocol invariants to remember".
 - frankenpaxos sends the recovery `Phase2a`s through a proxy leader, and so does paros. One
   round runs colocated: a CTRL repair inside the leader's own chosen prefix, which a proxy
   that holds the leader's watermark would ignore (`node/phase2.rs` module doc).
-- [PMMC §4.1] sends the first unknown slot in `p1a`; paros does the same with `from_slot`, and
-  starts it lower when a faulty or folded hole sits below the chosen prefix
-  (`start_phase1`, Stage 8).
+- [PMMC §4.1] sends the first unknown slot in `p1a`. paros sends its acceptor floor, the floor
+  point of the replicas (Compartmentalized Paxos §3.3): the leader role reads no replica, so it
+  asks every slot that a vote may still hold (`start_phase1`).
 
 ## 10. Pitfalls
 

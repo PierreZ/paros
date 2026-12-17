@@ -61,8 +61,6 @@ Each line names the rule and the mutants it kills.
   vec![]` survived until the stalled-proxy scenario (#341, below).
 - `on_nack`: a Nack at the work in flight deposes it, and a Nack at no work in
   flight leaves the role alone (the four `supersedes` mutants).
-- `learn`: a slot learned chosen leaves the repair probe
-  (`probe_resolved_elsewhere -> ()`).
 - `probe_membership`: a probe is tagged by its own fresh round
   (`MembershipProbe::ballot -> Default`).
 - `Matchmaking::assert_invariants`: the disagreement count equals the extra

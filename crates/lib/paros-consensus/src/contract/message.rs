@@ -358,6 +358,12 @@ pub enum Message {
         /// The contested slot: the `Accept`'s slot, or the `Prepare`'s
         /// `from_slot` when a `Prepare` is refused.
         slot: Slot,
+        /// The sender's acceptor floor: below it every slot is chosen and
+        /// held by `f + 1` learners, a fact at any ballot like a beat's floor
+        /// point. The receiver raises its own acceptor floor to it, so a
+        /// candidate whose floor lags (it missed the beats that carried the
+        /// point) asks its next Phase 1 from a slot its peers can promise.
+        floor: Slot,
     },
 
     // ---- Learning ----

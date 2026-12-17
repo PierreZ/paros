@@ -288,7 +288,7 @@ impl ColocatedNode {
 
         // The campaign asks from the floor point it heard (its acceptor
         // floor): below it every slot is chosen and held by `f + 1`
-        // replicas, and a replica pulls those slots from a peer
+        // replicas (or folded away), and a replica pulls those slots from a peer
         // (`specs/tla/replica-watermark/`, `FromPoints`). At and above it,
         // the leader reads the votes of a Phase 1 quorum and never what its
         // colocated replica learned (Compartmentalized Paxos §3.3: a leader
@@ -701,6 +701,13 @@ impl ColocatedNode {
                         .is_none_or(|chosen| decision.command.as_ref() == Some(chosen)),
                 "a repair decision at a chosen slot proposes the chosen command"
             );
+            // A chosen slot has votes on a quorum, so a promise quorum that
+            // reports no vote there cannot close it: no-vote (Case 2) decides
+            // only slots nobody chose.
+            assert!(
+                decision.command.is_some() || self.replica.chosen_at(&self.learned, slot).is_none(),
+                "a quorum of no vote never resolves a chosen slot"
+            );
             assert!(
                 slot >= self.acceptor.first_slot(),
                 "a repair decision lies above the compaction floor"
@@ -826,13 +833,13 @@ impl ColocatedNode {
             .next_back()
             .copied()
             .max(outcome.highest_reported);
-        // The campaign range can reach below the contiguous prefix (a faulty
-        // chosen slot extends it), so the allocator clamps at the prefix: a
-        // below-prefix report never pulls `next_slot` into chosen territory.
-        // It clamps at the acceptor floor too: below it every slot is chosen
-        // and held by f + 1 learners, no acceptor reports a vote there, and
-        // the leader learns those slots from the learners
-        // (`node/recover.rs`), never by a round.
+        // The allocator clamps at the acceptor floor (the floor point), where
+        // the campaign range starts: below it every slot is chosen and held
+        // by f + 1 learners, no acceptor reports a vote there, and the leader
+        // learns those slots from the learners (`node/recover.rs`), never by
+        // a round. Above it the allocator starts past every reported slot;
+        // a slot this node's replica learned there is recovered at its
+        // chosen command (P2c), so the leader reads no replica here.
         let settled = self.acceptor.first_slot();
         probe!(
             sometimes,
@@ -1134,7 +1141,11 @@ impl ColocatedNode {
 
             // A previous page can decide and compact slots underneath the
             // continuation (especially in a single-node cluster), so each slot
-            // is re-checked at the instant its round starts.
+            // is re-checked at the instant its round starts. The skip of a
+            // slot this node's replica learned is a kept coupling: a move's
+            // bypass recovery starts at the chosen prefix and needs it, and
+            // for an election's recovery it only saves a round that P2c
+            // makes safe.
             if slot < self.acceptor.first_slot() || self.replica.is_chosen(slot) {
                 probe!(
                     reachable,
@@ -1212,7 +1223,7 @@ impl ColocatedNode {
     /// alone: retaining a wire-reported promise would let one garbage Nack pin
     /// every future campaign.
     #[cfg_attr(feature = "tracing", tracing::instrument(level = "trace", skip_all, fields(node = self.config.id.0, from = from.0, round = ballot.round, slot = slot.0)))]
-    pub(super) fn on_nack(&mut self, from: NodeId, ballot: Ballot, slot: Slot) {
+    pub(super) fn on_nack(&mut self, from: NodeId, ballot: Ballot, slot: Slot, floor: Slot) {
         if !self.in_pool(from) {
             return;
         }
@@ -1248,5 +1259,16 @@ impl ColocatedNode {
                 "a Nack at no work in flight leaves the role alone"
             );
         }
+        // The sender's acceptor floor is a floor point it heard: a candidate
+        // that missed the beats which carried it learns it here, and its
+        // next campaign asks from a slot that the peers can promise. Without
+        // it, a below-floor Nack ends each campaign of a lagging candidate,
+        // while its own promise refuses every other leader.
+        probe!(
+            sometimes,
+            floor > self.acceptor.first_slot(),
+            "phase1: a Nack teaches an acceptor floor above this node's"
+        );
+        self.hear_floor_point(from, floor);
     }
 }

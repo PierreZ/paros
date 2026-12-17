@@ -135,6 +135,22 @@ impl ColocatedNode {
             );
             return;
         }
+        if self
+            .proposer
+            .probe()
+            .is_some_and(|probe| probe.blocked().contains(&slot))
+        {
+            // The repair probe of this leadership holds the slot (Case 3):
+            // it keeps asking the members that did not answer, and it
+            // decides the slot, or the repair timeout ends the leadership. A
+            // new round would discard the probe, and a quorum that answers
+            // the next campaign before the straggler blocks the slot again.
+            probe!(
+                reachable,
+                "recover: a Recover at a slot that the repair probe holds waits for the probe"
+            );
+            return;
+        }
         self.recover_by_new_round();
     }
 

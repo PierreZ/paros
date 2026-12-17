@@ -325,6 +325,7 @@ impl ColocatedNode {
                 from: self.config.id,
                 ballot,
                 slot,
+                floor: self.acceptor.first_slot(),
             },
         ));
         assert!(

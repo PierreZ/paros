@@ -59,7 +59,9 @@ leader decides ([PAR §3.4.3], restated in R3):
 - **Case 2, a full Phase-1 quorum of qualifying answers with no `have`.** No value can be chosen
   there below the ballot: decide `Noop` at **that slot only**.
 - **Case 3, neither.** Wait. The slot stays blocked, and the **repair probe** keeps asking the
-  members that did not answer, at the leader's ballot.
+  members that did not answer, at the leader's ballot. A learn of the slot does not free it: the
+  leader role reads no replica. A floor point (or a trim-point jump) above the slot frees it,
+  because `f + 1` replicas then hold the slot.
 
 ```mermaid
 sequenceDiagram

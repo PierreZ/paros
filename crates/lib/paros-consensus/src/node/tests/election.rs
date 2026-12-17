@@ -214,6 +214,7 @@ fn nack_steps_a_candidate_down_instead_of_stalling() {
         from: NodeId(1),
         ballot: camp,
         slot: Slot(0),
+        floor: Slot(0),
     });
     assert_eq!(
         n.role(),
@@ -224,6 +225,40 @@ fn nack_steps_a_candidate_down_instead_of_stalling() {
         n.needs_election_timeout(),
         "and asks for a fresh randomized timeout"
     );
+}
+
+/// A below-floor Nack names the sender's acceptor floor: a candidate whose
+/// floor lags raises its own, and its next campaign asks from there.
+#[test]
+fn a_nack_teaches_a_lagging_candidate_the_acceptor_floor() {
+    let mut n = node(0, &[0, 1, 2]);
+    campaign(&mut n);
+    let _ = drain(&mut n);
+    let camp = n.ballot();
+    n.step(Message::Nack {
+        from: NodeId(1),
+        ballot: camp,
+        slot: Slot(0),
+        floor: Slot(2),
+    });
+    assert_eq!(n.role(), NodeRole::Follower);
+    assert_eq!(n.acceptor().first_slot(), Slot(2), "the floor follows");
+    campaign(&mut n);
+    let q = drain(&mut n);
+    assert!(
+        q.iter()
+            .filter(|(_, m)| matches!(m, Message::Prepare { .. }))
+            .all(|(_, m)| matches!(m, Message::Prepare { from_slot, .. } if *from_slot == Slot(2))),
+        "the next campaign asks from the taught floor: {q:?}"
+    );
+    // A Nack from outside the pool teaches nothing.
+    n.step(Message::Nack {
+        from: NodeId(99),
+        ballot: n.ballot(),
+        slot: Slot(0),
+        floor: Slot(5),
+    });
+    assert_eq!(n.acceptor().first_slot(), Slot(2));
 }
 
 #[test]
@@ -237,6 +272,7 @@ fn a_non_member_nack_cannot_depose_a_campaign() {
         from: NodeId(99),
         ballot: camp,
         slot: Slot(0),
+        floor: Slot(0),
     });
 
     assert_eq!(n.role(), NodeRole::Candidate);

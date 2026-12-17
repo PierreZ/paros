@@ -919,6 +919,7 @@ mod tests {
             from: NodeId(1),
             ballot: ballot(1, 0),
             slot: Slot(4),
+            floor: Slot(0),
         };
         let log = node_message(&nack, true);
         assert_eq!(
