@@ -81,10 +81,9 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23 and L28 ar
   a refusal of a call that took effect. A sender that restarts at the same address draws the
   first id of its calls at random (the journal controller since #1729 (controller across
   restarts), the handle since the fresh review C5 of the stage 1 close-out). A write, a set
-  leader and a truncate are no longer such calls: since #1792 (batchers, unbatchers and replies
-  in paros-journal) they are requests of the client table, which runs each request once and
-  answers every copy, however late, with the outcome of its first run (the judge `once` of
-  journal-sim).
+  leader and a truncate are not such calls: they are requests of the client table, which runs
+  each request once and answers every copy, however late, with the outcome of its first run (the
+  judge `once` of journal-sim).
 - **L26. A matchmaker of an old set may never learn its successor** (found by the quiet-tail
   judge of journal-sim, C1 of the stage 1 close-out, 2026-12-12). **Closed** on 2026-12-14
   (#1769 (the controller runs the handover)): a handover publishes the chosen set to a quorum
@@ -188,3 +187,14 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23 and L28 ar
   - A leader declares at most `OLDER` older prior configurations, each in a shard of its own. A
     leader with more prior configurations leaves the oldest undeclared, and the declared check
     of journal-sim turns the seed red: no seed found one.
+- **L31. The client table never forgets a client** (#1792 (batchers, unbatchers and replies in
+  paros-journal)). Writes, set leaders and truncates are requests of the client table
+  (Compartmentalized Paxos §3.3): the journal state keeps the last request and its outcome for
+  each `ClientId` that ever sent one, as the frankenpaxos replica does, and no rule removes an
+  entry. A handle speaks as one pseudonym for each request it has in flight at one time and uses
+  its pseudonyms again, but each new handle (a restart of its process) draws new ones. So the
+  table grows with the handles that ever ran. It lives in the sealed state of each node store and
+  in each `TrimmedTo`; no frame or storage bound counts it, and a table larger than a frame stops
+  the catch-up of a node that is below the floor. Forgetting a client is a rule that the papers
+  do not give (a late copy of a forgotten client's request would run again), so it needs a
+  model first.

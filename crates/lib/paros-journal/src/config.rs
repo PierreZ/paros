@@ -67,6 +67,11 @@ impl Address {
     }
 }
 
+/// The most bytes of the address that a request names for its reply
+/// ([`Request::reply_to`]). A node drops a batch with a longer one
+/// ([`Tunables::fits_batch`]): the network bounds its frames with it.
+pub const REPLY_ADDRESS_BYTES: usize = 129;
+
 /// One task of a journal: the consensus role that it runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Role {
@@ -205,7 +210,8 @@ impl Tunables {
     }
 
     /// Whether a batch of `requests` is inside the batch limits: one
-    /// request or more, at most [`Tunables::batch_requests`] of them, whose
+    /// request or more, at most [`Tunables::batch_requests`] of them, each
+    /// with a reply address of at most [`REPLY_ADDRESS_BYTES`], whose
     /// writes carry at most one write's worth of records and bytes
     /// together.
     #[must_use]
@@ -214,7 +220,12 @@ impl Tunables {
             Op::Write(entry) => entry.records.as_slice(),
             Op::Control(_) => &[],
         });
-        !requests.is_empty() && requests.len() <= self.batch_requests && self.fits_records(records)
+        !requests.is_empty()
+            && requests.len() <= self.batch_requests
+            && requests
+                .iter()
+                .all(|request| request.reply_to.0.len() <= REPLY_ADDRESS_BYTES)
+            && self.fits_records(records)
     }
 }
 

@@ -199,6 +199,11 @@ impl ColocatedNode {
     /// format marker does not record the count, so a store that encodes
     /// its configuration gives it back as zero: a driver that boots from
     /// such a store sets the count of its deployment at each boot.
+    ///
+    /// # Panics
+    ///
+    /// If an invariant of the node breaks ([`Self::new`] checked them all,
+    /// and the count is no part of one): a programmer error.
     #[must_use]
     pub fn with_unbatcher_count(mut self, count: usize) -> Self {
         self.config.unbatcher_count = count;

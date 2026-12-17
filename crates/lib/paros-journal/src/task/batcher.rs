@@ -104,10 +104,14 @@ struct Lane<'a> {
 /// Where a request of a batcher is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Place {
-    /// In the lane, or in a batch that a node gave back: it goes out at the
-    /// next beat at the latest.
-    Held,
-    /// Sent to `node` at `at`.
+    /// In the lane, or in a batch that a node gave back, since the batcher
+    /// took the request or the refusal: it goes out at the next beat at the
+    /// latest.
+    Held { since: Duration },
+    /// Sent to `node`. `at` is when the batcher took the request (or the
+    /// refusal that sent it again), not when the lane went out: a handle
+    /// counts its resend period from its own send, so the next copy of a
+    /// handle that heard nothing is one resend period after `at`.
     Sent { node: NodeId, at: Duration },
 }
 
@@ -137,7 +141,7 @@ impl<'a> Lane<'a> {
                     return;
                 }
                 self.requests
-                    .insert((request.client, request.id), Place::Held);
+                    .insert((request.client, request.id), Place::Held { since: now });
                 let batches = self.batcher.push(self.config.journal, request);
                 self.send(network, batches, now).await;
             }
@@ -145,7 +149,7 @@ impl<'a> Lane<'a> {
                 from,
                 hint,
                 requests,
-            } => self.given_back(from, hint, requests),
+            } => self.given_back(from, hint, requests, now),
             // Only requests and refused batches come to a batcher; anything
             // else is not for it.
             _ => {}
@@ -161,7 +165,7 @@ impl<'a> Lane<'a> {
     fn copy_goes(&mut self, request: &Request, now: Duration) -> bool {
         match self.requests.get(&(request.client, request.id)) {
             None => true,
-            Some(Place::Held) => {
+            Some(Place::Held { .. }) => {
                 probe!(reachable, "paros-journal: a batcher drops a repeated copy");
                 false
             }
@@ -189,7 +193,13 @@ impl<'a> Lane<'a> {
     /// repeated, or that answers a copy the batcher already sent elsewhere,
     /// holds nothing. When `from` is the node the batcher believes leads,
     /// it moves to the node of the hint, or to the next node.
-    fn given_back(&mut self, from: NodeId, hint: Option<NodeId>, requests: Vec<Request>) {
+    fn given_back(
+        &mut self,
+        from: NodeId,
+        hint: Option<NodeId>,
+        requests: Vec<Request>,
+        now: Duration,
+    ) {
         let requests: Vec<Request> = requests
             .into_iter()
             .filter(|request| {
@@ -208,7 +218,7 @@ impl<'a> Lane<'a> {
         }
         for request in &requests {
             self.requests
-                .insert((request.client, request.id), Place::Held);
+                .insert((request.client, request.id), Place::Held { since: now });
         }
         self.batcher.not_leader(Batch {
             journal: self.config.journal,
@@ -234,14 +244,16 @@ impl<'a> Lane<'a> {
     async fn beat<N: Network>(&mut self, network: &N, now: Duration) {
         let keep = self.config.tunables.call_timeout;
         self.requests.retain(|_, place| match place {
-            Place::Held => true,
+            Place::Held { .. } => true,
             Place::Sent { at, .. } => now.saturating_sub(*at) <= keep,
         });
         let mut batches = self.batcher.tick();
         batches.extend(self.batcher.leader_changed());
         self.send(network, batches, now).await;
         assert!(
-            self.requests.values().all(|place| *place != Place::Held),
+            self.requests
+                .values()
+                .all(|place| matches!(place, Place::Sent { .. })),
             "a beat sends every request that the batcher holds"
         );
     }
@@ -255,11 +267,16 @@ impl<'a> Lane<'a> {
         for batch in batches {
             probe!(reachable, "paros-journal: a batcher sends a batch");
             for request in &batch.requests {
+                let key = (request.client, request.id);
+                let at = match self.requests.get(&key) {
+                    Some(Place::Held { since }) => *since,
+                    _ => now,
+                };
                 self.requests.insert(
-                    (request.client, request.id),
+                    key,
                     Place::Sent {
                         node: self.leader,
-                        at: now,
+                        at,
                     },
                 );
             }
@@ -407,9 +424,11 @@ mod tests {
         now(lane.beat(&network, BEAT * 2));
         assert_eq!(network.take(), []);
         assert_eq!(lane.leader, NodeId(1));
-        // The handle heard nothing for a resend period: node 1 may be down.
-        now(lane.take(&network, Packet::Submit(request(1)), BEAT + resend));
-        now(lane.beat(&network, BEAT * 2 + resend));
+        // The handle heard nothing for a resend period after its own send:
+        // node 1 may be down. The lane went out one beat after the
+        // request came, and the copy still goes.
+        now(lane.take(&network, Packet::Submit(request(1)), resend));
+        now(lane.beat(&network, BEAT + resend));
         assert_eq!(network.take(), [("node-2".to_owned(), 1)]);
     }
 }

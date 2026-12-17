@@ -15,27 +15,31 @@
 //!   `Limits::promise_page` and [`CATCHUP_BATCH`] entries, and at most one
 //!   write's worth of bytes (`JournalConfig::core_limits`); a registry page
 //!   carries at most `Limits::registry_page` configurations of the pool;
-//! - an address is at most [`ADDRESS_BYTES`] bytes.
+//! - an address is at most [`ADDRESS_BYTES`] bytes, and the reply address
+//!   of a request at most `REPLY_ADDRESS_BYTES` (the node drops a batch
+//!   with a longer one).
 //!
 //! [`frame_bytes`] adds these up with the largest size that postcard and
 //! protobuf give each field, so it bounds every packet that these limits
 //! bound. [`crate::JournalRpc::network`] refuses a journal whose bound is
 //! above the frame of the runtime.
 //!
-//! Two kinds of packet carry data that the core does not page yet: the
+//! Three kinds of packet carry data that the core does not page yet: the
+//! client table of the journal state that `TrimmedTo` carries (one entry
+//! for each client that ever sent a request, L31), the
 //! registry that a handover of the matchmakers hands over
 //! (`ReconfigureOutcome::Stopped`, `ReconfigurePurpose::Bootstrap`), and
 //! the earlier configurations of the leader feedback
 //! (`LeaderFeedback::prior`). Both hold the registrations above the
 //! garbage-collection watermark, so only the garbage collection bounds
-//! them (L21 of `docs/design/known-limits.md`). A packet
+//! the last two (L21 of `docs/design/known-limits.md`). A packet
 //! larger than the frame of the runtime is refused with
 //! [`crate::PacketTooLarge`], never sent to be lost.
 
 use moonpool_rpc::RpcConfig;
 use moonpool_rpc::protocol::request_envelope_len;
 use paros_consensus::contract::limits::CATCHUP_BATCH;
-use paros_journal::config::JournalConfig;
+use paros_journal::config::{JournalConfig, REPLY_ADDRESS_BYTES};
 
 /// The most bytes of the socket part of an address, `ip:port`. The
 /// longest text of a socket is an IPv6 address with a scope id and a port
@@ -64,7 +68,10 @@ const ENTRY_FIXED: usize = 4 * VARINT + UUID + 3 * VARINT;
 /// The most bytes of the client fields of one request: its client, its
 /// request id, and the address that its client listens at, with its
 /// length.
-const REQUEST_FIXED: usize = 3 * VARINT + ADDRESS_BYTES;
+const REQUEST_FIXED: usize = 3 * VARINT + REPLY_ADDRESS_BYTES;
+
+// A handle's own address is a reply address that a node takes.
+const _: () = assert!(ADDRESS_BYTES <= REPLY_ADDRESS_BYTES);
 
 /// The most bytes of the fixed fields of a configuration (an acceptor
 /// configuration or a matchmaker set): its tags, its generation, its
@@ -243,7 +250,7 @@ mod tests {
         let request = |records| Request {
             client: ClientId(u64::MAX),
             id: RequestId(u64::MAX),
-            reply_to: ClientAddress(vec![b'a'; ADDRESS_BYTES]),
+            reply_to: ClientAddress(vec![b'a'; REPLY_ADDRESS_BYTES]),
             op: Op::Write(Entry {
                 leader: LeaderUuid(u128::MAX),
                 seq: Seq(u64::MAX),

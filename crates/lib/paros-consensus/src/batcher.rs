@@ -14,7 +14,8 @@
 //!   requests, when the next request would pass the leader's limits, or at
 //!   a driver-delivered [`Batcher::tick`] (the core has no timer). Lanes
 //!   never mix journals: a [`Batch`] names one journal. A request over the
-//!   limits by itself goes alone, and the leader refuses it at the edge.
+//!   limits by itself goes alone, and the driver of the leader refuses
+//!   or drops it at the edge.
 //! - **Re-send to a new leader** (frankenpaxos `Batcher`): a batch that a
 //!   node refused because it does not lead is held
 //!   ([`Batcher::not_leader`]), and goes out again once the driver learns

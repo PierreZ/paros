@@ -1072,10 +1072,11 @@ mod tests {
 
     use paros_consensus::Value;
     use paros_consensus::contract::MemStorage;
-    use paros_consensus::journal::{Entry, JournalId, LeaderUuid, Seq};
+    use paros_consensus::journal::{ClientAddress, Entry, JournalId, LeaderUuid, Seq};
     use paros_consensus::membership::{MatchmakerGeneration, MatchmakerId, MatchmakerSet};
 
     use super::*;
+    use crate::config::REPLY_ADDRESS_BYTES;
 
     /// A node storage: its writes are the writes of the core.
     struct NodeDisk(Option<MemStorage>);
@@ -1316,6 +1317,11 @@ mod tests {
         );
         assert!(!given_back(vec![write(vec![]); 3]), "one request too many");
         assert!(!given_back(vec![]), "no request");
+        let mut far = write(vec![record(0)]);
+        far.reply_to = ClientAddress(vec![b'a'; REPLY_ADDRESS_BYTES + 1]);
+        assert!(!given_back(vec![far.clone()]), "a reply address too long");
+        far.reply_to.0.pop();
+        assert!(given_back(vec![far]), "the longest reply address");
         // A batch inside the limits is proposed: this node does not lead,
         // so it gives the batch back.
         assert!(given_back(vec![
