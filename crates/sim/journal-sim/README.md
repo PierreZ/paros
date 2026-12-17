@@ -2,7 +2,7 @@
 
 The simulation of one paros journal under moonpool-sim: clients make the
 four calls, an operator and journal controllers change the nodes and the
-matchmakers, faults stay on while they run, and six judges read one event
+matchmakers, faults stay on while they run, and seven judges read one event
 stream. `AGENTS.md` is the map of the code.
 
 ## The judges
@@ -138,6 +138,9 @@ majorities).
 | mark | `paros-journal: a batcher sends a batch` | a batcher sends a lane to the node it believes leads (§4.1) |
 | mark | `paros-journal: a batcher moves to the hinted leader` | a batcher follows the hint of a node that does not lead |
 | mark | `paros-journal: a batcher moves on after a client re-sent` | a batcher leaves a silent leader once a client sends a request again |
+| mark | `paros-journal: a batcher drops a repeated copy` | a batcher sends a repeated copy of a request no second time |
+| mark | `paros-journal: a batcher ignores a stale refusal` | a batcher holds no batch again for a repeated or late refusal |
+| mark | `paros-journal: a client ignores a stale refusal` | a client follows only the refusal of the node it sent its last copy to |
 | mark | `paros-journal: an unbatcher scatters the results of a slot` | an unbatcher sends each result of a slot to its client (§4.2) |
 | mark | `paros-journal: a client sends a request again` | a client with no reply sends the same request again, to another batcher or node |
 | mark | `journal: a client's last request is answered from the table` | a copy of a request that ran is answered from the client table, and runs no second time |

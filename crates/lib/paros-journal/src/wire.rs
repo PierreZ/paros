@@ -99,6 +99,10 @@ pub enum Packet {
     /// A node that does not lead gives a batch back, with the leader it
     /// believes in.
     NotLeader {
+        /// The node that gives the batch back: a sender counts a refusal
+        /// only from the node it sent the batch to, as the network may
+        /// repeat a packet or bring it late.
+        from: NodeId,
         /// The node it believes leads.
         hint: Option<NodeId>,
         /// The requests of the batch, as they came.

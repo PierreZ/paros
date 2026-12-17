@@ -1,14 +1,24 @@
 //! The handle: the four calls of a journal, as a program makes them.
 //!
-//! A handle sends each call to a node of the journal and waits for the
-//! answer. It finds the node that leads by itself: a node that does not
-//! lead answers [`ClientAnswer::NotLeader`] with a hint, and nothing was
-//! proposed, so the handle asks the hinted node. A call that gets no
-//! answer within [`Tunables::call_timeout`](crate::config::Tunables::call_timeout)
-//! is [`CallError::Unknown`]: it may be applied later, or never. The handle
-//! never sends a call again after it left for a node that may apply it: the
-//! program decides that, and a write sent again under the same position is
-//! answered as a duplicate by the journal.
+//! A write, a set leader and a truncate are **requests** of the client
+//! table (Compartmentalized Paxos §3.3). The handle speaks as a pseudonym,
+//! a client id drawn at random with one request in flight and ids that
+//! count up, like a frankenpaxos client. It sends each request to a batcher
+//! drawn at random (§4.1), or, with no batcher, to the node that leads as
+//! far as it knows: a node that does not lead gives the request back with
+//! a hint. The result comes from the leader or an unbatcher (§4.2). With no
+//! result within [`Tunables::resend`](crate::config::Tunables::resend), the
+//! handle sends the same request again (the same client and id) to another
+//! batcher or the next node: the client table runs it once, and answers
+//! each copy with the outcome of the first run. With no result within
+//! [`Tunables::call_timeout`](crate::config::Tunables::call_timeout), the
+//! request is [`CallError::Unknown`]: it may be applied later, or never.
+//!
+//! A read and the calls of an operator go to one node at a time and wait
+//! for its answer. A node that does not lead answers
+//! [`ClientAnswer::NotLeader`] with a hint, and the handle asks the hinted
+//! node. Such a call that gets no answer in time is
+//! [`CallError::Unknown`], and the handle never sends it again.
 //!
 //! A handle has its own address. Its answers come through a [`Receiver`],
 //! which the program runs beside its calls.
@@ -137,9 +147,9 @@ struct Inner<N, C> {
 enum Heard {
     /// The outcome of the request, from the slot that ran it first.
     Reply(Outcome),
-    /// The node that the handle proposed the request to does not lead,
-    /// and names the node that it believes leads.
-    NotLeader(Option<NodeId>),
+    /// The node `from` does not lead, and names the node `hint` that it
+    /// believes leads.
+    NotLeader { from: NodeId, hint: Option<NodeId> },
 }
 
 /// One client of the client table (Compartmentalized Paxos §3.3) that a
@@ -545,8 +555,20 @@ impl<N: Network, C: Clock> Handle<N, C> {
                     .send(&batchers[index], Packet::Submit(request.clone()))
                     .await;
             }
-            let wait = tunables.resend.min(left);
-            match first(mailbox.take(), inner.clock.sleep(wait)).await {
+            let until = inner.clock.now() + tunables.resend.min(left);
+            let heard = loop {
+                let wait = until.saturating_sub(inner.clock.now());
+                match first(mailbox.take(), inner.clock.sleep(wait)).await {
+                    // A refusal that a node other than the target sent: a
+                    // copy that the network repeated or brought late. The
+                    // target may still take this copy.
+                    First::Left(Heard::NotLeader { from, .. }) if from != target => {
+                        probe!(reachable, "paros-journal: a client ignores a stale refusal");
+                    }
+                    heard => break heard,
+                }
+            };
+            match heard {
                 First::Left(Heard::Reply(outcome)) => {
                     mark_outcome(&outcome);
                     if inner.config.batchers.is_empty() {
@@ -556,7 +578,7 @@ impl<N: Network, C: Clock> Handle<N, C> {
                     }
                     return Ok(outcome);
                 }
-                First::Left(Heard::NotLeader(hint)) => {
+                First::Left(Heard::NotLeader { hint, .. }) => {
                     match hint {
                         Some(hint) if hint != target => target = hint,
                         _ => target = after(&nodes, target),
@@ -894,14 +916,20 @@ impl<N, C> Inner<N, C> {
             }
             Packet::Reply(reply) => {
                 if let Some(mailbox) = self.requests().get(&(reply.client, reply.id)) {
-                    mailbox.put(Heard::Reply(reply.outcome));
+                    // A reply ends the request: it goes in front of a
+                    // refusal that still waits there.
+                    mailbox.put_over(Heard::Reply(reply.outcome));
                 }
             }
-            Packet::NotLeader { hint, requests } => {
+            Packet::NotLeader {
+                from,
+                hint,
+                requests,
+            } => {
                 let waiting = self.requests();
                 for request in requests {
                     if let Some(mailbox) = waiting.get(&(request.client, request.id)) {
-                        mailbox.put(Heard::NotLeader(hint));
+                        mailbox.put(Heard::NotLeader { from, hint });
                     }
                 }
             }
@@ -1450,6 +1478,7 @@ mod tests {
             0,
             Box::new(|to, packet| match (to.0.as_str(), packet) {
                 ("node-1", Packet::Propose { requests, .. }) => Some(Packet::NotLeader {
+                    from: NodeId(1),
                     hint: Some(NodeId(3)),
                     requests: requests.clone(),
                 }),
@@ -1476,6 +1505,29 @@ mod tests {
         assert_eq!(to, ["node-1", "node-3"]);
         // The next request asks node 3 first.
         assert_eq!(handle.inner.first(), Some(NodeId(3)));
+        close(&handle);
+    }
+
+    #[test]
+    fn a_refusal_from_another_node_than_the_target_is_ignored() {
+        let handle = path(
+            0,
+            Box::new(|to, packet| match (to.0.as_str(), packet) {
+                // Node 1 is down, and a late refusal of node 2 comes back.
+                ("node-1", Packet::Propose { requests, .. }) => Some(Packet::NotLeader {
+                    from: NodeId(2),
+                    hint: Some(NodeId(3)),
+                    requests: requests.clone(),
+                }),
+                _ => None,
+            }),
+        );
+        let answer = poll_once(handle.set_leader(LeaderUuid(2), None));
+        assert!(matches!(answer, Poll::Ready(Err(_))), "{answer:?}");
+        let to: Vec<String> = trail(&handle).into_iter().map(|(to, _)| to).collect();
+        // The refusal does not send the request to node 3 at once: each
+        // copy waits a resend period, then goes to the next node.
+        assert_eq!(&to[..3], ["node-1", "node-2", "node-3"]);
         close(&handle);
     }
 

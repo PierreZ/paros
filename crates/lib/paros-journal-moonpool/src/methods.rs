@@ -314,6 +314,7 @@ mod tests {
                 requests: vec![request(), request()],
             },
             Packet::NotLeader {
+                from: NodeId(1),
                 hint: Some(NodeId(2)),
                 requests: vec![request()],
             },

@@ -357,6 +357,7 @@ mod tests {
                 requests: batch(tunables, write.clone()),
             },
             Packet::NotLeader {
+                from: NodeId(u64::MAX),
                 hint: Some(NodeId(u64::MAX)),
                 requests: batch(tunables, write.clone()),
             },

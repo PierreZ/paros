@@ -735,7 +735,11 @@ where
             }
             ProposeResult::NotLeader(hint) => {
                 probe!(reachable, "paros-journal: a node gives a batch back");
-                let packet = Packet::NotLeader { hint, requests };
+                let packet = Packet::NotLeader {
+                    from: self.id,
+                    hint,
+                    requests,
+                };
                 let _ = self.network.send(&reply_to, packet).await;
             }
         }

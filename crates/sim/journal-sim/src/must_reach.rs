@@ -176,6 +176,18 @@ pub const MUST_REACH: &[Must] = &[
         "a batcher leaves a silent leader once a client sends a request again",
     ),
     mark(
+        "paros-journal: a batcher drops a repeated copy",
+        "a batcher sends a repeated copy of a request no second time",
+    ),
+    mark(
+        "paros-journal: a batcher ignores a stale refusal",
+        "a batcher holds no batch again for a repeated or late refusal",
+    ),
+    mark(
+        "paros-journal: a client ignores a stale refusal",
+        "a client follows only the refusal of the node it sent its last copy to",
+    ),
+    mark(
         "paros-journal: an unbatcher scatters the results of a slot",
         "an unbatcher sends each result of a slot to its client (§4.2)",
     ),
