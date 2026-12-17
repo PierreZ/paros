@@ -1356,9 +1356,9 @@ impl Operator<'_> {
     /// did not refuse on damage. A wiped node never runs again under its
     /// id, and an operator knows that its machine lost its disk. A node
     /// that one matchmaker holds retired is no spare (#1711): a move that
-    /// names it can become effective at the other matchmakers, and a
-    /// handover then unions the record into every matchmaker, which then
-    /// refuses every campaign on that configuration.
+    /// names it can become effective only at the other matchmakers, so
+    /// every campaign on that configuration counts on one matchmaker fewer
+    /// until a handover drops the record.
     fn free(&self, members: &[TaskId], pool: &[TaskId]) -> Vec<TaskId> {
         let mut retired = self.system.retired(self.ctx);
         retired.extend(self.held_retired());

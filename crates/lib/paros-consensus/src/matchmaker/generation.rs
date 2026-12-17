@@ -566,9 +566,12 @@ impl Matchmaker {
         let held = &mut self.hard_state.journal;
         let local = held.gc_watermark;
         let watermark = reconstructed.gc_watermark.max(local);
-        // The retired nodes cross it as a union (#1002 (retire fence
-        // gaps)): a retirement is final.
-        held.retired.extend(reconstructed.retired.iter().copied());
+        // The retired nodes are the reconstructed ones, in place of this
+        // member's own (#1002 (retire fence gaps)): a completed retirement
+        // is in every frozen report, so the reconstruction holds it, and a
+        // record of a check that did not complete stays behind
+        // (`specs/tla/handover-scalars/`, `named_keep`).
+        held.retired.clone_from(&reconstructed.retired);
         // The member's own records are dropped: the registry is replaced
         // whole by the reconstructed history at or above the higher floor.
         let registrations: BTreeMap<Ballot, Registration> = reconstructed

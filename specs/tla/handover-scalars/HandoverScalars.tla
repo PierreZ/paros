@@ -17,34 +17,49 @@
 (* and reports its scalars (`Stopped`); a frozen member answers no check   *)
 (* and takes no registration of its generation (`generation_refusal`).    *)
 (* The successor state is built from a majority of reports (`close_stop`): *)
-(* the union of the retired nodes and the maximum floor. A member of M1   *)
-(* activates with the state merged into its own (the union of the retired *)
-(* nodes in the activation).                                               *)
+(* the retired nodes that EVERY report holds and the maximum floor. A     *)
+(* member of M1 activates with the retired nodes of the successor state    *)
+(* in place of its own.                                                    *)
+(*                                                                         *)
+(* A check agrees at m only when m holds no registration at or above the   *)
+(* check's floor that names the node, and m refuses a registration naming *)
+(* a node it holds retired. So a check that did not complete can leave the *)
+(* node retired at some matchmakers while a majority registers a           *)
+(* configuration that names it. A union of the reports then carries the   *)
+(* node retired into M1 next to that configuration: M1 refuses every       *)
+(* registration of the configuration in force, and no candidate can run   *)
+(* (`NoRetiredNamed`).                                                     *)
 (*                                                                         *)
 (* Constants (the first value is the code; each other is a control):      *)
 (*   Ask        "all": a check completes when every matchmaker of its      *)
 (*              generation agreed. "quorum": a majority is enough.         *)
 (*   Frozen     FALSE: a frozen member answers no check. TRUE: it answers  *)
 (*              and records, after its report left.                        *)
-(*   Close      "merge": the retired nodes of every report of the stop     *)
-(*              quorum. "one": the retired nodes of one report.            *)
+(*   Close      "meet": the retired nodes that every report of the stop    *)
+(*              quorum holds. "merge": those of any report. "one": those   *)
+(*              of one report.                                             *)
+(*   Own        "drop": an activating member takes the retired nodes of    *)
+(*              the successor state. "keep": it adds its own to them.      *)
 (*   Nodes      the nodes that retire.                                     *)
 (*   NB         the ballots of registrations.                              *)
+(*   Names      the ballots whose configuration names every node of Nodes. *)
+(*   Floor      the floor of every retirement check.                       *)
 (*                                                                         *)
-(* Not in the model: the registrations that block a retirement (a check    *)
-(* agrees only when no registration at or above its floor names the node; *)
-(* `retire-fence/` checks that rule), Phase 1, the decree that chooses the *)
+(* Not in the model: Phase 1, the decree that chooses the                  *)
 (* successor (one choice, in one step), lost matchmaker state, more than   *)
 (* one handover (`generations/` chains them for the floor and the          *)
 (* registrations). A matchmaker serves one journal.                        *)
 (***************************************************************************)
 EXTENDS Naturals, FiniteSets
 
-CONSTANTS M0, M1, Nodes, NB, Ask, Frozen, Close
+CONSTANTS M0, M1, Nodes, NB, Ask, Frozen, Close, Own, Names, Floor
 
 ASSUME Ask \in {"all", "quorum"}
 ASSUME Frozen \in BOOLEAN
-ASSUME Close \in {"merge", "one"}
+ASSUME Close \in {"meet", "merge", "one"}
+ASSUME Own \in {"drop", "keep"}
+ASSUME Names \subseteq 1..NB
+ASSUME Floor \in Nat
 
 Pool    == M0 \cup M1
 Gens    == {0, 1}
@@ -95,10 +110,15 @@ Answers(m, g) ==
 -----------------------------------------------------------------------------
 (* The node *)
 
-\* A retirement check of the node reaches m (`answer_probe`, `retire`): m
-\* records the node as retired and agrees.
+\* m holds a registration at or above the check floor that names a node.
+NamedAt(m) == \E r \in regs[m] : r \in Names /\ r >= Floor
+
+\* A retirement check of the node reaches m (`answer_probe`, `retire`): no
+\* registration of m at or above the floor names the node, so m records the
+\* node as retired and agrees.
 RetireAt(n, g, m) ==
   /\ Answers(m, g)
+  /\ ~ NamedAt(m)
   /\ rec' = [rec EXCEPT ![m] = @ \cup {n}]
   /\ agreed' = [agreed EXCEPT ![<<n, g>>] = @ \cup {m}]
   /\ UNCHANGED <<gen, phase, wm, regs, done, matched, reports, chosen>>
@@ -114,10 +134,12 @@ Complete(k) ==
 -----------------------------------------------------------------------------
 (* Registrations and the GC floor *)
 
-\* m serving g takes the registration of b.
+\* m serving g takes the registration of b, unless b names a node that m
+\* holds retired (`MatchRefusal::Retired`).
 Register(b, g, m) ==
   /\ Serves(m, g)
   /\ b >= wm[m]
+  /\ ~ (b \in Names /\ rec[m] \cap Nodes # {})
   /\ regs' = [regs EXCEPT ![m] = @ \cup {b}]
   /\ UNCHANGED <<gen, phase, rec, wm, agreed, done, matched, reports, chosen>>
 
@@ -152,18 +174,21 @@ CloseStop(Q) ==
          one == CHOOSE r \in R : TRUE
          f  == Max({r[3] : r \in R})
          carried == {b \in UNION {r[4] : r \in R} : b >= f}
-         recs == IF Close = "merge" THEN UNION {r[2] : r \in R} ELSE one[2]
+         recs == CASE Close = "meet"  -> {n \in Nodes : \A r \in R : n \in r[2]}
+                   [] Close = "merge" -> UNION {r[2] : r \in R}
+                   [] Close = "one"   -> one[2]
      IN  chosen' = [rec |-> recs, wm |-> f, regs |-> carried]
   /\ UNCHANGED <<gen, phase, rec, wm, regs, agreed, done, matched, reports>>
 
-\* A member of M1 activates generation 1 with the successor state, merged
-\* into what it holds.
+\* A member of M1 activates generation 1 with the successor state: the
+\* registrations and the floor merged into what it holds, the retired nodes
+\* of the successor state in place of its own (the control keeps its own).
 Activate(m) ==
   /\ chosen # None
   /\ m \in M1 /\ gen[m] = 0
   /\ gen' = [gen EXCEPT ![m] = 1]
   /\ phase' = [phase EXCEPT ![m] = "active"]
-  /\ rec' = [rec EXCEPT ![m] = @ \cup chosen.rec]
+  /\ rec' = [rec EXCEPT ![m] = IF Own = "drop" THEN chosen.rec ELSE @ \cup chosen.rec]
   /\ wm' = [wm EXCEPT ![m] = Up(@, chosen.wm)]
   /\ regs' = [regs EXCEPT ![m] = {b \in chosen.regs : b >= Up(wm[m], chosen.wm)}]
   /\ UNCHANGED <<agreed, done, matched, reports, chosen>>
@@ -218,11 +243,30 @@ ActiveInSet == \A m \in Pool : phase[m] = "active" => m \in Set(gen[m])
 \* The successor state is chosen once.
 ChosenOnce == [][chosen # None => chosen' = chosen]_vars
 
+\* A configuration that a majority of M0 registered at or above the check
+\* floor names the node (every ballot of `Names` at or above `Floor` is such
+\* a configuration; a check agrees only when none is retained, so the
+\* invariant asks no more than the code's contract): no member that serves M1 holds the node retired.
+\* Else M1 refuses every registration of that configuration, and a check
+\* that names the node never completes, so no candidate can run again.
+NoRetiredNamed ==
+  \A b \in Names :
+    b >= Floor /\ <<b, 0>> \in matched =>
+      \A m \in Pool : Serves(m, 1) => rec[m] \cap Nodes = {}
+
 \* Reachability controls: TLC must find a state for each.
 \* A retirement completes at generation 0 and every member of M1 is active.
 NoRetireCarried ==
   ~ (/\ \E k \in done : k[2] = 0
      /\ \A m \in M1 : gen[m] = 1)
+\* A retirement completes at generation 0, every member of M1 is active, and
+\* a member of M1 holds a registration below the check floor that names
+\* the node: `RetireCarried` is not vacuous next to a configuration that
+\* names the node.
+NoNamedRetireCarried ==
+  ~ (/\ \E k \in done : k[2] = 0
+     /\ \A m \in M1 : gen[m] = 1
+     /\ \E m \in M1, b \in Names : b < Floor /\ b \in regs[m])
 \* A member of M1 activates with a GC floor and a registration above it
 \* that the handover carried.
 NoFloorCarried ==

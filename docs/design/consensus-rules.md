@@ -85,7 +85,9 @@ these rules updates this page.
   #1686 (stale probe answer); `check_retirement`, a
   `Retire` refused `unchecked` until then). Each matchmaker that agrees records the node as
   retired, durably, before it answers, and refuses every later registration naming it
-  (`MatchRefusal::Retired`); the record crosses a handover as a union.
+  (`MatchRefusal::Retired`); a handover carries the records that every frozen member of its
+  stop quorum holds, so a completed retirement crosses it and the record of a check that did
+  not complete stays behind (`specs/tla/handover-scalars/`, `named`).
   A candidate drops from `H_b` a configuration that only abandoned ballots registered
   (PR #1064 (gone-node gap)): every registration naming it lies strictly
   between the watermark and the ballot, and each ballot's owner promised the candidate with an

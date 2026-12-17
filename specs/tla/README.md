@@ -595,21 +595,32 @@ stores.
 set. A journal's scalars (`JournalScalars`, `matchmaker/state.rs`) hold one more thing that
 crosses the handover, the retired nodes, and this model checks it. It is the same handover, from `{X, Y, Z}` to
 `{Y, Z, W}`: a member of `M0` freezes and reports, the successor state is built from a majority
-of reports (`close_stop`), and a member of `M1` activates with that state merged into its own.
+of reports (`close_stop`), and a member of `M1` activates with that state.
 
 - **The retired nodes** (#1002 (retire fence gaps)): a retirement check records the node as
   retired, for good (a removed node id is never booked again, `retire-fence/`,
   `Rebook = FALSE`). A check completes only when every matchmaker of one generation agreed
-  (`RetireCheck`). The close takes the union of the retired nodes of the reports.
+  (`RetireCheck`). A check agrees at a matchmaker only when no registration at or above its
+  floor names the node, and a matchmaker refuses a registration that names a node it holds
+  retired. The close keeps the retired nodes that every report holds, and an activating member
+  takes them in place of its own.
+- **A check that did not complete**: it can leave the node retired at some matchmakers while a
+  majority registers a configuration that names it (the owner ordered the node back). A union
+  carries that record into `M1` next to the configuration in force, and `M1` then refuses
+  every candidate (`NoRetiredNamed`).
 
 | Constant | Values |
 |---|---|
 | `Ask` | `all`: a check completes when every matchmaker of its generation agreed (the code). `quorum`: a majority is enough. |
 | `Frozen` | `FALSE`: a frozen member answers no check (`generation_refusal`, the code). `TRUE`: it answers, after its report left. |
-| `Close` | `merge`: the retired nodes of every report of the stop quorum (the code). `one`: the retired nodes of one report. |
+| `Close` | `meet`: the retired nodes that every report of the stop quorum holds (the code). `merge`: those of any report. `one`: those of one report. |
+| `Own` | `drop`: an activating member takes the retired nodes of the successor state (the code). `keep`: it adds its own. |
+| `Names`, `Floor` | the ballots whose configuration names the node, and the floor of every check. |
 
 The invariants: `RetireHeld` (a completed retirement is held by every member that serves its
-generation or a later one) and `RetireCarried` (the same, for the later generation only). The
+generation or a later one), `RetireCarried` (the same, for the later generation only) and
+`NoRetiredNamed` (no member of `M1` holds the node retired when a majority of `M0` registered a
+configuration at or above the check floor that names it). The
 `pass` checks also check
 `RegsAboveFloor`, `ActiveInSet` and `ChosenOnce`, which make each guard of the model necessary
 (#1345 (guards that survive mutation)).
@@ -622,7 +633,13 @@ Results (`handover-scalars/checks.txt`):
 | `retire_one` | the close takes the retired nodes of one report | pass (1,192 states) |
 | `retire_frozen` | a frozen member answers a check | `RetireCarried` violation |
 | `quorum_merge` | a majority completes a check, the close merges | `RetireCarried` pass |
+| `quorum_meet` | a majority completes a check, the close keeps what every report holds | `RetireCarried` violation |
 | `quorum_one` | a majority completes a check, the close takes one report | `RetireCarried` violation |
+| `named` | the code, with a configuration that names the node below and above the check floor | `NoRetiredNamed` and the other invariants pass (1.04 million states) |
+| `named_union` | the close takes the union of the reports | `NoRetiredNamed` violation |
+| `named_keep` | an activating member keeps its own record | `NoRetiredNamed` violation |
+| `named_merge` | the union close, and the member keeps its own record | `NoRetiredNamed` violation |
+| `reach_named` | reachability: a retirement completes and crosses next to a registration below the floor that names the node | violation (reached) |
 | `reach_retire` | reachability: a retirement completes at generation 0 and every member of `M1` is active | violation (reached) |
 | `floor` | two ballots, GC floors, no retirement | `RegsAboveFloor`, `FloorMatched`, `NoServeNoChange` pass (212 thousand states) |
 | `reach_floor` | reachability: a member of `M1` activates with a floor and a registration above it | violation (reached) |
@@ -630,10 +647,15 @@ Results (`handover-scalars/checks.txt`):
 What the model finds: no rule of the code is refuted. The record crosses the handover because
 of two rules together: a check needs every matchmaker, and a frozen matchmaker answers none.
 Then each member of each stop quorum recorded the retirement before its report left, so even
-a close that takes one report carries it (`retire_one` passes). The merge of the close matters
-only for the weaker rule: with a check that a majority completes, the merge carries the record
-(`quorum_merge` passes; the generation of the check itself is still wrong there,
-`retire-fence/ask_quorum`), and one report does not (`quorum_one`).
+a close that takes one report carries it (`retire_one` passes), and so does the meet. The merge
+of the close carries more only for the weaker rule: with a check that a majority completes,
+the merge carries the record (`quorum_merge` passes; the generation of the check itself is
+still wrong there, `retire-fence/ask_quorum`), and the meet or one report does not
+(`quorum_meet`, `quorum_one`). The merge is wrong for a check that did not complete: a member
+that registered the configuration naming the node never agreed, and a majority of `M0` that
+registered it meets every stop quorum, so the meet drops the record and the union keeps it
+(`named` passes, `named_union`, `named_keep` and `named_merge` fail). The check runs again on
+`M1`, which refuses it while the configuration that names the node is kept.
 
 The traces of the controls:
 
