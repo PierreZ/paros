@@ -193,6 +193,19 @@ impl ColocatedNode {
         node
     }
 
+    /// This node with `count` unbatchers (Compartmentalized Paxos §4.2):
+    /// its result batches go to them in turn
+    /// ([`Config::unbatcher_count`](crate::Config::unbatcher_count)). The
+    /// format marker does not record the count, so a store that encodes
+    /// its configuration gives it back as zero: a driver that boots from
+    /// such a store sets the count of its deployment at each boot.
+    #[must_use]
+    pub fn with_unbatcher_count(mut self, count: usize) -> Self {
+        self.config.unbatcher_count = count;
+        self.assert_invariants();
+        self
+    }
+
     /// The learned records above the durable chosen index were learned
     /// chosen before the restart: the replica learns them again in slot
     /// order, and its walk moves over the ones that are contiguous.

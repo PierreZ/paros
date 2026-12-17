@@ -173,7 +173,8 @@ where
             of,
         });
     }
-    let core = ColocatedNode::new(&image, config.core_limits());
+    let core = ColocatedNode::new(&image, config.core_limits())
+        .with_unbatcher_count(config.unbatchers.len());
     drop(image);
     let mut node = Node {
         id,

@@ -601,3 +601,42 @@ fn the_leader_answers_the_clients_and_a_follower_does_not() {
     );
     assert_eq!(replies.len(), 1, "no follower answers");
 }
+
+/// A driver that boots a node from a store gives it the count of
+/// unbatchers that the format marker does not keep: the result batches of
+/// the leader go to the unbatchers in turn (§4.2).
+#[test]
+fn a_boot_with_unbatchers_sends_the_results_to_them_in_turn() {
+    use crate::journal::{ClientId, Op, Request, RequestId};
+    use crate::membership::UnbatcherId;
+    let [first, second, third] = cluster::<3>();
+    let mut nodes = [first.with_unbatcher_count(2), second, third];
+    make_leader(&mut nodes, 0);
+    let mut unbatchers = Vec::new();
+    for id in 1..=3 {
+        let request = Request {
+            client: ClientId(7),
+            id: RequestId(id),
+            reply_to: crate::journal::ClientAddress::default(),
+            op: Op::Write(Entry {
+                leader: LeaderUuid(1),
+                seq: Seq(id),
+                records: vec![val(1)],
+            }),
+        };
+        let r = nodes[0].propose(vec![request]);
+        assert!(matches!(r, ProposeResult::Accepted(_)), "{r:?}");
+        let (mut queue, _) = drain_with(&mut nodes[0], |ready| ready.results().to_vec());
+        while let Some((to, msg)) = queue.pop() {
+            let n = node_at(&mut nodes, to);
+            n.step(msg);
+            let (out, results) = drain_with(n, |ready| ready.results().to_vec());
+            queue.extend(out);
+            unbatchers.extend(results.into_iter().map(|batch| batch.unbatcher));
+        }
+    }
+    assert_eq!(
+        unbatchers,
+        [Some(UnbatcherId(0)), Some(UnbatcherId(1)), Some(UnbatcherId(0))]
+    );
+}
