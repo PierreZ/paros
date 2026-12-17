@@ -1068,6 +1068,18 @@ impl System for ParosJournal {
         )
     }
 
+    fn first_members(&self, ctx: &SimContext) -> Option<Vec<TaskId>> {
+        let topology = Topology::drawn(ctx.state())?;
+        Some(
+            topology
+                .tasks
+                .iter()
+                .filter(|task| task.role == NODE)
+                .map(|task| task.id)
+                .collect(),
+        )
+    }
+
     /// No when a node of `nodes` is lost ([`lost_nodes`]). The engine of
     /// moonpool counts each machine that a declaration adds as a whole
     /// copy: a lost node in a target would count as one, and a later fault

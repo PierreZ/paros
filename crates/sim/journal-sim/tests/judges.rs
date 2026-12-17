@@ -2323,6 +2323,23 @@ fn a_move_of_a_single_journal_that_starts_is_red() {
     h.assert_red("inputs", at, "a single journal never moves");
 }
 
+/// The judge takes a single journal from the drawn first configuration,
+/// not from the system's answers: a move that starts before any `Members`
+/// answer is red too.
+#[test]
+fn a_move_of_a_drawn_single_journal_that_starts_is_red() {
+    let (mut h, _) = start();
+    h.push(Event::FirstMembers(vec![TaskId(0)]));
+    let at = h.push(Event::Change {
+        change: Change::Reconfigure {
+            since: ConfigTag(1, 1, 0),
+            members: vec![TaskId(0), TaskId(1), TaskId(2)],
+        },
+        answer: ChangeAnswer::Started(ConfigTag(2, 1, 0)),
+    });
+    h.assert_red("inputs", at, "a single journal never moves");
+}
+
 #[test]
 fn a_move_from_a_forged_tag_that_starts_is_red() {
     let (h, at) = change_answered(

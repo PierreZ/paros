@@ -246,7 +246,7 @@ pub struct JournalConfig {
 /// since before the move, breaks it once the old members retire.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Replication {
-    /// One node holds the data, for good.
+    /// One node holds the data, and the journal never moves.
     Single,
     /// Every move names [`Replication::LEAST`] nodes or more.
     Replicated,

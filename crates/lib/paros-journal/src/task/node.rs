@@ -1035,7 +1035,6 @@ fn mark_retire_wait(wait: RetireWait) {
     }
 }
 
-/// Marks each refusal of a change of the operator or of the controller.
 /// Why a move from the nodes `now` onto the nodes `target` (sorted, with no
 /// repeat) leaves the journal with no failure to survive.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1071,6 +1070,7 @@ fn replication_refusal(
     }
 }
 
+/// Marks each refusal of a change of the operator or of the controller.
 fn mark_change_refused(refusal: ChangeRefusal) {
     match refusal {
         ChangeRefusal::Stale => {
@@ -1315,6 +1315,13 @@ mod tests {
         }
         assert_eq!(
             replication_refusal(Replication::Replicated, &now, &nodes(&[2, 3, 4])),
+            None
+        );
+        // A first configuration of two nodes is replicated: a move onto
+        // itself moves nothing, so the core answers it.
+        let two = nodes(&[1, 2]);
+        assert_eq!(
+            replication_refusal(Replication::Replicated, &two, &two),
             None
         );
     }

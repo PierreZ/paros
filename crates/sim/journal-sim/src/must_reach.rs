@@ -9,8 +9,9 @@
 //!
 //! - a **mark** ([`Seen::Mark`]): the message of a coverage mark that
 //!   moonpool counts, a `probe!` of paros-journal or of paros-consensus, or
-//!   an `assert_sometimes!` of journal-sim. The marks share one table, so
-//!   the name is the message;
+//!   an `assert_sometimes!` of journal-sim. The marks share one table, and
+//!   moonpool names a mark by its message, cut to 63 bytes with "…" when it
+//!   is longer ([`mark_name`]);
 //! - a **count** ([`Seen::Count`]): a kind of answer, of event or of input
 //!   that the workload counts ([`crate::campaign::Report::answers`]): an
 //!   answer that a client or the operator got, an event that the system

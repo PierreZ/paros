@@ -154,18 +154,45 @@ fn the_readme_holds_the_list() {
     }
 }
 
-/// moonpool names a long mark by its first bytes: two listed marks with
-/// the same name would hide each other in the hits.
+/// moonpool names a long mark by its first bytes: two marks with the
+/// same name would hide each other in the hits, and another mark with the
+/// name of a listed one would reach it in its place. So no two listed marks
+/// share a name, and no other message of a source starts with the kept
+/// bytes of a long listed mark.
 #[test]
 fn every_mark_has_its_own_name() {
+    let texts: Vec<String> = [
+        "../../lib/paros-journal/src",
+        "../../lib/paros-consensus/src",
+        "src",
+    ]
+    .iter()
+    .flat_map(|dir| sources(&crate_src(dir)))
+    .filter(|(path, _)| !path.ends_with("must_reach.rs"))
+    .map(|(_, text)| text)
+    .collect();
     let mut names = BTreeSet::new();
     for must in MUST_REACH {
-        if let Seen::Mark(message) = must.seen {
-            assert!(
-                names.insert(mark_name(message)),
-                "two marks share the name {:?}",
-                mark_name(message)
-            );
+        let Seen::Mark(message) = must.seen else {
+            continue;
+        };
+        let name = mark_name(message);
+        assert!(
+            names.insert(name.clone()),
+            "two marks share the name {name:?}"
+        );
+        if message.len() <= SLOT_KEEPS {
+            continue;
+        }
+        let kept = format!("\"{}", name.trim_end_matches('…'));
+        let whole = format!("\"{message}\"");
+        for text in &texts {
+            for (at, _) in text.match_indices(&kept) {
+                assert!(
+                    text[at..].starts_with(&whole),
+                    "another message has the name {name:?} of a listed mark"
+                );
+            }
         }
     }
 }

@@ -52,8 +52,8 @@ fn main() {
         .with_controllers([(NodeId(100), Address::from("controller"))]);
     assert_eq!(config.spares(), [NodeId(4), NodeId(5)]);
     assert_eq!(config.spare_matchmakers(), [MatchmakerId(3)]);
-    // A first configuration of three nodes: the journal keeps copies on
-    // two nodes or more for good.
+    // A first configuration of three nodes: the journal is replicated, and
+    // it never moves to fewer than three nodes.
     assert_eq!(config.replication(), Replication::Replicated);
 
     // 1. Run each task of the journal, with its own disk and its address,

@@ -386,6 +386,7 @@ impl ChangeAnswer {
             ChangeAnswer::Refused("unknown member") => "change refused: unknown member",
             ChangeAnswer::Refused("retired member") => "change refused: retired member",
             ChangeAnswer::Refused("handing over") => "change refused: handing over",
+            ChangeAnswer::Refused("replication") => "change refused: replication",
             ChangeAnswer::Refused(_) => "change refused",
             ChangeAnswer::Retired => "retired",
             ChangeAnswer::Waits("member") => "retire waits: member",

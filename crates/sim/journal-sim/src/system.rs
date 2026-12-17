@@ -77,6 +77,14 @@ pub trait System: Send + Sync + 'static {
         None
     }
 
+    /// The nodes of the first configuration that the topology of the seed
+    /// drew. The judge of the inputs reads from here whether the journal is
+    /// single. A system with no such configuration gives none.
+    fn first_members(&self, ctx: &SimContext) -> Option<Vec<TaskId>> {
+        let _ = ctx;
+        None
+    }
+
     /// May the operator start a move onto `nodes` now? A system that
     /// loses nodes says no when a majority of `nodes` is not left once the
     /// lost nodes are out: a move onto them could never end, and every

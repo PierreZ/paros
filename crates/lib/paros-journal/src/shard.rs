@@ -190,9 +190,10 @@ impl Bookings {
 /// at another node can still start the move there (L25 of
 /// `docs/design/known-limits.md`), so the booking stands until
 /// a later fence passes it. The one exception is a refusal for
-/// [`ChangeRefusal::Replication`]: it reads only the first configuration and
-/// the target, which every node holds alike, so no copy of the call starts
-/// the move anywhere.
+/// [`ChangeRefusal::Replication`]: it reads only the first configuration,
+/// the target and the configuration bound to `since`, which every node that
+/// passes the `Stale` fence holds alike, so no copy of the call starts the
+/// move anywhere.
 pub(crate) fn settles_booking(answer: &ClientAnswer) -> bool {
     matches!(
         answer,

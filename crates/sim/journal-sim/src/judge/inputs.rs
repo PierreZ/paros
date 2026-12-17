@@ -27,9 +27,10 @@
 //! - A move with no member, or bound to the tag `u64::MAX`, never starts;
 //!   a move that names a node outside the pool is refused "unknown member".
 //! - A move to fewer than three nodes never starts: a replicated journal
-//!   never moves to a set that survives no failure. Once a `Members`
-//!   answer named one member, the journal is single and no move starts at
-//!   all.
+//!   never moves to a set that survives no failure. A first configuration
+//!   of one node ([`Event::FirstMembers`]) makes the journal single, and no
+//!   move starts at all. A stream with no [`Event::FirstMembers`] takes it
+//!   from a `Members` answer that names one member.
 //! - A handover to no matchmaker, or of the generation `u64::MAX`, or of
 //!   a generation below one that a `Members` answer named before, never
 //!   starts (a generation goes up only when a handover is chosen); one that
@@ -76,8 +77,12 @@ pub struct Inputs {
     replaced: BTreeMap<LeaderUuid, u64>,
     /// The highest matchmaker generation that a `Members` answer named.
     generation: Option<u64>,
-    /// A `Members` answer named one member: the journal is single, and no
-    /// move ever starts.
+    /// Is the journal single, as the first configuration that the topology
+    /// drew says ([`Event::FirstMembers`])?
+    first: Option<bool>,
+    /// A `Members` answer named one member: in a stream with no
+    /// [`Event::FirstMembers`], the journal is single, and no move ever
+    /// starts.
     single: bool,
     verdict: Option<Verdict>,
 }
@@ -96,6 +101,10 @@ impl Inputs {
         match &event.event {
             Event::Pool(pool) => {
                 self.drawn = Some(pool.iter().copied().collect());
+                None
+            }
+            Event::FirstMembers(members) => {
+                self.first = Some(members.len() == 1);
                 None
             }
             Event::Answer { call, answer, .. } => {
@@ -202,7 +211,9 @@ impl Inputs {
             ..
         } = answer
         {
-            self.single |= members.len() == 1;
+            if self.first.is_none() {
+                self.single |= members.len() == 1;
+            }
             self.generation = self.generation.max(Some(*generation));
             let answered: BTreeSet<TaskId> = pool.iter().copied().collect();
             if self.drawn.as_ref().is_some_and(|drawn| *drawn != answered) {
@@ -245,7 +256,7 @@ impl Inputs {
                 if started && distinct.len() < 3 {
                     return Some("a move to fewer than three nodes never starts");
                 }
-                if started && self.single {
+                if started && self.first.unwrap_or(self.single) {
                     return Some("a single journal never moves");
                 }
                 None
