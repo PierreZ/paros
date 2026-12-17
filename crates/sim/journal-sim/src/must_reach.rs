@@ -248,6 +248,14 @@ pub const MUST_REACH: &[Must] = &[
         "a move onto a node that a matchmaker holds retired is refused",
     ),
     mark(
+        "paros-journal: a node refuses a change: below three nodes",
+        "a replicated journal never moves to a set that survives no failure",
+    ),
+    mark(
+        "paros-journal: a node refuses a change: a single journal",
+        "a single journal keeps its one node",
+    ),
+    mark(
         "paros-journal: a node answers retired",
         "a node retires once its retirement is checked",
     ),
@@ -517,7 +525,7 @@ pub const MUST_REACH: &[Must] = &[
         "helical damage: each node of the configuration in force holds a faulty slot at the same time, each slot keeps a majority of clean copies, and the journal heals after the faults stop (#1765)",
     ),
     mark(
-        "phase1: a fresh leader heals a faulty chosen slot from its promise quorum",
+        "phase1: a fresh leader heals a faulty chosen slot",
         "a faulty entry is repaired in place by a new leader (rule 8)",
     ),
     mark(
@@ -525,7 +533,7 @@ pub const MUST_REACH: &[Must] = &[
         "a faulty learned record is written again by a later learn (catch-up, a Chosen or a Phase 1 heal)",
     ),
     mark(
-        "boot: a faulty vote of a learned slot heals from its learned record",
+        "boot: a faulty vote heals from its learned record",
         "a faulty vote of a chosen slot is written again at boot from the node's learned record",
     ),
     mark(

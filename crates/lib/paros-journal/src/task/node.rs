@@ -16,7 +16,7 @@ use paros_consensus::reader::Reader;
 use paros_consensus::replica::LogRead;
 use paros_consensus::{Ballot, ColocatedNode, Message, NodeId, Slot, WriteOp};
 
-use crate::config::{Address, JournalConfig, Role};
+use crate::config::{Address, JournalConfig, Replication, Role};
 use crate::ports::{Clock, Network, Random, Storage};
 use crate::race::{First, first};
 use crate::shard;
@@ -539,6 +539,29 @@ where
         let Ok(config) = AcceptorConfig::try_new(members, QuorumSystem::Majority) else {
             return ClientAnswer::ChangeRefused(ChangeRefusal::UnknownMember);
         };
+        // A single journal keeps its one node; a replicated journal never
+        // moves to fewer than `Replication::LEAST` nodes: a set that
+        // survives no failure keeps no copy to heal a hidden damage from
+        // once the old members retire.
+        if config.members() != now.members.as_slice() {
+            match self.config.replication() {
+                Replication::Single => {
+                    probe!(
+                        reachable,
+                        "paros-journal: a node refuses a change: a single journal"
+                    );
+                    return ClientAnswer::ChangeRefused(ChangeRefusal::Replication);
+                }
+                Replication::Replicated if config.members().len() < Replication::LEAST => {
+                    probe!(
+                        reachable,
+                        "paros-journal: a node refuses a change: below three nodes"
+                    );
+                    return ClientAnswer::ChangeRefused(ChangeRefusal::Replication);
+                }
+                Replication::Replicated => {}
+            }
+        }
         let from = now.members;
         match self.core.order_configuration(&config) {
             OrderResult::Started(ballot) => {
@@ -1054,8 +1077,10 @@ fn mark_change_refused(refusal: ChangeRefusal) {
         // Only a leader whose round counter reached its last value meets
         // `RoundExhausted`: no run opens that many rounds. Only a journal
         // controller refuses a handover while it runs one (`HandingOver`);
-        // a node never answers it.
-        ChangeRefusal::RoundExhausted | ChangeRefusal::HandingOver => {}
+        // a node never answers it. `reconfigure` marks each case of
+        // `Replication` where it refuses.
+        ChangeRefusal::RoundExhausted | ChangeRefusal::HandingOver | ChangeRefusal::Replication => {
+        }
     }
 }
 

@@ -1089,7 +1089,7 @@ impl ColocatedNode {
             );
             probe!(
                 reachable,
-                "phase1: a fresh leader heals a faulty chosen slot from its promise quorum"
+                "phase1: a fresh leader heals a faulty chosen slot"
             );
             self.mark_chosen(slot, &command, ballot);
         }

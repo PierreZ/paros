@@ -346,6 +346,7 @@ mod tests {
             ChangeRefusal::Unproven,
             ChangeRefusal::RoundExhausted,
             ChangeRefusal::HandingOver,
+            ChangeRefusal::Replication,
         ] {
             assert!(
                 !settles_booking(&ClientAnswer::ChangeRefused(refusal)),

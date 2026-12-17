@@ -153,3 +153,17 @@ fn the_readme_holds_the_list() {
         assert!(readme.contains(&row), "the README lacks the row {row}");
     }
 }
+
+/// moonpool keeps the first 63 bytes of a mark's message: a longer one is
+/// cut in the hits, and the night never finds it whole.
+#[test]
+fn every_mark_fits_a_slot_of_moonpool() {
+    for must in MUST_REACH {
+        if let Seen::Mark(message) = must.seen {
+            assert!(
+                message.len() <= 63,
+                "the mark {message:?} is longer than the 63 bytes that moonpool keeps"
+            );
+        }
+    }
+}

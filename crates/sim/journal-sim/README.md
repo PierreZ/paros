@@ -51,6 +51,15 @@ The fault levels stay inside what the journal can heal (Pierre,
 of what its F allows. No process is lost for good at any level, and moonpool
 never wipes the disk of a matchmaker process.
 
+One seed in eight runs a single journal (`Replication::Single` of
+paros-journal, like the `single` mode of fdb): its first configuration is one
+node, and the journal refuses every move. The fault engine takes no copy
+that the shard of the nodes needs, so that node only reboots; the other
+faults and the inputs stay as in a replicated seed. A replicated journal
+refuses a move to fewer than three nodes: such a set survives no failure,
+and a damage hidden since before the move breaks it once the old members
+retire.
+
 ## The nightly run
 
 A judge says that nothing wrong happened. It cannot say that the hard paths
@@ -166,6 +175,8 @@ majorities).
 | mark | `paros-journal: a node refuses a change: unchanged` | a move onto the members in force is refused |
 | mark | `paros-journal: a node refuses a change: unknown member` | a move outside the pool is refused |
 | mark | `paros-journal: a node refuses a change: retired member` | a move onto a node that a matchmaker holds retired is refused |
+| mark | `paros-journal: a node refuses a change: below three nodes` | a replicated journal never moves to a set that survives no failure |
+| mark | `paros-journal: a node refuses a change: a single journal` | a single journal keeps its one node |
 | mark | `paros-journal: a node answers retired` | a node retires once its retirement is checked |
 | mark | `paros-journal: a node answers a retire waits: member` | a member does not retire |
 | mark | `paros-journal: a node refuses a change: unproven` | a leader that has not proven its leadership starts no move |
@@ -249,9 +260,9 @@ majorities).
 | mark | `journal-sim: a node store refused on damage` | rot that the fault engine allowed loses a node's state, and the journal heals onto a spare |
 | mark | `journal-sim: a node boots with a faulty record` | rot keeps the ballot of a record and loses its value: the node reports a faulty entry (CTRL) |
 | mark | `journal-sim: every node holds a faulty slot at once` | helical damage: each node of the configuration in force holds a faulty slot at the same time, each slot keeps a majority of clean copies, and the journal heals after the faults stop (#1765) |
-| mark | `phase1: a fresh leader heals a faulty chosen slot from its promise quorum` | a faulty entry is repaired in place by a new leader (rule 8) |
+| mark | `phase1: a fresh leader heals a faulty chosen slot` | a faulty entry is repaired in place by a new leader (rule 8) |
 | mark | `learn: a learn heals a faulty learned record` | a faulty learned record is written again by a later learn (catch-up, a Chosen or a Phase 1 heal) |
-| mark | `boot: a faulty vote of a learned slot heals from its learned record` | a faulty vote of a chosen slot is written again at boot from the node's learned record |
+| mark | `boot: a faulty vote heals from its learned record` | a faulty vote of a chosen slot is written again at boot from the node's learned record |
 | mark | `journal-sim: the journal healed after a damage` | the journal settles after rot lost the state of a node |
 | count | `damaged` | a node that lost its state to rot never runs again under its id |
 

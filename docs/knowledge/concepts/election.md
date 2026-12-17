@@ -176,8 +176,7 @@ lists two of them under "Protocol invariants to remember".
 - `ONE_VALUE` and `ONE_PROPOSAL` (`consensus-sim/src/oracle/ledger.rs`); `Mutant::HideVotes`
   (a `Promise` that hides its votes) is refused by the trace check at the first such promise.
 - The walk site "cluster: a node won an election above an earlier leader", and the core probes
-  of `node/election.rs` (for example "phase1: a fresh leader heals a faulty chosen slot from its
-  promise quorum").
+  of `node/election.rs` (for example "phase1: a fresh leader heals a faulty chosen slot").
 - Unit tests: `election_fills_a_hole_the_promise_quorum_never_reported`,
   `recovery_picks_highest_ballot_value_per_slot`, `truncated_quorum_refuses_a_blind_candidate`
   (`paros-consensus/src/node/tests/election.rs`).

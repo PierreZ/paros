@@ -23,7 +23,10 @@ data; both do nothing outside a simulation. With the `assertions` feature
 - `src/config.rs` → `JournalConfig` (the id, the address of each task, the
   first configuration `members`, the `Tunables`, with the write limits
   `write_records` and `write_bytes` and `Tunables::fits`), `Role`,
-  `Address`; `core_limits` gives the core a page budget of one write;
+  `Address`; `Replication` (`JournalConfig::replication`: `Single` when the
+  first configuration names one node, else `Replicated`; a node refuses
+  every move of a single journal and a move of a replicated one to fewer
+  than `Replication::LEAST` nodes, `ChangeRefusal::Replication`); `core_limits` gives the core a page budget of one write;
   `node_config` and `matchmaker_config` give the configuration of the core.
   The nodes are the pool; a node outside `members` is a spare. The
   matchmakers are the matchmaker pool; one outside `matchmaker_members` is a
