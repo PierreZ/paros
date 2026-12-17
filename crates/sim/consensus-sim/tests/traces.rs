@@ -711,6 +711,17 @@ fn refuses_the_driver_mutants(spec: Spec, flavor: &Flavor, mutants: &[Mutant]) {
     }
 }
 
+/// A `Nack` that teaches a floor its sender does not hold: TLC refuses the
+/// `taught` raise.
+#[test]
+fn tlc_refuses_a_nack_that_teaches_a_floor_the_sender_does_not_hold() {
+    refuses_the_driver_mutants(
+        Spec::MultiPaxos,
+        &Flavor::multi_paxos(),
+        &[Mutant::InflateNackFloor],
+    );
+}
+
 #[test]
 fn tlc_refuses_the_driver_mutants_on_the_proxies() {
     refuses_the_driver_mutants(Spec::ProxyLeader, &Flavor::proxies(), &[Mutant::HideVotes]);

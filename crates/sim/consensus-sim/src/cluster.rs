@@ -1643,7 +1643,8 @@ impl Cluster {
             .filter(|_| self.flavor.matchmakers > 0)
             .and_then(ColocatedNode::read_basis)
             .map(|basis| (basis.since, basis.fence));
-        // A campaign of the batch starts at the hole of the fold.
+        // The hole of the fold: `node/` reads it in `From` only under the
+        // control `Alloc = "held"`; a campaign starts at the acceptor floor.
         let hole = site
             .live
             .as_ref()
@@ -2754,6 +2755,9 @@ fn tamper(mutant: Option<Mutant>, msg: &mut Message, to_replica: bool) {
         }
         (Some(Mutant::DropTrimTable), Message::TrimmedTo { state, .. }) => {
             state.clients.clear();
+        }
+        (Some(Mutant::InflateNackFloor), Message::Nack { floor, .. }) => {
+            *floor = Slot(floor.0 + 1);
         }
         _ => {}
     }

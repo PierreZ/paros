@@ -419,13 +419,17 @@ Recover(r) ==
 \* The control `RecoverWait = "restart"`: a `Recover` at a slot that the
 \* repair probe holds opens Phase 1 again. The probe and its blocked slots
 \* are gone, and the next `Win` may count the promises that came before the
-\* straggler's.
+\* straggler's. Its guards are those of `Recover`, with the blocked slot
+\* in place of a free one. The code opens a fresh ballot; the model sends
+\* the leader's own ballot back to Phase 1, which drops the same probe and
+\* keeps the promises that answered before.
 RecoverRestart(r) ==
   LET s == FirstUnchosen(r)
       b == Max({c \in Ballots : phase[c] # "idle"} \cup {0})
   IN /\ RecoverWait = "restart"
      /\ s < NS
-     /\ b > 0 /\ phase[b] = "p2" /\ s \in blocked[b]
+     /\ b > 0 /\ phase[b] = "p2" /\ s < next[b] /\ s \in blocked[b]
+     /\ s >= RecoverPoint
      /\ phase' = [phase EXCEPT ![b] = "p1"]
      /\ blocked' = [blocked EXCEPT ![b] = {}]
      /\ UNCHANGED <<prom, vote, floor, rlog, rfloor, from, next, faults, hit, wm, seen, restarts, msgs>>

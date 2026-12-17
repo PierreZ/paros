@@ -192,13 +192,13 @@ multi-paxos)). The index of the models is #1020 (the models of the rework).
 | The guards of a reconfiguration (`Unproven`; `Unsettled` removed) | `node/reconfigure.rs` | `reconfig-guards/` | #1665 (model the reconfigure guards), done |
 | The proxy leader | `proxy_leader.rs` | `proxy-leader/` | #1188 (rework 2.9), done |
 | The batcher, the replica and the read replica | `batcher.rs`, `replica.rs`, `replica_node.rs` | `compartments/`; `batcher/` for the batcher walk | #1190 (rework 6.10), done |
-| `ColocatedNode` as one implementation model: the log, the leadership, the rounds of the proxy leaders, matchmaking, the GC and the retirement, the floor and CTRL, the read replica and the client reads, as the code runs them together | `node.rs`, `proxy_leader.rs` and the roles they wire | `node/`, which every trace spec of a cluster walk but `generations/` extends; `node-more/` links its model and holds more of its checks (the retirement, the faulty records of CTRL, the checks on two acceptors, the read watermark control), since `node/` alone does not fit in one CI job; `node-move/` links it too, for the move of a leader to the next step of its ballot; `node-floor/` links it for the floors (the compaction floor, the trim jump and the acceptor floor on the floor point) | #1306 (trace specs extend the checked model), #1343 (merge proxy and handoff into the node model), done |
+| `ColocatedNode` as one implementation model: the log, the leadership, the rounds of the proxy leaders, matchmaking, the GC and the retirement, the floor and CTRL, the read replica and the client reads, as the code runs them together | `node.rs`, `proxy_leader.rs` and the roles they wire | `node/`, which every trace spec of a cluster walk but `generations/` extends; `node-more/` links its model and holds more of its checks (the retirement, the faulty records of CTRL, the checks on two acceptors, the read watermark control), since `node/` alone does not fit in one CI job; `node-move/` links it too, for the move of a leader to the next step of its ballot; `node-floor/` links it for the floors (the compaction floor, the trim jump, the acceptor floor on the floor point, and the floor that a `Nack` teaches: `TaughtFloor`, reached by `reach_taught`) | #1306 (trace specs extend the checked model), #1343 (merge proxy and handoff into the node model), done |
 | Phase 1 bypassing (MMP §3.6, §4.4): a leader moves to the next step of its ballot with no Phase 1 on the new configuration, a fence on the old ones, and a decision hold | `node/reconfigure.rs`, `node/election.rs` (`bypass_phase1`), `proposer/fence.rs`, `node/phase2.rs` | `zero-stall/` (the design model, with each rule's control), `node-move/` (the implementation model) | #1780 (Phase 1 bypassing), done |
 | Leaderless reads | `reader.rs`, `quorum_read.rs`, `node/quorum_reads.rs` | `reads/`; `read-replica/` for the read replica and the client readers with a stale basis; `reads-live/` for the liveness (the `Noop` fill) | #1016 (model of leaderless reads), #1099 (rework 1.10), #1673 (reads/ checks for the fill and the expiry), done |
 | Truncation: the compaction floor as a fold of the journal, the trim-point jump, the retry of a laggard, the gap fill, and the faulty entries of CTRL with the repair probe, on plain Multi-Paxos | `acceptor/retention.rs`, `node/catch_up.rs`, `node/acceptor.rs`, `node.rs` (`compact`), `replica.rs` (`compaction_target`), `proposer.rs` (`slot_decidable`), `proposer/probe.rs` | `truncation/` | #1017 (truncation model), #1216 (truncation model, part 2), done |
 | Truncation across a reconfiguration onto empty stores: the GC of the old configuration only once a Phase-2 quorum of the new one holds the prefix up to the election fence, a new member that gets its floor from `TrimmedTo` or catches up | `node/gc.rs`, `collector.rs` (`covered`), `node/learn.rs` (`mark_chosen`), `node/reconfigure.rs` | `truncation-reconfig/` | #1218 (truncation model, part 3), done |
 | The retries of a write across a compaction: a compaction and a trim-point jump land on a floor that keeps the record each retry above it reads | `replica.rs` (`compaction_floor`, `kept_from`), `node.rs` (`compact`), `node/catch_up.rs` | `truncation-retries/` | #1565 (compact clamp), done |
-| Acceptors that only vote (Compartmentalized Paxos §3.1, §3.3): a `Commit` to the replicas only, the acceptor floor on the watermark of `f + 1` replicas, a campaign from a reported watermark, a replica that heals from the replicas | part built: a node keeps a learned log apart from its votes, and serves catch-up from it (`replica/learned.rs`, `node/learn.rs`, `node/catch_up.rs`); the learners report their durable watermark on a beat answer, the leader carries the floor point on its beats and every node raises its acceptor floor to it, a campaign asks from the acceptor floor, and a replica serves catch-up to its peers (`node/watermark.rs`, `replica/report.rs`, `replica/catch_up/serve.rs`, `replica_node.rs`, `node/election.rs`, `node/recover.rs`; `node/` checks it with the acceptor floor apart from the learned floor); #1791 part 3 moves the election recovery and the CTRL probe onto the floor point | `replica-watermark/`, `replica-watermark-ballots/`, `replica-watermark-live/` | #1786 (Compartmentalized C0e), done for one configuration on a majority (`losses_two_ballots` is a bounded run); the code is #1791; the GC fence on the replicas' watermark is #1781 (Matchmaker Paxos GC scenario 3), on top of the same report |
+| Acceptors that only vote (Compartmentalized Paxos §3.1, §3.3): a `Commit` to the replicas only, the acceptor floor on the watermark of `f + 1` replicas, a campaign from a reported watermark, a replica that heals from the replicas | part built: a node keeps a learned log apart from its votes, and serves catch-up from it (`replica/learned.rs`, `node/learn.rs`, `node/catch_up.rs`); the learners report their durable watermark on a beat answer, the leader carries the floor point on its beats and every node raises its acceptor floor to it, a campaign asks from the acceptor floor, and a replica serves catch-up to its peers (`node/watermark.rs`, `replica/report.rs`, `replica/catch_up/serve.rs`, `replica_node.rs`, `node/election.rs`, `node/recover.rs`; `node/` checks it with the acceptor floor apart from the learned floor); the election recovery and the CTRL probe read the floor point, not the node's replica (#1791 part 3; `node/` `From`, and a `Nack` carries the sender's acceptor floor, `TaughtFloor`) | `replica-watermark/`, `replica-watermark-ballots/`, `replica-watermark-live/` | #1786 (Compartmentalized C0e), done for one configuration on a majority (`losses_two_ballots` is a bounded run); the code is #1791; the GC fence on the replicas' watermark is #1781 (Matchmaker Paxos GC scenario 3), on top of the same report |
 | CTRL on a grid: the tri-state tally on a grid and across the configurations of `H_b`, a scrub and a boot that give one faulty record, the repair of a chosen value in one write | `proposer.rs` (`slot_decidable`), `acceptor.rs`; the scrub and the repair are designed, not built | `ctrl-grid/`, `ctrl-grid-restart/`, `ctrl-grid-majority/` | #1263 (CTRL recovery in the journal), done |
 | CheckQuorum | `proposer/authority.rs`, `node/authority.rs` | `check-quorum/` | #1136 (rework 6.7), done |
 
@@ -1177,7 +1177,9 @@ the code, and a preempted ballot only stops. The model has:
 
 - **Phase 1 that recovers the suffix** (`node/election.rs`). A campaign asks from its first
   unlearned slot `from`, and a promise reports each vote at or above `from`
-  (`Acceptor::promise_page`).
+  (`Acceptor::promise_page`). The code now asks from its acceptor floor, which can be lower
+  (#1791 (C5 code)); `node/` (`From`) checks that rule, and this model keeps the older
+  `from` of its TLAPS proofs.
 - **The candidate is its own first acceptor**: it promises its ballot when it opens Phase 1,
   and its promise is in the quorum that it wins on (`Proposer::open_phase1` takes its records).
 - **The allocator frontier** of a new leader (`try_become_leader`): one past the highest slot
@@ -1804,8 +1806,9 @@ each of them:
   asks from its first unchosen slot. An acceptor whose floor is above that slot does not promise
   and does not move its promise, because its promise could not report the slots that it
   compacted. An `Accept` below the floor is ignored (`AcceptOutcome::BelowFloor`).
-- **The retry of a laggard.** A candidate that a floor refused campaigns again from its new first
-  unchosen slot once a jump or a catch-up moved it (`on_nack`, then the next campaign). The model
+- **The retry of a laggard.** A candidate that a floor refused campaigns again from a higher
+  slot once a jump, a catch-up or the floor that the `Nack` carried moved its acceptor floor
+  (`on_nack`, then the next campaign; `replica-watermark/` `AskAgain`). The model
   keeps the ballot and sends a new `1a` from the new slot; the code opens the next round. With
   two ballots in the model, a new round would be the last ballot, and the check of liveness needs
   that ballot for the leader that no one preempts.
@@ -2129,7 +2132,9 @@ answers "already chosen".
   reads the votes a Phase-1 quorum still holds, with the tally of CTRL. The model takes the
   outcome of that round: the replica learns the reported value. Only the leader of the
   highest ballot that started answers a `Recover`, and only for a slot below its allocator.
-  A slot below the point heals only from a peer replica.
+  A slot below the point heals only from a peer replica. A slot that the leader's repair probe
+  holds gets no new round (`RecoverWait = "probe"`): the probe decides it, and a new round would
+  drop the probe (the code also has a repair timeout, which the model leaves out).
 - **CTRL** on the acceptors, the floor guard and the vote watermark over the floor are the ones
   of `truncation/`. The repair probe drops a blocked slot once `Keep` replicas reported a
   watermark above it (`FloorPoint`): the leader keeps no log.
@@ -2144,6 +2149,7 @@ answers "already chosen".
 | `Report`, `Restarts` | `"after"`: a replica reports once its log is on disk, so a restart loses nothing and the model leaves it out. `"before"`: a control, it reports first, and each of `Restarts` restarts loses the suffix that was not on disk. |
 | `CompactRule` | `"fold"`: a replica floor is the floor of the journal fold. `"slot"`: a control, one past the slot of the truncation. |
 | `FloorGuard`, `Watermark`, `Tally`, `Retry`, `Faults`, `RotNodes` | As in `truncation/`. |
+| `RecoverWait` | `"probe"`: a `Recover` at a slot that the repair probe holds waits for the probe. `"restart"`: a control (`live_restart`), such a `Recover` sends the leader's ballot back to Phase 1 and drops the probe; the code opens a fresh ballot, the model keeps the ballot and its earlier promises. |
 
 The invariants are the ones of `truncation/` with the floors split: `Agreement`,
 `LearnedChosen` (what a replica learned), `ReportChosen` (each slot below a reported watermark
@@ -2165,7 +2171,10 @@ acceptor (its votes, promise and floor are on disk before it answers, so a resta
 state of the model), the proxy leaders (a `Commit` exists once the `2b` messages of a Phase-2
 quorum exist), and the rest of a `Recover` round: its new votes (for the chosen value again),
 its higher promise, which preempts the leader's Phase 2 at the old ballot, and its Phase 1 and
-gap fill over the other slots. The model assumes fair-lossy links: a `Recover` is sent again
+gap fill over the other slots, and the repair timeout of CTRL (`live_rot` ends because the
+straggler's `Promise` is weakly fair; the unit test
+`a_leader_stalled_at_a_blocked_slot_keeps_its_ballot_until_the_repair_timeout` checks the
+timeout in the code). The model assumes fair-lossy links: a `Recover` is sent again
 until its round's `Commit` arrives, and an `Accept` that a proxy leader lost does not stop the
 round (the code heals a lost `Accept` by `Recover`; `grid-recover/` checks that heal). The CI
 checks search either two ballots or a replica loss on two slots; only
@@ -2174,7 +2183,8 @@ proof.
 
 The tally controls with three ballots (`ctrl_have`, `ctrl_plus_one`) stay in `truncation/`:
 the split of the roles does not change the tally. `replica-watermark/checks.txt` lists the
-safety checks, the reaches, the controls, and `live` with its two controls;
+safety checks, the reaches, the controls, `live` with its two controls, and `live_rot` (one
+rotted acceptor) with its control `live_restart`;
 `replica-watermark-live/checks.txt` lists the four other `EndsOnceCalm` checks, and
 `replica-watermark-ballots/checks.txt` the two-ballot `safety` check, on the same files (each folder
 stays under the CI time of one folder).

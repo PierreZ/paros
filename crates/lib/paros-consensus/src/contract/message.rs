@@ -365,8 +365,9 @@ pub enum Message {
         /// `TrimmedTo`): a fact at any ballot. The receiver raises its own
         /// acceptor floor to it, so a refused candidate asks its next Phase 1
         /// from a higher point (`specs/tla/replica-watermark/`, `AskAgain`).
-        /// A sender that does not set it (an older encoding) sends slot 0,
-        /// which teaches nothing.
+        /// Slot 0 teaches nothing. The wire formats are not frozen: peers
+        /// run the same version (postcard is positional, so `serde(default)`
+        /// serves only a self-describing format).
         #[cfg_attr(feature = "serde", serde(default))]
         floor: Slot,
     },
