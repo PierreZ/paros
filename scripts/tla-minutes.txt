@@ -31,9 +31,9 @@ handover-heal 6
 handover-scalars 1
 matchmaker 6.5
 multi-paxos 20
-node 22
-node-floor 12
-node-more 14
+node 18.5
+node-floor 6.5
+node-more 10.5
 node-move 17
 owner-config 4
 proxy-leader 3.9
