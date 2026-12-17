@@ -79,23 +79,20 @@
 //! in force has one, else over its members) and carries it on its beats,
 //! and every node drops its votes below it. Below the floor point the
 //! learned logs of f+1 learners are the only copies of a slot.
+//! A learn writes no vote, and the matchmaker GC fence counts the acceptor
+//! floors of a Phase-2 quorum of `C_b` (Matchmaker Paxos §3.5, scenario 3,
+//! #1781 (GC on the learners' watermark)): below them `f + 1` learners hold
+//! each slot, and the quorum refuses a Phase 1 there.
 //!
-//! **Still load-bearing, until GC counts the learners (Matchmaker Paxos
-//! §3.5, scenario 3, #1781 (GC on the learners' watermark)):**
+//! **Still load-bearing:**
 //!
-//! 0. **A learn writes a record of the chosen value** at or above the
-//!    acceptor floor. `mark_chosen` also hands the learn to the acceptor
-//!    (`Acceptor::learn_chosen`): the promise rises to the choosing ballot
-//!    and the record of the slot carries the chosen command. The GC fence
-//!    (3 below) needs it: a later Phase 1 of `C_b` must find the value of a
-//!    slot that a Phase-2 quorum of `C_b` reported chosen.
 //! 1. **A compaction and a trim jump raise the acceptor floor too.** A
 //!    decided `Truncate` is executed when the contiguous walk *applies* it
 //!    (`ColocatedNode::compact`, "compaction never drops an undecided
 //!    slot"), and the node's acceptor floor follows its learned floor up in
-//!    the same batch ([`WriteOp::AcceptorFloor`]): the GC fence counts the
-//!    chosen index as votes, so a node that dropped its learned records
-//!    below a point must refuse a Phase 1 below it. The acceptor floor is
+//!    the same batch ([`WriteOp::AcceptorFloor`]): a node that dropped its
+//!    learned records below a point must refuse a Phase 1 below it. The
+//!    acceptor floor is
 //!    the higher of the floor point and this floor; it is never below the
 //!    learned floor.
 //! 2. **The recovery pump skips a slot chosen underneath a page**
@@ -106,11 +103,7 @@
 //!    reads no replica: it asks Phase 1 from the floor point, and a
 //!    faulty-reported slot stays in the CTRL repair probe until a floor
 //!    point passes it (#1791 (C5 code)).
-//! 3. **The GC fence counts chosen indices** (`HeartbeatAck.chosen`,
-//!    `node/gc.rs`): the condition that lets a configuration be forgotten
-//!    is a Phase-2 quorum of `C_b` whose chosen index covers the election
-//!    fence. An acceptor without one could never let GC complete.
-//! 4. **The journal fold** (#204, `Replica::truncate`, the `state` of a
+//! 3. **The journal fold** (#204, `Replica::truncate`, the `state` of a
 //!    `TrimmedTo`): the journal state machine is judged at apply by the
 //!    walk, on every node and every replica alike; a truncation seals the
 //!    state the slots it drops folded to and a trim-point jump hands it on.
@@ -121,8 +114,6 @@
 //! output, which survives only as the driver's report and the acks), the
 //! application repair that re-emitted it, and the application snapshot a node
 //! below the floor used to install — replaced by the bare `TrimmedTo` jump.
-//! The GC rule stays the stronger one paros has (`node/gc.rs`, *Re-read
-//! against a replica tier*).
 //!
 //! Hard `assert!`s throughout (the crate's `AGENTS.md`, *Hard `assert!` only*).
 

@@ -16,15 +16,6 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23 and L28 ar
   (`resize_during` of `specs/tla/handover/`, at commit `6f74c3e` of main) left the tree with
   the register and the size of that model (#1669 (models judge the code)). It comes back with
   the caller that records the size.
-- **L20. A configuration is forgotten only once its own acceptors hold the prefix.** The paper
-  has three scenarios that allow the GC of a configuration (MMP §3.5). In scenario 3 the
-  chosen prefix is stored on `f + 1` machines that are not acceptors, and the leader informs a
-  Phase-2 quorum of `C_b` that it is chosen. v1 does not use it, with a replica tier too: the
-  leader opens the GC once a Phase-2 quorum of `C_b` holds the prefix up to the election fence
-  (`node/gc.rs`, `specs/tla/truncation-reconfig/`). This rule asks more than the paper, so it
-  is safe where the paper is. The cost: the quorum of the new acceptors must hold the prefix,
-  where the paper only informs it. No step plans scenario 3; it is a change of design that
-  needs Pierre's go.
 - **L30. The pair rule does not avoid a pair it knows is dead.** The paper draws the proxy and
   the column of each `Phase2a` at random (SRSM §3.2), and frankenpaxos moves a round-robin
   counter; neither avoids a dead proxy or a dead column. paros derives the pair from the slot

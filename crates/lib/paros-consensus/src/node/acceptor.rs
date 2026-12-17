@@ -86,12 +86,8 @@ impl ColocatedNode {
             }
             PrepareOutcome::Promised { raised } => {
                 // Another proposer's Prepare closes this node's campaign or
-                // leadership. A same-ballot continuation can arrive after a
-                // leader learned the ballot through Commit/catch-up (a
-                // campaign closed right there, `mark_chosen`): the other
-                // proposer is leader contact even though the durable promise
-                // need not rise, so close that stale leadership before
-                // following the prepared ballot.
+                // leadership: a leader's or a candidate's promise sits at its
+                // own ballot, so another proposer's ballot here is higher.
                 if ballot.node != me && self.role != NodeRole::Follower {
                     probe!(
                         reachable,
@@ -244,14 +240,17 @@ impl ColocatedNode {
                 self.acceptor.set_promise(ballot, &mut self.pending_writes);
                 let vhash = command_fingerprint(&command);
                 // Agreement (P2c): once a value is chosen at a slot, every
-                // later ballot proposes it there, so an `Accept` for a
-                // slot chosen here carries the chosen command. A correct
-                // leader cannot send another one (decision 30, the trust
-                // rule): its Phase 1 met a quorum that holds the chosen
-                // value. Another command is a detected safety violation.
-                if let Some(known) = self.replica.chosen_at(&self.learned, slot) {
+                // later ballot proposes it there, so an `Accept` at or above
+                // the ballot this node learned the slot chosen at carries the
+                // chosen command. A correct leader cannot send another one
+                // (decision 30, the trust rule): its Phase 1 met a quorum
+                // that holds the chosen value. Another command is a detected
+                // safety violation. An `Accept` below that ballot is a
+                // deposed leader's round still in flight: a learn raises no
+                // promise, so the vote lands, whatever its command.
+                if let Some((at, known)) = self.replica.chosen_record_at(&self.learned, slot) {
                     assert!(
-                        *known == command,
+                        ballot < at || *known == command,
                         "an Accept for a chosen slot carries the chosen command"
                     );
                 }

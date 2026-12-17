@@ -32,8 +32,8 @@ handover-scalars 2
 matchmaker 6.5
 multi-paxos 20
 node 18.5
-node-floor 6.5
-node-more 10.5
+node-floor 8
+node-more 14
 node-move 17
 owner-config 4
 proxy-leader 3.9

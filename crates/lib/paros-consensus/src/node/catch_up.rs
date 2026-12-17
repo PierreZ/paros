@@ -63,7 +63,7 @@ impl ColocatedNode {
     }
 
     /// Learn every decided entry a peer replayed to us. Each is chosen (durable,
-    /// quorum-decided), so `mark_chosen` records it authoritatively and advances
+    /// quorum-decided), so `mark_chosen` writes its learned record and advances
     /// the contiguous prefix — filling the hole a missed `Accept`+`Commit` left.
     #[cfg_attr(feature = "tracing", tracing::instrument(level = "trace", skip_all, fields(node = self.config.id.0, entries = entries.len())))]
     pub(super) fn on_catchup_response(
@@ -71,8 +71,9 @@ impl ColocatedNode {
         from: NodeId,
         entries: BTreeMap<Slot, (Ballot, Command)>,
     ) {
-        // Wire hygiene: each learned entry raises the durable promise to
-        // its ballot, so only a pooled peer, or a replica of the tier (it
+        // Wire hygiene: each learned entry is written to the learned log and
+        // ends the campaigns below its ballot, so only a pooled peer, or a
+        // replica of the tier (it
         // holds the slots below the floor point that the acceptors
         // dropped), teaches history. A correct peer
         // cuts each page at `CATCHUP_BATCH`, so a longer page is ignored

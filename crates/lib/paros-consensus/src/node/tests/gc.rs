@@ -43,8 +43,8 @@ fn shrunk_cluster_after(proposed: u64) -> ([ColocatedNode; 3], Vec<Matchmaker>) 
     assert_eq!(*nodes[0].acceptors(), cfg(&[0, 1]));
     let _ = nodes[0].propose_entry(entry(1, 1, 1));
     pump(&mut nodes, 0);
-    // One beat carries the leader's chosen index; the acks report each
-    // follower's, which is what covers the campaign.
+    // One beat carries the floor point; the acks report each follower's
+    // acceptor floor, which is what covers the campaign.
     nodes[0].tick();
     pump(&mut nodes, 0);
     (nodes, mms)

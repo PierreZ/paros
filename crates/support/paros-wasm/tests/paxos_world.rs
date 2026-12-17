@@ -453,7 +453,7 @@ fn a_fresh_leader_fills_the_permanent_gap() {
 }
 
 #[test]
-fn a_commit_replaces_a_stale_record() {
+fn a_commit_teaches_the_chosen_value_and_leaves_a_stale_vote() {
     // Five nodes, so a promise quorum can miss the one acceptor that voted.
     let mut world = cluster(5);
     elect(&mut world, 0);
@@ -496,7 +496,9 @@ fn a_commit_replaces_a_stale_record() {
     // Its promise quorum reported nothing for slot 0, so slot 0 is free as far
     // as it knows, and its client's next command lands there. Node 1 misses the
     // Accept and hears about the decision only from the Commit — which
-    // contradicts, at a higher ballot, the record it has been holding.
+    // contradicts, at a higher ballot, the vote it has been holding. A learn
+    // writes no vote: the stale vote stays, and the learned log holds the
+    // chosen value.
     world
         .propose(NodeId(2), CLIENT, "bravo", None)
         .expect("admitted");
@@ -514,14 +516,21 @@ fn a_commit_replaces_a_stale_record() {
     deliver_all(&mut world);
     let leader = world.node(NodeId(2)).expect("running");
     let chosen = leader.chosen_at(Slot(0)).expect("slot 0 is chosen").clone();
-    let (at, held) = world
-        .node(NodeId(1))
-        .expect("running")
+    let follower = world.node(NodeId(1)).expect("running");
+    let (at, held) = follower
         .acceptor()
         .record(Slot(0))
-        .expect("node 1 still holds a record");
-    assert_eq!(*at, leader.ballot(), "the choosing ballot wins");
-    assert_eq!(*held, chosen, "and its value replaces the stale one");
+        .expect("node 1 still holds its vote");
+    assert!(
+        *at < leader.ballot(),
+        "the stale vote stays below the choosing ballot"
+    );
+    assert_ne!(*held, chosen, "and keeps its own value");
+    assert_eq!(
+        follower.chosen_at(Slot(0)),
+        Some(&chosen),
+        "the learned log holds the chosen value"
+    );
 }
 
 // ---- truncation and the trim point (Act III) --------------------------------

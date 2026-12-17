@@ -578,6 +578,27 @@ impl Replica {
         chosen
     }
 
+    /// The ballot and command of `slot` when it is known chosen: the learned
+    /// record, at the ballot it was learned at.
+    ///
+    /// # Panics
+    ///
+    /// If `log` holds no record at a slot known chosen, or another assertion
+    /// on its own invariants fails: a programmer error, never an operating
+    /// condition.
+    #[must_use]
+    pub(crate) fn chosen_record_at<'a, L: ChosenLog + ?Sized>(
+        &self,
+        log: &'a L,
+        slot: Slot,
+    ) -> Option<(Ballot, &'a Command)> {
+        if !self.chosen.contains(&slot) {
+            return None;
+        }
+        assert!(slot >= self.floor, "a held chosen slot is retained");
+        Some(chosen_command(log, slot))
+    }
+
     /// The value chosen at `slot`, if known, read from the deployment's
     /// `log`.
     ///
@@ -592,11 +613,7 @@ impl Replica {
         log: &'a L,
         slot: Slot,
     ) -> Option<&'a Command> {
-        if !self.chosen.contains(&slot) {
-            return None;
-        }
-        assert!(slot >= self.floor, "a held chosen slot is retained");
-        Some(chosen_command(log, slot).1)
+        self.chosen_record_at(log, slot).map(|(_, command)| command)
     }
 
     /// The journal state at the fold's head.

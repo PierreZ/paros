@@ -581,11 +581,11 @@ impl ColocatedNode {
             Message::HeartbeatAck {
                 from,
                 ballot,
-                chosen,
+                floor,
                 watermark,
                 chosen_watermark,
             } => {
-                self.on_heartbeat_ack(from, ballot, chosen, watermark, chosen_watermark);
+                self.on_heartbeat_ack(from, ballot, floor, watermark, chosen_watermark);
             }
             Message::ChosenWatermark {
                 from,
@@ -669,8 +669,8 @@ impl ColocatedNode {
         self.propose_command(Command::Batch(batch), column, delegation)
     }
 
-    /// The one proposal path: a node that does not lead, or a leadership
-    /// that a higher ballot passed, refuses; a leader allocates the next
+    /// The one proposal path: a node that does not lead refuses; a leader
+    /// allocates the next
     /// slot and opens `command`'s Phase-2 round in `column` (the
     /// configuration's own for the slot when `None`), delegated under
     /// `delegation`.
@@ -688,22 +688,9 @@ impl ColocatedNode {
             );
             return ProposeResult::NotLeader(self.leader);
         }
-        if self.ballot < self.acceptor.promised() {
-            // A leadership a higher ballot passed (its promise moved on a
-            // learned `Commit`, `mark_chosen`) proposes nothing: its
-            // allocator may sit inside the chosen prefix, and below the
-            // floor a decided `Truncate` raised since. The deposing beat or
-            // nack demotes it; until then it answers as no leader.
-            probe!(
-                reachable,
-                "propose: a leadership a higher ballot passed refuses a proposal"
-            );
-            return ProposeResult::NotLeader(None);
-        }
-        // From here the allocator invariant
-        // (`assert_leadership_state_invariants`) holds unconditionally: the
-        // frontier sits at or past the chosen prefix, hence at or past the
-        // floor.
+        // The allocator invariant (`assert_leadership_state_invariants`):
+        // the frontier sits at or past the chosen prefix, hence at or past
+        // the floor.
         let marks = self.durable_marks();
         let frontier = self.proposer.next_slot();
         let slot = self.proposer.allocate();

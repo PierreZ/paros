@@ -34,32 +34,21 @@ state: a leader installs `C_b`, garbage-collects at once and dies before `C_b`'s
 learned the prefix `C_old` chose; the next candidate from `C_b` runs a Phase 1 that reaches
 nobody who knows slot `s`, fills it with a `Noop`, and two values are chosen for one slot.
 
-### What paros has instead of a replica tier
+### Scenario 3 in paros
 
-paros has no separate replicas: every node is proposer, acceptor and replica at once.
-Scenario 3 as written therefore has nothing to attach to. What paros has is stronger for this
-purpose, and it is already load-bearing elsewhere:
+A node keeps a learned log apart from its votes, and a learn writes no vote (Compartmentalized
+Paxos §3.3). The learners report their durable watermark, the leader carries the floor point
+(the (f+1)-th highest report) on its beats, and an acceptor raises its acceptor floor to it:
+below that floor `f + 1` learners hold every slot, and the acceptor refuses a `Prepare` with a
+`Nack` that carries its floor. So the condition for the chosen prefix is the paper's:
 
-- A node that **learns** a slot chosen records it as its authoritative accepted record
-  (`mark_chosen` → `record_accepted`), fsynced before its chosen index advances. A member of
-  `C_b` whose chosen index covers `s` therefore *answers a Phase 1 for `s`* with that record,
-  and the P2c chain makes it the chosen value.
-- A node that **truncated** past `s` refuses the `Prepare` below its floor. That is the
-  paper's acceptor-side persisted watermark and its "already chosen, recover it out of band":
-  the candidate learns `s` from a snapshot, never treats it as free.
-
-So the condition paros can honestly satisfy for the chosen prefix is:
-
-> **a Phase-2 quorum of `C_b` reports a chosen index at or past the election fence
+> **a Phase-2 quorum of `C_b` reports an acceptor floor past the election fence
 > `F = next_slot − 1`.**
 
-Any future Phase-1 quorum of `C_b` intersects that set. Together with Scenarios 1 and 2 —
-which paros gets for free from the existing election (`Election::recovered` re-proposes
-Region 2 at `b`; the Phase-1 completion predicate over *every* configuration in `H_b`
-covers Region 3) — this is the whole forgettability condition, and it is deliberately not
-Scenario 3: the chosen prefix's durability is the existing chosen-index / truncation /
-snapshot machinery's, and nothing new is added to make GC possible. The rule lives in
-`ColocatedNode::gc_covered`; the derivation is the module doc of `node/gc.rs`.
+Any future Phase-1 quorum of `C_b` meets that set, and a member of it informs the candidate.
+The rule lives in `ColocatedNode::gc_covered`; the derivation is the module doc of
+`node/gc.rs`; `specs/tla/node/` checks it (`Gc = "floor"`, the controls `mm_gc_learned` and
+`mm_gc_early`).
 
 Two more preconditions keep the "Region 2 is decided" half honest: GC waits while any
 Phase-1-shaped work is open (`leader_recovery`, the CTRL `repair_probe`; the `app_repair` gate went with the application in #186).
@@ -68,8 +57,8 @@ Phase-1-shaped work is open (`leader_recovery`, the CTRL `repair_probe`; the `ap
 
 ```
 election over H_b            leader opens Collector{fence = read fence, prior = members(H_b)}
-HeartbeatAck{chosen}         every configured peer reports its chosen index each beat
-covered                      quorum(C_b) at or past the fence, recovery closed
+HeartbeatAck{floor}          every configured peer reports its acceptor floor each beat
+covered                      quorum(C_b) floor past the fence, recovery closed
 GcRequest{b}  -> M_g         re-sent each beat until acked (a lost ack only stalls it)
 GcAck × quorum(M_g)          the floor is EFFECTIVE; retirable = members(H_b) \ C_b
 ```
@@ -87,7 +76,7 @@ GcAck × quorum(M_g)          the floor is EFFECTIVE; retirable = members(H_b) \
   invariant 3), so every later `H` excludes what was collected. Only then does the leader
   name the retirable acceptors (`GcStep::Effective`, surfaced through `Inspect.retirable`).
   A leader deposed in between never reports; nothing runs ahead of the acks.
-- The `HeartbeatAck.chosen` field is populated only on a matchmaker deployment: the plain
+- The `HeartbeatAck.floor` field is populated only on a matchmaker deployment: the plain
   Multi-Paxos deployment has no GC. (Its `watermark` field rides every deployment: it feeds the
   leader's `Noop` fill, #1709 (orphan vote blocks reads).)
 
@@ -96,9 +85,9 @@ GcAck × quorum(M_g)          the floor is EFFECTIVE; retirable = members(H_b) \
 The **compaction floor** (`first_slot`, `Control::Truncate`) is per node and says "these
 slots are chosen and their records are gone here; recover them from a snapshot". The **GC
 watermark** is per matchmaker and says "these configurations will never be returned again".
-The first is what makes the second safe for Region 1 — a `C_b` member that compacted past
-`F` still refuses to let a candidate treat those slots as free — and neither floor ever
-needs the other to move.
+A compaction raises the acceptor floor too, and the GC request waits for a Phase-2 quorum of
+`C_b` whose acceptor floor is past `F`: a member refuses a `Prepare` below its floor, so a
+candidate never treats those slots as free.
 
 ### Retirement is an operator act
 

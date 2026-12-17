@@ -14664,8 +14664,6 @@
           "says": "Node 2 gets the chosen slots that it did not have from Node 0.",
           "notes": [
             "Node 2 receives a catch-up from node 0 carrying 2 decided slot(s). Its applied prefix ends at nothing.",
-            "Node 2 records slot 0 = alpha at ballot 1.0. The vote is durable before the Accepted that reports it leaves.",
-            "Node 2 records slot 1 = bravo at ballot 1.0. The vote is durable before the Accepted that reports it leaves.",
             "Node 2 learns that slot 0 is chosen as alpha at ballot 1.0.",
             "Node 2 learns that slot 1 is chosen as bravo at ballot 1.0.",
             "Node 2 applies slot 0 = alpha, slot 1 = bravo. Its contiguous prefix now ends at slot 1."
@@ -18345,8 +18343,6 @@
           "says": "Node 0 gets the chosen slots that it did not have from Node 1.",
           "notes": [
             "Node 0 receives a catch-up from node 1 carrying 1 decided slot(s). Its applied prefix ends at slot 0.",
-            "Node 0 raises its durable promise from 1.0 to 2.1. The promise is durable before anything leaves.",
-            "Node 0 records slot 1 = charlie at ballot 2.1. The vote is durable before the Accepted that reports it leaves.",
             "Node 0 learns that slot 1 is chosen as charlie at ballot 2.1.",
             "Node 0 applies slot 1 = charlie. Its contiguous prefix now ends at slot 1."
           ],
@@ -18359,7 +18355,7 @@
           "voice": "Here are the chosen values: slot 1 = charlie.",
           "state": [
             [
-              "promise 2.1"
+              "promise 1.0"
             ],
             [
               "leader 2.1"
@@ -18416,9 +18412,8 @@
               "alive": true,
               "role": "follower",
               "ballot": "2.1",
-              "promise": "2.1",
+              "promise": "1.0",
               "writes": [
-                "promise 2.1",
                 "slot 1: chosen charlie at 2.1"
               ]
             },
@@ -22077,8 +22072,6 @@
           "says": "Node 0 gets the chosen slots that it did not have from Node 1.",
           "notes": [
             "Node 0 receives a catch-up from node 1 carrying 1 decided slot(s). Its applied prefix ends at slot 0.",
-            "Node 0 raises its durable promise from 1.0 to 2.1. The promise is durable before anything leaves.",
-            "Node 0 replaces its record for slot 1. It held bravo at ballot 1.0, and it now holds charlie at ballot 2.1. The record at the higher ballot replaces the record at the lower one, and that rule makes a restart safe.",
             "Node 0 learns that slot 1 is chosen as charlie at ballot 2.1.",
             "Node 0 applies slot 1 = charlie. Its contiguous prefix now ends at slot 1."
           ],
@@ -22091,7 +22084,7 @@
           "voice": "Here are the chosen values: slot 1 = charlie.",
           "state": [
             [
-              "promise 2.1"
+              "promise 1.0"
             ],
             [
               "leader 2.1"
@@ -22148,9 +22141,8 @@
               "alive": true,
               "role": "follower",
               "ballot": "2.1",
-              "promise": "2.1",
+              "promise": "1.0",
               "writes": [
-                "promise 2.1",
                 "slot 1: chosen charlie at 2.1"
               ]
             },
@@ -58577,8 +58569,6 @@
           "says": "Node 0 gets the chosen slots that it did not have from Node 1.",
           "notes": [
             "Node 0 receives a catch-up from node 1 carrying 2 decided slot(s). Its applied prefix ends at slot 0.",
-            "Node 0 raises its durable promise from 1.0 to 2.1. The promise is durable before anything leaves.",
-            "Node 0 replaces its record for slot 1. It held bravo at ballot 1.0, and it now holds Noop at ballot 2.1. The record at the higher ballot replaces the record at the lower one, and that rule makes a restart safe.",
             "Node 0 learns that slot 1 is chosen as Noop at ballot 2.1.",
             "Node 0 applies slot 1 = Noop, slot 2 = charlie. Its contiguous prefix now ends at slot 2. Some of those slots were chosen earlier and could not be applied. A state machine executes in log order, so a hole in front of them held them back.",
             "Node 0 has no hole left: its chosen prefix is contiguous again."
@@ -58592,7 +58582,7 @@
           "voice": "Here are the chosen values: slot 1 = Noop; slot 2 = charlie.",
           "state": [
             [
-              "promise 2.1"
+              "promise 1.0"
             ],
             [
               "leader 2.1"
@@ -58668,9 +58658,8 @@
               "alive": true,
               "role": "follower",
               "ballot": "2.1",
-              "promise": "2.1",
+              "promise": "1.0",
               "writes": [
-                "promise 2.1",
                 "slot 1: chosen Noop at 2.1"
               ]
             },
@@ -58770,7 +58759,7 @@
           "more": "lagging"
         },
         {
-          "says": "The answer raises the promise of node 0 to ballot 2.1, and node 0 catches up.",
+          "says": "Node 0 catches up. It learns the slots, but a learn is not a vote: its promise stays at ballot 1.0.",
           "from": 50,
           "to": 54
         },

@@ -14,61 +14,40 @@
 //! election **fence** `F = next_slot − 1` (the leadership's fence, the highest slot
 //! any promise reported):
 //!
-//! - **Above the fence (Region 3, Scenario 2).** Phase 1 reported nothing
-//!   accepted at any slot `> F` from a quorum of *every* configuration in
-//!   `H_b`, so nothing was chosen there below `b`; configurations below `b`
-//!   are irrelevant to those slots.
-//! - **Recovered and gap-filled slots (Region 2, Scenario 1).** Everything in
-//!   `[first_unchosen, F]` at election is re-proposed or no-op-filled at `b`
-//!   under `C_b`; once chosen at `b`, a future Phase-1 quorum of `C_b`
-//!   re-learns it.
-//! - **The chosen prefix (Region 1).** The paper's Scenario 3 needs the value
-//!   persisted on `f + 1` *non-acceptor replicas* and a Phase-2 quorum of
-//!   `C_b` informed. paros has no replica tier: every node is proposer,
-//!   acceptor and replica at once. What it has instead is stronger for this
-//!   purpose: a node that learns a slot chosen records it as its
-//!   **authoritative accepted record** (`mark_chosen` → `record_accepted`,
-//!   fsynced before the chosen index advances), so a member of `C_b` whose
-//!   chosen index covers a slot *answers a Phase 1 for it* with that record —
-//!   or, if it has truncated past it, refuses the `Prepare` below its floor,
-//!   which is the paper's "already chosen, recover it out of band". So the
-//!   condition paros can satisfy is: **a Phase-2 quorum of `C_b` reports a
-//!   chosen index at or past `F`.** Any future Phase-1 quorum of `C_b`
-//!   intersects it, and the P2c chain makes the record it finds the chosen
-//!   value.
+//! - **Above the fence (Scenario 2).** Phase 1 reported nothing accepted at
+//!   any slot `> F` from a quorum of *every* configuration in `H_b`, so
+//!   nothing was chosen there below `b`; configurations below `b` are
+//!   irrelevant to those slots.
+//! - **At or below the fence (Scenario 3).** The paper needs the value
+//!   persisted on `f + 1` machines that are not acceptors and a Phase-2
+//!   quorum of `C_b` informed that it is chosen, so that a future Phase-1
+//!   quorum of `C_b` learns "chosen" and fetches it from one of them. In
+//!   paros the learners report a durable watermark, the leader carries the
+//!   **floor point** (the `f + 1`-th highest report) on its beats, and an
+//!   acceptor raises its floor to it (`node/watermark.rs`): below an
+//!   acceptor floor `f + 1` learners hold every slot, and the acceptor
+//!   refuses a `Prepare` there with a `Nack` that carries its floor (the
+//!   "informed"). So the condition is: **a Phase-2 quorum of `C_b` reports
+//!   an acceptor floor above `F`** (`HeartbeatAck::floor`). Any future
+//!   Phase-1 quorum of `C_b` meets a member of it, and the candidate raises
+//!   its own floor and reads the prefix from the learners (catch-up).
 //!
-//! Scenario 3 as written (a separate replica tier) is therefore **not** what
-//! paros implements, and the restriction is deliberate: the chosen prefix's
-//! durability is the existing chosen-index / truncation / trim-point
-//! machinery's, and the condition above is what it licenses. It is also
-//! exactly what the wrong rule lacks — an installed `C_b` whose members have
-//! not yet learned the prefix, a leader that GCs at once and dies, and a
-//! candidate from `C_b` whose Phase 1 reports nothing at a slot `C_old`
-//! chose: a `Noop` gap fill over a chosen value, two values for one slot.
+//! A learn writes no vote (Compartmentalized Paxos §3.3), so a chosen index
+//! says nothing about the votes a later Phase 1 finds: the rule counts the
+//! floors, never the chosen indices (`specs/tla/node/`, `Gc = "learned"`
+//! is the control). It is also what the wrong rule lacks — an installed
+//! `C_b` whose members have not yet learned the prefix, a leader that GCs
+//! at once and dies, and a candidate from `C_b` whose Phase 1 reports
+//! nothing at a slot `C_old` chose: a `Noop` gap fill over a chosen value,
+//! two values for one slot (`Gc = "early"`).
 //!
-//! **Re-read against a replica tier (#144).** A deployment may now run
-//! [`ReplicaNode`](crate::ReplicaNode)s beside its acceptors, and since #186
-//! no acceptor runs an application; neither moves the rule. An acceptor
-//! records the chosen value as its authoritative record (`mark_chosen`) and
-//! its chosen index rides its `HeartbeatAck`, so it satisfies the condition
-//! whatever else it runs. A replica is in no
-//! configuration and acks no beat, so its chosen index is never counted
-//! toward the fence. A replica tier makes Scenario 3 *available* — the
-//! chosen prefix persisted on replicas that are not acceptors — but paros
-//! does not adopt it: counting replicas would let a configuration be
-//! forgotten while a Phase-2 quorum of `C_b` has not yet learned the
-//! prefix, trading the acceptors' own P2c chain for a durability claim made
-//! somewhere else. The stronger rule stays.
-//!
-//! The two floors relate as follows. The **compaction floor**
-//! (`ColocatedNode::first_slot`, `Control::Truncate`) is per node and says "these
-//! slots are chosen and their records are gone here; a laggard below
-//! them jumps with `TrimmedTo`" — the acceptor's below-floor `Nack` is the paper's acceptor-side
-//! persisted watermark, already in place. The **GC watermark** is per
-//! matchmaker and says "these configurations will never be returned again".
-//! The first is what makes the second safe for Region 1: a `C_b` member that
-//! compacted past `F` still refuses to let a candidate treat those slots as
-//! free. Neither floor ever needs the other to move.
+//! The two floors relate as follows. The **acceptor floor**
+//! (`Acceptor::first_slot`) is per node and says "these slots are chosen,
+//! `f + 1` learners or a decided truncation account for them, and no vote
+//! is kept here"; a laggard below it jumps with `TrimmedTo` or catches up
+//! from a learner. The **GC watermark** is per matchmaker and says "these
+//! configurations will never be returned again". The first is what makes
+//! the second safe below the fence.
 //!
 //! # The protocol, and where retirement is judged
 //!
@@ -127,20 +106,19 @@ impl ColocatedNode {
         self.try_gc();
     }
 
-    /// A configured peer acked a beat at this ballot with its chosen index.
-    pub(super) fn note_peer_chosen(&mut self, from: NodeId, chosen: Option<Slot>) {
+    /// A configured peer acked a beat at this ballot with its acceptor floor.
+    pub(super) fn note_peer_floor(&mut self, from: NodeId, floor: Option<Slot>) {
         let Some(gc) = self.gc.as_mut() else {
             return;
         };
-        gc.note_chosen(from, chosen);
+        gc.note_floor(from, floor);
         self.try_gc();
     }
 
     /// Whether the forgettability condition holds (the module doc): the
-    /// leadership is settled (no inherited recovery or repair probe open —
-    /// Region 2 is decided) and a Phase-2 quorum
-    /// of the current configuration reports a chosen index at or past the
-    /// fence (Region 1, the collector's own tally).
+    /// leadership is settled (no inherited recovery or repair probe open)
+    /// and a Phase-2 quorum of the current configuration reports an
+    /// acceptor floor above the fence (the collector's own tally).
     fn gc_covered(&self) -> bool {
         let Some(gc) = self.gc.as_ref() else {
             return false;
@@ -154,7 +132,7 @@ impl ColocatedNode {
         );
         let own = self
             .is_acceptor()
-            .then(|| (self.config.id, self.replica.chosen_index()));
+            .then(|| (self.config.id, Some(self.acceptor.first_slot())));
         gc.covered(self.belief.config(), own)
     }
 
@@ -789,7 +767,7 @@ impl ColocatedNode {
         self.try_gc();
     }
 
-    /// The election fence the open GC campaign judges Region 1 by (`None`
+    /// The election fence the open GC campaign judges the cover by (`None`
     /// when no campaign is open, or nothing was ever proposed below it).
     ///
     /// # Panics

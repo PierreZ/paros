@@ -579,10 +579,6 @@ pub const MUST_REACH: &[Must] = &[
         "a faulty learned record is written again by a later learn (catch-up, a Chosen or a Phase 1 heal)",
     ),
     mark(
-        "boot: a faulty vote of a learned slot heals from its learned record",
-        "a faulty vote of a chosen slot is written again at boot from the node's learned record",
-    ),
-    mark(
         "journal-sim: the journal healed after a damage",
         "the journal settles after rot lost the state of a node",
     ),

@@ -200,17 +200,13 @@ impl ColocatedNode {
         // P2c: a round at a slot this node learned chosen proposes the chosen
         // command. Recovery may re-open such a slot (Phase 1 runs from the
         // floor point, not from the replica), and a straggler's promise can
-        // resolve a repair there; both carry the chosen command. The propose
-        // path can only break it in the acknowledged still-Leader window after
-        // a higher-ballot `Commit` passed the allocator (see the role-couplings
-        // note in `assert_invariants`), so the check carries the same promise
-        // gate.
+        // resolve a repair there; both carry the chosen command. A leader's
+        // ballot is above every ballot it learned a slot chosen at (a learn
+        // above it ends the leadership), so P2c covers each of its rounds.
         assert!(
-            self.ballot < self.acceptor.promised()
-                || self
-                    .replica
-                    .chosen_at(&self.learned, slot)
-                    .is_none_or(|chosen| chosen == &command),
+            self.replica
+                .chosen_at(&self.learned, slot)
+                .is_none_or(|chosen| chosen == &command),
             "an accept round at a chosen slot proposes the chosen command"
         );
         // A named column is one the active grid has; a majority names none. The core derives its own through the
@@ -280,10 +276,9 @@ impl ColocatedNode {
     /// not count, and an honest answer to the next Phase 1 (only this
     /// ballot's proposer proposed there).
     ///
-    /// The promise never moves below the ballot: a leadership that a higher
-    /// ballot passed opens no round (`propose_command`,
-    /// `pump_leader_recovery` and `resolve_blocked_repairs` refuse first),
-    /// so every round a leader opens is recorded.
+    /// The promise never moves above a leader's ballot (every path that
+    /// raises it ends the leadership), so every round a leader opens is
+    /// recorded.
     fn record_own_round(&mut self, slot: Slot, ballot: Ballot, command: &Command) {
         assert!(
             ballot >= self.acceptor.promised(),

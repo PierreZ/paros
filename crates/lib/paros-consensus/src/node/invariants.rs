@@ -325,14 +325,6 @@ impl ColocatedNode {
         for slot in ends.into_iter().flatten() {
             let record = self.learned.record(*slot);
             assert!(record.is_some(), "a chosen slot holds its learned record");
-            // A learn writes the vote of its slot too (`learn_chosen`): the
-            // GC fence counts it.
-            assert!(
-                *slot < self.acceptor.first_slot()
-                    || self.acceptor.record(*slot).is_some()
-                    || self.acceptor.faulty().contains_key(slot),
-                "a chosen slot holds a vote"
-            );
         }
         // The retained bytes bound the last chosen record's weight: a slip
         // of the byte count on a middle record, which the acceptor's own
@@ -579,9 +571,9 @@ impl ColocatedNode {
                 // A live campaign's promise sits at its ballot: `open_campaign`
                 // promises the ballot it opens at, and every path that
                 // raises the promise past it closes the campaign (a higher
-                // `Prepare`, an `Accept` from another leader, a slot
-                // learned chosen above it in
-                // `mark_chosen`). `start_phase1` relies on it when
+                // `Prepare`, an `Accept` from another leader). A learn raises
+                // no promise; a slot learned chosen above the ballot closes
+                // the campaign too (`mark_chosen`). `start_phase1` relies on it when
                 // matchmaking hands over (witness 13099780746496209636).
                 assert!(
                     self.acceptor.promised() == self.ballot,
@@ -642,14 +634,15 @@ impl ColocatedNode {
             ),
             "a leader's only matchmaking is its move to the next step of its ballot"
         );
-        // A moving leader's promise sits at its ballot, as a campaign's
-        // does: every path that raises the promise past it ends the
-        // leadership (a higher `Prepare`, an `Accept` from another leader, a
-        // slot learned chosen above it in `learn`), so `bypass_phase1` may
+        // A leader's promise sits at its ballot, as a campaign's does:
+        // every path that raises the promise past it ends the leadership (a
+        // higher `Prepare`, an `Accept` or a beat from another leader, a slot
+        // learned chosen above it in `learn`). So a leadership never runs
+        // under a promise a higher ballot passed, and `bypass_phase1` may
         // promise the next step.
         assert!(
-            self.matchmaking.is_none() || self.acceptor.promised() == self.ballot,
-            "a moving leader's promise sits at its ballot"
+            self.acceptor.promised() == self.ballot,
+            "a leader's promise sits at its ballot"
         );
         assert!(
             self.leader == Some(self.config.id),
@@ -688,20 +681,16 @@ impl ColocatedNode {
             self.ballot.node == self.config.id,
             "an elected leader's ballot names its own node"
         );
-        // The #67/#88 allocator bound, gated exactly like the note
-        // above: a still-Leader that learned a higher-ballot `Commit`
-        // (or replayed catch-up decided past it) can see the chosen
-        // prefix pass its allocator before any deposing message
-        // arrives — but while its ballot still covers its own promise,
-        // quorum intersection guarantees the winning Phase 1 reported
-        // everything decided, so the allocator sits at or past the
-        // prefix.
-        if self.ballot >= self.acceptor.promised() {
-            assert!(
-                self.proposer.next_slot() >= self.first_unchosen(),
-                "a leader's next slot never falls inside the chosen prefix"
-            );
-        }
+        // The #67/#88 allocator bound: a slot chosen at or below the
+        // leader's ballot was reported by its winning Phase 1 (quorum
+        // intersection), or sits below the floor it asked from; a slot
+        // chosen above it ends the leadership in `learn`. So the allocator
+        // sits at or past the chosen prefix (`LeaderFrontier` in
+        // `specs/tla/node/`).
+        assert!(
+            self.proposer.next_slot() >= self.first_unchosen(),
+            "a leader's next slot never falls inside the chosen prefix"
+        );
         assert!(
             self.proposer
                 .rounds()

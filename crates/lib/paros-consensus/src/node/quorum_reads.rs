@@ -173,10 +173,7 @@ impl ColocatedNode {
         };
         // A watermark below the frontier needs no guard: the loop below
         // opens nothing there.
-        if self.role != NodeRole::Leader
-            || !self.leadership_settled()
-            || self.ballot < self.acceptor.promised()
-        {
+        if self.role != NodeRole::Leader || !self.leadership_settled() {
             return;
         }
         let page = self.limits.recovery_page;

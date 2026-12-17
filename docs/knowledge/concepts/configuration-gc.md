@@ -1,6 +1,6 @@
 # Configuration GC and retirement
 
-Group: Reconfiguration. Status: verified 2026-10-31.
+Group: Reconfiguration. Status: verified 2026-12-17.
 
 Every configuration a matchmaker returns costs the next candidate a Phase-1 quorum of it, and its
 acceptors cannot be shut down while a candidate may still ask them. **Garbage collection** (GC)
@@ -24,22 +24,24 @@ old configuration chose, so it fills the slot with a `Noop`.
 - The Matchmaker Paxos model ([matchmaking.md](matchmaking.md) §2).
 - A leader at ballot `b` with configuration `C_b`, elected over `H_b`, has an election **fence**
   `F = next_slot − 1`: the highest slot any promise reported.
-- In paros every acceptor is also a learner: it records a chosen value as its authoritative
-  accepted record (`mark_chosen`) before its chosen index moves ([replica tier](replica-tier.md)).
+- Acceptors only vote; a learner keeps what it learns in a learned log apart from the votes
+  ([replica tier](replica-tier.md)). The leader carries the **floor point** on its beats (the
+  (f+1)-th highest durable watermark of the learners), and an acceptor raises its **acceptor
+  floor** to it and drops its votes below.
 
 ## 3. Roles and state
 
 | Role | State | Durable? |
 |---|---|---|
-| Leader (`Collector`) | the fence, the prior configurations `H_b`, the chosen indices reported by `C_b`, the matchmakers that acked the floor | no |
+| Leader (`Collector`) | the fence, the prior configurations `H_b`, the acceptor floors reported by `C_b`, the matchmakers that acked the floor | no |
 | Matchmaker | the GC watermark `w` | yes, before it acks |
 | Node | `last_member_ballot`, its belief and the ballot it is bound to (`acceptors_since`) | no |
 | Operator (the tenant coordinator in a cell) | the effective watermark it read from the leader's `Inspect` | no |
 
 ## 4. Normal flow
 
-1. **Covered.** The leader waits until a Phase-2 quorum of `C_b` reports a chosen index at or past
-   `F` (`Collector::covered`, from the `HeartbeatAck`s).
+1. **Covered.** The leader waits until a Phase-2 quorum of `C_b` reports an acceptor floor past
+   `F` (`Collector::covered`, from `HeartbeatAck.floor`).
 2. **Request.** It sends `GcRequest(b)` to every matchmaker of the current generation, and re-sends
    it on the driver's cadence (`ColocatedNode::resend_gc`).
 3. **Ack.** Each matchmaker deletes every registration below `b`, raises `w` to `b` durably, and
@@ -63,7 +65,7 @@ sequenceDiagram
     participant M as Matchmakers
     participant Op as Operator
     participant X as Old member (in C_old only)
-    Note over L: a Phase-2 quorum of C_b holds chosen index >= F
+    Note over L: a Phase-2 quorum of C_b holds acceptor floor > F
     L->>M: GcRequest(b)
     M->>L: GcAck(w = b), durable
     Note over L: quorum of acks: floor effective; X retirable
@@ -96,9 +98,12 @@ fence (the `node/gc.rs` module doc):
   quorum of every configuration in `H_b`, so nothing was chosen there below `b`.
 - **Recovered and gap-filled slots (Region 2, Scenario 1).** Every slot up to `F` is re-proposed
   or filled at `b` under `C_b`; once chosen, a Phase-1 quorum of `C_b` re-learns it.
-- **The chosen prefix (Region 1).** paros's condition is "a Phase-2 quorum of `C_b` reports a
-  chosen index at or past `F`". Any future Phase-1 quorum of `C_b` meets it, and a member that
-  compacted past a slot refuses a `Prepare` below its floor.
+- **At or below the fence (Scenario 3).** The condition is the paper's: every slot up to `F` is
+  chosen and `C_b` is informed. A Phase-2 quorum of `C_b` has an acceptor floor past `F`: `f + 1`
+  learners hold every slot there, and a member refuses a `Prepare` below its floor with a `Nack`
+  that carries the floor, so any future Phase-1 quorum of `C_b` meets a member that informs the
+  candidate. The controls `mm_gc_learned` (count chosen indices) and `mm_gc_early` of
+  `specs/tla/node/` break `Agreement`.
 
 A floor is effective only once a matchmaker quorum acked it, so every future matchmaking quorum
 meets that quorum, and the **maximum** watermark filters every future `H` ([MMP §3.4]). [MMP
@@ -175,11 +180,12 @@ A node that stopped at the release instead left every later campaign short of a 
 
 ## 7. Liveness
 
-- GC needs a matchmaker quorum and a Phase-2 quorum of `C_b` caught up to `F`.
+- GC needs a matchmaker quorum and a Phase-2 quorum of `C_b` whose acceptor floor is above `F`.
+  The acceptor floors rise with the floor point, some beats after the learners report.
 - Client commands go on during GC ([MMP §4.5]). GC adds no stall.
-- The compaction floor and the GC watermark never wait on each other: the first is per node and
-  says "these slots are chosen and gone here"; the second is per matchmaker and says "these
-  configurations will never be returned again".
+- The GC watermark waits on the acceptor floors of `C_b` (above). The acceptor floor is per node
+  and says "these slots are chosen and their votes are gone here"; the GC watermark is per
+  matchmaker and says "these configurations will never be returned again".
 
 ## 8. Costs
 
@@ -228,11 +234,6 @@ A node that stopped at the release instead left every later campaign short of a 
 
 **Divergences from the sources:**
 
-- [MMP §3.5] Scenario 3 needs the chosen prefix on `f + 1` non-acceptor replicas. paros does not
-  use it, even with a replica tier (#144): counting replicas would let a configuration be
-  forgotten while a Phase-2 quorum of `C_b` has not learned the prefix. paros keeps the stronger
-  rule. Known limit L20 of
-  `docs/design/known-limits.md`.
 - [MMP §3.4] sends `GarbageA` and shuts acceptors down. paros adds the operator's `Retire`, judged
   by the node against the evidence, because a node's belief is volatile.
 

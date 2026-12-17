@@ -118,8 +118,11 @@ no checked model takes. The trace specs today are:
 - `decree/DecreeTrace`: the decree walk.
 - `node/`: the implementation model of `ColocatedNode`, `Node.tla`: the log (Phase 1 from the
   first slot the owner does not hold, the frontier, the recovery with the `Noop` gap fill, the
-  learns and the records of a learn, a restart that loses a suffix of the chosen index),
-  matchmaking, the GC, the retirement, the quorums of a configuration (a
+  learns (a learn writes no vote, and a learn of a slot chosen above a campaign's ballot ends
+  it), a restart that loses a suffix of the chosen index),
+  matchmaking, the GC (Matchmaker Paxos §3.5 scenario 3: the request waits for a Phase-2 quorum
+  of `C_b` whose acceptor floor is past the fence, `Gc = "floor"`, `GcFloor`; the controls
+  `mm_gc_learned` and `mm_gc_early` break `Agreement`), the retirement, the quorums of a configuration (a
   majority or a grid), the compaction floor and the trim jump, the acceptor floor apart from
   the learned floor (the learners' durable reports and the raise to the floor point,
   Compartmentalized Paxos §3.3), the faulty entries of CTRL with
@@ -196,7 +199,7 @@ multi-paxos)). The index of the models is #1020 (the models of the rework).
 | Phase 1 bypassing (MMP §3.6, §4.4): a leader moves to the next step of its ballot with no Phase 1 on the new configuration, a fence on the old ones, and a decision hold | `node/reconfigure.rs`, `node/election.rs` (`bypass_phase1`), `proposer/fence.rs`, `node/phase2.rs` | `zero-stall/` (the design model, with each rule's control), `node-move/` (the implementation model) | #1780 (Phase 1 bypassing), done |
 | Leaderless reads | `reader.rs`, `quorum_read.rs`, `node/quorum_reads.rs` | `reads/`; `read-replica/` for the read replica and the client readers with a stale basis; `reads-live/` for the liveness (the `Noop` fill) | #1016 (model of leaderless reads), #1099 (rework 1.10), #1673 (reads/ checks for the fill and the expiry), done |
 | Truncation: the compaction floor as a fold of the journal, the trim-point jump, the retry of a laggard, the gap fill, and the faulty entries of CTRL with the repair probe, on plain Multi-Paxos | `acceptor/retention.rs`, `node/catch_up.rs`, `node/acceptor.rs`, `node.rs` (`compact`), `replica.rs` (`compaction_target`), `proposer.rs` (`slot_decidable`), `proposer/probe.rs` | `truncation/` | #1017 (truncation model), #1216 (truncation model, part 2), done |
-| Truncation across a reconfiguration onto empty stores: the GC of the old configuration only once a Phase-2 quorum of the new one holds the prefix up to the election fence, a new member that gets its floor from `TrimmedTo` or catches up | `node/gc.rs`, `collector.rs` (`covered`), `node/learn.rs` (`mark_chosen`), `node/reconfigure.rs` | `truncation-reconfig/` | #1218 (truncation model, part 3), done |
+| Truncation across a reconfiguration onto empty stores: a new member that gets its floor from `TrimmedTo` or catches up (the GC rule itself is Matchmaker Paxos §3.5 scenario 3 on the acceptor floors, checked by `node/`, #1781) | `node/gc.rs`, `collector.rs` (`covered`), `node/learn.rs` (`mark_chosen`), `node/reconfigure.rs` | `truncation-reconfig/` | #1218 (truncation model, part 3), done |
 | The retries of a write across a compaction: a compaction and a trim-point jump land on a floor that keeps the record each retry above it reads | `replica.rs` (`compaction_floor`, `kept_from`), `node.rs` (`compact`), `node/catch_up.rs` | `truncation-retries/` | #1565 (compact clamp), done |
 | Acceptors that only vote (Compartmentalized Paxos §3.1, §3.3): a `Commit` to the replicas only, the acceptor floor on the watermark of `f + 1` replicas, a campaign from a reported watermark, a replica that heals from the replicas | part built: a node keeps a learned log apart from its votes, and serves catch-up from it (`replica/learned.rs`, `node/learn.rs`, `node/catch_up.rs`); the learners report their durable watermark on a beat answer, the leader carries the floor point on its beats and every node raises its acceptor floor to it, a campaign asks from the acceptor floor, and a replica serves catch-up to its peers (`node/watermark.rs`, `replica/report.rs`, `replica/catch_up/serve.rs`, `replica_node.rs`, `node/election.rs`, `node/recover.rs`; `node/` checks it with the acceptor floor apart from the learned floor); the election recovery and the CTRL probe read the floor point, not the node's replica (#1791 part 3; `node/` `From`, and a `Nack` carries the sender's acceptor floor, `TaughtFloor`) | `replica-watermark/`, `replica-watermark-ballots/`, `replica-watermark-live/` | #1786 (Compartmentalized C0e), done for one configuration on a majority (`losses_two_ballots` is a bounded run); the code is #1791; the GC fence on the replicas' watermark is #1781 (Matchmaker Paxos GC scenario 3), on top of the same report |
 | CTRL on a grid: the tri-state tally on a grid and across the configurations of `H_b`, a scrub and a boot that give one faulty record, the repair of a chosen value in one write | `proposer.rs` (`slot_decidable`), `acceptor.rs`; the scrub and the repair are designed, not built | `ctrl-grid/`, `ctrl-grid-restart/`, `ctrl-grid-majority/` | #1263 (CTRL recovery in the journal), done |
@@ -1191,10 +1194,11 @@ the code, and a preempted ballot only stops. The model has:
 - **Commit and catch-up.** The leader learns a slot at a Phase-2 quorum of its ballot
   (`node/learn.rs`). A node learns it from the leader's `Commit`, or catches up from any peer
   that learned it (`node/catch_up.rs`; the answer carries the peer's record of each slot).
-- **A learn is a record** (`mark_chosen`): the node raises its promise to the ballot that chose
-  the slot, and keeps the chosen value as its vote, unless it holds that value at a ballot at or
-  above. A promise raised past the ballot of a campaign of the node ends the campaign. The node
-  also writes the value to its learned log (`replica/learned.rs`).
+- **A learn is a record** (`mark_chosen`): in this model the node raises its promise to the
+  ballot that chose the slot, and keeps the chosen value as its vote, unless it holds that value
+  at a ballot at or above. A promise raised past the ballot of a campaign of the node ends the
+  campaign. The code's learn writes only the learned log (`replica/learned.rs`) and raises no
+  promise since #1781 (GC scenario 3); `node/` checks that shape.
 - **A restart that keeps only durable state**: the promise and the votes on disk, and a prefix
   of what the node learned. The code rebuilds the chosen prefix up to its chosen index, and a
   relaxed write of the chosen index (`MustSync::Relaxed`) can be lost, so the kept prefix can
@@ -1222,8 +1226,9 @@ the code, and a preempted ballot only stops. The model has:
 The safety invariants are `Agreement` (one command for each slot), `LearnedChosen` (what a node
 learned was chosen), `OneProposal` (one proposal for each slot and ballot: a new leader
 allocates above each slot that its Phase 1 reported, so a fresh command never lands on a slot
-that its recovery proposes) and `LearnRecordsHeld` (a learned slot holds its record: the
-code's assertion "a chosen slot's accepted record carries the chosen command" in `node/learn.rs`). The action property
+that its recovery proposes) and `LearnRecordsHeld` (a learned slot holds its record: in this
+model a learn writes the record; the code's learn writes no vote since #1781 (GC scenario 3),
+and `node/` checks that shape). The action property
 `OwnRecords` says that a won campaign's frontier is past every vote that the owner's own promise
 reported: the candidate's records seed its tally (`open_phase1`), so a leader never allocates a
 fresh command at a slot where it holds a vote. The action property `RecordMoves` says that a

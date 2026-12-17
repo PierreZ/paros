@@ -188,7 +188,6 @@ impl ColocatedNode {
             node.restore_stored(stored);
         }
         node.learn_again(learned_above);
-        node.heal_faulty_votes();
         node.finish_boot();
         node
     }
@@ -220,51 +219,6 @@ impl ColocatedNode {
             self.replica.learn(&self.learned, slot, &command);
         }
         self.advance_chosen_index();
-    }
-
-    /// A faulty vote of a slot the learned log holds is written again from
-    /// the learned record of its slot (`Acceptor::learn_chosen`), as a learn
-    /// of the slot writes it: the chosen value at the choosing ballot, or at
-    /// the faulty ballot when that is higher. The vote of a chosen slot
-    /// carries the chosen value (P2c), so this is the vote the disk lost.
-    /// Left faulty, a scrub finds it again at every beat.
-    ///
-    /// Then the votes read back against the durable write order: a learn
-    /// writes the vote of its slot before its learned record and the chosen
-    /// index (`mark_chosen`), so every slot of the chosen prefix at or above
-    /// the acceptor floor holds a vote, readable or faulty. The GC fence
-    /// counts those votes (`node/gc.rs`).
-    fn heal_faulty_votes(&mut self) {
-        let promised = self.acceptor.promised();
-        let faulty: Vec<Slot> = self.acceptor.faulty().keys().copied().collect();
-        for slot in faulty {
-            if let Some((ballot, command)) = self.learned.records().get(&slot).cloned() {
-                probe!(
-                    reachable,
-                    "boot: a faulty vote of a learned slot heals from its learned record"
-                );
-                self.acceptor
-                    .learn_chosen(slot, ballot, &command, &mut self.pending_writes);
-            }
-        }
-        // The learned record and the promise that covers its vote came in
-        // one atomic batch, the promise first.
-        assert!(
-            self.acceptor.promised() == promised,
-            "node {}: a heal at boot never raises the promise",
-            self.config.id
-        );
-        for s in self.acceptor.first_slot().0..self.first_unchosen().0 {
-            assert!(
-                self.acceptor.record(Slot(s)).is_some()
-                    || self.acceptor.faulty().contains_key(&Slot(s)),
-                "node {}: every retained slot below the chosen prefix has a durable vote \
-                 (slot {s} has none; floor {}, first unchosen slot {})",
-                self.config.id,
-                self.acceptor.first_slot(),
-                self.first_unchosen()
-            );
-        }
     }
 
     /// The last step of a boot, once every field is read back: check the

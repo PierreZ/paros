@@ -34,9 +34,7 @@
 //! The liveness trade is the mirror image: a watermark raised by an accept
 //! that never decided (a slot the leader started and abandoned) makes the
 //! replica wait for the next leader's gap fill, and the read expires at the
-//! client. A learner-only record raises the watermark too (paros records a
-//! chosen value as the authoritative accepted record), which is
-//! conservative in the same direction: a longer wait, never a stale answer.
+//! client.
 //!
 //! # One configuration at a time, and which one (#260)
 //!

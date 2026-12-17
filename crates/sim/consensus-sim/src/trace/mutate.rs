@@ -550,16 +550,6 @@ fn fresh(events: &[Value], k: usize) -> bool {
     }
 }
 
-/// The ballot that chose `value` at slot `s` or above, as far as the
-/// events before `k` tell: the lowest ballot of a vote for it.
-fn lowest_vote(events: &[Value], k: usize, s: Option<i64>) -> Option<i64> {
-    events[..k]
-        .iter()
-        .filter(|e| is(e, "accept") && slot(e) == s)
-        .filter_map(bal)
-        .min()
-}
-
 /// Whether `a` and `b` name the same ballot.
 fn same_bal(a: &Value, b: &Value) -> bool {
     bal(a) == bal(b)
@@ -895,8 +885,8 @@ const EDITS: &[Edit] = &[
             };
             let next = (k + 1..ev.len()).find(|&j| {
                 let p = &ev[j];
-                (is(p, "accept") || is(p, "promise") || is(p, "record"))
-                    && (text(p, "acc") == Some(acc) || text(p, "node") == Some(acc))
+                (is(p, "accept") || is(p, "promise"))
+                    && text(p, "acc") == Some(acc)
                     && (is(p, "promise") || slot(p) == slot(e))
             });
             let Some(p) = next.map(|j| &ev[j]) else {
@@ -912,20 +902,12 @@ const EDITS: &[Edit] = &[
     // --- Learning ---
     // A slot is learned only once a quorum voted for it.
     Edit::named("move a learn before every vote of its slot")
-        .each_of(&["learn", "chosen", "record"])
+        .each_of(&["learn", "chosen"])
         .hoist_before("accept", same_slot),
     // A slot is learned with the value chosen there.
     Edit::named("change the value of a learn")
         .each_of(&["learn", "chosen"])
         .set("val", another_val),
-    // A record holds a value chosen at its ballot or below: here below
-    // every vote of its slot.
-    Edit::named("lower the ballot of a record")
-        .each("record")
-        .set("bal", |ev, k| {
-            let low = lowest_vote(ev, k, slot(&ev[k]))?;
-            (low > 1).then_some(Value::Int(low - 1))
-        }),
     // A node boots with a chosen prefix that it learned.
     Edit::named("boot past the learned prefix")
         .each("restart")

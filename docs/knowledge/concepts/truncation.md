@@ -102,8 +102,9 @@ sequenceDiagram
   refused, so nobody who holds the tenant can truncate to a position that is not the current
   writer's checkpoint (#228). A multi-writer journal has no fence: anyone may truncate it.
 
-The compaction floor and the GC watermark never wait on each other: one is per node and says
-"these slots are gone here"; the other is per matchmaker and says "these configurations are gone"
+The compaction floor is per node and says "these slots are gone here"; the GC watermark is per
+matchmaker and says "these configurations are gone". A compaction raises the acceptor floor too,
+and a GC request waits for a Phase-2 quorum of `C_b` whose acceptor floor is above its fence
 ([configuration GC](configuration-gc.md)).
 
 ## 7. Liveness

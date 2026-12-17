@@ -146,9 +146,9 @@ length) and of `Authority::holds` (why Phase 2).
 
 - `consensus-sim`'s liveness judge (`Cluster::converged`: once the faults stop, one leader stands)
   and the walk moves that make a deposed leader: "cluster: a node campaigned while a leader
-  stood" (`Action::Usurp`), "cluster: a leader missed a message that would depose it" and "cluster:
-  a move met a leader that a higher ballot passed".
-- The core probe "propose: a leadership a higher ballot passed refuses a proposal".
+  stood" (`Action::Usurp`) and "cluster: a leader missed a message that would depose it".
+- The core probe "learn: a slot chosen above a campaign's ballot closes it", and the core
+  invariant "a leader's promise sits at its ballot".
 - Unit tests: `a_leader_without_an_ack_quorum_steps_down_after_its_window` and
   `a_leader_hearing_acks_keeps_leadership_across_windows`
   (`paros-consensus/src/node/tests/replication.rs`).

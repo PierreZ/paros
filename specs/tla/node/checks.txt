@@ -13,10 +13,8 @@ restart          pass       ci
 grid             pass       ci
 reach            violation  ci
 reach_noop       violation  ci
-reach_record     violation  ci
 alloc_prefix     violation  ci
 pick_lowest      violation  ci
-record_any       violation  ci
 # Matchmaking on a move from {a1} to {a2}; the retirement with three
 # matchmakers.
 mm               pass       ci
@@ -25,6 +23,7 @@ mm_phase1_own    violation  ci
 mm_nocheck       violation  ci
 mm_gone_any      violation  ci
 mm_gc_early      violation  ci
+mm_gc_learned    violation  ci
 mm_retire_one    violation  ci
 mm_reach_retire  violation  ci
 # The read replica and the client reads (one ballot for the pass): a read

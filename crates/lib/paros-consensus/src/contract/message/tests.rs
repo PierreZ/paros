@@ -36,7 +36,7 @@ fn a_message_names_its_variant() {
             node: NodeId(2),
             step: 0,
         },
-        chosen: None,
+        floor: None,
         watermark: None,
         chosen_watermark: Slot(0),
     };

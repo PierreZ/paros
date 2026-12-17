@@ -3,8 +3,8 @@
 //! the replica.
 //!
 //! One leadership, one collector. It holds the two tallies the GC protocol
-//! counts — which configured acceptors report a chosen index at or past the
-//! election fence (Region 1 of the forgettability condition), and which
+//! counts — which configured acceptors report an acceptor floor above the
+//! election fence (the prefix at or below the fence, scenario 3), and which
 //! matchmakers have acked the watermark — plus the floor it made effective
 //! and the acceptors that floor retires.
 //!
@@ -64,8 +64,9 @@ pub struct Collector {
     prior_members: BTreeSet<NodeId>,
     /// The configurations of `H_b`, each once, in the order given.
     prior: Vec<AcceptorConfig>,
-    /// Per configured peer: the chosen index it last acked at this ballot.
-    peer_chosen: BTreeMap<NodeId, Slot>,
+    /// Per configured peer: the highest acceptor floor it acked at this
+    /// ballot.
+    peer_floor: BTreeMap<NodeId, Slot>,
     /// Whether the requests have been queued (the preconditions held).
     requested: bool,
     /// Matchmakers that acked a watermark at or above this ballot.
@@ -77,7 +78,7 @@ pub struct Collector {
 
 impl Collector {
     /// The campaign of a freshly won leadership at `generation`, judging
-    /// Region 1 by `fence` and retiring out of `prior` (`H_b`, empty when
+    /// the cover by `fence` and retiring out of `prior` (`H_b`, empty when
     /// nothing below the ballot survived the watermark).
     ///
     /// # Panics
@@ -103,7 +104,7 @@ impl Collector {
                 }
                 kept
             }),
-            peer_chosen: BTreeMap::new(),
+            peer_floor: BTreeMap::new(),
             requested: false,
             acked_by: BTreeSet::new(),
             effective: None,
@@ -116,7 +117,7 @@ impl Collector {
             "the retirement pool names every member of H_b"
         );
         assert!(
-            collector.peer_chosen.is_empty(),
+            collector.peer_floor.is_empty(),
             "a fresh campaign has heard no peer"
         );
         collector.assert_invariants();
@@ -148,7 +149,7 @@ impl Collector {
         }
     }
 
-    /// The election fence Region 1 is judged by.
+    /// The election fence the cover is judged by.
     #[must_use]
     pub fn fence(&self) -> Option<Slot> {
         self.fence
@@ -250,37 +251,39 @@ impl Collector {
         self.assert_invariants();
     }
 
-    /// A configured peer reported its chosen index at this ballot (the
-    /// monotone half of Region 1's tally).
+    /// A configured peer reported its acceptor floor at this ballot (the
+    /// monotone half of the tally).
     ///
     /// # Panics
     ///
     /// If an assertion on its own invariants, preconditions or postconditions
     /// fails: a programmer error, never an operating condition.
-    pub(crate) fn note_chosen(&mut self, from: NodeId, chosen: Option<Slot>) {
-        let before = self.peer_chosen.get(&from).copied();
-        if let Some(chosen) = chosen {
-            let entry = self.peer_chosen.entry(from).or_insert(chosen);
-            *entry = (*entry).max(chosen);
+    pub(crate) fn note_floor(&mut self, from: NodeId, floor: Option<Slot>) {
+        let before = self.peer_floor.get(&from).copied();
+        if let Some(floor) = floor {
+            let entry = self.peer_floor.entry(from).or_insert(floor);
+            *entry = (*entry).max(floor);
             assert!(
-                *entry >= chosen,
-                "a peer's chosen index covers its latest report"
+                *entry >= floor,
+                "a peer's tallied floor covers its latest report"
             );
         }
         // Monotone: a stale (lower or absent) report never lowers the tally.
         assert!(
-            self.peer_chosen.get(&from).copied() >= before,
-            "a peer's tallied chosen index never decreases"
+            self.peer_floor.get(&from).copied() >= before,
+            "a peer's tallied floor never decreases"
         );
     }
 
-    /// Whether Region 1 is held: a Phase-2 quorum of `config` reports a
-    /// chosen index at or past the fence, so every future Phase-1 quorum of
-    /// `config` intersects a node that holds the prefix as its authoritative
-    /// accepted record.
+    /// Whether the prefix up to the fence is covered (MMP §3.5 scenario 3):
+    /// a Phase-2 quorum of `config` reports an acceptor floor above the
+    /// fence. Below an acceptor floor every slot is chosen and `f + 1`
+    /// learners hold it (the floor point, `node/watermark.rs`), and the
+    /// acceptor refuses a `Prepare` there, so every future Phase-1 quorum
+    /// of `config` meets a member that sends the candidate to the learners.
     ///
-    /// `own` is this node's own `(id, chosen index)` when it is a member of
-    /// `config` — the local half of the tally, which arrives by no ack.
+    /// `own` is this node's own `(id, acceptor floor)` when it is a member
+    /// of `config` — the local half of the tally, which arrives by no ack.
     ///
     /// # Panics
     ///
@@ -291,9 +294,9 @@ impl Collector {
         config: &AcceptorConfig,
         own: Option<(NodeId, Option<Slot>)>,
     ) -> bool {
-        let reached = |chosen: Option<Slot>| match self.fence {
+        let reached = |floor: Option<Slot>| match self.fence {
             None => true,
-            Some(fence) => chosen.is_some_and(|c| c >= fence),
+            Some(fence) => floor.is_some_and(|f| f > fence),
         };
         let me = own.map(|(id, _)| id);
         if let Some(id) = me {
@@ -303,8 +306,8 @@ impl Collector {
             );
         }
         let mut holders: BTreeSet<NodeId> = BTreeSet::new();
-        if let Some((id, chosen)) = own
-            && reached(chosen)
+        if let Some((id, floor)) = own
+            && reached(floor)
         {
             holders.insert(id);
         }
@@ -313,12 +316,12 @@ impl Collector {
                 .members()
                 .iter()
                 .filter(|m| Some(**m) != me)
-                .filter(|m| reached(self.peer_chosen.get(*m).copied()))
+                .filter(|m| reached(self.peer_floor.get(*m).copied()))
                 .copied(),
         );
         assert!(
             holders.iter().all(|h| config.contains(*h)),
-            "only members of the configuration count toward Region 1"
+            "only members of the configuration count toward the cover"
         );
         config.has_phase2_quorum(&holders)
     }

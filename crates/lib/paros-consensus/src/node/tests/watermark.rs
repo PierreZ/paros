@@ -90,7 +90,7 @@ fn the_leader_carries_the_floor_point_of_f_plus_one_members() {
     nodes[0].step(Message::HeartbeatAck {
         from: NodeId(1),
         ballot: nodes[0].ballot(),
-        chosen: None,
+        floor: None,
         watermark: None,
         chosen_watermark: Slot(2),
     });
@@ -120,7 +120,7 @@ fn a_report_of_a_node_outside_the_configuration_moves_no_point() {
     nodes[0].step(Message::HeartbeatAck {
         from: NodeId(9),
         ballot: nodes[0].ballot(),
-        chosen: None,
+        floor: None,
         watermark: None,
         chosen_watermark: Slot(2),
     });

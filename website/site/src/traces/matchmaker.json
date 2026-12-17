@@ -2987,8 +2987,6 @@
           "says": "Node 3 learns that slot 0 = alpha is chosen.",
           "notes": [
             "Node 3 receives a Commit: slot 0 is chosen as alpha at ballot 1.0. It held nothing there.",
-            "Node 3 raises its durable promise from 0.0 to 1.0. The promise is durable before anything leaves.",
-            "Node 3 records slot 0 = alpha at ballot 1.0. The vote is durable before the Accepted that reports it leaves.",
             "Node 3 learns that slot 0 is chosen as alpha at ballot 1.0.",
             "Node 3 applies slot 0 = alpha. Its contiguous prefix now ends at slot 0."
           ],
@@ -3018,7 +3016,7 @@
               "promise 1.0"
             ],
             [
-              "promise 1.0"
+              "no promise"
             ],
             [
               "1.0 → 0,1,2",
@@ -3088,9 +3086,7 @@
               "alive": true,
               "role": "follower",
               "ballot": "0.0",
-              "promise": "1.0",
               "writes": [
-                "promise 1.0",
                 "slot 0: chosen alpha at 1.0"
               ]
             },
@@ -3130,7 +3126,7 @@
               "promise 1.0"
             ],
             [
-              "promise 1.0"
+              "no promise"
             ],
             [
               "1.0 → 0,1,2",
@@ -3216,8 +3212,7 @@
             {
               "alive": true,
               "role": "follower",
-              "ballot": "0.0",
-              "promise": "1.0"
+              "ballot": "0.0"
             },
             {
               "alive": true
@@ -3272,7 +3267,7 @@
               "promise 1.0"
             ],
             [
-              "promise 1.0"
+              "no promise"
             ],
             [
               "1.0 → 0,1,2",
@@ -3360,8 +3355,7 @@
             {
               "alive": true,
               "role": "follower",
-              "ballot": "0.0",
-              "promise": "1.0"
+              "ballot": "0.0"
             },
             {
               "alive": true,
@@ -3419,7 +3413,7 @@
               "promise 1.0"
             ],
             [
-              "promise 1.0"
+              "no promise"
             ],
             [
               "1.0 → 0,1,2",
@@ -3508,8 +3502,7 @@
             {
               "alive": true,
               "role": "follower",
-              "ballot": "0.0",
-              "promise": "1.0"
+              "ballot": "0.0"
             },
             {
               "alive": true
@@ -3563,7 +3556,7 @@
               "promise 1.0"
             ],
             [
-              "promise 1.0"
+              "no promise"
             ],
             [
               "1.0 → 0,1,2",
@@ -3644,8 +3637,7 @@
             {
               "alive": true,
               "role": "follower",
-              "ballot": "0.0",
-              "promise": "1.0"
+              "ballot": "0.0"
             },
             {
               "alive": true
@@ -3698,7 +3690,7 @@
               "promise 1.0"
             ],
             [
-              "promise 1.0"
+              "no promise"
             ],
             [
               "1.0 → 0,1,2",
@@ -3790,8 +3782,7 @@
             {
               "alive": true,
               "role": "follower",
-              "ballot": "0.0",
-              "promise": "1.0"
+              "ballot": "0.0"
             },
             {
               "alive": true
@@ -3839,7 +3830,7 @@
               "promise 1.0"
             ],
             [
-              "promise 1.0"
+              "no promise"
             ],
             [
               "1.0 → 0,1,2",
@@ -3931,8 +3922,7 @@
             {
               "alive": true,
               "role": "follower",
-              "ballot": "0.0",
-              "promise": "1.0"
+              "ballot": "0.0"
             },
             {
               "alive": true
@@ -3980,7 +3970,7 @@
               "promise 1.0.1"
             ],
             [
-              "promise 1.0"
+              "no promise"
             ],
             [
               "1.0 → 0,1,2",
@@ -4072,8 +4062,7 @@
             {
               "alive": true,
               "role": "follower",
-              "ballot": "0.0",
-              "promise": "1.0"
+              "ballot": "0.0"
             },
             {
               "alive": true
@@ -4124,7 +4113,7 @@
               "promise 1.0.1"
             ],
             [
-              "promise 1.0"
+              "no promise"
             ],
             [
               "1.0 → 0,1,2",
@@ -4216,8 +4205,7 @@
             {
               "alive": true,
               "role": "follower",
-              "ballot": "0.0",
-              "promise": "1.0"
+              "ballot": "0.0"
             },
             {
               "alive": true
@@ -4268,7 +4256,7 @@
               "promise 1.0.1"
             ],
             [
-              "promise 1.0"
+              "no promise"
             ],
             [
               "1.0 → 0,1,2",
@@ -4351,8 +4339,7 @@
             {
               "alive": true,
               "role": "follower",
-              "ballot": "0.0",
-              "promise": "1.0"
+              "ballot": "0.0"
             },
             {
               "alive": true
@@ -4392,7 +4379,7 @@
               "promise 1.0.1"
             ],
             [
-              "promise 1.0"
+              "no promise"
             ],
             [
               "1.0 → 0,1,2",
@@ -4496,8 +4483,7 @@
             {
               "alive": true,
               "role": "follower",
-              "ballot": "0.0",
-              "promise": "1.0"
+              "ballot": "0.0"
             },
             {
               "alive": true
@@ -4549,7 +4535,7 @@
               "promise 1.0.1"
             ],
             [
-              "promise 1.0"
+              "no promise"
             ],
             [
               "1.0 → 0,1,2",
@@ -4659,8 +4645,7 @@
             {
               "alive": true,
               "role": "follower",
-              "ballot": "0.0",
-              "promise": "1.0"
+              "ballot": "0.0"
             },
             {
               "alive": true
@@ -4712,7 +4697,7 @@
               "promise 1.0.1"
             ],
             [
-              "promise 1.0"
+              "no promise"
             ],
             [
               "1.0 → 0,1,2",
@@ -4827,8 +4812,7 @@
             {
               "alive": true,
               "role": "follower",
-              "ballot": "0.0",
-              "promise": "1.0"
+              "ballot": "0.0"
             },
             {
               "alive": true
@@ -4851,8 +4835,8 @@
           },
           "says": "Node 3 votes for bravo in slot 1 at ballot 1.0.1.",
           "notes": [
-            "Node 3 receives Accept 1.0.1 for slot 1, carrying bravo. Its promise was 1.0. It holds nothing at slot 1.",
-            "Node 3 raises its durable promise from 1.0 to 1.0.1. The promise is durable before anything leaves.",
+            "Node 3 receives Accept 1.0.1 for slot 1, carrying bravo. Its promise was 0.0. It holds nothing at slot 1.",
+            "Node 3 raises its durable promise from 0.0 to 1.0.1. The promise is durable before anything leaves.",
             "Node 3 records slot 1 = bravo at ballot 1.0.1. The vote is durable before the Accepted that reports it leaves."
           ],
           "fields": [
@@ -9076,8 +9060,6 @@
           "says": "Node 3 learns that slot 0 = alpha is chosen.",
           "notes": [
             "Node 3 receives a Commit: slot 0 is chosen as alpha at ballot 1.0. It held nothing there.",
-            "Node 3 raises its durable promise from 0.0 to 1.0. The promise is durable before anything leaves.",
-            "Node 3 records slot 0 = alpha at ballot 1.0. The vote is durable before the Accepted that reports it leaves.",
             "Node 3 learns that slot 0 is chosen as alpha at ballot 1.0.",
             "Node 3 applies slot 0 = alpha. Its contiguous prefix now ends at slot 0."
           ],
@@ -9107,7 +9089,7 @@
               "promise 1.0"
             ],
             [
-              "promise 1.0"
+              "no promise"
             ],
             [
               "1.0 → 0,1,2",
@@ -9177,9 +9159,7 @@
               "alive": true,
               "role": "follower",
               "ballot": "0.0",
-              "promise": "1.0",
               "writes": [
-                "promise 1.0",
                 "slot 0: chosen alpha at 1.0"
               ]
             },
@@ -9219,7 +9199,7 @@
               "promise 1.0"
             ],
             [
-              "promise 1.0"
+              "no promise"
             ],
             [
               "1.0 → 0,1,2",
@@ -9279,8 +9259,7 @@
             {
               "alive": true,
               "role": "follower",
-              "ballot": "0.0",
-              "promise": "1.0"
+              "ballot": "0.0"
             },
             {
               "alive": true
@@ -9320,7 +9299,7 @@
               "promise 1.0"
             ],
             [
-              "promise 1.0"
+              "no promise"
             ],
             [
               "1.0 → 0,1,2",
@@ -9401,8 +9380,7 @@
             {
               "alive": true,
               "role": "follower",
-              "ballot": "0.0",
-              "promise": "1.0"
+              "ballot": "0.0"
             },
             {
               "alive": true
@@ -9457,7 +9435,7 @@
               "promise 1.0"
             ],
             [
-              "promise 1.0"
+              "no promise"
             ],
             [
               "1.0 → 0,1,2",
@@ -9537,8 +9515,7 @@
             {
               "alive": true,
               "role": "follower",
-              "ballot": "0.0",
-              "promise": "1.0"
+              "ballot": "0.0"
             },
             {
               "alive": true,
@@ -9596,7 +9573,7 @@
               "promise 1.0"
             ],
             [
-              "promise 1.0"
+              "no promise"
             ],
             [
               "1.0 → 0,1,2",
@@ -9677,8 +9654,7 @@
             {
               "alive": true,
               "role": "follower",
-              "ballot": "0.0",
-              "promise": "1.0"
+              "ballot": "0.0"
             },
             {
               "alive": true
@@ -9732,7 +9708,7 @@
               "promise 1.0"
             ],
             [
-              "promise 1.0"
+              "no promise"
             ],
             [
               "1.0 → 0,1,2",
@@ -9805,8 +9781,7 @@
             {
               "alive": true,
               "role": "follower",
-              "ballot": "0.0",
-              "promise": "1.0"
+              "ballot": "0.0"
             },
             {
               "alive": true
@@ -9859,7 +9834,7 @@
               "promise 1.0"
             ],
             [
-              "promise 1.0"
+              "no promise"
             ],
             [
               "1.0 → 0,1,2",
@@ -9964,8 +9939,7 @@
             {
               "alive": true,
               "role": "follower",
-              "ballot": "0.0",
-              "promise": "1.0"
+              "ballot": "0.0"
             },
             {
               "alive": true
@@ -10012,7 +9986,7 @@
               "promise 1.0"
             ],
             [
-              "promise 1.0"
+              "no promise"
             ],
             [
               "1.0 → 0,1,2",
@@ -10109,8 +10083,7 @@
             {
               "alive": true,
               "role": "follower",
-              "ballot": "0.0",
-              "promise": "1.0"
+              "ballot": "0.0"
             },
             {
               "alive": true
@@ -10158,7 +10131,7 @@
               "promise 2.1"
             ],
             [
-              "promise 1.0"
+              "no promise"
             ],
             [
               "1.0 → 0,1,2",
@@ -10258,8 +10231,7 @@
             {
               "alive": true,
               "role": "follower",
-              "ballot": "0.0",
-              "promise": "1.0"
+              "ballot": "0.0"
             },
             {
               "alive": true
@@ -10302,7 +10274,7 @@
               "promise 2.1"
             ],
             [
-              "promise 1.0"
+              "no promise"
             ],
             [
               "1.0 → 0,1,2",
@@ -10391,8 +10363,7 @@
             {
               "alive": true,
               "role": "follower",
-              "ballot": "0.0",
-              "promise": "1.0"
+              "ballot": "0.0"
             },
             {
               "alive": true
@@ -10435,7 +10406,7 @@
               "promise 2.1"
             ],
             [
-              "promise 1.0"
+              "no promise"
             ],
             [
               "1.0 → 0,1,2",
@@ -10516,8 +10487,7 @@
             {
               "alive": true,
               "role": "follower",
-              "ballot": "0.0",
-              "promise": "1.0"
+              "ballot": "0.0"
             },
             {
               "alive": true
@@ -10560,7 +10530,7 @@
               "promise 2.1"
             ],
             [
-              "promise 1.0"
+              "no promise"
             ],
             [
               "1.0 → 0,1,2",
@@ -10633,8 +10603,7 @@
             {
               "alive": true,
               "role": "follower",
-              "ballot": "0.0",
-              "promise": "1.0"
+              "ballot": "0.0"
             },
             {
               "alive": true
@@ -10686,7 +10655,7 @@
               "promise 2.1"
             ],
             [
-              "promise 1.0"
+              "no promise"
             ],
             [
               "1.0 → 0,1,2",
@@ -10760,8 +10729,7 @@
             {
               "alive": true,
               "role": "follower",
-              "ballot": "0.0",
-              "promise": "1.0"
+              "ballot": "0.0"
             },
             {
               "alive": true
@@ -10801,7 +10769,7 @@
               "promise 2.1"
             ],
             [
-              "promise 1.0"
+              "no promise"
             ],
             [
               "1.0 → 0,1,2",
@@ -10889,8 +10857,7 @@
             {
               "alive": true,
               "role": "follower",
-              "ballot": "0.0",
-              "promise": "1.0"
+              "ballot": "0.0"
             },
             {
               "alive": true
@@ -10941,7 +10908,7 @@
               "promise 2.1"
             ],
             [
-              "promise 1.0"
+              "no promise"
             ],
             [
               "1.0 → 0,1,2",
@@ -11019,8 +10986,7 @@
             {
               "alive": true,
               "role": "follower",
-              "ballot": "0.0",
-              "promise": "1.0"
+              "ballot": "0.0"
             },
             {
               "alive": true
@@ -11072,7 +11038,7 @@
               "promise 2.1"
             ],
             [
-              "promise 1.0"
+              "no promise"
             ],
             [
               "1.0 → 0,1,2",
@@ -11158,8 +11124,7 @@
             {
               "alive": true,
               "role": "follower",
-              "ballot": "0.0",
-              "promise": "1.0"
+              "ballot": "0.0"
             },
             {
               "alive": true
@@ -11208,7 +11173,7 @@
               "promise 2.1"
             ],
             [
-              "promise 1.0"
+              "no promise"
             ],
             [
               "1.0 → 0,1,2",
@@ -11320,8 +11285,7 @@
             {
               "alive": true,
               "role": "follower",
-              "ballot": "0.0",
-              "promise": "1.0"
+              "ballot": "0.0"
             },
             {
               "alive": true
@@ -11372,7 +11336,7 @@
               "promise 2.1"
             ],
             [
-              "promise 1.0"
+              "no promise"
             ],
             [
               "1.0 → 0,1,2",
@@ -11464,8 +11428,7 @@
             {
               "alive": true,
               "role": "follower",
-              "ballot": "0.0",
-              "promise": "1.0"
+              "ballot": "0.0"
             },
             {
               "alive": true
@@ -11518,7 +11481,7 @@
               "promise 2.1"
             ],
             [
-              "promise 1.0"
+              "no promise"
             ],
             [
               "1.0 → 0,1,2",
@@ -11602,8 +11565,7 @@
             {
               "alive": true,
               "role": "follower",
-              "ballot": "0.0",
-              "promise": "1.0"
+              "ballot": "0.0"
             },
             {
               "alive": true
@@ -11627,8 +11589,6 @@
           "says": "Node 3 learns that slot 1 = bravo is chosen.",
           "notes": [
             "Node 3 receives a Commit: slot 1 is chosen as bravo at ballot 2.1. It held nothing there.",
-            "Node 3 raises its durable promise from 1.0 to 2.1. The promise is durable before anything leaves.",
-            "Node 3 records slot 1 = bravo at ballot 2.1. The vote is durable before the Accepted that reports it leaves.",
             "Node 3 learns that slot 1 is chosen as bravo at ballot 2.1.",
             "Node 3 applies slot 1 = bravo. Its contiguous prefix now ends at slot 1."
           ],
@@ -11658,7 +11618,7 @@
               "promise 2.1"
             ],
             [
-              "promise 2.1"
+              "no promise"
             ],
             [
               "1.0 → 0,1,2",
@@ -11738,9 +11698,7 @@
               "alive": true,
               "role": "follower",
               "ballot": "0.0",
-              "promise": "2.1",
               "writes": [
-                "promise 2.1",
                 "slot 1: chosen bravo at 2.1"
               ]
             },
@@ -14770,8 +14728,6 @@
           "says": "Node 3 learns that slot 0 = alpha is chosen.",
           "notes": [
             "Node 3 receives a Commit: slot 0 is chosen as alpha at ballot 1.0. It held nothing there.",
-            "Node 3 raises its durable promise from 0.0 to 1.0. The promise is durable before anything leaves.",
-            "Node 3 records slot 0 = alpha at ballot 1.0. The vote is durable before the Accepted that reports it leaves.",
             "Node 3 learns that slot 0 is chosen as alpha at ballot 1.0.",
             "Node 3 applies slot 0 = alpha. Its contiguous prefix now ends at slot 0."
           ],
@@ -14801,7 +14757,7 @@
               "promise 1.0"
             ],
             [
-              "promise 1.0"
+              "no promise"
             ],
             [
               "1.0 → 0,1,2",
@@ -14871,9 +14827,7 @@
               "alive": true,
               "role": "follower",
               "ballot": "0.0",
-              "promise": "1.0",
               "writes": [
-                "promise 1.0",
                 "slot 0: chosen alpha at 1.0"
               ]
             },
@@ -14913,7 +14867,7 @@
               "promise 1.0"
             ],
             [
-              "promise 1.0"
+              "no promise"
             ],
             [
               "1.0 → 0,1,2",
@@ -14999,8 +14953,7 @@
             {
               "alive": true,
               "role": "follower",
-              "ballot": "0.0",
-              "promise": "1.0"
+              "ballot": "0.0"
             },
             {
               "alive": true
@@ -15055,7 +15008,7 @@
               "promise 1.0"
             ],
             [
-              "promise 1.0"
+              "no promise"
             ],
             [
               "1.0 → 0,1,2",
@@ -15143,8 +15096,7 @@
             {
               "alive": true,
               "role": "follower",
-              "ballot": "0.0",
-              "promise": "1.0"
+              "ballot": "0.0"
             },
             {
               "alive": true,
@@ -15202,7 +15154,7 @@
               "promise 1.0"
             ],
             [
-              "promise 1.0"
+              "no promise"
             ],
             [
               "1.0 → 0,1,2",
@@ -15291,8 +15243,7 @@
             {
               "alive": true,
               "role": "follower",
-              "ballot": "0.0",
-              "promise": "1.0"
+              "ballot": "0.0"
             },
             {
               "alive": true
@@ -15346,7 +15297,7 @@
               "promise 1.0"
             ],
             [
-              "promise 1.0"
+              "no promise"
             ],
             [
               "1.0 → 0,1,2",
@@ -15427,8 +15378,7 @@
             {
               "alive": true,
               "role": "follower",
-              "ballot": "0.0",
-              "promise": "1.0"
+              "ballot": "0.0"
             },
             {
               "alive": true
@@ -15481,7 +15431,7 @@
               "promise 1.0"
             ],
             [
-              "promise 1.0"
+              "no promise"
             ],
             [
               "1.0 → 0,1,2",
@@ -15573,8 +15523,7 @@
             {
               "alive": true,
               "role": "follower",
-              "ballot": "0.0",
-              "promise": "1.0"
+              "ballot": "0.0"
             },
             {
               "alive": true
@@ -15612,7 +15561,7 @@
               "promise 1.0"
             ],
             [
-              "promise 1.0"
+              "no promise"
             ],
             [
               "1.0 → 0,1,2",
@@ -15692,8 +15641,7 @@
             {
               "alive": true,
               "role": "follower",
-              "ballot": "0.0",
-              "promise": "1.0"
+              "ballot": "0.0"
             },
             {
               "alive": true
@@ -15714,11 +15662,11 @@
             "title": "Phase 1 · ballot 1.0.1",
             "about": "Prepare and Promise. The candidate asks the nodes to promise its ballot, and it needs promises from a quorum. Each promise reports the votes of the node. The candidate also asks for the chosen slots that it does not have (CatchUpRequest)."
           },
-          "says": "Node 3 starts an election. Node 3 wants to lead at ballot 2.3. It starts Phase 1.",
+          "says": "Node 3 starts an election. Node 3 wants to lead at ballot 1.3. It starts Phase 1.",
           "notes": [
             "Node 3's election timeout fires. It waited long enough without hearing from a leader. A timeout is not a safety decision. A timeout costs one round and nothing more.",
-            "Node 3 becomes a candidate at ballot 2.3: it wants the whole log suffix.",
-            "Node 3 raises its durable promise from 1.0 to 2.3. The promise is durable before anything leaves."
+            "Node 3 becomes a candidate at ballot 1.3: it wants the whole log suffix.",
+            "Node 3 raises its durable promise from 0.0 to 1.3. The promise is durable before anything leaves."
           ],
           "fields": [],
           "voice": "",
@@ -15733,7 +15681,7 @@
               "promise 1.0"
             ],
             [
-              "candidate 2.3"
+              "candidate 1.3"
             ],
             [
               "1.0 → 0,1,2",
@@ -15797,7 +15745,7 @@
               "from": "n3",
               "to": "m0",
               "phase": "match",
-              "label": "MatchRequest 2.3",
+              "label": "MatchRequest 1.3",
               "fan": 29
             },
             {
@@ -15805,7 +15753,7 @@
               "from": "n3",
               "to": "m1",
               "phase": "match",
-              "label": "MatchRequest 2.3",
+              "label": "MatchRequest 1.3",
               "fan": 29
             }
           ],
@@ -15829,10 +15777,10 @@
             {
               "alive": true,
               "role": "candidate",
-              "ballot": "2.3",
-              "promise": "2.3",
+              "ballot": "1.3",
+              "promise": "1.3",
               "writes": [
-                "promise 2.3"
+                "promise 1.3"
               ]
             },
             {
@@ -15880,7 +15828,7 @@
               "promise 1.0"
             ],
             [
-              "candidate 2.3"
+              "candidate 1.3"
             ],
             [
               "1.0 → 0,1,2",
@@ -15937,7 +15885,7 @@
               "from": "n3",
               "to": "m0",
               "phase": "match",
-              "label": "MatchRequest 2.3",
+              "label": "MatchRequest 1.3",
               "fan": 29
             },
             {
@@ -15945,7 +15893,7 @@
               "from": "n3",
               "to": "m1",
               "phase": "match",
-              "label": "MatchRequest 2.3",
+              "label": "MatchRequest 1.3",
               "fan": 29
             }
           ],
@@ -15969,8 +15917,8 @@
             {
               "alive": true,
               "role": "candidate",
-              "ballot": "2.3",
-              "promise": "2.3"
+              "ballot": "1.3",
+              "promise": "1.3"
             },
             {
               "alive": true
@@ -16017,7 +15965,7 @@
               "promise 1.0"
             ],
             [
-              "candidate 2.3"
+              "candidate 1.3"
             ],
             [
               "1.0 → 0,1,2",
@@ -16066,7 +16014,7 @@
               "from": "n3",
               "to": "m0",
               "phase": "match",
-              "label": "MatchRequest 2.3",
+              "label": "MatchRequest 1.3",
               "fan": 29
             },
             {
@@ -16074,7 +16022,7 @@
               "from": "n3",
               "to": "m1",
               "phase": "match",
-              "label": "MatchRequest 2.3",
+              "label": "MatchRequest 1.3",
               "fan": 29
             }
           ],
@@ -16098,8 +16046,8 @@
             {
               "alive": true,
               "role": "candidate",
-              "ballot": "2.3",
-              "promise": "2.3"
+              "ballot": "1.3",
+              "promise": "1.3"
             },
             {
               "alive": true
@@ -16113,16 +16061,16 @@
           "kind": "deliver",
           "from": "n3",
           "to": "m0",
-          "label": "MatchRequest 2.3",
+          "label": "MatchRequest 1.3",
           "phase": "match",
           "reply": false,
           "stage": {
-            "title": "Matchmakers · ballot 2.3",
+            "title": "Matchmakers · ballot 1.3",
             "about": "The new leader writes down which acceptors its ballot uses, and it learns which acceptors the older ballots used."
           },
-          "says": "Matchmaker 0 writes down the acceptors of ballot 2.3, then answers Node 3.",
+          "says": "Matchmaker 0 writes down the acceptors of ballot 1.3, then answers Node 3.",
           "notes": [
-            "Matchmaker 0 writes down that ballot 2.3 runs with the acceptors {0, 1, 2}. It answers only after that write. It reports the 2 configurations it holds below that ballot. The write comes first: a registration it forgot would leave a later leader asking the wrong acceptors."
+            "Matchmaker 0 writes down that ballot 1.3 runs with the acceptors {0, 1, 2}. It answers only after that write. It reports the 2 configurations it holds below that ballot. The write comes first: a registration it forgot would leave a later leader asking the wrong acceptors."
           ],
           "fields": [
             {
@@ -16131,7 +16079,7 @@
             },
             {
               "name": "ballot",
-              "value": "2.3 (round 2, node 3)"
+              "value": "1.3 (round 1, node 3)"
             },
             {
               "name": "acceptors",
@@ -16142,7 +16090,7 @@
               "value": "0"
             }
           ],
-          "voice": "I want to use ballot 2.3 with acceptors {0, 1, 2}. Write this down, and tell me which acceptors the lower ballots used.",
+          "voice": "I want to use ballot 1.3 with acceptors {0, 1, 2}. Write this down, and tell me which acceptors the lower ballots used.",
           "state": [
             [
               "down"
@@ -16154,12 +16102,12 @@
               "promise 1.0"
             ],
             [
-              "candidate 2.3"
+              "candidate 1.3"
             ],
             [
               "1.0 → 0,1,2",
               "1.0.1 → 0,1,3",
-              "2.3 → 0,1,2",
+              "1.3 → 0,1,2",
               "forgot < 1.0"
             ],
             [
@@ -16204,7 +16152,7 @@
               "from": "n3",
               "to": "m1",
               "phase": "match",
-              "label": "MatchRequest 2.3",
+              "label": "MatchRequest 1.3",
               "fan": 29
             },
             {
@@ -16212,7 +16160,7 @@
               "from": "m0",
               "to": "n3",
               "phase": "match",
-              "label": "MatchReply 2.3",
+              "label": "MatchReply 1.3",
               "fan": 31
             }
           ],
@@ -16236,13 +16184,13 @@
             {
               "alive": true,
               "role": "candidate",
-              "ballot": "2.3",
-              "promise": "2.3"
+              "ballot": "1.3",
+              "promise": "1.3"
             },
             {
               "alive": true,
               "writes": [
-                "record 2.3 → 0,1,2"
+                "record 1.3 → 0,1,2"
               ]
             },
             {
@@ -16254,16 +16202,16 @@
           "kind": "deliver",
           "from": "n3",
           "to": "m1",
-          "label": "MatchRequest 2.3",
+          "label": "MatchRequest 1.3",
           "phase": "match",
           "reply": false,
           "stage": {
-            "title": "Matchmakers · ballot 2.3",
+            "title": "Matchmakers · ballot 1.3",
             "about": "The new leader writes down which acceptors its ballot uses, and it learns which acceptors the older ballots used."
           },
-          "says": "Matchmaker 1 writes down the acceptors of ballot 2.3, then answers Node 3.",
+          "says": "Matchmaker 1 writes down the acceptors of ballot 1.3, then answers Node 3.",
           "notes": [
-            "Matchmaker 1 writes down that ballot 2.3 runs with the acceptors {0, 1, 2}. It answers only after that write. It reports the 2 configurations it holds below that ballot. The write comes first: a registration it forgot would leave a later leader asking the wrong acceptors."
+            "Matchmaker 1 writes down that ballot 1.3 runs with the acceptors {0, 1, 2}. It answers only after that write. It reports the 2 configurations it holds below that ballot. The write comes first: a registration it forgot would leave a later leader asking the wrong acceptors."
           ],
           "fields": [
             {
@@ -16272,7 +16220,7 @@
             },
             {
               "name": "ballot",
-              "value": "2.3 (round 2, node 3)"
+              "value": "1.3 (round 1, node 3)"
             },
             {
               "name": "acceptors",
@@ -16283,7 +16231,7 @@
               "value": "0"
             }
           ],
-          "voice": "I want to use ballot 2.3 with acceptors {0, 1, 2}. Write this down, and tell me which acceptors the lower ballots used.",
+          "voice": "I want to use ballot 1.3 with acceptors {0, 1, 2}. Write this down, and tell me which acceptors the lower ballots used.",
           "state": [
             [
               "down"
@@ -16295,18 +16243,18 @@
               "promise 1.0"
             ],
             [
-              "candidate 2.3"
+              "candidate 1.3"
             ],
             [
               "1.0 → 0,1,2",
               "1.0.1 → 0,1,3",
-              "2.3 → 0,1,2",
+              "1.3 → 0,1,2",
               "forgot < 1.0"
             ],
             [
               "1.0 → 0,1,2",
               "1.0.1 → 0,1,3",
-              "2.3 → 0,1,2",
+              "1.3 → 0,1,2",
               "forgot < 1.0"
             ]
           ],
@@ -16346,7 +16294,7 @@
               "from": "m0",
               "to": "n3",
               "phase": "match",
-              "label": "MatchReply 2.3",
+              "label": "MatchReply 1.3",
               "fan": 31
             },
             {
@@ -16354,7 +16302,7 @@
               "from": "m1",
               "to": "n3",
               "phase": "match",
-              "label": "MatchReply 2.3",
+              "label": "MatchReply 1.3",
               "fan": 32
             }
           ],
@@ -16378,8 +16326,8 @@
             {
               "alive": true,
               "role": "candidate",
-              "ballot": "2.3",
-              "promise": "2.3"
+              "ballot": "1.3",
+              "promise": "1.3"
             },
             {
               "alive": true
@@ -16387,7 +16335,7 @@
             {
               "alive": true,
               "writes": [
-                "record 2.3 → 0,1,2"
+                "record 1.3 → 0,1,2"
               ]
             }
           ]
@@ -16396,11 +16344,11 @@
           "kind": "deliver",
           "from": "m0",
           "to": "n3",
-          "label": "MatchReply 2.3",
+          "label": "MatchReply 1.3",
           "phase": "match",
           "reply": true,
           "stage": {
-            "title": "Matchmakers · ballot 2.3",
+            "title": "Matchmakers · ballot 1.3",
             "about": "The new leader writes down which acceptors its ballot uses, and it learns which acceptors the older ballots used."
           },
           "says": "Node 3 gets an answer from Matchmaker 0.",
@@ -16414,14 +16362,14 @@
             },
             {
               "name": "ballot",
-              "value": "2.3 (round 2, node 3)"
+              "value": "1.3 (round 1, node 3)"
             },
             {
               "name": "lower ballots",
               "value": "1.0 → {0, 1, 2}; 1.0.1 → {0, 1, 3}"
             }
           ],
-          "voice": "I wrote down ballot 2.3. Before it, ballot 1.0 used acceptors {0, 1, 2}; ballot 1.0.1 used acceptors {0, 1, 3}. Send Phase 1 to those acceptors too.",
+          "voice": "I wrote down ballot 1.3. Before it, ballot 1.0 used acceptors {0, 1, 2}; ballot 1.0.1 used acceptors {0, 1, 3}. Send Phase 1 to those acceptors too.",
           "state": [
             [
               "down"
@@ -16433,18 +16381,18 @@
               "promise 1.0"
             ],
             [
-              "candidate 2.3"
+              "candidate 1.3"
             ],
             [
               "1.0 → 0,1,2",
               "1.0.1 → 0,1,3",
-              "2.3 → 0,1,2",
+              "1.3 → 0,1,2",
               "forgot < 1.0"
             ],
             [
               "1.0 → 0,1,2",
               "1.0.1 → 0,1,3",
-              "2.3 → 0,1,2",
+              "1.3 → 0,1,2",
               "forgot < 1.0"
             ]
           ],
@@ -16484,7 +16432,7 @@
               "from": "m1",
               "to": "n3",
               "phase": "match",
-              "label": "MatchReply 2.3",
+              "label": "MatchReply 1.3",
               "fan": 32
             }
           ],
@@ -16508,8 +16456,8 @@
             {
               "alive": true,
               "role": "candidate",
-              "ballot": "2.3",
-              "promise": "2.3"
+              "ballot": "1.3",
+              "promise": "1.3"
             },
             {
               "alive": true
@@ -16523,17 +16471,17 @@
           "kind": "deliver",
           "from": "m1",
           "to": "n3",
-          "label": "MatchReply 2.3",
+          "label": "MatchReply 1.3",
           "phase": "match",
           "reply": true,
           "stage": {
-            "title": "Matchmakers · ballot 2.3",
+            "title": "Matchmakers · ballot 1.3",
             "about": "The new leader writes down which acceptors its ballot uses, and it learns which acceptors the older ballots used."
           },
           "says": "Node 3 gets an answer from Matchmaker 1.",
           "notes": [
             "A matchmaker quorum has answered node 3. The union of their histories, above the watermark 1.0, names 2 earlier configurations: {0, 1, 2}, {0, 1, 3}. Phase 1 may open now, and not before. The matchmakers prove that no earlier ballot chose a value this candidate cannot see.",
-            "Node 3 campaigns at ballot 2.3. It sends one Prepare to 3 peers, and it claims every slot from 0 at once. Phase 1 asks about no value. It asks what the acceptors have already accepted.",
+            "Node 3 campaigns at ballot 1.3. It sends one Prepare to 3 peers, and it claims every slot from 0 at once. Phase 1 asks about no value. It asks what the acceptors have already accepted.",
             "Node 3 asks 3 peers for any slot from 1 it may have missed. It does not claim to be behind. A decision reaches a follower only as a commit watermark. A watermark that it did not receive looks the same as a watermark that was never set."
           ],
           "fields": [
@@ -16543,14 +16491,14 @@
             },
             {
               "name": "ballot",
-              "value": "2.3 (round 2, node 3)"
+              "value": "1.3 (round 1, node 3)"
             },
             {
               "name": "lower ballots",
               "value": "1.0 → {0, 1, 2}; 1.0.1 → {0, 1, 3}"
             }
           ],
-          "voice": "I wrote down ballot 2.3. Before it, ballot 1.0 used acceptors {0, 1, 2}; ballot 1.0.1 used acceptors {0, 1, 3}. Send Phase 1 to those acceptors too.",
+          "voice": "I wrote down ballot 1.3. Before it, ballot 1.0 used acceptors {0, 1, 2}; ballot 1.0.1 used acceptors {0, 1, 3}. Send Phase 1 to those acceptors too.",
           "state": [
             [
               "down"
@@ -16562,18 +16510,18 @@
               "promise 1.0"
             ],
             [
-              "candidate 2.3"
+              "candidate 1.3"
             ],
             [
               "1.0 → 0,1,2",
               "1.0.1 → 0,1,3",
-              "2.3 → 0,1,2",
+              "1.3 → 0,1,2",
               "forgot < 1.0"
             ],
             [
               "1.0 → 0,1,2",
               "1.0.1 → 0,1,3",
-              "2.3 → 0,1,2",
+              "1.3 → 0,1,2",
               "forgot < 1.0"
             ]
           ],
@@ -16613,7 +16561,7 @@
               "from": "n3",
               "to": "n0",
               "phase": "prepare",
-              "label": "Prepare 2.3",
+              "label": "Prepare 1.3",
               "fan": 33
             },
             {
@@ -16621,7 +16569,7 @@
               "from": "n3",
               "to": "n1",
               "phase": "prepare",
-              "label": "Prepare 2.3",
+              "label": "Prepare 1.3",
               "fan": 33
             },
             {
@@ -16629,7 +16577,7 @@
               "from": "n3",
               "to": "n2",
               "phase": "prepare",
-              "label": "Prepare 2.3",
+              "label": "Prepare 1.3",
               "fan": 33
             },
             {
@@ -16677,8 +16625,8 @@
             {
               "alive": true,
               "role": "candidate",
-              "ballot": "2.3",
-              "promise": "2.3"
+              "ballot": "1.3",
+              "promise": "1.3"
             },
             {
               "alive": true
@@ -16692,28 +16640,28 @@
           "kind": "drop",
           "from": "n3",
           "to": "n0",
-          "label": "Prepare 2.3",
+          "label": "Prepare 1.3",
           "phase": "prepare",
           "reply": false,
           "stage": {
-            "title": "Phase 1 · ballot 2.3",
+            "title": "Phase 1 · ballot 1.3",
             "about": "Prepare and Promise. The candidate asks the nodes to promise its ballot, and it needs promises from a quorum. Each promise reports the votes of the node. The candidate also asks for the chosen slots that it does not have (CatchUpRequest)."
           },
           "says": "The Prepare from Node 3 to Node 0 is lost. Node 0 does not get it.",
           "notes": [
-            "Prepare at 2.3 for slots from 0 is lost. The protocol must treat a lost message and a partition the same way."
+            "Prepare at 1.3 for slots from 0 is lost. The protocol must treat a lost message and a partition the same way."
           ],
           "fields": [
             {
               "name": "ballot",
-              "value": "2.3 (round 2, node 3)"
+              "value": "1.3 (round 1, node 3)"
             },
             {
               "name": "from slot",
               "value": "0"
             }
           ],
-          "voice": "I want to be the leader with ballot 2.3. Promise that you will not accept a lower ballot from slot 0 on, and tell me your votes.",
+          "voice": "I want to be the leader with ballot 1.3. Promise that you will not accept a lower ballot from slot 0 on, and tell me your votes.",
           "state": [
             [
               "down"
@@ -16725,18 +16673,18 @@
               "promise 1.0"
             ],
             [
-              "candidate 2.3"
+              "candidate 1.3"
             ],
             [
               "1.0 → 0,1,2",
               "1.0.1 → 0,1,3",
-              "2.3 → 0,1,2",
+              "1.3 → 0,1,2",
               "forgot < 1.0"
             ],
             [
               "1.0 → 0,1,2",
               "1.0.1 → 0,1,3",
-              "2.3 → 0,1,2",
+              "1.3 → 0,1,2",
               "forgot < 1.0"
             ]
           ],
@@ -16776,7 +16724,7 @@
               "from": "n3",
               "to": "n1",
               "phase": "prepare",
-              "label": "Prepare 2.3",
+              "label": "Prepare 1.3",
               "fan": 33
             },
             {
@@ -16784,7 +16732,7 @@
               "from": "n3",
               "to": "n2",
               "phase": "prepare",
-              "label": "Prepare 2.3",
+              "label": "Prepare 1.3",
               "fan": 33
             },
             {
@@ -16832,8 +16780,8 @@
             {
               "alive": true,
               "role": "candidate",
-              "ballot": "2.3",
-              "promise": "2.3"
+              "ballot": "1.3",
+              "promise": "1.3"
             },
             {
               "alive": true
@@ -16847,52 +16795,52 @@
           "kind": "deliver",
           "from": "n3",
           "to": "n1",
-          "label": "Prepare 2.3",
+          "label": "Prepare 1.3",
           "phase": "prepare",
           "reply": false,
           "stage": {
-            "title": "Phase 1 · ballot 2.3",
+            "title": "Phase 1 · ballot 1.3",
             "about": "Prepare and Promise. The candidate asks the nodes to promise its ballot, and it needs promises from a quorum. Each promise reports the votes of the node. The candidate also asks for the chosen slots that it does not have (CatchUpRequest)."
           },
-          "says": "Node 1 promises ballot 2.3. From now on, it refuses every lower ballot.",
+          "says": "Node 1 promises ballot 1.3. From now on, it refuses every lower ballot.",
           "notes": [
-            "Node 1 receives Prepare 2.3 for every slot from 0. Its promise was 1.0. It holds 1 accepted record to report.",
-            "Node 1 raises its durable promise from 1.0 to 2.3, and reports the 1 value it accepted. A new leader must re-propose that report. It must not overwrite it."
+            "Node 1 receives Prepare 1.3 for every slot from 0. Its promise was 1.0. It holds 1 accepted record to report.",
+            "Node 1 raises its durable promise from 1.0 to 1.3, and reports the 1 value it accepted. A new leader must re-propose that report. It must not overwrite it."
           ],
           "fields": [
             {
               "name": "ballot",
-              "value": "2.3 (round 2, node 3)"
+              "value": "1.3 (round 1, node 3)"
             },
             {
               "name": "from slot",
               "value": "0"
             }
           ],
-          "voice": "I want to be the leader with ballot 2.3. Promise that you will not accept a lower ballot from slot 0 on, and tell me your votes.",
+          "voice": "I want to be the leader with ballot 1.3. Promise that you will not accept a lower ballot from slot 0 on, and tell me your votes.",
           "state": [
             [
               "down"
             ],
             [
-              "promise 2.3"
+              "promise 1.3"
             ],
             [
               "promise 1.0"
             ],
             [
-              "candidate 2.3"
+              "candidate 1.3"
             ],
             [
               "1.0 → 0,1,2",
               "1.0.1 → 0,1,3",
-              "2.3 → 0,1,2",
+              "1.3 → 0,1,2",
               "forgot < 1.0"
             ],
             [
               "1.0 → 0,1,2",
               "1.0.1 → 0,1,3",
-              "2.3 → 0,1,2",
+              "1.3 → 0,1,2",
               "forgot < 1.0"
             ]
           ],
@@ -16932,7 +16880,7 @@
               "from": "n3",
               "to": "n2",
               "phase": "prepare",
-              "label": "Prepare 2.3",
+              "label": "Prepare 1.3",
               "fan": 33
             },
             {
@@ -16964,7 +16912,7 @@
               "from": "n1",
               "to": "n3",
               "phase": "promise",
-              "label": "Promise 2.3",
+              "label": "Promise 1.3",
               "fan": 39
             }
           ],
@@ -16976,10 +16924,10 @@
             {
               "alive": true,
               "role": "follower",
-              "ballot": "2.3",
-              "promise": "2.3",
+              "ballot": "1.3",
+              "promise": "1.3",
               "writes": [
-                "promise 2.3"
+                "promise 1.3"
               ]
             },
             {
@@ -16991,8 +16939,8 @@
             {
               "alive": true,
               "role": "candidate",
-              "ballot": "2.3",
-              "promise": "2.3"
+              "ballot": "1.3",
+              "promise": "1.3"
             },
             {
               "alive": true
@@ -17006,52 +16954,52 @@
           "kind": "deliver",
           "from": "n3",
           "to": "n2",
-          "label": "Prepare 2.3",
+          "label": "Prepare 1.3",
           "phase": "prepare",
           "reply": false,
           "stage": {
-            "title": "Phase 1 · ballot 2.3",
+            "title": "Phase 1 · ballot 1.3",
             "about": "Prepare and Promise. The candidate asks the nodes to promise its ballot, and it needs promises from a quorum. Each promise reports the votes of the node. The candidate also asks for the chosen slots that it does not have (CatchUpRequest)."
           },
-          "says": "Node 2 promises ballot 2.3. From now on, it refuses every lower ballot.",
+          "says": "Node 2 promises ballot 1.3. From now on, it refuses every lower ballot.",
           "notes": [
-            "Node 2 receives Prepare 2.3 for every slot from 0. Its promise was 1.0. It holds 1 accepted record to report.",
-            "Node 2 raises its durable promise from 1.0 to 2.3, and reports the 1 value it accepted. A new leader must re-propose that report. It must not overwrite it."
+            "Node 2 receives Prepare 1.3 for every slot from 0. Its promise was 1.0. It holds 1 accepted record to report.",
+            "Node 2 raises its durable promise from 1.0 to 1.3, and reports the 1 value it accepted. A new leader must re-propose that report. It must not overwrite it."
           ],
           "fields": [
             {
               "name": "ballot",
-              "value": "2.3 (round 2, node 3)"
+              "value": "1.3 (round 1, node 3)"
             },
             {
               "name": "from slot",
               "value": "0"
             }
           ],
-          "voice": "I want to be the leader with ballot 2.3. Promise that you will not accept a lower ballot from slot 0 on, and tell me your votes.",
+          "voice": "I want to be the leader with ballot 1.3. Promise that you will not accept a lower ballot from slot 0 on, and tell me your votes.",
           "state": [
             [
               "down"
             ],
             [
-              "promise 2.3"
+              "promise 1.3"
             ],
             [
-              "promise 2.3"
+              "promise 1.3"
             ],
             [
-              "candidate 2.3"
+              "candidate 1.3"
             ],
             [
               "1.0 → 0,1,2",
               "1.0.1 → 0,1,3",
-              "2.3 → 0,1,2",
+              "1.3 → 0,1,2",
               "forgot < 1.0"
             ],
             [
               "1.0 → 0,1,2",
               "1.0.1 → 0,1,3",
-              "2.3 → 0,1,2",
+              "1.3 → 0,1,2",
               "forgot < 1.0"
             ]
           ],
@@ -17115,7 +17063,7 @@
               "from": "n1",
               "to": "n3",
               "phase": "promise",
-              "label": "Promise 2.3",
+              "label": "Promise 1.3",
               "fan": 39
             },
             {
@@ -17123,7 +17071,7 @@
               "from": "n2",
               "to": "n3",
               "phase": "promise",
-              "label": "Promise 2.3",
+              "label": "Promise 1.3",
               "fan": 40
             }
           ],
@@ -17135,23 +17083,23 @@
             {
               "alive": true,
               "role": "follower",
-              "ballot": "2.3",
-              "promise": "2.3"
+              "ballot": "1.3",
+              "promise": "1.3"
             },
             {
               "alive": true,
               "role": "follower",
-              "ballot": "2.3",
-              "promise": "2.3",
+              "ballot": "1.3",
+              "promise": "1.3",
               "writes": [
-                "promise 2.3"
+                "promise 1.3"
               ]
             },
             {
               "alive": true,
               "role": "candidate",
-              "ballot": "2.3",
-              "promise": "2.3"
+              "ballot": "1.3",
+              "promise": "1.3"
             },
             {
               "alive": true
@@ -17169,7 +17117,7 @@
           "phase": "catchup",
           "reply": false,
           "stage": {
-            "title": "Phase 1 · ballot 2.3",
+            "title": "Phase 1 · ballot 1.3",
             "about": "Prepare and Promise. The candidate asks the nodes to promise its ballot, and it needs promises from a quorum. Each promise reports the votes of the node. The candidate also asks for the chosen slots that it does not have (CatchUpRequest)."
           },
           "says": "The CatchUpRequest from Node 3 to Node 0 is lost. Node 0 does not get it.",
@@ -17188,24 +17136,24 @@
               "down"
             ],
             [
-              "promise 2.3"
+              "promise 1.3"
             ],
             [
-              "promise 2.3"
+              "promise 1.3"
             ],
             [
-              "candidate 2.3"
+              "candidate 1.3"
             ],
             [
               "1.0 → 0,1,2",
               "1.0.1 → 0,1,3",
-              "2.3 → 0,1,2",
+              "1.3 → 0,1,2",
               "forgot < 1.0"
             ],
             [
               "1.0 → 0,1,2",
               "1.0.1 → 0,1,3",
-              "2.3 → 0,1,2",
+              "1.3 → 0,1,2",
               "forgot < 1.0"
             ]
           ],
@@ -17261,7 +17209,7 @@
               "from": "n1",
               "to": "n3",
               "phase": "promise",
-              "label": "Promise 2.3",
+              "label": "Promise 1.3",
               "fan": 39
             },
             {
@@ -17269,7 +17217,7 @@
               "from": "n2",
               "to": "n3",
               "phase": "promise",
-              "label": "Promise 2.3",
+              "label": "Promise 1.3",
               "fan": 40
             }
           ],
@@ -17281,20 +17229,20 @@
             {
               "alive": true,
               "role": "follower",
-              "ballot": "2.3",
-              "promise": "2.3"
+              "ballot": "1.3",
+              "promise": "1.3"
             },
             {
               "alive": true,
               "role": "follower",
-              "ballot": "2.3",
-              "promise": "2.3"
+              "ballot": "1.3",
+              "promise": "1.3"
             },
             {
               "alive": true,
               "role": "candidate",
-              "ballot": "2.3",
-              "promise": "2.3"
+              "ballot": "1.3",
+              "promise": "1.3"
             },
             {
               "alive": true
@@ -17312,7 +17260,7 @@
           "phase": "catchup",
           "reply": false,
           "stage": {
-            "title": "Phase 1 · ballot 2.3",
+            "title": "Phase 1 · ballot 1.3",
             "about": "Prepare and Promise. The candidate asks the nodes to promise its ballot, and it needs promises from a quorum. Each promise reports the votes of the node. The candidate also asks for the chosen slots that it does not have (CatchUpRequest)."
           },
           "says": "Node 3 asks Node 1 for the chosen slots that Node 3 does not have yet.",
@@ -17331,24 +17279,24 @@
               "down"
             ],
             [
-              "promise 2.3"
+              "promise 1.3"
             ],
             [
-              "promise 2.3"
+              "promise 1.3"
             ],
             [
-              "candidate 2.3"
+              "candidate 1.3"
             ],
             [
               "1.0 → 0,1,2",
               "1.0.1 → 0,1,3",
-              "2.3 → 0,1,2",
+              "1.3 → 0,1,2",
               "forgot < 1.0"
             ],
             [
               "1.0 → 0,1,2",
               "1.0.1 → 0,1,3",
-              "2.3 → 0,1,2",
+              "1.3 → 0,1,2",
               "forgot < 1.0"
             ]
           ],
@@ -17396,7 +17344,7 @@
               "from": "n1",
               "to": "n3",
               "phase": "promise",
-              "label": "Promise 2.3",
+              "label": "Promise 1.3",
               "fan": 39
             },
             {
@@ -17404,7 +17352,7 @@
               "from": "n2",
               "to": "n3",
               "phase": "promise",
-              "label": "Promise 2.3",
+              "label": "Promise 1.3",
               "fan": 40
             }
           ],
@@ -17416,20 +17364,20 @@
             {
               "alive": true,
               "role": "follower",
-              "ballot": "2.3",
-              "promise": "2.3"
+              "ballot": "1.3",
+              "promise": "1.3"
             },
             {
               "alive": true,
               "role": "follower",
-              "ballot": "2.3",
-              "promise": "2.3"
+              "ballot": "1.3",
+              "promise": "1.3"
             },
             {
               "alive": true,
               "role": "candidate",
-              "ballot": "2.3",
-              "promise": "2.3"
+              "ballot": "1.3",
+              "promise": "1.3"
             },
             {
               "alive": true
@@ -17447,7 +17395,7 @@
           "phase": "catchup",
           "reply": false,
           "stage": {
-            "title": "Phase 1 · ballot 2.3",
+            "title": "Phase 1 · ballot 1.3",
             "about": "Prepare and Promise. The candidate asks the nodes to promise its ballot, and it needs promises from a quorum. Each promise reports the votes of the node. The candidate also asks for the chosen slots that it does not have (CatchUpRequest)."
           },
           "says": "Node 3 asks Node 2 for the chosen slots that Node 3 does not have yet.",
@@ -17466,24 +17414,24 @@
               "down"
             ],
             [
-              "promise 2.3"
+              "promise 1.3"
             ],
             [
-              "promise 2.3"
+              "promise 1.3"
             ],
             [
-              "candidate 2.3"
+              "candidate 1.3"
             ],
             [
               "1.0 → 0,1,2",
               "1.0.1 → 0,1,3",
-              "2.3 → 0,1,2",
+              "1.3 → 0,1,2",
               "forgot < 1.0"
             ],
             [
               "1.0 → 0,1,2",
               "1.0.1 → 0,1,3",
-              "2.3 → 0,1,2",
+              "1.3 → 0,1,2",
               "forgot < 1.0"
             ]
           ],
@@ -17523,7 +17471,7 @@
               "from": "n1",
               "to": "n3",
               "phase": "promise",
-              "label": "Promise 2.3",
+              "label": "Promise 1.3",
               "fan": 39
             },
             {
@@ -17531,7 +17479,7 @@
               "from": "n2",
               "to": "n3",
               "phase": "promise",
-              "label": "Promise 2.3",
+              "label": "Promise 1.3",
               "fan": 40
             }
           ],
@@ -17543,20 +17491,20 @@
             {
               "alive": true,
               "role": "follower",
-              "ballot": "2.3",
-              "promise": "2.3"
+              "ballot": "1.3",
+              "promise": "1.3"
             },
             {
               "alive": true,
               "role": "follower",
-              "ballot": "2.3",
-              "promise": "2.3"
+              "ballot": "1.3",
+              "promise": "1.3"
             },
             {
               "alive": true,
               "role": "candidate",
-              "ballot": "2.3",
-              "promise": "2.3"
+              "ballot": "1.3",
+              "promise": "1.3"
             },
             {
               "alive": true
@@ -17570,21 +17518,21 @@
           "kind": "deliver",
           "from": "n1",
           "to": "n3",
-          "label": "Promise 2.3",
+          "label": "Promise 1.3",
           "phase": "promise",
           "reply": true,
           "stage": {
-            "title": "Phase 1 · ballot 2.3",
+            "title": "Phase 1 · ballot 1.3",
             "about": "Prepare and Promise. The candidate asks the nodes to promise its ballot, and it needs promises from a quorum. Each promise reports the votes of the node. The candidate also asks for the chosen slots that it does not have (CatchUpRequest)."
           },
-          "says": "Node 3 gets a promise for ballot 2.3 from Node 1.",
+          "says": "Node 3 gets a promise for ballot 1.3 from Node 1.",
           "notes": [
-            "Node 3 receives a Promise for ballot 2.3 from node 1. The Promise reports the 1 accepted value it holds at or above the slot the Prepare asked about."
+            "Node 3 receives a Promise for ballot 1.3 from node 1. The Promise reports the 1 accepted value it holds at or above the slot the Prepare asked about."
           ],
           "fields": [
             {
               "name": "ballot",
-              "value": "2.3 (round 2, node 3)"
+              "value": "1.3 (round 1, node 3)"
             },
             {
               "name": "from slot",
@@ -17595,30 +17543,30 @@
               "value": "slot 0 = alpha at 1.0"
             }
           ],
-          "voice": "I promise ballot 2.3. My votes: slot 0 = alpha at 1.0.",
+          "voice": "I promise ballot 1.3. My votes: slot 0 = alpha at 1.0.",
           "state": [
             [
               "down"
             ],
             [
-              "promise 2.3"
+              "promise 1.3"
             ],
             [
-              "promise 2.3"
+              "promise 1.3"
             ],
             [
-              "candidate 2.3"
+              "candidate 1.3"
             ],
             [
               "1.0 → 0,1,2",
               "1.0.1 → 0,1,3",
-              "2.3 → 0,1,2",
+              "1.3 → 0,1,2",
               "forgot < 1.0"
             ],
             [
               "1.0 → 0,1,2",
               "1.0.1 → 0,1,3",
-              "2.3 → 0,1,2",
+              "1.3 → 0,1,2",
               "forgot < 1.0"
             ]
           ],
@@ -17628,7 +17576,7 @@
           "tally": {
             "what": "promises",
             "at": "n3",
-            "ballot": "2.3",
+            "ballot": "1.3",
             "members": [
               "n1"
             ],
@@ -17668,7 +17616,7 @@
               "from": "n2",
               "to": "n3",
               "phase": "promise",
-              "label": "Promise 2.3",
+              "label": "Promise 1.3",
               "fan": 40
             }
           ],
@@ -17680,20 +17628,20 @@
             {
               "alive": true,
               "role": "follower",
-              "ballot": "2.3",
-              "promise": "2.3"
+              "ballot": "1.3",
+              "promise": "1.3"
             },
             {
               "alive": true,
               "role": "follower",
-              "ballot": "2.3",
-              "promise": "2.3"
+              "ballot": "1.3",
+              "promise": "1.3"
             },
             {
               "alive": true,
               "role": "candidate",
-              "ballot": "2.3",
-              "promise": "2.3"
+              "ballot": "1.3",
+              "promise": "1.3"
             },
             {
               "alive": true
@@ -17707,22 +17655,22 @@
           "kind": "deliver",
           "from": "n2",
           "to": "n3",
-          "label": "Promise 2.3",
+          "label": "Promise 1.3",
           "phase": "promise",
           "reply": true,
           "stage": {
-            "title": "Phase 1 · ballot 2.3",
+            "title": "Phase 1 · ballot 1.3",
             "about": "Prepare and Promise. The candidate asks the nodes to promise its ballot, and it needs promises from a quorum. Each promise reports the votes of the node. The candidate also asks for the chosen slots that it does not have (CatchUpRequest)."
           },
-          "says": "Node 3 gets a promise for ballot 2.3 from Node 2. Node 3 has promises from a majority of the nodes, so Phase 1 is done. It is now the leader at ballot 2.3.",
+          "says": "Node 3 gets a promise for ballot 1.3 from Node 2. Node 3 has promises from a majority of the nodes, so Phase 1 is done. It is now the leader at ballot 1.3.",
           "notes": [
-            "Node 3 receives a Promise for ballot 2.3 from node 2. The Promise reports the 1 accepted value it holds at or above the slot the Prepare asked about.",
-            "Node 3 is the leader at ballot 2.3. A promise quorum answered its Prepare. No ballot below 2.3 can decide anything now, and node 3 may run Phase 2 alone."
+            "Node 3 receives a Promise for ballot 1.3 from node 2. The Promise reports the 1 accepted value it holds at or above the slot the Prepare asked about.",
+            "Node 3 is the leader at ballot 1.3. A promise quorum answered its Prepare. No ballot below 1.3 can decide anything now, and node 3 may run Phase 2 alone."
           ],
           "fields": [
             {
               "name": "ballot",
-              "value": "2.3 (round 2, node 3)"
+              "value": "1.3 (round 1, node 3)"
             },
             {
               "name": "from slot",
@@ -17733,30 +17681,30 @@
               "value": "slot 0 = alpha at 1.0"
             }
           ],
-          "voice": "I promise ballot 2.3. My votes: slot 0 = alpha at 1.0.",
+          "voice": "I promise ballot 1.3. My votes: slot 0 = alpha at 1.0.",
           "state": [
             [
               "down"
             ],
             [
-              "promise 2.3"
+              "promise 1.3"
             ],
             [
-              "promise 2.3"
+              "promise 1.3"
             ],
             [
-              "leader 2.3"
+              "leader 1.3"
             ],
             [
               "1.0 → 0,1,2",
               "1.0.1 → 0,1,3",
-              "2.3 → 0,1,2",
+              "1.3 → 0,1,2",
               "forgot < 1.0"
             ],
             [
               "1.0 → 0,1,2",
               "1.0.1 → 0,1,3",
-              "2.3 → 0,1,2",
+              "1.3 → 0,1,2",
               "forgot < 1.0"
             ]
           ],
@@ -17766,7 +17714,7 @@
           "tally": {
             "what": "promises",
             "at": "n3",
-            "ballot": "2.3",
+            "ballot": "1.3",
             "members": [
               "n1",
               "n2"
@@ -17809,20 +17757,20 @@
             {
               "alive": true,
               "role": "follower",
-              "ballot": "2.3",
-              "promise": "2.3"
+              "ballot": "1.3",
+              "promise": "1.3"
             },
             {
               "alive": true,
               "role": "follower",
-              "ballot": "2.3",
-              "promise": "2.3"
+              "ballot": "1.3",
+              "promise": "1.3"
             },
             {
               "alive": true,
               "role": "leader",
-              "ballot": "2.3",
-              "promise": "2.3"
+              "ballot": "1.3",
+              "promise": "1.3"
             },
             {
               "alive": true
@@ -17840,14 +17788,14 @@
           "phase": null,
           "reply": false,
           "stage": {
-            "title": "Phase 2 · ballot 2.3",
+            "title": "Phase 2 · ballot 1.3",
             "about": "Accept and Accepted. The proposer asks the acceptors to vote for one value. When a quorum votes for it, the value is chosen."
           },
           "says": "The client writes bravo.",
           "notes": [
             "Client 7 asks node 3 to get bravo chosen. The leader gives it the next free slot, 1, and goes directly to Phase 2. That costs one round trip, because the ballot the leader holds already covers the whole log suffix.",
-            "Node 3 records slot 1 = bravo at ballot 2.3. The vote is durable before the Accepted that reports it leaves.",
-            "Node 3 proposes bravo for slot 1 at ballot 2.3, to 3 acceptors. No second Phase 1 is needed. The ballot it holds already covers the whole log suffix."
+            "Node 3 records slot 1 = bravo at ballot 1.3. The vote is durable before the Accepted that reports it leaves.",
+            "Node 3 proposes bravo for slot 1 at ballot 1.3, to 3 acceptors. No second Phase 1 is needed. The ballot it holds already covers the whole log suffix."
           ],
           "fields": [],
           "voice": "",
@@ -17856,24 +17804,24 @@
               "down"
             ],
             [
-              "promise 2.3"
+              "promise 1.3"
             ],
             [
-              "promise 2.3"
+              "promise 1.3"
             ],
             [
-              "leader 2.3"
+              "leader 1.3"
             ],
             [
               "1.0 → 0,1,2",
               "1.0.1 → 0,1,3",
-              "2.3 → 0,1,2",
+              "1.3 → 0,1,2",
               "forgot < 1.0"
             ],
             [
               "1.0 → 0,1,2",
               "1.0.1 → 0,1,3",
-              "2.3 → 0,1,2",
+              "1.3 → 0,1,2",
               "forgot < 1.0"
             ]
           ],
@@ -17917,7 +17865,7 @@
               "from": "n3",
               "to": "n0",
               "phase": "accept",
-              "label": "Accept 2.3 · slot 1",
+              "label": "Accept 1.3 · slot 1",
               "fan": 41
             },
             {
@@ -17925,7 +17873,7 @@
               "from": "n3",
               "to": "n1",
               "phase": "accept",
-              "label": "Accept 2.3 · slot 1",
+              "label": "Accept 1.3 · slot 1",
               "fan": 41
             },
             {
@@ -17933,7 +17881,7 @@
               "from": "n3",
               "to": "n2",
               "phase": "accept",
-              "label": "Accept 2.3 · slot 1",
+              "label": "Accept 1.3 · slot 1",
               "fan": 41
             }
           ],
@@ -17945,22 +17893,22 @@
             {
               "alive": true,
               "role": "follower",
-              "ballot": "2.3",
-              "promise": "2.3"
+              "ballot": "1.3",
+              "promise": "1.3"
             },
             {
               "alive": true,
               "role": "follower",
-              "ballot": "2.3",
-              "promise": "2.3"
+              "ballot": "1.3",
+              "promise": "1.3"
             },
             {
               "alive": true,
               "role": "leader",
-              "ballot": "2.3",
-              "promise": "2.3",
+              "ballot": "1.3",
+              "promise": "1.3",
               "writes": [
-                "slot 1: vote bravo at 2.3"
+                "slot 1: vote bravo at 1.3"
               ]
             },
             {
@@ -17975,21 +17923,21 @@
           "kind": "drop",
           "from": "n3",
           "to": "n0",
-          "label": "Accept 2.3 · slot 1",
+          "label": "Accept 1.3 · slot 1",
           "phase": "accept",
           "reply": false,
           "stage": {
-            "title": "Phase 2 · ballot 2.3",
+            "title": "Phase 2 · ballot 1.3",
             "about": "Accept and Accepted. The proposer asks the acceptors to vote for one value. When a quorum votes for it, the value is chosen."
           },
           "says": "The Accept from Node 3 to Node 0 is lost. Node 0 does not get it.",
           "notes": [
-            "Accept bravo at 2.3 for slot 1 is lost. The protocol must treat a lost message and a partition the same way."
+            "Accept bravo at 1.3 for slot 1 is lost. The protocol must treat a lost message and a partition the same way."
           ],
           "fields": [
             {
               "name": "ballot",
-              "value": "2.3 (round 2, node 3)"
+              "value": "1.3 (round 1, node 3)"
             },
             {
               "name": "slot",
@@ -18000,30 +17948,30 @@
               "value": "bravo"
             }
           ],
-          "voice": "Please vote for bravo in slot 1 at ballot 2.3.",
+          "voice": "Please vote for bravo in slot 1 at ballot 1.3.",
           "state": [
             [
               "down"
             ],
             [
-              "promise 2.3"
+              "promise 1.3"
             ],
             [
-              "promise 2.3"
+              "promise 1.3"
             ],
             [
-              "leader 2.3"
+              "leader 1.3"
             ],
             [
               "1.0 → 0,1,2",
               "1.0.1 → 0,1,3",
-              "2.3 → 0,1,2",
+              "1.3 → 0,1,2",
               "forgot < 1.0"
             ],
             [
               "1.0 → 0,1,2",
               "1.0.1 → 0,1,3",
-              "2.3 → 0,1,2",
+              "1.3 → 0,1,2",
               "forgot < 1.0"
             ]
           ],
@@ -18068,7 +18016,7 @@
               "from": "n3",
               "to": "n1",
               "phase": "accept",
-              "label": "Accept 2.3 · slot 1",
+              "label": "Accept 1.3 · slot 1",
               "fan": 41
             },
             {
@@ -18076,7 +18024,7 @@
               "from": "n3",
               "to": "n2",
               "phase": "accept",
-              "label": "Accept 2.3 · slot 1",
+              "label": "Accept 1.3 · slot 1",
               "fan": 41
             }
           ],
@@ -18088,20 +18036,20 @@
             {
               "alive": true,
               "role": "follower",
-              "ballot": "2.3",
-              "promise": "2.3"
+              "ballot": "1.3",
+              "promise": "1.3"
             },
             {
               "alive": true,
               "role": "follower",
-              "ballot": "2.3",
-              "promise": "2.3"
+              "ballot": "1.3",
+              "promise": "1.3"
             },
             {
               "alive": true,
               "role": "leader",
-              "ballot": "2.3",
-              "promise": "2.3"
+              "ballot": "1.3",
+              "promise": "1.3"
             },
             {
               "alive": true
@@ -18115,22 +18063,22 @@
           "kind": "deliver",
           "from": "n3",
           "to": "n1",
-          "label": "Accept 2.3 · slot 1",
+          "label": "Accept 1.3 · slot 1",
           "phase": "accept",
           "reply": false,
           "stage": {
-            "title": "Phase 2 · ballot 2.3",
+            "title": "Phase 2 · ballot 1.3",
             "about": "Accept and Accepted. The proposer asks the acceptors to vote for one value. When a quorum votes for it, the value is chosen."
           },
-          "says": "Node 1 votes for bravo in slot 1 at ballot 2.3.",
+          "says": "Node 1 votes for bravo in slot 1 at ballot 1.3.",
           "notes": [
-            "Node 1 receives Accept 2.3 for slot 1, carrying bravo. Its promise was 2.3. It holds nothing at slot 1.",
-            "Node 1 records slot 1 = bravo at ballot 2.3. The vote is durable before the Accepted that reports it leaves."
+            "Node 1 receives Accept 1.3 for slot 1, carrying bravo. Its promise was 1.3. It holds nothing at slot 1.",
+            "Node 1 records slot 1 = bravo at ballot 1.3. The vote is durable before the Accepted that reports it leaves."
           ],
           "fields": [
             {
               "name": "ballot",
-              "value": "2.3 (round 2, node 3)"
+              "value": "1.3 (round 1, node 3)"
             },
             {
               "name": "slot",
@@ -18141,30 +18089,30 @@
               "value": "bravo"
             }
           ],
-          "voice": "Please vote for bravo in slot 1 at ballot 2.3.",
+          "voice": "Please vote for bravo in slot 1 at ballot 1.3.",
           "state": [
             [
               "down"
             ],
             [
-              "promise 2.3"
+              "promise 1.3"
             ],
             [
-              "promise 2.3"
+              "promise 1.3"
             ],
             [
-              "leader 2.3"
+              "leader 1.3"
             ],
             [
               "1.0 → 0,1,2",
               "1.0.1 → 0,1,3",
-              "2.3 → 0,1,2",
+              "1.3 → 0,1,2",
               "forgot < 1.0"
             ],
             [
               "1.0 → 0,1,2",
               "1.0.1 → 0,1,3",
-              "2.3 → 0,1,2",
+              "1.3 → 0,1,2",
               "forgot < 1.0"
             ]
           ],
@@ -18214,7 +18162,7 @@
               "from": "n3",
               "to": "n2",
               "phase": "accept",
-              "label": "Accept 2.3 · slot 1",
+              "label": "Accept 1.3 · slot 1",
               "fan": 41
             },
             {
@@ -18222,7 +18170,7 @@
               "from": "n1",
               "to": "n3",
               "phase": "accepted",
-              "label": "Accepted 2.3 · slot 1",
+              "label": "Accepted 1.3 · slot 1",
               "fan": 44
             }
           ],
@@ -18234,23 +18182,23 @@
             {
               "alive": true,
               "role": "follower",
-              "ballot": "2.3",
-              "promise": "2.3",
+              "ballot": "1.3",
+              "promise": "1.3",
               "writes": [
-                "slot 1: vote bravo at 2.3"
+                "slot 1: vote bravo at 1.3"
               ]
             },
             {
               "alive": true,
               "role": "follower",
-              "ballot": "2.3",
-              "promise": "2.3"
+              "ballot": "1.3",
+              "promise": "1.3"
             },
             {
               "alive": true,
               "role": "leader",
-              "ballot": "2.3",
-              "promise": "2.3"
+              "ballot": "1.3",
+              "promise": "1.3"
             },
             {
               "alive": true
@@ -18264,22 +18212,22 @@
           "kind": "deliver",
           "from": "n3",
           "to": "n2",
-          "label": "Accept 2.3 · slot 1",
+          "label": "Accept 1.3 · slot 1",
           "phase": "accept",
           "reply": false,
           "stage": {
-            "title": "Phase 2 · ballot 2.3",
+            "title": "Phase 2 · ballot 1.3",
             "about": "Accept and Accepted. The proposer asks the acceptors to vote for one value. When a quorum votes for it, the value is chosen."
           },
-          "says": "Node 2 votes for bravo in slot 1 at ballot 2.3.",
+          "says": "Node 2 votes for bravo in slot 1 at ballot 1.3.",
           "notes": [
-            "Node 2 receives Accept 2.3 for slot 1, carrying bravo. Its promise was 2.3. It holds nothing at slot 1.",
-            "Node 2 records slot 1 = bravo at ballot 2.3. The vote is durable before the Accepted that reports it leaves."
+            "Node 2 receives Accept 1.3 for slot 1, carrying bravo. Its promise was 1.3. It holds nothing at slot 1.",
+            "Node 2 records slot 1 = bravo at ballot 1.3. The vote is durable before the Accepted that reports it leaves."
           ],
           "fields": [
             {
               "name": "ballot",
-              "value": "2.3 (round 2, node 3)"
+              "value": "1.3 (round 1, node 3)"
             },
             {
               "name": "slot",
@@ -18290,30 +18238,30 @@
               "value": "bravo"
             }
           ],
-          "voice": "Please vote for bravo in slot 1 at ballot 2.3.",
+          "voice": "Please vote for bravo in slot 1 at ballot 1.3.",
           "state": [
             [
               "down"
             ],
             [
-              "promise 2.3"
+              "promise 1.3"
             ],
             [
-              "promise 2.3"
+              "promise 1.3"
             ],
             [
-              "leader 2.3"
+              "leader 1.3"
             ],
             [
               "1.0 → 0,1,2",
               "1.0.1 → 0,1,3",
-              "2.3 → 0,1,2",
+              "1.3 → 0,1,2",
               "forgot < 1.0"
             ],
             [
               "1.0 → 0,1,2",
               "1.0.1 → 0,1,3",
-              "2.3 → 0,1,2",
+              "1.3 → 0,1,2",
               "forgot < 1.0"
             ]
           ],
@@ -18368,7 +18316,7 @@
               "from": "n1",
               "to": "n3",
               "phase": "accepted",
-              "label": "Accepted 2.3 · slot 1",
+              "label": "Accepted 1.3 · slot 1",
               "fan": 44
             },
             {
@@ -18376,7 +18324,7 @@
               "from": "n2",
               "to": "n3",
               "phase": "accepted",
-              "label": "Accepted 2.3 · slot 1",
+              "label": "Accepted 1.3 · slot 1",
               "fan": 45
             }
           ],
@@ -18388,23 +18336,23 @@
             {
               "alive": true,
               "role": "follower",
-              "ballot": "2.3",
-              "promise": "2.3"
+              "ballot": "1.3",
+              "promise": "1.3"
             },
             {
               "alive": true,
               "role": "follower",
-              "ballot": "2.3",
-              "promise": "2.3",
+              "ballot": "1.3",
+              "promise": "1.3",
               "writes": [
-                "slot 1: vote bravo at 2.3"
+                "slot 1: vote bravo at 1.3"
               ]
             },
             {
               "alive": true,
               "role": "leader",
-              "ballot": "2.3",
-              "promise": "2.3"
+              "ballot": "1.3",
+              "promise": "1.3"
             },
             {
               "alive": true
@@ -18418,51 +18366,51 @@
           "kind": "deliver",
           "from": "n1",
           "to": "n3",
-          "label": "Accepted 2.3 · slot 1",
+          "label": "Accepted 1.3 · slot 1",
           "phase": "accepted",
           "reply": true,
           "stage": {
-            "title": "Phase 2 · ballot 2.3",
+            "title": "Phase 2 · ballot 1.3",
             "about": "Accept and Accepted. The proposer asks the acceptors to vote for one value. When a quorum votes for it, the value is chosen."
           },
           "says": "Node 3 gets a vote from Node 1.",
           "notes": [
-            "Node 3 receives an Accepted for slot 1 at 2.3 from node 1. Its round for that slot held 0 votes before this one."
+            "Node 3 receives an Accepted for slot 1 at 1.3 from node 1. Its round for that slot held 0 votes before this one."
           ],
           "fields": [
             {
               "name": "ballot",
-              "value": "2.3 (round 2, node 3)"
+              "value": "1.3 (round 1, node 3)"
             },
             {
               "name": "slot",
               "value": "1"
             }
           ],
-          "voice": "I voted for your value in slot 1 at ballot 2.3. It is on my disk.",
+          "voice": "I voted for your value in slot 1 at ballot 1.3. It is on my disk.",
           "state": [
             [
               "down"
             ],
             [
-              "promise 2.3"
+              "promise 1.3"
             ],
             [
-              "promise 2.3"
+              "promise 1.3"
             ],
             [
-              "leader 2.3"
+              "leader 1.3"
             ],
             [
               "1.0 → 0,1,2",
               "1.0.1 → 0,1,3",
-              "2.3 → 0,1,2",
+              "1.3 → 0,1,2",
               "forgot < 1.0"
             ],
             [
               "1.0 → 0,1,2",
               "1.0.1 → 0,1,3",
-              "2.3 → 0,1,2",
+              "1.3 → 0,1,2",
               "forgot < 1.0"
             ]
           ],
@@ -18472,7 +18420,7 @@
           "tally": {
             "what": "votes",
             "at": "n3",
-            "ballot": "2.3",
+            "ballot": "1.3",
             "slot": 1,
             "members": [
               "n1"
@@ -18528,7 +18476,7 @@
               "from": "n2",
               "to": "n3",
               "phase": "accepted",
-              "label": "Accepted 2.3 · slot 1",
+              "label": "Accepted 1.3 · slot 1",
               "fan": 45
             }
           ],
@@ -18540,20 +18488,20 @@
             {
               "alive": true,
               "role": "follower",
-              "ballot": "2.3",
-              "promise": "2.3"
+              "ballot": "1.3",
+              "promise": "1.3"
             },
             {
               "alive": true,
               "role": "follower",
-              "ballot": "2.3",
-              "promise": "2.3"
+              "ballot": "1.3",
+              "promise": "1.3"
             },
             {
               "alive": true,
               "role": "leader",
-              "ballot": "2.3",
-              "promise": "2.3"
+              "ballot": "1.3",
+              "promise": "1.3"
             },
             {
               "alive": true
@@ -18567,53 +18515,53 @@
           "kind": "deliver",
           "from": "n2",
           "to": "n3",
-          "label": "Accepted 2.3 · slot 1",
+          "label": "Accepted 1.3 · slot 1",
           "phase": "accepted",
           "reply": true,
           "stage": {
-            "title": "Phase 2 · ballot 2.3",
+            "title": "Phase 2 · ballot 1.3",
             "about": "Accept and Accepted. The proposer asks the acceptors to vote for one value. When a quorum votes for it, the value is chosen."
           },
           "says": "Node 3 gets a vote from Node 2. A majority of the acceptors voted for it, so slot 1 = bravo is chosen. No later ballot can change it.",
           "notes": [
-            "Node 3 receives an Accepted for slot 1 at 2.3 from node 2. Its round for that slot held 1 vote before this one.",
-            "Slot 1 is chosen. 2 of the 3 acceptors voted for bravo at ballot 2.3. A Phase-2 quorum here is 2 of 3. This decision is final. No later ballot can decide this slot differently.",
+            "Node 3 receives an Accepted for slot 1 at 1.3 from node 2. Its round for that slot held 1 vote before this one.",
+            "Slot 1 is chosen. 2 of the 3 acceptors voted for bravo at ballot 1.3. A Phase-2 quorum here is 2 of 3. This decision is final. No later ballot can decide this slot differently.",
             "Node 3 applies slot 1 = bravo. Its contiguous prefix now ends at slot 1."
           ],
           "fields": [
             {
               "name": "ballot",
-              "value": "2.3 (round 2, node 3)"
+              "value": "1.3 (round 1, node 3)"
             },
             {
               "name": "slot",
               "value": "1"
             }
           ],
-          "voice": "I voted for your value in slot 1 at ballot 2.3. It is on my disk.",
+          "voice": "I voted for your value in slot 1 at ballot 1.3. It is on my disk.",
           "state": [
             [
               "down"
             ],
             [
-              "promise 2.3"
+              "promise 1.3"
             ],
             [
-              "promise 2.3"
+              "promise 1.3"
             ],
             [
-              "leader 2.3"
+              "leader 1.3"
             ],
             [
               "1.0 → 0,1,2",
               "1.0.1 → 0,1,3",
-              "2.3 → 0,1,2",
+              "1.3 → 0,1,2",
               "forgot < 1.0"
             ],
             [
               "1.0 → 0,1,2",
               "1.0.1 → 0,1,3",
-              "2.3 → 0,1,2",
+              "1.3 → 0,1,2",
               "forgot < 1.0"
             ]
           ],
@@ -18624,7 +18572,7 @@
           "tally": {
             "what": "votes",
             "at": "n3",
-            "ballot": "2.3",
+            "ballot": "1.3",
             "slot": 1,
             "members": [
               "n1",
@@ -18681,7 +18629,7 @@
               "from": "n3",
               "to": "n0",
               "phase": "commit",
-              "label": "Commit 2.3 · slot 1",
+              "label": "Commit 1.3 · slot 1",
               "fan": 46
             },
             {
@@ -18689,7 +18637,7 @@
               "from": "n3",
               "to": "n1",
               "phase": "commit",
-              "label": "Commit 2.3 · slot 1",
+              "label": "Commit 1.3 · slot 1",
               "fan": 46
             },
             {
@@ -18697,7 +18645,7 @@
               "from": "n3",
               "to": "n2",
               "phase": "commit",
-              "label": "Commit 2.3 · slot 1",
+              "label": "Commit 1.3 · slot 1",
               "fan": 46
             }
           ],
@@ -18709,20 +18657,20 @@
             {
               "alive": true,
               "role": "follower",
-              "ballot": "2.3",
-              "promise": "2.3"
+              "ballot": "1.3",
+              "promise": "1.3"
             },
             {
               "alive": true,
               "role": "follower",
-              "ballot": "2.3",
-              "promise": "2.3"
+              "ballot": "1.3",
+              "promise": "1.3"
             },
             {
               "alive": true,
               "role": "leader",
-              "ballot": "2.3",
-              "promise": "2.3"
+              "ballot": "1.3",
+              "promise": "1.3"
             },
             {
               "alive": true
@@ -18736,7 +18684,7 @@
           "kind": "drop",
           "from": "n3",
           "to": "n0",
-          "label": "Commit 2.3 · slot 1",
+          "label": "Commit 1.3 · slot 1",
           "phase": "commit",
           "reply": false,
           "stage": {
@@ -18745,12 +18693,12 @@
           },
           "says": "The Commit from Node 3 to Node 0 is lost. Node 0 does not get it.",
           "notes": [
-            "Commit slot 1 = bravo at 2.3 is lost. The protocol must treat a lost message and a partition the same way."
+            "Commit slot 1 = bravo at 1.3 is lost. The protocol must treat a lost message and a partition the same way."
           ],
           "fields": [
             {
               "name": "ballot",
-              "value": "2.3 (round 2, node 3)"
+              "value": "1.3 (round 1, node 3)"
             },
             {
               "name": "slot",
@@ -18767,24 +18715,24 @@
               "down"
             ],
             [
-              "promise 2.3"
+              "promise 1.3"
             ],
             [
-              "promise 2.3"
+              "promise 1.3"
             ],
             [
-              "leader 2.3"
+              "leader 1.3"
             ],
             [
               "1.0 → 0,1,2",
               "1.0.1 → 0,1,3",
-              "2.3 → 0,1,2",
+              "1.3 → 0,1,2",
               "forgot < 1.0"
             ],
             [
               "1.0 → 0,1,2",
               "1.0.1 → 0,1,3",
-              "2.3 → 0,1,2",
+              "1.3 → 0,1,2",
               "forgot < 1.0"
             ]
           ],
@@ -18840,7 +18788,7 @@
               "from": "n3",
               "to": "n1",
               "phase": "commit",
-              "label": "Commit 2.3 · slot 1",
+              "label": "Commit 1.3 · slot 1",
               "fan": 46
             },
             {
@@ -18848,7 +18796,7 @@
               "from": "n3",
               "to": "n2",
               "phase": "commit",
-              "label": "Commit 2.3 · slot 1",
+              "label": "Commit 1.3 · slot 1",
               "fan": 46
             }
           ],
@@ -18860,20 +18808,20 @@
             {
               "alive": true,
               "role": "follower",
-              "ballot": "2.3",
-              "promise": "2.3"
+              "ballot": "1.3",
+              "promise": "1.3"
             },
             {
               "alive": true,
               "role": "follower",
-              "ballot": "2.3",
-              "promise": "2.3"
+              "ballot": "1.3",
+              "promise": "1.3"
             },
             {
               "alive": true,
               "role": "leader",
-              "ballot": "2.3",
-              "promise": "2.3"
+              "ballot": "1.3",
+              "promise": "1.3"
             },
             {
               "alive": true
@@ -18887,7 +18835,7 @@
           "kind": "deliver",
           "from": "n3",
           "to": "n1",
-          "label": "Commit 2.3 · slot 1",
+          "label": "Commit 1.3 · slot 1",
           "phase": "commit",
           "reply": false,
           "stage": {
@@ -18896,14 +18844,14 @@
           },
           "says": "Node 1 learns that slot 1 = bravo is chosen.",
           "notes": [
-            "Node 1 receives a Commit: slot 1 is chosen as bravo at ballot 2.3. It held bravo at 2.3 there.",
-            "Node 1 learns that slot 1 is chosen as bravo at ballot 2.3.",
+            "Node 1 receives a Commit: slot 1 is chosen as bravo at ballot 1.3. It held bravo at 1.3 there.",
+            "Node 1 learns that slot 1 is chosen as bravo at ballot 1.3.",
             "Node 1 applies slot 1 = bravo. Its contiguous prefix now ends at slot 1."
           ],
           "fields": [
             {
               "name": "ballot",
-              "value": "2.3 (round 2, node 3)"
+              "value": "1.3 (round 1, node 3)"
             },
             {
               "name": "slot",
@@ -18920,24 +18868,24 @@
               "down"
             ],
             [
-              "promise 2.3"
+              "promise 1.3"
             ],
             [
-              "promise 2.3"
+              "promise 1.3"
             ],
             [
-              "leader 2.3"
+              "leader 1.3"
             ],
             [
               "1.0 → 0,1,2",
               "1.0.1 → 0,1,3",
-              "2.3 → 0,1,2",
+              "1.3 → 0,1,2",
               "forgot < 1.0"
             ],
             [
               "1.0 → 0,1,2",
               "1.0.1 → 0,1,3",
-              "2.3 → 0,1,2",
+              "1.3 → 0,1,2",
               "forgot < 1.0"
             ]
           ],
@@ -18993,7 +18941,7 @@
               "from": "n3",
               "to": "n2",
               "phase": "commit",
-              "label": "Commit 2.3 · slot 1",
+              "label": "Commit 1.3 · slot 1",
               "fan": 46
             }
           ],
@@ -19005,20 +18953,20 @@
             {
               "alive": true,
               "role": "follower",
-              "ballot": "2.3",
-              "promise": "2.3"
+              "ballot": "1.3",
+              "promise": "1.3"
             },
             {
               "alive": true,
               "role": "follower",
-              "ballot": "2.3",
-              "promise": "2.3"
+              "ballot": "1.3",
+              "promise": "1.3"
             },
             {
               "alive": true,
               "role": "leader",
-              "ballot": "2.3",
-              "promise": "2.3"
+              "ballot": "1.3",
+              "promise": "1.3"
             },
             {
               "alive": true
@@ -19032,7 +18980,7 @@
           "kind": "deliver",
           "from": "n3",
           "to": "n2",
-          "label": "Commit 2.3 · slot 1",
+          "label": "Commit 1.3 · slot 1",
           "phase": "commit",
           "reply": false,
           "stage": {
@@ -19041,14 +18989,14 @@
           },
           "says": "Node 2 learns that slot 1 = bravo is chosen.",
           "notes": [
-            "Node 2 receives a Commit: slot 1 is chosen as bravo at ballot 2.3. It held bravo at 2.3 there.",
-            "Node 2 learns that slot 1 is chosen as bravo at ballot 2.3.",
+            "Node 2 receives a Commit: slot 1 is chosen as bravo at ballot 1.3. It held bravo at 1.3 there.",
+            "Node 2 learns that slot 1 is chosen as bravo at ballot 1.3.",
             "Node 2 applies slot 1 = bravo. Its contiguous prefix now ends at slot 1."
           ],
           "fields": [
             {
               "name": "ballot",
-              "value": "2.3 (round 2, node 3)"
+              "value": "1.3 (round 1, node 3)"
             },
             {
               "name": "slot",
@@ -19065,24 +19013,24 @@
               "down"
             ],
             [
-              "promise 2.3"
+              "promise 1.3"
             ],
             [
-              "promise 2.3"
+              "promise 1.3"
             ],
             [
-              "leader 2.3"
+              "leader 1.3"
             ],
             [
               "1.0 → 0,1,2",
               "1.0.1 → 0,1,3",
-              "2.3 → 0,1,2",
+              "1.3 → 0,1,2",
               "forgot < 1.0"
             ],
             [
               "1.0 → 0,1,2",
               "1.0.1 → 0,1,3",
-              "2.3 → 0,1,2",
+              "1.3 → 0,1,2",
               "forgot < 1.0"
             ]
           ],
@@ -19140,20 +19088,20 @@
             {
               "alive": true,
               "role": "follower",
-              "ballot": "2.3",
-              "promise": "2.3"
+              "ballot": "1.3",
+              "promise": "1.3"
             },
             {
               "alive": true,
               "role": "follower",
-              "ballot": "2.3",
-              "promise": "2.3"
+              "ballot": "1.3",
+              "promise": "1.3"
             },
             {
               "alive": true,
               "role": "leader",
-              "ballot": "2.3",
-              "promise": "2.3"
+              "ballot": "1.3",
+              "promise": "1.3"
             },
             {
               "alive": true
@@ -25283,22 +25231,6 @@
               "phase": "heartbeat",
               "label": "HeartbeatAck 1.0.1",
               "fan": 42
-            },
-            {
-              "id": 43,
-              "from": "n0",
-              "to": "m0",
-              "phase": "gc",
-              "label": "GcRequest 1.0.1",
-              "fan": 43
-            },
-            {
-              "id": 44,
-              "from": "n0",
-              "to": "m1",
-              "phase": "gc",
-              "label": "GcRequest 1.0.1",
-              "fan": 43
             }
           ],
           "nodes": [
@@ -25424,22 +25356,6 @@
               "phase": "heartbeat",
               "label": "HeartbeatAck 1.0.1",
               "fan": 42
-            },
-            {
-              "id": 43,
-              "from": "n0",
-              "to": "m0",
-              "phase": "gc",
-              "label": "GcRequest 1.0.1",
-              "fan": 43
-            },
-            {
-              "id": 44,
-              "from": "n0",
-              "to": "m1",
-              "phase": "gc",
-              "label": "GcRequest 1.0.1",
-              "fan": 43
             }
           ],
           "nodes": [
@@ -25557,22 +25473,1001 @@
             []
           ],
           "message": 42,
+          "nodes": [
+            {
+              "alive": true,
+              "role": "leader",
+              "ballot": "1.0.1",
+              "promise": "1.0.1"
+            },
+            {
+              "alive": true,
+              "role": "follower",
+              "ballot": "1.0.1",
+              "promise": "1.0.1"
+            },
+            {
+              "alive": true,
+              "role": "follower",
+              "ballot": "1.0.1",
+              "promise": "1.0.1"
+            },
+            {
+              "alive": true,
+              "role": "follower",
+              "ballot": "1.0.1",
+              "promise": "1.0.1"
+            },
+            {
+              "alive": true
+            },
+            {
+              "alive": true
+            }
+          ]
+        },
+        {
+          "kind": "event",
+          "from": null,
+          "to": null,
+          "label": "the leader's clock ticks",
+          "phase": null,
+          "reply": false,
+          "stage": {
+            "title": "Heartbeat",
+            "about": "The leader tells each node that it is alive and how far the log is chosen. A node that is behind asks for the slots that it does not have (catch-up)."
+          },
+          "says": "The leader's clock ticks. Node 0 drops every slot below slot 1.",
+          "notes": [
+            "Node 0 ticks (logical time 3).",
+            "Node 0 sends a beat to 3 peers, and the beat carries its commit index. The beat costs nothing extra. The commit watermark travels on a message the leader sends anyway."
+          ],
+          "fields": [],
+          "voice": "",
+          "state": [
+            [
+              "leader 1.0.1"
+            ],
+            [
+              "promise 1.0.1"
+            ],
+            [
+              "promise 1.0.1"
+            ],
+            [
+              "promise 1.0.1"
+            ],
+            [
+              "1.0 → 0,1,2,3",
+              "1.0.1 → 0,1,2",
+              "forgot < 1.0"
+            ],
+            [
+              "1.0 → 0,1,2,3",
+              "1.0.1 → 0,1,2",
+              "forgot < 1.0"
+            ]
+          ],
+          "chosen": [
+            "slot 0 = alpha"
+          ],
+          "logs": [
+            [
+              {
+                "slot": 0,
+                "value": "alpha",
+                "state": "chosen"
+              }
+            ],
+            [
+              {
+                "slot": 0,
+                "value": "alpha",
+                "state": "chosen"
+              }
+            ],
+            [
+              {
+                "slot": 0,
+                "value": "alpha",
+                "state": "chosen"
+              }
+            ],
+            [
+              {
+                "slot": 0,
+                "value": "alpha",
+                "state": "chosen"
+              }
+            ],
+            [],
+            []
+          ],
           "wire": [
             {
               "id": 43,
               "from": "n0",
-              "to": "m0",
-              "phase": "gc",
-              "label": "GcRequest 1.0.1",
+              "to": "n1",
+              "phase": "heartbeat",
+              "label": "Heartbeat 1.0.1",
               "fan": 43
             },
             {
               "id": 44,
               "from": "n0",
+              "to": "n2",
+              "phase": "heartbeat",
+              "label": "Heartbeat 1.0.1",
+              "fan": 43
+            },
+            {
+              "id": 45,
+              "from": "n0",
+              "to": "n3",
+              "phase": "heartbeat",
+              "label": "Heartbeat 1.0.1",
+              "fan": 43
+            }
+          ],
+          "nodes": [
+            {
+              "alive": true,
+              "role": "leader",
+              "ballot": "1.0.1",
+              "promise": "1.0.1"
+            },
+            {
+              "alive": true,
+              "role": "follower",
+              "ballot": "1.0.1",
+              "promise": "1.0.1"
+            },
+            {
+              "alive": true,
+              "role": "follower",
+              "ballot": "1.0.1",
+              "promise": "1.0.1"
+            },
+            {
+              "alive": true,
+              "role": "follower",
+              "ballot": "1.0.1",
+              "promise": "1.0.1"
+            },
+            {
+              "alive": true
+            },
+            {
+              "alive": true
+            }
+          ]
+        },
+        {
+          "kind": "deliver",
+          "from": "n0",
+          "to": "n1",
+          "label": "Heartbeat 1.0.1",
+          "phase": "heartbeat",
+          "reply": false,
+          "stage": {
+            "title": "Heartbeat",
+            "about": "The leader tells each node that it is alive and how far the log is chosen. A node that is behind asks for the slots that it does not have (catch-up)."
+          },
+          "says": "Node 1 hears from the leader, Node 0. The beat says how far the log is chosen. Node 1 drops every slot below slot 1.",
+          "notes": [
+            "Node 1 receives a beat from node 0 at ballot 1.0.1, carrying commit slot 0. Its own applied prefix ends at slot 0.",
+            "Node 1 acks the beat. A leader that collects no quorum of these acks for one election timeout steps down."
+          ],
+          "fields": [
+            {
+              "name": "ballot",
+              "value": "1.0.1 (round 1, node 0, step 1)"
+            },
+            {
+              "name": "chosen up to",
+              "value": "0"
+            }
+          ],
+          "voice": "I am still the leader with ballot 1.0.1. The slots up to 0 are chosen.",
+          "state": [
+            [
+              "leader 1.0.1"
+            ],
+            [
+              "promise 1.0.1"
+            ],
+            [
+              "promise 1.0.1"
+            ],
+            [
+              "promise 1.0.1"
+            ],
+            [
+              "1.0 → 0,1,2,3",
+              "1.0.1 → 0,1,2",
+              "forgot < 1.0"
+            ],
+            [
+              "1.0 → 0,1,2,3",
+              "1.0.1 → 0,1,2",
+              "forgot < 1.0"
+            ]
+          ],
+          "chosen": [
+            "slot 0 = alpha"
+          ],
+          "logs": [
+            [
+              {
+                "slot": 0,
+                "value": "alpha",
+                "state": "chosen"
+              }
+            ],
+            [
+              {
+                "slot": 0,
+                "value": "alpha",
+                "state": "chosen"
+              }
+            ],
+            [
+              {
+                "slot": 0,
+                "value": "alpha",
+                "state": "chosen"
+              }
+            ],
+            [
+              {
+                "slot": 0,
+                "value": "alpha",
+                "state": "chosen"
+              }
+            ],
+            [],
+            []
+          ],
+          "message": 43,
+          "wire": [
+            {
+              "id": 44,
+              "from": "n0",
+              "to": "n2",
+              "phase": "heartbeat",
+              "label": "Heartbeat 1.0.1",
+              "fan": 43
+            },
+            {
+              "id": 45,
+              "from": "n0",
+              "to": "n3",
+              "phase": "heartbeat",
+              "label": "Heartbeat 1.0.1",
+              "fan": 43
+            },
+            {
+              "id": 46,
+              "from": "n1",
+              "to": "n0",
+              "phase": "heartbeat",
+              "label": "HeartbeatAck 1.0.1",
+              "fan": 46
+            }
+          ],
+          "nodes": [
+            {
+              "alive": true,
+              "role": "leader",
+              "ballot": "1.0.1",
+              "promise": "1.0.1"
+            },
+            {
+              "alive": true,
+              "role": "follower",
+              "ballot": "1.0.1",
+              "promise": "1.0.1"
+            },
+            {
+              "alive": true,
+              "role": "follower",
+              "ballot": "1.0.1",
+              "promise": "1.0.1"
+            },
+            {
+              "alive": true,
+              "role": "follower",
+              "ballot": "1.0.1",
+              "promise": "1.0.1"
+            },
+            {
+              "alive": true
+            },
+            {
+              "alive": true
+            }
+          ]
+        },
+        {
+          "kind": "deliver",
+          "from": "n0",
+          "to": "n2",
+          "label": "Heartbeat 1.0.1",
+          "phase": "heartbeat",
+          "reply": false,
+          "stage": {
+            "title": "Heartbeat",
+            "about": "The leader tells each node that it is alive and how far the log is chosen. A node that is behind asks for the slots that it does not have (catch-up)."
+          },
+          "says": "Node 2 hears from the leader, Node 0. The beat says how far the log is chosen. Node 2 drops every slot below slot 1.",
+          "notes": [
+            "Node 2 receives a beat from node 0 at ballot 1.0.1, carrying commit slot 0. Its own applied prefix ends at slot 0.",
+            "Node 2 acks the beat. A leader that collects no quorum of these acks for one election timeout steps down."
+          ],
+          "fields": [
+            {
+              "name": "ballot",
+              "value": "1.0.1 (round 1, node 0, step 1)"
+            },
+            {
+              "name": "chosen up to",
+              "value": "0"
+            }
+          ],
+          "voice": "I am still the leader with ballot 1.0.1. The slots up to 0 are chosen.",
+          "state": [
+            [
+              "leader 1.0.1"
+            ],
+            [
+              "promise 1.0.1"
+            ],
+            [
+              "promise 1.0.1"
+            ],
+            [
+              "promise 1.0.1"
+            ],
+            [
+              "1.0 → 0,1,2,3",
+              "1.0.1 → 0,1,2",
+              "forgot < 1.0"
+            ],
+            [
+              "1.0 → 0,1,2,3",
+              "1.0.1 → 0,1,2",
+              "forgot < 1.0"
+            ]
+          ],
+          "chosen": [
+            "slot 0 = alpha"
+          ],
+          "logs": [
+            [
+              {
+                "slot": 0,
+                "value": "alpha",
+                "state": "chosen"
+              }
+            ],
+            [
+              {
+                "slot": 0,
+                "value": "alpha",
+                "state": "chosen"
+              }
+            ],
+            [
+              {
+                "slot": 0,
+                "value": "alpha",
+                "state": "chosen"
+              }
+            ],
+            [
+              {
+                "slot": 0,
+                "value": "alpha",
+                "state": "chosen"
+              }
+            ],
+            [],
+            []
+          ],
+          "message": 44,
+          "wire": [
+            {
+              "id": 45,
+              "from": "n0",
+              "to": "n3",
+              "phase": "heartbeat",
+              "label": "Heartbeat 1.0.1",
+              "fan": 43
+            },
+            {
+              "id": 46,
+              "from": "n1",
+              "to": "n0",
+              "phase": "heartbeat",
+              "label": "HeartbeatAck 1.0.1",
+              "fan": 46
+            },
+            {
+              "id": 47,
+              "from": "n2",
+              "to": "n0",
+              "phase": "heartbeat",
+              "label": "HeartbeatAck 1.0.1",
+              "fan": 47
+            }
+          ],
+          "nodes": [
+            {
+              "alive": true,
+              "role": "leader",
+              "ballot": "1.0.1",
+              "promise": "1.0.1"
+            },
+            {
+              "alive": true,
+              "role": "follower",
+              "ballot": "1.0.1",
+              "promise": "1.0.1"
+            },
+            {
+              "alive": true,
+              "role": "follower",
+              "ballot": "1.0.1",
+              "promise": "1.0.1"
+            },
+            {
+              "alive": true,
+              "role": "follower",
+              "ballot": "1.0.1",
+              "promise": "1.0.1"
+            },
+            {
+              "alive": true
+            },
+            {
+              "alive": true
+            }
+          ]
+        },
+        {
+          "kind": "deliver",
+          "from": "n0",
+          "to": "n3",
+          "label": "Heartbeat 1.0.1",
+          "phase": "heartbeat",
+          "reply": false,
+          "stage": {
+            "title": "Heartbeat",
+            "about": "The leader tells each node that it is alive and how far the log is chosen. A node that is behind asks for the slots that it does not have (catch-up)."
+          },
+          "says": "Node 3 hears from the leader, Node 0. The beat says how far the log is chosen. Node 3 drops every slot below slot 1.",
+          "notes": [
+            "Node 3 receives a beat from node 0 at ballot 1.0.1, carrying commit slot 0. Its own applied prefix ends at slot 0.",
+            "Node 3 acks the beat. A leader that collects no quorum of these acks for one election timeout steps down."
+          ],
+          "fields": [
+            {
+              "name": "ballot",
+              "value": "1.0.1 (round 1, node 0, step 1)"
+            },
+            {
+              "name": "chosen up to",
+              "value": "0"
+            }
+          ],
+          "voice": "I am still the leader with ballot 1.0.1. The slots up to 0 are chosen.",
+          "state": [
+            [
+              "leader 1.0.1"
+            ],
+            [
+              "promise 1.0.1"
+            ],
+            [
+              "promise 1.0.1"
+            ],
+            [
+              "promise 1.0.1"
+            ],
+            [
+              "1.0 → 0,1,2,3",
+              "1.0.1 → 0,1,2",
+              "forgot < 1.0"
+            ],
+            [
+              "1.0 → 0,1,2,3",
+              "1.0.1 → 0,1,2",
+              "forgot < 1.0"
+            ]
+          ],
+          "chosen": [
+            "slot 0 = alpha"
+          ],
+          "logs": [
+            [
+              {
+                "slot": 0,
+                "value": "alpha",
+                "state": "chosen"
+              }
+            ],
+            [
+              {
+                "slot": 0,
+                "value": "alpha",
+                "state": "chosen"
+              }
+            ],
+            [
+              {
+                "slot": 0,
+                "value": "alpha",
+                "state": "chosen"
+              }
+            ],
+            [
+              {
+                "slot": 0,
+                "value": "alpha",
+                "state": "chosen"
+              }
+            ],
+            [],
+            []
+          ],
+          "message": 45,
+          "wire": [
+            {
+              "id": 46,
+              "from": "n1",
+              "to": "n0",
+              "phase": "heartbeat",
+              "label": "HeartbeatAck 1.0.1",
+              "fan": 46
+            },
+            {
+              "id": 47,
+              "from": "n2",
+              "to": "n0",
+              "phase": "heartbeat",
+              "label": "HeartbeatAck 1.0.1",
+              "fan": 47
+            },
+            {
+              "id": 48,
+              "from": "n3",
+              "to": "n0",
+              "phase": "heartbeat",
+              "label": "HeartbeatAck 1.0.1",
+              "fan": 48
+            }
+          ],
+          "nodes": [
+            {
+              "alive": true,
+              "role": "leader",
+              "ballot": "1.0.1",
+              "promise": "1.0.1"
+            },
+            {
+              "alive": true,
+              "role": "follower",
+              "ballot": "1.0.1",
+              "promise": "1.0.1"
+            },
+            {
+              "alive": true,
+              "role": "follower",
+              "ballot": "1.0.1",
+              "promise": "1.0.1"
+            },
+            {
+              "alive": true,
+              "role": "follower",
+              "ballot": "1.0.1",
+              "promise": "1.0.1"
+            },
+            {
+              "alive": true
+            },
+            {
+              "alive": true
+            }
+          ]
+        },
+        {
+          "kind": "deliver",
+          "from": "n1",
+          "to": "n0",
+          "label": "HeartbeatAck 1.0.1",
+          "phase": "heartbeat",
+          "reply": true,
+          "stage": {
+            "title": "Heartbeat",
+            "about": "The leader tells each node that it is alive and how far the log is chosen. A node that is behind asks for the slots that it does not have (catch-up)."
+          },
+          "says": "Node 0 gets an answer to its beat from Node 1.",
+          "notes": [
+            "Node 0 receives an ack for a beat at 1.0.1 from node 1."
+          ],
+          "fields": [
+            {
+              "name": "ballot",
+              "value": "1.0.1 (round 1, node 0, step 1)"
+            }
+          ],
+          "voice": "I still follow ballot 1.0.1.",
+          "state": [
+            [
+              "leader 1.0.1"
+            ],
+            [
+              "promise 1.0.1"
+            ],
+            [
+              "promise 1.0.1"
+            ],
+            [
+              "promise 1.0.1"
+            ],
+            [
+              "1.0 → 0,1,2,3",
+              "1.0.1 → 0,1,2",
+              "forgot < 1.0"
+            ],
+            [
+              "1.0 → 0,1,2,3",
+              "1.0.1 → 0,1,2",
+              "forgot < 1.0"
+            ]
+          ],
+          "chosen": [
+            "slot 0 = alpha"
+          ],
+          "logs": [
+            [
+              {
+                "slot": 0,
+                "value": "alpha",
+                "state": "chosen"
+              }
+            ],
+            [
+              {
+                "slot": 0,
+                "value": "alpha",
+                "state": "chosen"
+              }
+            ],
+            [
+              {
+                "slot": 0,
+                "value": "alpha",
+                "state": "chosen"
+              }
+            ],
+            [
+              {
+                "slot": 0,
+                "value": "alpha",
+                "state": "chosen"
+              }
+            ],
+            [],
+            []
+          ],
+          "message": 46,
+          "wire": [
+            {
+              "id": 47,
+              "from": "n2",
+              "to": "n0",
+              "phase": "heartbeat",
+              "label": "HeartbeatAck 1.0.1",
+              "fan": 47
+            },
+            {
+              "id": 48,
+              "from": "n3",
+              "to": "n0",
+              "phase": "heartbeat",
+              "label": "HeartbeatAck 1.0.1",
+              "fan": 48
+            },
+            {
+              "id": 49,
+              "from": "n0",
+              "to": "m0",
+              "phase": "gc",
+              "label": "GcRequest 1.0.1",
+              "fan": 49
+            },
+            {
+              "id": 50,
+              "from": "n0",
               "to": "m1",
               "phase": "gc",
               "label": "GcRequest 1.0.1",
-              "fan": 43
+              "fan": 49
+            }
+          ],
+          "nodes": [
+            {
+              "alive": true,
+              "role": "leader",
+              "ballot": "1.0.1",
+              "promise": "1.0.1"
+            },
+            {
+              "alive": true,
+              "role": "follower",
+              "ballot": "1.0.1",
+              "promise": "1.0.1"
+            },
+            {
+              "alive": true,
+              "role": "follower",
+              "ballot": "1.0.1",
+              "promise": "1.0.1"
+            },
+            {
+              "alive": true,
+              "role": "follower",
+              "ballot": "1.0.1",
+              "promise": "1.0.1"
+            },
+            {
+              "alive": true
+            },
+            {
+              "alive": true
+            }
+          ]
+        },
+        {
+          "kind": "deliver",
+          "from": "n2",
+          "to": "n0",
+          "label": "HeartbeatAck 1.0.1",
+          "phase": "heartbeat",
+          "reply": true,
+          "stage": {
+            "title": "Heartbeat",
+            "about": "The leader tells each node that it is alive and how far the log is chosen. A node that is behind asks for the slots that it does not have (catch-up)."
+          },
+          "says": "Node 0 gets an answer to its beat from Node 2.",
+          "notes": [
+            "Node 0 receives an ack for a beat at 1.0.1 from node 2."
+          ],
+          "fields": [
+            {
+              "name": "ballot",
+              "value": "1.0.1 (round 1, node 0, step 1)"
+            }
+          ],
+          "voice": "I still follow ballot 1.0.1.",
+          "state": [
+            [
+              "leader 1.0.1"
+            ],
+            [
+              "promise 1.0.1"
+            ],
+            [
+              "promise 1.0.1"
+            ],
+            [
+              "promise 1.0.1"
+            ],
+            [
+              "1.0 → 0,1,2,3",
+              "1.0.1 → 0,1,2",
+              "forgot < 1.0"
+            ],
+            [
+              "1.0 → 0,1,2,3",
+              "1.0.1 → 0,1,2",
+              "forgot < 1.0"
+            ]
+          ],
+          "chosen": [
+            "slot 0 = alpha"
+          ],
+          "logs": [
+            [
+              {
+                "slot": 0,
+                "value": "alpha",
+                "state": "chosen"
+              }
+            ],
+            [
+              {
+                "slot": 0,
+                "value": "alpha",
+                "state": "chosen"
+              }
+            ],
+            [
+              {
+                "slot": 0,
+                "value": "alpha",
+                "state": "chosen"
+              }
+            ],
+            [
+              {
+                "slot": 0,
+                "value": "alpha",
+                "state": "chosen"
+              }
+            ],
+            [],
+            []
+          ],
+          "message": 47,
+          "wire": [
+            {
+              "id": 48,
+              "from": "n3",
+              "to": "n0",
+              "phase": "heartbeat",
+              "label": "HeartbeatAck 1.0.1",
+              "fan": 48
+            },
+            {
+              "id": 49,
+              "from": "n0",
+              "to": "m0",
+              "phase": "gc",
+              "label": "GcRequest 1.0.1",
+              "fan": 49
+            },
+            {
+              "id": 50,
+              "from": "n0",
+              "to": "m1",
+              "phase": "gc",
+              "label": "GcRequest 1.0.1",
+              "fan": 49
+            }
+          ],
+          "nodes": [
+            {
+              "alive": true,
+              "role": "leader",
+              "ballot": "1.0.1",
+              "promise": "1.0.1"
+            },
+            {
+              "alive": true,
+              "role": "follower",
+              "ballot": "1.0.1",
+              "promise": "1.0.1"
+            },
+            {
+              "alive": true,
+              "role": "follower",
+              "ballot": "1.0.1",
+              "promise": "1.0.1"
+            },
+            {
+              "alive": true,
+              "role": "follower",
+              "ballot": "1.0.1",
+              "promise": "1.0.1"
+            },
+            {
+              "alive": true
+            },
+            {
+              "alive": true
+            }
+          ]
+        },
+        {
+          "kind": "deliver",
+          "from": "n3",
+          "to": "n0",
+          "label": "HeartbeatAck 1.0.1",
+          "phase": "heartbeat",
+          "reply": true,
+          "stage": {
+            "title": "Heartbeat",
+            "about": "The leader tells each node that it is alive and how far the log is chosen. A node that is behind asks for the slots that it does not have (catch-up)."
+          },
+          "says": "Node 0 gets an answer to its beat from Node 3.",
+          "notes": [
+            "Node 0 receives an ack for a beat at 1.0.1 from node 3."
+          ],
+          "fields": [
+            {
+              "name": "ballot",
+              "value": "1.0.1 (round 1, node 0, step 1)"
+            }
+          ],
+          "voice": "I still follow ballot 1.0.1.",
+          "state": [
+            [
+              "leader 1.0.1"
+            ],
+            [
+              "promise 1.0.1"
+            ],
+            [
+              "promise 1.0.1"
+            ],
+            [
+              "promise 1.0.1"
+            ],
+            [
+              "1.0 → 0,1,2,3",
+              "1.0.1 → 0,1,2",
+              "forgot < 1.0"
+            ],
+            [
+              "1.0 → 0,1,2,3",
+              "1.0.1 → 0,1,2",
+              "forgot < 1.0"
+            ]
+          ],
+          "chosen": [
+            "slot 0 = alpha"
+          ],
+          "logs": [
+            [
+              {
+                "slot": 0,
+                "value": "alpha",
+                "state": "chosen"
+              }
+            ],
+            [
+              {
+                "slot": 0,
+                "value": "alpha",
+                "state": "chosen"
+              }
+            ],
+            [
+              {
+                "slot": 0,
+                "value": "alpha",
+                "state": "chosen"
+              }
+            ],
+            [
+              {
+                "slot": 0,
+                "value": "alpha",
+                "state": "chosen"
+              }
+            ],
+            [],
+            []
+          ],
+          "message": 48,
+          "wire": [
+            {
+              "id": 49,
+              "from": "n0",
+              "to": "m0",
+              "phase": "gc",
+              "label": "GcRequest 1.0.1",
+              "fan": 49
+            },
+            {
+              "id": 50,
+              "from": "n0",
+              "to": "m1",
+              "phase": "gc",
+              "label": "GcRequest 1.0.1",
+              "fan": 49
             }
           ],
           "nodes": [
@@ -25688,23 +26583,23 @@
             [],
             []
           ],
-          "message": 43,
+          "message": 49,
           "wire": [
             {
-              "id": 44,
+              "id": 50,
               "from": "n0",
               "to": "m1",
               "phase": "gc",
               "label": "GcRequest 1.0.1",
-              "fan": 43
+              "fan": 49
             },
             {
-              "id": 45,
+              "id": 51,
               "from": "m0",
               "to": "n0",
               "phase": "gc",
               "label": "GcAck 1.0.1",
-              "fan": 45
+              "fan": 51
             }
           ],
           "nodes": [
@@ -25819,23 +26714,23 @@
             [],
             []
           ],
-          "message": 44,
+          "message": 50,
           "wire": [
             {
-              "id": 45,
+              "id": 51,
               "from": "m0",
               "to": "n0",
               "phase": "gc",
               "label": "GcAck 1.0.1",
-              "fan": 45
+              "fan": 51
             },
             {
-              "id": 46,
+              "id": 52,
               "from": "m1",
               "to": "n0",
               "phase": "gc",
               "label": "GcAck 1.0.1",
-              "fan": 46
+              "fan": 52
             }
           ],
           "nodes": [
@@ -25954,15 +26849,15 @@
             [],
             []
           ],
-          "message": 45,
+          "message": 51,
           "wire": [
             {
-              "id": 46,
+              "id": 52,
               "from": "m1",
               "to": "n0",
               "phase": "gc",
               "label": "GcAck 1.0.1",
-              "fan": 46
+              "fan": 52
             }
           ],
           "nodes": [
@@ -26081,7 +26976,7 @@
             [],
             []
           ],
-          "message": 46,
+          "message": 52,
           "nodes": [
             {
               "alive": true,
@@ -26191,20 +27086,20 @@
           ],
           "wire": [
             {
-              "id": 47,
+              "id": 53,
               "from": "n3",
               "to": "m0",
               "phase": "match",
               "label": "MatchRequest 2.3",
-              "fan": 47
+              "fan": 53
             },
             {
-              "id": 48,
+              "id": 54,
               "from": "n3",
               "to": "m1",
               "phase": "match",
               "label": "MatchRequest 2.3",
-              "fan": 47
+              "fan": 53
             }
           ],
           "nodes": [
@@ -26331,23 +27226,23 @@
             [],
             []
           ],
-          "message": 47,
+          "message": 53,
           "wire": [
             {
-              "id": 48,
+              "id": 54,
               "from": "n3",
               "to": "m1",
               "phase": "match",
               "label": "MatchRequest 2.3",
-              "fan": 47
+              "fan": 53
             },
             {
-              "id": 49,
+              "id": 55,
               "from": "m0",
               "to": "n3",
               "phase": "match",
               "label": "MatchReply 2.3",
-              "fan": 49
+              "fan": 55
             }
           ],
           "nodes": [
@@ -26474,23 +27369,23 @@
             [],
             []
           ],
-          "message": 48,
+          "message": 54,
           "wire": [
             {
-              "id": 49,
+              "id": 55,
               "from": "m0",
               "to": "n3",
               "phase": "match",
               "label": "MatchReply 2.3",
-              "fan": 49
+              "fan": 55
             },
             {
-              "id": 50,
+              "id": 56,
               "from": "m1",
               "to": "n3",
               "phase": "match",
               "label": "MatchReply 2.3",
-              "fan": 50
+              "fan": 56
             }
           ],
           "nodes": [
@@ -26613,15 +27508,15 @@
             [],
             []
           ],
-          "message": 49,
+          "message": 55,
           "wire": [
             {
-              "id": 50,
+              "id": 56,
               "from": "m1",
               "to": "n3",
               "phase": "match",
               "label": "MatchReply 2.3",
-              "fan": 50
+              "fan": 56
             }
           ],
           "nodes": [
@@ -26744,7 +27639,7 @@
             [],
             []
           ],
-          "message": 50,
+          "message": 56,
           "nodes": [
             {
               "alive": true,
@@ -26893,12 +27788,12 @@
         {
           "says": "The leader beats. Once ballot 1.0.1 holds, it tells the matchmakers to forget the configurations below 1.0.1, and they write that down.",
           "from": 39,
-          "to": 50
+          "to": 57
         },
         {
           "says": "Node 3 asks the matchmakers whether any registration still names it. None does, so the operator retires it.",
-          "from": 50,
-          "to": 56,
+          "from": 57,
+          "to": 63,
           "question": {
             "asks": "When can node 3 shut down for good?",
             "answers": [
@@ -26912,8 +27807,8 @@
         },
         {
           "says": "Forget first, then retire: an acceptor leaves only when no leader can need it again.",
-          "from": 56,
-          "to": 56,
+          "from": 63,
+          "to": 63,
           "choices": [
             {
               "label": "Choose another case",
@@ -26941,15 +27836,19 @@
           "at": 40
         },
         {
+          "title": "the leader's clock ticks",
+          "at": 47
+        },
+        {
           "title": "the operator asks node 3 to retire",
-          "at": 51
+          "at": 58
         },
         {
           "title": "the operator retires node 3",
-          "at": 56
+          "at": 63
         }
       ],
-      "outcome": "Nodes 0, 1, 2: slot 0 = alpha."
+      "outcome": "Nodes 0, 1, 2: dropped every slot below slot 1, then slot 0 = alpha."
     },
     {
       "id": "break-the-rule",
@@ -32510,8 +33409,6 @@
           "says": "Node 3 learns that slot 0 = alpha is chosen.",
           "notes": [
             "Node 3 receives a Commit: slot 0 is chosen as alpha at ballot 1.0. It held nothing there.",
-            "Node 3 raises its durable promise from 0.0 to 1.0. The promise is durable before anything leaves.",
-            "Node 3 records slot 0 = alpha at ballot 1.0. The vote is durable before the Accepted that reports it leaves.",
             "Node 3 learns that slot 0 is chosen as alpha at ballot 1.0.",
             "Node 3 applies slot 0 = alpha. Its contiguous prefix now ends at slot 0."
           ],
@@ -32541,7 +33438,7 @@
               "promise 1.0"
             ],
             [
-              "promise 1.0"
+              "no promise"
             ],
             [
               "1.0 → 0,1,2",
@@ -32611,9 +33508,7 @@
               "alive": true,
               "role": "follower",
               "ballot": "0.0",
-              "promise": "1.0",
               "writes": [
-                "promise 1.0",
                 "slot 0: chosen alpha at 1.0"
               ]
             },
@@ -32653,7 +33548,7 @@
               "promise 1.0"
             ],
             [
-              "promise 1.0"
+              "no promise"
             ],
             [
               "1.0 → 0,1,2",
@@ -32739,8 +33634,7 @@
             {
               "alive": true,
               "role": "follower",
-              "ballot": "0.0",
-              "promise": "1.0"
+              "ballot": "0.0"
             },
             {
               "alive": true
@@ -32795,7 +33689,7 @@
               "promise 1.0"
             ],
             [
-              "promise 1.0"
+              "no promise"
             ],
             [
               "1.0 → 0,1,2",
@@ -32883,8 +33777,7 @@
             {
               "alive": true,
               "role": "follower",
-              "ballot": "0.0",
-              "promise": "1.0"
+              "ballot": "0.0"
             },
             {
               "alive": true,
@@ -32942,7 +33835,7 @@
               "promise 1.0"
             ],
             [
-              "promise 1.0"
+              "no promise"
             ],
             [
               "1.0 → 0,1,2",
@@ -33031,8 +33924,7 @@
             {
               "alive": true,
               "role": "follower",
-              "ballot": "0.0",
-              "promise": "1.0"
+              "ballot": "0.0"
             },
             {
               "alive": true
@@ -33086,7 +33978,7 @@
               "promise 1.0"
             ],
             [
-              "promise 1.0"
+              "no promise"
             ],
             [
               "1.0 → 0,1,2",
@@ -33167,8 +34059,7 @@
             {
               "alive": true,
               "role": "follower",
-              "ballot": "0.0",
-              "promise": "1.0"
+              "ballot": "0.0"
             },
             {
               "alive": true
@@ -33221,7 +34112,7 @@
               "promise 1.0"
             ],
             [
-              "promise 1.0"
+              "no promise"
             ],
             [
               "1.0 → 0,1,2",
@@ -33313,8 +34204,7 @@
             {
               "alive": true,
               "role": "follower",
-              "ballot": "0.0",
-              "promise": "1.0"
+              "ballot": "0.0"
             },
             {
               "alive": true
@@ -33362,7 +34252,7 @@
               "promise 1.0"
             ],
             [
-              "promise 1.0"
+              "no promise"
             ],
             [
               "1.0 → 0,1,2",
@@ -33454,8 +34344,7 @@
             {
               "alive": true,
               "role": "follower",
-              "ballot": "0.0",
-              "promise": "1.0"
+              "ballot": "0.0"
             },
             {
               "alive": true
@@ -33503,7 +34392,7 @@
               "promise 1.0.1"
             ],
             [
-              "promise 1.0"
+              "no promise"
             ],
             [
               "1.0 → 0,1,2",
@@ -33595,8 +34484,7 @@
             {
               "alive": true,
               "role": "follower",
-              "ballot": "0.0",
-              "promise": "1.0"
+              "ballot": "0.0"
             },
             {
               "alive": true
@@ -33647,7 +34535,7 @@
               "promise 1.0.1"
             ],
             [
-              "promise 1.0"
+              "no promise"
             ],
             [
               "1.0 → 0,1,2",
@@ -33739,8 +34627,7 @@
             {
               "alive": true,
               "role": "follower",
-              "ballot": "0.0",
-              "promise": "1.0"
+              "ballot": "0.0"
             },
             {
               "alive": true
@@ -33791,7 +34678,7 @@
               "promise 1.0.1"
             ],
             [
-              "promise 1.0"
+              "no promise"
             ],
             [
               "1.0 → 0,1,2",
@@ -33874,8 +34761,7 @@
             {
               "alive": true,
               "role": "follower",
-              "ballot": "0.0",
-              "promise": "1.0"
+              "ballot": "0.0"
             },
             {
               "alive": true
@@ -33915,7 +34801,7 @@
               "promise 1.0.1"
             ],
             [
-              "promise 1.0"
+              "no promise"
             ],
             [
               "1.0 → 0,1,2",
@@ -34011,8 +34897,7 @@
             {
               "alive": true,
               "role": "follower",
-              "ballot": "0.0",
-              "promise": "1.0"
+              "ballot": "0.0"
             },
             {
               "alive": true
@@ -34064,7 +34949,7 @@
               "promise 1.0.1"
             ],
             [
-              "promise 1.0"
+              "no promise"
             ],
             [
               "1.0 → 0,1,2",
@@ -34166,8 +35051,7 @@
             {
               "alive": true,
               "role": "follower",
-              "ballot": "0.0",
-              "promise": "1.0"
+              "ballot": "0.0"
             },
             {
               "alive": true
@@ -34190,8 +35074,8 @@
           },
           "says": "Node 3 votes for bravo in slot 1 at ballot 1.0.1.",
           "notes": [
-            "Node 3 receives Accept 1.0.1 for slot 1, carrying bravo. Its promise was 1.0. It holds nothing at slot 1.",
-            "Node 3 raises its durable promise from 1.0 to 1.0.1. The promise is durable before anything leaves.",
+            "Node 3 receives Accept 1.0.1 for slot 1, carrying bravo. Its promise was 0.0. It holds nothing at slot 1.",
+            "Node 3 raises its durable promise from 0.0 to 1.0.1. The promise is durable before anything leaves.",
             "Node 3 records slot 1 = bravo at ballot 1.0.1. The vote is durable before the Accepted that reports it leaves."
           ],
           "fields": [
@@ -34869,7 +35753,6 @@
           "says": "Node 2 learns that slot 1 = bravo is chosen.",
           "notes": [
             "Node 2 receives a Commit: slot 1 is chosen as bravo at ballot 1.0.1. It held nothing there.",
-            "Node 2 records slot 1 = bravo at ballot 1.0.1. The vote is durable before the Accepted that reports it leaves.",
             "Node 2 learns that slot 1 is chosen as bravo at ballot 1.0.1.",
             "Node 2 applies slot 1 = bravo. Its contiguous prefix now ends at slot 1."
           ],
@@ -36245,8 +37128,8 @@
           },
           "says": "Node 2 promises ballot 2.1. From now on, it refuses every lower ballot.",
           "notes": [
-            "Node 2 receives Prepare 2.1 for every slot from 0. Its promise was 1.0.1. It holds 2 accepted records to report.",
-            "Node 2 raises its durable promise from 1.0.1 to 2.1, and reports the 2 values it accepted. A new leader must re-propose that report. It must not overwrite it."
+            "Node 2 receives Prepare 2.1 for every slot from 0. Its promise was 1.0.1. It holds 1 accepted record to report.",
+            "Node 2 raises its durable promise from 1.0.1 to 2.1, and reports the 1 value it accepted. A new leader must re-propose that report. It must not overwrite it."
           ],
           "fields": [
             {
@@ -36420,8 +37303,8 @@
           },
           "says": "Node 3 promises ballot 2.1. From now on, it refuses every lower ballot.",
           "notes": [
-            "Node 3 receives Prepare 2.1 for every slot from 0. Its promise was 1.0.1. It holds 2 accepted records to report.",
-            "Node 3 raises its durable promise from 1.0.1 to 2.1, and reports the 2 values it accepted. A new leader must re-propose that report. It must not overwrite it."
+            "Node 3 receives Prepare 2.1 for every slot from 0. Its promise was 1.0.1. It holds 1 accepted record to report.",
+            "Node 3 raises its durable promise from 1.0.1 to 2.1, and reports the 1 value it accepted. A new leader must re-propose that report. It must not overwrite it."
           ],
           "fields": [
             {
@@ -37048,7 +37931,7 @@
           },
           "says": "Node 1 gets a promise for ballot 2.1 from Node 2.",
           "notes": [
-            "Node 1 receives a Promise for ballot 2.1 from node 2. The Promise reports the 2 accepted values it holds at or above the slot the Prepare asked about."
+            "Node 1 receives a Promise for ballot 2.1 from node 2. The Promise reports the 1 accepted value it holds at or above the slot the Prepare asked about."
           ],
           "fields": [
             {
@@ -37061,10 +37944,10 @@
             },
             {
               "name": "votes",
-              "value": "slot 0 = alpha at 1.0; slot 1 = bravo at 1.0.1"
+              "value": "slot 0 = alpha at 1.0"
             }
           ],
-          "voice": "I promise ballot 2.1. My votes: slot 0 = alpha at 1.0; slot 1 = bravo at 1.0.1.",
+          "voice": "I promise ballot 2.1. My votes: slot 0 = alpha at 1.0.",
           "state": [
             [
               "down"
@@ -37202,7 +38085,7 @@
           },
           "says": "Node 1 gets a promise for ballot 2.1 from Node 3. Node 1 has promises from a majority of the nodes, so Phase 1 is done. It is now the leader at ballot 2.1.",
           "notes": [
-            "Node 1 receives a Promise for ballot 2.1 from node 3. The Promise reports the 2 accepted values it holds at or above the slot the Prepare asked about.",
+            "Node 1 receives a Promise for ballot 2.1 from node 3. The Promise reports the 1 accepted value it holds at or above the slot the Prepare asked about.",
             "Node 1 is the leader at ballot 2.1. A promise quorum answered its Prepare. No ballot below 2.1 can decide anything now, and node 1 may run Phase 2 alone."
           ],
           "fields": [
@@ -37216,10 +38099,10 @@
             },
             {
               "name": "votes",
-              "value": "slot 0 = alpha at 1.0; slot 1 = bravo at 1.0.1"
+              "value": "slot 1 = bravo at 1.0.1"
             }
           ],
-          "voice": "I promise ballot 2.1. My votes: slot 0 = alpha at 1.0; slot 1 = bravo at 1.0.1.",
+          "voice": "I promise ballot 2.1. My votes: slot 1 = bravo at 1.0.1.",
           "state": [
             [
               "down"
@@ -38153,22 +39036,871 @@
             []
           ],
           "message": 54,
+          "nodes": [
+            {
+              "alive": false,
+              "promise": "1.0.1"
+            },
+            {
+              "alive": true,
+              "role": "leader",
+              "ballot": "2.1",
+              "promise": "2.1"
+            },
+            {
+              "alive": true,
+              "role": "follower",
+              "ballot": "2.1",
+              "promise": "2.1"
+            },
+            {
+              "alive": true,
+              "role": "follower",
+              "ballot": "2.1",
+              "promise": "2.1"
+            },
+            {
+              "alive": true
+            },
+            {
+              "alive": true
+            }
+          ]
+        },
+        {
+          "kind": "event",
+          "from": null,
+          "to": null,
+          "label": "the leader's clock ticks",
+          "phase": null,
+          "reply": false,
+          "stage": {
+            "title": "Heartbeat",
+            "about": "The leader tells each node that it is alive and how far the log is chosen. A node that is behind asks for the slots that it does not have (catch-up)."
+          },
+          "says": "The leader's clock ticks. Node 1 drops every slot below slot 2.",
+          "notes": [
+            "Node 1 ticks (logical time 4).",
+            "Node 1 sends a beat to 3 peers, and the beat carries its commit index. The beat costs nothing extra. The commit watermark travels on a message the leader sends anyway."
+          ],
+          "fields": [],
+          "voice": "",
+          "state": [
+            [
+              "down"
+            ],
+            [
+              "leader 2.1"
+            ],
+            [
+              "promise 2.1"
+            ],
+            [
+              "promise 2.1"
+            ],
+            [
+              "1.0 → 0,1,2",
+              "1.0.1 → 0,1,3",
+              "2.1 → 0,1,3",
+              "forgot < 1.0"
+            ],
+            [
+              "1.0 → 0,1,2",
+              "1.0.1 → 0,1,3",
+              "2.1 → 0,1,3",
+              "forgot < 1.0"
+            ]
+          ],
+          "chosen": [
+            "slot 0 = alpha",
+            "slot 1 = bravo"
+          ],
+          "logs": [
+            [],
+            [
+              {
+                "slot": 0,
+                "value": "alpha",
+                "state": "chosen"
+              },
+              {
+                "slot": 1,
+                "value": "bravo",
+                "state": "chosen"
+              }
+            ],
+            [
+              {
+                "slot": 0,
+                "value": "alpha",
+                "state": "chosen"
+              },
+              {
+                "slot": 1,
+                "value": "bravo",
+                "state": "chosen"
+              }
+            ],
+            [
+              {
+                "slot": 0,
+                "value": "alpha",
+                "state": "chosen"
+              },
+              {
+                "slot": 1,
+                "value": "bravo",
+                "state": "chosen"
+              }
+            ],
+            [],
+            []
+          ],
           "wire": [
             {
               "id": 55,
               "from": "n1",
-              "to": "m0",
-              "phase": "gc",
-              "label": "GcRequest 2.1",
+              "to": "n0",
+              "phase": "heartbeat",
+              "label": "Heartbeat 2.1",
               "fan": 55
             },
             {
               "id": 56,
               "from": "n1",
+              "to": "n2",
+              "phase": "heartbeat",
+              "label": "Heartbeat 2.1",
+              "fan": 55
+            },
+            {
+              "id": 57,
+              "from": "n1",
+              "to": "n3",
+              "phase": "heartbeat",
+              "label": "Heartbeat 2.1",
+              "fan": 55
+            }
+          ],
+          "nodes": [
+            {
+              "alive": false,
+              "promise": "1.0.1"
+            },
+            {
+              "alive": true,
+              "role": "leader",
+              "ballot": "2.1",
+              "promise": "2.1"
+            },
+            {
+              "alive": true,
+              "role": "follower",
+              "ballot": "2.1",
+              "promise": "2.1"
+            },
+            {
+              "alive": true,
+              "role": "follower",
+              "ballot": "2.1",
+              "promise": "2.1"
+            },
+            {
+              "alive": true
+            },
+            {
+              "alive": true
+            }
+          ]
+        },
+        {
+          "kind": "drop",
+          "from": "n1",
+          "to": "n0",
+          "label": "Heartbeat 2.1",
+          "phase": "heartbeat",
+          "reply": false,
+          "stage": {
+            "title": "Heartbeat",
+            "about": "The leader tells each node that it is alive and how far the log is chosen. A node that is behind asks for the slots that it does not have (catch-up)."
+          },
+          "says": "The Heartbeat from Node 1 to Node 0 is lost. Node 0 does not get it.",
+          "notes": [
+            "Heartbeat 2.1, commit 1 is lost. The protocol must treat a lost message and a partition the same way."
+          ],
+          "fields": [
+            {
+              "name": "ballot",
+              "value": "2.1 (round 2, node 1)"
+            },
+            {
+              "name": "chosen up to",
+              "value": "1"
+            }
+          ],
+          "voice": "I am still the leader with ballot 2.1. The slots up to 1 are chosen.",
+          "state": [
+            [
+              "down"
+            ],
+            [
+              "leader 2.1"
+            ],
+            [
+              "promise 2.1"
+            ],
+            [
+              "promise 2.1"
+            ],
+            [
+              "1.0 → 0,1,2",
+              "1.0.1 → 0,1,3",
+              "2.1 → 0,1,3",
+              "forgot < 1.0"
+            ],
+            [
+              "1.0 → 0,1,2",
+              "1.0.1 → 0,1,3",
+              "2.1 → 0,1,3",
+              "forgot < 1.0"
+            ]
+          ],
+          "chosen": [
+            "slot 0 = alpha",
+            "slot 1 = bravo"
+          ],
+          "logs": [
+            [],
+            [
+              {
+                "slot": 0,
+                "value": "alpha",
+                "state": "chosen"
+              },
+              {
+                "slot": 1,
+                "value": "bravo",
+                "state": "chosen"
+              }
+            ],
+            [
+              {
+                "slot": 0,
+                "value": "alpha",
+                "state": "chosen"
+              },
+              {
+                "slot": 1,
+                "value": "bravo",
+                "state": "chosen"
+              }
+            ],
+            [
+              {
+                "slot": 0,
+                "value": "alpha",
+                "state": "chosen"
+              },
+              {
+                "slot": 1,
+                "value": "bravo",
+                "state": "chosen"
+              }
+            ],
+            [],
+            []
+          ],
+          "message": 55,
+          "wire": [
+            {
+              "id": 56,
+              "from": "n1",
+              "to": "n2",
+              "phase": "heartbeat",
+              "label": "Heartbeat 2.1",
+              "fan": 55
+            },
+            {
+              "id": 57,
+              "from": "n1",
+              "to": "n3",
+              "phase": "heartbeat",
+              "label": "Heartbeat 2.1",
+              "fan": 55
+            }
+          ],
+          "nodes": [
+            {
+              "alive": false,
+              "promise": "1.0.1"
+            },
+            {
+              "alive": true,
+              "role": "leader",
+              "ballot": "2.1",
+              "promise": "2.1"
+            },
+            {
+              "alive": true,
+              "role": "follower",
+              "ballot": "2.1",
+              "promise": "2.1"
+            },
+            {
+              "alive": true,
+              "role": "follower",
+              "ballot": "2.1",
+              "promise": "2.1"
+            },
+            {
+              "alive": true
+            },
+            {
+              "alive": true
+            }
+          ]
+        },
+        {
+          "kind": "deliver",
+          "from": "n1",
+          "to": "n2",
+          "label": "Heartbeat 2.1",
+          "phase": "heartbeat",
+          "reply": false,
+          "stage": {
+            "title": "Heartbeat",
+            "about": "The leader tells each node that it is alive and how far the log is chosen. A node that is behind asks for the slots that it does not have (catch-up)."
+          },
+          "says": "Node 2 hears from the leader, Node 1. The beat says how far the log is chosen. Node 2 drops every slot below slot 2.",
+          "notes": [
+            "Node 2 receives a beat from node 1 at ballot 2.1, carrying commit slot 1. Its own applied prefix ends at slot 1.",
+            "Node 2 acks the beat. A leader that collects no quorum of these acks for one election timeout steps down."
+          ],
+          "fields": [
+            {
+              "name": "ballot",
+              "value": "2.1 (round 2, node 1)"
+            },
+            {
+              "name": "chosen up to",
+              "value": "1"
+            }
+          ],
+          "voice": "I am still the leader with ballot 2.1. The slots up to 1 are chosen.",
+          "state": [
+            [
+              "down"
+            ],
+            [
+              "leader 2.1"
+            ],
+            [
+              "promise 2.1"
+            ],
+            [
+              "promise 2.1"
+            ],
+            [
+              "1.0 → 0,1,2",
+              "1.0.1 → 0,1,3",
+              "2.1 → 0,1,3",
+              "forgot < 1.0"
+            ],
+            [
+              "1.0 → 0,1,2",
+              "1.0.1 → 0,1,3",
+              "2.1 → 0,1,3",
+              "forgot < 1.0"
+            ]
+          ],
+          "chosen": [
+            "slot 0 = alpha",
+            "slot 1 = bravo"
+          ],
+          "logs": [
+            [],
+            [
+              {
+                "slot": 0,
+                "value": "alpha",
+                "state": "chosen"
+              },
+              {
+                "slot": 1,
+                "value": "bravo",
+                "state": "chosen"
+              }
+            ],
+            [
+              {
+                "slot": 0,
+                "value": "alpha",
+                "state": "chosen"
+              },
+              {
+                "slot": 1,
+                "value": "bravo",
+                "state": "chosen"
+              }
+            ],
+            [
+              {
+                "slot": 0,
+                "value": "alpha",
+                "state": "chosen"
+              },
+              {
+                "slot": 1,
+                "value": "bravo",
+                "state": "chosen"
+              }
+            ],
+            [],
+            []
+          ],
+          "message": 56,
+          "wire": [
+            {
+              "id": 57,
+              "from": "n1",
+              "to": "n3",
+              "phase": "heartbeat",
+              "label": "Heartbeat 2.1",
+              "fan": 55
+            },
+            {
+              "id": 58,
+              "from": "n2",
+              "to": "n1",
+              "phase": "heartbeat",
+              "label": "HeartbeatAck 2.1",
+              "fan": 58
+            }
+          ],
+          "nodes": [
+            {
+              "alive": false,
+              "promise": "1.0.1"
+            },
+            {
+              "alive": true,
+              "role": "leader",
+              "ballot": "2.1",
+              "promise": "2.1"
+            },
+            {
+              "alive": true,
+              "role": "follower",
+              "ballot": "2.1",
+              "promise": "2.1"
+            },
+            {
+              "alive": true,
+              "role": "follower",
+              "ballot": "2.1",
+              "promise": "2.1"
+            },
+            {
+              "alive": true
+            },
+            {
+              "alive": true
+            }
+          ]
+        },
+        {
+          "kind": "deliver",
+          "from": "n1",
+          "to": "n3",
+          "label": "Heartbeat 2.1",
+          "phase": "heartbeat",
+          "reply": false,
+          "stage": {
+            "title": "Heartbeat",
+            "about": "The leader tells each node that it is alive and how far the log is chosen. A node that is behind asks for the slots that it does not have (catch-up)."
+          },
+          "says": "Node 3 hears from the leader, Node 1. The beat says how far the log is chosen. Node 3 drops every slot below slot 2.",
+          "notes": [
+            "Node 3 receives a beat from node 1 at ballot 2.1, carrying commit slot 1. Its own applied prefix ends at slot 1.",
+            "Node 3 acks the beat. A leader that collects no quorum of these acks for one election timeout steps down."
+          ],
+          "fields": [
+            {
+              "name": "ballot",
+              "value": "2.1 (round 2, node 1)"
+            },
+            {
+              "name": "chosen up to",
+              "value": "1"
+            }
+          ],
+          "voice": "I am still the leader with ballot 2.1. The slots up to 1 are chosen.",
+          "state": [
+            [
+              "down"
+            ],
+            [
+              "leader 2.1"
+            ],
+            [
+              "promise 2.1"
+            ],
+            [
+              "promise 2.1"
+            ],
+            [
+              "1.0 → 0,1,2",
+              "1.0.1 → 0,1,3",
+              "2.1 → 0,1,3",
+              "forgot < 1.0"
+            ],
+            [
+              "1.0 → 0,1,2",
+              "1.0.1 → 0,1,3",
+              "2.1 → 0,1,3",
+              "forgot < 1.0"
+            ]
+          ],
+          "chosen": [
+            "slot 0 = alpha",
+            "slot 1 = bravo"
+          ],
+          "logs": [
+            [],
+            [
+              {
+                "slot": 0,
+                "value": "alpha",
+                "state": "chosen"
+              },
+              {
+                "slot": 1,
+                "value": "bravo",
+                "state": "chosen"
+              }
+            ],
+            [
+              {
+                "slot": 0,
+                "value": "alpha",
+                "state": "chosen"
+              },
+              {
+                "slot": 1,
+                "value": "bravo",
+                "state": "chosen"
+              }
+            ],
+            [
+              {
+                "slot": 0,
+                "value": "alpha",
+                "state": "chosen"
+              },
+              {
+                "slot": 1,
+                "value": "bravo",
+                "state": "chosen"
+              }
+            ],
+            [],
+            []
+          ],
+          "message": 57,
+          "wire": [
+            {
+              "id": 58,
+              "from": "n2",
+              "to": "n1",
+              "phase": "heartbeat",
+              "label": "HeartbeatAck 2.1",
+              "fan": 58
+            },
+            {
+              "id": 59,
+              "from": "n3",
+              "to": "n1",
+              "phase": "heartbeat",
+              "label": "HeartbeatAck 2.1",
+              "fan": 59
+            }
+          ],
+          "nodes": [
+            {
+              "alive": false,
+              "promise": "1.0.1"
+            },
+            {
+              "alive": true,
+              "role": "leader",
+              "ballot": "2.1",
+              "promise": "2.1"
+            },
+            {
+              "alive": true,
+              "role": "follower",
+              "ballot": "2.1",
+              "promise": "2.1"
+            },
+            {
+              "alive": true,
+              "role": "follower",
+              "ballot": "2.1",
+              "promise": "2.1"
+            },
+            {
+              "alive": true
+            },
+            {
+              "alive": true
+            }
+          ]
+        },
+        {
+          "kind": "deliver",
+          "from": "n2",
+          "to": "n1",
+          "label": "HeartbeatAck 2.1",
+          "phase": "heartbeat",
+          "reply": true,
+          "stage": {
+            "title": "Heartbeat",
+            "about": "The leader tells each node that it is alive and how far the log is chosen. A node that is behind asks for the slots that it does not have (catch-up)."
+          },
+          "says": "Node 1 gets an answer to its beat from Node 2.",
+          "notes": [
+            "Node 1 receives an ack for a beat at 2.1 from node 2."
+          ],
+          "fields": [
+            {
+              "name": "ballot",
+              "value": "2.1 (round 2, node 1)"
+            }
+          ],
+          "voice": "I still follow ballot 2.1.",
+          "state": [
+            [
+              "down"
+            ],
+            [
+              "leader 2.1"
+            ],
+            [
+              "promise 2.1"
+            ],
+            [
+              "promise 2.1"
+            ],
+            [
+              "1.0 → 0,1,2",
+              "1.0.1 → 0,1,3",
+              "2.1 → 0,1,3",
+              "forgot < 1.0"
+            ],
+            [
+              "1.0 → 0,1,2",
+              "1.0.1 → 0,1,3",
+              "2.1 → 0,1,3",
+              "forgot < 1.0"
+            ]
+          ],
+          "chosen": [
+            "slot 0 = alpha",
+            "slot 1 = bravo"
+          ],
+          "logs": [
+            [],
+            [
+              {
+                "slot": 0,
+                "value": "alpha",
+                "state": "chosen"
+              },
+              {
+                "slot": 1,
+                "value": "bravo",
+                "state": "chosen"
+              }
+            ],
+            [
+              {
+                "slot": 0,
+                "value": "alpha",
+                "state": "chosen"
+              },
+              {
+                "slot": 1,
+                "value": "bravo",
+                "state": "chosen"
+              }
+            ],
+            [
+              {
+                "slot": 0,
+                "value": "alpha",
+                "state": "chosen"
+              },
+              {
+                "slot": 1,
+                "value": "bravo",
+                "state": "chosen"
+              }
+            ],
+            [],
+            []
+          ],
+          "message": 58,
+          "wire": [
+            {
+              "id": 59,
+              "from": "n3",
+              "to": "n1",
+              "phase": "heartbeat",
+              "label": "HeartbeatAck 2.1",
+              "fan": 59
+            }
+          ],
+          "nodes": [
+            {
+              "alive": false,
+              "promise": "1.0.1"
+            },
+            {
+              "alive": true,
+              "role": "leader",
+              "ballot": "2.1",
+              "promise": "2.1"
+            },
+            {
+              "alive": true,
+              "role": "follower",
+              "ballot": "2.1",
+              "promise": "2.1"
+            },
+            {
+              "alive": true,
+              "role": "follower",
+              "ballot": "2.1",
+              "promise": "2.1"
+            },
+            {
+              "alive": true
+            },
+            {
+              "alive": true
+            }
+          ]
+        },
+        {
+          "kind": "deliver",
+          "from": "n3",
+          "to": "n1",
+          "label": "HeartbeatAck 2.1",
+          "phase": "heartbeat",
+          "reply": true,
+          "stage": {
+            "title": "Heartbeat",
+            "about": "The leader tells each node that it is alive and how far the log is chosen. A node that is behind asks for the slots that it does not have (catch-up)."
+          },
+          "says": "Node 1 gets an answer to its beat from Node 3.",
+          "notes": [
+            "Node 1 receives an ack for a beat at 2.1 from node 3."
+          ],
+          "fields": [
+            {
+              "name": "ballot",
+              "value": "2.1 (round 2, node 1)"
+            }
+          ],
+          "voice": "I still follow ballot 2.1.",
+          "state": [
+            [
+              "down"
+            ],
+            [
+              "leader 2.1"
+            ],
+            [
+              "promise 2.1"
+            ],
+            [
+              "promise 2.1"
+            ],
+            [
+              "1.0 → 0,1,2",
+              "1.0.1 → 0,1,3",
+              "2.1 → 0,1,3",
+              "forgot < 1.0"
+            ],
+            [
+              "1.0 → 0,1,2",
+              "1.0.1 → 0,1,3",
+              "2.1 → 0,1,3",
+              "forgot < 1.0"
+            ]
+          ],
+          "chosen": [
+            "slot 0 = alpha",
+            "slot 1 = bravo"
+          ],
+          "logs": [
+            [],
+            [
+              {
+                "slot": 0,
+                "value": "alpha",
+                "state": "chosen"
+              },
+              {
+                "slot": 1,
+                "value": "bravo",
+                "state": "chosen"
+              }
+            ],
+            [
+              {
+                "slot": 0,
+                "value": "alpha",
+                "state": "chosen"
+              },
+              {
+                "slot": 1,
+                "value": "bravo",
+                "state": "chosen"
+              }
+            ],
+            [
+              {
+                "slot": 0,
+                "value": "alpha",
+                "state": "chosen"
+              },
+              {
+                "slot": 1,
+                "value": "bravo",
+                "state": "chosen"
+              }
+            ],
+            [],
+            []
+          ],
+          "message": 59,
+          "wire": [
+            {
+              "id": 60,
+              "from": "n1",
+              "to": "m0",
+              "phase": "gc",
+              "label": "GcRequest 2.1",
+              "fan": 60
+            },
+            {
+              "id": 61,
+              "from": "n1",
               "to": "m1",
               "phase": "gc",
               "label": "GcRequest 2.1",
-              "fan": 55
+              "fan": 60
             }
           ],
           "nodes": [
@@ -38293,23 +40025,23 @@
             [],
             []
           ],
-          "message": 55,
+          "message": 60,
           "wire": [
             {
-              "id": 56,
+              "id": 61,
               "from": "n1",
               "to": "m1",
               "phase": "gc",
               "label": "GcRequest 2.1",
-              "fan": 55
+              "fan": 60
             },
             {
-              "id": 57,
+              "id": 62,
               "from": "m0",
               "to": "n1",
               "phase": "gc",
               "label": "GcAck 2.1",
-              "fan": 57
+              "fan": 62
             }
           ],
           "nodes": [
@@ -38432,23 +40164,23 @@
             [],
             []
           ],
-          "message": 56,
+          "message": 61,
           "wire": [
             {
-              "id": 57,
+              "id": 62,
               "from": "m0",
               "to": "n1",
               "phase": "gc",
               "label": "GcAck 2.1",
-              "fan": 57
+              "fan": 62
             },
             {
-              "id": 58,
+              "id": 63,
               "from": "m1",
               "to": "n1",
               "phase": "gc",
               "label": "GcAck 2.1",
-              "fan": 58
+              "fan": 63
             }
           ],
           "nodes": [
@@ -38575,15 +40307,15 @@
             [],
             []
           ],
-          "message": 57,
+          "message": 62,
           "wire": [
             {
-              "id": 58,
+              "id": 63,
               "from": "m1",
               "to": "n1",
               "phase": "gc",
               "label": "GcAck 2.1",
-              "fan": 58
+              "fan": 63
             }
           ],
           "nodes": [
@@ -38710,7 +40442,7 @@
             [],
             []
           ],
-          "message": 58,
+          "message": 63,
           "nodes": [
             {
               "alive": false,
@@ -38828,20 +40560,20 @@
           ],
           "wire": [
             {
-              "id": 59,
+              "id": 64,
               "from": "n2",
               "to": "m0",
               "phase": "match",
               "label": "MatchRequest 3.2",
-              "fan": 59
+              "fan": 64
             },
             {
-              "id": 60,
+              "id": 65,
               "from": "n2",
               "to": "m1",
               "phase": "match",
               "label": "MatchRequest 3.2",
-              "fan": 59
+              "fan": 64
             }
           ],
           "nodes": [
@@ -38976,23 +40708,23 @@
             [],
             []
           ],
-          "message": 59,
+          "message": 64,
           "wire": [
             {
-              "id": 60,
+              "id": 65,
               "from": "n2",
               "to": "m1",
               "phase": "match",
               "label": "MatchRequest 3.2",
-              "fan": 59
+              "fan": 64
             },
             {
-              "id": 61,
+              "id": 66,
               "from": "m0",
               "to": "n2",
               "phase": "match",
               "label": "MatchReply 3.2",
-              "fan": 61
+              "fan": 66
             }
           ],
           "nodes": [
@@ -39127,23 +40859,23 @@
             [],
             []
           ],
-          "message": 60,
+          "message": 65,
           "wire": [
             {
-              "id": 61,
+              "id": 66,
               "from": "m0",
               "to": "n2",
               "phase": "match",
               "label": "MatchReply 3.2",
-              "fan": 61
+              "fan": 66
             },
             {
-              "id": 62,
+              "id": 67,
               "from": "m1",
               "to": "n2",
               "phase": "match",
               "label": "MatchReply 3.2",
-              "fan": 62
+              "fan": 67
             }
           ],
           "nodes": [
@@ -39274,15 +41006,15 @@
             [],
             []
           ],
-          "message": 61,
+          "message": 66,
           "wire": [
             {
-              "id": 62,
+              "id": 67,
               "from": "m1",
               "to": "n2",
               "phase": "match",
               "label": "MatchReply 3.2",
-              "fan": 62
+              "fan": 67
             }
           ],
           "nodes": [
@@ -39413,7 +41145,7 @@
             [],
             []
           ],
-          "message": 62,
+          "message": 67,
           "nodes": [
             {
               "alive": false,
@@ -39611,17 +41343,17 @@
         {
           "says": "Node 1 beats. Its ballot holds, so the matchmakers forget the sets below it.",
           "from": 55,
-          "to": 65
-        },
-        {
-          "says": "No set names node 2 now, so it retires.",
-          "from": 65,
           "to": 71
         },
         {
-          "says": "A new set is a new ballot.",
+          "says": "No set names node 2 now, so it retires.",
           "from": 71,
-          "to": 71,
+          "to": 77
+        },
+        {
+          "says": "A new set is a new ballot.",
+          "from": 77,
+          "to": 77,
           "more": "break-the-rule"
         }
       ],
@@ -39655,15 +41387,19 @@
           "at": 56
         },
         {
+          "title": "the leader's clock ticks",
+          "at": 62
+        },
+        {
           "title": "the operator asks node 2 to retire",
-          "at": 66
+          "at": 72
         },
         {
           "title": "the operator retires node 2",
-          "at": 71
+          "at": 77
         }
       ],
-      "outcome": "Nodes 1, 3: slot 0 = alpha, slot 1 = bravo.",
+      "outcome": "Nodes 1, 3: dropped every slot below slot 2, then slot 0 = alpha, slot 1 = bravo.",
       "tour": {
         "chapter": "matchmakers",
         "title": "Change the acceptors"

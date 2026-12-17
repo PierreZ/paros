@@ -467,121 +467,6 @@ fn a_trim_point_jump_advances_over_an_out_of_order_chosen_slot() {
     );
 }
 
-/// A leader that never saw its successor's `Prepare` learns the
-/// successor's `Commit`s: its promise moves, its role does not. Among them
-/// is a `Truncate` whose apply compacts its floor past its own allocator
-/// frontier; the frontier follows the acceptor floor up
-/// (`raise_acceptor_floor`), and the passed ballot alone refuses a client
-/// `Write`.
-fn stale_leader_whose_floor_passed_its_frontier() -> [ColocatedNode; 3] {
-    let mut nodes = cluster::<3>();
-    make_leader(&mut nodes, 0);
-    let _ = nodes[0].propose_anonymous_control(Control::SetLeader {
-        new: LeaderUuid(1),
-        old: None,
-    });
-    pump(&mut nodes, 0);
-    for seq in 0..3u64 {
-        let _ = nodes[0].propose_entry(Entry {
-            leader: LeaderUuid(1),
-            seq: Seq(seq),
-            records: vec![val(u8::try_from(seq).expect("small"))],
-        });
-        pump(&mut nodes, 0);
-    }
-    let frontier = nodes[0].proposer().next_slot();
-    assert_eq!(frontier, Slot(4));
-
-    // Node 1 campaigns and wins with {1, 2}; node 0 never sees the Prepare.
-    campaign(&mut nodes[1]);
-    let q = drain(&mut nodes[1]);
-    deliver_filtered(&mut nodes, q, |to, _| to != NodeId(0));
-    assert!(nodes[1].is_leader(), "node 1 won without node 0");
-    assert!(nodes[0].is_leader(), "node 0 still believes it leads");
-    nodes[1].set_election_timeout(NO_CHECK_QUORUM);
-
-    // Node 1 decides two writes and a Truncate past everything node 0
-    // allocated. Node 0 receives only the Commits (no Accept, no beat).
-    let only_commits =
-        |to: NodeId, m: &Message| to != NodeId(0) || matches!(m, Message::Commit { .. });
-    for seq in 3..5u64 {
-        let _ = nodes[1].propose_entry(Entry {
-            leader: LeaderUuid(1),
-            seq: Seq(seq),
-            records: vec![val(u8::try_from(seq).expect("small"))],
-        });
-        let q = drain(&mut nodes[1]);
-        deliver_filtered(&mut nodes, q, only_commits);
-    }
-    let r = nodes[1].propose_anonymous_control(Control::Truncate {
-        leader: LeaderUuid(1),
-        up_to: Seq(5),
-        seen: Seq(u64::MAX),
-    });
-    assert!(matches!(r, ProposeResult::Accepted(_)));
-    let q = drain(&mut nodes[1]);
-    deliver_filtered(&mut nodes, q, only_commits);
-
-    assert!(nodes[0].is_leader(), "node 0 is a still-Leader");
-    assert!(
-        nodes[0].ballot() < nodes[0].acceptor().promised(),
-        "node 0's promise passed its ballot"
-    );
-    assert!(
-        nodes[0].acceptor().first_slot() > Slot(4),
-        "node 0's floor passed its old allocator frontier"
-    );
-    assert!(
-        nodes[0].acceptor().first_slot() <= nodes[0].proposer().next_slot(),
-        "node 0's frontier followed its floor: floor {:?}, frontier {:?}",
-        nodes[0].acceptor().first_slot(),
-        nodes[0].proposer().next_slot()
-    );
-    nodes
-}
-
-#[test]
-fn a_leadership_a_higher_ballot_passed_proposes_nothing() {
-    let mut nodes = stale_leader_whose_floor_passed_its_frontier();
-    // Seed 935391525055755403 on merge(a2ec3f7, 55b319d): this Write panicked.
-    let r = nodes[0].propose_entry(entry(1, 9, 99));
-    assert!(
-        matches!(r, ProposeResult::NotLeader(_)),
-        "a leadership a higher ballot passed proposes nothing, got {r:?}"
-    );
-}
-
-/// A leadership a higher ballot passed fills no watermark: a peer's
-/// `PreReadAck` that names a vote far past its frontier opens no `Noop`,
-/// because its allocator may sit below the floor (the guard of
-/// `fill_to_watermark` that `propose_command` refuses after).
-#[test]
-fn a_leadership_a_higher_ballot_passed_fills_no_watermark() {
-    let mut nodes = stale_leader_whose_floor_passed_its_frontier();
-    assert!(
-        nodes[0].leadership_settled(),
-        "node 0 is settled: only its passed ballot stops the fill"
-    );
-    let fills = nodes[0].counters().watermark_fills;
-    let frontier = nodes[0].proposer().next_slot();
-    nodes[0].step(Message::PreReadAck {
-        from: NodeId(1),
-        ctx: 77,
-        watermark: Some(Slot(100)),
-        config_since: None,
-    });
-    assert_eq!(
-        nodes[0].counters().watermark_fills,
-        fills,
-        "a passed leadership opens no fill"
-    );
-    assert_eq!(
-        nodes[0].proposer().next_slot(),
-        frontier,
-        "a passed leadership allocates nothing"
-    );
-}
-
 /// A follower behind the beats pulls from the beat's sender, and once its
 /// pulls at one chosen index outlast the fallback it asks the whole pool;
 /// a beat with no gap starts the count over.
@@ -735,7 +620,7 @@ fn a_compaction_during_a_campaign_keeps_its_slot_out_of_the_repair_probe() {
             seen: Seq(u64::MAX),
         }),
     ];
-    for (slot, command) in (0u64..).zip(commands) {
+    for (slot, command) in (0u64..).zip(commands.iter().cloned()) {
         c.step(Message::Commit {
             from: Party::Node(NodeId(1)),
             ballot: low,
@@ -745,7 +630,16 @@ fn a_compaction_during_a_campaign_keeps_its_slot_out_of_the_repair_probe() {
     }
     assert_eq!(c.role, NodeRole::Candidate, "the campaign is still open");
     assert!(c.acceptor().first_slot() >= Slot(2));
-    c.step(promise(2, b));
+    // Node 2 is in the quorum that chose the commands at `low`: its promise
+    // reports its votes above the candidate's floor (a learn writes no
+    // vote, so the candidate's own log holds none there).
+    c.step(
+        promise(2, b).accepted(
+            (2usize..4)
+                .map(|slot| (Slot(slot as u64), (low, commands[slot].clone())))
+                .collect(),
+        ),
+    );
     assert!(c.is_leader(), "promises of 4, 1 and 2 elect node 4");
     assert!(
         c.proposer().probe().is_none(),

@@ -67,42 +67,7 @@ const LOG: &[Rule] = &[
     ),
     exists!("an acceptor votes", ClusterEvent::Accept { .. }),
     exists!("a node learns a slot chosen", ClusterEvent::Learn { .. }),
-    Rule {
-        name: "a learn records a chosen value the node did not hold",
-        met: |events| (0..events.len()).any(|k| records_new_value(events, k)),
-    },
 ];
-
-/// Whether event `k` is the `Record` of a value that its node did not hold
-/// at that slot: the node's last vote there before it (an `Accept` or a
-/// `Record`) is of another command, or there is none. A record that only
-/// raises the ballot of a held value leaves the value that a learn reads
-/// unchanged, so it is not the record a learn needs.
-#[must_use]
-pub fn records_new_value(events: &[ClusterEvent], k: usize) -> bool {
-    let ClusterEvent::Record {
-        node, slot, cmd, ..
-    } = &events[k]
-    else {
-        return false;
-    };
-    let held = events[..k].iter().rev().find_map(|e| match e {
-        ClusterEvent::Accept {
-            acceptor,
-            slot: s,
-            cmd: c,
-            ..
-        } if acceptor == node && s == slot => Some(c),
-        ClusterEvent::Record {
-            node: n,
-            slot: s,
-            cmd: c,
-            ..
-        } if n == node && s == slot => Some(c),
-        _ => None,
-    });
-    held != Some(cmd)
-}
 
 /// A raise of the acceptor floor that a `Nack` taught (`TaughtFloor`).
 /// Only a lagging candidate takes it, so the flavors whose walks reach it

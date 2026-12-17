@@ -42,12 +42,12 @@ learner reports its durable watermark on a beat answer, the leader takes the (f+
 report (over the replicas when the configuration in force has a tier, else over its members) and
 carries it on its beats, and every node drops its votes below it. Below that point, the learned
 logs are the only copies of a slot, and the learners serve one another. The module doc lists
-what is left, coupling by coupling: a learn above the acceptor floor still writes the acceptor's
-record of the chosen value (the GC fence needs it until GC counts the learners, Matchmaker Paxos
-§3.5 scenario 3, #1781 (GC on the learners' watermark)); a compaction or a jump raises the acceptor floor too
+what is left, coupling by coupling: a compaction or a jump raises the acceptor floor too
 (`WriteOp::AcceptorFloor`); the recovery pump does not propose again a slot that the node's
-replica learned under a page (a move's Phase 1 bypass needs it); the GC fence counts chosen
-indices; and the journal fold is judged at apply. The campaign reads no replica: it asks Phase 1
+replica learned under a page (a move's Phase 1 bypass needs it); and the journal fold is judged
+at apply. A learn writes no vote, and the GC fence counts the acceptor floors of a Phase-2
+quorum of `C_b` (Matchmaker Paxos §3.5 scenario 3, #1781 (GC scenario 3)): below its floor an
+acceptor holds no vote, and `f + 1` learners hold every slot there. The campaign reads no replica: it asks Phase 1
 from the floor point, and a faulty-reported slot stays in the CTRL repair probe until a floor
 point passes it (#1791 (C5 code) part 3).
 

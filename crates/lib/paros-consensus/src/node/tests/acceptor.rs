@@ -74,7 +74,7 @@ fn chosen_value_survives_restart_over_a_stale_accept() {
     assert_eq!(
         n.retained_bytes(),
         2,
-        "the record of the learn and the learned record weigh one byte each"
+        "the stale vote and the learned record weigh one byte each"
     );
     assert_eq!(
         restarted
@@ -82,8 +82,8 @@ fn chosen_value_survives_restart_over_a_stale_accept() {
             .record(Slot(0))
             .and_then(|(_, c)| crate::test_support::only_write(c))
             .map(|e| e.records[0].clone()),
-        Some(val(2)),
-        "the learn replaced the stale vote with a record of the chosen value"
+        Some(val(1)),
+        "a learn writes no vote: the stale vote stays as it was cast"
     );
 }
 
@@ -198,7 +198,7 @@ fn a_stale_beat_ack_does_not_hold_the_leadership() {
                 nodes[0].step(Message::HeartbeatAck {
                     from: NodeId(from),
                     ballot: acked,
-                    chosen: None,
+                    floor: None,
                     watermark: None,
                     chosen_watermark: Slot(0),
                 });

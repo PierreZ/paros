@@ -573,12 +573,13 @@ pub enum Message {
         from: NodeId,
         /// The heartbeat's ballot, echoed.
         ballot: Ballot,
-        /// The follower's contiguous chosen index, on a matchmaker
-        /// deployment: what the leader's garbage collection (#123) counts
-        /// toward "a Phase-2 quorum holds the prefix below my fence". Absent
-        /// on plain Multi-Paxos, which has no GC.
+        /// The follower's acceptor floor, on a matchmaker deployment: what
+        /// the leader's garbage collection (#123, MMP §3.5 scenario 3)
+        /// counts toward "a Phase-2 quorum of `C_b` refuses a Phase 1 below
+        /// my fence, and `f + 1` learners hold the prefix". Absent on plain
+        /// Multi-Paxos, which has no GC.
         #[cfg_attr(feature = "serde", serde(default))]
-        chosen: Option<Slot>,
+        floor: Option<Slot>,
         /// The follower's vote watermark
         /// (`crate::acceptor::Acceptor::vote_watermark`), `None` on a log
         /// that never voted. A vote at or past the leader's frontier is an

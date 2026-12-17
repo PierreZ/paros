@@ -290,7 +290,7 @@ fn close_window_alone(n: &mut ColocatedNode, from: &[u64]) {
         n.step(Message::HeartbeatAck {
             from: NodeId(id),
             ballot: n.ballot(),
-            chosen: None,
+            floor: None,
             watermark: None,
             chosen_watermark: Slot(0),
         });

@@ -206,7 +206,7 @@ fn a_second_reconfiguration_needs_a_proof_for_the_configuration_still_in_force()
     nodes[0].step(Message::HeartbeatAck {
         from: NodeId(1),
         ballot: nodes[0].ballot(),
-        chosen: None,
+        floor: None,
         watermark: None,
         chosen_watermark: Slot(0),
     });
@@ -518,32 +518,6 @@ fn a_retired_node_never_campaigns() {
     assert_eq!(writes, 0, "a retired node writes nothing");
 }
 
-/// Node 0 leads `deployed_cluster`, then learns slot 40 chosen at a ballot
-/// above its own through a `Commit`: it still leads, with its promise past
-/// its ballot, until a deposing message arrives.
-fn passed_leader() -> ([ColocatedNode; 5], Ballot) {
-    let (mut nodes, _) = deployed_cluster();
-    let mine = nodes[0].ballot();
-    nodes[0].step(commit(1, ballot(mine.round + 5, 1), 40, ucmd(1, 1, 9)));
-    nodes[0].ready().advance();
-    assert!(nodes[0].is_leader(), "a Commit does not depose the leader");
-    assert!(nodes[0].hard_state().max_promised_ballot > mine);
-    assert_eq!(nodes[0].ballot(), mine);
-    (nodes, mine)
-}
-
-/// The leader simply advances (MMP §4.3): a leader whose promise a later
-/// ballot passed still reconfigures, at a ballot above that promise.
-#[test]
-fn a_leader_whose_promise_was_passed_advances_above_it() {
-    let (mut nodes, _) = passed_leader();
-    let passed = nodes[0].hard_state().max_promised_ballot;
-    let ReconfigureResult::Started(fresh) = nodes[0].reconfigure(&cfg(&[0, 1])) else {
-        panic!("a passed leader still advances");
-    };
-    assert!(fresh > passed, "the fresh ballot is above the promise");
-}
-
 /// On a full grid of 2 x 2 a `CheckQuorum` window holds on one column, a
 /// Phase-2 quorum, but a Phase-1 quorum needs a whole row, and a seal of
 /// the grid, which the next campaign asks of it, also needs a member of
@@ -591,7 +565,7 @@ fn a_window_held_by_one_column_or_one_row_of_a_grid_proves_nothing() {
     n.step(Message::HeartbeatAck {
         from: NodeId(1),
         ballot: n.ballot(),
-        chosen: None,
+        floor: None,
         watermark: None,
         chosen_watermark: Slot(0),
     });

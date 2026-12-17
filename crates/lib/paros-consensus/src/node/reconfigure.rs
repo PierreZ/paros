@@ -373,15 +373,12 @@ impl ColocatedNode {
     /// step. A leader with an open recovery or repair probe moves by a full
     /// campaign instead.
     pub(super) fn may_bypass_phase1(&self) -> bool {
-        // A leader whose promise a later ballot passed may not promise its
-        // next step: it campaigns above that promise instead (MMP §4.3).
         // A leader holds one fence at a time: a second move waits for the
         // fence Phase 1 of the first (settled covers it), and a request
         // before then campaigns at a fresh ballot.
         if self.role != NodeRole::Leader
             || !self.leadership_settled()
             || self.ballot.step == u64::MAX
-            || self.acceptor.promised() > self.ballot
         {
             return false;
         }
