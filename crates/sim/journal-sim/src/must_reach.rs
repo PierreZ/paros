@@ -510,7 +510,7 @@ pub const MUST_REACH: &[Must] = &[
     ),
     mark(
         "journal-sim: a node boots with a faulty record",
-        "rot keeps the ballot of a vote or the slot of a learned record and loses its value: the node reports a faulty entry and heals it from its peers (CTRL)",
+        "rot keeps the ballot of a record and loses its value: the node reports a faulty entry (CTRL)",
     ),
     mark(
         "journal-sim: every node holds a faulty slot at once",

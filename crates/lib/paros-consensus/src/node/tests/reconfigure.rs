@@ -687,9 +687,11 @@ fn a_leader_with_a_dropped_round_campaigns_instead_of_moving() {
     assert!(to.round > b.round, "a fresh campaign");
 }
 
-/// A leader whose acceptor floor rose above its chosen prefix (a floor
-/// point: `f + 1` learners hold the slots, the raise dropped their rounds)
-/// still holds every slot it allocated from the floor up, and moves.
+/// A leader whose acceptor floor rose above its chosen prefix (in a run, a
+/// floor point: `f + 1` learners hold the slots, the raise dropped their
+/// rounds) still holds every slot it allocated from the floor up, and
+/// moves. The test raises the floor by hand: the state of the leader is
+/// built, not reached through reports.
 #[test]
 fn a_leader_with_an_acceptor_floor_above_its_prefix_still_moves() {
     let (mut nodes, _mms) = deployed_cluster();

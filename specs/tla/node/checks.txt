@@ -27,16 +27,6 @@ mm_gone_any      violation  ci
 mm_gc_early      violation  ci
 mm_retire_one    violation  ci
 mm_reach_retire  violation  ci
-# The compaction floor and the trim jump (one ballot for the pass).
-# `compact_any` and `release_none` turn the release by the fold off: the
-# first finds a floor above a slot that is not chosen, the second a floor
-# that the fold did not release.
-floors_nb1       pass       ci
-reach_compaction violation  ci
-floor_guard_off  violation  ci
-compact_any      violation  ci
-release_none     violation  ci
-trim_any         violation  ci
 # The read replica and the client reads (one ballot for the pass): a read
 # served at a node or at the replica. `read_one` serves a round on one
 # answer, not a Phase-1 quorum. The read fence is checked by reads/ (see

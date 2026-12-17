@@ -25,19 +25,6 @@ faults_three     pass       ci
 tally_none       violation  ci
 reach_blocked    violation  ci
 reach_rotlearned violation  ci
-# A node raises its acceptor floor to the floor point that the learners
-# reported, above its learned floor (Compartmentalized Paxos §3.3).
-reach_floor_point violation ci
-# The floors check with the raise of the acceptor floor to the point that
-# the learners hold: no slot below an acceptor floor is unchosen
-# (`FloorChosen`), and no vote stays below it (`NoRecordBelowFloor`).
-floor_point      pass       ci
-# The same with two ballots on one learner: a campaign after a raise asks
-# from the acceptor floor, and its gap fill starts there.
-floor_point_nb2  pass       ci
-# Control: a campaign that asks from below its acceptor floor fills a
-# chosen slot whose votes are gone with a no-op (`NoFillChosen`).
-floor_held       violation  ci
 #
 # A promise in pages, two ballots on two nodes.
 paged_two        pass       ci

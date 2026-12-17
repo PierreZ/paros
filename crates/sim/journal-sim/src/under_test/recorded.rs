@@ -188,8 +188,7 @@ where
             .map(|vote| vote.ballot)
             .chain(damaged.iter().map(|record| record.ballot))
             .fold(ballot(hard_state.max_promised_ballot), Ord::max);
-        self.recorder
-            .booted(promise, votes, damaged, image.learned_faulty().len());
+        self.recorder.booted(promise, votes, damaged);
         Ok(Some(image))
     }
 
