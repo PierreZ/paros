@@ -704,24 +704,25 @@ Accept(a, b, s, v) ==
 \* learns, an acceptor only votes).
 \* With `Hold = "decide"`, v is chosen at a ballot whose fence is met (the
 \* decision hold of a move).
-Learn(n, s, v) ==
+Learn(n, s, v, c) ==
   /\ n \in Learners
   /\ Live(n)
   \* Each test is a value, so TLC does not branch on its witnesses.
   /\ Chosen(s, v) = TRUE
-  /\ Hold = "decide" => \E c \in Ballots : ChosenAt(c, s, v) /\ FenceMet(c)
-  \* A leader learns only a value chosen at its ballot or below: a slot
-  \* chosen above it ends its leadership first (`node/learn.rs`), as a
-  \* higher `Prepare` does (`StepDown`).
-  /\ leads[n] # 0 => \E c \in 1..leads[n] : ChosenAt(c, s, v)
+  /\ Hold = "decide" => \E d \in Ballots : ChosenAt(d, s, v) /\ FenceMet(d)
+  \* c is the ballot of the decision that n hears (a `Commit` or a page of
+  \* catch-up): one ballot v is chosen at.
+  /\ ChosenAt(c, s, v)
   /\ learned' = [learned EXCEPT ![n][s] = v]
-  \* A campaign of n below every ballot v is chosen at dies: a learn
-  \* writes no vote and raises no promise, and the campaign could win on
-  \* a frontier inside the chosen prefix.
+  \* A slot chosen at c means a Phase-1 quorum promised c. A learn writes no
+  \* vote and raises no promise, so a leadership of n below c ends here
+  \* (`node/learn.rs`), as a higher `Prepare` ends it, and so does each
+  \* campaign of n below c: it could win on a frontier inside the chosen
+  \* prefix.
+  /\ leads' = [leads EXCEPT ![n] = IF @ # 0 /\ @ < c THEN 0 ELSE @]
   /\ phase' = [b \in Ballots |->
-                 IF Owner[b] = n /\ phase[b] = "p1" /\ ~\E c \in 1..b : ChosenAt(c, s, v)
-                 THEN "dead" ELSE phase[b]]
-  /\ UNCHANGED <<prom, vote, front, won, msgs, restarts, leadVars, proxyVars, mmVars,
+                 IF Owner[b] = n /\ phase[b] = "p1" /\ b < c THEN "dead" ELSE phase[b]]
+  /\ UNCHANGED <<prom, vote, front, won, msgs, restarts, nxt, proxyVars, mmVars,
                  floorVars, repVars, readVars>>
 
 \* The frontier node n reads from its disk at a boot (`node/boot.rs`): one
@@ -1271,7 +1272,7 @@ Next ==
   \/ \E b \in Ballots, s \in Slots, v \in Values : Probe(b, s, v)
   \/ \E n \in Acceptors, s \in Slots, v \in Values : Allocate(n, s, v)
   \/ \E a \in Acceptors, b \in Ballots, s \in Slots, v \in Values : Accept(a, b, s, v)
-  \/ \E a \in Acceptors, s \in Slots, v \in Values : Learn(a, s, v)
+  \/ \E a \in Acceptors, s \in Slots, v \in Values, c \in Ballots : Learn(a, s, v, c)
   \* `upto = 0` is the widest restart: it may lose any learned record. The
   \* trace names the code's own `upto` (`NodeTrace.tla`).
   \/ \E a \in Acceptors :

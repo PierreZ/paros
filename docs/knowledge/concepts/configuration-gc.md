@@ -180,11 +180,12 @@ A node that stopped at the release instead left every later campaign short of a 
 
 ## 7. Liveness
 
-- GC needs a matchmaker quorum and a Phase-2 quorum of `C_b` caught up to `F`.
+- GC needs a matchmaker quorum and a Phase-2 quorum of `C_b` whose acceptor floor is above `F`.
+  The acceptor floors rise with the floor point, some beats after the learners report.
 - Client commands go on during GC ([MMP §4.5]). GC adds no stall.
-- The compaction floor and the GC watermark never wait on each other: the first is per node and
-  says "these slots are chosen and gone here"; the second is per matchmaker and says "these
-  configurations will never be returned again".
+- The GC watermark waits on the acceptor floors of `C_b` (above). The acceptor floor is per node
+  and says "these slots are chosen and their votes are gone here"; the GC watermark is per
+  matchmaker and says "these configurations will never be returned again".
 
 ## 8. Costs
 

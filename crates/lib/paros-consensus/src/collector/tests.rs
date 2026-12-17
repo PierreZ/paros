@@ -35,7 +35,7 @@ fn ack(matchmaker: u64, generation: u64, watermark: Ballot) -> GcAck {
 }
 
 /// The fence the collector was built with is the one it reports: the GC
-/// wiring judges Region 1 by it.
+/// wiring judges the cover by it.
 #[test]
 fn the_fence_is_the_one_the_campaign_gave() {
     let gc = Collector::new(MatchmakerGeneration(0), Some(Slot(7)), &[]);
@@ -148,4 +148,52 @@ fn a_refusal_is_never_counted() {
         },
         "the same matchmaker's applied ack still counts"
     );
+}
+
+/// The cover is Matchmaker Paxos §3.5 scenario 3: a Phase-2 quorum of the
+/// configuration reports an acceptor floor strictly above the fence. A floor
+/// at the fence leaves the fence slot's votes in place, so it does not count.
+#[test]
+fn the_cover_counts_acceptor_floors_above_the_fence() {
+    let c = config(&[0, 1, 2]);
+    let mut gc = Collector::new(MatchmakerGeneration(0), Some(Slot(4)), &[]);
+    let own = Some((NodeId(0), Some(Slot(5))));
+    assert!(!gc.covered(&c, own), "no peer has reported");
+    gc.note_floor(NodeId(1), Some(Slot(4)));
+    assert!(!gc.covered(&c, own), "a floor at the fence does not count");
+    gc.note_floor(NodeId(1), Some(Slot(5)));
+    assert!(gc.covered(&c, own), "a floor above the fence counts");
+    assert!(
+        !gc.covered(&c, Some((NodeId(0), Some(Slot(4))))),
+        "the own floor at the fence does not count"
+    );
+}
+
+/// Only members of the configuration count toward the cover, and a lower
+/// report never lowers a peer's tally.
+#[test]
+fn the_cover_counts_members_only_and_keeps_the_highest_floor() {
+    let c = config(&[0, 1, 2]);
+    let mut gc = Collector::new(MatchmakerGeneration(0), Some(Slot(2)), &[]);
+    gc.note_floor(NodeId(7), Some(Slot(9)));
+    gc.note_floor(NodeId(1), Some(Slot(9)));
+    assert!(
+        !gc.covered(&c, None),
+        "a non-member and one member are no quorum"
+    );
+    gc.note_floor(NodeId(2), Some(Slot(3)));
+    gc.note_floor(NodeId(2), Some(Slot(1)));
+    gc.note_floor(NodeId(2), None);
+    assert!(
+        gc.covered(&c, None),
+        "a lower report keeps the higher floor"
+    );
+}
+
+/// With no fence (nothing to cover), every member counts.
+#[test]
+fn an_open_fence_is_covered_by_any_quorum() {
+    let c = config(&[0, 1, 2]);
+    let gc = Collector::new(MatchmakerGeneration(0), None, &[]);
+    assert!(gc.covered(&c, None));
 }

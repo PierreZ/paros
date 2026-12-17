@@ -62,8 +62,10 @@ these rules updates this page.
   refusal counts for nothing, whatever floor it reports, because a majority of the refuser's
   later generation can still hold a lower floor (`specs/tla/handover-gc/`, #1666 (count only
   applied acks)). A refusal that names a later set teaches it, and the tally starts over there.
-  The compaction floor and the GC watermark never wait on
-  each other.
+  The GC request waits for a Phase-2 quorum of `C_b` whose acceptor floor is above the election
+  fence `F` (MMP §3.5 scenario 3, #1781): below an acceptor floor `f + 1` learners hold every
+  slot. A learn writes no vote and raises no promise; a slot learned chosen above a campaign's or
+  a leader's ballot ends it.
 - **Retire carries the evidence**: the operator sends the effective watermark and
   `ColocatedNode::may_retire` checks six legs (matchmakers, not a member, not the leader,
   watermark above `last_member_ballot`, belief bound to exactly that watermark, the

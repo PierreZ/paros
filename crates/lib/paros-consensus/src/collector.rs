@@ -4,7 +4,7 @@
 //!
 //! One leadership, one collector. It holds the two tallies the GC protocol
 //! counts — which configured acceptors report an acceptor floor above the
-//! election fence (Regions 1 and 2 of the forgettability condition), and which
+//! election fence (the prefix at or below the fence, scenario 3), and which
 //! matchmakers have acked the watermark — plus the floor it made effective
 //! and the acceptors that floor retires.
 //!

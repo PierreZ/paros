@@ -71,8 +71,9 @@ impl ColocatedNode {
         from: NodeId,
         entries: BTreeMap<Slot, (Ballot, Command)>,
     ) {
-        // Wire hygiene: each learned entry raises the durable promise to
-        // its ballot, so only a pooled peer, or a replica of the tier (it
+        // Wire hygiene: each learned entry is written to the learned log and
+        // ends the campaigns below its ballot, so only a pooled peer, or a
+        // replica of the tier (it
         // holds the slots below the floor point that the acceptors
         // dropped), teaches history. A correct peer
         // cuts each page at `CATCHUP_BATCH`, so a longer page is ignored

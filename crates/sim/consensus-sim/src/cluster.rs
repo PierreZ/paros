@@ -164,8 +164,6 @@ pub mod reach {
     pub const USURPED: &str = "cluster: a node campaigned while a leader stood";
     /// A leader missed a message that would depose it.
     pub const DEAF_LEADER: &str = "cluster: a leader missed a message that would depose it";
-    /// A leader move met a leadership that a higher ballot passed.
-    pub const PASSED_LEADER: &str = "cluster: a move met a leader that a higher ballot passed";
     /// A leader opened a new round on a stalled log (`node/recover.rs`).
     pub const RECOVER_ROUND: &str = "cluster: a leader opened a new round on a stalled log";
     /// A client sent a write again at a position it wrote before.
@@ -2174,26 +2172,9 @@ impl Cluster {
         deaf
     }
 
-    /// The leader a leader move acts on. A leadership that a higher ballot
-    /// passed (it learned a `Commit` above its ballot, and no beat or nack
-    /// demoted it yet) is a rare window that a move almost never meets by
-    /// chance, so the move takes such a leader first: the core must refuse
-    /// its proposals and record none of its rounds.
+    /// The leader a leader move acts on.
     fn pick_leader(&self, cx: &mut Cx<'_, Self>) -> Option<NodeId> {
-        let leaders = self.leaders();
-        let passed: Vec<NodeId> = leaders
-            .iter()
-            .copied()
-            .filter(|&id| {
-                self.node(id)
-                    .live
-                    .as_ref()
-                    .is_some_and(|node| node.ballot() < node.hard_state().max_promised_ballot)
-            })
-            .collect();
-        sometimes!(!passed.is_empty(), reach::PASSED_LEADER);
-        let pool = if passed.is_empty() { &leaders } else { &passed };
-        cx.rng().pick(pool).copied()
+        cx.rng().pick(&self.leaders()).copied()
     }
 
     /// The client of [`Steer::Compacting`]: it claims a journal that has

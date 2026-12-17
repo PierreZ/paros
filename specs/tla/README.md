@@ -1194,10 +1194,11 @@ the code, and a preempted ballot only stops. The model has:
 - **Commit and catch-up.** The leader learns a slot at a Phase-2 quorum of its ballot
   (`node/learn.rs`). A node learns it from the leader's `Commit`, or catches up from any peer
   that learned it (`node/catch_up.rs`; the answer carries the peer's record of each slot).
-- **A learn is a record** (`mark_chosen`): the node raises its promise to the ballot that chose
-  the slot, and keeps the chosen value as its vote, unless it holds that value at a ballot at or
-  above. A promise raised past the ballot of a campaign of the node ends the campaign. The node
-  also writes the value to its learned log (`replica/learned.rs`).
+- **A learn is a record** (`mark_chosen`): in this model the node raises its promise to the
+  ballot that chose the slot, and keeps the chosen value as its vote, unless it holds that value
+  at a ballot at or above. A promise raised past the ballot of a campaign of the node ends the
+  campaign. The code's learn writes only the learned log (`replica/learned.rs`) and raises no
+  promise since #1781 (GC scenario 3); `node/` checks that shape.
 - **A restart that keeps only durable state**: the promise and the votes on disk, and a prefix
   of what the node learned. The code rebuilds the chosen prefix up to its chosen index, and a
   relaxed write of the chosen index (`MustSync::Relaxed`) can be lost, so the kept prefix can

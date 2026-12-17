@@ -178,7 +178,7 @@ TLearn ==
      ELSE /\ learned[e.node][e.slot] = None
           /\ (\/ \A t \in Slots : t < e.slot => Holds(e.node, t)
               \/ leads[e.node] # 0 /\ ChosenAt(leads[e.node], e.slot, e.val)) = TRUE
-          /\ Learn(e.node, e.slot, e.val)
+          /\ \E c \in Ballots : Learn(e.node, e.slot, e.val, c)
 
 \* A vote; the first record of the leader's own round, which the model
 \* wrote when the round opened, is no step.

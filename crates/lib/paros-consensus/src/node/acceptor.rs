@@ -86,9 +86,8 @@ impl ColocatedNode {
             }
             PrepareOutcome::Promised { raised } => {
                 // Another proposer's Prepare closes this node's campaign or
-                // leadership. A same-ballot continuation (a later page of the
-                // Phase 1 this node already promised) is leader contact too,
-                // though the durable promise does not rise.
+                // leadership: a leader's or a candidate's promise sits at its
+                // own ballot, so another proposer's ballot here is higher.
                 if ballot.node != me && self.role != NodeRole::Follower {
                     probe!(
                         reachable,

@@ -21,11 +21,12 @@ impl ColocatedNode {
     /// without a second decision.
     #[cfg_attr(feature = "tracing", tracing::instrument(level = "trace", skip_all, fields(node = self.config.id.0, round = ballot.round, slot = slot.0)))]
     pub(super) fn on_commit(&mut self, from: Party, ballot: Ballot, slot: Slot, command: &Command) {
-        // Wire hygiene: a learn raises the durable promise to the choosing
-        // ballot (`mark_chosen`), so a `Commit` from outside the pool and the
-        // proxy namespace could pin the promise at any ballot and end every
-        // later campaign. Only a pooled node or a proxy of the deployment
-        // teaches a decision, as only a pooled node's `Nack` moves a ballot.
+        // Wire hygiene: a learn writes the learned log and ends every
+        // campaign and leadership below the decision's ballot
+        // (`mark_chosen`), so a `Commit` from outside the pool and the
+        // proxy namespace could teach a wrong value or end every later
+        // campaign. Only a pooled node or a proxy of the deployment teaches
+        // a decision, as only a pooled node's `Nack` moves a ballot.
         if !self.is_party_addressable(from) {
             return;
         }
@@ -151,9 +152,8 @@ impl ColocatedNode {
     /// command again (P2c) and has nothing left to decide. Left open, such a
     /// round waits for the votes of its column, and a member that compacted
     /// the slot away never answers: the leadership would hold the round for
-    /// good. A round below the choosing ballot belongs to a leadership that
-    /// a higher ballot passed: its command may differ, and it can never be
-    /// chosen at this slot, so closing it loses nothing.
+    /// good. No round below the choosing ballot is open: a learn above a
+    /// leader's ballot ends the leadership, and its rounds, first.
     fn close_chosen_round(&mut self, slot: Slot, choosing: Ballot, command: &Command) {
         assert!(
             self.replica.is_chosen(slot),
@@ -165,11 +165,15 @@ impl ColocatedNode {
                 round.ballot() != choosing,
                 "learn: a slot chosen at another ballot closes the open round"
             );
+            assert!(
+                round.ballot() >= choosing,
+                "an open round runs at or above the choosing ballot"
+            );
             // P2c: every ballot above the choosing one proposes the chosen
             // command at this slot. Two commands here are a detected safety
             // violation.
             assert!(
-                round.ballot() < choosing || round.command() == command,
+                round.command() == command,
                 "a round at or above the choosing ballot carries the chosen command"
             );
             self.proposer.rounds_mut().close(slot);

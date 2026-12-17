@@ -182,9 +182,9 @@ fn after_the_crash(run: &mut Recorder) {
             },
             "node 0 asks for the slots that it lacks",
         )
-        .beat("The answer raises the promise of node 0 to ballot 2.1, and node 0 catches up.")
+        .beat("Node 0 catches up. It learns the slots, but a learn is not a vote: its promise stays at ballot 1.0.")
         .settle(any)
-        .holds(promised(0, "2.1"), "node 0 promised ballot 2.1")
+        .holds(promised(0, "1.0"), "node 0 keeps its promise of ballot 1.0")
         .holds(holds_chosen(0, 1, "Noop"), "node 0 learns the no-op at slot 1")
         .holds(applied_to(0, 2), "node 0 applied up to slot 2")
         .beat("One election covers every slot, and a new leader closes every hole.");

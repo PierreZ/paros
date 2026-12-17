@@ -571,9 +571,9 @@ impl ColocatedNode {
                 // A live campaign's promise sits at its ballot: `open_campaign`
                 // promises the ballot it opens at, and every path that
                 // raises the promise past it closes the campaign (a higher
-                // `Prepare`, an `Accept` from another leader, a slot
-                // learned chosen above it in
-                // `mark_chosen`). `start_phase1` relies on it when
+                // `Prepare`, an `Accept` from another leader). A learn raises
+                // no promise; a slot learned chosen above the ballot closes
+                // the campaign too (`mark_chosen`). `start_phase1` relies on it when
                 // matchmaking hands over (witness 13099780746496209636).
                 assert!(
                     self.acceptor.promised() == self.ballot,
