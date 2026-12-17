@@ -702,7 +702,10 @@ fn a_leader_with_an_acceptor_floor_above_its_prefix_still_moves() {
     }
     drain(&mut nodes[0]);
     let point = nodes[0].proposer.next_slot();
-    assert!(point > nodes[0].first_unchosen(), "the rounds are open here");
+    assert!(
+        point > nodes[0].first_unchosen(),
+        "the rounds are open here"
+    );
     nodes[0].raise_acceptor_floor(point);
     drain(&mut nodes[0]);
     assert!(nodes[0].allocated_slots_held());
