@@ -137,7 +137,7 @@ stops at its first fault, and an `n × 1` grid is a write-all.
 | The quorum system | `paros-consensus/src/membership/quorum_system.rs`: `QuorumSystem::Grid`, `grid`, `column_of`, `row_of`, `is_phase1_quorum_in`, `is_phase2_quorum_in`, `phase2_addressees` |
 | The configuration's view | `paros-consensus/src/membership/acceptor_config.rs`: `has_phase1_quorum_in`, `has_phase2_quorum_in`, `column_of` |
 | Moving a stuck slot | `paros-consensus/src/node/recover.rs`: a new round on a stalled log; `membership/acceptor_config.rs`: `column_of(slot, round)` |
-| The column choice | `ColocatedNode::propose_in` (a column away from slow members, #361 (slow machines)) |
+| The column choice | `ColocatedNode::propose_in`: a driver may name the column (D1 of [`paper-departures.md`](../../design/paper-departures.md)); only consensus-sim and paros-wasm use it |
 | The sim's draw | `paros-sim/src/shape/quorum.rs`: `QuorumPolicy::Grid`, `grid_layouts` (at the tag `v0.2.0-alpha.1`) |
 | The TLA+ models | `specs/tla/grid/Grid.tla`: the quorums as sets, shared by `reads/`, `multi-paxos/` and the other models of the core; `grid/GridCheck.tla`: `CrossIntersect` and `tolerated_failures` on every layout up to nine members (#1102 (rework 1.13)); `grid-recover/`: every slot meets a live column by new rounds |
 

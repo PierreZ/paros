@@ -16,10 +16,10 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23 and L28 ar
   (`resize_during` of `specs/tla/handover/`, at commit `6f74c3e` of main) left the tree with
   the register and the size of that model (#1669 (models judge the code)). It comes back with
   the caller that records the size.
-- **L32. The pair rule does not avoid a pair it knows is dead.** The paper draws the proxy and
-  the column of each `Phase2a` at random (SRSM §3.2), and frankenpaxos moves a round-robin
-  counter; neither avoids a dead proxy or a dead column. paros derives the pair from the slot
-  and the round (`AcceptorConfig::column_of`, #1787 (C1 grid and pair rule), Pierre's choice
+- **L32. The pair rule does not avoid a pair it knows is dead.** The paper draws the proxy of
+  each `Phase2a` at random (SRSM §3.1), and frankenpaxos counts the proxy round robin and draws
+  the column at random; neither avoids a dead proxy or a dead column. paros derives the pair from the slot
+  and the round (`AcceptorConfig::column_of`, #1787 (Compartmentalized C1), Pierre's choice
   "shift by round", 2026-12-15). With one acceptor or one proxy down for good, within `f`,
   about one slot in `cols` (or in `p`) of each round lands on it. Each such slot heals only by
   a new round: a learner's `Recover`, or the leader's own clock, one election timeout later

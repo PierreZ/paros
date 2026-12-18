@@ -93,7 +93,9 @@ The leader now handles two messages per command, not `3f + 4` ([SRSM §3.1]).
   leader of the highest ballot moves the watermark, with what it knows chosen. A proxy holds the rounds
   of one ballot only. A recovery round and a CTRL repair round are delegated like any other
   round, except a round inside the leader's own chosen prefix (a repair of its own rotted copy):
-  that one runs colocated, because a proxy that holds the leader's watermark would ignore it.
+  that one runs colocated, because a proxy that holds the leader's watermark would ignore it. A
+  round under the open fence of a move runs colocated too, so that the leader holds its decision
+  (D10 of [`paper-departures.md`](../../design/paper-departures.md)).
 
 ## 6. Why it is safe
 
@@ -149,7 +151,7 @@ quorum chose (controls `code_belief` in `proxy-leader/` and `proxy_belief` in `s
 | The proxy for a slot | `paros-consensus/src/membership/ids.rs`: `ProxyId`, `ProxyId::of` |
 | The walk | `consensus-sim`: the flavor `proxy-leaders`, the oracles `ONE_VALUE` and `COMMIT_BACKED`, the trace check `specs/tla/node/ProxyLeaderTrace.tla` |
 | The TLA+ model | `specs/tla/proxy-leader/` (#1188 (rework 2.9), #1788): a `Commit` only on a Phase-2 quorum of the configuration that the delegation carried |
-| The driver | `paros-roles/src/proxy_leader.rs` at the tag `v0.2.0-alpha.1`: `run_proxy`; a machine runs the proxy of each `Role::ProxyLeader` booking the registry holds for it (PR #775 (machine proxy leaders), #765) |
+| The driver | `paros-roles/src/proxy_leader.rs` at the tag `v0.2.0-alpha.1`: `run_proxy`; a machine runs the proxy of each `Role::ProxyLeader` booking the registry holds for it (PR #775 (machine proxy leaders), #765 (machines serve the booked proxy leaders and replicas)) |
 
 **Judges today:**
 

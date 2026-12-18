@@ -1,14 +1,17 @@
 # Departures from the papers
 
 paros builds each protocol as its paper gives it (the root `AGENTS.md`, "Follow the papers").
-This page lists each rule of the code on `main` that the paper does not give: a rule that
-replaces a rule of the paper, or a rule where the paper says nothing. Each entry gives the
-paper's text, the paros rule, the reason, and the TLA+ check that decides it (a check that
-passes with the rule and a control that fails without it, `specs/tla/README.md`).
+This page lists the rules of the code on `main` that Compartmentalized Paxos does not give: a
+rule that replaces a rule of the paper, or a rule where the paper says nothing. Each entry
+gives the paper's text, the paros rule, the reason, and the TLA+ check that decides it (a check
+that passes with the rule and a control that fails without it, `specs/tla/README.md`), or says
+that it has no control, and why. The departures from Matchmaker Paxos are in their cards and in
+`consensus-rules.md` until their section here is written (#1679 (record each kept
+divergence)).
 
-A PR that adds a departure adds its entry here, with its model. A PR that removes one removes
-its entry. A knowledge card (`docs/knowledge/concepts/`) points to the entry and does not
-repeat it. Numbers are never used again.
+A PR that adds a departure from Compartmentalized Paxos adds its entry here, with its model. A
+PR that removes one removes its entry. A knowledge card (`docs/knowledge/concepts/`) points to
+the entry and does not repeat it. Numbers are never used again.
 
 ## Compartmentalized Paxos
 
@@ -19,81 +22,84 @@ one configuration, no disk fault and no compaction (§3.5 proves a static system
 frankenpaxos never compacts or reconfigures a compartmentalized deployment. So every rule of
 paros for a change of members, a disk fault or a compaction is paper-silent.
 
-- **D1. The pair of a round follows the slot and the round.** SRSM §3.1: the leader "sends
-  the Phase2a to a randomly selected proxy leader". frankenpaxos counts the proxy round robin,
-  one step for each `Phase2a`, and draws the column at random. paros: at its n-th round, a
-  leader sends slot s to pair k = s + n, proxy `k % proxies` and column `(k / proxies) % cols`
-  (`AcceptorConfig::column_of`, `proxy_of`); a driver may name another proxy or no proxy
-  (`Delegation`, D10). Why: the core has no random source, and each new round moves a stalled
-  slot to the next pair, so the slot meets every pair. Check: `specs/tla/grid-recover/`
-  (`live`, `live_three`, `live_wide` pass; the controls `live_counter`, a counter that moves
-  one step for each `Phase2a`, `live_lockstep` and `live_fixed` fail). Decided in #1787
-  (Compartmentalized C1). The rule does not avoid a pair it knows is dead: `known-limits.md`
-  L32.
-- **D2. A replica below the leader's chosen watermark learns from a peer.** Paper-silent. As
-  in frankenpaxos, a new round proposes nothing below the leader's chosen watermark, and the
-  leader ignores a `Recover` below it. paros adds: a replica that lost the `Commit` of such a
-  slot learns it from another replica (`node/recover.rs`, `replica/catch_up.rs`). Why: no
-  round decides that slot again, so a replica that missed it has no other source. Check:
+- **D1. The pair of a round follows the slot and the round.** SRSM §3.1: the leader "sends the
+  Phase2a to a randomly selected proxy leader". frankenpaxos counts the proxy round robin, one
+  step for each `Phase2a`, and its proxy draws the column at random (`randomWriteQuorum`).
+  paros: at its n-th round, a leader sends slot s to pair k = s + n, proxy `k % proxies` and
+  column `(k / proxies) % cols` (`AcceptorConfig::column_of`, `proxy_of`). A driver may name
+  another proxy, no proxy (`Delegation`, D10) or another column (`ColocatedNode::propose_in`).
+  Why: the core has no random source, and each new round moves a stalled slot to the next pair,
+  so the slot meets every pair. Check: `specs/tla/grid-recover/` (`live`, `live_three`,
+  `live_wide` pass; the controls `live_counter`, a counter that moves one step for each
+  `Phase2a`, `live_lockstep` and `live_fixed` fail). Decided in #1787 (Compartmentalized C1).
+  The rule does not avoid a pair it knows is dead: `known-limits.md` L32.
+- **D2. Below the leader's chosen watermark, a replica learns from a peer.** Paper-silent. As in
+  frankenpaxos, a new round proposes nothing below the leader's chosen watermark. paros adds two
+  rules: the leader ignores a `Recover` below that watermark (frankenpaxos does not read the
+  slot of a `Recover`), and a replica that lost the `Commit` of such a slot learns it from
+  another replica (`node/recover.rs`, `node/replication.rs`, `replica/catch_up.rs`). Why: no
+  round decides that slot again, so a replica that missed it has no other source, and a
+  `Recover` below the watermark asks for a round that cannot help. Check:
   `specs/tla/grid-recover/` (`live` passes; the control `live_nopeer`, with no learn from a
-  peer, fails).
-- **D3. A proxy leader forgets rounds.** Paper-silent; frankenpaxos keeps a done round for
-  ever. paros: a proxy forgets the rounds below the leader's chosen watermark, which each
-  delegation and each beat of the leader carries, and the rounds of a ballot below a later
-  one. It ignores a delegation below its highest ballot, and a delegation below the watermark
-  at a ballot no higher than the one that moved the watermark (`proxy_leader.rs`). The leader beats its proxies,
-  so that a proxy forgets the rounds of a leadership that ended. An acceptor ignores an
+  peer, fails). No control turns off the rule on `Recover` alone: it only saves a round.
+- **D3. A proxy leader forgets rounds.** Paper-silent; frankenpaxos keeps a done round for ever.
+  paros: a proxy forgets the rounds below the leader's chosen watermark, which each delegation
+  and each beat of the leader carries, and the rounds of a ballot below a later one. It ignores
+  a delegation below its highest ballot, and a delegation below the watermark at a ballot no
+  higher than the one that moved the watermark (`proxy_leader.rs`). The leader beats its
+  proxies, so that a proxy forgets the rounds of a leadership that ended. An acceptor ignores an
   `Accept` below its floor, and nobody sends an `Accept` again, so no round waits on it. Why:
   the memory of a proxy stays bounded. Forgetting only drops state, as a crash does, so the
   trace spec keeps the rounds and the code never decides them (`Fanout` of
-  `specs/tla/node/Node.tla`). Check:
-  `specs/tla/proxy-leader/` (`code`, `code_any`, `live_beat` pass; the controls
-  `reopen_nogate`, a forgotten round opened again, and `live_stale`, a late beat that forgets a
-  round of a later ballot, fail; `reach_forget` and `reach_beat` show that the rule runs).
-- **D4. A delegation carries its configuration.** Paper-silent: the paper has one
-  configuration. paros: on a Matchmaker Paxos deployment, the `Accept` that delegates a round
-  carries `C_b`, and the proxy counts its quorum over that configuration, with no belief of
-  its own. Check: `specs/tla/proxy-leader/` (`code` passes; the control `code_belief`, a proxy
-  that keeps the configuration of its first delegation, fails).
-- **D5. A read has a basis, a fence and a seal.** Paper-silent: SRSM §3.4 has one
-  configuration. paros: a reader reads on the basis of a won leadership (its configuration and
-  ballot). An acceptor's `PreReadAck` carries its read fence, and an answer whose fence is
-  above the basis ends the round; the read index is the maximum watermark raised to the
-  basis's fence. Two rows of a full-column grid never meet, so a Phase 1 of ballot b takes one
-  promise in each row of each older configuration of `H_b` (the seal, #1209 (seal each row of
-  a full grid), `AcceptorConfig::has_phase1_seal`). Why: a read on an old configuration can
-  miss a write of a new one. A replica refuses a `Read` on a basis older than its own
-  (`ReadRefused`) and names its basis: that is how a reader learns a newer basis, not a safety
-  rule. Check: `specs/tla/reads/` (`grid_full_seal`, `grid_full_seal_others` pass; the control
-  `grid_full`, with no seal, fails) and `specs/tla/read-replica/` (`client_stale`,
-  `client_grid` pass; the control `client_no_fence`, with no fence on the answers, fails).
-- **D6. The vote watermark counts faulty votes and the floor.** SRSM §3.4: `w_i` "is the
-  largest log entry it has voted in". paros: the watermark is the highest of the last vote,
-  the last faulty vote (CTRL) and the slot below the compaction floor
-  (`Acceptor::vote_watermark`). Why: a disk fault and a compaction are outside the paper; a
-  faulty vote is a vote the acceptor cannot read, and the floor stands for the votes it
-  dropped. Check: `specs/tla/truncation/` (the invariant `WatermarkCovers`; the control
-  `watermark_votes`, a watermark of the votes alone, fails).
+  `specs/tla/node/Node.tla`). Check: `specs/tla/proxy-leader/` (`code`, `code_any`, `live_beat`
+  pass; the controls `reopen_nogate`, a forgotten round opened again, and `live_stale`, a late
+  beat that forgets a round of a later ballot, fail; `reach_forget` and `reach_beat` show that
+  the rule runs).
+- **D4. A delegation carries its configuration.** Paper-silent: the paper has one configuration.
+  paros: on a Matchmaker Paxos deployment, the `Accept` that delegates a round carries `C_b`,
+  and the proxy counts its quorum over that configuration, with no belief of its own. Check:
+  `specs/tla/proxy-leader/` (`code` passes; the control `code_belief`, a proxy that keeps the
+  configuration of its first delegation, fails).
+- **D5. A read has a basis, a fence and a seal.** Paper-silent: SRSM §3.4 has one configuration.
+  paros: a reader reads on the basis of a won leadership (its configuration and ballot). An
+  acceptor's `PreReadAck` carries its read fence, and an answer whose fence is above the basis
+  ends the round; the read index is the maximum watermark raised to the basis's fence. Two rows
+  of a full-column grid never meet, so a Phase 1 of ballot b takes one promise in each row of
+  each older configuration of `H_b` (the seal, #1209 (seal each row of a full grid),
+  `AcceptorConfig::has_phase1_seal`). Why: a read on an old configuration can miss a write of a
+  new one. A replica refuses a `Read` on a basis older than its own (`ReadRefused`) and names
+  its basis: that is how a reader learns a newer basis, not a safety rule. Check:
+  `specs/tla/reads/` (`grid_full_seal`, `grid_full_seal_others` pass; the control `grid_full`,
+  with no seal, fails) and `specs/tla/read-replica/` (`client_stale`, `client_grid` pass; the
+  control `client_no_fence`, with no fence on the answers, fails).
+- **D6. The vote watermark counts faulty votes and the floor.** SRSM §3.4: `w_i` "is the largest
+  log entry it has voted in". paros: the watermark is the highest of the last vote, the last
+  faulty vote (CTRL) and the slot below the compaction floor (`Acceptor::vote_watermark`). Why:
+  a disk fault and a compaction are outside the paper; a faulty vote is a vote the acceptor
+  cannot read, and the floor stands for the votes it dropped. Check: `specs/tla/truncation/`
+  (the invariant `WatermarkCovers`; the control `watermark_votes`, a watermark of the votes
+  alone, fails). The model always counts the faulty votes, so no control leaves them out.
 - **D7. The acceptor floor follows the replicas.** Paper-silent: SRSM has no compaction (the
-  transcript of §3.3 says nothing on a floor). The
-  rule comes from Matchmaker Paxos §3.5 scenario 3 and the `persistedWatermark` of
-  frankenpaxos's matchmaker acceptor. paros: each learner reports a watermark that an fsync
-  covers, the leader carries the `f + 1`-th highest report on its beats (the floor point), an
-  acceptor drops its votes below it, a campaign asks Phase 1 from the acceptor floor, and a
-  replica below the point heals from a peer replica or jumps to a peer's floor (`TrimmedTo`)
-  (`node/watermark.rs`, `replica/report.rs`, `replica/catch_up/serve.rs`). Below its floor, an
-  acceptor refuses a campaign, where frankenpaxos answers "already chosen". Check:
-  `specs/tla/replica-watermark/`, `replica-watermark-ballots/` and `replica-watermark-live/`
-  (the controls `live_top`, a campaign from the highest single report, and `report_before`, a
-  report before the log is on disk, fail).
+  transcript of §3.3 says nothing on a floor). The rule comes from Matchmaker Paxos §3.5
+  scenario 3 and the `persistedWatermark` of frankenpaxos's matchmaker acceptor. paros: each
+  learner reports a watermark that an fsync covers, the leader carries the `f + 1`-th highest
+  report on its beats (the floor point), an acceptor drops its votes below it, a campaign asks
+  Phase 1 from the acceptor floor, and a replica below the point heals from a peer replica or
+  jumps to a peer's floor (`TrimmedTo`) (`node/watermark.rs`, `replica/report.rs`,
+  `replica/catch_up/serve.rs`). Below its floor, an acceptor refuses a campaign, where
+  frankenpaxos answers "already chosen". Check: `specs/tla/replica-watermark/`,
+  `replica-watermark-ballots/` and `replica-watermark-live/` (the controls `live_top`, a
+  campaign from the highest single report, and `report_before`, a report before the log is on
+  disk, fail).
 - **D8. A configuration names its f.** SRSM sizes each tier from f (§3.1: "≥ f+1 proxy
-  leaders"), and so does paros, but it keeps one f in each configuration
-  (`AcceptorConfig::try_with_failures`; by default the smaller of 1 and the failures that its
-  quorum system tolerates). Why: the floor point (D7) and the tier sizes read it. No model of
-  its own: `replica-watermark/` checks the floor point with `Keep = f + 1`.
+  leaders"). paros keeps one f in each configuration (`AcceptorConfig::try_with_failures`; by
+  default the smaller of 1 and the failures that its quorum system tolerates), and refuses a
+  tier of one (`ShapeError::RoleCountOfOne`), also when f is 0. Why: the floor point (D7) and
+  the tier sizes read it. No control: f is a size, not a rule of a protocol step;
+  `replica-watermark/` checks the floor point with `Keep = f + 1`.
 - **D9. A batcher follows a hint to the leader.** SRSM §4.1 is silent on a change of leader;
-  frankenpaxos's batcher asks the leaders who leads when a batch comes back. paros: a batcher
-  of paros-journal follows the hint of the node that gave the batch back, and moves to the next
+  frankenpaxos's batcher asks the leaders who leads when a batch comes back. paros: a batcher of
+  paros-journal follows the hint of the node that gave the batch back, and moves to the next
   node when a client sends again a request that the batcher sent to the node it believes leads
   (`paros-journal/src/task/batcher.rs`). Why: a hint costs no round trip, and a down leader
   gives no hint. A batch can then land twice; the client table runs each request once and
@@ -102,14 +108,23 @@ paros for a change of members, a disk fault or a compaction is paper-silent.
   journal-sim.
 - **D10. Some rounds run on the leader.** SRSM §3.1 sends every `Phase2a` through a proxy
   leader. paros runs a round colocated on the leader, whatever proxy the driver named, in two
-  cases (`ColocatedNode::proxy_for`): a round under the open fence of a move, since the leader
-  holds each decision until the fence is covered and a proxy would decide on its own tally;
-  and a round below the leader's first unchosen slot (a CTRL repair), since its delegation
-  would carry a watermark above its slot and the proxy would ignore it. A driver may also run
-  a round colocated or name its proxy (`Delegation::Colocated`, `Delegation::To`). Why: a
-  proxy decides nothing, so who runs the round does not change safety (P2b is idempotent).
-  Check: `specs/tla/node/` lets a leader run each round colocated or through a proxy, and
-  `specs/tla/zero-stall/` checks the hold of a move; no control fails without the colocated
-  cases, which are rules of liveness: the probes "phase2: a round under an open fence runs
-  colocated" and "phase2: a round inside the leader's chosen prefix runs colocated" must be
-  reached by the coverage gate of consensus-sim.
+  cases (`ColocatedNode::proxy_for`):
+  - A round under the open fence of a move. This is a safety rule: the leader holds each
+    decision until the fence is covered, and a proxy would decide on its own tally and pass the
+    hold. Check: `specs/tla/zero-stall/` checks the hold (the control `read_carry_nohold`, with
+    no hold, fails), and `specs/tla/node/` never delegates under an open fence (the guard
+    `phase[b] # "fence"` of `Delegate`); no control removes that guard.
+  - A round below the leader's first unchosen slot (a CTRL repair). This is a rule of liveness:
+    the delegation would carry a watermark above its slot, and the proxy would ignore the round.
+    A proxy decides nothing, so who runs such a round does not change safety. No control: the
+    probe "phase2: a round inside the leader's chosen prefix runs colocated" must be reached by
+    the coverage gate of consensus-sim.
+
+  A driver may also run a round colocated or name its proxy (`Delegation::Colocated`,
+  `Delegation::To`); `specs/tla/node/` lets a leader run each round either way.
+- **D11. A replica sends its result batches to the unbatchers in turn.** SRSM §4.2: "the replica
+  sends a result batch to a random unbatcher". paros: each result batch goes to the next
+  unbatcher (`UnbatcherTurn`, `replica.rs`). Why: the core has no random source, and a turn
+  spreads the load the same way. No control: which unbatcher answers does not change what it
+  answers; `specs/tla/batcher/` checks the scatter (the control `scatter_lane`, an unbatcher
+  that reads the lane at once, fails).

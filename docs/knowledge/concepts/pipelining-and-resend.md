@@ -102,10 +102,10 @@ that names a slot the leader knows chosen.
   `NoRecover`), a lost `Accept` stalls the log forever under a stable leader.
 - The gap fill ([PMS §3]: fill gaps with no-op) is the liveness repair for the leader that
   crashed with a pipeline open. Without it, a hole freezes the chosen prefix on every replica.
-- The frankenpaxos round robin moves a counter one pair for each `Phase2a`. When a round
-  proposes the same slots again, the counter can give the lowest open slot the same down pair at
-  every round, so paros keys the pair on `slot + round` instead (`grid-recover/`, control
-  `live_counter`).
+- frankenpaxos moves a counter one proxy for each `Phase2a`. When a round proposes the same
+  slots again, the counter can give the lowest open slot the same down proxy at every round, so
+  paros keys the pair on `slot + round` instead: D1 of
+  [`paper-departures.md`](../../design/paper-departures.md).
 
 ## 8. Costs
 

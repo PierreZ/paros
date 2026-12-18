@@ -100,8 +100,8 @@ Each line points to the file that owns the detail.
   give it, and uses the paper's names (proxy leader, acceptor grid, matchmaker, batcher).
   A change to a protocol needs a TLA+ model in `specs/tla/` first: a check that passes with
   the rule and a control that fails without it. When unsure about safety, write the check;
-  do not argue it in prose (`specs/tla/README.md`). A rule that the paper does not give gets
-  its entry in `docs/design/paper-departures.md`, in the PR that adds it.
+  do not argue it in prose (`specs/tla/README.md`). A rule that Compartmentalized Paxos does
+  not give gets its entry in `docs/design/paper-departures.md`, in the PR that adds it.
 - **Sans-IO core.** `paros-consensus` is a pure state machine: no I/O, clock, RNG, buggify or
   runtime. Persist before send. Hard `assert!` only, never on what a correct peer or client
   can send. Probes only observe (`crates/lib/paros-consensus/AGENTS.md`).

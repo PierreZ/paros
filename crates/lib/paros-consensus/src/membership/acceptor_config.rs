@@ -387,9 +387,10 @@ impl<Id: Copy + Ord> AcceptorConfig<Id> {
     /// proxy count (1 without proxies); `None` under a majority. The proxy
     /// of the same `Phase2a` is `k % p` ([`AcceptorConfig::proxy_of`]).
     ///
-    /// The paper draws the proxy and the column at random for each
-    /// `Phase2a` (SRSM §3.2); the core has no random source, so it derives
-    /// both from the slot and the ballot. Consecutive slots of one ballot
+    /// The paper draws the proxy of each `Phase2a` at random (SRSM §3.1),
+    /// and frankenpaxos's proxy draws the column; the core has no random
+    /// source, so it derives both from the slot and the ballot (D1 of
+    /// `docs/design/paper-departures.md`). Consecutive slots of one ballot
     /// walk the pairs round robin, which spreads a stream of commands evenly
     /// (the paper's `1 / w` per acceptor). A new round of the leader moves
     /// each slot to the next pair, so in `p * cols` rounds a slot meets
