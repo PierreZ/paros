@@ -64,6 +64,7 @@
 //! This module is the only one that knows paros-journal. The judges and
 //! the operations share no code with it.
 
+pub mod aimed_rot;
 pub mod disks;
 pub mod planted;
 pub mod record_rot;
@@ -1171,10 +1172,14 @@ impl System for ParosJournal {
 
     fn processes(&self, builder: SimulationBuilder) -> SimulationBuilder {
         let builder = runner::processes(builder, &Arc::new(*self), self.level);
-        // The rot levels also rot every location of one record of a node:
-        // the case where a node store refuses on damage.
+        // The rot levels also rot every location of one record of a node
+        // (the case where a node store refuses on damage), and aim rot at
+        // the records of a node in an order of crashes that reaches the
+        // rare heals of a faulty record (`aimed_rot`).
         if self.level >= Level::Rot {
-            builder.fault_factory(|| Box::new(record_rot::RecordRot))
+            builder
+                .fault_factory(|| Box::new(record_rot::RecordRot))
+                .fault_factory(|| Box::new(aimed_rot::AimedRot))
         } else {
             builder
         }

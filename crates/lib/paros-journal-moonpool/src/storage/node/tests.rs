@@ -10,7 +10,7 @@ use paros_consensus::journal::{
 use paros_consensus::{Ballot, Config, NodeId, Slot, Storage as CoreStorage, Value, WriteOp};
 use paros_journal::ports::Storage;
 
-use super::{NodeImage, NodeStore, ballot_id, id_ballot};
+use super::{NodeImage, NodeRecord, NodeStore, ballot_id, id_ballot, learned_key};
 use crate::storage::{StoreKind, journal_id};
 
 /// A directory of its own for each test, removed at the end.
@@ -577,4 +577,18 @@ fn learned_keys_below_a_durable_floor_are_cleared_before_a_scrub() {
         reference.apply(&floor);
         same_as(&image, &reference);
     });
+}
+
+#[test]
+fn a_record_id_names_its_vote_or_its_learned_record() {
+    assert_eq!(NodeRecord::of(0), NodeRecord::Vote(Slot(0)));
+    assert_eq!(NodeRecord::of(42), NodeRecord::Vote(Slot(42)));
+    assert_eq!(
+        NodeRecord::of(learned_key(Slot(0))),
+        NodeRecord::Learned(Slot(0))
+    );
+    assert_eq!(
+        NodeRecord::of(learned_key(Slot(42))),
+        NodeRecord::Learned(Slot(42))
+    );
 }

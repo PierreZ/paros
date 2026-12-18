@@ -80,6 +80,29 @@ fn learned_key(slot: Slot) -> u64 {
     LEARNED + slot.0
 }
 
+/// What one record of the shard of the nodes holds, by its identifier
+/// (the key of its put): a simulation reads it to aim a fault at a vote or
+/// at a learned record of one slot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NodeRecord {
+    /// The vote of the acceptor at a slot.
+    Vote(Slot),
+    /// The record that the replica learned at a slot.
+    Learned(Slot),
+}
+
+impl NodeRecord {
+    /// The record whose identifier is `id`.
+    #[must_use]
+    pub fn of(id: u64) -> Self {
+        if id >= LEARNED {
+            Self::Learned(Slot(id - LEARNED))
+        } else {
+            Self::Vote(Slot(id))
+        }
+    }
+}
+
 /// The id of an entry: the ballot of the record, its round, its node and
 /// its step (MMP §3.6), each little-endian. The three words fill the id.
 pub(super) fn ballot_id(ballot: Ballot) -> Id {
@@ -292,32 +315,28 @@ impl<P: LocalStorageProvider> Storage for NodeStore<P> {
             .await
             .map_err(|e| failed("the learned log of a node does not read", e))?;
         for (position, read) in votes.into_iter().chain(records) {
-            let (slot, is_learned) = if position >= LEARNED {
-                (Slot(position - LEARNED), true)
-            } else {
-                (Slot(position), false)
-            };
-            match read {
-                Ok(entry) => {
+            let record = NodeRecord::of(position);
+            match (read, record) {
+                (Ok(entry), _) => {
                     let command: Command = postcard::from_bytes(&entry.payload)
                         .map_err(|e| refused("a record of a node does not decode", e))?;
-                    let record = (id_ballot(&entry.id), command);
-                    if is_learned {
-                        learned.insert(slot, record);
-                    } else {
-                        log.insert(slot, record);
-                    }
+                    let value = (id_ballot(&entry.id), command);
+                    match record {
+                        NodeRecord::Learned(slot) => learned.insert(slot, value),
+                        NodeRecord::Vote(slot) => log.insert(slot, value),
+                    };
                 }
                 // The value is lost and the ballot is not: a faulty vote,
                 // or a learned record the replica pulls again.
-                Err(ReadError::Damaged { id, .. }) => {
-                    if is_learned {
-                        learned_faulty.push(slot);
-                    } else {
-                        faulty.push((slot, id_ballot(&id)));
-                    }
+                (Err(ReadError::Damaged { .. }), NodeRecord::Learned(slot)) => {
+                    learned_faulty.push(slot);
                 }
-                Err(failed) => return Err(read_failed("a record of a node does not read", failed)),
+                (Err(ReadError::Damaged { id, .. }), NodeRecord::Vote(slot)) => {
+                    faulty.push((slot, id_ballot(&id)));
+                }
+                (Err(failed), _) => {
+                    return Err(read_failed("a record of a node does not read", failed));
+                }
             }
         }
         let mut image = NodeImage {

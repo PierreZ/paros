@@ -90,7 +90,7 @@ mod node;
 
 pub use files::{StoreKind, is_damage, journal_id, refuses};
 pub use matchmaker::{MatchmakerStore, SCALARS};
-pub use node::{NodeImage, NodeStore};
+pub use node::{NodeImage, NodeRecord, NodeStore};
 
 /// The number of file pairs above which a store merges after a commit.
 pub const MERGE_ABOVE: usize = 4;

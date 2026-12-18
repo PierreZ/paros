@@ -4,8 +4,10 @@
 //!   at `level` (a name of [`Level::ALL`], in lower case: `calm`,
 //!   `longdown`...), and writes what they reached to the file `hits`, one
 //!   line each ([`must_reach::hits`]). It prints each red or stalled seed,
-//!   to replay with `Campaign::replay`, and fails when there is one. The
-//!   runner draws the seeds: each night runs new ones.
+//!   to replay with `Campaign::replay`, and fails when there is one, or when
+//!   a seed drew an input outside the contract of the journal
+//!   ([`OUTSIDE_THE_CONTRACT`]). The runner draws the seeds: each night runs
+//!   new ones.
 //! - `nightly judge <hits>...`: reads the hits of every run of the night,
 //!   and fails when an entry of the must-reach list held on no seed of any
 //!   run ([`must_reach::unreached`]).
@@ -17,6 +19,7 @@ use std::collections::BTreeSet;
 use std::process::ExitCode;
 
 use journal_sim::campaign::Campaign;
+use journal_sim::inputs::OUTSIDE_THE_CONTRACT;
 use journal_sim::level::Level;
 use journal_sim::must_reach::{self, MUST_REACH, Seen};
 use journal_sim::under_test::ParosJournal;
@@ -97,7 +100,17 @@ fn run(level: &str, seeds: &str, hits: &str) -> ExitCode {
     for seed in &report.stalled {
         println!("STALLED {level:?} seed {seed}");
     }
-    if report.is_green() {
+    // The inputs outside the contract are never sent: the list names
+    // them, it never excuses them.
+    let outside: Vec<&str> = OUTSIDE_THE_CONTRACT
+        .iter()
+        .copied()
+        .filter(|class| report.answered(class) > 0)
+        .collect();
+    for class in &outside {
+        println!("OUTSIDE THE CONTRACT {level:?}: {class}");
+    }
+    if report.is_green() && outside.is_empty() {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE

@@ -1,7 +1,10 @@
 //! The helical damage state (#1765 (adopt the record! layout)): every
 //! node of the configuration in force holds at least one faulty slot at
 //! the same time, and each faulty slot is faulty on a minority of those
-//! nodes, so a majority of clean copies of each slot remains.
+//! nodes, so a majority of clean copies of each slot remains. A slot is
+//! faulty on a node when its vote or its learned record there is faulty:
+//! an acceptor keeps its votes only above the floor point, and below it
+//! the learned record is the copy of the slot on the node.
 //!
 //! The node stores declare each entry as a record (`record!`), so a fault
 //! on the disk costs one entry, not the whole copy, and moonpool's fault
@@ -17,11 +20,12 @@ use crate::event::{AcceptorId, Event, Stamped};
 
 /// Did the run reach the helical damage state at some point of `events`?
 ///
-/// A node's faulty slots are the damaged records of its last boot, less
-/// each slot it made a vote durable at since (the repair writes the slot
-/// again). A node that lost its state (wiped, or damaged as a whole) holds
-/// none. The configuration in force is the one of the last report of a
-/// leader.
+/// A node's faulty slots are the damaged votes and the faulty learned
+/// records of its last boot, less each slot it made a vote or a learned
+/// record durable at since: either write clears the slot, whichever of the
+/// two was faulty (the repair writes the slot again). A node that lost its
+/// state (wiped, or damaged as a whole) holds none. The configuration in
+/// force is the one of the last report of a leader.
 #[must_use]
 pub fn reached(events: &[Stamped]) -> bool {
     let mut faulty: BTreeMap<AcceptorId, BTreeSet<u64>> = BTreeMap::new();
@@ -33,7 +37,10 @@ pub fn reached(events: &[Stamped]) -> bool {
             } => {
                 faulty.insert(*acceptor, damaged.iter().map(|d| d.slot).collect());
             }
-            Event::Vote { acceptor, slot, .. } => {
+            Event::LearnedFaulty { acceptor, slots } => {
+                faulty.entry(*acceptor).or_default().extend(slots);
+            }
+            Event::Vote { acceptor, slot, .. } | Event::Learned { acceptor, slot } => {
                 if let Some(slots) = faulty.get_mut(acceptor) {
                     slots.remove(slot);
                 }
@@ -174,6 +181,42 @@ mod tests {
             boot(1, &[5]),
             boot(2, &[6]),
             vote(1, 5),
+            boot(3, &[7]),
+        ]);
+        assert!(!reached(&events));
+    }
+
+    fn learned_faulty(acceptor: u64, slots: &[u64]) -> Event {
+        Event::LearnedFaulty {
+            acceptor: AcceptorId(acceptor),
+            slots: slots.to_vec(),
+        }
+    }
+
+    #[test]
+    fn a_faulty_learned_record_is_a_faulty_slot() {
+        let events = stamped(vec![
+            leader(&[1, 2, 3]),
+            boot(1, &[5]),
+            boot(2, &[]),
+            learned_faulty(2, &[6]),
+            boot(3, &[]),
+            learned_faulty(3, &[7]),
+        ]);
+        assert!(reached(&events));
+    }
+
+    #[test]
+    fn a_learned_record_written_again_no_longer_counts() {
+        let events = stamped(vec![
+            leader(&[1, 2, 3]),
+            boot(1, &[]),
+            learned_faulty(1, &[5]),
+            Event::Learned {
+                acceptor: AcceptorId(1),
+                slot: 5,
+            },
+            boot(2, &[6]),
             boot(3, &[7]),
         ]);
         assert!(!reached(&events));

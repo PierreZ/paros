@@ -196,6 +196,24 @@ pub enum Event {
         /// A fingerprint of the value voted for, chosen by the system.
         value: u64,
     },
+    /// A node read back learned records whose value rotted, at its boot
+    /// (recorded right after its [`Event::Boot`], only when it read one):
+    /// the slots of each. Below the floor point of an acceptor, the learned
+    /// record is the copy of a slot on its node.
+    LearnedFaulty {
+        /// The node.
+        acceptor: AcceptorId,
+        /// The slot of each faulty learned record.
+        slots: Vec<u64>,
+    },
+    /// A node made a learned record durable: the replica of the node
+    /// learned `slot`, or wrote it again.
+    Learned {
+        /// The node.
+        acceptor: AcceptorId,
+        /// The slot of the log.
+        slot: u64,
+    },
     /// An acceptor hands a promise of `ballot` to its network. Recorded
     /// before the bytes leave, so that the judge of votes sees a promise
     /// that leaves before it is durable.
@@ -335,6 +353,8 @@ impl Event {
             Event::Boot { .. } => Some("boot"),
             Event::Promise { .. } => Some("promise"),
             Event::Vote { .. } => Some("vote"),
+            Event::LearnedFaulty { .. } => Some("learned faulty"),
+            Event::Learned { .. } => Some("learned"),
             Event::PromiseSent { .. } => Some("promise sent"),
             Event::VoteSent { .. } => Some("vote sent"),
             Event::Wiped { .. } => Some("wiped"),
