@@ -95,8 +95,8 @@ impl Cluster {
     /// again. Below the leader's floor point the acceptors drop their
     /// votes, and the learned logs are the only copies of the slot: a rot
     /// never takes the last durable one, or the trim point of a peer that
-    /// folded it (Compartmentalized Paxos §3.3: at most f of the f+1
-    /// learners that report a slot fail).
+    /// folded it (D7 of `docs/design/paper-departures.md`: at most f of the
+    /// f+1 learners that report a slot fail).
     fn learned_elsewhere(&self, id: NodeId, slot: Slot) -> bool {
         self.nodes.iter().all(|site| site.disk.first_slot() <= slot)
             || self.nodes.iter().any(|site| {

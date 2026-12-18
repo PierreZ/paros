@@ -29,11 +29,10 @@ a quorum system where **position**, not count, decides membership in a quorum ([
 | A slot's column at a round | `(slot + round) / p mod cols`, `p` the proxy count or 1 (`AcceptorConfig::column_of`) | derived |
 | A round's column | recorded in the open `Round` (`Round::column`) | no |
 
-The layout is a pure function of the configuration, so every node derives the same grid. The
-core has no RNG, so a slot's column is a function of the slot and the leader's round, not a draw
-(the `column_of` doc; frankenpaxos counts the proxy round robin and draws the column at random). A new round
-gives the slot the next pair of proxy and column, so a slot meets every column in `p * cols`
-rounds (`specs/tla/grid-recover/`).
+The layout is a pure function of the configuration, so every node derives the same grid. A
+slot's column is a function of the slot and the leader's round, not a draw: D1 of
+[`paper-departures.md`](../../design/paper-departures.md). A new round gives the slot the next
+pair of proxy and column, so a slot meets every column in `p * cols` rounds.
 
 **The quorums** (the `QuorumSystem::Grid` doc):
 

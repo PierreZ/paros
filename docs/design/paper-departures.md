@@ -24,15 +24,17 @@ paros for a change of members, a disk fault or a compaction is paper-silent.
 
 - **D1. The pair of a round follows the slot and the round.** SRSM §3.1: the leader "sends the
   Phase2a to a randomly selected proxy leader". frankenpaxos counts the proxy round robin, one
-  step for each `Phase2a`, and its proxy draws the column at random (`randomWriteQuorum`).
-  paros: at its n-th round, a leader sends slot s to pair k = s + n, proxy `k % proxies` and
-  column `(k / proxies) % cols` (`AcceptorConfig::column_of`, `proxy_of`). A driver may name
-  another proxy, no proxy (`Delegation`, D10) or another column (`ColocatedNode::propose_in`).
-  Why: the core has no random source, and each new round moves a stalled slot to the next pair,
-  so the slot meets every pair. Check: `specs/tla/grid-recover/` (`live`, `live_three`,
-  `live_wide` pass; the controls `live_counter`, a counter that moves one step for each
-  `Phase2a`, `live_lockstep` and `live_fixed` fail). Decided in #1787 (Compartmentalized C1).
-  The rule does not avoid a pair it knows is dead: `known-limits.md` L32.
+  step for each `Phase2a` (our reading of `getProxyLeader` in `Leader.scala`, which
+  `specs/tla/grid-recover/` models), and its proxy draws the column at random
+  (`randomWriteQuorum`). paros: at a ballot of round n, a leader sends slot s to pair k = s + n,
+  proxy `k % proxies` and column `(k / proxies) % cols` (`AcceptorConfig::column_of`,
+  `proxy_of`). A driver may name another proxy, no proxy (`Delegation`, D10) or another column
+  (`ColocatedNode::propose_in`). Why: the core has no random source, and each new round moves a
+  stalled slot to the next pair, so the slot meets every pair. Check: `specs/tla/grid-recover/`
+  (`live`, `live_three`, `live_wide` pass; the controls `live_counter`, a counter that moves one
+  step for each `Phase2a`, `live_lockstep` and `live_fixed` fail). Decided in #1787
+  (Compartmentalized C1). The rule does not avoid a pair it knows is dead: `known-limits.md`
+  L32.
 - **D2. Below the leader's chosen watermark, a replica learns from a peer.** Paper-silent. As in
   frankenpaxos, a new round proposes nothing below the leader's chosen watermark. paros adds two
   rules: the leader ignores a `Recover` below that watermark (frankenpaxos does not read the
@@ -57,9 +59,10 @@ paros for a change of members, a disk fault or a compaction is paper-silent.
   the rule runs).
 - **D4. A delegation carries its configuration.** Paper-silent: the paper has one configuration.
   paros: on a Matchmaker Paxos deployment, the `Accept` that delegates a round carries `C_b`,
-  and the proxy counts its quorum over that configuration, with no belief of its own. Check:
-  `specs/tla/proxy-leader/` (`code` passes; the control `code_belief`, a proxy that keeps the
-  configuration of its first delegation, fails).
+  and the proxy counts its quorum over that configuration, with no belief of its own. Why: a
+  proxy that judged over a configuration it believes could count a quorum of the wrong
+  configuration and send a false `Commit`. Check: `specs/tla/proxy-leader/` (`code` passes; the
+  control `code_belief`, a proxy that keeps the configuration of its first delegation, fails).
 - **D5. A read has a basis, a fence and a seal.** Paper-silent: SRSM §3.4 has one configuration.
   paros: a reader reads on the basis of a won leadership (its configuration and ballot). An
   acceptor's `PreReadAck` carries its read fence, and an answer whose fence is above the basis
@@ -102,10 +105,10 @@ paros for a change of members, a disk fault or a compaction is paper-silent.
   paros-journal follows the hint of the node that gave the batch back, and moves to the next
   node when a client sends again a request that the batcher sent to the node it believes leads
   (`paros-journal/src/task/batcher.rs`). Why: a hint costs no round trip, and a down leader
-  gives no hint. A batch can then land twice; the client table runs each request once and
-  answers each copy with the outcome of its first run. Check: `specs/tla/batcher/` (`batch`
-  passes; the control `table_none`, with no client table, fails), and the judge `once` of
-  journal-sim.
+  gives no hint. A batch can then land twice; the client table runs each request once, and
+  answers a copy of the client's last request with the outcome of its first run. Check:
+  `specs/tla/batcher/` (`batch` passes; the control `table_none`, with no client table, fails),
+  and the judge `once` of journal-sim.
 - **D10. Some rounds run on the leader.** SRSM §3.1 sends every `Phase2a` through a proxy
   leader. paros runs a round colocated on the leader, whatever proxy the driver named, in two
   cases (`ColocatedNode::proxy_for`):
@@ -113,7 +116,8 @@ paros for a change of members, a disk fault or a compaction is paper-silent.
     decision until the fence is covered, and a proxy would decide on its own tally and pass the
     hold. Check: `specs/tla/zero-stall/` checks the hold (the control `read_carry_nohold`, with
     no hold, fails), and `specs/tla/node/` never delegates under an open fence (the guard
-    `phase[b] # "fence"` of `Delegate`); no control removes that guard.
+    `phase[b] # "fence"` of `Delegate`). No control of `node/` removes that guard: the rule it
+    protects is the hold, which `zero-stall/` checks with its control.
   - A round below the leader's first unchosen slot (a CTRL repair). This is a rule of liveness:
     the delegation would carry a watermark above its slot, and the proxy would ignore the round.
     A proxy decides nothing, so who runs such a round does not change safety. No control: the
@@ -128,3 +132,14 @@ paros for a change of members, a disk fault or a compaction is paper-silent.
   spreads the load the same way. No control: which unbatcher answers does not change what it
   answers; `specs/tla/batcher/` checks the scatter (the control `scatter_lane`, an unbatcher
   that reads the lane at once, fails).
+- **D12. A leader fills the slots up to a vote watermark it hears.** SRSM §3.4 says only that
+  the replica waits until it executed the entry. A vote of an earlier ballot outside the new
+  leader's promise quorum (an orphan) is reported by no promise, and on an idle log no client
+  writes its slot again, so the read waits for ever. paros: each follower reports its vote
+  watermark on its `HeartbeatAck`, and a settled leader that holds a read proposes a `Noop` into
+  each free slot up to the watermark (`fill_to_watermark`, `node/quorum_reads.rs`; #1709 (orphan
+  vote blocks reads)). Check: `specs/tla/reads-live/` (`live` passes; the control `live_no_fill`
+  fails). A held read also expires after `READ_TTL_TICKS` ticks (`quorum_read.rs`, `reader.rs`),
+  where the paper's replica waits: a memory bound like D3, with no control, since an expired
+  read is a read the client asks again.
+

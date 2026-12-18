@@ -112,7 +112,8 @@ cargo nextest run -p paros-consensus                   # incl. the handover mode
 
 Every core change needs unit tests that pin each mechanism locally, and a
 change to a protocol rule needs its TLA+ model in `specs/tla/` first, with a
-control that finds the bug without the rule.
+control that finds the bug without the rule. A rule that Compartmentalized Paxos
+does not give also gets its entry in `docs/design/paper-departures.md`.
 The handover model checker's knobs are env vars, the only ones in the workspace:
 `HANDOVER_MODEL_SEEDS`, `HANDOVER_MODEL_STEPS`, `HANDOVER_MODEL_TRACE`.
 

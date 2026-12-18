@@ -19,9 +19,10 @@
 //! and the leader ignores the `Recover`.
 //!
 //! `specs/tla/grid-recover/` checks that these two rules end every slot
-//! with up to f acceptors and one proxy down, and its controls that a
-//! leader that serves every `Recover` without the watermark rule, or a
-//! learner that never pulls from a peer, does not.
+//! with up to f acceptors and one proxy down, and its control
+//! `live_nopeer` that a learner that never pulls from a peer does not. The
+//! rule on a `Recover` below the watermark only saves a round: no control
+//! turns it off alone (D2 of `docs/design/paper-departures.md`).
 
 use super::{Ballot, ColocatedNode, Message, NodeRole, Slot};
 use crate::matchmaker::RegistrationKind;
