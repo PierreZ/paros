@@ -194,6 +194,10 @@ judges:
   `silent_windows` have no source and no default in the core: the walk heals with every value it
   tried.
 
+The departures from Matchmaker Paxos that this card touches are entries of
+[`paper-departures.md`](../../design/paper-departures.md): M3 (a spare again) and M7 (the controller
+owns each matchmaker handover).
+
 ## 10. Pitfalls
 
 - **A leader that is not the leader any more.** An order for an old leadership could replace a

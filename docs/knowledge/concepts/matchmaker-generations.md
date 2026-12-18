@@ -165,6 +165,10 @@ generations in one quorum.
   first write at a majority (`specs/tla/handover/`, `live_every`: with the write to every
   member, a stopped set whose target lost a member never finishes).
 
+The departures from Matchmaker Paxos that this card touches are entries of
+[`paper-departures.md`](../../design/paper-departures.md): M2 (retirement records cross a handover
+as a meet) and M7 (one owner, a first write at a majority).
+
 ## 10. Pitfalls
 
 - **Decree ballot reuse.** A fresh reconfigurer reused a ballot its earlier incarnation may have

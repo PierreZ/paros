@@ -186,6 +186,10 @@ Two facts paros asserts make this hold:
 - **Plain Multi-Paxos never matchmakes.** A deployment with no matchmakers goes from the ballot
   bump straight to `Prepare`; `H_b` is implicitly `{C}` (the `node/matchmaking.rs` module doc).
 
+The departures from Matchmaker Paxos that this card touches are entries of
+[`paper-departures.md`](../../design/paper-departures.md): M4 (a stored configuration that every GC
+floor passed is refused) and M5 (configurations that only abandoned ballots registered are dropped).
+
 ## 10. Pitfalls
 
 - **`quorum(union)`.** A promise quorum of the union of the configurations is not a quorum of

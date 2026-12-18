@@ -192,6 +192,10 @@ The rule is stated in the doc comments of `Election::keep_alive_from` and
   the members of the campaign's configurations (a pool node outside them is not asked).
 - The papers ([PMMC], [PML]) describe a `Promise` as one message and do not page it.
 
+The departures from Matchmaker Paxos that this card touches are entries of
+[`paper-departures.md`](../../design/paper-departures.md): M5 (a history page keeps each owner's
+lowest registration).
+
 ## 10. Pitfalls
 
 - **The paging livelock (#428).** Before the keep-alive, the peers that answered at once heard
