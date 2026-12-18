@@ -405,6 +405,10 @@ pub const MUST_REACH: &[Must] = &[
         "a leader's move keeps its target a majority if the move times out",
     ),
     mark(
+        "paros-journal: a deposed leader's view is dropped",
+        "a deposed leader never replaces the view of the leader that deposed it",
+    ),
+    mark(
         "paros-journal: a caller declares the move it books",
         "a booked target keeps a majority before its leader declares it",
     ),

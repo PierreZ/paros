@@ -39,9 +39,18 @@
 //!   it: the next call of the handle, or a leader bound to a later
 //!   configuration in the view of the controller. A refusal leaves it
 //!   standing, since a copy of the call can still start the move at
-//!   another node. A leader declares again when its view changes, and
-//!   every [`RENEW_BEATS`] beats, so that a late
-//!   call of a deposed leader stands only for a short time.
+//!   another node. A leader declares again when its view changes.
+//!
+//!   Leaders follow each other, and a deposed leader that does not know it
+//!   yet still runs: its late call would replace the view of the leader
+//!   that deposed it. So each call of the nodes shard carries the ballot
+//!   of its leader, and a call of a ballot below the highest one that
+//!   declared is dropped ([`admit_leader`]). A leader that won a Phase 1
+//!   after another one did has the higher ballot (each matchmaker answers
+//!   ballots in order and refuses a lower one after a higher one), and its
+//!   view holds every configuration in force, so the call of the highest
+//!   ballot is the truth until a later leader declares, also when its
+//!   leader is dead.
 //!
 //!   A declaration names the host of every member of each configuration.
 //!   A member that holds nothing yet (a spare whose disk was wiped before
@@ -61,13 +70,13 @@
 //! simulation, every declaration is inert: nothing is evaluated and
 //! nothing is recorded.
 //!
-//! A deposed leader that does not know it yet can declare its view for up
-//! to [`RENEW_BEATS`] beats, the shard of a registration that a node
+//! The shard of a registration that a node
 //! restarted, retired or lost its disk after stays declared, and a booking
 //! stays until a later fence
 //! passes it, or for the rest of the run when its caller never calls again or
 //! restarts: these are entries of `docs/design/known-limits.md`.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use moonpool_buggify::shard;
@@ -80,10 +89,53 @@ use paros_consensus::{Ballot, NodeId};
 use crate::config::{Address, JournalConfig};
 use crate::wire::{ChangeRefusal, ClientAnswer};
 
-/// A leader declares its view again every this many beats, also when it
-/// did not change: a deposed leader that declared late is then replaced
-/// within these beats.
-pub const RENEW_BEATS: u64 = 16;
+/// The highest leader of each journal that declared its nodes: the round
+/// and the node of its ballot ([`admit_leader`]).
+///
+/// The fence lives beside the shard book of the simulation: a run of a
+/// simulation is one thread, and [`declare_first`] clears the entry of its
+/// journal at the start of each run. Outside a simulation nothing reads or
+/// writes it.
+#[derive(Debug, Default)]
+pub(crate) struct Fence {
+    highest: BTreeMap<JournalId, (u64, NodeId)>,
+}
+
+impl Fence {
+    /// Whether the leader at `ballot` may declare the nodes of `journal`:
+    /// no leader of a higher ballot declared them. The step of the ballot
+    /// does not count: the steps of one round and node are the moves of one
+    /// leader, which declares them in order, and a move that times out
+    /// leaves its leader at the step before. An admitted ballot is the new
+    /// fence.
+    pub(crate) fn admit(&mut self, journal: JournalId, ballot: Ballot) -> bool {
+        let leader = (ballot.round, ballot.node);
+        match self.highest.get(&journal) {
+            Some(highest) if leader < *highest => false,
+            _ => {
+                self.highest.insert(journal, leader);
+                true
+            }
+        }
+    }
+
+    /// Forgets the leaders of `journal`: a new run starts.
+    pub(crate) fn clear(&mut self, journal: JournalId) {
+        self.highest.remove(&journal);
+    }
+}
+
+thread_local! {
+    static FENCE: RefCell<Fence> = RefCell::new(Fence::default());
+}
+
+/// Whether the leader at `ballot` may declare the nodes of the journal of
+/// `config` ([`Fence::admit`]). A leader of a lower ballot is deposed: the
+/// leader of the higher ballot won its Phase 1 later and declared a view
+/// that holds every configuration in force.
+pub(crate) fn admit_leader(config: &JournalConfig, ballot: Ballot) -> bool {
+    FENCE.with(|fence| fence.borrow_mut().admit(config.journal, ballot))
+}
 
 /// The name of the shard of the nodes of `journal`.
 #[must_use]
@@ -323,7 +375,12 @@ pub(crate) fn matchmaker_hosts(
 /// first matchmaker set. `host` names the process of an address, as
 /// [`crate::ports::Network::host`] does. A program calls it once, before it
 /// starts a task: a later call could replace the declaration of a leader.
+/// It also clears the fence of the leaders of the journal ([`Fence`]), so
+/// that a run does not keep the ballots of the run before it.
 pub fn declare_first(config: &JournalConfig, host: impl Fn(&Address) -> String) {
+    if moonpool_buggify::shard::is_active() {
+        FENCE.with(|fence| fence.borrow_mut().clear(config.journal));
+    }
     let members = hosts(config, &config.members, &host);
     declare_nodes(config, &members, None);
     declare_older(config, &[]);
@@ -365,6 +422,39 @@ mod tests {
                 "{refusal:?} tells one node only"
             );
         }
+    }
+
+    #[test]
+    fn a_deposed_leader_never_replaces_the_view_of_a_later_one() {
+        let journal = JournalId(1);
+        let other = JournalId(2);
+        let mut fence = Fence::default();
+        assert!(
+            fence.admit(journal, ballot(2, 2)),
+            "the first leader declares"
+        );
+        // A leader of an earlier ballot that did not see the later one yet.
+        assert!(!fence.admit(journal, ballot(1, 3)));
+        assert!(
+            !fence.admit(journal, ballot(2, 1)),
+            "a lower node breaks the tie"
+        );
+        // The same leader declares again, and its moves (later steps of its
+        // ballot) and a move that times out back to the step before.
+        assert!(fence.admit(journal, ballot(2, 2)));
+        let moved = Ballot {
+            step: 1,
+            ..ballot(2, 2)
+        };
+        assert!(fence.admit(journal, moved));
+        assert!(fence.admit(journal, ballot(2, 2)));
+        // A later leader, and each journal has its own fence.
+        assert!(fence.admit(journal, ballot(3, 1)));
+        assert!(!fence.admit(journal, ballot(2, 2)));
+        assert!(fence.admit(other, ballot(1, 1)));
+        // A new run starts from no leader.
+        fence.clear(journal);
+        assert!(fence.admit(journal, ballot(1, 1)));
     }
 
     #[test]

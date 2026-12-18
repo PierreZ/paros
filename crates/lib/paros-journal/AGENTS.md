@@ -58,7 +58,9 @@ data; both do nothing outside a simulation. With the `assertions` feature
   prior configurations, its matchmakers; and `declare_first`. A `shard!`
   call is the whole truth: the last call wins, so each shard has one
   caller. The leader declares the nodes after each batch when its view
-  changed, and every `RENEW_BEATS` beats: `members` the last prior
+  changed, and the simulation drops the call of a leader below the highest
+  ballot that declared them (`admit_leader`, a deposed leader that does
+  not know it yet): `members` the last prior
   configuration and `next` the one it leads with while that prior's
   garbage collection is not effective, else `members` alone; each older
   prior configuration in force in a shard of its own (`older`), the
