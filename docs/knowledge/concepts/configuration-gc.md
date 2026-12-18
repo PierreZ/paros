@@ -238,6 +238,10 @@ A node that stopped at the release instead left every later campaign short of a 
 - [MMP §3.4] sends `GarbageA` and shuts acceptors down. paros adds the operator's `Retire`, judged
   by the node against the evidence, because a node's belief is volatile.
 
+The departures from Matchmaker Paxos that this card touches are entries of
+[`paper-departures.md`](../../design/paper-departures.md): M1 (every matchmaker checks a removed
+acceptor), M2 (the records cross a handover as a meet) and M3 (a spare again).
+
 ## 10. Pitfalls
 
 - **"Installed, therefore deletable."** The DPaxos rule overwrites a chosen value

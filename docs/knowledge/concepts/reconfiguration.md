@@ -192,6 +192,10 @@ configuration-based. It may be shut down only after GC ([configuration GC](confi
   with no clean copy. A journal that runs on one node is a single journal, chosen by its first
   configuration, and it never moves.
 
+The departures from Matchmaker Paxos that this card touches are entries of
+[`paper-departures.md`](../../design/paper-departures.md): M6 (Phase 1 bypassing seals the old
+configurations).
+
 ## 10. Pitfalls
 
 - **Registering a rebooted belief.** A rebooted node campaigned and registered the bootstrap.
