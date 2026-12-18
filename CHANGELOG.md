@@ -5,6 +5,62 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0] - 2026-12-18
+
+### 🚀 Features
+
+- **consensus**: Batches of client requests, client table and replier replies ([#1789](https://github.com/PierreZ/paros/pull/1789)) ([#1813](https://github.com/PierreZ/paros/pull/1813))
+- **consensus**: Compartmentalized grid as the paper builds it ([#1787](https://github.com/PierreZ/paros/pull/1787)) ([#1799](https://github.com/PierreZ/paros/pull/1799))
+- Drop the Unproven guard of reconfigure (MMP §4.3) ([#1829](https://github.com/PierreZ/paros/pull/1829))
+- **consensus**: Phase 1 bypassing, a leader moves by the next step of its ballot ([#1780](https://github.com/PierreZ/paros/pull/1780)) ([#1814](https://github.com/PierreZ/paros/pull/1814))
+- **consensus**: Client readers of Compartmentalized Paxos (#1785, #1790) ([#1815](https://github.com/PierreZ/paros/pull/1815))
+- **consensus**: Proxy leaders as Compartmentalized Paxos and frankenpaxos build them ([#1788](https://github.com/PierreZ/paros/pull/1788)) ([#1811](https://github.com/PierreZ/paros/pull/1811))
+- Remove the membership probe (#1779 part 1) ([#1810](https://github.com/PierreZ/paros/pull/1810))
+- **controller**: The controller orders acceptor configurations ([#1778](https://github.com/PierreZ/paros/pull/1778)) ([#1798](https://github.com/PierreZ/paros/pull/1798))
+- **consensus**: A node campaigns with its stored configuration ([#1777](https://github.com/PierreZ/paros/pull/1777)) ([#1797](https://github.com/PierreZ/paros/pull/1797))
+- One owner runs the matchmaker handover ([#1768](https://github.com/PierreZ/paros/pull/1768)) ([#1772](https://github.com/PierreZ/paros/pull/1772))
+- A probe answer names the retired nodes of its configurations (#1692 follow-up) ([#1759](https://github.com/PierreZ/paros/pull/1759))
+- A retirement check asks the whole pool again and learns a later set ([#1734](https://github.com/PierreZ/paros/pull/1734)) ([#1737](https://github.com/PierreZ/paros/pull/1737))
+- The beat ack carries the vote watermark, so the leader fills an orphan vote ([#1722](https://github.com/PierreZ/paros/pull/1722))
+- **journal**: The journal controller runs the matchmaker handover ([#1769](https://github.com/PierreZ/paros/pull/1769)) ([#1773](https://github.com/PierreZ/paros/pull/1773))
+
+### 🐛 Bug Fixes
+
+- **consensus**: A matchmaker refuses a stored configuration that every GC floor passed ([#1808](https://github.com/PierreZ/paros/pull/1808))
+- **consensus**: Skip a registration whose ballot never won, and ask its owner ([#1801](https://github.com/PierreZ/paros/pull/1801))
+
+### 📚 Documentation
+
+- Move the live design to docs/design and check every doc path ([#1807](https://github.com/PierreZ/paros/pull/1807))
+- Rewrite the root AGENTS.md from scratch and delete docs/archive ([#1806](https://github.com/PierreZ/paros/pull/1806))
+
+### 🚜 Refactor
+
+- **consensus**: Remove the effective configuration (#1779 part 2) ([#1812](https://github.com/PierreZ/paros/pull/1812))
+
+### 📦 Other
+
+- Journal writes go through batchers and unbatchers as client-table requests (#1792 part 1) ([#1822](https://github.com/PierreZ/paros/pull/1822))
+- Four new paper departures and the drift of the paper review ([#1828](https://github.com/PierreZ/paros/pull/1828))
+- Remove MatchPurpose::Probe, and call a controller's move only once a quorum of its target answered ([#1826](https://github.com/PierreZ/paros/pull/1826))
+- One page for the departures from Compartmentalized Paxos ([#1793](https://github.com/PierreZ/paros/pull/1793)) ([#1825](https://github.com/PierreZ/paros/pull/1825))
+- The client is the reader: readers get their own name, the journal handle reads (#1792 part 2) ([#1824](https://github.com/PierreZ/paros/pull/1824))
+- GC scenario 3: count acceptor floors, a learn writes no vote ([#1781](https://github.com/PierreZ/paros/pull/1781)) ([#1823](https://github.com/PierreZ/paros/pull/1823))
+- Leader recovery reads the floor point, not its replica (#1791 part 3) ([#1821](https://github.com/PierreZ/paros/pull/1821))
+- Replicas report a durable chosen index; acceptors raise their floor and drop votes below it (#1791 part 2) ([#1818](https://github.com/PierreZ/paros/pull/1818))
+- Carry only completed retirements across a matchmaker handover ([#1820](https://github.com/PierreZ/paros/pull/1820))
+- Give each node a learned log apart from its votes (#1791 part 1) ([#1817](https://github.com/PierreZ/paros/pull/1817))
+- M3 publishes the successor that the set before recorded ([#1800](https://github.com/PierreZ/paros/pull/1800))
+- Truncate names the end its caller saw (#1731 (repeated client call)) ([#1739](https://github.com/PierreZ/paros/pull/1739))
+- Heal a stuck retire after a handover: core fix and controller rules ([#1715](https://github.com/PierreZ/paros/pull/1715))
+- Limit the size of a journal write and size the frame from it ([#1717](https://github.com/PierreZ/paros/pull/1717))
+- Take the matchmaker-loss rules out of the upper crates ([#1761](https://github.com/PierreZ/paros/pull/1761))
+- Make the journal survive disk rot ([#1750](https://github.com/PierreZ/paros/pull/1750))
+- A member of the leader's configuration can be stranded (rule 2) ([#1742](https://github.com/PierreZ/paros/pull/1742))
+- Rule 3b hands the matchmaker set over off a member that never serves it ([#1736](https://github.com/PierreZ/paros/pull/1736)) ([#1743](https://github.com/PierreZ/paros/pull/1743))
+- Judge that every change of the journal ends (C1) ([#1735](https://github.com/PierreZ/paros/pull/1735))
+
+
 ## [0.2.0] - 2026-12-11
 
 ### 🚀 Features

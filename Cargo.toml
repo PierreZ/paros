@@ -7,8 +7,8 @@ resolver = "3"
 # version; the `version` below is what a published `paros` resolves, and
 # release-plz moves it with each release.
 [workspace.dependencies]
-paros-consensus = { path = "crates/lib/paros-consensus", version = "0.2.0", default-features = false }
-paros-controller = { path = "crates/lib/paros-controller", version = "0.2.0", default-features = false }
+paros-consensus = { path = "crates/lib/paros-consensus", version = "0.3.0", default-features = false }
+paros-controller = { path = "crates/lib/paros-controller", version = "0.3.0", default-features = false }
 
 
 # moonpool is pinned to a commit of its main branch (Pierre, 2026-12-11): the
@@ -33,7 +33,7 @@ moonpool-tla = { git = "https://github.com/PierreZ/moonpool", rev = "986d833c5f8
 moonpool-walk = { git = "https://github.com/PierreZ/moonpool", rev = "986d833c5f8851c55b0eb3fdaf16dfc96793a0ba" }
 
 [workspace.package]
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.100"
 license = "Apache-2.0"
