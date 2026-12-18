@@ -13,8 +13,8 @@
 # takes (`Takeover`, `TakeoverLive`): `takeover_reach` and
 # `takeover_none_live` are the controls. `takeover_operator`: one operator
 # keeps its half and names no node it removed (`Rebook = FALSE`), and the
-# takeover holds. `takeover_skip`: the rule of the
-# core (`Fix = "skip"`). `takeover_release`: the rule not taken, a failed
+# takeover holds. `takeover_skip`: an older form of
+# the core's rule (`Fix = "skip"`, the fallback came from a probe). `takeover_release`: the rule not taken, a failed
 # check released at each matchmaker (liveness, 23 min). The `skip_*` checks
 # run older pass checks with the rule on; `skip_falls_reach` (a control)
 # shows that a skipped belief does fall back below itself.

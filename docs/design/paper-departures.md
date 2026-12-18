@@ -298,20 +298,23 @@ configuration"). A node also takes a configuration from a matchmaker's refusal: 
 - **M11. A node replaces a configuration that the matchmakers hold dead for a retired node.**
   MMP §4.2: the owner chooses each configuration, and §3.2 has no retirement record. In paros a
   matchmaker refuses a registration that names a node it holds retired (`MatchRefusal::Retired`,
-  M1). A node records which matchmaker refused for which node (`RetiredHeard`). Once those
-  matchmakers leave its stored configuration with no quorum, it stores the newest registration a
-  refusal names that no quorum refuses (`store_replacing_retired` in `node/helpers.rs`); a
-  `Released` refusal (M4) is not taken when the refusals heard leave it no quorum; a leader
-  refuses a move onto such a configuration, and a node refuses such an order
+  M1). A node records which matchmaker refused for which node (`RetiredHeard`). When those
+  matchmakers leave its campaign configuration with no quorum, the node stores the configuration
+  of the highest registration that the refusal names, if no quorum refuses it
+  (`store_replacing_retired` in `node/helpers.rs`). The node also does not take a `Released`
+  refusal's configuration (M4) when the refusals heard leave that configuration no quorum. A
+  leader refuses a move onto such a configuration, and a node refuses such an order
   (`ReconfigureRefusal::Retired`). Why (#1692 (no leader after a check of a named node)): two
-  controllers race. One orders a reconfiguration that names a node, and only one matchmaker takes
-  it; the other asks the retirement check of that node, and the other matchmakers agree and hold
-  it retired. The paper's owner orders only through a leader in paros, and a node with a stale
-  belief takes that reconfiguration from a `Released` refusal, so with no node-side rule every
-  live node can campaign on a configuration that no matchmaker quorum takes, and no leader is
-  elected again. Check: `specs/tla/retire-takeover/` (`takeover_reach`, the control with no rule,
-  violates `Takeover`; `takeover_skip` passes the rule a membership probe carried before #1779
-  (remove the membership probe)). `specs/tla/owner-config/` shows that an owner that may order
-  at any time always has a configuration that wins (`Orderable`), but no model checks an owner
-  that orders only through a leader. Removing this rule needs that check first (a liveness check
-  of `owner-config/` with per-node stored configurations, beats and `Released` refusals).
+  controllers race. The first orders a reconfiguration that names a node, and only one
+  matchmaker takes it. The second asks the retirement check of that node, and the remaining
+  matchmakers agree and hold the node retired. In paros the owner orders only through a leader,
+  and a node with a stale belief takes that reconfiguration from a `Released` refusal. With no
+  node-side rule, every live node can then campaign on a configuration that no matchmaker quorum
+  takes, and no leader is elected again. Check: `specs/tla/retire-takeover/` shows the problem
+  (`takeover_reach`, with no rule, violates `Takeover`). `takeover_skip` passes an older form of
+  the rule, in which a membership probe gave the fallback; no model checks the fallback to the
+  configuration that the refusal names. `specs/tla/owner-config/` shows that an owner that may
+  order at any time always has a configuration that wins (`Orderable`), but no model checks an
+  owner that orders only through a leader. A removal of this rule needs that check first (a
+  liveness check of `owner-config/` with per-node stored configurations, beats and `Released`
+  refusals).
