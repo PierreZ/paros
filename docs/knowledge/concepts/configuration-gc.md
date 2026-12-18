@@ -241,7 +241,8 @@ A node that stopped at the release instead left every later campaign short of a 
 
 The departures from Matchmaker Paxos that this card touches are entries of
 [`paper-departures.md`](../../design/paper-departures.md): M1 (every matchmaker checks a removed
-acceptor), M2 (the records cross a handover as a meet) and M3 (a spare again).
+acceptor), M2 (the records cross a handover as a meet), M3 (a spare again) and M11 (a node replaces a
+configuration held dead for a retired node).
 
 ## 10. Pitfalls
 

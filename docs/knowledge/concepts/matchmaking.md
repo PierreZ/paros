@@ -155,7 +155,8 @@ Two facts paros asserts make this hold:
 The departures from Matchmaker Paxos that this card touches are entries of
 [`paper-departures.md`](../../design/paper-departures.md): M4 (a stored configuration that every GC
 floor passed is refused), M5 (configurations that only abandoned ballots registered are dropped),
-M6 (Phase 1 bypassing seals the old configurations) and M10 (answers come in pages).
+M6 (Phase 1 bypassing seals the old configurations), M10 (answers come in pages) and M11 (a node
+replaces a configuration held dead for a retired node).
 
 ## 10. Pitfalls
 

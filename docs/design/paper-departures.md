@@ -173,8 +173,7 @@ refusal counts as no answer), Phase 1 over every configuration of `H_b`, GC with
 leader informs that quorum, MMP §3.5 and §4.5, #1781 (GC scenario 3)), and a configuration chosen
 from outside (§4.2: the journal controller is the owner, `consensus-rules.md`, "The stored
 configuration"). A node also takes a configuration from a matchmaker's refusal: M4, and the
-`Retired` refusal of #1692 (no leader after a check of a named node), `store_replacing_retired` in
-`node/helpers.rs`. Region 2 uses scenario 3 too (M9). The departures:
+`Retired` refusal (M11). Region 2 uses scenario 3 too (M9). The departures:
 
 - **M1. A removed acceptor stops only after every matchmaker checks it.** MMP §3.4: once f + 1
   matchmakers answered `GarbageB⟨i⟩`, "those acceptors can be shut down" (§4.5: "Old configs shut
@@ -296,3 +295,23 @@ configuration"). A node also takes a configuration from a matchmaker's refusal: 
   same. Check: `specs/tla/abandoned-ballot/` (`page` passes, a long check that CI does not run;
   the controls `page_owners`, a page that misses an owner, and `page_newest`, a page that keeps
   only the newest record of a configuration, fail).
+- **M11. A node replaces a configuration that the matchmakers hold dead for a retired node.**
+  MMP §4.2: the owner chooses each configuration, and §3.2 has no retirement record. In paros a
+  matchmaker refuses a registration that names a node it holds retired (`MatchRefusal::Retired`,
+  M1). A node records which matchmaker refused for which node (`RetiredHeard`). Once those
+  matchmakers leave its stored configuration with no quorum, it stores the newest registration a
+  refusal names that no quorum refuses (`store_replacing_retired` in `node/helpers.rs`); a
+  `Released` refusal (M4) is not taken when the refusals heard leave it no quorum; a leader
+  refuses a move onto such a configuration, and a node refuses such an order
+  (`ReconfigureRefusal::Retired`). Why (#1692 (no leader after a check of a named node)): two
+  controllers race. One orders a reconfiguration that names a node, and only one matchmaker takes
+  it; the other asks the retirement check of that node, and the other matchmakers agree and hold
+  it retired. The paper's owner orders only through a leader in paros, and a node with a stale
+  belief takes that reconfiguration from a `Released` refusal, so with no node-side rule every
+  live node can campaign on a configuration that no matchmaker quorum takes, and no leader is
+  elected again. Check: `specs/tla/retire-takeover/` (`takeover_reach`, the control with no rule,
+  violates `Takeover`; `takeover_skip` passes the rule a membership probe carried before #1779
+  (remove the membership probe)). `specs/tla/owner-config/` shows that an owner that may order
+  at any time always has a configuration that wins (`Orderable`), but no model checks an owner
+  that orders only through a leader. Removing this rule needs that check first (a liveness check
+  of `owner-config/` with per-node stored configurations, beats and `Released` refusals).
