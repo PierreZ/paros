@@ -22,9 +22,10 @@ use crate::event::{AcceptorId, Event, Stamped};
 ///
 /// A node's faulty slots are the damaged votes and the faulty learned
 /// records of its last boot, less each slot it made a vote or a learned
-/// record durable at since (the repair writes the slot again). A node that lost its state (wiped, or damaged as a whole) holds
-/// none. The configuration in force is the one of the last report of a
-/// leader.
+/// record durable at since: either write clears the slot, whichever of the
+/// two was faulty (the repair writes the slot again). A node that lost its
+/// state (wiped, or damaged as a whole) holds none. The configuration in
+/// force is the one of the last report of a leader.
 #[must_use]
 pub fn reached(events: &[Stamped]) -> bool {
     let mut faulty: BTreeMap<AcceptorId, BTreeSet<u64>> = BTreeMap::new();

@@ -37,7 +37,8 @@
 //! identifier (`NodeRecord`). Every fault goes through the fault engine of
 //! moonpool: it refuses a damage where the copy may not be lost, and a
 //! crash that would stop the journal for good. A refused step ends the
-//! strike. So a strike stays inside what the journal can heal. A strike
+//! strike, and so does the end of the chaos: a strike makes no fault after
+//! the faults stop. So a strike stays inside what the journal can heal. A strike
 //! waits, a short time at most, for a moment when its case can land: a
 //! leader that writes through both followers, or one that holds a learned
 //! record.
@@ -259,11 +260,13 @@ async fn lagging_vote(ctx: &FaultContext, topology: &Topology) -> SimulationResu
         .into_iter()
         .filter(|entry| entry.0 == slot)
         .collect();
-    rot(ctx, topology, voter, &learned);
-    // The voter loads the faulty vote, then the leader goes down before
-    // the lagging node is back: the election of the voter and the lagging
-    // node meets a faulty vote above every clean one (CTRL case 3), and
-    // its repair probe waits for the leader.
+    if !learned.is_empty() && !rot(ctx, topology, voter, &learned) {
+        return Ok(true);
+    }
+    // The leader goes down before the lagging node is back, then the voter
+    // restarts and loads the faulty vote: the election of the voter and the
+    // lagging node meets a faulty vote above every clean one (CTRL case 3),
+    // and its repair probe waits for the leader.
     let long = ctx.random().random_range(2_000..15_000u64);
     if !crash_gated(ctx, topology, leading, long)? {
         return Ok(true);
@@ -307,8 +310,8 @@ fn newest_shared_vote(
         .map(|(slot, _)| *slot)
 }
 
-/// Crashes the process of `task` for `down` milliseconds, if it is up:
-/// whether the crash was scheduled.
+/// Crashes the process of `task` for `down` milliseconds, if it is up and
+/// the chaos runs: whether the crash was scheduled.
 fn crash_gated(
     ctx: &FaultContext,
     topology: &Topology,
@@ -316,7 +319,7 @@ fn crash_gated(
     down: u64,
 ) -> SimulationResult<bool> {
     let ip = &topology.processes[task.process];
-    if ctx.is_dead(ip) {
+    if ctx.is_dead(ip) || ctx.chaos_shutdown().is_cancelled() {
         return Ok(false);
     }
     ctx.crash_for(ip, Duration::from_millis(down))?;
@@ -368,7 +371,9 @@ async fn learned(
     ) {
         return Ok(true);
     }
-    let short = crash_short(ctx, topology, rotted.task, 20..200)?;
+    let Some(short) = crash_short(ctx, topology, rotted.task, 20..200)? else {
+        return Ok(true);
+    };
     let others: Vec<&Node<'_>> = nodes
         .iter()
         .filter(|node| node.task.process != rotted.task.process)
@@ -412,19 +417,21 @@ async fn helix(
             continue;
         }
         crashed.push(node.task.process);
-        let short = crash_short(ctx, topology, node.task, 20..200)?;
+        let Some(short) = crash_short(ctx, topology, node.task, 20..200)? else {
+            return Ok(());
+        };
         let gap = ctx.random().random_range(1..50u64);
         ctx.sleep(Duration::from_millis(short + gap)).await?;
     }
     Ok(())
 }
 
-/// Rots the entry of one of `entries` of `task`: whether the damage
-/// landed. The fault engine refuses it where this copy may not be lost,
+/// Rots the entry of one of `entries` of `task`, while the chaos runs:
+/// whether the damage landed. The fault engine refuses it where this copy may not be lost,
 /// and an error says that the record moved (a merge removed its file, or
 /// its bytes are past the durable end of the file).
 fn rot(ctx: &FaultContext, topology: &Topology, task: &Task, entries: &[Entry<'_>]) -> bool {
-    if entries.is_empty() {
+    if entries.is_empty() || ctx.chaos_shutdown().is_cancelled() {
         return false;
     }
     let (_, path, bytes) = entries[ctx.random().random_range(0..entries.len())];
@@ -436,26 +443,24 @@ fn rot(ctx: &FaultContext, topology: &Topology, task: &Task, entries: &[Entry<'_
 }
 
 /// Crashes the process of `task` for a time drawn in `down`, so that its
-/// nodes load their records again: the time, in milliseconds.
+/// nodes load their records again: the time in milliseconds, or `None`
+/// when the crash did not happen.
 fn crash_short(
     ctx: &FaultContext,
     topology: &Topology,
     task: &Task,
     down: Range<u64>,
-) -> SimulationResult<u64> {
+) -> SimulationResult<Option<u64>> {
     let short = ctx.random().random_range(down);
-    ctx.crash_for(
-        &topology.processes[task.process],
-        Duration::from_millis(short),
-    )?;
-    Ok(short)
+    Ok(crash_gated(ctx, topology, task, short)?.then_some(short))
 }
 
 /// Once the node that a crash of `short` milliseconds stopped is back,
 /// crashes for longer the process of the leader that the nodes reported
 /// last if it is among `others`, else of one of `others`: the election
-/// that follows needs the rotted node. The fault engine never lets both be
-/// down at once, so the second crash waits.
+/// that follows needs the rotted node. The fault engine refuses a crash
+/// that puts both down at once, so the second crash comes after the first
+/// node is back.
 async fn stop_long(
     ctx: &FaultContext,
     topology: &Topology,
@@ -474,7 +479,9 @@ async fn stop_long(
     let gap = ctx.random().random_range(1..20u64);
     ctx.sleep(Duration::from_millis(short + gap)).await?;
     let long = ctx.random().random_range(2_000..15_000u64);
-    ctx.crash_for(&ip, Duration::from_millis(long))?;
+    if !ctx.chaos_shutdown().is_cancelled() {
+        ctx.crash_for(&ip, Duration::from_millis(long))?;
+    }
     Ok(())
 }
 
