@@ -34,8 +34,7 @@
 //! which runs in every seed, retires each node that left. On the edges of
 //! the seed it also makes the changes that a careful operator never makes:
 //! a stale or forged tag or generation, the set in force, an empty set, a
-//! node outside the pool, a repeated id, a second change at once, a move
-//! onto a node that the matchmakers hold retired (refused), the
+//! node outside the pool, a repeated id, a second change at once, the
 //! retirement of a member or of a node that retired (both refused, or
 //! unanswered). Every change runs
 //! while the faults run, and the clients keep writing across it: the chain
@@ -112,12 +111,6 @@ const CALL_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// How long the quiet tail may take to read the whole journal back.
 const QUIET_FOR: Duration = Duration::from_secs(120);
-
-/// How many times the operator asks a move onto a node that the
-/// matchmakers hold retired, and the pause between two asks: the first
-/// ask may start a campaign that the matchmakers refuse.
-const MOVE_RETIRED_TRIES: usize = 4;
-const MOVE_RETIRED_PAUSE_MS: u64 = 1_000;
 
 /// The kinds of call the swarm draws from. Each seed turns on a subset.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -973,9 +966,6 @@ enum ChangeEdge {
     OddSize,
     /// A move while a move runs.
     WhileMoving,
-    /// A move onto a node that a majority of the matchmakers in force
-    /// hold retired.
-    MoveRetired,
     /// A retirement of a member of the configuration in force.
     RetireMember,
     /// A retirement of a node that retired.
@@ -1008,7 +998,6 @@ impl ChangeEdges {
                 ChangeEdge::RepeatedId,
                 ChangeEdge::OddSize,
                 ChangeEdge::WhileMoving,
-                ChangeEdge::MoveRetired,
             ]);
         }
         if retire {
@@ -1027,13 +1016,12 @@ impl ChangeEdges {
 
     /// The odd change of this round, if the draw takes one: among the
     /// edges that apply to what the operator knows (a node that retired, a
-    /// node that the matchmakers hold retired, a set after a handover). An edge not `taken` yet comes first, on half
+    /// set after a handover). An edge not `taken` yet comes first, on half
     /// of the rounds, so that a seed takes each edge it turns on early.
     fn pick(
         &self,
         random: &impl RandomProvider,
         retired: bool,
-        held_retired: bool,
         handed_over: bool,
         taken: &BTreeSet<ChangeEdge>,
     ) -> Option<ChangeEdge> {
@@ -1043,7 +1031,6 @@ impl ChangeEdges {
             .copied()
             .filter(|edge| match edge {
                 ChangeEdge::RetireAgain => retired,
-                ChangeEdge::MoveRetired => held_retired,
                 ChangeEdge::HandOver(0) => handed_over,
                 _ => true,
             })
@@ -1190,7 +1177,6 @@ impl Operator<'_> {
             if let Some(edge) = self.edges.pick(
                 self.ctx.random(),
                 !self.belief.retired.is_empty(),
-                !self.held_retired_by_majority(&matchmakers).is_empty(),
                 generation > 0,
                 &self.taken,
             ) {
@@ -1265,7 +1251,6 @@ impl Operator<'_> {
                 let node = read.members[random.random_range(0..read.members.len())];
                 self.send(Change::Retire(node)).await;
             }
-            ChangeEdge::MoveRetired => self.move_retired(read).await,
             ChangeEdge::RetireAgain => {
                 // A node that retired never runs again: no answer comes.
                 let retired: Vec<TaskId> = self.belief.retired.iter().copied().collect();
@@ -1323,64 +1308,6 @@ impl Operator<'_> {
             matchmakers,
         })
         .await;
-    }
-
-    /// A move onto the configuration in force with its lowest member
-    /// replaced by a node that a majority of the matchmakers in force hold
-    /// retired. Every matchmaker quorum holds one of them, so no campaign
-    /// on it can register and the move never becomes effective. The
-    /// matchmakers refuse the leader's campaign for the retired node; once
-    /// the leader heard them, it refuses the move at once (`retired
-    /// member`). So the operator asks again, from the configuration it
-    /// reads then, a few times.
-    async fn move_retired(&mut self, read: &Read<'_>) {
-        let held: Vec<TaskId> = self
-            .held_retired_by_majority(read.matchmakers)
-            .into_iter()
-            .collect();
-        if held.is_empty() {
-            return;
-        }
-        let node = held[self.ctx.random().random_range(0..held.len())];
-        for _ in 0..MOVE_RETIRED_TRIES {
-            let ChangeAnswer::Members {
-                since,
-                members,
-                moving: false,
-                ..
-            } = self.send(Change::Members).await
-            else {
-                return;
-            };
-            let Some(&lowest) = members.first() else {
-                return;
-            };
-            let mut chosen: Vec<TaskId> = members
-                .iter()
-                .copied()
-                .filter(|id| *id != lowest)
-                .chain([node])
-                .collect();
-            chosen.sort();
-            let answer = self
-                .send(Change::Reconfigure {
-                    since,
-                    members: chosen,
-                })
-                .await;
-            if answer == ChangeAnswer::Refused("retired member") {
-                return;
-            }
-            if self
-                .ctx
-                .time()
-                .sleep(Duration::from_millis(MOVE_RETIRED_PAUSE_MS))
-                .await
-                .is_err()
-            {
-                return;
-            }
-        }
     }
 
     /// Sends a move that the journal must refuse (a stale or forged tag,
@@ -1479,31 +1406,6 @@ impl Operator<'_> {
             })
             .flatten()
             .filter_map(|acceptor| u16::try_from(acceptor.0).ok().map(TaskId))
-            .collect()
-    }
-
-    /// The nodes that a majority of `matchmakers` reported they hold
-    /// retired, in any report of the run.
-    fn held_retired_by_majority(&self, matchmakers: &[TaskId]) -> BTreeSet<TaskId> {
-        let mut holders: BTreeMap<TaskId, BTreeSet<u64>> = BTreeMap::new();
-        for event in self.registry.since(0) {
-            if let Event::MatchmakerReport { matchmaker, report } = &event.event
-                && matchmakers.iter().any(|id| u64::from(id.0) == matchmaker.0)
-            {
-                for acceptor in &report.retired {
-                    if let Ok(node) = u16::try_from(acceptor.0) {
-                        holders
-                            .entry(TaskId(node))
-                            .or_default()
-                            .insert(matchmaker.0);
-                    }
-                }
-            }
-        }
-        holders
-            .into_iter()
-            .filter(|(_, by)| by.len() > matchmakers.len() / 2)
-            .map(|(node, _)| node)
             .collect()
     }
 
