@@ -46,7 +46,7 @@
 //!   that deposed it. So each call of the nodes shard carries a ballot
 //!   that won its Phase 1 (the one its node leads at, also for the call of
 //!   a move: never the fresh round of a campaign), and a call of a ballot
-//!   below the highest one that declared is dropped ([`admit_leader`]). A
+//!   below the highest one that declared is dropped (`admit_leader`). A
 //!   leader that won a Phase 1 after another one did has the higher ballot
 //!   (each matchmaker answers ballots in order and refuses a lower one
 //!   after a higher one), and its view holds every configuration in force,
@@ -380,7 +380,7 @@ pub(crate) fn matchmaker_hosts(
 /// first matchmaker set. `host` names the process of an address, as
 /// [`crate::ports::Network::host`] does. A program calls it once, before it
 /// starts a task: a later call could replace the declaration of a leader.
-/// It also clears the fence of the leaders of the journal ([`Fence`]), so
+/// It also clears the fence of the leaders of the journal (`Fence`), so
 /// that a run does not keep the ballots of the run before it.
 pub fn declare_first(config: &JournalConfig, host: impl Fn(&Address) -> String) {
     if moonpool_buggify::shard::is_active() {
