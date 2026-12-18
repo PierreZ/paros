@@ -199,7 +199,8 @@ and does not read the segment table at a matchmaker quorum on each read (decided
 
 - The departures from SRSM are in [`paper-departures.md`](../../design/paper-departures.md):
   the read basis, its fence and the seal (D5), and a vote watermark that counts faulty votes and
-  the floor (D6). A node answers a `Read` through its own replica, as a replica does.
+  the floor (D6). A node that answers a `Read` is no departure: it answers through the replica
+  that runs beside its acceptor, which is a replica of §3.4.
 - An undecided slot under the watermark makes the replica wait until it is decided or gap-filled
   (the `quorum_read.rs` module doc). This is PQR's **rinse** [PQR §4]: the client waits until the
   highest accepted slot is executed, and one node is enough to ask, because "the command executes

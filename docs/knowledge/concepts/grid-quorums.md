@@ -31,7 +31,7 @@ a quorum system where **position**, not count, decides membership in a quorum ([
 
 The layout is a pure function of the configuration, so every node derives the same grid. The
 core has no RNG, so a slot's column is a function of the slot and the leader's round, not a draw
-(the `column_of` doc; frankenpaxos moves a round-robin counter on each `Phase2a`). A new round
+(the `column_of` doc; frankenpaxos counts the proxy round robin and draws the column at random). A new round
 gives the slot the next pair of proxy and column, so a slot meets every column in `p * cols`
 rounds (`specs/tla/grid-recover/`).
 
@@ -156,8 +156,7 @@ stops at its first fault, and an `n × 1` grid is a write-all.
 
 **Divergences from the sources:**
 
-- The column of a round follows the slot and the round, not a random draw or frankenpaxos's
-  counter: D1 of [`paper-departures.md`](../../design/paper-departures.md). A replica below the
+- The column of a round follows the slot and the round, not a random draw: D1 of [`paper-departures.md`](../../design/paper-departures.md). A replica below the
   leader's chosen watermark learns from a peer: D2.
 - [WPaxos §3.1] builds its grid on zones. paros's grid is positional over sorted ids and cannot
   express zone survival. The core has no zones now (removed on 2026-12-02,

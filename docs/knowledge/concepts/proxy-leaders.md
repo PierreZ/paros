@@ -149,7 +149,7 @@ quorum chose (controls `code_belief` in `proxy-leader/` and `proxy_belief` in `s
 | The proxy for a slot | `paros-consensus/src/membership/ids.rs`: `ProxyId`, `ProxyId::of` |
 | The walk | `consensus-sim`: the flavor `proxy-leaders`, the oracles `ONE_VALUE` and `COMMIT_BACKED`, the trace check `specs/tla/node/ProxyLeaderTrace.tla` |
 | The TLA+ model | `specs/tla/proxy-leader/` (#1188 (rework 2.9), #1788): a `Commit` only on a Phase-2 quorum of the configuration that the delegation carried |
-| The driver | `paros-roles/src/proxy_leader.rs`: `run_proxy`; a machine runs the proxy of each `Role::ProxyLeader` booking the registry holds for it (PR #775 (machine proxy leaders), #765) |
+| The driver | `paros-roles/src/proxy_leader.rs` at the tag `v0.2.0-alpha.1`: `run_proxy`; a machine runs the proxy of each `Role::ProxyLeader` booking the registry holds for it (PR #775 (machine proxy leaders), #765) |
 
 **Judges today:**
 
@@ -169,8 +169,9 @@ quorum chose (controls `code_belief` in `proxy-leader/` and `proxy_belief` in `s
 **Divergences from the sources:**
 
 - The departures from SRSM are in [`paper-departures.md`](../../design/paper-departures.md):
-  the proxy of a round follows the slot and the round (D1), a proxy forgets rounds (D3), and a
-  delegation carries its configuration (D4).
+  the proxy of a round follows the slot and the round, and the driver may name another (D1), a
+  proxy forgets rounds (D3), a delegation carries its configuration (D4), and some rounds run
+  on the leader (D10).
 - frankenpaxos's proxy sends to a thrifty `f + 1` subset. paros's proxy addresses the whole
   column or membership.
 - On plain Multi-Paxos the proxy count is zero, and the wire carries exactly the plain
