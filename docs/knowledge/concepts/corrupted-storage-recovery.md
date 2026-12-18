@@ -178,8 +178,8 @@ for every other slot.
 - `ONE_VALUE` judges each step; `Mutant::HideFaulty` (a `Promise` that drops its faulty records)
   is refused by the trace check (`specs/tla/node/FaultsTrace.tla`).
 - The models: the faulty entries of CTRL and the repair probe in `specs/tla/truncation/`, CTRL on
-  a grid in `specs/tla/ctrl-grid/`, and the copies of a sealed segment in
-  [`specs/tla/ctrl-segments/` at 1c225fd](https://github.com/PierreZ/paros/tree/1c225fd1f3b5ac57846a92bba8f8a375225fb071/specs/tla/ctrl-segments).
+  a grid in `specs/tla/ctrl-grid/`. Journal segments left `paros-consensus`; their copies were
+  checked in [`specs/tla/ctrl-segments/` at 1c225fd](https://github.com/PierreZ/paros/tree/1c225fd1f3b5ac57846a92bba8f8a375225fb071/specs/tla/ctrl-segments).
 
 **Divergences from the sources:**
 
@@ -188,12 +188,7 @@ for every other slot.
 - [PAR §4]'s LogCabin adds a recovery RPC (ZooKeeper modifies Phase 1). In paros the `Promise` is the recovery query, and
   the repair rides the existing `Accept`, `Commit` and catch-up paths.
 - A slot is decided over **every** prior configuration of a matchmaker deployment, not one
-  majority.
-- The seal end of a journal segment counts a faulty report as a vote: the end is one above the
-  highest slot where the sealing leader's Phase 1 saw any vote in the old grid, faulty votes too
-  (#1313 (the seal end against a CTRL faulty record), [`specs/tla/seal-ctrl/` at 1c225fd](https://github.com/PierreZ/paros/tree/1c225fd1f3b5ac57846a92bba8f8a375225fb071/specs/tla/seal-ctrl)). A later Phase 1
-  reads every slot of the old grid until it retires, so the tri-state tally then still sees the
-  slot.
+  majority: entry D13 of [`paper-departures.md`](../../design/paper-departures.md).
 - Snapshot recovery ([PAR §3.5]) does not apply: paros runs no application and takes no snapshot
   (#186).
 

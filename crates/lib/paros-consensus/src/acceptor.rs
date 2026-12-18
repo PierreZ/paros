@@ -99,8 +99,8 @@ pub struct Acceptor<V> {
     /// the durable safety hinge.
     promised: Ballot,
     /// The working per-slot accepted log (rebuilt from durable storage on
-    /// boot): the highest-ballot record per slot, or the chosen value once
-    /// learned — retained above the compaction floor.
+    /// boot): the highest-ballot record per slot, retained above the
+    /// compaction floor. A learn never writes here (the module doc).
     records: RetainedWindow<Slot, (Ballot, V)>,
     /// Slots this acceptor accepted but can no longer read, at the ballot
     /// the lost record carried — the tri-state's `faulty` answer. Retained

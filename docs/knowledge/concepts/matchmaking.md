@@ -126,13 +126,13 @@ Two facts paros asserts make this hold:
   `MatchmakerGridTrace.tla` (`specs/tla/node/`).
 - `consensus-sim`'s flavor `Flavor::matchmakers`; `ONE_VALUE` binds each ballot to the
   configuration the matchmakers registered for it (`oracle/ledger.rs`, `Ledger`).
-- The many core probes of `node/matchmaking.rs` and `matchmaker.rs`, all reached in CI.
+- The many core probes of `node/matchmaking.rs` and `matchmaker.rs`, all reached in CI, among
+  them "phase1: a candidate drops a configuration only abandoned ballots registered" (M5),
+  "matchmaker: a belief bound below the gc floor is refused" and "matchmaking: a released belief
+  stores the configuration a matchmaker keeps" (M4).
 
 **Divergences from the sources:**
 
-- [MMP §3.6] "Phase 1 bypassing": a leader that moves to the next step of its ballot runs no
-  Phase 1 on the new configuration, but it seals each old configuration with a fence `Prepare`
-  and holds its decisions until the seal holds, for the quorum reads (reconfiguration card).
 - **A node never takes a configuration that the matchmakers refuse for a retired node** (#1692
   (no leader after a check of a named node)). [MMP §3.2] has no retirement record, so a
   proposer takes the configuration it chose. In paros a matchmaker that holds a node retired
@@ -149,46 +149,13 @@ Two facts paros asserts make this hold:
   is one registry, and no matchmaking message names a journal. A host that serves many journals
   runs one `Matchmaker` for each and routes by key, above the core. The paper has one
   replicated state machine, so this is the paper's shape.
-- **An abandoned registration needs no Phase-1 quorum** (decided on 2026-11-14, PR #1064
-  (gone-node gap)). [MMP §3.2] asks a Phase-1 quorum of every configuration in `H_b`. paros
-  drops a configuration from `H_b` when every registration that names it lies strictly between
-  the GC watermark and `b`, and the owner of each such ballot `j` promised `b` with an **owner
-  testimony** (`Promise::won`) below `j`: the owner never won Phase 1 at `j`, so it sent no
-  `Accept` there, and, having promised `b`, it never will (a node wins only at its own
-  promise). Such a ballot holds no vote, so the configuration has nothing Phase 1 must find. A
-  campaign that sent its `Prepare`s and lost counts too: a node that restarts with a stale
-  stored configuration whose members are gone registers it and loses, and a later candidate
-  skips it (journal-sim `wipe` 13968478716021152790, 2026-12-15). The candidate asks each
-  such owner for a promise, a member of `H_b` or not: an owner outside every configuration of
-  `H_b` testifies only when it is asked (journal-sim `tornwrite` 18125312873573529517). This is the idea of
-  Vertical Paxos II (a ballot that never became active does not count) without a master. It
-  closes the liveness gap where a stale belief of a live node names a configuration that lost
-  its Phase-1 quorum to crashes. The testimony is durable (`WriteOp::Phase2Opened`, written in
-  the batch of the win, before its first `Accept`), so a restart never lowers it. The model is
-  `specs/tla/abandoned-ballot` (`Skip = "phase2"`), and the node model's `Gone = "won"`. Sim gate:
-  `"phase1: a candidate drops a configuration only abandoned ballots registered"`. The
-  candidate must hear every owner, so a history page keeps each owner's lowest registration of
-  each configuration (`history_page` in `matchmaker.rs`; the checks `page`, `page_owners` and
-  `page_newest` of the model); the trace checks of consensus-sim judge each skip of a walk
-  against the node model.
-- **A belief that every GC floor passed is refused** (Pierre, 2026-12-15; a departure from
-  [MMP §3.2], which registers any ballot above the watermark). A node campaigns with the
-  configuration it stores [MMP §4.2]; a configuration it heard is bound to the ballot of the
-  leadership that ran it, and an owner's order is bound to none (`Bound` in
-  `contract/write.rs`). A matchmaker refuses a belief bound below its GC floor whose
-  configuration it keeps no registration of (`MatchRefusal::Released`), and names the newest
-  registration it keeps; the node stores that configuration for its next campaign. The GC of
-  [MMP §3.4] lets the acceptors below the floor shut down, and a fault may take them, so a
-  registration of their configuration above the floor would put a configuration with no live
-  quorum in every later `H_b`. The model is `specs/tla/owner-config` (`Stale = "refuse"`, control
-  `stale_none`). Sim gate: `"matchmaker: a belief bound below the gc floor is refused"` and
-  `"matchmaking: a released belief stores the configuration a matchmaker keeps"`.
 - **Plain Multi-Paxos never matchmakes.** A deployment with no matchmakers goes from the ballot
   bump straight to `Prepare`; `H_b` is implicitly `{C}` (the `node/matchmaking.rs` module doc).
 
 The departures from Matchmaker Paxos that this card touches are entries of
 [`paper-departures.md`](../../design/paper-departures.md): M4 (a stored configuration that every GC
-floor passed is refused) and M5 (configurations that only abandoned ballots registered are dropped).
+floor passed is refused), M5 (configurations that only abandoned ballots registered are dropped),
+M6 (Phase 1 bypassing seals the old configurations) and M10 (answers come in pages).
 
 ## 10. Pitfalls
 

@@ -288,16 +288,15 @@ impl ColocatedNode {
     /// Condition 5 closes the retirement window (#165). Conditions 2 and 4
     /// are both read off what this node *heard*, and a node can be a member
     /// of `C_w` without having heard it: a spare pulled in by a
-    /// reconfiguration whose `Prepare` and beats never reached it, or a
-    /// member that rebooted to its bootstrap belief (`acceptors` and
-    /// `last_member_ballot` are volatile). Its belief then does not name it
-    /// and its fence sits below the watermark, so without condition 5 it
+    /// reconfiguration whose `Prepare` and beats never reached it. Its
+    /// belief then does not name it and its fence sits below the watermark,
+    /// so without condition 5 it
     /// honored a `Retire` aimed at a current member — the coverage-guided
     /// sweep's recipe `11365151955225522550 [(4114, 1006316943509197070)]`
     /// on `ee9d078` shut down node 5 of `C_9` with its promise at round 3
     /// ("gc: a node retires only after an effective floor named it
-    /// retirable"). A durable fence would close only the reboot half: a node
-    /// cannot make durable what it never heard. Freshness closes both.
+    /// retirable"). A durable fence does not close it: a node cannot make
+    /// durable what it never heard. Freshness does.
     ///
     /// The leg is an equality, not `>=`. A belief bound *above* `w` means the
     /// node heard a later configuration, which may drop it, while `C_w`,
@@ -310,23 +309,25 @@ impl ColocatedNode {
     /// beats, so it stays `stale` until a later leadership reaches it. That
     /// costs the operator a retirement, never safety.
     ///
-    /// Condition 2 alone is a *belief* — `acceptors` is volatile and a
-    /// rebooted node regresses to its bootstrap configuration — so a node
-    /// that answered `Retire` on it could be shut down while a configuration
-    /// it is still needed for is alive. The watermark is the evidence that
-    /// turns the belief into a fact, and the operator can only obtain it from
+    /// Condition 2 alone is a *belief*: a node can miss a configuration that
+    /// names it, so a node that answered `Retire` on it could be shut down
+    /// while a configuration it is still needed for is alive. The watermark
+    /// is the evidence that turns the belief into a fact, and the operator
+    /// can only obtain it from
     /// a leader whose GC actually reached a matchmaker quorum
     /// (`InspectReply::gc_watermark`, populated by
     /// [`ColocatedNode::gc_effective`]).
     ///
-    /// What the evidence cannot say is the **operator's half** of the
-    /// contract (#198): the watermark proves every configuration *below* it
-    /// forgotten, never that no configuration registered *above* it names
-    /// the node — a reconfiguration re-adding it may already be registered
-    /// and still on its way here, and nothing this node holds can see it.
-    /// The operator retires only a node no reconfiguration it asked for
-    /// above the watermark names. A node retired past that is a member lost
-    /// for good in the configuration that re-added it: a majority may absorb it, a grid's column never decides again.
+    /// The watermark proves every configuration *below* it forgotten, never
+    /// that no configuration registered *above* it names the node (#198): a
+    /// reconfiguration that re-adds it may already be registered and still on
+    /// its way here, and nothing this node holds can see it. Leg 6 gives that
+    /// fact: every matchmaker agreed that no registration at or above the
+    /// floor names the node, and refuses every later one that does. The
+    /// **operator's half** of the contract stays: an operator asks no check
+    /// of a node that its own reconfiguration above the floor names, since a
+    /// check that agrees makes the matchmakers refuse that reconfiguration
+    /// (rule 6 of `paros-controller` keeps it).
     ///
     /// # Panics
     ///

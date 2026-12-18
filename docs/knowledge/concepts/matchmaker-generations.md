@@ -133,8 +133,7 @@ generations in one quorum.
 | The reconfigurer | `paros-consensus/src/matchmaker/reconfigurer.rs`: `MatchmakerReconfigurer`, `ReconfigurerPhase`, `start`, `abandon`, `ReconfigurerStep::Closed` |
 | The decree | `paros-consensus/src/decree.rs`: `Decree<Id, V>` |
 | The model checker | `paros-consensus/src/models/handover.rs` |
-| The driver | `paros-roles/src/node/operator.rs`: `reconfigure_matchmakers`; `paros-roles/src/node/shared.rs` (the stall budget) |
-| Who asks in a cell | `paros-coordinator/src/tenant/sets.rs`: places each tenant's set and moves it off a draining machine (#501) |
+| The owner | `paros-journal/src/task/controller/handover.rs`: the journal controller runs each handover; `paros-controller` rules M1 to M3 decide when |
 
 **Judges today:**
 
@@ -151,23 +150,14 @@ generations in one quorum.
 
 **Divergences from the sources:**
 
-- [MMP §5] persists the successor in a name service such as DNS. paros keeps the link at the
-  frozen matchmakers, and a node learns a set only from its matchmaker pool.
-- The handover's decree is also what `cell init` uses to choose its plan (#277).
-- [MMP §5] does not say how a reconfigurer that restarts picks its next ballot. paros puts a new
-  run id in each ballot, and keeps nothing on disk (#1229, #1766).
 - [MMP §5] lets a new node learn the current set from the name service. In paros every
   incarnation of a journal starts at its bootstrap set and walks the successor links forward.
-- [MMP §5] has the proposer that chose `M_new` drive the handover. paros has one owner, the
-  journal controller (the `Reconfigurer` role of frankenpaxos); an owner finishes a stalled one
-  toward its own target.
-- frankenpaxos writes the bootstrap to every new member before the decree. paros closes the
-  first write at a majority (`specs/tla/handover/`, `live_every`: with the write to every
-  member, a stopped set whose target lost a member never finishes).
 
 The departures from Matchmaker Paxos that this card touches are entries of
 [`paper-departures.md`](../../design/paper-departures.md): M2 (retirement records cross a handover
-as a meet) and M7 (one owner, a first write at a majority).
+as a meet) and M7 (one owner runs each handover, with a run id in its decree ballots; the first
+write closes at a majority; the frozen matchmakers keep the link to the successor, and no name
+service keeps it).
 
 ## 10. Pitfalls
 

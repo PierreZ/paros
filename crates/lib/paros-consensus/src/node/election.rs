@@ -464,8 +464,9 @@ impl ColocatedNode {
 
     /// Keep a paging campaign's promisers quiet (#428 (paging livelock)): on
     /// every tick a candidate still pages a `Promise` suffix, re-send the
-    /// campaign's own `Prepare` (same ballot, same first slot, same `C_b`)
-    /// to every peer that already answered completely. That is the leader's
+    /// campaign's own `Prepare` (same ballot, same `C_b`, from
+    /// `Election::keep_alive_from`) to every peer that already answered
+    /// completely. That is the leader's
     /// beat cadence ([`super::HEARTBEAT_TICKS`]).
     ///
     /// A promiser resets its election clock only when a `Prepare` reaches
