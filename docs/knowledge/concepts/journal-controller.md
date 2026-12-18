@@ -118,10 +118,9 @@ orders the replacement.
   once its move starts, so a leader that restarts in the middle of the move campaigns with it. A
   refused move stores nothing. The controller keeps nothing on disk and derives each order from
   its view again, so it orders again while its rules still want the move.
-- A leader moves to a `Configure` only when a recent proof of its leadership is a Phase-1 seal of
-  each configuration in force (`ReconfigureRefusal::Unproven`). The proof is the acks of the open
-  `CheckQuorum` window, the acks of the last window that closed, or the promises of the election
-  it won. The caller asks again after the next window.
+- A leader moves to a `Configure` as MMP §4.3 gives it, with no proof of its leadership; a move
+  that stalls ends the leadership at the move timer (M8 of
+  [`paper-departures.md`](../../design/paper-departures.md)).
 - After a `Retire` order, the matchmakers check the node's registrations. Once the mark is
   checked, rule 6 gives no more orders for that node, and the node's own `may_retire` decides,
   at its driver.
@@ -181,16 +180,13 @@ judges:
   `MatchmakerFeedback`. `ColocatedNode`, `ProxyLeader` and `Matchmaker` each have
   `feedback(&self)`.
 - `proposer/authority.rs`: `Authority::missed`, the windows in a row that each member missed.
-- `node/reconfigure.rs`: `ReconfigureRefusal::Unproven`.
 - Judges: the table tests of `rules.rs`; the reach points `CONTROL_RETIRE` and
   `CONTROL_RECONFIGURE` of the walk (an order of rule 6 and of rule 14); the `healing` flavor of `consensus-sim` (`cluster/control.rs`), where a
   member stops for good when the faults stop and two controllers (one with a view 8 rounds late)
   heal the journal; the oracles `HEALED` and `NO_FALSE_SILENCE` (`oracle/healed.rs`) with the
   mutants `DropOrders`, `DropRetires` and `LateView`; the trace check of the walk against
   `node/MatchmakerTrace`.
-- Departures from the sources: none added by the controller. The `Unproven` refusal is a
-  liveness guard on `reconfigure` that the paper does not have: it refuses, and it never changes
-  what is chosen. The sixth leg of `may_retire` is an older paros rule (§6). The thresholds `max_age` and
+- Departures from the sources: none added by the controller. The sixth leg of `may_retire` is an older paros rule (§6). The thresholds `max_age` and
   `silent_windows` have no source and no default in the core: the walk heals with every value it
   tried.
 
@@ -203,9 +199,9 @@ owns each matchmaker handover).
 - **A leader that is not the leader any more.** An order for an old leadership could replace a
   member of a configuration that a newer leader already changed. The order carries the leader,
   its ballot and `since`, and the driver drops it on a mismatch.
-- **A stale proof of leadership** (PR #1575 (proven leadership)). A leader that lost its quorum
-  can still believe it leads for one window. `Unproven` refuses its reconfiguration unless the
-  members that acked are a Phase-1 seal of each configuration in force.
+- **A stale view of the leadership** (PR #1575 (proven leadership)). A leader that lost its quorum
+  can still believe it leads for one window. The controller orders a move only on fresh feedback
+  of a Phase-1 quorum of the configuration in force, and of the target.
 - **A round open at a chosen slot** (PR #1575 (proven leadership)). The coverage gate found a leader that kept a round
   open at a slot that it learned chosen at an older ballot, and so never settled. A learn now
   closes the round open at its slot (`close_chosen_round`, `node/learn.rs`).

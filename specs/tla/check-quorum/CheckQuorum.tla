@@ -4,8 +4,8 @@
 (* (#1136 (rework 6.7)).                                                   *)
 (*                                                                         *)
 (* Code read:                                                              *)
-(*   proposer/authority.rs  open, renew, credit, tick, close, prove,       *)
-(*                          proven, missed, holds                          *)
+(*   proposer/authority.rs  open, renew, credit, tick, close, missed,      *)
+(*                          holds                                          *)
 (*   node/authority.rs      tick_check_quorum (the window is the leader's  *)
 (*                          own election timeout; an empty window resigns) *)
 (*   node/replication.rs    on_heartbeat (a beat at or above the promise   *)
@@ -15,8 +15,6 @@
 (*   node/acceptor.rs       on_prepare (any higher Prepare is promised:    *)
 (*                          no leader stickiness; it closes a live         *)
 (*                          leadership and resets the election clock)      *)
-(*   node/reconfigure.rs    leadership_proven (Unproven refusal): the open *)
-(*                          window or the last proof is a Phase-1 quorum   *)
 (*                                                                         *)
 (* What is left out: Phase 2, the log, configurations other than one       *)
 (* majority of Nodes (so a Phase-2 quorum, a Phase-1 quorum and a seal are *)
@@ -38,7 +36,7 @@
 (*   Resign  "empty":  a window that closes without a quorum resigns.      *)
 (*           "never":  it never resigns (control: breaks StaleBound).      *)
 (*   Window  "timeout": the window is the leader's election timeout.       *)
-(*           "double":  it is twice that (control: breaks ProofFresh).     *)
+(*           "double":  it is twice that (control: breaks StaleBound).     *)
 (***************************************************************************)
 EXTENDS Naturals, FiniteSets
 
@@ -71,7 +69,9 @@ VARIABLES
   acked,      \* Authority.quorum_acked_by
   wElapsed,   \* Authority.quorum_elapsed
   missed,     \* Authority.missed: member -> windows missed in a row
-  proven,     \* Authority.proven: a set, or {} for None
+  proven,     \* the acks of the last window that closed, or the promises
+              \* that won ({} for none): a history variable for MissedSound
+              \* (the code asserts it in `Authority::close`)
   ackAge,     \* ghost: ticks of leader n since its last ack from m at its ballot
   msgs,       \* the wire: a set, so two equal messages in flight are one
   ticked      \* Sync only: the nodes that ticked in this global tick
@@ -316,27 +316,16 @@ Bound == 2 * Max(Timeouts) - 1
 \* windows of its last quorum of acks.
 StaleBound == \A n \in Nodes : role[n] = "L" => QuorumFresh(n, Bound)
 
-\* (2) The proof that `reconfigure` reads (the last proof, `proven`) is at
-\* most two windows old on the leader's own clock.
-ProofFresh == \A n \in Nodes :
-  (role[n] = "L" /\ proven[n] # {}) => \A m \in proven[n] : ackAge[n][m] <= Bound
-
-\* (3) What the doc of `Authority::holds` says the proof means: each acceptor
-\* of the proof still holds no promise above the leader's ballot. Expected
-\* to FAIL: an ack proves the promise at the time it was sent.
-ProofCurrent == \A n \in Nodes :
-  (role[n] = "L" /\ proven[n] # {}) => \A m \in proven[n] : promised[m] <= bal[n]
-
-\* (4) At most one leader at a time. Expected to FAIL: CheckQuorum is no
+\* (2) At most one leader at a time. Expected to FAIL: CheckQuorum is no
 \* lease, and an acceptor promises a higher Prepare while it hears a leader.
 OneLeader == Cardinality({n \in Nodes : role[n] = "L"}) <= 1
 
-\* (5) A member that the leader counts as missed did not ack the window that
+\* (3) A member that the leader counts as missed did not ack the window that
 \* closed (the assertion of Authority::close), seen from the open window.
 MissedSound == \A n \in Nodes : role[n] = "L" =>
   \A m \in Nodes : missed[n][m] > 0 => m \notin proven[n]
 
-\* (6) Reach: with no loss and no crash, a member that answers every beat it
+\* (4) Reach: with no loss and no crash, a member that answers every beat it
 \* gets is still counted as missed (a late ack). FAIL = reached.
 NoFalseMiss == \A n, m \in Nodes : missed[n][m] = 0
 

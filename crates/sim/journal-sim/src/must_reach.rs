@@ -316,10 +316,6 @@ pub const MUST_REACH: &[Must] = &[
         "a member does not retire",
     ),
     mark(
-        "paros-journal: a node refuses a change: unproven",
-        "a leader that has not proven its leadership starts no move",
-    ),
-    mark(
         "paros-journal: a node answers a retire waits: leader",
         "a leader does not retire",
     ),

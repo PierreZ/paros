@@ -6,7 +6,8 @@
 #
 # `KeepsWriting`: the journal chooses slots for ever, whatever reconfiguration
 # the operator asks (#1665 (model the reconfigure guards)).
-# The code, with a whole column of the grid down, and within the fault bound.
+# Both guards (the code before), with a whole column of the grid down, and
+# within the fault bound.
 code         pass       ci
 code_f       pass       ci
 # Settled is not needed for liveness, with one reconfiguration: a
@@ -16,7 +17,7 @@ code_f       pass       ci
 # not, and checks `Agreement` (`mm.cfg` and the other matchmaker checks).
 no_settled   pass       ci
 # Proven is not needed within the fault bound of the paper, and the paper's
-# rule (neither guard) keeps writing there.
+# rule (neither guard, the code now) keeps writing there.
 no_proven_f  pass       ci
 paper        pass       ci
 # Proven is needed once a whole column is down: Phase 2 still runs on the

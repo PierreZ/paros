@@ -6,7 +6,7 @@
 #
 # The rule of the code: the window is the election timeout of the leader,
 # and a window that closes with no Phase-2 quorum of acks resigns.
-# `StaleBound`, `ProofFresh` and `MissedSound` hold. One node campaigns;
+# `StaleBound` and `MissedSound` hold. One node campaigns;
 # the two others answer.
 safety           pass       ci
 # The same with two timeouts to draw from, and with every node a candidate
@@ -14,16 +14,15 @@ safety           pass       ci
 safety_wide      pass       long  30
 safety_all       pass       long  30
 # The controls. An empty window that never resigns keeps a cut-off leader
-# (`StaleBound`), and counts a miss for a member of the last proof
-# (`MissedSound`).
-# A window of two timeouts keeps a proof older than the bound.
+# (`StaleBound`), and counts a miss for a member of the last window that
+# closed (`MissedSound`).
+# A window of two timeouts keeps a cut-off leader past the bound.
 never            violation  ci
 never_missed     violation  ci
 double           violation  ci
-# What CheckQuorum does not give (reach checks): the proof is no lease, and
+# What CheckQuorum does not give (reach checks): it is no lease, and
 # there can be two leaders at one time, with perfect clocks too. A member
 # that answers every beat can still be counted as missed.
-proof_current    violation  ci
 one_leader       violation  ci
 one_leader_sync  violation  ci
 false_miss       violation  ci

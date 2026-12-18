@@ -264,9 +264,8 @@ pub enum ChangeRefusal {
     UnknownMember,
     /// The matchmakers hold a node of the new configuration retired.
     Retired,
-    /// Nothing proves that the configuration in force still answers the
-    /// leader, or the controller has no fresh feedback that shows the
-    /// matchmaker set in force: ask again after a beat.
+    /// The controller has no fresh feedback that shows the matchmaker set
+    /// in force: ask again after a beat.
     Unproven,
     /// The round space is exhausted.
     RoundExhausted,

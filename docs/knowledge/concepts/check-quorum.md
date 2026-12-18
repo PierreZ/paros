@@ -104,10 +104,9 @@ the range `Nack`s instead of under-reporting). The GC campaign and the read basi
 fence.
 
 `specs/tla/check-quorum/` checks the window with TLC: a leader that is cut off from every
-quorum stops within two windows of its own clock (`StaleBound`), and the proof that
-`reconfigure` reads is at most that old (`ProofFresh`). Its reach checks show what the window
-does not give: there can be two leaders at one time, and an acceptor of the proof can hold a
-later promise, because an ack proves the promise only at the time it left.
+quorum stops within two windows of its own clock (`StaleBound`). Its reach checks show what the
+window does not give: there can be two leaders at one time, and a member that answers each beat
+can still be counted as missed.
 
 ## 7. Liveness
 

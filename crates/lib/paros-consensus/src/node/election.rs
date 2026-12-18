@@ -851,12 +851,6 @@ impl ColocatedNode {
         let fence = self.proposer.next_slot().0.checked_sub(1).map(Slot);
         let own_vote = self.is_acceptor().then_some(me);
         self.proposer.authority_mut().open(fence, own_vote);
-        // The promises that won are the first proof that a Phase-1 quorum of
-        // each configuration of the campaign answers this leadership
-        // (`ReconfigureRefusal::Unproven`).
-        self.proposer
-            .authority_mut()
-            .prove(outcome.promised_by.clone());
         // The won ballot is a read basis (#260): its configuration, with the
         // fence standing for everything the earlier configurations chose.
         // Both are opened before any recovery runs: under `q2 = 1` the leader's own accept decides a re-proposed
@@ -1015,8 +1009,7 @@ impl ColocatedNode {
         let fence = self.proposer.next_slot().0.checked_sub(1).map(Slot);
         let own_vote = self.is_acceptor().then_some(me);
         // The authority of `b + 1` starts empty, as a won campaign's does:
-        // an ack of `b` proves nothing of the new leadership, and the move
-        // ran no Phase 1 that proves it (`leadership_proven`).
+        // an ack of `b` proves nothing of the new leadership.
         let authority = self.proposer.authority_mut();
         authority.clear();
         authority.open(fence, own_vote);

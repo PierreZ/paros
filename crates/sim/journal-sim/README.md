@@ -191,7 +191,6 @@ majorities).
 | mark | `paros-journal: a node refuses a change: a single journal` | a single journal keeps its one node |
 | mark | `paros-journal: a node answers retired` | a node retires once its retirement is checked |
 | mark | `paros-journal: a node answers a retire waits: member` | a member does not retire |
-| mark | `paros-journal: a node refuses a change: unproven` | a leader that has not proven its leadership starts no move |
 | mark | `paros-journal: a node answers a retire waits: leader` | a leader does not retire |
 | mark | `paros-journal: a node answers a retire waits: no floor` | a node with no effective floor does not retire |
 | mark | `paros-journal: a node answers a retire waits: checking` | a node retires only once every matchmaker checked it |

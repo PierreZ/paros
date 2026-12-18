@@ -185,24 +185,17 @@ fn a_leader_moves_to_an_order() {
 /// The owner orders again while it still wants it.
 #[test]
 fn a_leader_that_cannot_move_now_stores_nothing() {
-    let (mut nodes, mut mms) = deployed_cluster();
-    close_window(&mut nodes, 0);
+    let (mut nodes, _mms) = deployed_cluster();
     assert!(matches!(
         nodes[0].reconfigure(&cfg(&[0, 1, 3])),
         ReconfigureResult::Started(_)
     ));
-    let requests = drain_match_requests(&mut nodes[0]);
-    for reply in matchmake(&mut mms, requests) {
-        nodes[0].on_match_reply(reply);
-    }
-    pump(&mut nodes, 0);
+    // The move to {0, 1, 3} is open: its matchmaking has not answered.
     assert!(nodes[0].is_leader());
-    // {0, 3} is a majority of {0, 1, 3}, not of {0, 1, 2}, still in force.
-    close_window_alone(&mut nodes[0], &[3]);
     let ordered = cfg(&[0, 1, 4]);
     assert_eq!(
         nodes[0].order_configuration(&ordered),
-        OrderResult::Refused(ReconfigureRefusal::Unproven)
+        OrderResult::Refused(ReconfigureRefusal::Moving)
     );
     assert!(nodes[0].is_leader(), "a refused move keeps the leadership");
     assert!(

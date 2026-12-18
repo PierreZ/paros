@@ -103,29 +103,6 @@ pub enum ReconfigureRefusal {
     /// matchmaking of its next step is open. The caller asks again once
     /// the move ended.
     Moving,
-    /// Nothing proves that each configuration in force still answers this
-    /// leader with a Phase-1 seal (`AcceptorConfig::has_phase1_seal`): a
-    /// Phase-1 quorum and, on a full-column grid, a member of each row.
-    /// The proof is the acks of the open `CheckQuorum` window, the acks of
-    /// the last window that closed, or the promises of the election that
-    /// the leadership won. A reconfiguration leaves the ballot for a move
-    /// or a campaign in which each configuration in force is a prior
-    /// configuration other than its own, so its fence (`Fence::covered`) or
-    /// its Phase 1 (`Election::covered`) asks each for a seal; without the
-    /// proof the journal could stall. The guard sees only the configurations in force: a campaign
-    /// also needs the configurations that other campaigns registered above
-    /// the watermark, which only matchmaking reads. Only a member of the
-    /// current configuration credits a window, so while the GC of a prior
-    /// configuration is not effective, the members that both share are its
-    /// proof. The caller retries after the next window closes.
-    ///
-    /// Within the fault bound of the paper every configuration in force
-    /// still has a live seal, so the guard does not refuse for lack of live
-    /// members there (a slow member can still miss a window). It refuses when
-    /// more fail, for example a whole column of a full-column grid: Phase 2
-    /// still runs on the other columns, and a campaign would stop the
-    /// journal for good (`specs/tla/reconfig-guards/`, `no_proven`).
-    Unproven,
 }
 
 /// The outcome of [`ColocatedNode::reconfigure`].
@@ -243,44 +220,6 @@ impl ColocatedNode {
         result
     }
 
-    /// Whether a recent proof of this leadership is a Phase-1 seal of each
-    /// configuration in force (`ReconfigureRefusal::Unproven`): the acks of its open `CheckQuorum` window, or
-    /// the last proof before it (the acks of the last window that closed, or
-    /// the promises of the election it won).
-    fn leadership_proven(&self) -> bool {
-        let Some((prior, current)) = self.configs_in_force() else {
-            return false;
-        };
-        assert!(
-            !current.members().is_empty(),
-            "a configuration in force has members"
-        );
-        assert!(
-            prior.iter().all(|c| !c.members().is_empty()),
-            "a prior configuration in force has members"
-        );
-        let authority = self.proposer.authority();
-        let proves = |by: &std::collections::BTreeSet<NodeId>| {
-            current.has_phase1_seal(by) && prior.iter().all(|c| c.has_phase1_seal(by))
-        };
-        let open = proves(authority.acked());
-        let last = authority.proven().is_some_and(proves);
-        // A seal only adds to a Phase-1 quorum.
-        if open {
-            assert!(
-                current.has_phase1_quorum(authority.acked()),
-                "a seal of the open window holds a Phase-1 quorum"
-            );
-        }
-        if let Some(by) = authority.proven().filter(|_| last) {
-            assert!(
-                current.has_phase1_quorum(by),
-                "a seal of the last proof holds a Phase-1 quorum"
-            );
-        }
-        open || last
-    }
-
     /// Leader entry point for an **online reconfiguration**: move this
     /// leadership to the next step of its ballot registered with `config` as
     /// its acceptor set (Phase 1 bypassing), or to a fresh ballot when it
@@ -315,9 +254,6 @@ impl ColocatedNode {
         // (`specs/tla/reconfig-guards/`, `no_settled`). Safety never rests on
         // a refusal here: `node/` checks `Agreement` with campaigns at any
         // time.
-        if !self.leadership_proven() {
-            return ReconfigureResult::Refused(ReconfigureRefusal::Unproven);
-        }
         if self.next_campaign_round().is_none() {
             return ReconfigureResult::Refused(ReconfigureRefusal::RoundExhausted);
         }

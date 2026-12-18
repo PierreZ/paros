@@ -568,7 +568,6 @@ where
                 ReconfigureRefusal::UnknownMember
                 | ReconfigureRefusal::Malformed
                 | ReconfigureRefusal::NoMatchmakers => ChangeRefusal::UnknownMember,
-                ReconfigureRefusal::Unproven => ChangeRefusal::Unproven,
                 ReconfigureRefusal::RoundExhausted => ChangeRefusal::RoundExhausted,
                 ReconfigureRefusal::Moving => ChangeRefusal::Moving,
             }),
@@ -1040,19 +1039,16 @@ fn mark_change_refused(refusal: ChangeRefusal) {
                 "paros-journal: a node refuses a change: retired member"
             );
         }
-        ChangeRefusal::Unproven => {
-            probe!(
-                reachable,
-                "paros-journal: a node refuses a change: unproven"
-            );
-        }
         // Only a leader whose round counter reached its last value meets
         // `RoundExhausted`: no run opens that many rounds. Only a journal
-        // controller refuses a handover while it runs one (`HandingOver`);
-        // a node never answers it. `reconfigure` marks each case of
+        // controller refuses a handover while it runs one (`HandingOver`),
+        // or before it heard which matchmaker set is in force (`Unproven`);
+        // a node never answers them. `reconfigure` marks each case of
         // `Replication` where it refuses.
-        ChangeRefusal::RoundExhausted | ChangeRefusal::HandingOver | ChangeRefusal::Replication => {
-        }
+        ChangeRefusal::RoundExhausted
+        | ChangeRefusal::HandingOver
+        | ChangeRefusal::Unproven
+        | ChangeRefusal::Replication => {}
     }
 }
 

@@ -280,51 +280,6 @@ fn pump(nodes: &mut [ColocatedNode], idx: usize) {
 /// *target* `CheckQuorum` set a short window explicitly instead.
 const NO_CHECK_QUORUM: u64 = 1_000_000;
 
-/// Close one `CheckQuorum` window of the leader `nodes[idx]` with the acks
-/// of every node: the proof that `ColocatedNode::reconfigure` asks of a
-/// leadership whose election ran no Phase 1 (`ReconfigureRefusal::Unproven`).
-/// Leaves the leader with [`NO_CHECK_QUORUM`].
-fn close_window(nodes: &mut [ColocatedNode], idx: usize) {
-    let held = nodes[idx].counters().quorum_windows_held;
-    nodes[idx].set_election_timeout(NO_CHECK_QUORUM);
-    nodes[idx].tick();
-    pump(nodes, idx);
-    nodes[idx].set_election_timeout(1);
-    nodes[idx].tick();
-    nodes[idx].set_election_timeout(NO_CHECK_QUORUM);
-    pump(nodes, idx);
-    assert!(nodes[idx].is_leader(), "a held window keeps the leadership");
-    assert!(
-        nodes[idx].counters().quorum_windows_held > held,
-        "a window closed"
-    );
-}
-
-/// [`close_window`] for a lone leader `n`, with the acks of `from` stepped
-/// by hand at its ballot.
-fn close_window_alone(n: &mut ColocatedNode, from: &[u64]) {
-    let held = n.counters().quorum_windows_held;
-    n.set_election_timeout(NO_CHECK_QUORUM);
-    n.tick();
-    drain(n);
-    for &id in from {
-        n.step(Message::HeartbeatAck {
-            from: NodeId(id),
-            ballot: n.ballot(),
-            floor: None,
-            watermark: None,
-            chosen_watermark: Slot(0),
-        });
-        drain(n);
-    }
-    n.set_election_timeout(1);
-    n.tick();
-    n.set_election_timeout(NO_CHECK_QUORUM);
-    drain(n);
-    assert!(n.is_leader(), "a held window keeps the leadership");
-    assert!(n.counters().quorum_windows_held > held, "a window closed");
-}
-
 /// Drive `nodes[idx]` to leadership in a healthy cluster, then beat once so the
 /// followers learn who the leader is (a follower only adopts a leader on
 /// `Accept`/`Heartbeat`, never on Phase 1). Leaves the leader with an
