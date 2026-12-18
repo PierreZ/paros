@@ -6,7 +6,7 @@ mod handover;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use moonpool_buggify::hint;
+use moonpool_buggify::{buggify_with_prob, hint};
 use paros_consensus::contract::limits::{READ_BATCH, READ_TTL_TICKS};
 use paros_consensus::contract::reply::ResultBatch;
 use paros_consensus::journal::{Command, Op, Request};
@@ -75,8 +75,6 @@ struct Node<'a, S, N> {
     /// the leader: the hosts of the older prior configurations, of the
     /// last one before the move, and of the configuration it leads with.
     declared: Option<Declared>,
-    /// The beats since this node last declared as the leader.
-    beats_since_declared: u64,
     /// The configurations that this node registered at the matchmakers in
     /// this run of its task, each with the highest ballot that registered
     /// it, whose shard it declared and did not end yet ([`crate::shard`]).
@@ -182,7 +180,6 @@ where
         readers: BTreeMap::new(),
         reading: BTreeMap::new(),
         declared: None,
-        beats_since_declared: 0,
         registered: BTreeMap::new(),
         retiring: BTreeSet::new(),
     };
@@ -255,7 +252,7 @@ where
             Packet::Propose { reply_to, requests } => self.propose(reply_to, requests).await,
             Packet::AskFeedback { reply_to, ask } => {
                 // The declaration follows the feedback it answers with.
-                self.declare_now();
+                self.declare();
                 let feedback = Packet::Feedback {
                     ask,
                     feedback: Feedback::Node(self.core.feedback()),
@@ -276,30 +273,22 @@ where
     }
 
     /// Declares to a simulation the configurations in force, when this
-    /// node leads and they changed since its last declaration, or every
-    /// [`shard::RENEW_BEATS`] beats ([`crate::shard`]); and the
-    /// configuration of its campaign, if it has one, leader or not. A node
-    /// that does not lead declares no view: it forgets the view it
-    /// declared, so that it declares again when it leads again.
+    /// node leads and they changed since its last declaration
+    /// ([`crate::shard`]); and the configuration of its campaign, if it has
+    /// one, leader or not. A node that does not lead declares no view: it
+    /// forgets the view it declared, so that it declares again when it
+    /// leads again.
     fn declare(&mut self) {
-        self.declare_view(false);
+        self.declare_view();
         self.declare_campaign();
         self.end_passed_registrations();
     }
 
-    /// [`Self::declare`], also when the view did not change: the feedback
-    /// that this node sends next tells a controller the configurations in
-    /// force, and the simulation must hold on what it says, also when a
-    /// deposed leader declared its view since ([`crate::shard`]).
-    fn declare_now(&mut self) {
-        self.declare_view(true);
-        self.declare_campaign();
-        self.end_passed_registrations();
-    }
-
-    /// Declares the view of this leader: when `always`, or when it changed,
-    /// or when [`shard::RENEW_BEATS`] beats passed.
-    fn declare_view(&mut self, always: bool) {
+    /// Declares the view of this leader when it changed. The simulation
+    /// drops the view of a leader that a leader of a higher ballot deposed
+    /// ([`shard::admit_leader`]): this node then keeps trying, and stops
+    /// once it hears that it does not lead.
+    fn declare_view(&mut self) {
         if !moonpool_buggify::shard::is_active() {
             return;
         }
@@ -334,10 +323,16 @@ where
             );
         }
         let view = (priors, prior, now);
-        if !always
-            && self.declared.as_ref() == Some(&view)
-            && self.beats_since_declared < shard::RENEW_BEATS
-        {
+        // A simulation sometimes declares an unchanged view again, so that a
+        // deposed leader that does not know it yet calls late more often.
+        if self.declared.as_ref() == Some(&view) && !buggify_with_prob!(0.05) {
+            return;
+        }
+        if !shard::admit_leader(self.config, self.core.ballot()) {
+            probe!(
+                reachable,
+                "paros-journal: a deposed leader's view is dropped"
+            );
             return;
         }
         match &view.1 {
@@ -346,7 +341,6 @@ where
         }
         shard::declare_older(self.config, &view.0);
         self.declared = Some(view);
-        self.beats_since_declared = 0;
     }
 
     /// Declares to a simulation the move from `from` to `target` that this
@@ -356,16 +350,30 @@ where
     /// this node is a candidate and declares no view. It forgets what it
     /// declared as the leader, so that it declares again when it leads.
     ///
-    /// The target also gets the shard of a registration
-    /// ([`Self::declare_registration`]).
-    fn declare_reconfiguration(&mut self, ballot: Ballot, from: &[NodeId], target: &[NodeId]) {
+    /// The simulation drops the call when a leader of a ballot above `led`,
+    /// the ballot that this node led at when it took the call, declared
+    /// ([`shard::admit_leader`]). The fence takes `led`, never `ballot`:
+    /// `ballot` is a later step of `led` (a Phase 1 bypass) or a fresh
+    /// round that no Phase 1 won yet (a campaign), and a round that never
+    /// wins must not hide the view of the leader that wins instead. The
+    /// target also gets the shard of a registration at `ballot`
+    /// ([`Self::declare_registration`]), also when the call is dropped.
+    fn declare_reconfiguration(
+        &mut self,
+        led: Ballot,
+        ballot: Ballot,
+        from: &[NodeId],
+        target: &[NodeId],
+    ) {
         if !moonpool_buggify::shard::is_active() {
             return;
         }
-        let host = |address: &Address| self.network.host(address);
-        let from = shard::hosts(self.config, from, &host);
-        let hosts = shard::hosts(self.config, target, &host);
-        shard::declare_nodes(self.config, &from, Some(&hosts));
+        if shard::admit_leader(self.config, led) {
+            let host = |address: &Address| self.network.host(address);
+            let from = shard::hosts(self.config, from, &host);
+            let hosts = shard::hosts(self.config, target, &host);
+            shard::declare_nodes(self.config, &from, Some(&hosts));
+        }
         self.declare_registration(ballot, target);
         self.declared = None;
     }
@@ -554,9 +562,10 @@ where
             None => {}
         }
         let from = now.members;
+        let led = self.core.ballot();
         match self.core.order_configuration(&config) {
             OrderResult::Started(ballot) => {
-                self.declare_reconfiguration(ballot, &from, config.members());
+                self.declare_reconfiguration(led, ballot, &from, config.members());
                 ClientAnswer::Reconfiguring(ballot)
             }
             // A leader that already runs the configuration has nothing to
@@ -595,7 +604,6 @@ where
     /// contract of a driver in paros-consensus), and the end of the calls
     /// that waited too long.
     fn beat(&mut self) {
-        self.beats_since_declared = self.beats_since_declared.saturating_add(1);
         self.core.resend_matchmaking();
         self.core.resend_gc();
         self.core.tick();
