@@ -1,16 +1,14 @@
 # Departures from the papers
 
 paros builds each protocol as its paper gives it (the root `AGENTS.md`, "Follow the papers").
-This page lists the rules of the code on `main` that Compartmentalized Paxos does not give: a
-rule that replaces a rule of the paper, or a rule where the paper says nothing. Each entry
-gives the paper's text, the paros rule, the reason, and the TLA+ check that decides it (a check
-that passes with the rule and a control that fails without it, `specs/tla/README.md`), or says
-that it has no control, and why. The departures from Matchmaker Paxos are in their cards and in
-`consensus-rules.md` until their section here is written (#1679 (record each kept
-divergence)).
+This page lists the rules of the code on `main` that Compartmentalized Paxos or Matchmaker Paxos
+does not give: a rule that replaces a rule of the paper, or a rule where the paper says nothing.
+Each entry gives the paper's text, the paros rule, the reason, and the TLA+ check that decides it
+(a check that passes with the rule and a control that fails without it, `specs/tla/README.md`),
+or says that it has no control, and why.
 
-A PR that adds a departure from Compartmentalized Paxos adds its entry here, with its model. A
-PR that removes one removes its entry. A knowledge card (`docs/knowledge/concepts/`) points to
+A PR that adds a departure adds its entry here, with its model. A PR that removes one removes
+its entry. A knowledge card (`docs/knowledge/concepts/`) points to
 the entry and does not repeat it. Numbers are never used again.
 
 ## Compartmentalized Paxos
@@ -147,3 +145,88 @@ paros for a change of members, a disk fault or a compaction is paper-silent.
   (`reader.rs`) also expire after `READ_TTL_TICKS` ticks, where the paper's replica waits: a
   memory bound like D3, with no control, since the driver owns the client's timeout and asks
   again.
+
+## Matchmaker Paxos
+
+The source is "Matchmaker Paxos: A Reconfigurable Consensus Protocol" (Whittaker et al.;
+`docs/references/papers/matchmaker-paxos/transcript.md`, here MMP), and frankenpaxos's
+`matchmakermultipaxos/` where the paper is silent. The paper has no disk fault, no crash for
+good and no compaction beyond its GC, and it does not say how an acceptor that a reconfiguration
+removed learns that it may stop. paros follows the paper for the matchmaking phase (f + 1
+`MatchB`, a refusal counts as no answer), Phase 1 over every configuration of `H_b`, GC with
+f + 1 applied `GarbageB` (`specs/tla/handover-gc/`), the three GC scenarios (Region 1 waits for a
+Phase-2 quorum of `C_b` whose acceptor floor is above the election fence: the floor is how the
+leader informs that quorum, MMP §3.5 and §4.5, #1781 (GC scenario 3)), and a configuration chosen from outside
+(§4.2: the journal controller is the owner, `consensus-rules.md`, "The stored configuration").
+The departures:
+
+- **M1. A removed acceptor stops only after every matchmaker checks it.** MMP §3.4: once f + 1
+  matchmakers answered `GarbageB⟨i⟩`, "those acceptors can be shut down" (§4.5: "Old configs
+  shut down"). paros: a removed node shuts down only when the six legs of
+  `ColocatedNode::may_retire` hold. The last leg is a retirement check that **every** matchmaker
+  of the set in force answers: no registration at or above the floor names the node. Each
+  matchmaker that agrees records the node as retired, durably, before it answers, and refuses
+  every later registration that names it (`MatchRefusal::Retired`). The node's registration
+  fence (`last_member_ballot`) is durable. Why: a campaign with a stale configuration can
+  register above an effective floor and name the node; every later Phase 1 then needs its
+  promise. A quorum of answers is not enough, since a slow registration can reach a matchmaker
+  after it answered. Check: `specs/tla/owner-config/` (`all` passes; `paper`, `all_notomb`,
+  `quorum` and `read_paper` break `Electable`) and `specs/tla/retire-fence/` (`ask_all_tomb`
+  passes; `fence_none`, `fence_volatile`, `fence_durable`, `ask_quorum` and `ask_quorum_tomb`
+  fail). The node counts only an answer that echoes the floor of its own check (#1686 (stale
+  probe answer as a retirement agreement)): no control, because every answer that agrees now
+  comes with a durable record (`node/tests/retire_fence.rs` pins the guard).
+- **M2. The retirement records cross a matchmaker handover as a meet.** Paper-silent (M1 is).
+  paros: the successor set keeps a node retired only when every frozen member of the stop quorum
+  holds it retired (`close_stop`), and a member that activates replaces its own records. Why: a
+  check that did not complete leaves a record at some matchmakers, while a configuration in
+  force can still name the node; a union would carry that record, and the successor would refuse
+  every candidate (PR #1820 (handover carries only completed retirements)). Check: `specs/tla/handover-scalars/`
+  (`named` passes; `named_union`, `named_keep` and `named_merge` fail).
+- **M3. A node that no party knows was named is a spare again.** Paper-silent. A retirement is
+  final: a removed node id is never booked again. The one exception (#1711): a node that left,
+  restarted, knows no configuration that names it and that no matchmaker holds retired can be
+  booked again, as a fresh machine (`journal-controller.md`, "What a controller and a node
+  remember"). Why: every configuration that named it was collected, so no Phase 1 needs its
+  promise, and a party that knows the node was named never books it. Check: `specs/tla/retire-fence/` (`spare_again` passes;
+  the control `spare_again_no_tomb` fails).
+- **M4. A matchmaker refuses a stored configuration that every GC floor passed.** MMP §4.2 lets
+  any configuration campaign. paros: a matchmaker refuses a belief bound below its GC floor whose
+  configuration it keeps no registration of (`MatchRefusal::Released`), and the refusal names
+  the configuration in force, which the node stores (#1808). Why: the faults may have taken the
+  members of that old configuration for good, and its registration above the floor would leave
+  every later Phase 1 short. Check: `specs/tla/owner-config/` (`stale` passes; the control
+  `stale_none` breaks `Electable`).
+- **M5. A candidate drops a configuration that only abandoned ballots registered.** Paper-silent:
+  MMP §3.3 needs a Phase-1 quorum of every configuration of `H_b`. paros: a candidate drops a
+  configuration when each ballot that registered it lies between the watermark and its own
+  ballot and the owner of that ballot promised it with a testimony below that ballot
+  (`Promise::won`, the highest ballot the owner won Phase 1 at, durable as
+  `WriteOp::Phase2Opened` before its first `Accept`). The candidate sends its `Prepare` to such
+  owners too. A history page keeps each owner's lowest registration of each configuration, so
+  the candidate sees every owner (PR #1064 (gone-node gap)). Why: a ballot that never won holds
+  no vote, and a stale campaign whose members are gone for good would stall every election.
+  Check: `specs/tla/abandoned-ballot/` (`phase2_two` and `phase2` pass; the controls
+  `phase2_noguard`, with no promise guard on the win, and `page_owners`, a page that misses an
+  owner, fail).
+- **M6. Phase 1 bypassing seals the old configurations.** MMP §3.6, §4.4: a leader at
+  `(r, id, s)` moves to `(r, id, s + 1)` with `C_new` and runs Phase 2 at once. paros sends a
+  fence `Prepare` of the step to each prior configuration, decides nothing at the step until a
+  Phase-1 quorum of each promised, and GC and a second move wait for the fence
+  (`node/reconfigure.rs`, `ColocatedNode::proxy_for`, D10). Why: with the leaderless reads of
+  Compartmentalized Paxos (SRSM §3.4), a read on `C_old` misses a value the step chose on
+  `C_new`. Check: `specs/tla/zero-stall/` (`read_carry_hold` and `chain_gc_reads_carry` pass;
+  `read_carry_nohold`, `read_carry_no_read_hold` and `gc_nofence_hold` fail) and
+  `specs/tla/node-move/` (the control `mm_move_nohold` fails).
+- **M7. One owner runs a matchmaker handover, and its first write closes at a majority.** MMP §5
+  has the proposer that chose `M_new` drive the handover and keeps the successor in a name
+  service. paros: the journal controller owns each handover (the `Reconfigurer` of
+  frankenpaxos), a `Stop` names no target, each run draws a run id for its decree ballots, the
+  first write closes at a majority of the target and the owner sends the bootstrap to the other
+  members until each serves the set, and the frozen matchmakers keep the link to the successor
+  (no name service). A matchmaker store keeps an identity mark, so a lost store never serves
+  under its id again. Why: with the write to every member, a stopped set whose target lost a
+  member never finishes; a store that boots empty can take a bootstrap again and lose a
+  registration. Check: `specs/tla/handover/` (`handover` and `live` pass; `live_every`,
+  `live_one`, `lost_reboot` and `frozen_serves` fail), `specs/tla/decree-restart/` (the run id)
+  and `specs/tla/handover-heal/` (the owner's heal rules, each with its control).
