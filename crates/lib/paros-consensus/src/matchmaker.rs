@@ -671,8 +671,8 @@ impl Matchmaker {
         } = request;
         let kind = match purpose {
             MatchPurpose::Register(kind) => kind,
-            MatchPurpose::Probe | MatchPurpose::Retire { .. } => {
-                self.answer_probe(from, ballot, generation, purpose);
+            MatchPurpose::Retire { watermark } => {
+                self.answer_retire_check(from, ballot, generation, watermark);
                 return;
             }
         };
@@ -805,61 +805,56 @@ impl Matchmaker {
         );
     }
 
-    /// Answer a probe: the highest registration that names the prober,
-    /// fenced by generation exactly as a registration is, and **nothing
-    /// registered** — no record, no raised highest ballot. A probe below
-    /// the watermark or at a stale ballot is answered all the same: it asks
-    /// for a fact, not a slot in the ledger.
+    /// Answer a retirement check ([`MatchPurpose::Retire`], #1002 (retire
+    /// fence gaps)): the highest registration at or above the floor
+    /// `watermark` that names the prober, fenced by generation exactly as a
+    /// registration is, and **nothing registered** — no record, no raised
+    /// highest ballot. A check below the watermark or at a stale ballot is
+    /// answered all the same: it asks for a fact, not a slot in the ledger.
     ///
-    /// A retirement check ([`MatchPurpose::Retire`], #1002 (retire fence
-    /// gaps)) names only the registrations at or above its floor; when none
-    /// names the prober, the prober is recorded as retired, in the scalars
-    /// staged before the answer, and every later registration naming it is
-    /// refused. The answer echoes the check's floor, so that the prober
-    /// never takes a plain probe's answer for an agreement. A plain probe
-    /// stages no write.
-    fn answer_probe(
+    /// When no registration at or above the floor names the prober, the
+    /// prober is recorded as retired, in the scalars staged before the
+    /// answer, and every later registration naming it is refused. The
+    /// answer echoes the check's floor, so that the prober never takes the
+    /// answer to a check on another floor for an agreement.
+    fn answer_retire_check(
         &mut self,
         from: NodeId,
         ballot: Ballot,
         generation: MatchmakerGeneration,
-        purpose: MatchPurpose,
+        watermark: Ballot,
     ) {
-        assert!(purpose.is_probe(), "only a probe is answered as one");
         let writes = self.pending_writes.len();
         let registered = self.registry().contains_key(&ballot);
         let outcome = if let Some(refusal) = self.generation_refusal(generation) {
             MatchOutcome::Refused(refusal)
         } else {
-            let retiring = match purpose {
-                MatchPurpose::Retire { watermark } => Some(watermark),
-                _ => None,
-            };
             let named = self
                 .highest_naming(from)
-                .filter(|named| retiring.is_none_or(|watermark| *named >= watermark));
-            if let Some(watermark) = retiring
-                && named.is_none()
-            {
+                .filter(|named| *named >= watermark);
+            if named.is_none() {
                 self.retire(from, watermark);
             }
-            MatchOutcome::Probed { named, retiring }
+            MatchOutcome::Probed {
+                named,
+                retiring: watermark,
+            }
         };
-        // A probe leaves the ledger as it found it; only a retirement check
-        // that agreed stages one write, the scalars.
+        // A check leaves the ledger as it found it; only a check that
+        // agreed stages one write, the scalars.
         assert!(
             self.pending_writes.len() <= writes + 1,
-            "a membership probe stages at most its retirement record"
+            "a retirement check stages at most its retirement record"
         );
-        if purpose == MatchPurpose::Probe {
+        if !matches!(outcome, MatchOutcome::Probed { named: None, .. }) {
             assert!(
                 self.pending_writes.len() == writes,
-                "a membership probe stages no write"
+                "a refused or named retirement check stages no write"
             );
         }
         assert!(
             self.registry().contains_key(&ballot) == registered,
-            "a membership probe registers nothing"
+            "a retirement check registers nothing"
         );
         self.pending_replies.push(MatchReply {
             matchmaker: self.config.id,
@@ -897,7 +892,7 @@ impl Matchmaker {
     }
 
     /// The highest retained registration whose configuration
-    /// names `node` (#1002 (retire fence gaps)): what a probe reports as
+    /// names `node` (#1002 (retire fence gaps)): what a retirement check reports as
     /// `named`. The retained window starts at the watermark, so a
     /// registration GC collected is never named.
     fn highest_naming(&self, node: NodeId) -> Option<Ballot> {

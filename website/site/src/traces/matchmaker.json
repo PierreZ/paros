@@ -27146,7 +27146,7 @@
             "title": "Matchmakers · ballot 2.3",
             "about": "The new leader writes down which acceptors its ballot uses, and it learns which acceptors the older ballots used."
           },
-          "says": "Node 3 asks Matchmaker 0 which acceptors are in force, and which registrations name Node 3. This probe writes nothing.",
+          "says": "Matchmaker 0 answers Node 3 and writes down no registration.",
           "notes": [
             "Matchmaker 0 writes nothing unless it records a retirement. It tells the node that no registration names it."
           ],
@@ -27289,7 +27289,7 @@
             "title": "Matchmakers · ballot 2.3",
             "about": "The new leader writes down which acceptors its ballot uses, and it learns which acceptors the older ballots used."
           },
-          "says": "Node 3 asks Matchmaker 1 which acceptors are in force, and which registrations name Node 3. This probe writes nothing.",
+          "says": "Matchmaker 1 answers Node 3 and writes down no registration.",
           "notes": [
             "Matchmaker 1 writes nothing unless it records a retirement. It tells the node that no registration names it."
           ],
@@ -27446,11 +27446,15 @@
               "value": "2.3 (round 2, node 3)"
             },
             {
+              "name": "floor",
+              "value": "1.0.1"
+            },
+            {
               "name": "names you",
               "value": "nothing"
             }
           ],
-          "voice": "No registration I hold names you.",
+          "voice": "No registration I hold at or above the floor 1.0.1 names you. I wrote down that you are retired.",
           "state": [
             [
               "leader 1.0.1"
@@ -27577,11 +27581,15 @@
               "value": "2.3 (round 2, node 3)"
             },
             {
+              "name": "floor",
+              "value": "1.0.1"
+            },
+            {
               "name": "names you",
               "value": "nothing"
             }
           ],
-          "voice": "No registration I hold names you.",
+          "voice": "No registration I hold at or above the floor 1.0.1 names you. I wrote down that you are retired.",
           "state": [
             [
               "leader 1.0.1"
@@ -40618,7 +40626,7 @@
             "title": "Matchmakers · ballot 3.2",
             "about": "The new leader writes down which acceptors its ballot uses, and it learns which acceptors the older ballots used."
           },
-          "says": "Node 2 asks Matchmaker 0 which acceptors are in force, and which registrations name Node 2. This probe writes nothing.",
+          "says": "Matchmaker 0 answers Node 2 and writes down no registration.",
           "notes": [
             "Matchmaker 0 writes nothing unless it records a retirement. It tells the node that no registration names it."
           ],
@@ -40769,7 +40777,7 @@
             "title": "Matchmakers · ballot 3.2",
             "about": "The new leader writes down which acceptors its ballot uses, and it learns which acceptors the older ballots used."
           },
-          "says": "Node 2 asks Matchmaker 1 which acceptors are in force, and which registrations name Node 2. This probe writes nothing.",
+          "says": "Matchmaker 1 answers Node 2 and writes down no registration.",
           "notes": [
             "Matchmaker 1 writes nothing unless it records a retirement. It tells the node that no registration names it."
           ],
@@ -40934,11 +40942,15 @@
               "value": "3.2 (round 3, node 2)"
             },
             {
+              "name": "floor",
+              "value": "2.1"
+            },
+            {
               "name": "names you",
               "value": "nothing"
             }
           ],
-          "voice": "No registration I hold names you.",
+          "voice": "No registration I hold at or above the floor 2.1 names you. I wrote down that you are retired.",
           "state": [
             [
               "down"
@@ -41073,11 +41085,15 @@
               "value": "3.2 (round 3, node 2)"
             },
             {
+              "name": "floor",
+              "value": "2.1"
+            },
+            {
               "name": "names you",
               "value": "nothing"
             }
           ],
-          "voice": "No registration I hold names you.",
+          "voice": "No registration I hold at or above the floor 2.1 names you. I wrote down that you are retired.",
           "state": [
             [
               "down"

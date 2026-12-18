@@ -1530,7 +1530,7 @@ fn a_reply_the_campaign_did_not_ask_for_is_ignored() {
         b,
         MatchOutcome::Probed {
             named: None,
-            retiring: None,
+            retiring: Ballot::zero(),
         },
     );
     for reply in [other_generation, probed] {
@@ -2094,7 +2094,7 @@ fn a_released_belief_stores_the_configuration_a_matchmaker_keeps() {
     campaign(&mut n);
     let requests: Vec<_> = drain_match_requests(&mut n)
         .into_iter()
-        .filter(|(_, r)| !r.purpose.is_probe())
+        .filter(|(_, r)| r.purpose.retire_watermark().is_none())
         .collect();
     assert_ne!(requests, Vec::new());
     assert!(

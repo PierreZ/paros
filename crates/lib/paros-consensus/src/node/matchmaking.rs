@@ -175,7 +175,7 @@ enum Answer {
     Page(RegisteredPage),
     /// The highest registration that names the asker (#1002 (retire fence
     /// gaps)), and the floor of the retirement check it answers, echoed.
-    Probed(Option<Ballot>, Option<Ballot>),
+    Probed(Option<Ballot>, Ballot),
     Refused(MatchRefusal),
 }
 
@@ -266,7 +266,7 @@ impl ColocatedNode {
     /// registration also goes to every matchmaker of the pool outside the
     /// believed set, as a retirement check's re-ask does (#858 (boot from the cached
     /// registry)). A node that heard a configuration naming it before it
-    /// ever probed campaigns on the generation it booted with, and every
+    /// ever checked campaigns on the generation it booted with, and every
     /// machine of that generation may be gone for good: only a matchmaker
     /// of a later generation can then name the set in force, by its
     /// `Generation` refusal. An outsider serves no other generation than
@@ -373,12 +373,11 @@ impl ColocatedNode {
             "a check is asked on a tag of its own"
         );
         let matchmakers = self.deployment_matchmakers();
-        let request = check.ask(MatchRequest::probe(
+        let request = check.ask(
             self.config.id,
-            check.tag(),
             self.belief.config().clone(),
             matchmakers.generation,
-        ));
+        );
         let mut asked = check.unanswered(matchmakers);
         if discover {
             probe!(
@@ -810,16 +809,16 @@ impl ColocatedNode {
     /// the node may not retire on this floor.
     ///
     /// Only an answer that echoes the check's floor (`retiring`) answers
-    /// the check. The tag alone does not tell: a probe raises no durable
-    /// scalar, so after a restart the node can draw the tag of a plain probe
-    /// of its earlier life, whose late answer recorded nothing at the
-    /// matchmaker (#1686 (stale probe answer as a retirement agreement)).
+    /// the check. The tag alone does not tell: a check raises no durable
+    /// scalar, so after a restart the node can draw the tag of a check of
+    /// its earlier life on another floor, whose late answer agreed on that
+    /// floor only (#1686 (stale probe answer as a retirement agreement)).
     fn fold_retire_answer(
         &mut self,
         matchmaker: MatchmakerId,
         tag: Ballot,
         named: Option<Ballot>,
-        retiring: Option<Ballot>,
+        retiring: Ballot,
     ) {
         let me = self.config.id;
         let matchmakers = self.deployment_matchmakers().clone();
@@ -832,7 +831,7 @@ impl ColocatedNode {
             matchmakers.contains(matchmaker),
             "a retirement check folds only a member's answer"
         );
-        if check.tag() != tag || retiring != Some(check.watermark()) {
+        if check.tag() != tag || retiring != check.watermark() {
             return;
         }
         if named.is_some() {
@@ -872,7 +871,7 @@ impl ColocatedNode {
         );
     }
 
-    /// A probe answer named `named`, the highest registration at that
+    /// A retirement check's answer named `named`, the highest registration at that
     /// matchmaker, at or above its watermark, whose configuration names this
     /// node (#1002 (retire fence gaps)): every later Phase 1 needs this
     /// node's promise until a floor above it is effective, so the

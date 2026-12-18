@@ -248,6 +248,6 @@ pub(super) fn match_reply(mm: u64, to: u64, ballot: Ballot, outcome: MatchOutcom
 pub(super) fn retire_answer(watermark: Ballot, named: Option<Ballot>) -> MatchOutcome {
     MatchOutcome::Probed {
         named,
-        retiring: Some(watermark),
+        retiring: watermark,
     }
 }
