@@ -43,15 +43,6 @@ pub struct Authority<Id> {
     /// the windows in a row that closed with a quorum but without its ack.
     /// A member that acked the last window has no entry.
     missed: BTreeMap<Id, u64>,
-    /// The acceptors that last proved they answer this leadership: the
-    /// promises of the election it won ([`Authority::prove`]), then the acks
-    /// of each window that closed ([`Authority::close`]). `None` until one
-    /// of the two.
-    #[expect(
-        clippy::box_collection,
-        reason = "one pointer in place of a set keeps a ColocatedNode small enough that a test holds five on the stack"
-    )]
-    proven: Option<Box<BTreeSet<Id>>>,
 }
 
 impl<Id> Default for Authority<Id> {
@@ -61,7 +52,6 @@ impl<Id> Default for Authority<Id> {
             quorum_acked_by: BTreeSet::new(),
             quorum_elapsed: 0,
             missed: BTreeMap::new(),
-            proven: None,
         }
     }
 }
@@ -151,7 +141,6 @@ impl<Id: Copy + Ord> Authority<Id> {
                 *count = count.saturating_add(1);
             }
         }
-        self.proven = Some(Box::new(self.quorum_acked_by.clone()));
         // Each entry is a member that missed at least the window that closed.
         for (id, count) in &self.missed {
             assert!(*count > 0, "a missed count is at least one window");
@@ -161,42 +150,6 @@ impl<Id: Copy + Ord> Authority<Id> {
                 "a member that acked the closed window has no missed count"
             );
         }
-    }
-
-    /// Record that the acceptors of `by` answered this leadership: the
-    /// promises of the election it won. The next window that closes
-    /// replaces them.
-    ///
-    /// # Panics
-    ///
-    /// If `by` is empty: a won election rests on promises.
-    pub(crate) fn prove(&mut self, by: BTreeSet<Id>) {
-        assert!(!by.is_empty(), "a won election rests on promises");
-        self.proven = Some(Box::new(by));
-    }
-
-    /// The acceptors whose ack at this leadership's ballot arrived inside
-    /// the open `CheckQuorum` window (the leader's own vote among them when
-    /// it is an acceptor).
-    #[must_use]
-    pub(crate) fn acked(&self) -> &BTreeSet<Id> {
-        &self.quorum_acked_by
-    }
-
-    /// The acceptors that last proved they answer this leadership: the
-    /// promises of its election, or the acks of its last window that
-    /// closed. `None` while neither exists. A caller asks a quorum
-    /// question of it through `membership/`.
-    ///
-    /// # Panics
-    ///
-    /// If a kept proof is empty: a proof rests on answers.
-    #[must_use]
-    pub(crate) fn proven(&self) -> Option<&BTreeSet<Id>> {
-        if let Some(proven) = &self.proven {
-            assert!(!proven.is_empty(), "a proof rests on answers");
-        }
-        self.proven.as_deref()
     }
 
     /// The windows in a row that each member of the configuration missed,

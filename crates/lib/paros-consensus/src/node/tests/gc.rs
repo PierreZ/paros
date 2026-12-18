@@ -29,7 +29,6 @@ fn shrunk_cluster_after(proposed: u64) -> ([ColocatedNode; 3], Vec<Matchmaker>) 
         let _ = nodes[0].propose_entry(entry(1, seq + 10, 1));
         pump(&mut nodes, 0);
     }
-    close_window(&mut nodes, 0);
     assert!(matches!(
         nodes[0].reconfigure(&cfg(&[0, 1])),
         ReconfigureResult::Started(_)

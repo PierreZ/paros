@@ -167,13 +167,12 @@ Steps 1 to 6 of #1564 (journal controller, version 1) built version 1. Each item
   Phase-1 quorum of the configuration in force (rules 3, 4). A `Configure` also needs the
   fresh nodes to be a Phase-1 quorum of the new configuration that holds a Phase-2 quorum of
   each of its columns (rule 13).
-- **A proven leadership (step 5, PR #1575 (proven leadership)).** `ColocatedNode::reconfigure`
-  refuses with `ReconfigureRefusal::Unproven` unless a recent proof of the leadership is a
-  Phase-1 seal of each configuration in force: the acks of the open `CheckQuorum` window, the acks
-  of the last window that closed, or the promises of the election that the leader won. It asks a
-  seal and not a quorum, because the next campaign asks a seal of each prior configuration. So a
-  controller with an old view cannot make a leader that lost its quorum start a reconfiguration
-  that would stall. The plain arm refuses every reconfiguration, as before.
+- **No proof of the leadership in the core.** `ColocatedNode::reconfigure` takes a move as MMP
+  §4.3 gives it: it asks no proof that the configurations in force still answer the leader
+  (`specs/tla/reconfig-guards/`, `paper`). The controller proves its side: rules 3 and 4 need
+  fresh feedback from a Phase-1 quorum of the configuration in force, and a `Configure` leaves
+  only once a Phase-1 quorum of its target answered an ask sent after the booking. A move that
+  stalls anyway ends the leadership at the move timer (`tick_move`).
 - **The walk (step 6, PR #1578 (healing walk)).** The `healing` flavor of `consensus-sim`: when
   the faults stop, one member of the configuration in force stops for good, and two controllers,
   one with a view 8 control rounds late, carry their orders through the driver. The driver of a

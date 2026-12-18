@@ -192,7 +192,7 @@ multi-paxos)). The index of the models is #1020 (the models of the rework).
 | Grid quorums | `membership/quorum_system.rs` | `grid/`, used by `reads/`, `multi-paxos/`, `compartments/` and `proxy-leader/` | #1102 (rework 1.13), done |
 | Recovery by a new round on the grid (Compartmentalized Paxos): the choice of proxy and column for each `Phase2a`, and a replica below the chosen watermark | `node/recover.rs`, `membership/acceptor_config.rs` (`column_of`, `proxy_of`) | `grid-recover/` | #1787 (Compartmentalized C1), done |
 | The retirement guard when an owner chooses each configuration (full Matchmaker Paxos: the journal controller picks C_i, a node campaigns with the configuration it stores) | `node/gc.rs` (`may_retire`), `matchmaker.rs` (the check and the tombstones) | `owner-config/` | #1776 (owner-chosen configurations), done |
-| The guards of a reconfiguration (`Unproven`; `Unsettled` removed) | `node/reconfigure.rs` | `reconfig-guards/` | #1665 (model the reconfigure guards), done |
+| The guards of a reconfiguration (`Unproven` and `Unsettled`, both removed: the code follows `paper`) | `node/reconfigure.rs` | `reconfig-guards/` | #1665 (model the reconfigure guards), done |
 | The proxy leader | `proxy_leader.rs` | `proxy-leader/` | #1188 (rework 2.9), done |
 | The batcher, the replica and the read replica | `batcher.rs`, `replica.rs`, `replica_node.rs` | `compartments/`; `batcher/` for the batcher walk | #1190 (rework 6.10), done |
 | `ColocatedNode` as one implementation model: the log, the leadership, the rounds of the proxy leaders, matchmaking, the GC and the retirement, the floor and CTRL, the read replica and the client reads, as the code runs them together | `node.rs`, `proxy_leader.rs` and the roles they wire | `node/`, which every trace spec of a cluster walk but `generations/` extends; `node-more/` links its model and holds more of its checks (the retirement, the faulty records of CTRL, the checks on two acceptors, the read watermark control), since `node/` alone does not fit in one CI job; `node-move/` links it too, for the move of a leader to the next step of its ballot; `node-floor/` links it for the floors (the compaction floor, the trim jump, the acceptor floor on the floor point, and the floor that a `Nack` teaches: `TaughtFloor`, reached by `reach_taught`) | #1306 (trace specs extend the checked model), #1343 (merge proxy and handoff into the node model), done |
@@ -1557,9 +1557,8 @@ replica (only below the watermark: above it, a hole heals by `Recover`), and the
 
 A leader proves again, one time in each election timeout of its own clock, that a Phase-2
 quorum of its configuration still answers it (`node/authority.rs`, `tick_check_quorum`; the
-tally is `Authority` of `proposer/authority.rs`). A window that closes with a quorum of acks
-becomes the last proof (`Authority::proven`), and a window that closes without one resigns
-the leadership. `CheckQuorum.tla` has three nodes on one majority configuration, the election
+tally is `Authority` of `proposer/authority.rs`). A window that closes without a quorum of acks
+resigns the leadership. `CheckQuorum.tla` has three nodes on one majority configuration, the election
 clock, `Prepare`, `Promise`, the beat and its ack, a wire that loses messages, and restarts. The wire is a set, so two equal messages in flight
 are one.
 It has no Phase 2 and no log: an ack of an `Accepted` credits the window as a beat ack does.
@@ -1570,9 +1569,8 @@ answer.
 
 - `StaleBound`: a leader always has a majority whose last acks are at most `2T - 1` ticks
   old. So a leader that is cut off from every quorum stops within two windows.
-- `ProofFresh`: each ack of the last proof, which `reconfigure` reads for
-  `ReconfigureRefusal::Unproven`, is at most `2T - 1` ticks old.
-- `MissedSound`: a member with a count of missed windows is not in the last proof.
+- `MissedSound`: a member with a count of missed windows did not ack the last window that
+  closed.
 
 | Check | Rule | Result |
 |---|---|---|
@@ -1580,8 +1578,7 @@ answer.
 | `safety_wide` | the same, timeouts 2 and 3 | long, bounded to 30 minutes |
 | `safety_all` | the same, three candidates on clocks that drift | long, bounded to 30 minutes |
 | `never`, `never_missed` | control: an empty window never resigns | violation of `StaleBound`, of `MissedSound` |
-| `double` | control: the window is two election timeouts | violation of `ProofFresh` |
-| `proof_current` | reach: each acceptor of the proof still holds no later promise | violation: an ack proves the promise at the time it left |
+| `double` | control: the window is two election timeouts | violation of `StaleBound` |
 | `one_leader` | reach: at most one leader at a time | violation: CheckQuorum is no lease |
 | `one_leader_sync` | the same with perfect clocks, no loss and no restart | violation: an acceptor promises a later `Prepare` while it hears a leader |
 | `false_miss` | reach: a member that answers each beat has no missed count | violation: a beat or an ack that arrives after the window closed counts as a miss |
@@ -1602,7 +1599,7 @@ with one round for each node).
 ### `reconfig-guards/`: the guards of `reconfigure`, for #1665 (model the reconfigure guards)
 
 Matchmaker Paxos §4.3: the leader "simply advances to round i + 1 and selects the new
-configuration". paros had two refusals in front of it. Both only refuse, so they never change
+configuration". paros had two refusals in front of it, and removed both. Both only refused, so they never change
 what is chosen (`node/` checks `Agreement` with campaigns at any time and with any
 configuration); `ReconfigGuards.tla` checks the liveness that they buy, `KeepsWriting`: the
 journal chooses slots for ever, whatever reconfiguration the operator asks. The model has one
@@ -1612,14 +1609,19 @@ whole column (`Faults = "column"`).
 
 | Check | Guards | Faults | Result |
 |---|---|---|---|
-| `code`, `code_f` | `Settled` and `Proven` | column, f | pass |
+| `code`, `code_f` | `Settled` and `Proven` (the code before) | column, f | pass |
 | `no_settled` | `Proven` only | column | pass: `Unsettled` is not needed, so it left the code |
-| `no_proven_f`, `paper` | `Settled` only, neither | f | pass: within the fault bound no guard is needed |
+| `no_proven_f`, `paper` | `Settled` only, neither (the code now) | f | pass: within the fault bound no guard is needed |
 | `no_proven` | `Settled` only | column | violation: the campaign needs a Phase 1 of the old grid, which no live set forms, and the journal stops for good |
 | `reach` | both | column | violation of `NoRefusedReconfig`: the guard does refuse there |
 
-So `ReconfigureRefusal::Unproven` stays: with a whole column down, Phase 2 still runs on the
-other columns, and the guard keeps the journal writing.
+`ReconfigureRefusal::Unproven` bought liveness only past the fault bound of the paper (MMP §2.1:
+"at most f machines fail"), and the simulations stay inside it: journal-sim declares each
+configuration in force with the rule "keep a majority" (`shard!`), so the fault engine never takes
+more than f acceptors of one, and consensus-sim stops at most one node for good. So the code
+follows `paper`, and the guard is gone. A leader that
+starts a move while a prior configuration does not answer ends the leadership when the move timer
+fires (`tick_move`), and a fresh campaign runs once the faults stop.
 
 ### `compartments/`: the batcher, the replica and the read replica, for #1190 (rework 6.10)
 

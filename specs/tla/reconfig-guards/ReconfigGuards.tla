@@ -1,9 +1,10 @@
 --------------------------- MODULE ReconfigGuards ---------------------------
 (***************************************************************************)
-(* The two guards of `ColocatedNode::reconfigure` (`node/reconfigure.rs`), *)
+(* The two former guards of `ColocatedNode::reconfigure`                  *)
 (* #1665 (model the reconfigure guards). Matchmaker Paxos §4.3: "the       *)
 (* Matchmaker MultiPaxos leader of round i simply advances to round i + 1  *)
-(* and selects the new configuration Cnew." paros adds two refusals:       *)
+(* and selects the new configuration Cnew." paros had two refusals; both  *)
+(* are gone, and the code follows `paper`. They stay here as switches:    *)
 (*                                                                         *)
 (*   Settled: the leader refuses while its recovery is open.               *)
 (*   Proven:  the leader refuses unless a recent proof (the acks of a     *)

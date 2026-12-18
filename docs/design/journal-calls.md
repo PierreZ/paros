@@ -132,7 +132,7 @@ writes during a handover. Both calls are refused with a `ChangeRefusal`; nothing
 | `UnknownMember` | both | The list names a member outside its pool, or is longer than the pool: the handle refuses it before it sends. A node refuses an empty list, and a configuration that the core cannot build. |
 | `Moving` | move | The last move is not done. One move runs at a time. |
 | `Retired` | move | The matchmakers hold a node of the new configuration retired. |
-| `Unproven` | both | Nothing proves that the configuration in force still answers the leader, or the controller has no fresh feedback that shows the set in force (it just started). Ask again after a beat. |
+| `Unproven` | handover | The controller has no fresh feedback that shows the set in force (it just started). Ask again after a beat. |
 | `RoundExhausted` | move | The round counter ran out. No run of this journal reaches it. |
 | `HandingOver` | handover | The controller runs a handover. One runs at a time in each controller. |
 | `Replication` | move | A replicated journal never moves to fewer than three nodes, and a single journal (`Replication::Single`, a first configuration of one node) never moves. Every node gives the same answer. |

@@ -110,8 +110,8 @@ stops at its first fault, and an `n × 1` grid is a write-all.
 - Steady state survives no failure **in a column**: one dead acceptor freezes its column until
   a new round moves the slot to the next column.
 - An election needs one whole live row. One dead acceptor in each row stops elections, and so
-  stops every later reconfiguration; the leader refuses one (`ReconfigureRefusal::Unproven`,
-  `specs/tla/reconfig-guards/`) and keeps writing on the live columns.
+  stops every later reconfiguration: that is past the fault bound of the paper
+  (`specs/tla/reconfig-guards/`, `no_proven`).
 - During a change of members, an election also needs one live acceptor in each row of every
   old grid in its history (the seal, #1209).
 - Which acceptors fail matters, not only how many ([WPaxos §3.1]: `Fmin` and `Fmax`).
