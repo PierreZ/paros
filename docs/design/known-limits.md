@@ -181,8 +181,12 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23 and L28 ar
     wiped between the end of the booking and that copy has no shard.
   - The last call of a shard wins, so the nodes shard takes only the calls of the highest leader
     ballot that declared it (`admit_leader` in `paros_journal::shard`): a deposed leader that
-    does not know it yet declares nothing there. The fence is a value of the simulation thread
+    does not know it yet declares nothing there. The fence takes only a ballot that won its
+    Phase 1, never the fresh round of a campaign. The fence is a value of the simulation thread
     beside its shard book, which `declare_first` clears at the start of a run.
+  - A campaign that reconfigures declares its move in the nodes shard. When the campaign never
+    wins, that call (the configuration that its leader left, and the target) stands until the
+    next leader declares its view.
   - A leader declares at most `OLDER` older prior configurations, each in a shard of its own. A
     leader with more prior configurations leaves the oldest undeclared, and the declared check
     of journal-sim turns the seed red: no seed found one.

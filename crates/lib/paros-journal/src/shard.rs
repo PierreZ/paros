@@ -43,14 +43,15 @@
 //!
 //!   Leaders follow each other, and a deposed leader that does not know it
 //!   yet still runs: its late call would replace the view of the leader
-//!   that deposed it. So each call of the nodes shard carries the ballot
-//!   of its leader, and a call of a ballot below the highest one that
-//!   declared is dropped ([`admit_leader`]). A leader that won a Phase 1
-//!   after another one did has the higher ballot (each matchmaker answers
-//!   ballots in order and refuses a lower one after a higher one), and its
-//!   view holds every configuration in force, so the call of the highest
-//!   ballot is the truth until a later leader declares, also when its
-//!   leader is dead.
+//!   that deposed it. So each call of the nodes shard carries a ballot
+//!   that won its Phase 1 (the one its node leads at, also for the call of
+//!   a move: never the fresh round of a campaign), and a call of a ballot
+//!   below the highest one that declared is dropped ([`admit_leader`]). A
+//!   leader that won a Phase 1 after another one did has the higher ballot
+//!   (each matchmaker answers ballots in order and refuses a lower one
+//!   after a higher one), and its view holds every configuration in force,
+//!   so the call of the highest ballot is the truth until a later leader
+//!   declares, also when its leader is dead.
 //!
 //!   A declaration names the host of every member of each configuration.
 //!   A member that holds nothing yet (a spare whose disk was wiped before
@@ -132,7 +133,11 @@ thread_local! {
 /// Whether the leader at `ballot` may declare the nodes of the journal of
 /// `config` ([`Fence::admit`]). A leader of a lower ballot is deposed: the
 /// leader of the higher ballot won its Phase 1 later and declared a view
-/// that holds every configuration in force.
+/// that holds every configuration in force. `ballot` must have won its
+/// Phase 1: a round that never wins would hide the leader that wins
+/// instead. A call that runs before [`declare_first`] in a run reads the
+/// fence of the run before it; a dropped leader calls again at its next
+/// declaration.
 pub(crate) fn admit_leader(config: &JournalConfig, ballot: Ballot) -> bool {
     FENCE.with(|fence| fence.borrow_mut().admit(config.journal, ballot))
 }

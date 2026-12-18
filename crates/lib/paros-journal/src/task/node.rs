@@ -350,14 +350,25 @@ where
     /// this node is a candidate and declares no view. It forgets what it
     /// declared as the leader, so that it declares again when it leads.
     ///
-    /// The target also gets the shard of a registration
-    /// ([`Self::declare_registration`]), also when the simulation drops the
-    /// call of a deposed leader ([`shard::admit_leader`]).
-    fn declare_reconfiguration(&mut self, ballot: Ballot, from: &[NodeId], target: &[NodeId]) {
+    /// The simulation drops the call when a leader of a ballot above `led`,
+    /// the ballot that this node led at when it took the call, declared
+    /// ([`shard::admit_leader`]). The fence takes `led`, never `ballot`:
+    /// `ballot` is a later step of `led` (a Phase 1 bypass) or a fresh
+    /// round that no Phase 1 won yet (a campaign), and a round that never
+    /// wins must not hide the view of the leader that wins instead. The
+    /// target also gets the shard of a registration at `ballot`
+    /// ([`Self::declare_registration`]), also when the call is dropped.
+    fn declare_reconfiguration(
+        &mut self,
+        led: Ballot,
+        ballot: Ballot,
+        from: &[NodeId],
+        target: &[NodeId],
+    ) {
         if !moonpool_buggify::shard::is_active() {
             return;
         }
-        if shard::admit_leader(self.config, ballot) {
+        if shard::admit_leader(self.config, led) {
             let host = |address: &Address| self.network.host(address);
             let from = shard::hosts(self.config, from, &host);
             let hosts = shard::hosts(self.config, target, &host);
@@ -551,9 +562,10 @@ where
             None => {}
         }
         let from = now.members;
+        let led = self.core.ballot();
         match self.core.order_configuration(&config) {
             OrderResult::Started(ballot) => {
-                self.declare_reconfiguration(ballot, &from, config.members());
+                self.declare_reconfiguration(led, ballot, &from, config.members());
                 ClientAnswer::Reconfiguring(ballot)
             }
             // A leader that already runs the configuration has nothing to
