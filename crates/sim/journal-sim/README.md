@@ -93,9 +93,11 @@ workload or of the faults, never a place on a list of excused entries.
 Every probe of paros-journal is on the list. A few answers of a node have
 no mark, because no run of this journal can reach them; each says why
 beside its match arm: a write above the limits (the handle refuses it
-first), a move refused because the round counter ran out (the judge of
-the inputs is red on it), and the
-controller holds of rules 11 and 13 (one pool for every node, and only
+first), a read not served (a race of a lagging replica's trim-point jump
+inside one read window), a move onto a node that a matchmaker holds
+retired (only a caller outside the contract names a node that left), a
+move refused because the round counter ran out (the judge of the inputs
+is red on it), and the controller holds of rules 11 and 13 (one pool for every node, and only
 majorities).
 
 ### The four calls, as the client sees them
@@ -131,7 +133,6 @@ majorities).
 | mark | `paros-journal: a node answers a read with records` | a read at its linearizable point returns a page |
 | mark | `paros-journal: a node answers a read truncated` | a read below the first position is refused |
 | mark | `paros-journal: a node answers not leader` | a node that does not lead names the leader it knows |
-| mark | `paros-journal: a node answers a read not served` | a node whose log no longer holds the records of a read does not serve it |
 | mark | `paros-journal: a write is applied across a move` | a write proposed before a move is acknowledged after it |
 | mark | `paros-journal: a leader proposes a batch` | a leader proposes a batch of requests as one slot (§4.1) |
 | mark | `paros-journal: a node gives a batch back` | a node that does not lead gives a batch back to its sender, with a hint |
@@ -168,7 +169,6 @@ majorities).
 | count | `change refused: moving` | a change while a move runs is refused |
 | count | `change refused: unchanged` | a change onto the members in force is refused |
 | count | `change refused: unknown member` | a change onto a node outside the pool is refused |
-| count | `change refused: retired member` | a change onto a retired node is refused |
 | count | `change refused: handing over` | a handover while one runs is refused |
 | count | `retired` | a retirement ends |
 | count | `retire waits: member` | a member does not retire |
@@ -186,7 +186,6 @@ majorities).
 | mark | `paros-journal: a node refuses a change: moving` | one move at a time |
 | mark | `paros-journal: a node refuses a change: unchanged` | a move onto the members in force is refused |
 | mark | `paros-journal: a node refuses a change: unknown member` | a move outside the pool is refused |
-| mark | `paros-journal: a node refuses a change: retired member` | a move onto a node that a matchmaker holds retired is refused |
 | mark | `paros-journal: a node refuses a change: below three nodes` | a replicated journal never moves to a set that survives no failure |
 | mark | `paros-journal: a node refuses a change: a single journal` | a single journal keeps its one node |
 | mark | `paros-journal: a node answers retired` | a node retires once its retirement is checked |
