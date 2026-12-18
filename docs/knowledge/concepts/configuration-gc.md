@@ -236,7 +236,8 @@ A node that stopped at the release instead left every later campaign short of a 
 **Divergences from the sources:**
 
 - [MMP §3.4] sends `GarbageA` and shuts acceptors down. paros adds the operator's `Retire`, judged
-  by the node against the evidence, because a node's belief is volatile.
+  by the node against the evidence: a node can miss a configuration that names it, so its belief
+  alone proves nothing (M1).
 
 The departures from Matchmaker Paxos that this card touches are entries of
 [`paper-departures.md`](../../design/paper-departures.md): M1 (every matchmaker checks a removed
@@ -252,7 +253,7 @@ acceptor), M2 (the records cross a handover as a meet) and M3 (a spare again).
   can be elected under a superseded configuration. paros reads none: a node campaigns with the
   configuration it stores ([MMP §4.2]).
 - **Retiring a current member.** A node can be a member of `C_w` without having heard it: a spare
-  whose `Prepare` was lost, or a member that rebooted to its bootstrap belief. Without leg 5 it
+  whose `Prepare` and beats never reached it. Without leg 5 it
   honored a `Retire`; the sweep's recipe `11365151955225522550 [(4114, 1006316943509197070)]` on
   `ee9d078` shut down node 5 of `C_9` (#165, commit `8cf2984`).
 - **A reconfiguration above the floor.** A configuration that re-adds a node may be registered and

@@ -218,9 +218,6 @@ lowest registration).
 - **A partial page must not count.** A sender that owes a page has not answered; counting it
   would let the candidate merge a cut suffix and miss a value that could be chosen. The
   invariant is an assertion: "a paging sender has not answered completely" (`Election::paging`).
-- The doc comment of `keep_paging_promisers` still opens with "same ballot, same first slot";
-  the rule, and the rest of that comment, ask from `keep_alive_from`. Trust the code and the
-  last paragraph.
 
 ## 11. Relatives
 

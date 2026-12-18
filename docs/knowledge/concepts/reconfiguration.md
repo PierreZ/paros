@@ -170,12 +170,6 @@ configuration-based. It may be shut down only after GC ([configuration GC](confi
 
 **Divergences from the sources:**
 
-- **The fence and the decision hold.** With the paper's bypass, `C_old` never hears of `b⁺`. A
-  leaderless quorum read (Compartmentalized Paxos §3.4) on `C_old` would then miss the values
-  chosen at `b⁺` on `C_new`. paros seals each old configuration with `Prepare(b⁺)` and decides
-  nothing at `b⁺` before the seal holds (`specs/tla/zero-stall/`: `read_carry_nohold` and
-  `read_carry_no_read_hold` fail without it). While the seal is open, the leader runs each round
-  itself, not through a proxy leader: a proxy decides on its own tally and would pass the hold.
 - frankenpaxos keeps rounds `i` and `i + 1` live at once during the matchmaking
   (`Phase2Matchmaking`); paros keeps proposing at `b`, then carries the open rounds of `b` to
   `b⁺` at the switch (mode "carry" of `specs/tla/zero-stall/`).
@@ -194,7 +188,9 @@ configuration-based. It may be shut down only after GC ([configuration GC](confi
 
 The departures from Matchmaker Paxos that this card touches are entries of
 [`paper-departures.md`](../../design/paper-departures.md): M6 (Phase 1 bypassing seals the old
-configurations).
+configurations: the fence, the decision hold, and the rounds the leader runs itself while the seal
+is open) and M8 (a move open for an election timeout ends the leadership, and a leader that its own
+reconfiguration removed resigns).
 
 ## 10. Pitfalls
 

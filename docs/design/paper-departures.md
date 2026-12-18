@@ -146,6 +146,20 @@ paros for a change of members, a disk fault or a compaction is paper-silent.
   memory bound like D3, with no control, since the driver owns the client's timeout and asks
   again.
 
+- **D13. A faulty record makes Phase 1 wait for a full quorum of answers that qualify.** Neither
+  paper has a disk fault: Phase 1 ends on a quorum of promises of each configuration of `H_b`
+  (MMP §3.2). paros follows Protocol-Aware Recovery (CTRL): an acceptor reports a slot whose
+  record it cannot read as `faulty`, not as empty (`acceptor.rs`). The leader may decide such a
+  slot only when a full Phase-1 quorum of answers that qualify holds in every configuration of
+  `H_b`; on a grid an answer of each column must qualify. Until then a repair probe keeps asking
+  (the module doc of `proposer.rs`, `proposer/probe.rs`), and a faulty record of a chosen slot is
+  repaired from a learned copy, never from a peer's vote. D6 covers only the faulty votes of the
+  vote watermark. Why: a faulty report counted as no vote lets a new leader fill a chosen slot
+  with a `Noop`. Check: `specs/tla/ctrl-grid/` (`two_one`, `drop_first_two` and `drop_first_lead`
+  pass; the controls `grid_majority`, `plus_one`, `tally_none`, `two_current`, `damage_drop`,
+  `repair_peer` and `drop_first` fail), `specs/tla/ctrl-grid-majority/` (`majority`) and
+  `specs/tla/ctrl-grid-restart/` (`grid4_restart`).
+
 ## Matchmaker Paxos
 
 The source is "Matchmaker Paxos: A Reconfigurable Consensus Protocol" (Whittaker et al.;
@@ -154,11 +168,13 @@ The source is "Matchmaker Paxos: A Reconfigurable Consensus Protocol" (Whittaker
 and no compaction beyond its GC, and it does not say how an acceptor that a reconfiguration removed
 learns that it may stop. paros follows the paper for the matchmaking phase (f + 1 `MatchB`, a
 refusal counts as no answer), Phase 1 over every configuration of `H_b`, GC with f + 1 applied
-`GarbageB` (`specs/tla/handover-gc/`), the three GC scenarios (Region 1 waits for a Phase-2 quorum
-of `C_b` whose acceptor floor is above the election fence: the floor is how the leader informs that
-quorum, MMP §3.5 and §4.5, #1781 (GC scenario 3)), and a configuration chosen from outside (§4.2:
-the journal controller is the owner, `consensus-rules.md`, "The stored configuration"). The
-departures:
+`GarbageB` (`specs/tla/handover-gc/`), GC scenario 2 for Region 3 and scenario 3 for Region 1
+(a Phase-2 quorum of `C_b` whose acceptor floor is above the election fence: the floor is how the
+leader informs that quorum, MMP §3.5 and §4.5, #1781 (GC scenario 3)), and a configuration chosen
+from outside (§4.2: the journal controller is the owner, `consensus-rules.md`, "The stored
+configuration"). A node also takes a configuration from a matchmaker's refusal: M4, and the
+`Retired` refusal of #1692 (no leader after a check of a named node), `store_replacing_retired` in
+`node/helpers.rs`. Region 2 uses scenario 3 too (M9). The departures:
 
 - **M1. A removed acceptor stops only after every matchmaker checks it.** MMP §3.4: once f + 1
   matchmakers answered `GarbageB⟨i⟩`, "those acceptors can be shut down" (§4.5: "Old configs shut
@@ -231,3 +247,50 @@ departures:
   registration. Check: `specs/tla/handover/` (`handover` and `live` pass; `live_every`, `live_one`,
   `lost_reboot` and `frozen_serves` fail), `specs/tla/decree-restart/` (the run id) and
   `specs/tla/handover-heal/` (the owner's heal rules, each with its control).
+- **M8. A leadership ends on a timer or on an order.** Neither paper ends a leadership on a
+  timer: a leader stops when a higher ballot preempts it. paros has five rules that end one, and
+  each only resigns (`ColocatedNode::become_follower`): no promise and no record changes.
+  - `CheckQuorum` (#95 (CheckQuorum), `node/authority.rs`, `proposer/authority.rs`): a window of
+    one election timeout that closes with no Phase-2 quorum of acks resigns. Why: an idle leader
+    that is cut off from its quorum sends no `Accept` whose `Nack` could depose it, so it stays
+    leader for the whole partition and admits proposals that cannot be chosen. The controller
+    reads the missed acks of the window. Check: `specs/tla/check-quorum/` (`safety` passes; the
+    controls `never`, `never_missed` and `double` fail).
+  - The repair timeout (CTRL §4.2, `REPAIR_TIMEOUT_ELECTIONS` in `node.rs`): a repair probe that
+    stays blocked for three election timeouts resigns, so another node can try (D13).
+  - The move timeout (`tick_move`, `node/reconfigure.rs`): a move whose matchmaking or fence
+    Phase 1 stays open for an election timeout ends the leadership, and a fresh campaign covers
+    every configuration with a full Phase 1 (M6).
+  - A leader that its own reconfiguration removed drives the move to the end and then resigns
+    (#122 (removed leader), `ColocatedNode::tick`, `recover_by_new_round` in `node/recover.rs`),
+    so that a member leads the new configuration.
+  - The controller orders a leader to step down past a stranded node (`ColocatedNode::step_down`,
+    rule 2 of `paros-controller`). Check: `specs/tla/stranded/` (`belief` passes; the control
+    `outside` fails).
+
+  The repair timeout, the move timeout and the resignation of a removed leader have no control:
+  each one only ends a leadership, as a crash does, so safety never rests on it, and the
+  simulations judge the liveness.
+- **M9. GC covers Region 2 with the acceptor floors (scenario 3), not with scenario 1.** MMP §4.5
+  maps "Scenario 1 → Region 2 (after choosing its commands)". paros asks one thing for every slot
+  at or below the election fence (the highest slot that a promise reported, so Regions 1 and 2): a
+  Phase-2 quorum of `C_b` reports an acceptor floor above the fence (`Collector::covered` in
+  `collector.rs`, the module doc of `node/gc.rs`). Why: one rule covers both regions, and a learn
+  writes no vote at an acceptor (#1817), so only the floor makes a Phase-2 quorum of `C_b` refuse
+  a `Prepare` below it. It is stricter than the paper: GC waits until the learners persist and
+  report the slots of Region 2. Check: `specs/tla/node/` (`mm` passes with `Gc = "floor"`; the
+  control `mm_gc_learned`, which asks a Phase-2 quorum of `C_b` to hold each slot below the
+  frontier, and `mm_gc_early` fail).
+- **M10. A matchmaker answer and a promise come in pages.** MMP §3.2: a matchmaker computes
+  `H_i = {(j, C_j) | j < i, C_j ∈ L}` and replies `MatchB⟨i, H_i⟩` in one message. paros cuts the
+  answer into pages, and the candidate asks again from a cursor (`Matchmaking::accepts`,
+  `matchmaking.rs`). A page leaves out a registration when a later one of the window carries the
+  same configuration, except the lowest of each owner (M5) (`history_page` in `matchmaker.rs`,
+  #570 (election duel outlasts the recovery tail)). A `Promise` is paged the same way (`PROMISE_BATCH`), and while the
+  candidate pages, it sends keep-alive `Prepare`s to the acceptors that already answered
+  (`node/election.rs`), so that their election clocks do not fire. Why: a message stays bounded, and a leaderless cell
+  that registers one ballot for each failed campaign does not make every later matchmaking cost
+  one round trip for each earlier campaign. No control: Phase 1 asks a quorum of each
+  configuration, so a repeated configuration adds no constraint, and the fold of `H_b` is the
+  same. `specs/tla/abandoned-ballot/` checks the pages with `Page` (the control `page_owners`, a
+  page that misses an owner, fails).
