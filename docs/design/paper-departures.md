@@ -93,7 +93,7 @@ paros for a change of members, a disk fault or a compaction is paper-silent.
   frankenpaxos answers "already chosen". Check: `specs/tla/replica-watermark/`,
   `replica-watermark-ballots/` and `replica-watermark-live/` (the controls `live_top`, a
   campaign from the highest single report, and `report_before`, a report before the log is on
-  disk, fail).
+  disk, fail). The rule holds while at most f of the f + 1 learners that report a slot fail.
 - **D8. A configuration names its f.** SRSM sizes each tier from f (§3.1: "≥ f+1 proxy
   leaders"). paros keeps one f in each configuration (`AcceptorConfig::try_with_failures`; by
   default the smaller of 1 and the failures that its quorum system tolerates), and refuses a
@@ -132,14 +132,15 @@ paros for a change of members, a disk fault or a compaction is paper-silent.
   spreads the load the same way. No control: which unbatcher answers does not change what it
   answers; `specs/tla/batcher/` checks the scatter (the control `scatter_lane`, an unbatcher
   that reads the lane at once, fails).
-- **D12. A leader fills the slots up to a vote watermark it hears.** SRSM §3.4 says only that
+- **D12. A leader fills the slots up to the vote watermarks it hears.** SRSM §3.4 says only that
   the replica waits until it executed the entry. A vote of an earlier ballot outside the new
   leader's promise quorum (an orphan) is reported by no promise, and on an idle log no client
-  writes its slot again, so the read waits for ever. paros: each follower reports its vote
-  watermark on its `HeartbeatAck`, and a settled leader that holds a read proposes a `Noop` into
-  each free slot up to the watermark (`fill_to_watermark`, `node/quorum_reads.rs`; #1709 (orphan
-  vote blocks reads)). Check: `specs/tla/reads-live/` (`live` passes; the control `live_no_fill`
-  fails). A held read also expires after `READ_TTL_TICKS` ticks (`quorum_read.rs`, `reader.rs`),
-  where the paper's replica waits: a memory bound like D3, with no control, since an expired
-  read is a read the client asks again.
-
+  writes its slot again, so a read at a replica waits for ever. paros: a settled leader proposes
+  a `Noop` into each slot past its frontier up to every vote watermark it hears: a member's
+  `HeartbeatAck`, its own acceptor when it answers a `PreRead` or holds a read, and on each tick
+  the highest index a held read waits on (`fill_to_watermark`, `node/quorum_reads.rs`,
+  `node/replication.rs`; #1709 (orphan vote blocks reads)). Check: `specs/tla/reads-live/`
+  (`live` passes; the control `live_no_fill` fails). A held read (`HeldReads`, `quorum_read.rs`)
+  and a reader's read (`reader.rs`) also expire after `READ_TTL_TICKS` ticks, where the paper's
+  replica waits: a memory bound like D3, with no control, since the driver owns the client's
+  timeout and asks again.
