@@ -28,7 +28,7 @@
 //!   record is open; `ChosenWatermark`, the answer to each beat: the
 //!   watermark of its learned log, which the batch that carries it covers
 //!   with an fsync ([`WriteOp::Report`]); `CatchUpResponse` or `TrimmedTo`
-//!   to a learner that asks (Compartmentalized Paxos §3.3: below the
+//!   to a learner that asks (D7 of `docs/design/paper-departures.md`: below the
 //!   leader's floor point the acceptors hold no vote, and the learners
 //!   heal one another); `ReadRefused`, to a reader whose read basis is
 //!   older than this replica's.
@@ -553,7 +553,7 @@ impl ReplicaNode {
         );
     }
 
-    /// A learner's pull (Compartmentalized Paxos §3.3: a replica heals from
+    /// A learner's pull (D7 of `docs/design/paper-departures.md`: a replica heals from
     /// a peer replica below the leader's floor point): the page of this
     /// replica's learned log from `from_slot`, or its trim point. Any
     /// address but its own: a node of the pool, or another replica of the

@@ -5,7 +5,8 @@ The sans-IO Paxos roles and `ColocatedNode`, the node that wires them: `step`/`t
 `paros`; `paros-journal`, the examples, the model checkers, `consensus-sim` and `paros-wasm`
 drive it). The doctrine below is the one copy; the root `AGENTS.md` only sums it up. The rules
 that span many modules (matchmaking, GC, retirement, generations) are in
-`docs/design/consensus-rules.md`.
+`docs/design/consensus-rules.md`; each rule that Compartmentalized Paxos does not give
+is in `docs/design/paper-departures.md`.
 
 ## Doctrine
 
@@ -136,7 +137,7 @@ Deployments (each wires roles and owns one `Ready`):
   `accept`, `accepted`, `commit`, `match_reply`, `probe_answer`; the `Fields` trait sets one
   more field) and reads what a node sent (`sent_to`, `sends`, which refuse a kind that
   `Message::kind` does not give). A test file adds a helper only for its own concern.
-- `proxy_leader.rs` → `ProxyLeader` → the second deployment (#142): the proxy leader of frankenpaxos (#1788 (C2 proxy leaders)): fan-out, fold and `Commit`, one round for each (slot, ballot), no timer, no re-send, no `Nack` relay (an acceptor's `Nack` goes to the leader); `proxy_leader/ready.rs` → `ProxyReady`. Its TLA+ model is `specs/tla/proxy-leader/` (#1188 (rework 2.9), #1788): a `Commit` only on a Phase-2 quorum of the configuration that the delegation carried. `ProxyLeader::new(id, &Config)` reads the bootstrap configuration and whether the deployment has matchmakers; the proxy keeps no belief and no pool. A delegation carries its configuration (matchmaker deployments only) and the leader's chosen watermark, which forgets the rounds below it; a duplicate delegation of a held round is ignored. A delegation or a leader's beat at a higher ballot forgets the rounds of the lower ones, and one below the highest ballot the proxy heard is ignored. A round inside the leader's own chosen prefix (a CTRL repair) runs colocated, never through a proxy (`ColocatedNode::proxy_for`).
+- `proxy_leader.rs` → `ProxyLeader` → the second deployment (#142): the proxy leader of frankenpaxos (#1788 (C2 proxy leaders)): fan-out, fold and `Commit`, one round for each (slot, ballot), no timer, no re-send, no `Nack` relay (an acceptor's `Nack` goes to the leader); `proxy_leader/ready.rs` → `ProxyReady`. Its TLA+ model is `specs/tla/proxy-leader/` (#1188 (rework 2.9), #1788): a `Commit` only on a Phase-2 quorum of the configuration that the delegation carried. `ProxyLeader::new(id, &Config)` reads the bootstrap configuration and whether the deployment has matchmakers; the proxy keeps no belief and no pool. A delegation carries its configuration (matchmaker deployments only) and the leader's chosen watermark, which forgets the rounds below it; a duplicate delegation of a held round is ignored. A delegation or a leader's beat at a higher ballot forgets the rounds of the lower ones, and one below the highest ballot the proxy heard is ignored. A round inside the leader's own chosen prefix (a CTRL repair) or under the open fence of a move runs colocated, never through a proxy (`ColocatedNode::proxy_for`; D10 of `docs/design/paper-departures.md`).
 - `replica_node.rs` → `ReplicaNode`, `ReplicaCounters` → the third deployment (#144); the replica `slot % replica_count` (`ReplicaId::replier_of`) answers the clients of a slot through `ReplicaReady::results` (with no replica tier, the leader's colocated replica answers, `node/learn.rs`); module doc holds the coupling analysis; `replica_node/ready.rs` → `ReplicaReady`; `replica_node/tests.rs` → three `ColocatedNode`s and two replicas over a hand-driven network.
 
 Test-only:

@@ -146,14 +146,9 @@ and does not read the segment table at a matchmaker quorum on each read (decided
   gap fill; the read may expire ambiguous. That is a longer wait, never a stale answer. A vote of
   an earlier ballot outside the new leader's promise quorum (an orphan) is reported by no
   promise, and on an idle log no client writes its slot again: a settled leader proposes a `Noop`
-  into each slot up to a watermark it hears (`fill_to_watermark`). [SRSM §3.4] says only that
-  the replica waits until it executed the entry; the fill is the paros rule that chooses it.
-  The reader may be the only party that counts the orphan, so each follower reports its vote
-  watermark to the leader on its `HeartbeatAck`, and a leader that holds a read fills up to its
-  index (#1709 (orphan vote blocks reads)); the closest
-  pattern is the replica-to-leader report of frankenpaxos (`Recover`, `ChosenWatermark`,
-  [frankenpaxos ProxyReplica]). `specs/tla/reads-live/` checks it: `live` passes, and `live_no_fill`
-  finds the read that waits for ever (#1673 (reads/ checks for the fill and the expiry)).
+  into each slot up to the vote watermarks it hears (`fill_to_watermark`): D12 of
+  [`paper-departures.md`](../../design/paper-departures.md), checked by `specs/tla/reads-live/`
+  (#1673 (reads/ checks for the fill and the expiry)).
 - The read window is fixed (`READ_TTL_TICKS` = 20 ticks); a driver answers the client inside
   it. The sim floors the driver's `read_retry_ticks` at two round trips of the slowest link it keeps,
   because a shorter window is not winnable (PR #789 (fix main: three sim reds)).
@@ -197,8 +192,11 @@ and does not read the segment table at a matchmaker quorum on each read (decided
 
 **Divergences from the sources:**
 
-- [SRSM §3.4] reads from a replica. paros serves from a replica or from a node, through the
-  node's own replica.
+- The departures from SRSM are in [`paper-departures.md`](../../design/paper-departures.md):
+  the read basis, its fence and the seal (D5), a vote watermark that counts faulty votes and the
+  floor (D6), and the fill up to a heard watermark with the read window (D12). A node that
+  answers a `Read` is no departure: it answers through the replica that runs beside its
+  acceptor, which is a replica of §3.4.
 - An undecided slot under the watermark makes the replica wait until it is decided or gap-filled
   (the `quorum_read.rs` module doc). This is PQR's **rinse** [PQR §4]: the client waits until the
   highest accepted slot is executed, and one node is enough to ask, because "the command executes
@@ -212,9 +210,6 @@ and does not read the segment table at a matchmaker quorum on each read (decided
 - [PQR §4.2] sizes the read quorum against Q2 with Flexible Paxos (with `N = 5` and `Q2 = 4`, a
   read asks 2 nodes). paros asks a Phase-1 quorum of its quorum system: one row on a full-column
   grid.
-- paros adds the read basis and its fence (#260); the papers assume one configuration. A replica
-  refuses a read on a basis older than its own and names its basis (`ReadRefused`): the paper
-  has no basis, so it has no refusal.
 
 ## 10. Pitfalls
 
@@ -260,7 +255,6 @@ and does not read the segment table at a matchmaker quorum on each read (decided
 [SRSM §3.6]: ../../references/papers/scaling-rsm-compartmentalization/transcript.md
 [SRSM §4.1]: ../../references/papers/scaling-rsm-compartmentalization/transcript.md
 [PQR §4]: ../../references/papers/paxos-quorum-reads/transcript.md
-[frankenpaxos ProxyReplica]: ../../references/frankenpaxos/04-compartmentalization.md
 [PQR §4.1]: ../../references/papers/paxos-quorum-reads/transcript.md
 [PQR §4.2]: ../../references/papers/paxos-quorum-reads/transcript.md
 [PQR §1]: ../../references/papers/paxos-quorum-reads/transcript.md

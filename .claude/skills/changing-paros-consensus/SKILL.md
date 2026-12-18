@@ -35,7 +35,7 @@ because the perturbation is a caller that stops calling.
 | the registry and generations, the handover, the model checker | `matchmaker.rs`, `matchmaker/{reconfigurer,generation,storage,message,state,ready}.rs`; the model checker is `models/handover.rs` |
 | the single decree over the shared roles at slot zero (`Decree<Id, V>`): the handover's successor and `cell init`'s plan (#277) | `decree.rs` |
 | the driver contract: `Message`, `WriteOp`, `Storage`, `MemStorage`, `HardState`, `Config`, `Limits` (the page sizes a deployment takes at construction) | `contract/{message,write,storage,mem_storage,hard_state,config,limits}.rs` |
-| wiring only: role transitions, timers, message construction, the persist-before-send batch, **no protocol tally**; `phase2` opens, fans out or delegates, folds, decides and takes back; `learn` is the learner half | `node.rs` (the protocol entry points), `node/policy.rs` (driver-policy methods), `node/view.rs` (read-only accessors), `node/counters.rs` (`Counters`, `NodeCounters`), `node/ready.rs` (`Ready`), `node/{election,replication,authority,phase2,learn,gc,matchmaking,reconfigure,quorum_reads,catch_up,recover,watermark,boot,acceptor,helpers,invariants}.rs`; `catch_up` serves commit replay and answers a below-floor request with `TrimmedTo` (`serve_catchup`, `on_trimmed_to`) |
+| wiring only: role transitions, timers, message construction, the persist-before-send batch, **no protocol tally**; `phase2` opens, fans out or delegates, folds, decides; `learn` is the learner half | `node.rs` (the protocol entry points), `node/policy.rs` (driver-policy methods), `node/view.rs` (read-only accessors), `node/counters.rs` (`Counters`, `NodeCounters`), `node/ready.rs` (`Ready`), `node/{election,replication,authority,phase2,learn,gc,matchmaking,reconfigure,quorum_reads,catch_up,recover,watermark,boot,acceptor,helpers,invariants}.rs`; `catch_up` serves commit replay and answers a below-floor request with `TrimmedTo` (`serve_catchup`, `on_trimmed_to`) |
 
 The modules make three layers that point down only: foundations (`types`,
 `membership`, `journal`, `contract`, `retained`) ← roles ← deployments (`node`,
@@ -112,7 +112,8 @@ cargo nextest run -p paros-consensus                   # incl. the handover mode
 
 Every core change needs unit tests that pin each mechanism locally, and a
 change to a protocol rule needs its TLA+ model in `specs/tla/` first, with a
-control that finds the bug without the rule.
+control that finds the bug without the rule. A rule that Compartmentalized Paxos
+does not give also gets its entry in `docs/design/paper-departures.md`.
 The handover model checker's knobs are env vars, the only ones in the workspace:
 `HANDOVER_MODEL_SEEDS`, `HANDOVER_MODEL_STEPS`, `HANDOVER_MODEL_TRACE`.
 
@@ -121,7 +122,8 @@ The handover model checker's knobs are env vars, the only ones in the workspace:
 A `Config::proxy_count` of zero is the plain deployment: no `Audience::Proxy`,
 no `Party::Proxy`, no `Accept.config` on the wire. On a proxy deployment every
 round is delegated, settled leadership or not, except a round below the
-leader's first unchosen slot (`proxy_for`), which runs colocated. **Every round a leader opens is recorded in its own log**
+leader's first unchosen slot or under the open fence of a move (`proxy_for`), which runs
+colocated. **Every round a leader opens is recorded in its own log**
 whenever its promise allows, whether or not its vote counts — that record is
 what a reboot derives the allocator frontier from (`OwnRecorded` in
 `specs/tla/node/`).

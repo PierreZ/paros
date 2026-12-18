@@ -1,6 +1,7 @@
 //! The replicas' watermark reports and the acceptor floor that a leader's
-//! floor point raises (Compartmentalized Paxos §3.3, frankenpaxos's
-//! `ChosenWatermark`; `specs/tla/replica-watermark/`, #1791 (C5 code)).
+//! floor point raises (Matchmaker Paxos §3.5 scenario 3, frankenpaxos's
+//! `ChosenWatermark` and `persistedWatermark`; D7 of
+//! `docs/design/paper-departures.md`; `specs/tla/replica-watermark/`, #1791 (C5 code)).
 //!
 //! The replica half of a node reports its watermark on each beat ack, and a
 //! [`crate::ReplicaNode`] answers each beat with a

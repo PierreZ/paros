@@ -61,7 +61,8 @@ The site states facts about the code, and a false sentence there is a bug
 
 - A comparison of ballots, a promise, a leader uuid fence, a generation fence, a retire leg or a
   quorum predicate: the description names the Paxos rule, and a unit test shows the bug with the
-  rule off. A rule that the paper does not have needs its model in `specs/tla/` first.
+  rule off. A rule that the paper does not have needs its model in `specs/tla/` first, and a rule
+  that Compartmentalized Paxos does not give needs its entry in `docs/design/paper-departures.md`.
 - Every quorum question goes through `membership/`. A count compared with a threshold in
   another place is a finding.
 - The plain Multi-Paxos path sends and persists the same things as before.

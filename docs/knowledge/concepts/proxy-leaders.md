@@ -93,7 +93,9 @@ The leader now handles two messages per command, not `3f + 4` ([SRSM §3.1]).
   leader of the highest ballot moves the watermark, with what it knows chosen. A proxy holds the rounds
   of one ballot only. A recovery round and a CTRL repair round are delegated like any other
   round, except a round inside the leader's own chosen prefix (a repair of its own rotted copy):
-  that one runs colocated, because a proxy that holds the leader's watermark would ignore it.
+  that one runs colocated, because a proxy that holds the leader's watermark would ignore it. A
+  round under the open fence of a move runs colocated too, so that the leader holds its decision
+  (D10 of [`paper-departures.md`](../../design/paper-departures.md)).
 
 ## 6. Why it is safe
 
@@ -149,7 +151,7 @@ quorum chose (controls `code_belief` in `proxy-leader/` and `proxy_belief` in `s
 | The proxy for a slot | `paros-consensus/src/membership/ids.rs`: `ProxyId`, `ProxyId::of` |
 | The walk | `consensus-sim`: the flavor `proxy-leaders`, the oracles `ONE_VALUE` and `COMMIT_BACKED`, the trace check `specs/tla/node/ProxyLeaderTrace.tla` |
 | The TLA+ model | `specs/tla/proxy-leader/` (#1188 (rework 2.9), #1788): a `Commit` only on a Phase-2 quorum of the configuration that the delegation carried |
-| The driver | `paros-roles/src/proxy_leader.rs`: `run_proxy`; a machine runs the proxy of each `Role::ProxyLeader` booking the registry holds for it (PR #775 (machine proxy leaders), #765) |
+| The driver | `paros-roles/src/proxy_leader.rs` at the tag `v0.2.0-alpha.1`: `run_proxy`; a machine runs the proxy of each `Role::ProxyLeader` booking the registry holds for it (PR #775 (machine proxy leaders), #765 (machines serve the booked proxy leaders and replicas)) |
 
 **Judges today:**
 
@@ -168,19 +170,12 @@ quorum chose (controls `code_belief` in `proxy-leader/` and `proxy_belief` in `s
 
 **Divergences from the sources:**
 
-- [SRSM §3.1] sends each `Phase2a` to a randomly selected proxy, and frankenpaxos moves a
-  round-robin counter. paros uses `(slot + round) % proxy_count`, because the core has no RNG
-  and each new round moves a stalled slot to the next pair, so it meets every pair (`specs/tla/grid-recover/`); the
-  driver may override it.
+- The departures from SRSM are in [`paper-departures.md`](../../design/paper-departures.md):
+  the proxy of a round follows the slot and the round, and the driver may name another (D1), a
+  proxy forgets rounds (D3), a delegation carries its configuration (D4), and some rounds run
+  on the leader (D10).
 - frankenpaxos's proxy sends to a thrifty `f + 1` subset. paros's proxy addresses the whole
   column or membership.
-- frankenpaxos keeps a done round for ever. paros forgets the rounds below the leader's chosen
-  watermark, which each delegation and each beat carries (paper-silent; `specs/tla/proxy-leader/`,
-  control `reach_forget`), and the rounds of a ballot below a later one. Forgetting only drops
-  state, as a crash does, so the trace spec keeps the rounds and the code never decides them
-  (`specs/tla/node/`, `Fanout`). frankenpaxos's proxy hears no beat; paros's leader sends it one
-  so that a proxy forgets the rounds of a leadership that ended. On a matchmaker deployment the delegation carries `C_b`, and the proxy
-  judges over it (paper-silent; control `code_belief`).
 - On plain Multi-Paxos the proxy count is zero, and the wire carries exactly the plain
   deployment's messages.
 
