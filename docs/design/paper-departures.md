@@ -223,7 +223,8 @@ configuration"). A node also takes a configuration from a matchmaker's refusal: 
   candidate sees every owner (PR #1064 (gone-node gap)). Why: a ballot that never won holds no vote,
   and a stale campaign whose members are gone for good would stall every election. Check:
   `specs/tla/abandoned-ballot/` (`phase2_two` and `phase2` pass; the controls `phase2_noguard`, with
-  no promise guard on the win, and `page_owners`, a page that misses an owner, fail).
+  no promise guard on the win, and `page_owners`, a page that misses an owner, fail) and
+  `specs/tla/node/` (`mm` passes with `Gone = "won"`; the control `mm_gone_any` fails).
 - **M6. Phase 1 bypassing seals the old configurations.** MMP §3.6, §4.4: a leader at `(r, id, s)`
   moves to `(r, id, s + 1)` with `C_new` and runs Phase 2 at once. paros sends a fence `Prepare` of
   the step to each prior configuration, decides nothing at the step until a Phase-1 quorum of each
@@ -248,8 +249,8 @@ configuration"). A node also takes a configuration from a matchmaker's refusal: 
   `lost_reboot` and `frozen_serves` fail), `specs/tla/decree-restart/` (the run id) and
   `specs/tla/handover-heal/` (the owner's heal rules, each with its control).
 - **M8. A leadership ends on a timer or on an order.** Neither paper ends a leadership on a
-  timer: a leader stops when a higher ballot preempts it. paros has five rules that end one, and
-  each only resigns (`ColocatedNode::become_follower`): no promise and no record changes.
+  timer: a leader stops when a higher ballot preempts it. five rules of paros end one on a timer or an
+  order, and each only resigns (`ColocatedNode::become_follower`): no promise and no record changes.
   - `CheckQuorum` (#95 (CheckQuorum), `node/authority.rs`, `proposer/authority.rs`): a window of
     one election timeout that closes with no Phase-2 quorum of acks resigns. Why: an idle leader
     that is cut off from its quorum sends no `Accept` whose `Nack` could depose it, so it stays
@@ -276,11 +277,11 @@ configuration"). A node also takes a configuration from a matchmaker's refusal: 
   at or below the election fence (the highest slot that a promise reported, so Regions 1 and 2): a
   Phase-2 quorum of `C_b` reports an acceptor floor above the fence (`Collector::covered` in
   `collector.rs`, the module doc of `node/gc.rs`). Why: one rule covers both regions, and a learn
-  writes no vote at an acceptor (#1817), so only the floor makes a Phase-2 quorum of `C_b` refuse
+  writes no vote at an acceptor (#1817 (a learned log apart from the votes)), so only the floor makes a Phase-2 quorum of `C_b` refuse
   a `Prepare` below it. It is stricter than the paper: GC waits until the learners persist and
   report the slots of Region 2. Check: `specs/tla/node/` (`mm` passes with `Gc = "floor"`; the
-  control `mm_gc_learned`, which asks a Phase-2 quorum of `C_b` to hold each slot below the
-  frontier, and `mm_gc_early` fail).
+  control `mm_gc_learned`, which asks a Phase-2 quorum of `C_b` to have learned each slot below
+  the frontier, and `mm_gc_early` fail).
 - **M10. A matchmaker answer and a promise come in pages.** MMP §3.2: a matchmaker computes
   `H_i = {(j, C_j) | j < i, C_j ∈ L}` and replies `MatchB⟨i, H_i⟩` in one message. paros cuts the
   answer into pages, and the candidate asks again from a cursor (`Matchmaking::accepts`,
@@ -290,7 +291,8 @@ configuration"). A node also takes a configuration from a matchmaker's refusal: 
   candidate pages, it sends keep-alive `Prepare`s to the acceptors that already answered
   (`node/election.rs`), so that their election clocks do not fire. Why: a message stays bounded, and a leaderless cell
   that registers one ballot for each failed campaign does not make every later matchmaking cost
-  one round trip for each earlier campaign. No control: Phase 1 asks a quorum of each
+  one round trip for each earlier campaign. Phase 1 asks a quorum of each
   configuration, so a repeated configuration adds no constraint, and the fold of `H_b` is the
-  same. `specs/tla/abandoned-ballot/` checks the pages with `Page` (the control `page_owners`, a
-  page that misses an owner, fails).
+  same. Check: `specs/tla/abandoned-ballot/` (`page` passes, a long check that CI does not run;
+  the controls `page_owners`, a page that misses an owner, and `page_newest`, a page that keeps
+  only the newest record of a configuration, fail).

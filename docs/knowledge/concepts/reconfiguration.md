@@ -188,8 +188,8 @@ configuration-based. It may be shut down only after GC ([configuration GC](confi
 
 The departures from Matchmaker Paxos that this card touches are entries of
 [`paper-departures.md`](../../design/paper-departures.md): M6 (Phase 1 bypassing seals the old
-configurations: the fence, the decision hold, and the rounds the leader runs itself while the seal
-is open) and M8 (a move open for an election timeout ends the leadership, and a leader that its own
+configurations: the fence and the decision hold), D10 (the rounds the leader runs itself while the
+seal is open) and M8 (a move open for an election timeout ends the leadership, and a leader that its own
 reconfiguration removed resigns).
 
 ## 10. Pitfalls

@@ -163,12 +163,6 @@ sequenceDiagram
 - **A batcher that merges fenced writes.** A re-send is an ack only if identical, so a batcher
   that re-merged a fenced write would make the journal refuse a write it holds. Fenced writes merge
   only in the client's `Pipeline` (#709 (merge fenced writes), [batchers](batchers.md)).
-- **One value for every multi-writer mode.** A request stays in the network, so a late copy of
-  `SetLeader(u, old = Multi)` applied again after `u → Multi → … → Multi`: `u` led again with no
-  call of its writer, and a fenced write of `u` that was refused (final) landed from a late copy.
-  journal-sim's client walk (at commit `1c225fd`) found it on fresh seeds 100603
-  and 100033 (#1495). A tag for each
-  mode closes it.
 
 ## 11. Relatives
 

@@ -126,7 +126,10 @@ Two facts paros asserts make this hold:
   `MatchmakerGridTrace.tla` (`specs/tla/node/`).
 - `consensus-sim`'s flavor `Flavor::matchmakers`; `ONE_VALUE` binds each ballot to the
   configuration the matchmakers registered for it (`oracle/ledger.rs`, `Ledger`).
-- The many core probes of `node/matchmaking.rs` and `matchmaker.rs`, all reached in CI.
+- The many core probes of `node/matchmaking.rs` and `matchmaker.rs`, all reached in CI, among
+  them "phase1: a candidate drops a configuration only abandoned ballots registered" (M5),
+  "matchmaker: a belief bound below the gc floor is refused" and "matchmaking: a released belief
+  stores the configuration a matchmaker keeps" (M4).
 
 **Divergences from the sources:**
 

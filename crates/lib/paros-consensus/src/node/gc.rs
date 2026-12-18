@@ -289,8 +289,8 @@ impl ColocatedNode {
     /// are both read off what this node *heard*, and a node can be a member
     /// of `C_w` without having heard it: a spare pulled in by a
     /// reconfiguration whose `Prepare` and beats never reached it. Its
-    /// belief then does not name it
-    /// and its fence sits below the watermark, so without condition 5 it
+    /// belief then does not name it and its fence sits below the watermark,
+    /// so without condition 5 it
     /// honored a `Retire` aimed at a current member — the coverage-guided
     /// sweep's recipe `11365151955225522550 [(4114, 1006316943509197070)]`
     /// on `ee9d078` shut down node 5 of `C_9` with its promise at round 3
@@ -311,8 +311,9 @@ impl ColocatedNode {
     ///
     /// Condition 2 alone is a *belief*: a node can miss a configuration that
     /// names it, so a node that answered `Retire` on it could be shut down
-    /// while a configuration it is still needed for is alive. The watermark is the evidence that
-    /// turns the belief into a fact, and the operator can only obtain it from
+    /// while a configuration it is still needed for is alive. The watermark
+    /// is the evidence that turns the belief into a fact, and the operator
+    /// can only obtain it from
     /// a leader whose GC actually reached a matchmaker quorum
     /// (`InspectReply::gc_watermark`, populated by
     /// [`ColocatedNode::gc_effective`]).
@@ -322,7 +323,11 @@ impl ColocatedNode {
     /// reconfiguration that re-adds it may already be registered and still on
     /// its way here, and nothing this node holds can see it. Leg 6 gives that
     /// fact: every matchmaker agreed that no registration at or above the
-    /// floor names the node, and refuses every later one that does.
+    /// floor names the node, and refuses every later one that does. The
+    /// **operator's half** of the contract stays: an operator asks no check
+    /// of a node that its own reconfiguration above the floor names, since a
+    /// check that agrees makes the matchmakers refuse that reconfiguration
+    /// (rule 6 of `paros-controller` keeps it).
     ///
     /// # Panics
     ///
