@@ -55,7 +55,7 @@ pub fn content(entry: &InFlight, log: bool) -> Content {
     }
 }
 
-/// A candidate's matchmaking request: a probe or a registration.
+/// A matchmaking request: a registration or a retirement check.
 fn match_request(request: &MatchRequest) -> Content {
     let mut fields = vec![
         field("ballot", ballot_text(request.ballot)),
@@ -63,10 +63,6 @@ fn match_request(request: &MatchRequest) -> Content {
         field("generation", request.generation.0.to_string()),
     ];
     let voice = match request.purpose {
-        MatchPurpose::Probe => {
-            fields.insert(0, field("asks", "what names me"));
-            "Which registration names me? Do not write anything down.".to_string()
-        }
         MatchPurpose::Retire { watermark, .. } => {
             fields.insert(0, field("asks", "may I retire"));
             format!(
@@ -130,14 +126,23 @@ fn match_reply(answer: &MatchReply) -> Content {
                 )
             }
         }
-        MatchOutcome::Probed { named, .. } => {
+        MatchOutcome::Probed { named, retiring } => {
             fields.insert(0, field("answer", "named"));
+            fields.push(field("floor", show_ballot(*retiring)));
             if let Some(at) = named {
                 fields.push(field("names you", show_ballot(*at)));
-                format!("A registration at ballot {} names you.", show_ballot(*at))
+                format!(
+                    "A registration at ballot {} names you, at or above the floor {}.",
+                    show_ballot(*at),
+                    show_ballot(*retiring)
+                )
             } else {
                 fields.push(field("names you", "nothing"));
-                "No registration I hold names you.".to_string()
+                format!(
+                    "No registration I hold at or above the floor {} names you. I wrote \
+                     down that you are retired.",
+                    show_ballot(*retiring)
+                )
             }
         }
         MatchOutcome::Refused(refusal) => {
@@ -1096,11 +1101,14 @@ mod tests {
 
     #[test]
     fn a_match_request_says_whether_it_writes() {
-        let probe = match_request(&request(MatchPurpose::Probe));
-        assert_eq!(probe.fields[0], field("asks", "what names me"));
+        let retire = match_request(&request(MatchPurpose::Retire {
+            watermark: ballot(1, 2),
+        }));
+        assert_eq!(retire.fields[0], field("asks", "may I retire"));
         assert_eq!(
-            probe.voice,
-            "Which registration names me? Do not write anything down."
+            retire.voice,
+            "May I retire on the floor 1.2? If nothing at or above it names me, write \
+             down that I am retired."
         );
         let belief = match_request(&request(MatchPurpose::Register(RegistrationKind::Belief)));
         assert_eq!(
@@ -1170,20 +1178,28 @@ mod tests {
     }
 
     #[test]
-    fn a_probe_reply_says_what_names_the_node() {
+    fn a_retire_check_reply_says_what_names_the_node() {
         let none = match_reply(&reply(MatchOutcome::Probed {
             named: None,
-            retiring: None,
+            retiring: ballot(1, 2),
         }));
         assert_eq!(none.fields[0], field("answer", "named"));
-        assert_eq!(none.fields[2], field("names you", "nothing"));
-        assert_eq!(none.voice, "No registration I hold names you.");
+        assert_eq!(none.fields[2], field("floor", "1.2"));
+        assert_eq!(none.fields[3], field("names you", "nothing"));
+        assert_eq!(
+            none.voice,
+            "No registration I hold at or above the floor 1.2 names you. I wrote down that \
+             you are retired."
+        );
         let named = match_reply(&reply(MatchOutcome::Probed {
             named: Some(ballot(3, 1)),
-            retiring: None,
+            retiring: ballot(1, 2),
         }));
-        assert_eq!(named.fields[2], field("names you", "3.1"));
-        assert_eq!(named.voice, "A registration at ballot 3.1 names you.");
+        assert_eq!(named.fields[3], field("names you", "3.1"));
+        assert_eq!(
+            named.voice,
+            "A registration at ballot 3.1 names you, at or above the floor 1.2."
+        );
     }
 
     #[test]

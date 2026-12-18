@@ -197,7 +197,9 @@ fn registered(reply: &MatchReply) -> (&BTreeMap<Ballot, Registration>, Ballot) {
             ..
         } => (history, *gc_watermark),
         MatchOutcome::Refused(r) => panic!("expected a registration, got {r:?}"),
-        MatchOutcome::Probed { .. } => panic!("expected a registration, got a probe answer"),
+        MatchOutcome::Probed { .. } => {
+            panic!("expected a registration, got a retirement check answer")
+        }
     }
 }
 
@@ -1227,26 +1229,28 @@ fn a_request_at_the_watermark_is_not_below_it() {
 
 /// A retirement check counts only the registrations at or above its floor:
 /// a registration below it that names the node does not keep it, and the
-/// node is recorded as retired. A plain probe still reports that
-/// registration.
+/// node is recorded as retired. A check on a floor at or below that
+/// registration reports it and records nothing.
 #[test]
 fn a_retirement_check_ignores_a_naming_registration_below_its_floor() {
     let mut mm = fresh(0);
     mm.step(request(1, ballot(1, 1), &[5, 6, 7]));
     mm.step(request(1, ballot(2, 1), &[6, 7, 8]));
     drain(&mut mm);
-    let probe = || MatchRequest::probe(NodeId(5), ballot(3, 5), config(&[6, 7, 8]), G0);
-    mm.step(probe());
-    let (_, replies) = drain(&mut mm);
+    let check =
+        |floor| MatchRequest::retire_check(NodeId(5), ballot(3, 5), config(&[6, 7, 8]), G0, floor);
+    mm.step(check(ballot(1, 1)));
+    let (writes, replies) = drain(&mut mm);
     assert!(matches!(
         replies[0].outcome,
         MatchOutcome::Probed {
             named: Some(named),
-            ..
-        } if named == ballot(1, 1)
+            retiring,
+        } if named == ballot(1, 1) && retiring == ballot(1, 1)
     ));
+    assert!(writes.is_empty(), "a named check records nothing");
     assert!(mm.feedback().retired.is_empty(), "no node is retired yet");
-    mm.step(probe().retiring(ballot(2, 1)));
+    mm.step(check(ballot(2, 1)));
     let (writes, replies) = drain(&mut mm);
     assert_eq!(
         mm.feedback().retired,
@@ -1255,7 +1259,10 @@ fn a_retirement_check_ignores_a_naming_registration_below_its_floor() {
     );
     assert!(matches!(
         replies[0].outcome,
-        MatchOutcome::Probed { named: None, .. }
+        MatchOutcome::Probed {
+            named: None,
+            retiring,
+        } if retiring == ballot(2, 1)
     ));
     assert_eq!(writes.len(), 1, "the retirement is recorded");
     mm.step(request(9, ballot(4, 9), &[5, 6, 7]));
@@ -1277,7 +1284,8 @@ fn a_purpose_reports_only_its_own_fields() {
         watermark: ballot(4, 2),
     };
     assert_eq!(retire.retire_watermark(), Some(ballot(4, 2)));
-    assert_eq!(MatchPurpose::Probe.retire_watermark(), None);
+    let belief = MatchPurpose::Register(RegistrationKind::Belief);
+    assert_eq!(belief.retire_watermark(), None);
 }
 
 /// The cross-field checker fires on a page size out of its range.

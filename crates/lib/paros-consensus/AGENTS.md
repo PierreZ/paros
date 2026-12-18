@@ -132,9 +132,9 @@ Deployments (each wires roles and owns one `Ready`):
 - `node/tests.rs` + `node/tests/*.rs` → unit tests, one file per concern. `node/tests.rs` is the
   shared harness: the nodes and clusters, the drain and the delivery (`drain`, `drain_writes`,
   `pump`, `deliver_filtered`), the leadership (`make_leader`, `close_window`) and the answers of
-  the matchmakers (`campaign`, `answer_probe`, `matchmake`). `node/tests/messages.rs` builds
+  the matchmakers (`campaign`, `matchmake`). `node/tests/messages.rs` builds
   each message that a test steps by hand from its plain shape (`beat`, `prepare`, `promise`,
-  `accept`, `accepted`, `commit`, `match_reply`, `probe_answer`; the `Fields` trait sets one
+  `accept`, `accepted`, `commit`, `match_reply`, `retire_answer`; the `Fields` trait sets one
   more field) and reads what a node sent (`sent_to`, `sends`, which refuse a kind that
   `Message::kind` does not give). A test file adds a helper only for its own concern.
 - `proxy_leader.rs` → `ProxyLeader` → the second deployment (#142): the proxy leader of frankenpaxos (#1788 (C2 proxy leaders)): fan-out, fold and `Commit`, one round for each (slot, ballot), no timer, no re-send, no `Nack` relay (an acceptor's `Nack` goes to the leader); `proxy_leader/ready.rs` → `ProxyReady`. Its TLA+ model is `specs/tla/proxy-leader/` (#1188 (rework 2.9), #1788): a `Commit` only on a Phase-2 quorum of the configuration that the delegation carried. `ProxyLeader::new(id, &Config)` reads the bootstrap configuration and whether the deployment has matchmakers; the proxy keeps no belief and no pool. A delegation carries its configuration (matchmaker deployments only) and the leader's chosen watermark, which forgets the rounds below it; a duplicate delegation of a held round is ignored. A delegation or a leader's beat at a higher ballot forgets the rounds of the lower ones, and one below the highest ballot the proxy heard is ignored. A round inside the leader's own chosen prefix (a CTRL repair) or under the open fence of a move runs colocated, never through a proxy (`ColocatedNode::proxy_for`; D10 of `docs/design/paper-departures.md`).

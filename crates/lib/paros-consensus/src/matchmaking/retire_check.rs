@@ -28,8 +28,8 @@
 use std::collections::BTreeSet;
 
 use crate::matchmaker::MatchRequest;
-use crate::membership::{MatchmakerGeneration, MatchmakerId, MatchmakerSet};
-use crate::types::Ballot;
+use crate::membership::{AcceptorConfig, MatchmakerGeneration, MatchmakerId, MatchmakerSet};
+use crate::types::{Ballot, NodeId};
 
 /// The tally of a node that asks every matchmaker of one generation to
 /// agree that it may retire at one GC floor, on the requests of one tag.
@@ -80,10 +80,17 @@ impl RetireCheck {
         self.generation
     }
 
-    /// `request`, a probe request at the check's tag, turned into this check's question.
+    /// This check's question, from `from` that believes `believed` in
+    /// force, to the matchmakers of generation `generation`, at the
+    /// check's own tag.
     #[must_use]
-    pub(crate) fn ask(&self, request: MatchRequest) -> MatchRequest {
-        request.retiring(self.watermark)
+    pub(crate) fn ask(
+        &self,
+        from: NodeId,
+        believed: AcceptorConfig,
+        generation: MatchmakerGeneration,
+    ) -> MatchRequest {
+        MatchRequest::retire_check(from, self.tag, believed, generation, self.watermark)
     }
 
     /// Fold `matchmaker`'s agreement, given under matchmaker generation
@@ -195,16 +202,15 @@ mod tests {
             node: crate::types::NodeId(1),
             step: 0,
         };
-        let probe = MatchRequest::probe(
+        let retire = RetireCheck::retire(tag, Ballot::zero(), g(0)).ask(
             crate::types::NodeId(1),
-            tag,
             crate::membership::AcceptorConfig::new(
                 vec![crate::types::NodeId(1)],
                 crate::membership::QuorumSystem::Majority,
             ),
             g(0),
         );
-        let retire = RetireCheck::retire(tag, Ballot::zero(), g(0)).ask(probe);
+        assert_eq!(retire.ballot, tag);
         assert_eq!(retire.purpose.retire_watermark(), Some(Ballot::zero()));
     }
 }

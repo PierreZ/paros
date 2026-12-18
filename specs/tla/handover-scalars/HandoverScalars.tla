@@ -113,7 +113,7 @@ Answers(m, g) ==
 \* m holds a registration at or above the check floor that names a node.
 NamedAt(m) == \E r \in regs[m] : r \in Names /\ r >= Floor
 
-\* A retirement check of the node reaches m (`answer_probe`, `retire`): no
+\* A retirement check of the node reaches m (`answer_retire_check`, `retire`): no
 \* registration of m at or above the floor names the node, so m records the
 \* node as retired and agrees.
 RetireAt(n, g, m) ==

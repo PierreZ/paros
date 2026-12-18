@@ -117,7 +117,9 @@ data; both do nothing outside a simulation. With the `assertions` feature
   at an address of `JournalConfig::controllers`, with an id that is no node
   id (a matchmaker answers it at that address): each beat it asks every
   task, evaluates `paros_controller::evaluate` once, and carries an order as
-  a `Reconfigure` or a `StepDown` to the leader, a `Retire` to the node, a
+  a `Reconfigure` (booked first, sent only once a Phase-1 quorum of the
+  target answered an ask numbered after the booking: an old feedback can
+  hide a wiped node, which never runs again) or a `StepDown` to the leader, a `Retire` to the node, a
   `Publish` to a node or a matchmaker, or a handover that it runs itself. Its spares are `JournalConfig::spares` minus every
   node that a feedback showed in a configuration (a never-member spare
   hears the floor like a node that left, so only that memory keeps rule 6

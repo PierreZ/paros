@@ -257,10 +257,7 @@ pub fn says_message(
             if wrote {
                 format!("{to} writes down the acceptors of ballot {ballot}, then answers {from}.")
             } else {
-                format!(
-                    "{from} asks {to} which acceptors are in force, and which registrations \
-                     name {from}. This probe writes nothing."
-                )
+                format!("{to} answers {from} and writes down no registration.")
             }
         }
         "MatchReply" | "GcAck" => format!("{to} gets an answer from {from}."),

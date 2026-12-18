@@ -245,7 +245,10 @@ impl<'a> World<'a> {
                 .collect();
             for controller in self.controllers.values_mut() {
                 for feedback in &feedback {
-                    let packet = Packet::Feedback(Feedback::Matchmaker(feedback.clone()));
+                    let packet = Packet::Feedback {
+                        ask: 0,
+                        feedback: Feedback::Matchmaker(feedback.clone()),
+                    };
                     done(controller.take(packet));
                 }
                 done(controller.beat_handover(&random));
@@ -519,7 +522,10 @@ fn a_handover_of_a_superseded_set_is_answered_stale() {
     world.boot(101, 1_000);
     let controller = world.controllers.get_mut(&NodeId(101)).expect("it runs");
     for feedback in before {
-        done(controller.take(Packet::Feedback(Feedback::Matchmaker(feedback))));
+        done(controller.take(Packet::Feedback {
+            ask: 0,
+            feedback: Feedback::Matchmaker(feedback),
+        }));
     }
     done(controller.take(hand_over_to([0, 1, 3])));
     while world.deliver(false) {}
@@ -567,7 +573,10 @@ fn a_handover_of_the_set_in_force_is_answered_once_it_proposes() {
     world.boot(101, 1_000);
     let controller = world.controllers.get_mut(&NodeId(101)).expect("it runs");
     for feedback in before {
-        done(controller.take(Packet::Feedback(Feedback::Matchmaker(feedback))));
+        done(controller.take(Packet::Feedback {
+            ask: 0,
+            feedback: Feedback::Matchmaker(feedback),
+        }));
     }
     done(controller.take(hand_over_to([2, 3, 4])));
     assert!(
@@ -595,7 +604,10 @@ fn a_stale_promise_with_a_vote_does_not_refuse_the_call() {
     world.boot(101, 1_000);
     let controller = world.controllers.get_mut(&NodeId(101)).expect("it runs");
     for feedback in before {
-        done(controller.take(Packet::Feedback(Feedback::Matchmaker(feedback))));
+        done(controller.take(Packet::Feedback {
+            ask: 0,
+            feedback: Feedback::Matchmaker(feedback),
+        }));
     }
     done(controller.take(hand_over_to([2, 3, 4])));
     let stale = ReconfigureReply {
@@ -664,7 +676,10 @@ fn a_handover_whose_target_was_already_chosen_is_answered_stale() {
     world.boot(101, 1_000);
     let controller = world.controllers.get_mut(&NodeId(101)).expect("it runs");
     for feedback in before {
-        done(controller.take(Packet::Feedback(Feedback::Matchmaker(feedback))));
+        done(controller.take(Packet::Feedback {
+            ask: 0,
+            feedback: Feedback::Matchmaker(feedback),
+        }));
     }
     done(controller.take(hand_over_to([2, 3, 4])));
     while world.deliver(false) {}

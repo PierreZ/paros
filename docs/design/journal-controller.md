@@ -334,6 +334,10 @@ the stored configuration)).
 - The controller gives its order to the leader it sees (rule 14, `Order::Configure`), fenced by
   the ballot that the leader's configuration is bound to (`since`; a driver may compare the
   leader's ballot too), so a late order never moves a configuration that the view did not see.
+  The journal's controller (paros-journal) sends the order only once a Phase-1 quorum of the
+  target answered a feedback ask sent after it booked the move: a fresh view can still hold the
+  old feedback of a node whose disk was wiped since, and a move onto such a target binds every
+  later campaign to a quorum that never answers.
   An election that a node wins binds its configuration to the new ballot, so the fence also
   drops an order for a leadership that ended. The leader stores the order once its move starts,
   so a leader that restarts in the middle of the move campaigns with the new configuration; a

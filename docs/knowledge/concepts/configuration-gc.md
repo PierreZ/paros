@@ -72,7 +72,7 @@ sequenceDiagram
     Op->>L: Inspect
     L->>Op: gc_watermark = b
     Op->>X: Retire(watermark b)
-    X->>M: probe: which registrations name X?
+    X->>M: retire check on b: which registrations name X?
     M->>X: none above b
     Op->>X: Retire(watermark b)
     Note over X: six legs hold: shut down
@@ -135,7 +135,7 @@ through `Storage::registration_fence`), so a restart keeps it. Leg 6 covers the 
 of *other* nodes: a node that missed a reconfiguration may register its stale belief above the
 floor, and that belief may name a removed member. Every later Phase 1 then needs that member's
 promise (with `q1 = n`, or a shrink that removes three members or more). Each answer to the
-check's probe names the highest registration naming the node (`MatchOutcome::Probed::named`),
+check names the highest registration naming the node (`MatchOutcome::Probed::named`),
 and the fence rises to it. A quorum of answers is not enough (the TLA+ model of PR #1021): a
 slow registration can reach a matchmaker after it answered. So the check
 (`MatchPurpose::Retire`, tallied by `AgreementCheck`) asks every matchmaker of the set in force,
@@ -143,9 +143,10 @@ and a matchmaker that agrees records the node in its durable scalars
 (`JournalScalars::retired`) before it answers. From then on it refuses every registration whose
 configuration names the node (`MatchRefusal::Retired`), so no later Phase 1 can need the
 node's promise. The answer echoes the check's floor (`MatchOutcome::Probed::retiring`), and
-the node counts only an answer to its own check: a probe raises no durable scalar, so a node
-that restarts can draw the tag of a plain probe of its earlier life, and that probe's late
-answer recorded nothing (#1686 (stale probe answer as a retirement agreement)). Agreements of
+the node counts only an answer to its own check: a check raises no durable scalar, so a node
+that restarts can draw the tag of a check of its earlier life on another floor, and that
+check's late answer speaks of that floor only (#1686 (stale probe answer as a retirement
+agreement)). Agreements of
 one matchmaker generation never add up with another's, and the
 retired nodes that every frozen member of the stop quorum holds cross a handover (option (b) of
 #1002, decided on 2026-11-11, and on 2026-11-12 for every matchmaker; pruning dead beliefs was
@@ -173,7 +174,7 @@ of the journal controller (`paros-controller`) orders its `Retire` on that floor
 floor is one that a leader made effective, so the model of the retirement is the `Shutdown`
 step of `specs/tla/node/`, which needs an effective floor.
 A lingering node whose other legs hold asks the matchmakers on its next beat
-(`ColocatedNode::check_retirement_heard`), and the probe is asked again on its own clock while
+(`ColocatedNode::check_retirement_heard`), and the check is asked again on its own clock while
 the node follows a leader.
 A node that stopped at the release instead left every later campaign short of a promise
 (witness `3055323747627105565 515957:2164842326828835157` on 2949e4e).

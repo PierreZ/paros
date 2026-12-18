@@ -417,6 +417,10 @@ pub const MUST_REACH: &[Must] = &[
         "a controller's target keeps a majority before its leader declares it",
     ),
     mark(
+        "paros-journal: controller: a quorum of the target answers",
+        "a controller calls a move only once a quorum of its target answered",
+    ),
+    mark(
         "paros-journal: a floor ends the shard of a registration",
         "the protection of a registration ends once a floor passes its ballot",
     ),

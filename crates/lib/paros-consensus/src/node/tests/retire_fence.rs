@@ -130,7 +130,7 @@ fn a_stale_belief_of_another_node_holds_the_removed_member() {
     assert_eq!(n3.feedback().retirement_unchecked, Some(w));
     assert!(n3.check_retirement_heard(), "the check opens");
     let requests = drain_match_requests(&mut n3);
-    assert!(requests.iter().all(|(_, r)| r.purpose.is_probe()));
+    assert!(all_check(&requests, w), "a check on the floor");
     let mut writes = Vec::new();
     for reply in matchmake(&mut mms, requests) {
         let _ = n3.on_match_reply(reply);
@@ -265,7 +265,7 @@ fn a_retirement_check_under_a_live_leader_is_asked_again() {
     n.tick();
     let again = drain_match_requests(&mut n);
     assert!(!again.is_empty(), "the check is asked again");
-    assert!(again.iter().all(|(_, r)| r.purpose.is_probe()));
+    assert!(all_check(&again, w), "each request is a check on the floor");
     assert_eq!(n.leader(), Some(NodeId(1)), "the leader is still followed");
     // A second call while the check is open opens nothing new.
     let tag = check_tag(&n);
@@ -538,20 +538,23 @@ fn a_crashed_member_named_by_a_stale_belief_stays_in_the_history() {
     );
 }
 
-/// #1686 (stale probe answer as a retirement agreement). A probe raises no
+/// #1686 (stale probe answer as a retirement agreement). A check raises no
 /// durable scalar, so the tag a node draws after a crash can repeat a tag
-/// of its earlier life. Node 2 of `{0,1,2}` is removed at 12 and outside.
-/// A plain probe reaches matchmaker 2 at the tag that the node's check
-/// draws after a crash, and matchmaker 2 answers that no registration names
-/// it. It records nothing. The answer is still in flight at the crash. After the
-/// restart the node checks its retirement on the floor 12 at the same tag;
-/// matchmakers 0 and 1 agree, and the ask to matchmaker 2 is lost. Then the
-/// old plain answer arrives. It is no agreement: matchmaker 2 does not hold
-/// the node retired and still takes a registration that names it, whose
-/// Phase 1 would need the retired node's promise (the trace of #1021
-/// (retire fence)).
+/// of its earlier life. The answer that #1686 found came from a plain
+/// probe, which no node sends any more; today every answer with `named` at
+/// `None` comes with a durable retirement record. The node still counts
+/// only an answer that echoes the floor of its own check, so a hand-built
+/// answer on another floor (wire input that no current matchmaker sends
+/// here) stays a guard this test pins. Node 2 of `{0,1,2}` is removed at 12
+/// and outside. The answer from matchmaker 2 at the reused tag echoes the
+/// floor 3. After the restart the node checks its retirement on the floor
+/// 12 at that tag; matchmakers 0 and 1 agree, and the ask to matchmaker 2
+/// is lost. Then the stale answer arrives. It is no agreement: matchmaker 2
+/// does not hold the node retired and still takes a registration that
+/// names it, whose Phase 1 would need the retired node's promise (the trace
+/// of #1021 (retire fence)).
 #[test]
-fn a_plain_probe_answer_from_before_a_crash_is_no_retirement_agreement() {
+fn an_answer_on_another_floor_is_no_retirement_agreement() {
     let mut mms = registries(3);
     let mut storage = MemStorage::for_node(2, &[0, 1, 2]);
     storage.config.matchmakers = (0..3).map(MatchmakerId).collect();
@@ -577,25 +580,21 @@ fn a_plain_probe_answer_from_before_a_crash_is_no_retirement_agreement() {
     }
     n2.step(beat(0, w).config(new.clone()));
     let _ = persist(&mut n2, &mut storage);
-    // A plain probe at the tag that the check after the crash draws: the
-    // node promised the leader's ballot `w`, so its next round is above it.
-    // A node sends no plain probe any more, but a matchmaker answers one,
-    // and the answer must count as no agreement.
+    // An answer at the tag that the check after the crash draws (the node
+    // promised the leader's ballot `w`, so its next round is above it),
+    // that echoes the floor `member_at`, not `w`. Wire input: matchmaker 2
+    // records nothing.
     let tag = ballot(w.round + 1, 2);
-    let plain = MatchRequest::probe(NodeId(2), tag, new.clone(), generation);
-    let stale = matchmake(&mut mms, vec![(MatchmakerId(2), plain)]);
-    assert!(!stale.is_empty(), "matchmaker 2 answers the plain probe");
-    assert!(
-        stale.iter().all(|r| matches!(
-            r.outcome,
-            MatchOutcome::Probed {
-                named: None,
-                retiring: None,
-                ..
-            }
-        )),
-        "no registration names node 2 at matchmaker 2, and it records nothing"
-    );
+    let stale = vec![MatchReply {
+        matchmaker: MatchmakerId(2),
+        to: NodeId(2),
+        ballot: tag,
+        generation,
+        outcome: MatchOutcome::Probed {
+            named: None,
+            retiring: member_at,
+        },
+    }];
     // The crash: the node boots again from its store.
     let mut r = ColocatedNode::new(&storage, Limits::DEFAULT);
     r.step(beat(0, w).config(new.clone()).gc_floor(w));
@@ -604,7 +603,7 @@ fn a_plain_probe_answer_from_before_a_crash_is_no_retirement_agreement() {
     let asks = persist(&mut r, &mut storage);
     assert!(
         asks.iter().all(|(_, q)| q.ballot == tag),
-        "the check after the crash reuses the tag of the plain probe"
+        "the check after the crash reuses the tag of the stale answer"
     );
     // Matchmakers 0 and 1 agree; the ask to matchmaker 2 is lost.
     let (lost, asked): (Vec<_>, Vec<_>) =
@@ -614,9 +613,9 @@ fn a_plain_probe_answer_from_before_a_crash_is_no_retirement_agreement() {
         r.outcome,
         MatchOutcome::Probed {
             named: None,
-            retiring: Some(floor),
+            retiring,
             ..
-        } if floor == w
+        } if retiring == w
     )));
     for reply in agreed.into_iter().chain(stale) {
         let _ = r.on_match_reply(reply);
@@ -636,7 +635,7 @@ fn a_plain_probe_answer_from_before_a_crash_is_no_retirement_agreement() {
     ));
     assert!(
         !r.may_retire(w),
-        "a plain probe answer is no agreement to a retirement"
+        "an answer on another floor is no agreement to a retirement"
     );
     assert_eq!(r.retire_mark(), RetireMark::default());
     // The control: the lost ask reaches matchmaker 2 at last. It agrees,
@@ -1097,4 +1096,11 @@ fn a_learned_set_moves_an_open_check() {
         n3.retirement_unchecked(w),
         "no member of the new set agreed"
     );
+}
+
+/// Whether every request is a retirement check on the floor `floor`.
+fn all_check(requests: &[(MatchmakerId, MatchRequest)], floor: Ballot) -> bool {
+    requests
+        .iter()
+        .all(|(_, r)| r.purpose.retire_watermark() == Some(floor))
 }

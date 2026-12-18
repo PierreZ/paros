@@ -67,7 +67,7 @@ fn a_heard_configuration_is_stored_and_survives_a_restart() {
     assert!(
         requests
             .iter()
-            .all(|(_, q)| !q.purpose.is_probe() && q.config == cfg(&[3])),
+            .all(|(_, q)| q.purpose.retire_watermark().is_none() && q.config == cfg(&[3])),
         "the campaign registers the stored configuration, never the bootstrap"
     );
 }
@@ -141,7 +141,7 @@ fn a_follower_stores_an_order_and_campaigns_with_it() {
     assert!(
         requests
             .iter()
-            .all(|(_, q)| !q.purpose.is_probe() && q.config == ordered),
+            .all(|(_, q)| q.purpose.retire_watermark().is_none() && q.config == ordered),
         "the campaign registers the order"
     );
 }
@@ -239,7 +239,7 @@ fn a_follower_campaigns_with_an_order_without_a_restart() {
         !requests.is_empty()
             && requests
                 .iter()
-                .all(|(_, q)| !q.purpose.is_probe() && q.config == ordered),
+                .all(|(_, q)| q.purpose.retire_watermark().is_none() && q.config == ordered),
         "the campaign registers the order: {requests:?}"
     );
 }

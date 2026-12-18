@@ -827,10 +827,13 @@ fn ask_retire(mm: &mut Matchmaker, node: u64, watermark: Ballot, g: u64) -> bool
         node: NodeId(node),
         step: 0,
     };
-    mm.step(
-        MatchRequest::probe(NodeId(node), tag, believed, MatchmakerGeneration(g))
-            .retiring(watermark),
-    );
+    mm.step(MatchRequest::retire_check(
+        NodeId(node),
+        tag,
+        believed,
+        MatchmakerGeneration(g),
+        watermark,
+    ));
     let ready = mm.ready();
     let replies = ready.match_replies().to_vec();
     ready.advance();

@@ -48,9 +48,11 @@ where
         // does not send it here.
         let request = match packet {
             Packet::ToMatchmaker(request) => request,
-            Packet::AskFeedback { reply_to } => {
+            Packet::AskFeedback { reply_to, ask } => {
                 let feedback = Feedback::Matchmaker(matchmaker.feedback());
-                let _ = network.send(&reply_to, Packet::Feedback(feedback)).await;
+                let _ = network
+                    .send(&reply_to, Packet::Feedback { ask, feedback })
+                    .await;
                 continue;
             }
             _ => continue,

@@ -30,12 +30,12 @@ pub struct MatchRequest {
     /// `ballot.node` is the identity that keeps matchmakers from disagreeing.
     pub ballot: Ballot,
     /// The acceptor configuration the proposer intends to run `ballot` with
-    /// (for a probe: the configuration it believes in force, which the
-    /// matchmaker never records).
+    /// (for a retirement check: the configuration it believes in force,
+    /// which the matchmaker never records).
     pub config: AcceptorConfig,
     /// What the request asks for: a registration of a belief or of an
-    /// operator's reconfiguration (see [`Registration`]), or a membership
-    /// probe that registers nothing.
+    /// operator's reconfiguration (see [`Registration`]), or a retirement
+    /// check that registers nothing.
     pub purpose: MatchPurpose,
     /// The matchmaker generation the proposer addresses. A matchmaker not
     /// active for exactly this generation refuses with what it knows.
@@ -157,56 +157,41 @@ impl MatchRequest {
         request
     }
 
-    /// A query from `from` that registers nothing (#173), answered with
-    /// [`MatchOutcome::Probed`]: the registrations that name `from` and the
-    /// floor of a retirement check. It registers nothing, so it
-    /// leaves no record a later campaign's `H_b` must cover; `ballot` only
-    /// names the probe so its answers can be told apart, and `believed` is
-    /// the configuration the prober holds, carried for observability.
+    /// A retirement check from `from` (#1002 (retire fence gaps)): it
+    /// asks whether the prober may retire at the GC floor `watermark`
+    /// ([`MatchPurpose::Retire`]), and is answered with
+    /// [`MatchOutcome::Probed`]. It registers nothing, so it leaves no
+    /// record a later campaign's `H_b` must cover; `ballot` only names the
+    /// check so its answers can be told apart, and `believed` is the
+    /// configuration the prober holds, carried for observability.
     ///
     /// # Panics
     ///
     /// If an assertion on its own invariants, preconditions or postconditions
     /// fails: a programmer error, never an operating condition.
     #[must_use]
-    pub(crate) fn probe(
+    pub(crate) fn retire_check(
         from: NodeId,
         ballot: Ballot,
         believed: AcceptorConfig,
         generation: MatchmakerGeneration,
+        watermark: Ballot,
     ) -> Self {
         let request = Self {
             from,
             ballot,
             config: believed,
-            purpose: MatchPurpose::Probe,
+            purpose: MatchPurpose::Retire { watermark },
             generation,
             from_ballot: None,
             bound: Bound::Order,
         };
-        assert!(request.purpose.is_probe(), "a probe registers nothing");
+        assert_eq!(
+            request.purpose.retire_watermark(),
+            Some(watermark),
+            "a retirement check asks about its own floor"
+        );
         request
-    }
-
-    /// The same probe, asking whether the prober may retire at the GC floor
-    /// `watermark` ([`MatchPurpose::Retire`]).
-    ///
-    /// # Panics
-    ///
-    /// If the request is not a probe: only a probe is turned into a
-    /// retirement check.
-    #[must_use]
-    pub(crate) fn retiring(mut self, watermark: Ballot) -> Self {
-        assert!(
-            self.purpose == MatchPurpose::Probe,
-            "only a probe is turned into a retirement check"
-        );
-        self.purpose = MatchPurpose::Retire { watermark };
-        assert!(
-            self.purpose.is_probe(),
-            "a retirement check registers nothing"
-        );
-        self
     }
 
     /// The same belief, bound as `bound` says ([`Bound`]).
@@ -236,27 +221,20 @@ impl MatchRequest {
 
 /// What a [`MatchRequest`] asks a matchmaker for.
 ///
-/// A registration is the matchmaking phase proper; a probe is how a node
-/// whose belief about the configuration in force is only the bootstrap
-/// default (a reboot erased what it heard) learns what is in force before
-/// it campaigns or skips on it (#173). The probe is its own purpose,
-/// never a third [`RegistrationKind`]: nothing about it is ever registered,
-/// and a ledger entry that could say "probe" would be a state no matchmaker
-/// may hold.
+/// A registration is the matchmaking phase proper; a retirement check is
+/// its own purpose, never a third [`RegistrationKind`]: nothing about it is
+/// ever registered, and a ledger entry that could say "retire check" would
+/// be a state no matchmaker may hold.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum MatchPurpose {
     /// Register the configuration as the kind says, and answer with the
     /// history below the ballot ([`MatchOutcome::Registered`]).
     Register(RegistrationKind),
-    /// Register nothing; answer whether a registration names the prober
-    /// ([`MatchOutcome::Probed`]).
-    Probe,
-    /// A probe that asks whether the prober may retire at the GC floor
-    /// `watermark` (#1002 (retire fence gaps), decided on 2026-11-12: every
-    /// matchmaker of the set must agree). Answered as a probe. When no
-    /// retained registration at or above `watermark` names the prober, the
-    /// matchmaker first records it as **retired** for the journal,
+    /// Ask whether the prober may retire at the GC floor `watermark`
+    /// (#1002 (retire fence gaps): every matchmaker of the set must agree), answered with [`MatchOutcome::Probed`]. When
+    /// no retained registration at or above `watermark` names the prober,
+    /// the matchmaker first records it as **retired** for the journal,
     /// durably, and from then on refuses every registration that names it
     /// ([`MatchRefusal::Retired`]). Nothing is registered.
     Retire {
@@ -272,20 +250,13 @@ impl MatchPurpose {
         matches!(self, Self::Register(kind) if kind.is_reconfiguration())
     }
 
-    /// Whether this is a membership probe, a retirement check included:
-    /// nothing is registered either way.
-    #[must_use]
-    pub(crate) fn is_probe(self) -> bool {
-        matches!(self, Self::Probe | Self::Retire { .. })
-    }
-
     /// The GC floor a retirement check asks about, `None` for anything
     /// else.
     #[must_use]
     pub fn retire_watermark(self) -> Option<Ballot> {
         match self {
             Self::Retire { watermark } => Some(watermark),
-            Self::Register(_) | Self::Probe => None,
+            Self::Register(_) => None,
         }
     }
 }
@@ -400,9 +371,9 @@ pub enum MatchOutcome {
         /// The watermark in force when the history was computed.
         gc_watermark: Ballot,
     },
-    /// The answer to a probe ([`MatchPurpose::Probe`]) or a retirement
-    /// check ([`MatchPurpose::Retire`]): nothing registered. It is served
-    /// only by the active generation, like a registration.
+    /// The answer to a retirement check ([`MatchPurpose::Retire`]):
+    /// nothing registered. It is served only by the active generation,
+    /// like a registration.
     Probed {
         /// The highest ballot of a registration this matchmaker holds, at
         /// or above its watermark, whose configuration names the prober
@@ -411,16 +382,15 @@ pub enum MatchOutcome {
         /// floor above it is effective, so a node raises its registration
         /// fence to it and never retires below it.
         named: Option<Ballot>,
-        /// The GC floor of the retirement check this probe asked
-        /// ([`MatchPurpose::Retire`]), echoed: `None` for a plain probe.
-        /// With `named` at `None`, the matchmaker recorded the prober as
-        /// retired on this floor before it answered. A node counts an
-        /// agreement only on the echo of its own floor: a probe raises no
-        /// durable scalar, so a node that restarts can draw the tag of a
-        /// plain probe of its earlier life, and that probe's late answer
-        /// recorded nothing (#1686 (stale probe answer as a retirement
+        /// The GC floor of the retirement check, echoed. With `named` at
+        /// `None`, the matchmaker recorded the prober as retired on this
+        /// floor before it answered. A node counts an agreement only on the
+        /// echo of its own floor: a check raises no durable scalar, so a
+        /// node that restarts can draw the tag of a check of its earlier
+        /// life on another floor, and that check's late answer speaks of
+        /// that floor only (#1686 (stale probe answer as a retirement
         /// agreement)).
-        retiring: Option<Ballot>,
+        retiring: Ballot,
     },
     /// The request was refused; nothing was registered.
     Refused(MatchRefusal),
