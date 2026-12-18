@@ -197,8 +197,9 @@ and does not read the segment table at a matchmaker quorum on each read (decided
 
 **Divergences from the sources:**
 
-- [SRSM §3.4] reads from a replica. paros serves from a replica or from a node, through the
-  node's own replica.
+- The departures from SRSM are in [`paper-departures.md`](../../design/paper-departures.md):
+  the read basis, its fence and the seal (D5), and a vote watermark that counts faulty votes and
+  the floor (D6). A node answers a `Read` through its own replica, as a replica does.
 - An undecided slot under the watermark makes the replica wait until it is decided or gap-filled
   (the `quorum_read.rs` module doc). This is PQR's **rinse** [PQR §4]: the client waits until the
   highest accepted slot is executed, and one node is enough to ask, because "the command executes
@@ -212,9 +213,6 @@ and does not read the segment table at a matchmaker quorum on each read (decided
 - [PQR §4.2] sizes the read quorum against Q2 with Flexible Paxos (with `N = 5` and `Q2 = 4`, a
   read asks 2 nodes). paros asks a Phase-1 quorum of its quorum system: one row on a full-column
   grid.
-- paros adds the read basis and its fence (#260); the papers assume one configuration. A replica
-  refuses a read on a basis older than its own and names its basis (`ReadRefused`): the paper
-  has no basis, so it has no refusal.
 
 ## 10. Pitfalls
 

@@ -156,9 +156,9 @@ stops at its first fault, and an `n × 1` grid is a write-all.
 
 **Divergences from the sources:**
 
-- frankenpaxos moves a round-robin counter for each `Phase2a`. paros keys the column on
-  `slot + round`, so each new round gives a stalled slot the next column; the counter can give the
-  lowest open slot the same down column at every round (`grid-recover/`, control `live_counter`).
+- The column of a round follows the slot and the round, not a random draw or frankenpaxos's
+  counter: D1 of [`paper-departures.md`](../../design/paper-departures.md). A replica below the
+  leader's chosen watermark learns from a peer: D2.
 - [WPaxos §3.1] builds its grid on zones. paros's grid is positional over sorted ids and cannot
   express zone survival. The core has no zones now (removed on 2026-12-02,
   [`docs/architecture/05-failure-model-and-zones.md` at 7c5f3ab](https://github.com/PierreZ/paros/blob/7c5f3ab/docs/architecture/05-failure-model-and-zones.md) §5).

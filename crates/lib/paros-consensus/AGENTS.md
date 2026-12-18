@@ -5,7 +5,8 @@ The sans-IO Paxos roles and `ColocatedNode`, the node that wires them: `step`/`t
 `paros`; `paros-journal`, the examples, the model checkers, `consensus-sim` and `paros-wasm`
 drive it). The doctrine below is the one copy; the root `AGENTS.md` only sums it up. The rules
 that span many modules (matchmaking, GC, retirement, generations) are in
-`docs/design/consensus-rules.md`.
+`docs/design/consensus-rules.md`; each rule that a paper does not give is in
+`docs/design/paper-departures.md`.
 
 ## Doctrine
 

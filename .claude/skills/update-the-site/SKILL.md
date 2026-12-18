@@ -30,7 +30,7 @@ teases the journal service being rewritten (the version before is at the tag `v0
 | how TLA+ models are checked, the inductive invariants | `engineering/tla.md` |
 | the absolute rule of simulation, the walks, the trace checks, the coverage gate | `engineering/simulation.md` |
 | cargo-mutants, the assertions | `engineering/mutants.md` (the score of a run, with its date) |
-| the grid quorum system, the column move | `engineering/grid-quorums.md` |
+| the grid quorum system, the pair rule | `engineering/grid-quorums.md` |
 | `crates/support/paros-wasm` (the `paxos` feature) or a `paros-consensus` type its views read | the step-through traces: run `cargo test -p paros-wasm --test paxos_traces` and commit `website/site/src/traces` |
 
 Every symbol, path and command a page names must exist: `grep -rn "<symbol>" crates/`

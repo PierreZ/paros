@@ -146,10 +146,11 @@ replica waits until its prefix covers the maximum vote watermark of a row, and s
 
 **Divergences from the sources:**
 
-- [SRSM §3.3] replicas execute an application. paros has none (#186): the replica executes the
-  journal state machine, whose results are the outcomes of the journal's requests.
-- [SRSM §3.4] sends the read to "any one replica" after the client collects the watermarks. In
-  paros the replica runs the pre-read itself, on the client's behalf.
+- [SRSM §3.3] replicas execute an application. In paros the application is the journal state
+  machine (#186), whose results are the outcomes of the journal's requests.
+- The departures from SRSM are in [`paper-departures.md`](../../design/paper-departures.md): a
+  replica below the leader's chosen watermark learns from a peer (D2), and the acceptor floor
+  follows the replicas' reports (D7).
 - frankenpaxos's `ProxyReplica` forwards replies; paros has no proxy replica.
 
 ## 10. Pitfalls

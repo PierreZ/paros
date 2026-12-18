@@ -142,12 +142,11 @@ control `table_none`, a replica without the table runs a write two times) and th
 
 **Divergences from the sources:**
 
-- [SRSM §4.1] sends to a random batcher. The core leaves the choice of a batcher to the driver;
-  the handle of paros-journal draws one at random for each copy of a request.
-- frankenpaxos's batcher asks the leaders who leads when a batch comes back. A batcher of
-  paros-journal follows the hint of the node that gave the batch back, and moves to the next
-  node when a client sends again a request that it sent to the node it believes leads (that
-  node may be down).
+- None from SRSM: [SRSM §4.1] sends to a random batcher, and the handle of paros-journal draws
+  one at random for each copy of a request (the core leaves the choice to the driver).
+- A batcher of paros-journal follows the hint of the node that gave a batch back, where
+  frankenpaxos asks the leaders who leads: D9 of
+  [`paper-departures.md`](../../design/paper-departures.md).
 
 ## 10. Pitfalls
 
