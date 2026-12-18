@@ -91,14 +91,16 @@ or `shard!` declaration that the workload counts. Every input class of
 No entry is optional. An entry that no seed reaches gets a steer of the
 workload or of the faults, never a place on a list of excused entries.
 Every probe of paros-journal is on the list. A few answers of a node have
-no mark, because no run of this journal can reach them; each says why
+no mark, because no run of this journal can reach them, or reaches them
+only through a race that no steer aims at; each says why
 beside its match arm: a write above the limits (the handle refuses it
-first), a read not served (a race of a lagging replica's trim-point jump
-inside one read window), a move onto a node that a matchmaker holds
-retired (only a caller outside the contract names a node that left), a
+first), a read not served (a lagging replica's trim-point jump that
+races a read inside one read window), a move onto a node that a
+matchmaker holds retired (a restarted controller or the settle tail
+offers a node that left and forgot it, before the retirement shows), a
 move refused because the round counter ran out (the judge of the inputs
-is red on it), and the controller holds of rules 11 and 13 (one pool for every node, and only
-majorities).
+is red on it), and the controller holds of rules 11 and 13 (one pool for
+every node, and only majorities).
 
 ### The four calls, as the client sees them
 
