@@ -181,6 +181,13 @@ journal plan: <https://claude.ai/artifact/MwHhXTvf22h5sRTFfnHhZS>, tab
   accept late, below its durable promise, writes the vote and answers it
   (`stale.rs`: two wrappers around the node, outside the core);
   `ParosJournal::planted` takes a planted break of a change (`planted.rs`).
+  At the rot levels two nemeses aim at the records of the nodes:
+  `record_rot.rs` rots every location of one record (a store that refuses
+  on damage), and `aimed_rot.rs` rots the entry of a chosen vote or
+  learned record and orders its crashes, so that a repair probe waits for
+  a stopped leader (rule 8 of the controller), a fresh leader heals a
+  faulty chosen slot, and every node holds a faulty slot at once (the
+  helix: a faulty vote or a faulty learned record makes a slot faulty).
   Each leader feedback is checked: the configuration in force and the last
   prior configuration are the `members` or `next` of the declared shard of
   the nodes, so the fault engine protects them. `recorded.rs` holds the

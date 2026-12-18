@@ -80,6 +80,29 @@ fn learned_key(slot: Slot) -> u64 {
     LEARNED + slot.0
 }
 
+/// What one record of the shard of the nodes holds, by its identifier
+/// (the key of its put): a simulation reads it to aim a fault at a vote or
+/// at a learned record of one slot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NodeRecord {
+    /// The vote of the acceptor at a slot.
+    Vote(Slot),
+    /// The record that the replica learned at a slot.
+    Learned(Slot),
+}
+
+impl NodeRecord {
+    /// The record whose identifier is `id`.
+    #[must_use]
+    pub fn of(id: u64) -> Self {
+        if id >= LEARNED {
+            Self::Learned(Slot(id - LEARNED))
+        } else {
+            Self::Vote(Slot(id))
+        }
+    }
+}
+
 /// The id of an entry: the ballot of the record, its round, its node and
 /// its step (MMP §3.6), each little-endian. The three words fill the id.
 pub(super) fn ballot_id(ballot: Ballot) -> Id {
