@@ -175,9 +175,8 @@ struct Controller<'a, N> {
     /// The move booked and not called yet, while it waits for the proof
     /// that its target runs ([`Self::configure`]).
     proof: Option<Proof>,
-    /// The fence and the target of each move whose call left, while its
-    /// booking stands: an order of it again goes at once, and its booking
-    /// ends only once a later fence passes it.
+    /// The fence and the target of each move whose call left, until a later
+    /// fence passes it: an order of it again goes at once.
     called: BTreeSet<(Ballot, Vec<NodeId>)>,
     /// The handover of the matchmaker set that this controller runs, if
     /// any ([`handover`]).
@@ -569,18 +568,7 @@ impl<'a, N: Network> Controller<'a, N> {
         }
         self.abandon_proof();
         let members = target.1;
-        if moonpool_buggify::shard::is_active() {
-            // The target keeps a majority from the moment this controller
-            // books it, before the call reaches the leader
-            // ([`crate::shard`]).
-            let hosts = shard::hosts(self.config, &members, &|a: &Address| self.network.host(a));
-            self.bookings
-                .book(self.config, &self.me, since, &members, &hosts);
-            probe!(
-                reachable,
-                "paros-journal: controller: declares the move it orders"
-            );
-        }
+        self.book(since, &members);
         self.asked += 1;
         let ask = Packet::AskFeedback {
             reply_to: self.me.clone(),
@@ -598,6 +586,22 @@ impl<'a, N: Network> Controller<'a, N> {
             from: self.asked,
             answered: BTreeSet::new(),
         });
+    }
+
+    /// Declares to a simulation the booking of the move onto `members`,
+    /// fenced by `since`: the target keeps a majority from the moment this
+    /// controller books it, before the call reaches the leader
+    /// ([`crate::shard`]).
+    fn book(&mut self, since: Ballot, members: &[NodeId]) {
+        if moonpool_buggify::shard::is_active() {
+            let hosts = shard::hosts(self.config, members, &|a: &Address| self.network.host(a));
+            self.bookings
+                .book(self.config, &self.me, since, members, &hosts);
+            probe!(
+                reachable,
+                "paros-journal: controller: declares the move it orders"
+            );
+        }
     }
 
     /// Counts the feedback of node `node` to the ask `ask` for the proof
@@ -630,24 +634,22 @@ impl<'a, N: Network> Controller<'a, N> {
             .await;
     }
 
-    /// Ends the proof that runs, if any, and the shard of its booking when
-    /// no call of its move left: then no node can start it.
+    /// Ends the proof that runs, if any. Its booking stands until a later
+    /// fence passes it, as every booking does: an earlier run of this
+    /// controller, at the same address, may have sent a call of the same
+    /// target, and a copy of it can still start the move.
     fn abandon_proof(&mut self) {
-        let Some(proof) = self.proof.take() else {
-            return;
-        };
-        let target = (proof.since, proof.config.members().to_vec());
-        if !self.called.contains(&target) {
-            self.bookings
-                .end(self.config, &self.me, proof.since, &target.1);
-        }
+        self.proof = None;
     }
 
     /// Sends the call of a move onto `config`, fenced by `since`, to the
-    /// leader `leader`, after its proof ([`Self::configure`]).
+    /// leader `leader`, after its proof ([`Self::configure`]). It declares
+    /// the booking again first: a fence may have passed it while the proof
+    /// ran, and the call never leaves without its booking.
     async fn send_move(&mut self, leader: NodeId, since: Ballot, config: AcceptorConfig) {
         let id = self.next_call;
         let members = config.members().to_vec();
+        self.book(since, &members);
         let adds = members
             .iter()
             .filter(|id| self.config.spares().contains(id))
@@ -1104,6 +1106,24 @@ mod tests {
         // An order of the proven target again goes at once.
         order(&mut controller, [1, 2, 4]);
         assert_eq!(calls(&controller).len(), 2);
+    }
+
+    #[test]
+    fn an_answer_to_a_later_beat_ask_proves_and_one_above_the_last_ask_does_not() {
+        let config = journal();
+        let mut controller = controller(&config);
+        order(&mut controller, [1, 2, 4]);
+        let ask = last_ask(&controller);
+        // A number above every ask this run sent comes from another run.
+        answer(&mut controller, 1, ask + 1);
+        answer(&mut controller, 2, ask + 1);
+        assert_eq!(calls(&controller).len(), 0);
+        // The ask of the next beat asks the target again: its answers count.
+        controller.asked += 1;
+        answer(&mut controller, 1, ask + 1);
+        assert_eq!(calls(&controller).len(), 0);
+        answer(&mut controller, 4, ask);
+        assert_eq!(calls(&controller).len(), 1);
     }
 
     #[test]
