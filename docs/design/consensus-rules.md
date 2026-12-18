@@ -123,7 +123,9 @@ these rules updates this page.
   it retired, while that matchmaker reports the reconfiguration as effective. So a node records
   which matchmaker holds which node retired, from each `Retired` refusal (`RetiredHeard`). A
   campaign on a configuration that those matchmakers leave with no quorum ends on their
-  refusals, and the owner orders another configuration (MMP §4.2); a leader refuses a
+  refusals, and the node stores the configuration that a refusal names (the owner orders
+  only through a leader, so with no leader it cannot order another; `paper-departures.md`,
+  M11); a leader refuses a
   reconfiguration onto such a configuration (`ReconfigureRefusal::Retired`), and a node refuses
   such an order. One refusal proves nothing: the others may still take the configuration
   (#1692 (no leader after a check of a named node), `retire-takeover/`).
