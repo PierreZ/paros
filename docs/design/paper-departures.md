@@ -135,12 +135,15 @@ paros for a change of members, a disk fault or a compaction is paper-silent.
 - **D12. A leader fills the slots up to the vote watermarks it hears.** SRSM §3.4 says only that
   the replica waits until it executed the entry. A vote of an earlier ballot outside the new
   leader's promise quorum (an orphan) is reported by no promise, and on an idle log no client
-  writes its slot again, so a read at a replica waits for ever. paros: a settled leader proposes
-  a `Noop` into each slot past its frontier up to every vote watermark it hears: a member's
-  `HeartbeatAck`, its own acceptor when it answers a `PreRead` or holds a read, and on each tick
-  the highest index a held read waits on (`fill_to_watermark`, `node/quorum_reads.rs`,
-  `node/replication.rs`; #1709 (orphan vote blocks reads)). Check: `specs/tla/reads-live/`
-  (`live` passes; the control `live_no_fill` fails). A held read (`HeldReads`, `quorum_read.rs`)
-  and a reader's read (`reader.rs`) also expire after `READ_TTL_TICKS` ticks, where the paper's
-  replica waits: a memory bound like D3, with no control, since the driver owns the client's
-  timeout and asks again.
+  writes its slot again, so a read at a replica waits for ever. The reader may be the only party
+  that counts the orphan. paros: each member reports its vote watermark on its `HeartbeatAck`,
+  and a settled leader proposes a `Noop` into each slot past its frontier up to a watermark it
+  hears, one recovery page at a time: a member's `HeartbeatAck` at its ballot, its own
+  acceptor's watermark when it answers a `PreRead`, the index of a linearizable read it holds,
+  and on each tick the highest index of a held linearizable read (`fill_to_watermark`,
+  `node/quorum_reads.rs`, `node/replication.rs`; #1709 (orphan vote blocks reads)). Check:
+  `specs/tla/reads-live/` (`live` passes; the control `live_no_fill` fails); the model feeds the
+  fill only from the beat acks. A held read (`HeldReads`, `quorum_read.rs`) and a reader's read
+  (`reader.rs`) also expire after `READ_TTL_TICKS` ticks, where the paper's replica waits: a
+  memory bound like D3, with no control, since the driver owns the client's timeout and asks
+  again.

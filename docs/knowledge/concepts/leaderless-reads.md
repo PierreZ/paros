@@ -255,7 +255,6 @@ and does not read the segment table at a matchmaker quorum on each read (decided
 [SRSM §3.6]: ../../references/papers/scaling-rsm-compartmentalization/transcript.md
 [SRSM §4.1]: ../../references/papers/scaling-rsm-compartmentalization/transcript.md
 [PQR §4]: ../../references/papers/paxos-quorum-reads/transcript.md
-[frankenpaxos ProxyReplica]: ../../references/frankenpaxos/04-compartmentalization.md
 [PQR §4.1]: ../../references/papers/paxos-quorum-reads/transcript.md
 [PQR §4.2]: ../../references/papers/paxos-quorum-reads/transcript.md
 [PQR §1]: ../../references/papers/paxos-quorum-reads/transcript.md
