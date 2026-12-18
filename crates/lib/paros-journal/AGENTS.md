@@ -58,13 +58,16 @@ data; both do nothing outside a simulation. With the `assertions` feature
   prior configurations, its matchmakers; and `declare_first`. A `shard!`
   call is the whole truth: the last call wins, so each shard has one
   caller. The leader declares the nodes after each batch when its view
-  changed, and every `RENEW_BEATS` beats: `members` the last prior
+  changed: `members` the last prior
   configuration and `next` the one it leads with while that prior's
   garbage collection is not effective, else `members` alone; each older
   prior configuration in force in a shard of its own (`older`), the
   others empty. A node that starts a move declares `members` the
   configuration it leaves and `next` the target, before the registration
-  leaves. Each node declares each configuration that it registers (a
+  leaves. The simulation drops a call of the nodes whose ballot (the one
+  its node won a Phase 1 at, never a campaign's fresh round) is below the
+  highest one that declared them (`admit_leader`): a deposed leader that
+  does not know it yet. Each node declares each configuration that it registers (a
   campaign, a move) in a shard of its own (`registration`, one for each
   node and configuration), which it ends once a garbage-collection floor
   above the highest ballot that registered it is effective (`passed`): a
