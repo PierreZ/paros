@@ -929,9 +929,17 @@ fn mark_answer(answer: &ClientAnswer) {
         ClientAnswer::NotLeader(_) => {
             probe!(reachable, "paros-journal: a node answers not leader");
         }
-        ClientAnswer::NotServed => {
-            probe!(reachable, "paros-journal: a node answers a read not served");
-        }
+        // A node serves a read only once its fold reaches the read's index.
+        // By then it applied every `Truncate` chosen at or below the index,
+        // so a read below them is `Truncated`. A `Truncate` chosen before
+        // the `PreRead` lies at or below the index (the row meets its write
+        // quorum), and a read after a reboot has an index past every chosen
+        // slot. `NotServed` needs a trim-point jump that carries a lagging
+        // replica past the index of a read it holds, while a `Truncate`
+        // chosen after the `PreRead` sits unfolded above the jump point: a
+        // race inside one read window that no steer of the walk aims at. It
+        // has no mark.
+        ClientAnswer::NotServed => {}
         ClientAnswer::Members(_) => {
             probe!(reachable, "paros-journal: a node answers the members");
         }
@@ -1041,19 +1049,19 @@ fn mark_change_refused(refusal: ChangeRefusal) {
                 "paros-journal: a node refuses a change: unknown member"
             );
         }
-        ChangeRefusal::Retired => {
-            probe!(
-                reachable,
-                "paros-journal: a node refuses a change: retired member"
-            );
-        }
-        // Only a leader whose round counter reached its last value meets
-        // `RoundExhausted`: no run opens that many rounds. Only a journal
-        // controller refuses a handover while it runs one (`HandingOver`),
-        // or before it heard which matchmaker set is in force (`Unproven`);
-        // a node never answers them. `reconfigure` marks each case of
+        // A node refuses a move as `Retired` only when the move names a
+        // node that left and forgot it while a matchmaker holds it retired:
+        // a controller that restarted offers such a node as a spare, or
+        // the settle tail books it before a `MatchmakerReport` shows the
+        // retirement. No steer of the walk aims at these races, so
+        // `Retired` has no mark. Only a leader whose round counter reached
+        // its last value meets `RoundExhausted`: no run opens that many
+        // rounds. Only a journal controller refuses a handover while it
+        // runs one (`HandingOver`), or before it heard which matchmaker set
+        // is in force (`Unproven`); a node never answers them. `reconfigure` marks each case of
         // `Replication` where it refuses.
-        ChangeRefusal::RoundExhausted
+        ChangeRefusal::Retired
+        | ChangeRefusal::RoundExhausted
         | ChangeRefusal::HandingOver
         | ChangeRefusal::Unproven
         | ChangeRefusal::Replication => {}

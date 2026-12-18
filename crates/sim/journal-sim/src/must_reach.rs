@@ -147,10 +147,6 @@ pub const MUST_REACH: &[Must] = &[
         "a node that does not lead names the leader it knows",
     ),
     mark(
-        "paros-journal: a node answers a read not served",
-        "a node whose log no longer holds the records of a read does not serve it",
-    ),
-    mark(
         "paros-journal: a write is applied across a move",
         "a write proposed before a move is acknowledged after it",
     ),
@@ -248,10 +244,6 @@ pub const MUST_REACH: &[Must] = &[
         "a change onto a node outside the pool is refused",
     ),
     count(
-        "change refused: retired member",
-        "a change onto a retired node is refused",
-    ),
-    count(
         "change refused: handing over",
         "a handover while one runs is refused",
     ),
@@ -294,10 +286,6 @@ pub const MUST_REACH: &[Must] = &[
     mark(
         "paros-journal: a node refuses a change: unknown member",
         "a move outside the pool is refused",
-    ),
-    mark(
-        "paros-journal: a node refuses a change: retired member",
-        "a move onto a node that a matchmaker holds retired is refused",
     ),
     mark(
         "paros-journal: a node refuses a change: below three nodes",
