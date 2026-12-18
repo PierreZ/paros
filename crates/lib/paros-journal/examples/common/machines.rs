@@ -253,6 +253,7 @@ impl Machines {
     async fn open(&self, name: &str) {
         let start = Packet::AskFeedback {
             reply_to: self.program.me.clone(),
+            ask: 0,
         };
         let _ = self.program.send(&Address::from(name), start).await;
     }

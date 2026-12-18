@@ -358,12 +358,18 @@ impl<N: Network> Network for RecordedNetwork<N> {
                 } => self.recorder.sends_vote(slot.0, ballot(*at), *vhash),
                 _ => {}
             },
-            Packet::Feedback(Feedback::Node(feedback)) => {
+            Packet::Feedback {
+                feedback: Feedback::Node(feedback),
+                ..
+            } => {
                 self.report(Report::Node(node_report(feedback)));
             }
             Packet::Reply(reply) => self.replies(std::slice::from_ref(reply)),
             Packet::Results(results) => self.replies(&results.replies),
-            Packet::Feedback(Feedback::Matchmaker(feedback)) => {
+            Packet::Feedback {
+                feedback: Feedback::Matchmaker(feedback),
+                ..
+            } => {
                 self.report(Report::Matchmaker(matchmaker_report(feedback)));
             }
             _ => {}

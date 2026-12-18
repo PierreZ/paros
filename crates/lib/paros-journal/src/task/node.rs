@@ -253,17 +253,20 @@ where
                 self.call(reply_to, id, call).await?;
             }
             Packet::Propose { reply_to, requests } => self.propose(reply_to, requests).await,
-            Packet::AskFeedback { reply_to } => {
+            Packet::AskFeedback { reply_to, ask } => {
                 // The declaration follows the feedback it answers with.
                 self.declare_now();
-                let feedback = Packet::Feedback(Feedback::Node(self.core.feedback()));
+                let feedback = Packet::Feedback {
+                    ask,
+                    feedback: Feedback::Node(self.core.feedback()),
+                };
                 let _ = self.network.send(&reply_to, feedback).await;
             }
             // A matchmaker request, an answer to a handle or a feedback has
             // no business at a node: a correct peer does not send it here.
             Packet::ToMatchmaker(_)
             | Packet::Answer { .. }
-            | Packet::Feedback(_)
+            | Packet::Feedback { .. }
             | Packet::Submit(_)
             | Packet::NotLeader { .. }
             | Packet::Results(_)

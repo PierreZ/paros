@@ -95,10 +95,18 @@ pub enum Packet {
     AskFeedback {
         /// Where the feedback goes.
         reply_to: Address,
+        /// The number of the ask, which the feedback names: a controller
+        /// tells an answer to this ask from a late answer to an earlier one.
+        ask: u64,
     },
     /// The feedback of a node or a matchmaker, to the controller that
     /// asked.
-    Feedback(Feedback),
+    Feedback {
+        /// The number of the ask that this feedback answers.
+        ask: u64,
+        /// The feedback.
+        feedback: Feedback,
+    },
     /// A handle's request to a batcher.
     Submit(Request),
     /// A batch of requests to the node believed to lead, from a batcher or

@@ -117,7 +117,7 @@ impl Kind {
             },
             Packet::Answer { .. } => Self::CallAnswer,
             Packet::AskFeedback { .. } => Self::AskFeedback,
-            Packet::Feedback(_) => Self::Feedback,
+            Packet::Feedback { .. } => Self::Feedback,
             Packet::Submit(_) => Self::Submit,
             Packet::Propose { .. } => Self::Propose,
             Packet::NotLeader { .. } => Self::NotLeader,
@@ -402,11 +402,16 @@ mod tests {
             },
             Packet::AskFeedback {
                 reply_to: Address::from("10.0.0.1:6000/controller"),
+                ask: 4,
             },
-            Packet::Feedback(paros_journal::wire::Feedback::Node(node_feedback())),
-            Packet::Feedback(paros_journal::wire::Feedback::Matchmaker(
-                matchmaker_feedback(),
-            )),
+            Packet::Feedback {
+                ask: 4,
+                feedback: paros_journal::wire::Feedback::Node(node_feedback()),
+            },
+            Packet::Feedback {
+                ask: 5,
+                feedback: paros_journal::wire::Feedback::Matchmaker(matchmaker_feedback()),
+            },
             Packet::Answer {
                 id: 11,
                 answer: ClientAnswer::Records {

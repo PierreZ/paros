@@ -152,7 +152,9 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23 and L28 ar
   leader dropped can be needed again. The caller that books a move (an operator's handle, a
   journal controller) declares the target before the call leaves, because the leader declares
   the move only once the call reaches it, and a target wiped in between is registered with a
-  lost majority. Six gaps stay:
+  lost majority. A journal controller chooses the target from feedback that can be older than
+  a wipe, so it sends the call only once a Phase-1 quorum of the target answered an ask sent
+  after the booking. Six gaps stay:
   - Only the node that registered a configuration ends its shard, from what it remembers. A
     node that restarts forgets its registrations, so their shards stay declared until it
     registers the same configuration again, and a node that retired or lost its disk never
@@ -160,7 +162,10 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23 and L28 ar
     this protects more than the journal needs, never less, and the engine admits fewer faults
     on those hosts for the rest of the run.
   - A registration shard has no records, so a call that adds a host counts it as a copy. A
-    host that a wipe hit before that call counts as a whole copy. A host whose wipe is
+    host that a wipe hit before that call counts as a whole copy. A booking has no records
+    either: a controller's booking whose target holds a host wiped before it counts that host,
+    so until its leader declares the move the engine may take one of the hosts that answered
+    the proof more than the target can lose. A host whose wipe is
     decided but not landed at the call counts as lost, and stays lost: no later call adds it.
   - A booking (one shard for each fence and target of a caller) ends at the answer that the
     move started (its leader declared it before the answer left), or once a later fence

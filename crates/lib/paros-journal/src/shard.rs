@@ -30,7 +30,10 @@
 //!   majority of the configuration (MMP §3.2). The caller that books a
 //!   move (an operator's handle, a journal controller) declares its target
 //!   in a shard of its own ([`booking`]) before the call leaves, since the
-//!   leader declares the move only once the call reaches it. Each call
+//!   leader declares the move only once the call reaches it. A journal
+//!   controller chose the target from feedback that can be older than a
+//!   wipe, so after the declaration it asks the target for feedback, and
+//!   sends the call only once a Phase-1 quorum of it answered. Each call
 //!   (a fence and a target) gets its own shard (`Bookings`). It ends when
 //!   the answer says that the move started, or once a later fence passes
 //!   it: the next call of the handle, or a leader bound to a later
