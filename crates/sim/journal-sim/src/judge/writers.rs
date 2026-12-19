@@ -13,6 +13,10 @@
 //!   (with the same bytes);
 //! - the blocks of one write sit at two places: the write ran two times, or
 //!   its blocks are not together and in order;
+//! - the places of two writes overlap, or a read's view ends inside a
+//!   write: a write lands whole, also one answered `Unknown`;
+//! - two writes sent one nonce (a fault of the workload, which would make
+//!   this judge blind);
 //! - a write that the journal refused (`Refused`, `WrongMode`, `TooLarge`)
 //!   shows anywhere;
 //! - a write lands below the end of a write that was acknowledged before it
@@ -43,6 +47,11 @@ pub struct Writers {
     /// The position of the first block of each write that showed, and the
     /// event that showed it.
     landed: BTreeMap<CallId, (u64, u64)>,
+    /// The number of blocks of each write that was sent.
+    lens: BTreeMap<CallId, u64>,
+    /// The places of the writes that showed: each first position, with the
+    /// write and its number of blocks. No two overlap.
+    places: BTreeMap<u64, (CallId, u64)>,
     /// Each write that the journal refused, and the event of the refusal.
     refused: BTreeMap<CallId, u64>,
     /// The highest end of an acknowledged write so far, and its event.
@@ -73,8 +82,20 @@ impl Writers {
                 ..
             } if first => {
                 for (index, block) in (0u64..).zip(blocks) {
-                    self.origin.insert(block.nonce, (*call, index, *block));
+                    if let Some((other, _, _)) =
+                        self.origin.insert(block.nonce, (*call, index, *block))
+                    {
+                        return Some(red(
+                            at,
+                            format!(
+                                "write calls {} and {} sent the nonce {:#x}: the workload \
+                                 draws a nonce once",
+                                other.0, call.0, block.nonce
+                            ),
+                        ));
+                    }
                 }
+                self.lens.insert(*call, blocks.len() as u64);
                 if let Some(acked) = self.acked {
                     self.floor.insert(*call, acked);
                 }
@@ -123,9 +144,9 @@ impl Writers {
                     )
                 })
             }
-            (_, Answer::Records { from, blocks, .. }) => {
-                shown(from.0, blocks).find_map(|(p, b)| self.land(at, p, b))
-            }
+            (_, Answer::Records { from, blocks, view }) => shown(from.0, blocks)
+                .find_map(|(p, b)| self.land(at, p, b))
+                .or_else(|| self.cut(at, view.next_seq.0)),
             _ => None,
         }
     }
@@ -166,6 +187,7 @@ impl Writers {
                 ),
             ));
         }
+        let new = !self.landed.contains_key(&call);
         let (first, by) = *self.landed.entry(call).or_insert((start, at));
         if first != start {
             return Some(red(
@@ -177,17 +199,62 @@ impl Writers {
                 ),
             ));
         }
-        if by != at {
-            // Judged when it first showed.
+        if !new {
+            // Judged when its first block showed.
             return None;
         }
-        let &(floor, acked) = self.floor.get(&call)?;
-        (start < floor).then(|| {
-            red(
+        if let Some(&(floor, acked)) = self.floor.get(&call)
+            && start < floor
+        {
+            return Some(red(
                 at,
                 format!(
                     "write call {} was sent after a write that ends at {floor} was \
                      acknowledged (event {acked}), and it starts at {start}",
+                    call.0
+                ),
+            ));
+        }
+        self.place(at, call, start)
+    }
+}
+
+impl Writers {
+    /// Write `call` showed first at `at`, from `start`: its place must not
+    /// overlap the place of another write.
+    fn place(&mut self, at: u64, call: CallId, start: u64) -> Option<Verdict> {
+        let len = self.lens.get(&call).copied().unwrap_or(1).max(1);
+        let end = start.saturating_add(len);
+        let overlap = self
+            .places
+            .range(..end)
+            .next_back()
+            .filter(|(first, (_, other_len))| first.saturating_add(*other_len) > start)
+            .map(|(first, (other, _))| (*first, *other));
+        self.places.insert(start, (call, len));
+        overlap.map(|(first, other)| {
+            red(
+                at,
+                format!(
+                    "write call {} takes {start}..{end}, and write call {} starts at {first} \
+                     inside it: a write lands whole",
+                    call.0, other.0
+                ),
+            )
+        })
+    }
+
+    /// A read at `at` saw a journal that ends at `next`: no write may end
+    /// past it and start before it.
+    fn cut(&self, at: u64, next: u64) -> Option<Verdict> {
+        let (first, (call, len)) = self.places.range(..next).next_back()?;
+        let end = first.saturating_add(*len);
+        (end > next).then(|| {
+            red(
+                at,
+                format!(
+                    "a read saw the journal end at {next}, inside write call {} at \
+                     {first}..{end}: a write lands whole",
                     call.0
                 ),
             )

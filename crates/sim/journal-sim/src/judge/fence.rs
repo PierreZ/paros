@@ -70,7 +70,8 @@ impl Fence {
                         red(
                             at,
                             format!(
-                                "call {} was accepted under leader {:#x} on a journal with                                  many writers, where no leader uuid leads",
+                                "call {} was accepted under leader {:#x} on a journal with \
+                                 many writers, where no leader uuid leads",
                                 call.0, leader.0
                             ),
                         )

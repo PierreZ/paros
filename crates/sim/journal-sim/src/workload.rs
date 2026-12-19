@@ -605,7 +605,7 @@ impl Client<'_> {
                 let block = Block {
                     n: at.saturating_add(n + 1),
                     prev: h,
-                    nonce: (u64::from(self.id.0) + 1) << 40 | (self.written + n),
+                    nonce: u64::from(self.id.0) << 32 | (self.written + n),
                     pad,
                 };
                 h = block.digest();
@@ -933,7 +933,9 @@ impl Client<'_> {
 impl Client<'_> {
     /// The last write of the quiet tail: one write, under a leader that
     /// this client sets if it knows none, sent again until it is
-    /// acknowledged. A settled journal still takes writes.
+    /// acknowledged. With many writers, the write goes under the unset uuid
+    /// and is never sent again: after `Unknown` the next try is a new
+    /// write. A settled journal still takes writes.
     async fn write_once(&mut self, end: u64) -> SimulationResult<()> {
         // An ordinary write: the tail takes no edge.
         let plain = Edges {
@@ -1935,14 +1937,18 @@ async fn writers_answered(
             let answer = writer.send(call, &op, false).await;
             if !matches!(answer, Answer::Written { .. }) {
                 return Err(SimulationError::InvalidState(format!(
-                    "liveness: writer {} of the quiet tail got {} to call {} after the journal                      settled: every writer gets its answers once the faults stop",
+                    "liveness: writer {} of the quiet tail got {} to call {} after the journal \
+                     settled: every writer gets its answers once the faults stop",
                     writer.id.0,
                     answer.kind(),
                     call.0
                 )));
             }
         }
-        assert_sometimes!(true, "journal-sim: every writer of the quiet tail is answered");
+        assert_sometimes!(
+            true,
+            "journal-sim: every writer of the quiet tail is answered"
+        );
         Ok(())
     });
     futures::future::join_all(writers)

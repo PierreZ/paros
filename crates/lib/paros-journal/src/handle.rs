@@ -81,7 +81,8 @@ pub use paros_journal_port::{Page, Written};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CallError {
     /// A write was refused: a stale writer, a position that is not the
-    /// next one, or records that differ from the ones taken there.
+    /// next one, or records that differ from the ones taken there. On a
+    /// many-writer journal, only a write with no record.
     Refused(JournalView),
     /// The call names a position below `first_seq`: those records are
     /// gone.
@@ -134,8 +135,9 @@ pub struct Receiver<N, C> {
 /// The ids that a handle draws its first call id from. Its calls count up
 /// from it, and the upper half of the ids stays free for them. Two runs of a
 /// handle at one address draw the same id with odds of one in [`FIRST_IDS`]
-/// for each late answer: such an answer is taken only if it fits the call,
-/// and a write answer at another position never does.
+/// for each late answer: such an answer is taken only if it fits the call.
+/// A write answer at another position fits only a write of many writers,
+/// which names no position.
 const FIRST_IDS: u64 = u64::MAX / 2;
 
 struct Inner<N, C> {
@@ -1274,10 +1276,9 @@ fn refusal(outcome: Outcome) -> CallError {
 /// refusals of the calls of an operator, which the four calls never get, are
 /// `Unexpected`.
 ///
-/// The journal of this library has one writer. The mode with many writers
-/// comes in step S4 of the journal plan; until then, a write that lands at
-/// another position than the one it names answers `Unknown`, which the trait
-/// does not ask of a journal with many writers.
+/// A write under a leader uuid that lands at another position than the one
+/// it names answers `Unknown`; a write under the unset uuid (many writers)
+/// takes the position that the journal gives it.
 impl<N: Network, C: Clock> paros_journal_port::Journal for Handle<N, C> {
     async fn write(
         &self,

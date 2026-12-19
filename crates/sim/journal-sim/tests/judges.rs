@@ -3718,3 +3718,36 @@ fn a_write_under_the_unset_uuid_refused_on_many_writers_is_red() {
     );
     h.assert_red("inputs", at, "only a call under a leader uuid");
 }
+
+#[test]
+fn a_write_of_many_writers_cut_by_another_write_is_red() {
+    let (mut h, [a1, a2, b1]) = many_start();
+    // An unknown write of two blocks: its first block shows at 3, and
+    // another write sits at 4.
+    let (c1, c2) = (many_block(2, 0), many_block(2, 1));
+    h.call(WRITER, append(vec![c1, c2]), Answer::Unknown);
+    let d1 = many_block(1, 5);
+    h.call(OTHER, append(vec![d1]), Answer::Unknown);
+    let at = tail(&mut h, 0, vec![a1, a2, b1, c1, d1], many_view(5, 0));
+    h.assert_red("writers", at, "a write lands whole");
+}
+
+#[test]
+fn a_read_that_ends_inside_a_write_of_many_writers_is_red() {
+    let (mut h, [a1, a2, b1]) = many_start();
+    let (c1, c2) = (many_block(2, 0), many_block(2, 1));
+    h.call(WRITER, append(vec![c1, c2]), Answer::Unknown);
+    let at = tail(&mut h, 0, vec![a1, a2, b1, c1], many_view(4, 0));
+    h.assert_red("writers", at, "a write lands whole");
+}
+
+#[test]
+fn a_write_of_many_writers_refused_with_a_block_is_red() {
+    let (mut h, _) = many_start();
+    let at = h.call(
+        WRITER,
+        append(vec![many_block(0, 9)]),
+        Answer::Refused(many_view(3, 0)),
+    );
+    h.assert_red("inputs", at, "takes every write with a block");
+}

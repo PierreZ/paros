@@ -272,7 +272,8 @@ impl Default for Tunables {
 /// handle.
 ///
 /// Every journal of this version has matchmakers (Matchmaker Paxos), runs
-/// on a majority, writes with a single writer, and has no proxy leader and
+/// on a majority, writes with one writer or many
+/// ([`JournalConfig::writer_mode`]), and has no proxy leader and
 /// no replica. The nodes of a configuration are its acceptors.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct JournalConfig {

@@ -270,9 +270,10 @@ pub enum Answer {
     /// The write carries more blocks or more bytes than the write limits
     /// of the journal: nothing happened.
     TooLarge,
-    /// The call names the unset leader uuid (zero), the shape of a call to
-    /// a journal of many writers: this journal has one writer, and nothing
-    /// moved.
+    /// The call is shaped for the other writer mode, and nothing moved: on
+    /// a journal with one writer, a write or a truncate under the unset
+    /// uuid (zero); on a journal with many writers, a `SetLeader`, or a
+    /// write or a truncate under a leader uuid.
     WrongMode(View),
     /// No answer came before the client gave up. The call may be applied
     /// later, or never.

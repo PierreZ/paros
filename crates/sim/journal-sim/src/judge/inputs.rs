@@ -42,7 +42,8 @@
 //! - With many writers ([`Event::Writers`]) the unset uuid is the careful
 //!   input: a write or a truncate under any other uuid, and every
 //!   `SetLeader`, is refused as the wrong mode, and no other call is; a
-//!   write with no block is refused. The rules of the leader uuid above do
+//!   write with no block is refused, and every other write and truncate
+//!   under the unset uuid is taken. The rules of the leader uuid above do
 //!   not apply: no uuid ever leads.
 //! - No change is refused "round exhausted": only a leader whose round
 //!   counter reached its last value meets it, and no run opens that many
@@ -380,7 +381,12 @@ fn many_rule(op: &Operation, answer: &Answer) -> Option<&'static str> {
             (!matches!(answer, Answer::Refused(_) | Answer::Unknown))
                 .then_some("a write with no block is refused")
         }
-        _ => None,
+        Operation::Write { .. } => matches!(answer, Answer::Refused(_)).then_some(
+            "a journal with many writers takes every write with a block under the unset uuid",
+        ),
+        Operation::Truncate { .. } => (!matches!(answer, Answer::Trimmed(_) | Answer::Unknown))
+            .then_some("a journal with many writers applies every truncate under the unset uuid"),
+        Operation::Read { .. } => None,
     }
 }
 

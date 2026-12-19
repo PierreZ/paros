@@ -468,7 +468,7 @@ fn a_write_sent_again_under_a_new_id_turns_red() {
         report.red
     );
     for red in &report.red {
-        for judge in ["fence", "fresh reads", "inputs", "votes", "once"] {
+        for judge in ["chain", "fence", "fresh reads", "inputs", "votes", "once"] {
             assert!(
                 !red.cause.contains(&format!("judge {judge}:")),
                 "red in the judge {judge}, seed {}: {}",
