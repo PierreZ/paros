@@ -1,6 +1,6 @@
 //! The one event stream of a run, and the registry that holds it.
 //!
-//! Everything a judge knows comes from this stream. Two writers fill it:
+//! Everything a judge knows comes from this stream. Three writers fill it:
 //!
 //! - the workload: each call when it is sent, each answer when it comes
 //!   ([`Event::Call`], [`Event::Answer`]), the state of the hash chain
@@ -13,7 +13,10 @@
 //!   ([`Event::PromiseSent`], [`Event::VoteSent`]), the loss of its
 //!   disk ([`Event::Wiped`]), its retirement ([`Event::Retired`]), and what
 //!   each node and each matchmaker reports about itself in its feedback
-//!   ([`Event::NodeReport`], [`Event::MatchmakerReport`]).
+//!   ([`Event::NodeReport`], [`Event::MatchmakerReport`]);
+//! - the network of the workload's handle
+//!   ([`crate::under_test::writers::Writers`]): each request of the client
+//!   table on the wire and each reply ([`Event::Sent`], [`Event::Replied`]).
 //!
 //! The registry keeps only what a judge reads.
 //!
@@ -315,6 +318,9 @@ pub enum Event {
     /// node makes a single journal, which never moves. A stream without it
     /// learns that from the `Members` answers.
     FirstMembers(Vec<crate::topology::TaskId>),
+    /// The writer mode of the journal in this run. The workload records it
+    /// once, before its first call. A stream without it has one writer.
+    Writers(crate::operation::Writers),
     /// The longest window of beats of a leader, in milliseconds: the
     /// `CheckQuorum` window at the top of the range of election timeouts.
     /// The workload records it before [`Event::Quiet`]. The judge of the
@@ -347,6 +353,23 @@ pub enum Event {
         /// The outcome that the result names, as text.
         outcome: String,
     },
+    /// A handle sends a request of the client table, and the request goes
+    /// on the wire under `wire`. The network of the handle records it at the
+    /// first copy under each wire client and id. The judge of the writers
+    /// reads it: one request in flight for each client of the table.
+    Sent {
+        /// The client and id of the request in the handle: a pseudonym and
+        /// its id.
+        handle: (u64, u64),
+        /// The client and id of the request on the wire.
+        wire: (u64, u64),
+    },
+    /// A reply to the request with client and id `wire` on the wire reached
+    /// the handle.
+    Replied {
+        /// The client and id of the request on the wire.
+        wire: (u64, u64),
+    },
     /// The next call or change falls into this input class
     /// ([`crate::inputs::CLASSES`]). No judge reads it: a campaign counts
     /// the classes, to show what the workload tried.
@@ -375,6 +398,8 @@ impl Event {
             Event::MatchmakerReport { .. } => Some("matchmaker report"),
             Event::SetChosen { .. } => Some("set chosen"),
             Event::Reply { .. } => Some("reply"),
+            Event::Sent { .. } => Some("request on the wire"),
+            Event::Replied { .. } => Some("reply on the wire"),
             Event::Call { .. }
             | Event::Answer { .. }
             | Event::AppendBlock { .. }
@@ -382,6 +407,7 @@ impl Event {
             | Event::Limits(_)
             | Event::Pool(_)
             | Event::FirstMembers(_)
+            | Event::Writers(_)
             | Event::Pace { .. }
             | Event::Poll
             | Event::Change { .. }

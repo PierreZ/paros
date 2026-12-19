@@ -12,8 +12,14 @@ journal plan: <https://claude.ai/artifact/MwHhXTvf22h5sRTFfnHhZS>, tab
   shares its code.
 - `src/event.rs`: the one event stream and its `Registry`, in the state of
   the iteration, outside the simulated processes, so it survives reboots.
-- `src/judge.rs` and `src/judge/`: the seven judges (chain, fresh reads,
-  fence, inputs, votes, once, settle; once turns red when two results of
+- `src/judge.rs` and `src/judge/`: the eight judges (chain, fresh reads,
+  fence, inputs, votes, once, writers, settle; writers judges a journal
+  with many writers (`Event::Writers`): each write lands once and whole at
+  the position its answer names, after each write acknowledged before it
+  was sent, never after its refusal; in every writer mode it also holds
+  one request in flight for each client of the table (`Event::Sent`,
+  `Event::Replied`); chain, inputs and fence read the
+  writer mode too; once turns red when two results of
   one request of the client table name two outcomes (`Event::Reply`, from
   every result that a node or an unbatcher sends): the request ran two
   times; votes also turns red on any event of a wiped
@@ -66,7 +72,11 @@ journal plan: <https://claude.ai/artifact/MwHhXTvf22h5sRTFfnHhZS>, tab
   the log of the run when the position may be the end), so the chain stays
   whole when the journal takes it rightly, and breaks when it takes it
   wrongly.
-- `src/workload.rs`: the workload. The writers write one hash chain
+- `src/workload.rs`: the workload. A seed with many writers (three in
+  eight, `under_test/writers.rs`) writes blocks that link to nothing under
+  the unset uuid with no position, never sends a write again after
+  `Unknown`, and ends its quiet tail with three writers that write at once,
+  each until its writes are acknowledged (`writers_answered`). With one writer, the writers write one hash chain
   (Pierre, 2026-12-11): `H = hash(H, b)`, `N + 1`, and an `AppendBlock`
   event with `N` and `H` for each acknowledged block. A block is padded
   to fill its record (`Block::pad`); the padding comes from the nonce, so
@@ -191,6 +201,14 @@ journal plan: <https://claude.ai/artifact/MwHhXTvf22h5sRTFfnHhZS>, tab
   accept late, below its durable promise, writes the vote and answers it
   (`stale.rs`: two wrappers around the node, outside the core);
   `ParosJournal::planted` takes a planted break of a change (`planted.rs`).
+  `writers.rs` draws the writer mode of a seed and holds the two planted
+  breaks of the writer rules (`ParosJournal::writer_break`, many writers
+  on every seed): a wrapper of the handle's network that sends each copy
+  of a request under a new client of the table (the judge of the writers
+  turns red), or speaks for every pseudonym as one client (the judge of
+  the writers sees two requests of one client in flight). With a break or
+  without, it records each request on the wire and each reply
+  (`Event::Sent`, `Event::Replied`).
   At the rot levels two nemeses aim at the records of the nodes:
   `record_rot.rs` rots every location of one record (a store that refuses
   on damage), and `aimed_rot.rs` rots the entry of a chosen vote or
@@ -242,7 +260,10 @@ journal plan: <https://claude.ai/artifact/MwHhXTvf22h5sRTFfnHhZS>, tab
   red in the judge of votes, at the send. The three planted breaks of a
   change (`under_test::planted`: a move that never ends, a retirement that
   waits for its check for ever, a handover left half done) each turn red
-  in the judge of the quiet tail. These campaigns run in the
+  in the judge of the quiet tail. The two planted breaks of a writer rule
+  turn red in the judge of the writers: a re-send under a new id where the
+  write lands twice, two requests in flight on the wire (the network of
+  the handle records each request, `under_test/writers.rs`). These campaigns run in the
   `journal-sim` job of CI, in the `campaigns` profile (release, with debug
   assertions and overflow checks on); the `test` job leaves them out.
 - `tests/must_reach.rs`: the list names real marks (each message is in a

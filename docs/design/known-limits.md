@@ -106,13 +106,8 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23 and L28 ar
     the sender.
 - **L29. The scope of the journal library, stage 1** (the plan of the stage 1 close-out, agreed
   by Pierre on 2026-12-12). These limits are choices, not faults. Each one is lifted only for a
-  user that needs it: stage 2 lifts the first one for the election library, and parosd is the
-  user of the others.
-  - **One writer.** A journal of `paros-journal` is single-writer: a `Write` and a `Truncate`
-    carry the leader uuid, and a call with the unset uuid gets `WrongMode`. The core's
-    `WriterMode::Multi` is checked by `specs/tla/many-writers/` and the `many-writers` walk of
-    consensus-sim; many writers in the journal are #1837 (many writers in paros-journal and
-    journal-sim).
+  user that needs it: parosd is their user. (Many writers, the first one, was lifted by #1837
+  (many writers in paros-journal and journal-sim).)
   - **A majority only.** Each configuration of nodes and each matchmaker set uses majority
     quorums (`QuorumSystem::Majority`). The core builds grids, but the journal and its
     controller do not use them. So the holds of rules 11 and 13 of `paros-controller` (a
@@ -212,3 +207,9 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23 and L28 ar
   the catch-up of a node that is below the floor. Forgetting a client is a rule that the papers
   do not give (a late copy of a forgotten client's request would run again), so it needs a
   model first.
+- **L33. A write sent again after `Unknown` on a many-writer journal** (#1837 (many writers in
+  paros-journal and journal-sim)). A many-writer journal
+  (`JournalConfig::writer_mode`) does not deduplicate in its log: only the client table runs
+  a request once, and the handle's request ends at its call timeout. A caller that sends the
+  same records again after `CallError::Unknown` writes them two times when the first call
+  lands. The caller must accept that, or read the journal to find its records first.

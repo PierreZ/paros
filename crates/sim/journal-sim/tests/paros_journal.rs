@@ -21,6 +21,7 @@ use journal_sim::inputs::{CLASSES, OUTSIDE_THE_CONTRACT};
 use journal_sim::level::Level;
 use journal_sim::under_test::ParosJournal;
 use journal_sim::under_test::planted::Break;
+use journal_sim::under_test::writers::WriterBreak;
 
 /// The seeds of each level.
 const SEEDS: usize = 20;
@@ -436,4 +437,89 @@ fn a_retirement_that_never_ends_turns_red() {
 #[test]
 fn a_handover_left_half_done_turns_red() {
     a_change_that_never_ends_turns_red(Break::HalfHandover, "a handover was left half done");
+}
+
+/// The seeds of each planted break of a writer rule. Every seed has many
+/// writers.
+const WRITER_SEEDS: usize = 40;
+
+/// The planted break of a re-send under a new id: the handle's network
+/// sends each copy of a request after the first under a new client of the
+/// table, so the journal runs it again (`specs/tla/many-writers/`, control
+/// `retry_new`). The message level makes the handle send copies. The judge
+/// of the writers turns red. The break also costs liveness: a batcher moves
+/// on from a node that does not answer only when a client sends the same
+/// request again (#1844), so a seed may stall too. A stalled seed fails
+/// its last reads, and the chain then misses the blocks acknowledged in the
+/// quiet tail from those reads: that red comes only with the liveness
+/// error of the stall. No other judge of safety turns red.
+#[test]
+fn a_write_sent_again_under_a_new_id_turns_red() {
+    let report = Campaign::new(
+        ParosJournal::writer_break(WriterBreak::ResendNewId),
+        Level::Messages,
+    )
+    .seeds(WRITER_SEEDS)
+    .run();
+    assert!(
+        report
+            .red
+            .iter()
+            .any(|red| red.cause.contains("lands twice, or in pieces")),
+        "no seed turned red on a write that lands twice: {:?}",
+        report.red
+    );
+    for red in &report.red {
+        let stalled = red.cause.contains("liveness:");
+        for line in red
+            .cause
+            .split("; judge ")
+            .filter(|line| line.contains("chain:"))
+        {
+            assert!(
+                stalled && line.contains("is missing from the last reads"),
+                "red in the judge chain, seed {}: {}",
+                red.seed,
+                red.cause
+            );
+        }
+        for judge in ["fence", "fresh reads", "inputs", "votes", "once"] {
+            assert!(
+                !red.cause.contains(&format!("judge {judge}:")),
+                "red in the judge {judge}, seed {}: {}",
+                red.seed,
+                red.cause
+            );
+        }
+    }
+}
+
+/// The planted break of two requests in flight: the handle's network
+/// speaks for all its pseudonyms as one client of the table, so the table
+/// drops a request that a later one overtook, and nobody answers it
+/// (`specs/tla/many-writers/`, control `live_pipeline`). The judge of the
+/// writers sees two requests of one client in flight, and every red seed
+/// names that rule.
+#[test]
+fn two_requests_in_flight_turn_red() {
+    let report = Campaign::new(
+        ParosJournal::writer_break(WriterBreak::Pipeline),
+        Level::Calm,
+    )
+    .seeds(WRITER_SEEDS)
+    .run();
+    let rule = "one request in flight for each client";
+    assert!(
+        report.red.iter().any(|red| red.cause.contains(rule)),
+        "no seed turned red on two requests of one client in flight: {:?}",
+        report.red
+    );
+    for red in &report.red {
+        assert!(
+            red.cause.contains(rule),
+            "red for another reason, seed {}: {}",
+            red.seed,
+            red.cause
+        );
+    }
 }

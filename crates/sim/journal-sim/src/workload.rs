@@ -66,6 +66,18 @@
 //! that the journal returns, so a hole, a swap or a lost block breaks the
 //! chain.
 //!
+//! **Many writers.** On a seed whose journal has many writers
+//! ([`Writers::Many`], drawn by the system under test), a write names the
+//! unset uuid and no position, and its blocks link to nothing: the journal
+//! gives the write its position, and the nonce of each block names its
+//! writer and its write ([`judge::writers`]). A `SetLeader`, a call under a
+//! leader uuid and a write that names a position are the odd inputs there.
+//! A write that ends [`Answer::Unknown`] is never sent again: its first copy
+//! may still land, and the log does not deduplicate. In the quiet tail,
+//! after the write of the reader, three writers write at once, and each must
+//! see its writes acknowledged before the end of the tail, with a new write
+//! after each unknown one ([`writers_answered`]).
+//!
 //! The clients run while the faults run ([`Workload::run`]). Then, in the
 //! quiet tail ([`Workload::check`]), the workload records [`Event::Quiet`],
 //! waits until the journal settled ([`Settle`]: every change of members
@@ -76,7 +88,7 @@
 //! its `first_seq`, sending each call again until it has an answer. Then
 //! it waits until the journal settled again, so the judge reads a state
 //! that stays. A system that never settles or never answers there fails the seed: the
-//! quiet tail is where liveness is judged. Last, the seven judges read the
+//! quiet tail is where liveness is judged. Last, the eight judges read the
 //! stream, and a red verdict fails the seed.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -98,6 +110,7 @@ use crate::judge::settle::Settle;
 use crate::level::Level;
 use crate::operation::{
     Answer, Block, Change, ChangeAnswer, ConfigTag, Digest, LeaderUuid, Operation, Seq, View,
+    Writers,
 };
 use crate::system::{JournalClient, System};
 use crate::topology::{TaskId, Topology};
@@ -111,6 +124,11 @@ const CALL_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// How long the quiet tail may take to read the whole journal back.
 const QUIET_FOR: Duration = Duration::from_secs(120);
+
+/// The pause of the quiet tail before it tries again: a call that ended
+/// unknown, or a change that cannot start yet. It is the default resend
+/// period of the handle (`Tunables::resend` of paros-journal).
+const PAUSE: Duration = Duration::from_millis(500);
 
 /// The kinds of call the swarm draws from. Each seed turns on a subset.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -306,6 +324,40 @@ struct Client<'a> {
     turns: BTreeMap<Edge, usize>,
     /// How many times it took each edge.
     taken: BTreeMap<Edge, usize>,
+    /// The journal has many writers ([`Writers::Many`]): a write names the
+    /// unset uuid and no position, and is never sent again.
+    many: bool,
+}
+
+impl<'a> Client<'a> {
+    /// A fresh client `id` of the journal behind `journal`, that knows
+    /// nothing yet.
+    fn new(
+        id: ClientId,
+        ctx: &'a SimContext,
+        registry: &'a Registry,
+        journal: &'a dyn JournalClient,
+        calls: &'a AtomicU64,
+        writers: Writers,
+    ) -> Self {
+        Self {
+            id,
+            ctx,
+            registry,
+            journal,
+            calls,
+            view: View::default(),
+            mine: None,
+            written: 0,
+            tail: (Seq(0), Digest::EMPTY),
+            limits: WriteLimits::of(ctx),
+            seen: BTreeSet::new(),
+            classify: true,
+            turns: BTreeMap::new(),
+            taken: BTreeMap::new(),
+            many: writers == Writers::Many,
+        }
+    }
 }
 
 impl Client<'_> {
@@ -316,6 +368,7 @@ impl Client<'_> {
             view: self.view,
             seen: self.seen.clone(),
             limits: self.limits,
+            many: self.many,
         };
         // A call sent again is judged as one: its own class is "a call sent
         // again", recorded where it is drawn.
@@ -446,6 +499,9 @@ impl Client<'_> {
             *self.taken.entry(edge).or_default() += 1;
             return self.odd(edge, kind);
         }
+        if self.many {
+            return self.draw_many(kind);
+        }
         let leader = self.mine.or(self.view.leader);
         let (first, next) = (self.view.first_seq.0, self.view.next_seq.0);
         Some(match kind {
@@ -491,6 +547,44 @@ impl Client<'_> {
         })
     }
 
+    /// The next call of `kind` on a many-writer journal: a write of a few
+    /// blocks under the unset uuid that names no position, a read, a
+    /// truncate under the unset uuid below the end it saw, or a `SetLeader`,
+    /// which such a journal refuses as the wrong mode.
+    fn draw_many(&mut self, kind: Kind) -> Option<Operation> {
+        let random = self.ctx.random();
+        let (first, next) = (self.view.first_seq.0, self.view.next_seq.0);
+        Some(match kind {
+            Kind::SetLeader => Operation::SetLeader {
+                new: self.fresh_leader(),
+                old: None,
+            },
+            Kind::Write => {
+                let page = self.limits.page();
+                let count = match random.random_range(0..8u8) {
+                    0 => page + 1,
+                    1 => page,
+                    _ => random.random_range(1..page.min(4) + 1),
+                };
+                Operation::Write {
+                    leader: LeaderUuid(0),
+                    seq: Seq(0),
+                    blocks: self.blocks(0, Digest::EMPTY, count, self.limits.pad()),
+                }
+            }
+            Kind::Read => Operation::Read {
+                from: Seq(random.random_range(first..next + 1)),
+                max: random.random_range(1..17),
+            },
+            Kind::Truncate if next <= first => return None,
+            Kind::Truncate => Operation::Truncate {
+                leader: LeaderUuid(0),
+                up_to: Seq(random.random_range(first..next)),
+                seen: Seq(next),
+            },
+        })
+    }
+
     /// The case to take of the `cases` of `edge`: each in turn, from a
     /// first one drawn per client, so that a seed that turns an edge on
     /// takes each of its cases soon.
@@ -517,7 +611,7 @@ impl Client<'_> {
                 let block = Block {
                     n: at.saturating_add(n + 1),
                     prev: h,
-                    nonce: (u64::from(self.id.0) + 1) << 40 | (self.written + n),
+                    nonce: u64::from(self.id.0) << 32 | (self.written + n),
                     pad,
                 };
                 h = block.digest();
@@ -545,13 +639,15 @@ impl Client<'_> {
             Edge::HugeRecord => true,
             _ => false,
         };
-        if links && self.tail.0.0 != next {
+        // A many-writer write links to nothing: the journal gives it its
+        // position.
+        if links && !self.many && self.tail.0.0 != next {
             return Some(Operation::Read {
                 from: Seq(next.saturating_sub(1).max(first)),
                 max: 1,
             });
         }
-        let leader = self.mine.or(self.view.leader);
+        let leader = self.writer();
         let pad = self.limits.pad();
         Some(match (edge, kind) {
             (Edge::UnsetLeader, Kind::SetLeader) => Operation::SetLeader {
@@ -652,6 +748,26 @@ impl Client<'_> {
         let random = self.ctx.random();
         let (first, next) = (self.view.first_seq.0, self.view.next_seq.0);
         let pad = self.limits.pad();
+        if self.many {
+            // A many-writer write that names a position anyway: the journal
+            // takes it at its next position, whatever it names.
+            let mut choices = vec![
+                next + 1,
+                next.saturating_add(1 << 40),
+                u64::MAX,
+                next,
+                first,
+            ];
+            if first > 0 {
+                choices.extend([first - 1, 0]);
+            }
+            let at = choices[self.turn(edge, choices.len())];
+            return Some(Operation::Write {
+                leader,
+                seq: Seq(at),
+                blocks: self.blocks(0, Digest::EMPTY, 1, pad),
+            });
+        }
         if edge == Edge::PastTheEnd {
             // The journal is at or past the `next_seq` this client saw,
             // so a write there may be taken: it links to H at its
@@ -687,6 +803,16 @@ impl Client<'_> {
                 seq: Seq(at),
                 blocks: self.blocks(at, Digest(random.random()), 1, pad),
             })
+        }
+    }
+
+    /// The uuid that this client writes under: the unset uuid with many
+    /// writers, else the leader it set or last saw, if any.
+    fn writer(&self) -> Option<LeaderUuid> {
+        if self.many {
+            Some(LeaderUuid(0))
+        } else {
+            self.mine.or(self.view.leader)
         }
     }
 
@@ -764,7 +890,10 @@ impl Client<'_> {
                     (self.new_call(), op)
                 }
             };
-            if self.send(call, &op, again).await == Answer::Unknown {
+            // A many-writer write is never sent again: its first copy may
+            // still land, and the log does not deduplicate.
+            let write = matches!(op, Operation::Write { .. });
+            if self.send(call, &op, again).await == Answer::Unknown && !(self.many && write) {
                 unknown = Some((call, op));
             }
         }
@@ -793,7 +922,7 @@ impl Client<'_> {
                 Answer::Truncated(view) => from = view.first_seq,
                 Answer::Unknown => {
                     // The same read again, under the same call id.
-                    let _ = self.ctx.time().sleep(Duration::from_millis(500)).await;
+                    let _ = self.ctx.time().sleep(PAUSE).await;
                     continue;
                 }
                 answer => {
@@ -810,7 +939,9 @@ impl Client<'_> {
 impl Client<'_> {
     /// The last write of the quiet tail: one write, under a leader that
     /// this client sets if it knows none, sent again until it is
-    /// acknowledged. A settled journal still takes writes.
+    /// acknowledged. With many writers, the write goes under the unset uuid
+    /// and is never sent again: after `Unknown` the next try is a new
+    /// write. A settled journal still takes writes.
     async fn write_once(&mut self, end: u64) -> SimulationResult<()> {
         // An ordinary write: the tail takes no edge.
         let plain = Edges {
@@ -822,12 +953,13 @@ impl Client<'_> {
         loop {
             if now_ms(self.ctx) > end {
                 return Err(SimulationError::InvalidState(format!(
-                    "liveness: no write was acknowledged within {QUIET_FOR:?} after the journal \
-                     settled"
+                    "liveness: no write was acknowledged before the end of the quiet tail \
+                     ({QUIET_FOR:?})"
                 )));
             }
             let (first, next) = (self.view.first_seq.0, self.view.next_seq.0);
-            if first == next
+            if !self.many
+                && first == next
                 && next > 0
                 && self.tail.0.0 != next
                 && let Some(h) = self
@@ -853,8 +985,12 @@ impl Client<'_> {
             });
             match self.send(call, &op, again).await {
                 Answer::Unknown => {
-                    unknown = Some((call, op));
-                    let _ = self.ctx.time().sleep(Duration::from_millis(500)).await;
+                    // A many-writer write is never sent again: the next try
+                    // is a new write.
+                    if !self.many {
+                        unknown = Some((call, op));
+                    }
+                    let _ = self.ctx.time().sleep(PAUSE).await;
                 }
                 Answer::Written { .. } | Answer::Duplicate { .. } => return Ok(()),
                 _ => {}
@@ -1501,6 +1637,8 @@ impl Workload for JournalWorkload {
         if let Some(members) = self.system.first_members(ctx) {
             registry.record(now_ms(ctx), Event::FirstMembers(members));
         }
+        let writers = self.system.writers(ctx);
+        registry.record(now_ms(ctx), Event::Writers(writers));
         let connection = self.system.connect(ctx).await?;
         let calls = AtomicU64::new(0);
         let edges = Edges::draw(ctx.random(), &Kind::enabled());
@@ -1509,22 +1647,14 @@ impl Workload for JournalWorkload {
         let retries = self.level.retries();
         let clients = (0..count).map(|id| {
             let edges = edges.clone();
-            let mut client = Client {
-                id: ClientId(id),
+            let mut client = Client::new(
+                ClientId(id),
                 ctx,
-                registry: &registry,
-                journal: connection.client.as_ref(),
-                calls: &calls,
-                view: View::default(),
-                mine: None,
-                written: 0,
-                tail: (Seq(0), Digest::EMPTY),
-                limits,
-                seen: BTreeSet::new(),
-                classify: true,
-                turns: BTreeMap::new(),
-                taken: BTreeMap::new(),
-            };
+                &registry,
+                connection.client.as_ref(),
+                &calls,
+                writers,
+            );
             async move { client.run(end, &edges, retries).await }
         });
         let operator = async {
@@ -1558,22 +1688,16 @@ impl Workload for JournalWorkload {
         let connection = self.system.connect(ctx).await?;
         let calls = AtomicU64::new(ctx.state().get::<u64>(CALLS).unwrap_or(1 << 32));
         let end = now_ms(ctx) + u64::try_from(QUIET_FOR.as_millis()).unwrap_or(u64::MAX);
-        let mut reader = Client {
-            id: ClientId(u32::MAX),
+        let writers = self.system.writers(ctx);
+        let mut reader = Client::new(
+            ClientId(u32::MAX),
             ctx,
-            registry: &registry,
-            journal: connection.client.as_ref(),
-            calls: &calls,
-            view: View::default(),
-            mine: None,
-            written: 0,
-            tail: (Seq(0), Digest::EMPTY),
-            limits: WriteLimits::of(ctx),
-            seen: BTreeSet::new(),
-            classify: false,
-            turns: BTreeMap::new(),
-            taken: BTreeMap::new(),
-        };
+            &registry,
+            connection.client.as_ref(),
+            &calls,
+            writers,
+        );
+        reader.classify = false;
         // The last reads run also when the journal did not settle, so that
         // the judge of the chain still reads every acknowledged block. The
         // tail settles once more at the end: the judge reads the last
@@ -1590,7 +1714,13 @@ impl Workload for JournalWorkload {
             )
             .await
             {
-                Ok(()) => reader.write_once(end).await,
+                Ok(()) => match reader.write_once(end).await {
+                    Ok(()) if writers == Writers::Many => {
+                        writers_answered(ctx, &registry, connection.client.as_ref(), &calls, end)
+                            .await
+                    }
+                    written => written,
+                },
                 Err(error) => Err(error),
             };
             let read = reader.read_all(end).await;
@@ -1750,7 +1880,7 @@ async fn settle(
                 // majority. No spare is kept in reserve: no wipe comes now.
                 if !system.keeps_majority(ctx, &chosen) {
                     declined.insert(spare);
-                    let _ = ctx.time().sleep(Duration::from_millis(500)).await;
+                    let _ = ctx.time().sleep(PAUSE).await;
                     continue;
                 }
                 booked.insert(spare);
@@ -1771,8 +1901,85 @@ async fn settle(
                 registry.record(now_ms(ctx), Event::Change { change, answer });
             }
         }
-        let _ = ctx.time().sleep(Duration::from_millis(500)).await;
+        let _ = ctx.time().sleep(PAUSE).await;
     }
+}
+
+/// How many writers of a many-writer journal write at once in the quiet
+/// tail, and how many writes each one makes there.
+const TAIL_WRITERS: u32 = 3;
+const TAIL_WRITES: u32 = 2;
+
+/// The writers of a many-writer journal in the quiet tail, once the journal
+/// settled and took a write: [`TAIL_WRITERS`] writers write at once, and
+/// each one must see [`TAIL_WRITES`] of its writes acknowledged before
+/// `end`. A write that ends [`Answer::Unknown`] is not sent again (the log
+/// does not deduplicate): the writer sends a new write, as
+/// [`Client::write_once`] does. The tail checks only that writes are
+/// acknowledged again once the faults stop; the judge of the writers holds
+/// the rule of one request in flight for each client
+/// ([`crate::judge::writers`]).
+async fn writers_answered(
+    ctx: &SimContext,
+    registry: &Registry,
+    journal: &dyn JournalClient,
+    calls: &AtomicU64,
+    end: u64,
+) -> SimulationResult<()> {
+    let writers = (0..TAIL_WRITERS).map(|k| async move {
+        let mut writer = Client::new(
+            ClientId(u32::MAX - 1 - k),
+            ctx,
+            registry,
+            journal,
+            calls,
+            Writers::Many,
+        );
+        writer.classify = false;
+        let mut written = 0;
+        while written < TAIL_WRITES {
+            if now_ms(ctx) > end {
+                return Err(SimulationError::InvalidState(format!(
+                    "liveness: writer {} of the quiet tail saw {written} of its {TAIL_WRITES} \
+                     writes acknowledged before the end of the quiet tail ({QUIET_FOR:?}): \
+                     every writer gets its answers once the faults stop",
+                    writer.id.0
+                )));
+            }
+            let blocks = writer.blocks(0, Digest::EMPTY, 1, writer.limits.pad());
+            let op = Operation::Write {
+                leader: LeaderUuid(0),
+                seq: Seq(0),
+                blocks,
+            };
+            let call = writer.new_call();
+            match writer.send(call, &op, false).await {
+                Answer::Written { .. } => written += 1,
+                Answer::Unknown => {
+                    let _ = ctx.time().sleep(PAUSE).await;
+                }
+                answer => {
+                    return Err(SimulationError::InvalidState(format!(
+                        "writer {} of the quiet tail got {} to call {}: a write of a \
+                         many-writer journal is acknowledged or unknown",
+                        writer.id.0,
+                        answer.kind(),
+                        call.0
+                    )));
+                }
+            }
+        }
+        assert_sometimes!(
+            true,
+            "journal-sim: every writer of the quiet tail is answered"
+        );
+        Ok(())
+    });
+    futures::future::join_all(writers)
+        .await
+        .into_iter()
+        .collect::<SimulationResult<Vec<()>>>()
+        .map(|_| ())
 }
 
 /// The key under which the run phase leaves its next call id for the quiet

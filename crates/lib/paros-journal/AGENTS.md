@@ -31,7 +31,9 @@ data; both do nothing outside a simulation. With the `assertions` feature
   limit `batch_requests` and `Tunables::fits_batch`, the re-send delay
   `resend`), `batchers` and `unbatchers` (either may be empty), `Role`,
   `Address` (`to_client`/`from_client`: the bytes that a request carries
-  for its reply); `Replication` (`JournalConfig::replication`: `Single` when the
+  for its reply); `writer_mode` (`WriterMode` of the core, fixed when the
+  journal is created, `Single` by default; `node_config` gives it to the
+  core; with many writers `Handle::append` writes at the next position); `Replication` (`JournalConfig::replication`: `Single` when the
   first configuration names one node, else `Replicated`; a node refuses
   every move of a single journal and a move of a replicated one to fewer
   than `Replication::LEAST` nodes, `ChangeRefusal::Replication`);
@@ -85,7 +87,10 @@ data; both do nothing outside a simulation. With the `assertions` feature
   a set: the members of the new set that hold the bootstrap (with the old
   set until a quorum of the new set serves: the durable knower), then
   every member. Every controller declares the set in force once each of
-  its members serves it, and ends the bookings and set shards below it.
+  its members serves it, and ends the bookings and set shards below it,
+  and ends them again for each replaced generation that a matchmaker
+  reported since (a restarted controller may book a replaced set again,
+  then go down).
   The owner books its target (`shard::book_matchmaker_target`) until it
   declares the holders. The owner also declares the matchmaker pool, as
   many clean copies as the set has members, so a lost member has a spare.
@@ -147,7 +152,7 @@ data; both do nothing outside a simulation. With the `assertions` feature
   that ends it. `task/node/handover.rs` → a node never starts, finishes or
   publishes a handover: a GC `Frozen` answer waits, and a `Publish` of a
   controller teaches it the set in force.
-- `src/handle.rs` → `Handle` (write, read, set_leader, truncate; members,
+- `src/handle.rs` → `Handle` (write, append, read, set_leader, truncate; members,
   reconfigure, retire, hand_over_matchmakers, which goes to the controllers), its `Receiver`, `Written`, `Page`, `CallError`. A
   write, a set leader and a truncate are requests of the client table: the
   handle speaks as a pseudonym (a `ClientId` drawn at random, one request
@@ -180,4 +185,4 @@ data; both do nothing outside a simulation. With the `assertions` feature
 
 Rules: the root `AGENTS.md`. Never the word "replica" for a task of the
 journal: the library gives tasks, named by their consensus role. Not in
-this version: a cursor, many writers, paros-host.
+this version: a cursor, paros-host.

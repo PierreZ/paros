@@ -20,7 +20,7 @@ use std::fmt;
 use std::time::Duration;
 
 use paros_consensus::Config;
-use paros_consensus::journal::{ClientAddress, JournalId, Op, Request};
+use paros_consensus::journal::{ClientAddress, JournalId, Op, Request, WriterMode};
 use paros_consensus::matchmaker::MatchmakerConfig;
 use paros_consensus::membership::MatchmakerId;
 use paros_consensus::{Limits, NodeId, Value};
@@ -272,7 +272,8 @@ impl Default for Tunables {
 /// handle.
 ///
 /// Every journal of this version has matchmakers (Matchmaker Paxos), runs
-/// on a majority, writes with a single writer, and has no proxy leader and
+/// on a majority, writes with one writer or many
+/// ([`JournalConfig::writer_mode`]), and has no proxy leader and
 /// no replica. The nodes of a configuration are its acceptors.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct JournalConfig {
@@ -314,6 +315,17 @@ pub struct JournalConfig {
     pub limits: Limits,
     /// The tunables of the loops.
     pub tunables: Tunables,
+    /// Who may write the journal ([`WriterMode`]), fixed when it is
+    /// created: [`WriterMode::Single`] by default. A many-writer journal
+    /// takes a write under [`LeaderUuid::UNSET`](paros_consensus::journal::LeaderUuid::UNSET)
+    /// at the next position, has no leader uuid and refuses every
+    /// `SetLeader`. Its writers follow two rules
+    /// (`specs/tla/many-writers/`): one request in flight for each client
+    /// of the client table, and a re-send keeps the request id. The
+    /// [`Handle`](crate::handle::Handle) keeps both; a caller never sends a
+    /// write again after [`CallError::Unknown`](crate::handle::CallError::Unknown):
+    /// the journal does not deduplicate, so the write may land two times.
+    pub writer_mode: WriterMode,
 }
 
 /// How many copies of its data a journal keeps. Its first configuration
@@ -367,6 +379,7 @@ impl JournalConfig {
             unbatchers: Vec::new(),
             limits: Limits::DEFAULT,
             tunables: Tunables::DEFAULT,
+            writer_mode: WriterMode::Single,
         };
         assert!(!config.nodes.is_empty(), "a journal has a node");
         assert!(!config.matchmakers.is_empty(), "a journal has a matchmaker");
@@ -484,6 +497,13 @@ impl JournalConfig {
         self
     }
 
+    /// The same journal, with the writer mode `mode`.
+    #[must_use]
+    pub fn with_writer_mode(mut self, mode: WriterMode) -> Self {
+        self.writer_mode = mode;
+        self
+    }
+
     /// The address of the node or of the journal controller `id`: where a
     /// matchmaker sends an answer to a request that `id` sent.
     #[must_use]
@@ -562,6 +582,7 @@ impl JournalConfig {
         config.matchmakers.clone_from(&self.matchmaker_members);
         config.matchmaker_pool = self.matchmakers.keys().copied().collect();
         config.unbatcher_count = self.unbatchers.len();
+        config.writer_mode = self.writer_mode;
         config.assert_valid();
         config
     }

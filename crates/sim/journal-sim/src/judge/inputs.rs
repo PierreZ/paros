@@ -39,6 +39,12 @@
 //!   tag read during a move may belong to a move that never takes effect.)
 //! - A node that answered that it retired answers a later retire with
 //!   `Retired` again, or not at all: it never runs again.
+//! - With many writers ([`Event::Writers`]) the unset uuid is the careful
+//!   input: a write or a truncate under any other uuid, and every
+//!   `SetLeader`, is refused as the wrong mode, and no other call is; a
+//!   write with no block is refused, and every other write and truncate
+//!   under the unset uuid is taken. The rules of the leader uuid above do
+//!   not apply: no uuid ever leads.
 //! - No change is refused "round exhausted": only a leader whose round
 //!   counter reached its last value meets it, and no run opens that many
 //!   rounds.
@@ -52,7 +58,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::event::{Event, Stamped};
 use crate::judge::{Calls, Judge, Verdict, red};
-use crate::operation::{Answer, Change, ChangeAnswer, LeaderUuid, Operation};
+use crate::operation::{Answer, Change, ChangeAnswer, LeaderUuid, Operation, Writers};
 use crate::topology::TaskId;
 
 /// Turns red when an input that the journal must refuse gets another
@@ -84,6 +90,8 @@ pub struct Inputs {
     /// [`Event::FirstMembers`], the journal is single, and no move ever
     /// starts.
     single: bool,
+    /// The run has many writers ([`Event::Writers`]).
+    many: bool,
     verdict: Option<Verdict>,
 }
 
@@ -107,6 +115,10 @@ impl Inputs {
                 self.first = Some(members.len() == 1);
                 None
             }
+            Event::Writers(writers) => {
+                self.many = *writers == Writers::Many;
+                None
+            }
             Event::Answer { call, answer, .. } => {
                 if let Some(view) = answer.view()
                     && view.first_seq > view.next_seq
@@ -121,6 +133,18 @@ impl Inputs {
                 }
                 let (op, sent) = self.calls.get(*call)?;
                 let op = op.clone();
+                if self.many {
+                    return many_rule(&op, answer).map(|rule| {
+                        red(
+                            at,
+                            format!(
+                                "call {} ({op:?}) was answered {}: {rule}",
+                                call.0,
+                                answer.kind()
+                            ),
+                        )
+                    });
+                }
                 if let Some(rule) = self.set_leader_rule(&op, sent, answer, at) {
                     return Some(red(
                         at,
@@ -329,6 +353,40 @@ fn call_rule(op: &Operation, answer: &Answer) -> Option<&'static str> {
         ))
         .then_some("a write at position u64::MAX is refused: no journal reaches it"),
         _ => None,
+    }
+}
+
+/// The rule that `answer` to `op` breaks on a journal with many writers,
+/// if any.
+fn many_rule(op: &Operation, answer: &Answer) -> Option<&'static str> {
+    let wrong_mode = matches!(answer, Answer::WrongMode(_));
+    match op {
+        Operation::SetLeader { .. } => (!matches!(answer, Answer::WrongMode(_) | Answer::Unknown))
+            .then_some("a set leader on a journal with many writers is refused as the wrong mode"),
+        Operation::Write { leader, .. } | Operation::Truncate { leader, .. } if leader.0 != 0 => {
+            (!matches!(
+                answer,
+                Answer::WrongMode(_) | Answer::TooLarge | Answer::Unknown
+            ))
+            .then_some(
+                "a call under a leader uuid on a journal with many writers is refused as the \
+                 wrong mode",
+            )
+        }
+        _ if wrong_mode => Some(
+            "on a journal with many writers, only a call under a leader uuid or a set leader \
+             is the wrong mode",
+        ),
+        Operation::Write { blocks, .. } if blocks.is_empty() => {
+            (!matches!(answer, Answer::Refused(_) | Answer::Unknown))
+                .then_some("a write with no block is refused")
+        }
+        Operation::Write { .. } => matches!(answer, Answer::Refused(_)).then_some(
+            "a journal with many writers takes every write with a block under the unset uuid",
+        ),
+        Operation::Truncate { .. } => (!matches!(answer, Answer::Trimmed(_) | Answer::Unknown))
+            .then_some("a journal with many writers applies every truncate under the unset uuid"),
+        Operation::Read { .. } => None,
     }
 }
 

@@ -27,7 +27,7 @@ mod handover;
 #[cfg(test)]
 mod owners;
 
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use paros_consensus::matchmaker::{FromMatchmaker, MatchmakerReconfigurer};
 use paros_consensus::membership::{
@@ -221,6 +221,10 @@ struct Controller<'a, N> {
     /// The set that serves for which this run last ended its own target
     /// booking while it drove no handover.
     own_ended: Option<MatchmakerGeneration>,
+    /// Each matchmaker generation that a feedback reported, and whether
+    /// its bookings and set shard ended since a feedback last reported it
+    /// ([`Self::end_passed_bookings`]).
+    reported: BTreeMap<MatchmakerGeneration, bool>,
     /// The operator calls that this run answered, newest last, at most
     /// [`TAKEN_CALLS`]: the network may repeat a packet, and a repeated
     /// handover call must not get a second answer (a refusal that reaches
@@ -274,6 +278,7 @@ impl<'a, N: Network> Controller<'a, N> {
             pool_declared: None,
             bookings_passed: MatchmakerGeneration(0),
             own_ended: None,
+            reported: BTreeMap::new(),
             taken: VecDeque::new(),
         }
     }

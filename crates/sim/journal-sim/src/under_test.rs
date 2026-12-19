@@ -82,6 +82,7 @@ pub mod planted;
 pub mod record_rot;
 pub mod recorded;
 pub mod stale;
+pub mod writers;
 
 use std::collections::BTreeSet;
 use std::io;
@@ -99,7 +100,7 @@ use moonpool_sim::{
     SimulationBuilder, SimulationError, SimulationResult, TimeProvider, assert_sometimes,
 };
 use paros_consensus::contract::Limits;
-use paros_consensus::journal::{JournalId, LeaderUuid, Seq as CoreSeq};
+use paros_consensus::journal::{JournalId, LeaderUuid, Seq as CoreSeq, WriterMode};
 use paros_consensus::membership::{MatchmakerGeneration, MatchmakerId};
 use paros_consensus::{NodeId, Value};
 use paros_journal::config::{Address, JournalConfig};
@@ -115,6 +116,7 @@ use crate::judge::settle::SILENT_WINDOWS;
 use crate::level::Level;
 use crate::operation::{
     Answer, Block, Change, ChangeAnswer, ConfigTag, LeaderUuid as SimLeader, Operation, Seq, View,
+    Writers,
 };
 use crate::runner::{self, Recorder, Stop, Tasks};
 use crate::system::{Connection, Controllers, JournalClient, System};
@@ -125,6 +127,7 @@ use disks::Disks;
 use planted::{Break, Planted};
 use recorded::{Framed, Ordered, RecordedMatchmakerStorage, RecordedNetwork, RecordedStorage};
 use stale::{SharedStorage, StaleAccepts};
+use writers::WriterBreak;
 
 /// The role of a node task of the first configuration.
 const NODE: &str = "node";
@@ -313,6 +316,9 @@ pub struct ParosJournal {
     past_the_edge: bool,
     /// The planted break of a change of members ([`planted`]), if any.
     planted: Option<Break>,
+    /// The planted break of a writer rule ([`writers`]), if any. Such a
+    /// journal has many writers on every seed.
+    writer_break: Option<WriterBreak>,
 }
 
 impl ParosJournal {
@@ -438,6 +444,23 @@ impl ParosJournal {
             rebook_wiped: true,
             ..Self::default()
         }
+    }
+
+    /// The journal with many writers on every seed, and the planted break
+    /// `planted` of a writer rule in the handle's network. A judge must
+    /// turn red on it.
+    #[must_use]
+    pub fn writer_break(planted: WriterBreak) -> Self {
+        Self {
+            writer_break: Some(planted),
+            ..Self::default()
+        }
+    }
+
+    /// The writer mode of the seed: many writers on every seed of a planted
+    /// break of a writer rule, else drawn once.
+    fn writers(self, ctx: &SimContext) -> Writers {
+        writers::mode(ctx, self.writer_break.map(|_| Writers::Many))
     }
 
     /// The journal with the planted break of a stale accept that answers:
@@ -697,7 +720,7 @@ fn task_address(task: &Task) -> Address {
 /// the spares are the pool, the nodes the first configuration; the
 /// matchmakers and the spare matchmakers are the matchmaker pool, the
 /// matchmakers the first set.
-fn journal_config(ctx: &SimContext, topology: &Topology) -> JournalConfig {
+fn journal_config(ctx: &SimContext, topology: &Topology, writers: Writers) -> JournalConfig {
     let limits = WriteLimits::of(ctx);
     let tasks = |roles: &'static [&'static str]| {
         topology
@@ -723,6 +746,10 @@ fn journal_config(ctx: &SimContext, topology: &Topology) -> JournalConfig {
     config.tunables.handover_stall_ticks =
         handover_stall(ctx, config.tunables.handover_stall_ticks);
     config.limits = core_pages(ctx);
+    config.writer_mode = match writers {
+        Writers::One => WriterMode::Single,
+        Writers::Many => WriterMode::Multi,
+    };
     config
 }
 
@@ -1032,7 +1059,7 @@ impl Tasks for ParosJournal {
         ctx: &SimContext,
         recorder: Recorder,
     ) -> Result<(), Stop> {
-        let config = journal_config(ctx, topology);
+        let config = journal_config(ctx, topology, self.writers(ctx));
         let disks = Disks::of(ctx.state());
         let retired = Retired::of(ctx.state());
         let node = task.role == NODE || task.role == SPARE;
@@ -1250,6 +1277,10 @@ impl System for ParosJournal {
         )
     }
 
+    fn writers(&self, ctx: &SimContext) -> Writers {
+        ParosJournal::writers(*self, ctx)
+    }
+
     fn first_members(&self, ctx: &SimContext) -> Option<Vec<TaskId>> {
         let topology = Topology::drawn(ctx.state())?;
         Some(
@@ -1334,7 +1365,7 @@ impl System for ParosJournal {
             socket.parse().map_err(stopped)?,
             &format!("client-{number}"),
         );
-        let config = journal_config(ctx, &topology);
+        let config = journal_config(ctx, &topology, self.writers(ctx));
         let (driver, network) = runtime(ctx, &config, &socket, &address).await?;
         let clock = MoonpoolClock(ctx.time().clone());
         if number == 0 {
@@ -1354,6 +1385,7 @@ impl System for ParosJournal {
             .map(matchmaker_task)
             .collect();
         let hosts = self.declared_hosts(&config);
+        let network = writers::Writers::new(network, self.writer_break, number, ctx);
         let (handle, receiver) = Handle::new(
             config,
             address,
@@ -1382,7 +1414,7 @@ impl System for ParosJournal {
 
 /// The client of the workload: a handle of paros-journal.
 struct ParosClient {
-    handle: Handle<SimNetwork, MoonpoolClock<SimTimeProvider>>,
+    handle: Handle<writers::Writers<SimNetwork>, MoonpoolClock<SimTimeProvider>>,
     /// Every matchmaker of the journal, by task.
     matchmaker_pool: Vec<TaskId>,
     time: SimTimeProvider,

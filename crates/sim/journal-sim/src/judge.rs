@@ -14,6 +14,7 @@
 //! | [`inputs::Inputs`] | an input that the journal must refuse (the unset leader uuid, an empty write, a change with no member or outside the pool, and more) gets another answer than its refusal |
 //! | [`votes::Votes`] | an acceptor takes back a promise across a boot, votes below its promise, votes two values at one slot and ballot, or sends a promise or a vote before it is durable |
 //! | [`once::Once`] | two results of one request of the client table name two outcomes: the request ran two times |
+//! | [`writers::Writers`] | with many writers, a write lands twice, in pieces, after its refusal, or before a write acknowledged ahead of it; in every mode, a client of the table has two requests in flight |
 //! | [`settle::Settle`] | after the faults stop, a change of members that started never ends (a move, a retirement, a handover of the matchmakers, the heal of a wiped node), the journal does not settle in one leader and one configuration, or no write is acknowledged any more |
 //!
 //! Each judge has tests on hand-written histories (`tests/judges.rs`): a
@@ -39,6 +40,7 @@ pub mod inputs;
 pub mod once;
 pub mod settle;
 pub mod votes;
+pub mod writers;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -80,7 +82,7 @@ pub trait Judge: Send {
     fn finish(&mut self) -> Verdict;
 }
 
-/// The seven judges, fresh, in the order of the table above.
+/// The eight judges, fresh, in the order of the table above.
 #[must_use]
 pub fn all() -> Vec<Box<dyn Judge>> {
     vec![
@@ -90,6 +92,7 @@ pub fn all() -> Vec<Box<dyn Judge>> {
         Box::new(inputs::Inputs::default()),
         Box::new(votes::Votes::default()),
         Box::new(once::Once::default()),
+        Box::new(writers::Writers::default()),
         Box::new(settle::Settle::default()),
     ]
 }

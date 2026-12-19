@@ -94,7 +94,12 @@
 //!   cannot bootstrap a member of a chosen set again (#1841 (a later owner
 //!   cannot bootstrap a chosen set again)): a member that took the
 //!   bootstrap and lost its store before that declaration would leave the
-//!   chosen set with too few holders to serve it.
+//!   chosen set with too few holders to serve it. Once every member of a
+//!   later set serves it, every controller ends the bookings of the
+//!   generations below, and ends them again for each replaced generation
+//!   that a matchmaker reported since: a controller that restarted with a
+//!   view of only old members can book a handover of a replaced set, which
+//!   chooses no new set, and go down.
 //!
 //! A matchmaker store counts for every shard of its journal's matchmakers
 //! ([`matchmaker_family`]), so a wipe or damage of it costs each one.

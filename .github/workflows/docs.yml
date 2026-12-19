@@ -1,6 +1,8 @@
 name: Docs
 
-# Every Markdown file names only paths that exist (scripts/check-doc-paths.py).
+# Every Markdown file names only paths that exist (scripts/check-doc-paths.py),
+# and every known limit and paper departure has its own number
+# (scripts/check-limit-numbers.py).
 # No path filter: a rename or a delete of any file can break a path that a
 # document names, so every change is an input of this check. It needs only
 # git and the Python of the runner, and runs in seconds.
@@ -28,3 +30,7 @@ jobs:
         run: python3 scripts/check-doc-paths.py --self-test
       - name: Every path that a document names exists
         run: python3 scripts/check-doc-paths.py
+      - name: The number check finds a duplicate in its fixture
+        run: python3 scripts/check-limit-numbers.py --self-test
+      - name: Every known limit and paper departure has its own number
+        run: python3 scripts/check-limit-numbers.py
