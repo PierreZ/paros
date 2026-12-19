@@ -201,15 +201,15 @@ impl Owners {
             match step {
                 Step::Stop => assert_sometimes!(
                     true,
-                    "journal-sim: a handover ends after an owner reboot at the stop"
+                    "journal-sim: handover ends after an owner reboot at the stop"
                 ),
                 Step::Bootstrap => assert_sometimes!(
                     true,
-                    "journal-sim: a handover ends after an owner reboot at bootstrap"
+                    "journal-sim: handover ends after an owner reboot at bootstrap"
                 ),
                 Step::Decree => assert_sometimes!(
                     true,
-                    "journal-sim: a handover ends after an owner reboot at the decree"
+                    "journal-sim: handover ends after an owner reboot at the decree"
                 ),
                 Step::Chosen => assert_sometimes!(
                     true,

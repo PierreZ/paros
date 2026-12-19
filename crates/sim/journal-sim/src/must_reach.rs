@@ -395,15 +395,15 @@ pub const MUST_REACH: &[Must] = &[
     // The owner of the matchmaker set (#1766, rule 9): it can change, run
     // twice, and reboot at each step of a handover.
     mark(
-        "journal-sim: a handover ends after an owner reboot at the stop",
+        "journal-sim: handover ends after an owner reboot at the stop",
         "a controller that stops after the stop leaves a handover that ends",
     ),
     mark(
-        "journal-sim: a handover ends after an owner reboot at bootstrap",
+        "journal-sim: handover ends after an owner reboot at bootstrap",
         "a controller that stops after the bootstrap leaves a handover that ends",
     ),
     mark(
-        "journal-sim: a handover ends after an owner reboot at the decree",
+        "journal-sim: handover ends after an owner reboot at the decree",
         "a controller that stops in the decree leaves a handover that ends",
     ),
     mark(

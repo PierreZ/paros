@@ -813,18 +813,29 @@ fn lost_nodes(ctx: &SimContext) -> BTreeSet<TaskId> {
 }
 
 /// The matchmakers lost for good in this run: wiped (also before the wipe
-/// reaches their next boot), blank, or with a store that refused on
-/// damage. Empty before the topology is drawn.
+/// reaches their next boot), blank, with a store that refused on damage,
+/// or whose copy of the matchmaker pool moonpool's fault engine counts as
+/// lost (damage that the store reads only at its next boot). Empty before
+/// the topology is drawn.
 fn lost_matchmakers(ctx: &SimContext) -> BTreeSet<TaskId> {
     let Some(topology) = Topology::drawn(ctx.state()) else {
         return BTreeSet::new();
     };
     let disks = Disks::of(ctx.state());
+    let damaged = ctx
+        .shards()
+        .lost(&paros_journal::shard::matchmaker_pool(JOURNAL));
     topology
         .tasks
         .iter()
         .filter(|task| task.role == MATCHMAKER || task.role == SPARE_MATCHMAKER)
-        .filter(|task| disks.gone(ctx, task.id, &topology.processes[task.process]))
+        .filter(|task| {
+            let ip = &topology.processes[task.process];
+            disks.gone(ctx, task.id, ip)
+                || ip
+                    .parse::<std::net::IpAddr>()
+                    .is_ok_and(|ip| damaged.contains(&ip))
+        })
         .map(|task| task.id)
         .collect()
 }
@@ -1256,40 +1267,13 @@ impl System for ParosJournal {
         !nodes.iter().any(|node| lost.contains(node))
     }
 
-    /// No when `matchmakers` names a lost matchmaker ([`lost_matchmakers`]),
-    /// or when the matchmaker pool keeps fewer clean copies than the target
-    /// names, as moonpool's fault engine counts them (a store that a fault
-    /// damaged counts before its matchmaker reads it). The handle books the
-    /// target before the call leaves (`paros_journal::shard`), and a booking
-    /// that the pool cannot hold at once leaves a lost member with no
-    /// spare. A repeated matchmaker counts once, and a matchmaker outside
-    /// the pool not at all: the journal refuses such a target before it
-    /// books it.
+    /// No when `matchmakers` names a lost matchmaker ([`lost_matchmakers`]):
+    /// the booking of the target would count it as a whole copy
+    /// (`paros_journal::shard::HandOverBookings`). Yes before the topology
+    /// is drawn.
     fn may_hand_over(&self, ctx: &SimContext, matchmakers: &[TaskId]) -> bool {
-        let Some(topology) = Topology::drawn(ctx.state()) else {
-            return true;
-        };
-        let pool: BTreeSet<TaskId> = topology
-            .tasks
-            .iter()
-            .filter(|task| task.role == MATCHMAKER || task.role == SPARE_MATCHMAKER)
-            .map(|task| task.id)
-            .collect();
-        let named: BTreeSet<TaskId> = matchmakers
-            .iter()
-            .copied()
-            .filter(|id| pool.contains(id))
-            .collect();
         let lost = lost_matchmakers(ctx);
-        if named.iter().any(|id| lost.contains(id)) {
-            return false;
-        }
-        let name = paros_journal::shard::matchmaker_pool(JOURNAL);
-        let shards = ctx.shards();
-        let (Some(state), Some(slack)) = (shards.get(&name), shards.slack(&name)) else {
-            return true;
-        };
-        state.keep.needs(state.members.len()) + slack >= named.len()
+        !matchmakers.iter().any(|id| lost.contains(id))
     }
 
     /// No when a majority of `nodes` is lost ([`lost_nodes`]). A repeated

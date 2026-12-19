@@ -46,8 +46,10 @@ moonpool line of the workspace, until moonpool publishes it.
   moonpool-journal declares each entry as a record of it (`record!`, the
   position is the id): a fault on the disk costs one entry, and the fault
   engine of moonpool-sim keeps each entry on a majority of clean copies.
-  A matchmaker store names no shard: any damage loses the whole store,
-  and a simulation counts it against every shard of its machine. A node
+  A matchmaker store declares no record: it claims its meta file for its
+  matchmaker set and the matchmaker pool (`JournalConfig::claims`), so any
+  damage costs both copies, and a wiped matchmaker is no copy even when a
+  later `shard!` call names it again. A node
   store scrubs part of its files every `SCRUB_EVERY` beats of its node (`Storage::scrub`); damage that
   the scrub finds stops the task, the process restarts, and the load hands
   the faulty entries to the core (CTRL), which a leader repairs.

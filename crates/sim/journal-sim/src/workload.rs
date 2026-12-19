@@ -912,8 +912,8 @@ pub fn controller_restarts_on(level: Level) -> bool {
 ///   ([`Event::Damaged`]): an operator knows that such a machine is broken,
 ///   and the journal controller replaces it. The same holds for a
 ///   matchmaker that lost its store ([`Event::MatchmakerLost`]), and a
-///   handover never names more matchmakers than the pool can replace
-///   ([`System::may_hand_over`]).
+///   handover never names a matchmaker whose store a fault took, also
+///   before the store reads the damage ([`System::may_hand_over`]).
 struct Operator<'a> {
     ctx: &'a SimContext,
     registry: &'a Registry,
@@ -1316,8 +1316,7 @@ impl Operator<'_> {
 
     /// Sends a handover of the set of `generation` to `matchmakers`, if the
     /// system lets the operator name them ([`System::may_hand_over`]: no
-    /// lost matchmaker, and a pool that can replace each member of the
-    /// target). The answer, or `None` when it sent nothing.
+    /// lost matchmaker). The answer, or `None` when it sent nothing.
     async fn send_hand_over(
         &mut self,
         generation: u64,

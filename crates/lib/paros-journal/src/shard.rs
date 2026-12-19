@@ -397,8 +397,9 @@ pub(crate) fn declare_matchmaker_pool(
 }
 
 /// The name of the shard of the handover that the caller at `by` asks of
-/// `journal`: the set of `generation` to `members`. It keeps the pool as
-/// large as the target, as [`matchmaker_pool`] does for the set in force.
+/// `journal`: the set of `generation` to `members`. It keeps every member
+/// of the target, so that the pool is as large as the target once the
+/// owner chooses it, as [`matchmaker_pool`] keeps it for the set in force.
 #[must_use]
 pub fn matchmaker_booking(
     journal: JournalId,
@@ -419,7 +420,10 @@ pub fn matchmaker_booking(
 /// each is the generation that it replaces and its target. A handover to
 /// a larger set needs a larger pool from the moment it can be chosen, and
 /// the owner declares the pool only once it chose the set: the booking
-/// covers the time between.
+/// covers the time between. A booking keeps the members of the target,
+/// not a count of the pool: a new shard counts each machine it names as a
+/// whole copy, also one that lost its store before, and the caller names
+/// only matchmakers that hold theirs.
 #[derive(Debug, Default)]
 pub(crate) struct HandOverBookings {
     booked: BTreeSet<(MatchmakerGeneration, Vec<MatchmakerId>)>,
@@ -427,8 +431,8 @@ pub(crate) struct HandOverBookings {
 
 impl HandOverBookings {
     /// Declares the handover of the set of `generation` to `members` that
-    /// the caller at `by` sends next: the pool keeps `members.len()` clean
-    /// copies.
+    /// the caller at `by` sends next: every member of the target keeps its
+    /// store, so the pool holds as many clean copies as the target.
     pub(crate) fn book(
         &mut self,
         config: &JournalConfig,
@@ -437,11 +441,13 @@ impl HandOverBookings {
         members: &[MatchmakerId],
         host: &impl Fn(&Address) -> String,
     ) {
-        let pool: Vec<MatchmakerId> = config.matchmakers.keys().copied().collect();
-        let hosts = matchmaker_hosts(config, &pool, host);
+        let mut target = members.to_vec();
+        target.sort_unstable();
+        target.dedup();
+        let hosts = matchmaker_hosts(config, &target, host);
         shard!(
             matchmaker_booking(config.journal, by, generation, members),
-            keep = Keep::AtLeast(members.len()),
+            keep = Keep::All,
             members = hosts
         );
         self.booked.insert((generation, members.to_vec()));
