@@ -156,7 +156,7 @@ dependencies = [
 
 [[package]]
 name = "consensus-sim"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "moonpool-assertions",
  "moonpool-explorer",
@@ -550,7 +550,7 @@ checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
 
 [[package]]
 name = "journal-sim"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "async-trait",
  "futures",
@@ -822,7 +822,7 @@ dependencies = [
 
 [[package]]
 name = "paros"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "paros-consensus",
  "paros-controller",
@@ -830,7 +830,7 @@ dependencies = [
 
 [[package]]
 name = "paros-authz-biscuit"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "biscuit-auth",
  "rand_chacha",
@@ -840,7 +840,7 @@ dependencies = [
 
 [[package]]
 name = "paros-consensus"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "moonpool-assertions",
  "serde",
@@ -849,7 +849,7 @@ dependencies = [
 
 [[package]]
 name = "paros-controller"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "paros-consensus",
  "serde",
@@ -858,7 +858,7 @@ dependencies = [
 
 [[package]]
 name = "paros-journal"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "moonpool-assertions",
  "moonpool-buggify",
@@ -870,7 +870,7 @@ dependencies = [
 
 [[package]]
 name = "paros-journal-moonpool"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "async-trait",
  "futures",
@@ -889,14 +889,14 @@ dependencies = [
 
 [[package]]
 name = "paros-journal-port"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "paros-consensus",
 ]
 
 [[package]]
 name = "paros-replicated-state-machine"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "paros-consensus",
  "paros-journal-port",
@@ -904,7 +904,7 @@ dependencies = [
 
 [[package]]
 name = "paros-wasm"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "console_error_panic_hook",
  "paros-consensus",
@@ -1247,9 +1247,9 @@ checksum = "0c790de23124f9ab44544d7ac05d60440adc586479ce501c1d6d7da3cd8c9cf5"
 
 [[package]]
 name = "smallvec"
-version = "1.16.6"
+version = "1.16.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3244542535d5de959d90ec55d1b5ff0fd2bb7b1310223907d5f11932847f7b59"
+checksum = "a45c9b37f353e2af7d6d19bee9af91fb0c46dec0cdf92fa014e882ee916cb56b"
 
 [[package]]
 name = "socket2"
