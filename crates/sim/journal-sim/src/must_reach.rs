@@ -439,6 +439,10 @@ pub const MUST_REACH: &[Must] = &[
         "a leader's move keeps its target a majority if the move times out",
     ),
     mark(
+        "paros-journal: a node answers a move once it is registered",
+        "the operator hears that a move started only after a matchmaker quorum registered it",
+    ),
+    mark(
         "paros-journal: a deposed leader's view is dropped",
         "a deposed leader never replaces the view of the leader that deposed it",
     ),

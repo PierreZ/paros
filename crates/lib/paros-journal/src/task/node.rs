@@ -52,6 +52,19 @@ struct Reading {
     since: u64,
 }
 
+/// A move that this leader started for an operator: its answer waits
+/// until a matchmaker quorum registered the move's ballot.
+struct Moving {
+    /// Where the answer goes: the handle.
+    reply_to: Address,
+    /// The id of the call.
+    id: u64,
+    /// The ballot of the move: the next step of the leader's ballot.
+    ballot: Ballot,
+    /// The tick of the node when the call came.
+    since: u64,
+}
+
 /// The node, and the calls that wait on it.
 struct Node<'a, S, N> {
     id: NodeId,
@@ -71,6 +84,8 @@ struct Node<'a, S, N> {
     readers: BTreeMap<ReaderId, (Address, u64)>,
     /// The reads that the core holds, by reader and token.
     reading: BTreeMap<(ReaderId, u64), Reading>,
+    /// The moves whose answer waits on their registration.
+    moving: Vec<Moving>,
     /// The configurations that this node last declared to a simulation as
     /// the leader: the hosts of the older prior configurations, of the
     /// last one before the move, and of the configuration it leads with.
@@ -179,6 +194,7 @@ where
         taken: BTreeMap::new(),
         readers: BTreeMap::new(),
         reading: BTreeMap::new(),
+        moving: Vec::new(),
         declared: None,
         registered: BTreeMap::new(),
         retiring: BTreeSet::new(),
@@ -611,6 +627,7 @@ where
         let keep = self.config.tunables.pending_ticks;
         let fresh = |since: u64| now.saturating_sub(since) <= keep;
         self.proposed.retain(|_, proposed| fresh(proposed.since));
+        self.moving.retain(|moving| fresh(moving.since));
         // The core holds a read for one read window: its page and its
         // reader's address stay as long, whatever `pending_ticks` is.
         let read_window = keep.max(READ_TTL_TICKS);
@@ -682,6 +699,21 @@ where
         call: ClientCall,
     ) -> Result<(), TaskError> {
         let call = match self.change(call).await? {
+            Ok(ClientAnswer::Reconfiguring(ballot)) => {
+                // The operator hears that the move started only once a
+                // matchmaker quorum registered its ballot: before that, a
+                // leader that a later leader deposed can take the call, and
+                // its move never takes effect ([`Self::answer_moves`]).
+                let since = self.core.ticks();
+                self.moving.push(Moving {
+                    reply_to,
+                    id,
+                    ballot,
+                    since,
+                });
+                self.answer_moves().await;
+                return Ok(());
+            }
             Ok(answer) => {
                 self.answer(&reply_to, id, answer).await;
                 return Ok(());
@@ -864,6 +896,39 @@ where
             for (reply_to, ctx, answer) in answers {
                 self.answer(&reply_to, ctx, answer).await;
             }
+            self.answer_moves().await;
+        }
+    }
+
+    /// Answers each move whose ballot a matchmaker quorum registered: the
+    /// leader then leads at that step of its ballot (the Phase 1 bypass of
+    /// MMP §4.4), or at a later step. A move whose leader no longer leads
+    /// at its round gets no answer: the leader was deposed before the
+    /// registration reached a quorum, so the move never takes effect, and
+    /// the handle hears nothing, as when a call is lost.
+    async fn answer_moves(&mut self) {
+        let leading = self.core.is_leader().then(|| self.core.ballot());
+        let mut answers = Vec::new();
+        self.moving.retain(|moving| {
+            let Some(ballot) = leading else {
+                return false;
+            };
+            if (ballot.round, ballot.node) != (moving.ballot.round, moving.ballot.node) {
+                return false;
+            }
+            if ballot.step < moving.ballot.step {
+                return true;
+            }
+            answers.push((moving.reply_to.clone(), moving.id, moving.ballot));
+            false
+        });
+        for (reply_to, id, ballot) in answers {
+            probe!(
+                reachable,
+                "paros-journal: a node answers a move once it is registered"
+            );
+            self.answer(&reply_to, id, ClientAnswer::Reconfiguring(ballot))
+                .await;
         }
     }
 

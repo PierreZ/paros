@@ -230,6 +230,7 @@ every node, and only majorities).
 | mark | `reconfigurer: a member takes the bootstrap after the first write closed` | a member of the chosen set that missed the bootstrap takes it later and serves |
 | mark | `paros-journal: a node declares the shard of its registration` | each registered configuration keeps a majority, whoever leads next |
 | mark | `paros-journal: a moving leader declares its target` | a leader's move keeps its target a majority if the move times out |
+| mark | `paros-journal: a node answers a move once it is registered` | the operator hears that a move started only after a matchmaker quorum registered it |
 | mark | `paros-journal: a deposed leader's view is dropped` | a deposed leader never replaces the view of the leader that deposed it |
 | mark | `paros-journal: a caller declares the move it books` | a booked target keeps a majority before its leader declares it |
 | mark | `paros-journal: controller: declares the move it orders` | a controller's target keeps a majority before its leader declares it |
