@@ -12,7 +12,23 @@
 //! [`LeaderUuid`]; `SetLeader` moves it by a compare-and-set. `Truncate`
 //! raises [`View::first_seq`], and the records below it may go.
 //!
-//! The simulation judges a single-writer journal only.
+//! A journal has one of two writer modes ([`Writers`]), fixed when it is
+//! created. With many writers there is no leader uuid: a write names
+//! [`LeaderUuid`] zero and no position, takes the next one, and its answer
+//! names it.
+
+/// Who may write the journal of a seed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Writers {
+    /// One leader writes at a time, fenced by its uuid, at the position it
+    /// names.
+    #[default]
+    One,
+    /// Many writers at once, under the unset uuid: each write takes the
+    /// next position. No `SetLeader`, no fence, no deduplication in the
+    /// log: only the client table runs a request once.
+    Many,
+}
 
 /// A position in the journal: the first record is at `Seq(0)`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]

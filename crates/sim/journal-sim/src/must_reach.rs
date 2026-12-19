@@ -565,6 +565,10 @@ pub const MUST_REACH: &[Must] = &[
         "a client sends a call again",
     ),
     mark(
+        "journal-sim: every writer of the quiet tail is answered",
+        "many writers write at once after the faults stop, and each one is answered",
+    ),
+    mark(
         "journal-sim: the journal healed after a wipe",
         "the controller heals a wiped member onto a spare",
     ),

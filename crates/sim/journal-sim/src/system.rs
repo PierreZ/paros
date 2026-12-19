@@ -20,7 +20,7 @@ use async_trait::async_trait;
 use moonpool_sim::{SimContext, SimulationBuilder, SimulationResult};
 
 use crate::level::Level;
-use crate::operation::{Answer, Change, ChangeAnswer, Operation};
+use crate::operation::{Answer, Change, ChangeAnswer, Operation, Writers};
 use crate::topology::TaskId;
 
 /// A journal that the simulation runs and judges.
@@ -83,6 +83,13 @@ pub trait System: Send + Sync + 'static {
     fn first_members(&self, ctx: &SimContext) -> Option<Vec<TaskId>> {
         let _ = ctx;
         None
+    }
+
+    /// The writer mode of the journal of this seed. A system with one
+    /// writer gives [`Writers::One`].
+    fn writers(&self, ctx: &SimContext) -> Writers {
+        let _ = ctx;
+        Writers::One
     }
 
     /// May the operator start a move onto `nodes` now? A system that

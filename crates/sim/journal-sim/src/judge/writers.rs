@@ -1,0 +1,220 @@
+//! The judge of a many-writer journal ([`Writers::Many`]): each write lands
+//! once, whole, at the position its answer names, and after every write
+//! that was acknowledged before it was sent.
+//!
+//! A many-writer journal does not deduplicate in its log: a write names no
+//! position, and only the client table runs a request once
+//! (`specs/tla/many-writers/`, check `OnceInJournal`). Each block carries a
+//! nonce that names its writer and its write, so the judge finds every
+//! block of a write wherever the journal shows it: in the answer to the
+//! write, and in every page that a read returns. It turns red when:
+//!
+//! - a block that the journal shows is not a block that some write sent
+//!   (with the same bytes);
+//! - the blocks of one write sit at two places: the write ran two times, or
+//!   its blocks are not together and in order;
+//! - a write that the journal refused (`Refused`, `WrongMode`, `TooLarge`)
+//!   shows anywhere;
+//! - a write lands below the end of a write that was acknowledged before it
+//!   was sent: the real-time order of a linearizable journal;
+//! - a write is answered `Duplicate` or `Truncated`: a many-writer journal
+//!   judges no retry and no position.
+//!
+//! A write answered `Unknown` may land once, or never. The judge reads
+//! nothing before [`Event::Writers`] names many writers: the hash chain
+//! ([`crate::judge::chain`]) judges a journal with one writer.
+
+use std::collections::BTreeMap;
+
+use crate::event::{CallId, Event, Stamped};
+use crate::judge::{Calls, Judge, Verdict, red};
+use crate::operation::{Answer, Block, Operation, Writers as Mode};
+
+/// Turns red when a write of a many-writer journal lands twice, in pieces,
+/// after a refusal, or before a write acknowledged ahead of it.
+#[derive(Debug, Default)]
+pub struct Writers {
+    /// The run has many writers ([`Event::Writers`]).
+    many: bool,
+    calls: Calls,
+    /// For each nonce that a write sent: the write, the index of the block
+    /// in it, and the block.
+    origin: BTreeMap<u64, (CallId, u64, Block)>,
+    /// The position of the first block of each write that showed, and the
+    /// event that showed it.
+    landed: BTreeMap<CallId, (u64, u64)>,
+    /// Each write that the journal refused, and the event of the refusal.
+    refused: BTreeMap<CallId, u64>,
+    /// The highest end of an acknowledged write so far, and its event.
+    acked: Option<(u64, u64)>,
+    /// For each write, the highest end of a write acknowledged before its
+    /// first send, and the event of that answer.
+    floor: BTreeMap<CallId, (u64, u64)>,
+    verdict: Option<Verdict>,
+}
+
+impl Writers {
+    fn judge(&mut self, event: &Stamped) -> Option<Verdict> {
+        if let Event::Writers(mode) = &event.event {
+            self.many = *mode == Mode::Many;
+            return None;
+        }
+        if !self.many {
+            return None;
+        }
+        let first =
+            matches!(&event.event, Event::Call { call, .. } if self.calls.get(*call).is_none());
+        self.calls.observe(event);
+        let at = event.seq;
+        match &event.event {
+            Event::Call {
+                call,
+                op: Operation::Write { blocks, .. },
+                ..
+            } if first => {
+                for (index, block) in (0u64..).zip(blocks) {
+                    self.origin.insert(block.nonce, (*call, index, *block));
+                }
+                if let Some(acked) = self.acked {
+                    self.floor.insert(*call, acked);
+                }
+                None
+            }
+            Event::Answer { call, answer, .. } => self.answer(at, *call, answer),
+            _ => None,
+        }
+    }
+
+    fn answer(&mut self, at: u64, call: CallId, answer: &Answer) -> Option<Verdict> {
+        let (op, _) = self.calls.get(call)?;
+        match (op.clone(), answer) {
+            (Operation::Write { blocks, .. }, Answer::Written { seq, count }) => {
+                let verdict = shown(seq.0, &blocks).find_map(|(p, b)| self.land(at, p, b));
+                let end = seq.0.saturating_add(*count);
+                if self.acked.is_none_or(|(highest, _)| end > highest) {
+                    self.acked = Some((end, at));
+                }
+                verdict
+            }
+            (Operation::Write { .. }, Answer::Duplicate { .. } | Answer::Truncated(_)) => {
+                Some(red(
+                    at,
+                    format!(
+                        "write call {} was answered {}: a many-writer journal judges no retry \
+                         and no position",
+                        call.0,
+                        answer.kind()
+                    ),
+                ))
+            }
+            (
+                Operation::Write { .. },
+                Answer::Refused(_) | Answer::WrongMode(_) | Answer::TooLarge,
+            ) => {
+                self.refused.entry(call).or_insert(at);
+                self.landed.get(&call).map(|(position, by)| {
+                    red(
+                        at,
+                        format!(
+                            "write call {} was refused, and its blocks showed at {position} \
+                             (event {by})",
+                            call.0
+                        ),
+                    )
+                })
+            }
+            (_, Answer::Records { from, blocks, .. }) => {
+                shown(from.0, blocks).find_map(|(p, b)| self.land(at, p, b))
+            }
+            _ => None,
+        }
+    }
+
+    /// The event at `at` shows `block` at `position`.
+    fn land(&mut self, at: u64, position: u64, block: Block) -> Option<Verdict> {
+        let Some(&(call, index, sent)) = self.origin.get(&block.nonce) else {
+            return Some(red(
+                at,
+                format!("position {position} holds {block:?}, which no write sent"),
+            ));
+        };
+        if sent != block {
+            return Some(red(
+                at,
+                format!(
+                    "position {position} holds {block:?}, and write call {} sent {sent:?} \
+                     with that nonce",
+                    call.0
+                ),
+            ));
+        }
+        let Some(start) = position.checked_sub(index) else {
+            return Some(red(
+                at,
+                format!(
+                    "block {index} of write call {} sits at position {position}",
+                    call.0
+                ),
+            ));
+        };
+        if let Some(by) = self.refused.get(&call) {
+            return Some(red(
+                at,
+                format!(
+                    "write call {} was refused (event {by}), and its block shows at {position}",
+                    call.0
+                ),
+            ));
+        }
+        let (first, by) = *self.landed.entry(call).or_insert((start, at));
+        if first != start {
+            return Some(red(
+                at,
+                format!(
+                    "write call {} starts at {first} (event {by}) and at {start} (event {at}): \
+                     a write that lands twice, or in pieces",
+                    call.0
+                ),
+            ));
+        }
+        if by != at {
+            // Judged when it first showed.
+            return None;
+        }
+        let &(floor, acked) = self.floor.get(&call)?;
+        (start < floor).then(|| {
+            red(
+                at,
+                format!(
+                    "write call {} was sent after a write that ends at {floor} was \
+                     acknowledged (event {acked}), and it starts at {start}",
+                    call.0
+                ),
+            )
+        })
+    }
+}
+
+/// Each block of `blocks` with its position, from `start`.
+fn shown(start: u64, blocks: &[Block]) -> impl Iterator<Item = (u64, Block)> + '_ {
+    (0u64..)
+        .zip(blocks.iter().copied())
+        .map(move |(offset, block)| (start.saturating_add(offset), block))
+}
+
+impl Judge for Writers {
+    fn name(&self) -> &'static str {
+        "writers"
+    }
+
+    fn observe(&mut self, event: &Stamped) -> Verdict {
+        if self.verdict.is_none() {
+            self.verdict = self.judge(event);
+        }
+        self.verdict.clone().unwrap_or(Verdict::Green)
+    }
+
+    fn finish(&mut self) -> Verdict {
+        self.verdict.clone().unwrap_or(Verdict::Green)
+    }
+}

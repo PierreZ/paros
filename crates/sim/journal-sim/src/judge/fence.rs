@@ -12,22 +12,32 @@
 //! leader that nobody made the leader: no `SetLeader` that may have
 //! applied (answered `Leader`, or with no answer) named it as `new`, and
 //! no view showed it. A refused `SetLeader` makes nobody the leader.
+//!
+//! With many writers ([`Event::Writers`]) there is no fence: a call under
+//! the unset uuid is the careful call, and a call accepted under any other
+//! uuid is red.
 
 use crate::event::{Event, Stamped};
 use crate::judge::{Calls, Judge, Leaders, Verdict, red};
-use crate::operation::{Answer, Operation};
+use crate::operation::{Answer, Operation, Writers};
 
 /// Turns red when a replaced leader writes.
 #[derive(Debug, Default)]
 pub struct Fence {
     calls: Calls,
     leaders: Leaders,
+    /// The run has many writers ([`Event::Writers`]): no leader uuid ever
+    /// leads.
+    many: bool,
     verdict: Option<Verdict>,
 }
 
 impl Fence {
     fn judge(&mut self, event: &Stamped) -> Option<Verdict> {
         self.calls.observe(event);
+        if let Event::Writers(writers) = &event.event {
+            self.many = *writers == Writers::Many;
+        }
         let at = event.seq;
         let Event::Answer { call, answer, .. } = &event.event else {
             self.leaders.observe(event, &self.calls);
@@ -53,6 +63,19 @@ impl Fence {
                 Operation::Write { leader, .. } | Operation::Truncate { leader, .. },
                 Answer::Written { .. } | Answer::Trimmed(_),
             ) => {
+                if self.many {
+                    // Many writers write under the unset uuid, and no
+                    // other uuid ever leads.
+                    return (leader.0 != 0).then(|| {
+                        red(
+                            at,
+                            format!(
+                                "call {} was accepted under leader {:#x} on a journal with                                  many writers, where no leader uuid leads",
+                                call.0, leader.0
+                            ),
+                        )
+                    });
+                }
                 if !self.leaders.named(*leader) {
                     return Some(red(
                         at,

@@ -34,6 +34,11 @@
 //!   from, page)` blocks from the position it asked for (`page` is the
 //!   page of the write limits, [`WriteLimits::page`]), or a `Truncated`
 //!   answer to a position at or above the `first_seq` it names;
+//! - with many writers ([`Event::Writers`]), the blocks form no chain: a
+//!   write takes the position that its answer names, the links and the `N`
+//!   of a block are not judged, and a `SetLeader` is answered only
+//!   `WrongMode` (the judge of the writers, [`crate::judge::writers`],
+//!   judges where each write lands);
 //! - a write above the write limits ([`Event::Limits`]) gets another answer
 //!   than `TooLarge`, or a write inside them gets `TooLarge`.
 
@@ -41,7 +46,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::event::{CallId, Event, Stamped};
 use crate::judge::{Calls, Floor, Judge, Verdict, red};
-use crate::operation::{Answer, Block, Digest, Operation, Seq, View};
+use crate::operation::{Answer, Block, Digest, Operation, Seq, View, Writers};
 use crate::writes::WriteLimits;
 
 /// Turns red when the journal breaks the hash chain or loses a block.
@@ -71,6 +76,9 @@ pub struct Chain {
     first_after_quiet: u64,
     /// The write limits of the run ([`Event::Limits`]).
     limits: WriteLimits,
+    /// The run has many writers ([`Event::Writers`]): the blocks form no
+    /// chain, and a write takes the position that its answer names.
+    many: bool,
     verdict: Option<Verdict>,
 }
 
@@ -87,9 +95,14 @@ impl Chain {
                 ),
             ));
         }
-        if by != at {
-            // Judged when it was first named.
-            return None;
+        if by != at || self.many {
+            // Judged when it was first named. The blocks of many writers
+            // form no chain: the judge of the writers judges them.
+            return if self.many {
+                self.compare(at, position)
+            } else {
+                None
+            };
         }
         // No block sits at `u64::MAX`: its N would pass the largest value.
         if position.checked_add(1) != Some(block.n) {
@@ -278,6 +291,12 @@ impl Chain {
         None
     }
 
+    /// The run has `writers`.
+    fn writers(&mut self, writers: Writers) -> Option<Verdict> {
+        self.many = writers == Writers::Many;
+        None
+    }
+
     fn judge(&mut self, event: &Stamped) -> Option<Verdict> {
         self.calls.observe(event);
         let at = event.seq;
@@ -290,6 +309,7 @@ impl Chain {
                 self.limits = *limits;
                 return None;
             }
+            Event::Writers(writers) => return self.writers(*writers),
             Event::Call {
                 call,
                 op: Operation::Truncate { up_to, seen, .. },
@@ -330,6 +350,9 @@ impl Chain {
                 Operation::Write { seq, blocks, .. },
                 Answer::Written { seq: got, count } | Answer::Duplicate { seq: got, count },
             ) => {
+                // A write of many writers names no position: the journal
+                // gives it one, and the answer names it.
+                let seq = if self.many { *got } else { seq };
                 if *got != seq || *count != blocks.len() as u64 {
                     return Some(red(
                         at,
@@ -353,6 +376,9 @@ impl Chain {
                     view,
                 },
             ) => self.records(at, call, (from, max), *got, blocks, view),
+            // The judge of the writers turns red on it: a write of many
+            // writers names no position.
+            (Operation::Write { .. }, Answer::Truncated(_)) if self.many => None,
             (
                 Operation::Read { from: position, .. } | Operation::Write { seq: position, .. },
                 Answer::Truncated(view),
@@ -366,7 +392,7 @@ impl Chain {
                     ),
                 )
             }),
-            (op, answer) => (!fits(&op, answer)).then(|| {
+            (op, answer) => (!fits(&op, answer, self.many)).then(|| {
                 red(
                     at,
                     format!(
@@ -391,9 +417,10 @@ fn positions(start: u64, blocks: &[Block]) -> impl Iterator<Item = (u64, Block)>
         .map(move |(offset, block)| (start.saturating_add(offset), block))
 }
 
-/// Can `answer` answer `op`? A system that answers a read with a write's
-/// answer broke its own protocol.
-fn fits(op: &Operation, answer: &Answer) -> bool {
+/// Can `answer` answer `op`, on a journal with many writers when `many`? A
+/// system that answers a read with a write's answer broke its own protocol.
+/// A many-writer journal refuses every `SetLeader` as the wrong mode.
+fn fits(op: &Operation, answer: &Answer, many: bool) -> bool {
     match op {
         Operation::Write { .. } => matches!(
             answer,
@@ -415,6 +442,9 @@ fn fits(op: &Operation, answer: &Answer) -> bool {
                 | Answer::WrongMode(_)
                 | Answer::Unknown
         ),
+        Operation::SetLeader { .. } if many => {
+            matches!(answer, Answer::WrongMode(_) | Answer::Unknown)
+        }
         Operation::SetLeader { .. } => matches!(
             answer,
             Answer::Leader(_) | Answer::LeaderRefused(_) | Answer::Unknown

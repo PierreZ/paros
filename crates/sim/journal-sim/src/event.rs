@@ -315,6 +315,9 @@ pub enum Event {
     /// node makes a single journal, which never moves. A stream without it
     /// learns that from the `Members` answers.
     FirstMembers(Vec<crate::topology::TaskId>),
+    /// The writer mode of the journal in this run. The workload records it
+    /// once, before its first call. A stream without it has one writer.
+    Writers(crate::operation::Writers),
     /// The longest window of beats of a leader, in milliseconds: the
     /// `CheckQuorum` window at the top of the range of election timeouts.
     /// The workload records it before [`Event::Quiet`]. The judge of the
@@ -382,6 +385,7 @@ impl Event {
             | Event::Limits(_)
             | Event::Pool(_)
             | Event::FirstMembers(_)
+            | Event::Writers(_)
             | Event::Pace { .. }
             | Event::Poll
             | Event::Change { .. }

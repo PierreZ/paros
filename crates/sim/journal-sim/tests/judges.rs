@@ -15,6 +15,7 @@ use journal_sim::judge::settle::{STEADY_WINDOWS, Settle};
 use journal_sim::judge::{self, Verdict};
 use journal_sim::operation::{
     Answer, Block, Change, ChangeAnswer, ConfigTag, Digest, LeaderUuid, Operation, Seq, View,
+    Writers,
 };
 use journal_sim::topology::TaskId;
 use journal_sim::writes::WriteLimits;
@@ -3500,4 +3501,220 @@ fn a_request_that_runs_two_times_is_red() {
     h.push(reply(7, 1, "Accepted { seq: 3, count: 1 }"));
     let at = h.push(reply(7, 1, "Duplicate { seq: 3, count: 1 }"));
     h.assert_red("once", at, "ran two times");
+}
+
+/// A block of writer `writer`, its `k`-th: blocks of many writers form no
+/// chain, and the nonce names the writer and the write.
+fn many_block(writer: u64, k: u64) -> Block {
+    Block {
+        n: 0,
+        prev: Digest::EMPTY,
+        nonce: (writer + 1) << 40 | k,
+        pad: 0,
+    }
+}
+
+/// A write of many writers: the unset uuid, no position.
+fn append(blocks: Vec<Block>) -> Operation {
+    Operation::Write {
+        leader: LeaderUuid(0),
+        seq: Seq(0),
+        blocks,
+    }
+}
+
+/// A view of a many-writer journal: no leader.
+fn many_view(next: u64, first: u64) -> View {
+    View {
+        leader: None,
+        next_seq: Seq(next),
+        first_seq: Seq(first),
+    }
+}
+
+/// Two writers append at once on a many-writer journal: `WRITER` writes
+/// two blocks, then `OTHER` one, each acknowledged where the journal put
+/// it.
+fn many_start() -> (History, [Block; 3]) {
+    let mut h = History::default();
+    h.push(Event::Writers(Writers::Many));
+    let (a1, a2, b1) = (many_block(0, 0), many_block(0, 1), many_block(1, 0));
+    h.call(
+        WRITER,
+        append(vec![a1, a2]),
+        Answer::Written {
+            seq: Seq(0),
+            count: 2,
+        },
+    );
+    h.call(
+        OTHER,
+        append(vec![b1]),
+        Answer::Written {
+            seq: Seq(2),
+            count: 1,
+        },
+    );
+    (h, [a1, a2, b1])
+}
+
+#[test]
+fn a_correct_history_of_many_writers_is_green() {
+    let (mut h, [a1, a2, b1]) = many_start();
+    // A call under the unset uuid is the careful call; a set leader is the
+    // wrong mode.
+    h.call(
+        WRITER,
+        Operation::SetLeader { new: L1, old: None },
+        Answer::WrongMode(many_view(3, 0)),
+    );
+    h.call(
+        OTHER,
+        Operation::Truncate {
+            leader: LeaderUuid(0),
+            up_to: Seq(1),
+            seen: Seq(3),
+        },
+        Answer::Trimmed(many_view(3, 1)),
+    );
+    // A write sent while another one is out may land before it.
+    let a3 = many_block(0, 2);
+    let b2 = many_block(1, 1);
+    let early = h.send(WRITER, append(vec![a3]));
+    h.call(
+        OTHER,
+        append(vec![b2]),
+        Answer::Written {
+            seq: Seq(3),
+            count: 1,
+        },
+    );
+    h.answer(
+        WRITER,
+        early,
+        append(vec![a3]),
+        Answer::Written {
+            seq: Seq(4),
+            count: 1,
+        },
+    );
+    // An unknown write lands once, or never.
+    h.call(WRITER, append(vec![many_block(0, 3)]), Answer::Unknown);
+    tail(&mut h, 1, vec![a2, b1, b2, a3], many_view(5, 1));
+    let _ = a1;
+    h.assert_green();
+}
+
+#[test]
+fn a_write_of_many_writers_that_lands_twice_is_red() {
+    let (mut h, [a1, a2, b1]) = many_start();
+    // The write of `WRITER` ran again at 3: its first block shows at 3.
+    let at = tail(&mut h, 0, vec![a1, a2, b1, a1], many_view(4, 0));
+    h.assert_red("writers", at, "lands twice, or in pieces");
+}
+
+#[test]
+fn a_write_of_many_writers_in_pieces_is_red() {
+    let (mut h, [a1, _, b1]) = many_start();
+    let at = tail(&mut h, 0, vec![a1, b1], many_view(2, 0));
+    h.assert_red("writers", at, "lands twice, or in pieces");
+}
+
+#[test]
+fn a_block_that_no_writer_sent_is_red() {
+    let (mut h, [a1, a2, b1]) = many_start();
+    let at = tail(
+        &mut h,
+        0,
+        vec![a1, a2, b1, many_block(7, 0)],
+        many_view(4, 0),
+    );
+    h.assert_red("writers", at, "which no write sent");
+}
+
+#[test]
+fn a_refused_write_of_many_writers_that_shows_is_red() {
+    let (mut h, [a1, a2, b1]) = many_start();
+    let huge = many_block(0, 5);
+    h.call(
+        WRITER,
+        Operation::Write {
+            leader: L1,
+            seq: Seq(0),
+            blocks: vec![huge],
+        },
+        Answer::WrongMode(many_view(3, 0)),
+    );
+    let at = tail(&mut h, 0, vec![a1, a2, b1, huge], many_view(4, 0));
+    h.assert_red("writers", at, "was refused");
+}
+
+#[test]
+fn a_write_of_many_writers_below_an_earlier_acknowledged_write_is_red() {
+    let (mut h, _) = many_start();
+    // Sent after the write that ends at 3 was acknowledged, and placed at 1.
+    let at = h.call(
+        WRITER,
+        append(vec![many_block(0, 9)]),
+        Answer::Written {
+            seq: Seq(1),
+            count: 1,
+        },
+    );
+    h.assert_red("writers", at, "was sent after a write that ends at 3");
+}
+
+#[test]
+fn a_duplicate_answer_on_many_writers_is_red() {
+    let (mut h, _) = many_start();
+    let at = h.call(
+        WRITER,
+        append(vec![many_block(0, 9)]),
+        Answer::Duplicate {
+            seq: Seq(3),
+            count: 1,
+        },
+    );
+    h.assert_red("writers", at, "judges no retry");
+}
+
+#[test]
+fn a_set_leader_that_wins_on_many_writers_is_red() {
+    let (mut h, _) = many_start();
+    let at = h.call(
+        WRITER,
+        Operation::SetLeader { new: L1, old: None },
+        Answer::Leader(view(L1, 3, 0)),
+    );
+    h.assert_red("inputs", at, "refused as the wrong mode");
+}
+
+#[test]
+fn a_write_under_a_leader_taken_on_many_writers_is_red() {
+    let (mut h, _) = many_start();
+    let at = h.call(
+        WRITER,
+        Operation::Write {
+            leader: L2,
+            seq: Seq(3),
+            blocks: vec![many_block(0, 9)],
+        },
+        Answer::Written {
+            seq: Seq(3),
+            count: 1,
+        },
+    );
+    h.assert_red("inputs", at, "refused as the wrong mode");
+    h.assert_red("fence", at, "no leader uuid leads");
+}
+
+#[test]
+fn a_write_under_the_unset_uuid_refused_on_many_writers_is_red() {
+    let (mut h, _) = many_start();
+    let at = h.call(
+        WRITER,
+        append(vec![many_block(0, 9)]),
+        Answer::WrongMode(many_view(3, 0)),
+    );
+    h.assert_red("inputs", at, "only a call under a leader uuid");
 }

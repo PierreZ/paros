@@ -31,11 +31,16 @@ pub struct Belief {
     pub seen: BTreeSet<LeaderUuid>,
     /// The write limits of the run.
     pub limits: WriteLimits,
+    /// The journal has many writers.
+    pub many: bool,
 }
 
 /// The classes of `op`, a call made with `belief`.
 #[must_use]
 pub fn of_call(op: &Operation, belief: &Belief) -> Vec<&'static str> {
+    if belief.many {
+        return of_many(op, belief);
+    }
     let view = belief.view;
     match op {
         Operation::Write {
@@ -45,7 +50,7 @@ pub fn of_call(op: &Operation, belief: &Belief) -> Vec<&'static str> {
         } => vec![
             leader_class("write", *leader, belief),
             position("write", seq.0, view),
-            size(blocks, belief.limits),
+            size("write", blocks, belief.limits),
         ],
         Operation::Read { from, max } => vec![
             position("read", from.0, view),
@@ -98,6 +103,75 @@ pub fn of_call(op: &Operation, belief: &Belief) -> Vec<&'static str> {
     }
 }
 
+/// The classes of `op`, a call to a many-writer journal made with
+/// `belief`. The unset uuid is the careful input there, and a leader uuid
+/// or any `SetLeader` the wrong mode. A read has the classes of a read of
+/// a single-writer journal: it does not depend on the mode.
+fn of_many(op: &Operation, belief: &Belief) -> Vec<&'static str> {
+    let view = belief.view;
+    let leader = |call, leader: LeaderUuid| {
+        pick(
+            call,
+            if leader.0 == 0 {
+                "unset leader"
+            } else {
+                "a leader uuid"
+            },
+        )
+    };
+    match op {
+        Operation::Write {
+            leader: uuid,
+            seq,
+            blocks,
+        } => vec![
+            leader("many write", *uuid),
+            pick(
+                "many write",
+                if seq.0 == 0 {
+                    "no position"
+                } else {
+                    "names a position"
+                },
+            ),
+            size("many write", blocks, belief.limits),
+        ],
+        Operation::Read { .. } => of_call(
+            op,
+            &Belief {
+                many: false,
+                ..belief.clone()
+            },
+        ),
+        Operation::Truncate {
+            leader: uuid,
+            up_to,
+            seen,
+        } => vec![
+            leader("many truncate", *uuid),
+            pick(
+                "many truncate",
+                if view.next_seq <= view.first_seq {
+                    "on an empty journal"
+                } else if *up_to < view.next_seq {
+                    "below next_seq"
+                } else {
+                    "at or past next_seq"
+                },
+            ),
+            pick(
+                "many truncate",
+                match seen.cmp(&view.next_seq) {
+                    std::cmp::Ordering::Less => "seen below next_seq",
+                    std::cmp::Ordering::Equal => "seen at next_seq",
+                    std::cmp::Ordering::Greater => "seen past next_seq",
+                },
+            ),
+        ],
+        Operation::SetLeader { .. } => vec!["many set leader: any"],
+    }
+}
+
 fn leader_class(call: &'static str, leader: LeaderUuid, belief: &Belief) -> &'static str {
     let class = if leader.0 == 0 {
         "unset leader"
@@ -129,27 +203,28 @@ fn position(call: &'static str, at: u64, view: View) -> &'static str {
     pick(call, class)
 }
 
-fn size(blocks: &[Block], limits: WriteLimits) -> &'static str {
+fn size(call: &'static str, blocks: &[Block], limits: WriteLimits) -> &'static str {
     let count = blocks.len() as u64;
     let bytes: u64 = blocks.iter().map(|block| block.record_len() as u64).sum();
-    if blocks.is_empty() {
-        "write: empty"
+    let class = if blocks.is_empty() {
+        "empty"
     } else if blocks
         .iter()
         .any(|block| block.record_len() as u64 > limits.bytes)
     {
-        "write: one record above the byte limit"
+        "one record above the byte limit"
     } else if count > limits.records {
-        "write: records above the limit"
+        "records above the limit"
     } else if bytes > limits.bytes {
-        "write: bytes above the limit"
+        "bytes above the limit"
     } else if count == limits.records || bytes + limits.block > limits.bytes {
-        "write: at the limits"
+        "at the limits"
     } else if count == 1 {
-        "write: one block"
+        "one block"
     } else {
-        "write: a few blocks"
-    }
+        "a few blocks"
+    };
+    pick(call, class)
 }
 
 /// What the operator knew when it made a change: the last configuration
@@ -297,6 +372,17 @@ pub const CLASSES: &[&str] = &[
     "write: records above the limit",
     "write: bytes above the limit",
     "write: one record above the byte limit",
+    "many write: unset leader",
+    "many write: a leader uuid",
+    "many write: no position",
+    "many write: names a position",
+    "many write: empty",
+    "many write: one block",
+    "many write: a few blocks",
+    "many write: at the limits",
+    "many write: records above the limit",
+    "many write: bytes above the limit",
+    "many write: one record above the byte limit",
     "read: position u64::MAX",
     "read: below first_seq",
     "read: at first_seq",
@@ -330,6 +416,15 @@ pub const CLASSES: &[&str] = &[
     "set leader: old current",
     "set leader: old stale",
     "set leader: old never led",
+    "many truncate: unset leader",
+    "many truncate: a leader uuid",
+    "many truncate: on an empty journal",
+    "many truncate: below next_seq",
+    "many truncate: at or past next_seq",
+    "many truncate: seen below next_seq",
+    "many truncate: seen at next_seq",
+    "many truncate: seen past next_seq",
+    "many set leader: any",
     "members: read",
     "move: since read",
     "move: since stale",

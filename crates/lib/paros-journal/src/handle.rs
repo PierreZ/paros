@@ -14,6 +14,15 @@
 //! [`Tunables::call_timeout`](crate::config::Tunables::call_timeout), the
 //! request is [`CallError::Unknown`]: it may be applied later, or never.
 //!
+//! On a many-writer journal
+//! ([`JournalConfig::writer_mode`](crate::config::JournalConfig::writer_mode)),
+//! [`Handle::append`] writes at the next position, and the answer names it.
+//! The log does not deduplicate there: only the client table runs a request
+//! once, so the two writer rules of `specs/tla/many-writers/` matter. The
+//! handle keeps both: one request in flight for each pseudonym, and the
+//! same id on every copy. A caller that sends the records again after
+//! [`CallError::Unknown`] writes them two times when the first call lands.
+//!
 //! A read is the leaderless read of Compartmentalized Paxos §3.4: the
 //! handle is the client, and it runs the reader
 //! ([`paros_consensus::reader::Reader`]). The reader asks a row of
@@ -257,8 +266,13 @@ impl<N: Network, C: Clock> Handle<N, C> {
         });
         match self.request(op).await? {
             // A single writer names the position: an answer at another one
-            // is not the answer to this call, and the call stays unknown.
-            Outcome::Accepted { seq: at, .. } | Outcome::Duplicate { seq: at, .. } if at != seq => {
+            // is not the answer to this call, and the call stays unknown. A
+            // many-writer write (under the unset uuid) names none: the
+            // journal takes it at its next position, and the answer names
+            // that position.
+            Outcome::Accepted { seq: at, .. } | Outcome::Duplicate { seq: at, .. }
+                if at != seq && leader != LeaderUuid::UNSET =>
+            {
                 Err(CallError::Unknown)
             }
             Outcome::Accepted { seq, count } => Ok(Written {
@@ -273,6 +287,29 @@ impl<N: Network, C: Clock> Handle<N, C> {
             }),
             outcome => Err(refusal(outcome)),
         }
+    }
+
+    /// Appends `records` to a many-writer journal
+    /// ([`WriterMode::Multi`](paros_consensus::journal::WriterMode::Multi)),
+    /// at its next position: a write under [`LeaderUuid::UNSET`] that names
+    /// no position. [`Written::seq`] is the position that the journal gave
+    /// it. The journal takes the whole write, or none of it.
+    ///
+    /// The handle sends the request again under the same request id until
+    /// it has an answer, and keeps one request in flight for each client of
+    /// the client table, so the write runs at most once. After
+    /// [`CallError::Unknown`] the write may still land: sending the same
+    /// records again in a new call can write them two times, because a
+    /// many-writer journal does not deduplicate (`specs/tla/many-writers/`,
+    /// control `retry_new`).
+    ///
+    /// # Errors
+    ///
+    /// A refusal ([`CallError::WrongMode`] on a single-writer journal,
+    /// [`CallError::Refused`] for no record), [`CallError::TooLarge`], or
+    /// [`CallError::Unknown`] when no answer came in time.
+    pub async fn append(&self, records: Vec<Value>) -> Result<Written, CallError> {
+        self.write(LeaderUuid::UNSET, Seq(0), records).await
     }
 
     /// Reads at most `max` records from `from`, at a linearizable point: the
@@ -1831,6 +1868,59 @@ mod tests {
                 (answer, _) => panic!("answer at {at}: {answer:?}"),
             }
         }
+    }
+
+    #[test]
+    fn a_many_writer_write_takes_the_position_that_the_journal_gives() {
+        let handle = path(
+            0,
+            node_1_replies(Outcome::Accepted {
+                seq: Seq(9),
+                count: 1,
+            }),
+        );
+        let answer = poll_once(handle.append(one_write()));
+        let sent = trail(&handle);
+        close(&handle);
+        let Poll::Ready(Ok(written)) = answer else {
+            panic!("{answer:?}");
+        };
+        assert_eq!(written.seq, Seq(9));
+        // One request, under one pseudonym and one id.
+        assert_eq!(sent.len(), 1, "{sent:?}");
+    }
+
+    #[test]
+    fn a_many_writer_write_sent_again_keeps_its_request_id() {
+        // Node 1 and node 2 drop the request; node 3 answers it.
+        let handle = path(
+            0,
+            Box::new(|to, packet| match (to.0.as_str(), packet) {
+                ("node-3", Packet::Propose { requests, .. }) => {
+                    let request = &requests[0];
+                    Some(Packet::Reply(paros_consensus::contract::reply::Reply {
+                        client: request.client,
+                        id: request.id,
+                        reply_to: request.reply_to.clone(),
+                        slot: paros_consensus::Slot(0),
+                        outcome: Outcome::Accepted {
+                            seq: Seq(4),
+                            count: 1,
+                        },
+                    }))
+                }
+                _ => None,
+            }),
+        );
+        let answer = poll_once(handle.append(one_write()));
+        let sent = trail(&handle);
+        close(&handle);
+        assert!(matches!(answer, Poll::Ready(Ok(_))), "{answer:?}");
+        let to: Vec<&str> = sent.iter().map(|(to, _)| to.as_str()).collect();
+        assert_eq!(to, ["node-1", "node-2", "node-3"]);
+        // Every copy is the same request of the client table: a copy under
+        // a new id would write the records again.
+        assert!(sent.iter().all(|(_, ids)| *ids == sent[0].1), "{sent:?}");
     }
 
     #[test]
