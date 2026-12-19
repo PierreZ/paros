@@ -67,7 +67,11 @@
 //! `paros_journal::shard`), and claims its meta file for that family
 //! (`JournalConfig::families`). A damage of any of its bytes costs every
 //! copy, and a wiped matchmaker holds no copy until its store is created
-//! again, which never happens under its id. Every provider but a simulator
+//! again, which never happens under its id. The node store claims its
+//! meta file in the same way for every shard of its journal's nodes that
+//! holds no record (`paros_journal::shard::node_families`): the older
+//! prior configurations, the registrations and the bookings. Every
+//! provider but a simulator
 //! ignores both.
 //!
 //! **Scrub.** Every [`SCRUB_EVERY`] beats of its node

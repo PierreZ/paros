@@ -164,20 +164,21 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23 and L28 ar
     (#1839 (damage in a node store does not cost its registration shards)). A host counts once
     any node store of the journal on it holds the claim, also a store of another node. A host
     whose wipe is decided but not landed at the call counts as lost, and stays lost.
-  - A caller books only a call fenced by the latest configuration that it read in force: a
-    call fenced below it is refused wherever it lands. A booking (one shard for each fence and
+  - A caller books only a call fenced by the latest configuration that it read in force:
+    every leader that knows a later fence refuses a call fenced below it. A booking (one shard for each fence and
     target of a caller) ends at the answer that the
     move started (its leader declared it before the answer left), or once a later fence
-    passes it: the next call of the handle, or a leader bound to a later configuration in the
-    controller's view. A refusal leaves it declared: it tells the state of one node, and a copy
+    passes it: the next `members()` read of the handle that finds a later configuration in
+    force, or a leader bound to a later configuration in the controller's view. A refusal leaves it declared: it tells the state of one node, and a copy
     of the call that the network repeated (L25) or that an earlier hop left at another node
     can still start the move. A `Replication` refusal is the exception, and it ends the
     booking: every node that passes the `Stale` fence gives the same answer. A booking of a handle that never calls again, or of a controller
     that restarted (it keeps its bookings in memory), stays declared for the rest of the run:
     the engine keeps a majority of its hosts, which are spares or members. A deposed leader
-    still bound to the old fence can take a late copy of the call after the booking ended; it
+    still bound to the old fence can take a late copy of the call after the booking ended, or
+    the first copy of a call fenced below the latest fence that the caller read (no booking); it
     declares the target in the shard of its registration before it registers it, but a host
-    wiped between the end of the booking and that copy has no shard.
+    wiped between the end of the booking (or the read) and that copy has no shard.
   - The last call of a shard wins, so the nodes shard takes only the calls of the highest leader
     ballot that declared it (`admit_leader` in `paros_journal::shard`): a deposed leader that
     does not know it yet declares nothing there. The fence takes only a ballot that won its

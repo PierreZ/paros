@@ -496,8 +496,8 @@ impl<N: Network, C: Clock> Handle<N, C> {
                         .unwrap_or_else(PoisonError::into_inner)
                         .end_below(&inner.config, &inner.me, members.matchmakers.generation);
                     // The fence of the configuration in force: the caller
-                    // may book a call fenced by it, and a call fenced below
-                    // it is refused wherever it lands.
+                    // may book a call fenced by it, and every leader that
+                    // knows it refuses a call fenced below it.
                     let mut booked = inner.booked.lock().unwrap_or_else(PoisonError::into_inner);
                     booked.read(members.since);
                     booked.end_below(&inner.config, &inner.me, members.since);
@@ -510,9 +510,9 @@ impl<N: Network, C: Clock> Handle<N, C> {
 
     /// Moves the journal onto `members`, a configuration of nodes of the
     /// pool that runs on a majority of them, if the configuration in force is still the one bound to `since`
-    /// ([`Members::since`]): the fence that the caller read, never a
-    /// later one, since a call ends the bookings of this handle below its
-    /// fence ([`crate::shard`]). Returns the ballot of the move, once a
+    /// ([`Members::since`]): the latest fence that the caller read, since
+    /// the handle books only a call fenced by the configuration that its
+    /// last [`Handle::members`] read found in force ([`crate::shard`]). Returns the ballot of the move, once a
     /// matchmaker quorum registered it, so the move takes effect: it is
     /// done when [`Handle::members`] reports `members` bound to this
     /// ballot or a later one, and no move. The ballot can be later: a

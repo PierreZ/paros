@@ -36,7 +36,8 @@
 //!   sends the call only once a Phase-1 quorum of it answered. Each call
 //!   (a fence and a target) gets its own shard (`Bookings`). It ends when
 //!   the answer says that the move started, or once a later fence passes
-//!   it: the next call of the handle, or a leader bound to a later
+//!   it: the next [`crate::Handle::members`] read of the handle that
+//!   finds a later configuration in force, or a leader bound to a later
 //!   configuration in the view of the controller. A refusal leaves it
 //!   standing, since a copy of the call can still start the move at
 //!   another node. A leader declares again when its view changes.
@@ -103,8 +104,10 @@
 //!
 //! A matchmaker store counts for every shard of its journal's matchmakers
 //! ([`matchmaker_family`]), so a wipe or damage of it costs each one. A
-//! matchmaker store repairs no damage (any damage loses the whole store,
-//! and the next load refuses on it), so every shard of the matchmakers is
+//! matchmaker store checks nothing while it runs and repairs no damage
+//! from a peer (only a damaged metainfo copy can heal from its twin at
+//! open; any other damage makes the next load refuse), so every shard of
+//! the matchmakers is
 //! declared with `repairs = false`: the fault engine counts a damaged copy
 //! as one that never heals, and piles no second loss on it (#1851 (damage
 //! on a matchmaker store is never repaired)).
@@ -266,8 +269,11 @@ impl Bookings {
     /// a fence that never comes), and it would keep a majority of the
     /// target from every fault for the rest of the run. A fence below the
     /// latest one that the caller read in force is passed already: every
-    /// leader refuses the call ([`Self::end_below`]), so nothing is booked
-    /// either. Such a booking would stand until the caller reads a later
+    /// leader that knows the later fence refuses the call
+    /// ([`Self::end_below`]), so nothing is booked either. A deposed leader
+    /// still bound to the old fence can take it, and declares the target in
+    /// the shard of its registration before it registers it
+    /// (`docs/design/known-limits.md`). Such a booking would stand until the caller reads a later
     /// fence, which may never come, and its target may have lost its
     /// majority before the call (#1839 (damage in a node store does not
     /// cost its registration shards)). Returns whether it booked.
@@ -1094,6 +1100,108 @@ mod tests {
             first,
             nodes(journal),
             "a later leader's view replaces no registration"
+        );
+    }
+
+    /// The name and the `repairs` flag of each declaration that names
+    /// members, in the order of the calls.
+    type Declared = Vec<(String, Option<bool>)>;
+
+    /// A shard sink that records each declaration into [`Declared`].
+    struct Repairs(std::rc::Rc<RefCell<Declared>>);
+
+    impl shard::Sink for Repairs {
+        fn declare(&self, declaration: shard::Declaration) {
+            if declaration.members.is_some() {
+                self.0
+                    .borrow_mut()
+                    .push((declaration.name, declaration.repairs));
+            }
+        }
+    }
+
+    /// Clears the shard sink of the test thread when the test ends.
+    struct ClearSink;
+
+    impl Drop for ClearSink {
+        fn drop(&mut self) {
+            shard::clear_sink();
+        }
+    }
+
+    #[test]
+    fn every_matchmaker_shard_repairs_nothing_and_every_node_shard_repairs() {
+        let declared = std::rc::Rc::new(RefCell::new(Vec::new()));
+        shard::set_sink(Box::new(Repairs(std::rc::Rc::clone(&declared))));
+        let _clear = ClearSink;
+        let nodes = [1, 2, 3].map(|n| (NodeId(n), Address(format!("node-{n}"))));
+        let matchmakers = [0, 1, 2, 3].map(|m| (MatchmakerId(m), Address(format!("mm-{m}"))));
+        let config = JournalConfig::new(JournalId(1), nodes, matchmakers)
+            .with_members([1, 2, 3].map(NodeId))
+            .with_matchmaker_members([0, 1, 2].map(MatchmakerId));
+        let host = |address: &Address| address.0.clone();
+        let by = Address("controller-100".to_owned());
+        let ids =
+            |ids: &[u64]| -> Vec<MatchmakerId> { ids.iter().map(|&id| MatchmakerId(id)).collect() };
+
+        // The set and the pool.
+        declare_first(&config, host);
+        // The move to a later set.
+        let first = MatchmakerSet::new(MatchmakerGeneration(0), ids(&[0, 1, 2]));
+        let next = MatchmakerSet::new(MatchmakerGeneration(1), ids(&[1, 2, 3]));
+        let old = matchmaker_hosts(&config, first.members(), &host);
+        let holders = matchmaker_hosts(&config, next.members(), &host);
+        declare_move(&config, &first, &next, &old, &holders);
+        // The owner booking and its holders.
+        let mut owner = OwnerBooking::default();
+        assert!(owner.add(&ids(&[1, 2, 3]), 1, 2, &ids(&[1, 2])));
+        book_owner(&config, &by, MatchmakerGeneration(0), &owner, &host);
+        // The handover booking of an operator.
+        let mut handovers = HandOverBookings::default();
+        handovers.end_below(&config, &by, MatchmakerGeneration(0));
+        assert!(handovers.book(
+            &config,
+            &by,
+            MatchmakerGeneration(0),
+            &ids(&[1, 2, 3]),
+            &host
+        ));
+        // A node booking.
+        let mut booked = Bookings::default();
+        booked.read(ballot(1, 1));
+        assert!(booked.book(
+            &config,
+            &by,
+            ballot(1, 1),
+            &[NodeId(1), NodeId(2)],
+            &hosts(&config, &[NodeId(1), NodeId(2)], &host),
+        ));
+
+        let declared = declared.borrow();
+        let matchmaker = |name: &str| name.starts_with("journal 1 matchmaker");
+        for shape in [
+            "journal 1 matchmakers of generation 0",
+            "journal 1 matchmakers of generation 1",
+            "journal 1 matchmaker pool",
+            "journal 1 matchmaker handover by",
+            "journal 1 matchmaker holders by",
+            "journal 1 matchmaker booking by",
+        ] {
+            assert!(
+                declared.iter().any(|(name, _)| name.starts_with(shape)),
+                "{shape} is declared"
+            );
+        }
+        for (name, repairs) in declared.iter() {
+            if matchmaker(name) {
+                assert_eq!(*repairs, Some(false), "{name} repairs nothing");
+            } else {
+                assert_eq!(*repairs, None, "{name} repairs as a node store does");
+            }
+        }
+        assert!(
+            declared.iter().any(|(name, _)| !matchmaker(name)),
+            "a node shard is declared"
         );
     }
 }
