@@ -147,10 +147,11 @@ pub enum Steer {
     /// Steered toward a handover of the set in force to itself
     /// (`specs/tla/handover-heal/`, the control `noself`): at each handover
     /// that an owner starts in the chaos, the network loses every bootstrap
-    /// to one member of the target that holds none, until the decree
-    /// chooses the set; then the owner crashes, before its `Publishing`
-    /// hands that member the bootstrap. In the other walks with handovers
-    /// half the handovers starve a member later, at the first write.
+    /// to one member of the target that holds none; the owner crashes once
+    /// every other member serves the chosen set, and until the chaos ends
+    /// the network loses every bootstrap of that set to the member, from
+    /// any owner. In the other walks with handovers half the handovers
+    /// starve a member later, at the first write.
     StarvedMember,
     /// Steered toward an owner that crashes at the choice after it starved
     /// a member: every handover that reaches its decree in the chaos starves
@@ -671,9 +672,10 @@ impl Flavor {
     /// The owners heal the set in force (`specs/tla/handover-heal/`):
     /// matchmakers, two spare matchmakers and handovers, no wiped disk and
     /// no retirement. Steered by [`Steer::StarvedMember`]: each handover
-    /// starves one member of its bootstrap and its owner crashes at the
-    /// choice, so the set in force has a member that runs outside it, and
-    /// only a handover of the set to itself brings it in.
+    /// starves one member of its bootstrap and its owner crashes once the
+    /// other members serve the set, so the set in force has a member that
+    /// runs outside it, and only a handover of the set to itself brings it
+    /// in.
     #[must_use]
     pub fn owner_heal() -> Self {
         Self {

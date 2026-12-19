@@ -1122,44 +1122,84 @@ fn an_idle_reconfigurer_abandons_nothing() {
     assert!(!r.is_busy());
 }
 
-/// A refusal names the successor to adopt only when it is past the
-/// generation being replaced, or when it is that generation and names a
-/// successor; a refusal of the same generation with no successor moves
-/// nothing.
+/// A refusal that names the chosen successor of the generation being
+/// stopped retargets the run onto it (#1841 (a later owner cannot bootstrap
+/// a chosen set again)): the run finishes that set, and gives each member
+/// that does not serve it the reconstruction. The run is superseded only
+/// once a majority of the stopped set serves the successor, or by a
+/// generation past the next one; a refusal of the same generation with no
+/// successor moves nothing.
 #[test]
-fn a_refusal_supersedes_only_with_a_later_set() {
-    let refused = |current: MatchmakerSet, successor: Option<MatchmakerSet>| ReconfigureReply {
-        matchmaker: MatchmakerId(0),
-        outcome: ReconfigureOutcome::Refused {
-            current,
-            phase: MatchmakerPhase::Stopped,
-            successor,
-        },
-    };
+fn a_refusal_supersedes_only_a_run_with_nothing_left_to_finish() {
+    let refused =
+        |from: u64, current: MatchmakerSet, successor: Option<MatchmakerSet>| ReconfigureReply {
+            matchmaker: MatchmakerId(from),
+            outcome: ReconfigureOutcome::Refused {
+                current,
+                phase: MatchmakerPhase::Stopped,
+                successor,
+            },
+        };
     let started = || {
         let mut r = MatchmakerReconfigurer::new(NodeId(7), 7);
         r.start(&set(0, &[0, 1, 2]), ids(&[0, 1, 3]))
             .expect("start");
         r
     };
+    let target = |r: &MatchmakerReconfigurer| match r.phase() {
+        ReconfigurerPhase::Stopping { target, .. } => target.clone(),
+        phase => panic!("still freezing: {phase:?}"),
+    };
     let mut r = started();
     assert_eq!(
-        r.on_reply(refused(set(0, &[0, 1, 2]), None)),
+        r.on_reply(refused(0, set(0, &[0, 1, 2]), None)),
         ReconfigurerStep::Ignored
     );
     assert!(r.is_busy());
+    // A member that recorded the chosen successor: the run finishes it.
     assert_eq!(
-        r.on_reply(refused(set(0, &[0, 1, 2]), Some(set(1, &[0, 1, 2])))),
+        r.on_reply(refused(0, set(0, &[0, 1, 2]), Some(set(1, &[0, 1, 2])))),
+        ReconfigurerStep::Stopped { remaining: 2 }
+    );
+    assert_eq!(target(&r), ids(&[0, 1, 2]));
+    // The same refusal again moves nothing.
+    assert_eq!(
+        r.on_reply(refused(0, set(0, &[0, 1, 2]), Some(set(1, &[0, 1, 2])))),
+        ReconfigurerStep::Ignored
+    );
+    // A second member that only recorded it does not serve it: the run
+    // still waits for a frozen quorum.
+    assert_eq!(
+        r.on_reply(refused(1, set(0, &[0, 1, 2]), Some(set(1, &[0, 1, 2])))),
+        ReconfigurerStep::Ignored
+    );
+    assert!(r.is_busy());
+    // Members that serve the successor: one is not a majority of the
+    // stopped set, the run goes on; the second is, and it is superseded.
+    let mut r = started();
+    assert_eq!(
+        r.on_reply(refused(0, set(1, &[0, 1, 4]), None)),
+        ReconfigurerStep::Stopped { remaining: 2 }
+    );
+    assert_eq!(target(&r), ids(&[0, 1, 4]));
+    assert_eq!(
+        r.on_reply(refused(0, set(1, &[0, 1, 4]), None)),
+        ReconfigurerStep::Ignored,
+        "a member that serves the successor counts once"
+    );
+    assert_eq!(
+        r.on_reply(refused(1, set(1, &[0, 1, 4]), None)),
         ReconfigurerStep::Superseded {
-            successor: set(1, &[0, 1, 2])
+            successor: set(1, &[0, 1, 4])
         }
     );
     assert!(!r.is_busy());
+    // A generation past the next one supersedes at once.
     let mut r = started();
     assert_eq!(
-        r.on_reply(refused(set(1, &[0, 1, 4]), None)),
+        r.on_reply(refused(0, set(2, &[0, 1, 4]), None)),
         ReconfigurerStep::Superseded {
-            successor: set(1, &[0, 1, 4])
+            successor: set(2, &[0, 1, 4])
         }
     );
 }
@@ -1315,4 +1355,209 @@ fn a_later_owner_finishes_a_chosen_successor_that_no_member_serves() {
         MatchmakerPhase::Active,
         "r2's own target never runs"
     );
+}
+
+/// #1841 (a later owner cannot bootstrap a chosen set again): a set is
+/// chosen while one member holds no bootstrap, the owner stops after one
+/// member activated, and a member that held the bootstrap loses its store.
+/// A later run of the handover of the set before toward the chosen set
+/// (item M1b of the controller) counts the member that serves as a holder,
+/// closes its stop on the frozen members, and gives the member with no
+/// bootstrap the reconstruction: a majority of the chosen set serves.
+#[test]
+fn a_later_owner_bootstraps_a_member_of_a_chosen_set_again() {
+    let mut pool = pool(6, &[0, 1, 2]);
+    let mut r1 = MatchmakerReconfigurer::new(NodeId(1), 1);
+    r1.start(&set(0, &[0, 1, 2]), ids(&[3, 4, 5])).expect("r1");
+    // Member 5 never hears r1; r1 publishes only to member 3, then stops.
+    let mut chosen = false;
+    for _ in 0..8 {
+        let steps = exchange(&mut r1, &mut pool, &[5]);
+        if steps
+            .iter()
+            .any(|s| matches!(s, ReconfigurerStep::Chosen { .. }))
+        {
+            chosen = true;
+            break;
+        }
+        r1.resend();
+    }
+    assert!(chosen, "r1 chose its target");
+    let _ = exchange(&mut r1, &mut pool, &[0, 1, 2, 4, 5]);
+    drop(r1);
+    assert_eq!(*pool[3].set(), set(1, &[3, 4, 5]));
+    assert_eq!(pool[3].phase(), MatchmakerPhase::Active);
+    // Member 4 loses its store: it never serves under its id again.
+    pool[4] = Matchmaker::new(
+        &MatchmakerConfig {
+            id: MatchmakerId(4),
+            bootstrap: ids(&[0, 1, 2]),
+        },
+        &MemRegistry::default(),
+        Limits::DEFAULT,
+    );
+    let mut r2 = MatchmakerReconfigurer::new(NodeId(2), 2);
+    r2.start(&set(0, &[0, 1, 2]), ids(&[3, 4, 5])).expect("r2");
+    for _ in 0..12 {
+        let _ = exchange(&mut r2, &mut pool, &[]);
+        r2.resend();
+    }
+    for m in [3, 5] {
+        assert_eq!(*pool[m].set(), set(1, &[3, 4, 5]), "member {m}");
+        assert_eq!(pool[m].phase(), MatchmakerPhase::Active, "member {m}");
+    }
+    assert!(
+        r2.is_busy(),
+        "the run publishes until member 4 serves too: only a handover replaces it"
+    );
+}
+
+/// #1841: a run whose decree adopts the set of another owner gives the
+/// members of that set the reconstruction it built, so a member that the
+/// other owner never reached serves too, and the publication ends only
+/// once every member serves.
+#[test]
+fn a_run_that_adopts_another_target_bootstraps_its_members() {
+    let mut pool = pool(7, &[0, 1, 2]);
+    let mut r1 = MatchmakerReconfigurer::new(NodeId(1), 1);
+    r1.start(&set(0, &[0, 1, 2]), ids(&[3, 4, 5])).expect("r1");
+    // Member 5 never hears r1; r1 stops once its votes are stored, before
+    // it learns that its target is chosen.
+    for _ in 0..8 {
+        let steps = exchange(&mut r1, &mut pool, &[5]);
+        if steps
+            .iter()
+            .any(|s| matches!(s, ReconfigurerStep::Proposing { .. }))
+        {
+            break;
+        }
+        r1.resend();
+    }
+    let _ = deliver_muting(&mut r1, &mut pool, &[0, 1, 2]);
+    drop(r1);
+    let mut r2 = MatchmakerReconfigurer::new(NodeId(2), 2);
+    r2.start(&set(0, &[0, 1, 2]), ids(&[4, 5, 6])).expect("r2");
+    let mut steps = Vec::new();
+    for _ in 0..12 {
+        steps.extend(exchange(&mut r2, &mut pool, &[]));
+        if !r2.is_busy() {
+            break;
+        }
+        r2.resend();
+    }
+    assert!(
+        steps
+            .iter()
+            .any(|s| matches!(s, ReconfigurerStep::Proposing { adopted: true, .. })),
+        "r2 adopts r1's vote: {steps:?}"
+    );
+    assert!(
+        steps.iter().any(
+            |s| matches!(s, ReconfigurerStep::Done { successor } if *successor == set(1, &[3, 4, 5]))
+        ),
+        "r2 publishes the adopted set to its end: {steps:?}"
+    );
+    for m in [3, 4, 5] {
+        assert_eq!(*pool[m].set(), set(1, &[3, 4, 5]), "member {m}");
+        assert_eq!(pool[m].phase(), MatchmakerPhase::Active, "member {m}");
+    }
+    assert_ne!(
+        pool[6].phase(),
+        MatchmakerPhase::Active,
+        "r2's own target never runs"
+    );
+}
+
+/// A run in its decree meets a member that already serves the set that the
+/// run proposes: another owner's decree chose the same set. The run
+/// publishes it at once, since its own decree may never close.
+/// A run from `{0..4}` to `{0, 1, 5}` in its Deciding phase: member 5
+/// never answered, so the first write closed at 0 and 1.
+fn deciding_without_member_5() -> MatchmakerReconfigurer {
+    let mut pool = pool(6, &[0, 1, 2, 3, 4]);
+    let mut r = MatchmakerReconfigurer::new(NodeId(7), 7);
+    r.start(&set(0, &[0, 1, 2, 3, 4]), ids(&[0, 1, 5]))
+        .expect("start");
+    while !matches!(r.phase(), ReconfigurerPhase::Deciding { .. }) {
+        let steps = exchange(&mut r, &mut pool, &[5]);
+        assert!(!steps.is_empty(), "the handover stalled: {:?}", r.phase());
+    }
+    r
+}
+
+/// A refusal of `from` that names `{0, 1, 5}` of generation 1 as its set.
+fn chosen_refusal(from: u64, phase: MatchmakerPhase) -> ReconfigureReply {
+    ReconfigureReply {
+        matchmaker: MatchmakerId(from),
+        outcome: ReconfigureOutcome::Refused {
+            current: set(1, &[0, 1, 5]),
+            phase,
+            successor: None,
+        },
+    }
+}
+
+#[test]
+fn a_deciding_run_publishes_the_set_a_refusal_shows_chosen() {
+    let mut r = deciding_without_member_5();
+    let chosen = set(1, &[0, 1, 5]);
+    let step = r.on_reply(chosen_refusal(0, MatchmakerPhase::Active));
+    assert_eq!(
+        step,
+        ReconfigurerStep::Chosen {
+            successor: chosen.clone()
+        }
+    );
+    let ReconfigurerPhase::Publishing {
+        successor,
+        boot_acks,
+        ..
+    } = r.phase()
+    else {
+        panic!("not publishing: {:?}", r.phase());
+    };
+    assert_eq!(successor, &chosen);
+    assert!(
+        boot_acks.contains(&MatchmakerId(0)),
+        "a member that serves holds the state"
+    );
+    assert!(!boot_acks.contains(&MatchmakerId(5)));
+    // A member of the set that does not serve it holds nothing.
+    assert_eq!(
+        r.on_reply(chosen_refusal(5, MatchmakerPhase::Inactive)),
+        ReconfigurerStep::Ignored
+    );
+    // Once it serves, it counts as one that holds the bootstrap.
+    assert_eq!(
+        r.on_reply(chosen_refusal(5, MatchmakerPhase::Active)),
+        ReconfigurerStep::Bootstrapped { remaining: 0 }
+    );
+    let ReconfigurerPhase::Publishing { boot_acks, .. } = r.phase() else {
+        panic!("not publishing: {:?}", r.phase());
+    };
+    assert!(boot_acks.contains(&MatchmakerId(5)));
+}
+
+#[test]
+fn a_refusal_of_a_member_that_does_not_serve_publishes_without_its_bootstrap() {
+    let mut r = deciding_without_member_5();
+    let chosen = set(1, &[0, 1, 5]);
+    // Member 5 holds the chosen set but does not serve it: the decree
+    // chose the set, so the run publishes it, but 5 holds no bootstrap.
+    assert_eq!(
+        r.on_reply(chosen_refusal(5, MatchmakerPhase::Inactive)),
+        ReconfigurerStep::Chosen {
+            successor: chosen.clone()
+        }
+    );
+    let ReconfigurerPhase::Publishing {
+        successor,
+        boot_acks,
+        ..
+    } = r.phase()
+    else {
+        panic!("not publishing: {:?}", r.phase());
+    };
+    assert_eq!(successor, &chosen);
+    assert!(!boot_acks.contains(&MatchmakerId(5)));
 }

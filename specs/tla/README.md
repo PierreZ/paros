@@ -188,7 +188,7 @@ multi-paxos)). The index of the models is #1020 (the models of the rework).
 | Single-decree Paxos | `decree.rs` | `decree/` | #1186 (rework 1.15), done |
 | Plain Multi-Paxos, with the majority and the grid | `node.rs`, `proposer/`, `acceptor.rs`, `replica.rs`, `membership/` | `multi-paxos/` | #1185 (rework 1.14), done |
 | Matchmaker Paxos | `matchmaking.rs`, `matchmaker.rs`, `collector.rs` | `matchmaker/` | #1200 (TLA+ model Matchmaker Paxos), done |
-| The matchmaker set handover | `matchmaker/reconfigurer.rs` | `handover/` and `handover-budget/` (the same model); `handover-chain/` for three generations and clients that reach one member at a time; `handover-scalars/` for the retirement records; `generations/` for the chain of handovers that the code runs, with the registrations and the floor of a journal; `decree-restart/` for the decree ballot across a restart of the owner; `handover-heal/` for the owner's one matchmaker rule (#1766 (matchmaker failure: one owner); `paros-consensus` follows the models since #1768, the controller fully since #1769) | #1097 (rework 1.8), done |
+| The matchmaker set handover | `matchmaker/reconfigurer.rs` | `handover/` and `handover-budget/` (the same model); `handover-chain/` for three generations and clients that reach one member at a time; `handover-scalars/` for the retirement records; `generations/` for the chain of handovers that the code runs, with the registrations and the floor of a journal; `decree-restart/` for the decree ballot across a restart of the owner; `handover-heal/` (and `handover-rebuild/`, more checks of the same model) for the owner's one matchmaker rule (#1766 (matchmaker failure: one owner); `paros-consensus` follows the models since #1768, the controller fully since #1769) | #1097 (rework 1.8), done |
 | Grid quorums | `membership/quorum_system.rs` | `grid/`, used by `reads/`, `multi-paxos/`, `compartments/` and `proxy-leader/` | #1102 (rework 1.13), done |
 | Recovery by a new round on the grid (Compartmentalized Paxos): the choice of proxy and column for each `Phase2a`, and a replica below the chosen watermark | `node/recover.rs`, `membership/acceptor_config.rs` (`column_of`, `proxy_of`) | `grid-recover/` | #1787 (Compartmentalized C1), done |
 | The retirement guard when an owner chooses each configuration (full Matchmaker Paxos: the journal controller picks C_i, a node campaigns with the configuration it stores) | `node/gc.rs` (`may_retire`), `matchmaker.rs` (the check and the tombstones) | `owner-config/` | #1776 (owner-chosen configurations), done |
@@ -794,17 +794,42 @@ new set serves it, so the old set keeps a majority while only its votes know the
 operator hands the set over too, to any set of the same size, and one registration completes
 at a serving majority.
 
+The constant `Keep` picks the duty of the fault engine. `whole` keeps a majority of whole
+copies of the set in force (`MajorityKept`), as above. `booking` keeps only what the owner books
+in journal-sim (#1841 (a later owner cannot bootstrap a chosen set again)): a majority of the set
+in force, a majority of each target that a running handover names, and, until every member
+serves the set in force, a majority of it among the members that hold its bootstrap (the owner
+books each member of its target that takes the bootstrap, and declares the set shard over these
+holders once the decree chooses the set). A member of a target can lose its store, so a chosen
+set can be left with a live member that holds no bootstrap and no majority that serves
+(`reach_rebuild`). The rule heals it (`rebuild`, `rebuild_owners`, `rebuild_two`), and the control
+`noholders_two` (`Keep` = `target`, the booking with no holders) leaves the set unserved. With the
+holders booked, the rule heals the set also without item M1b. `knower` is a control: it books a frozen majority of the set before instead of the holders. With one lost
+member the rule heals what it keeps (`knower`): when no majority serves the chosen set, an owner
+runs the handover of the set before toward it (item M1b of `paros-controller`, `RebuildGate`),
+its stop freezes the members of the set before that never froze (`FreezeBefore`) and the members
+that hold only its bootstrap after the owner sends them its `Chosen` (`ActivateBefore`), and the
+reconstruction of a frozen majority is its bootstrap; the control `norebuild` (`Rule` =
+`norebuild`, rebuild only a set that no member serves) leaves the set unserved. With two lost
+members the knower is not enough (`knower_two`): it counts a member of the set before that never
+held that set as a frozen copy. `MajorityKept` is the duty of `whole` only, so the configurations
+with `booking` or `knower` check `Heals` and `RegistrationCarried`.
+
 The properties: `Heals` (after the faults, the reboots and the operator stop, every member of
 the set in force serves it, for good), `Serving` (a majority serves for good: the check with no
 spare), `RegistrationCarried` and `MajorityKept`.
 
 | Constant | Values |
 |---|---|
-| `Rule` | `heal`: the rule. `none`: a control, no owner acts by itself. `eager`: a control, the owner does not wait and also replaces a member that only waits for its bootstrap. `nostop`: a control, rule (a) is left out. `nopub`: a control, an owner keeps no bootstrap in memory. `noself`: a control, no handover of the set to itself. `nogiveup`: a control, an owner never gives up a target that lost its majority. `nosucc`: a control, item M3 publishes only a set that a member reports active, never the successor that the set before recorded. |
+| `Rule` | `heal`: the rule. `none`: a control, no owner acts by itself. `eager`: a control, the owner does not wait and also replaces a member that only waits for its bootstrap. `nostop`: a control, rule (a) is left out. `nopub`: a control, an owner keeps no bootstrap in memory. `noself`: a control, no handover of the set to itself. `nogiveup`: a control, an owner never gives up a target that lost its majority. `nosucc`: a control, item M3 publishes only a set that a member reports active, never the successor that the set before recorded. `norebuild`: a control, an owner rebuilds only a chosen set that no member serves. |
+| `Keep` | `whole`: the fault engine keeps a majority of whole copies of the set in force. `booking`: it keeps only the owner's booking. `knower`: a control, the booking keeps a frozen majority of the set before instead of the holders. `target`: a control, the booking with no holders. |
 | `Pool`, `First`, `Owners` | every matchmaker of the journal, the set of generation 0, the owners that run at one time. |
 | `MaxGen`, `MaxLost`, `MaxOps`, `MaxBoots`, `MaxForget` | the last generation, the faults, the handovers of the operator, the reboots of the owners, the lost activations. |
 
-`handover-heal/checks.txt` lists the checks. The trace of `nostop`: the operator starts a
+`handover-heal/checks.txt` lists the checks, and `handover-rebuild/checks.txt` the checks of #1841 (the
+configurations with `booking` or `knower`): the folder links the model, since one job does not fit both.
+The checks with two lost members run four generations: once the owner reboots, a live member with no
+bootstrap heals only by a handover of the set to itself. The trace of `nostop`: the operator starts a
 handover, every member freezes, the owner reboots, and the set stays stopped (#1727 (a stopped
 set stays stopped in a quiet journal)). The trace of `none`: a member stops for good and
 nothing moves the set on. Three rules come from this model, and each has its control: the owner

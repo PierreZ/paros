@@ -85,6 +85,12 @@ sequenceDiagram
   owner replaces it with a spare, or, with no spare, hands the set over to itself, which gives
   it the bootstrap of the next generation (item M2, `specs/tla/handover-heal/`, control
   `noself`).
+- **A chosen set that no majority serves.** Its owner died, and members that held the bootstrap
+  lost their stores, so fewer than a majority can serve it. The owner runs the handover of the set
+  before toward the chosen set (item M1b): a refusal that names the chosen set turns the run to it,
+  and the reconstruction of a frozen majority of the set before is its bootstrap, since any frozen
+  majority gives a valid one (#1841 (a later owner cannot bootstrap a chosen set again),
+  `specs/tla/handover-rebuild/`, control `norebuild`).
 - **A straggler.** A member that never heard `Chosen` is told again by the owner: the journal
   controller sees it in the feedback of the matchmakers (item M3 of `paros-controller`), and a
   node that believes an older set is told the same way. A node relays nothing.
@@ -133,7 +139,7 @@ generations in one quorum.
 | The reconfigurer | `paros-consensus/src/matchmaker/reconfigurer.rs`: `MatchmakerReconfigurer`, `ReconfigurerPhase`, `start`, `abandon`, `ReconfigurerStep::Closed` |
 | The decree | `paros-consensus/src/decree.rs`: `Decree<Id, V>` |
 | The model checker | `paros-consensus/src/models/handover.rs` |
-| The owner | `paros-journal/src/task/controller/handover.rs`: the journal controller runs each handover; `paros-controller` rules M1 to M3 decide when |
+| The owner | `paros-journal/src/task/controller/handover.rs`: the journal controller runs each handover; `paros-controller` items M1, M1b, M2 and M3 decide when |
 
 **Judges today:**
 

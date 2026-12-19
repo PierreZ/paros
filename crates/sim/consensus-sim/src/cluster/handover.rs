@@ -283,9 +283,9 @@ impl Cluster {
         sometimes!(busy_elsewhere, reach::OWNERS_AT_ONCE);
         // A steer (`Steer::StarvedMember`): in the chaos, the network loses
         // every bootstrap to one member of the target that runs and holds
-        // none, until the decree chooses the set, and then the owner
-        // crashes before its `Publishing` hands that member the bootstrap.
-        // Only a new handover of the set to itself brings it in. Every
+        // none, and the owner crashes once the other members serve the
+        // chosen set (`Cluster::owner_reply`). Only a new handover of the
+        // set to itself brings it in. Every
         // handover of a `StarvedMember` walk does so from its start; the
         // other walks starve a member later, at the first write
         // (`Cluster::owner_reply`).
@@ -340,9 +340,23 @@ impl Cluster {
         ready.advance();
         // The faults stop with the chaos: so does the starve steer.
         let starved = owner.starved.filter(|_| cx.phase() == Phase::Chaos);
+        // A `StarvedMember` walk keeps the member that a crashed owner
+        // starved without the bootstrap of that set from every owner: a
+        // later owner whose decree adopts the set, or whose stop meets the
+        // set, sends its own reconstruction as the bootstrap of the set
+        // (#1841 (a later owner cannot bootstrap a chosen set again)), and
+        // would bring the member in before the owners hand the set to
+        // itself.
+        let starved_member = self.starved_member.filter(|_| cx.phase() == Phase::Chaos);
         for (to, request) in requests {
-            if starved == Some(to)
-                && matches!(request.purpose, ReconfigurePurpose::Bootstrap { .. })
+            let starved_set = matches!(
+                &request.purpose,
+                ReconfigurePurpose::Bootstrap { bootstrap }
+                    if starved_member == Some((to, bootstrap.set.generation))
+            );
+            if starved_set
+                || (starved == Some(to)
+                    && matches!(request.purpose, ReconfigurePurpose::Bootstrap { .. }))
             {
                 continue;
             }
@@ -560,6 +574,10 @@ impl Cluster {
             return;
         };
         let step = owner.reconfigurer.on_reply(reply);
+        let owner_phase_successor = match owner.reconfigurer.phase() {
+            ReconfigurerPhase::Publishing { successor, .. } => Some(successor.generation),
+            _ => None,
+        };
         sometimes!(
             matches!(step, ReconfigurerStep::Chosen { .. }),
             reach::HANDED_OVER
@@ -606,15 +624,30 @@ impl Cluster {
         // time in three in the chaos, and every time after it starved a
         // member, and the network loses the bootstraps it still had in
         // flight.
-        if matches!(step, ReconfigurerStep::Chosen { .. })
-            && cx.phase() == Phase::Chaos
-            && (starved || cx.rng().chance(1, 3))
-        {
+        // A `StarvedMember` walk crashes the owner later: once every member
+        // of the chosen set but the starved one serves it. Crashed at the
+        // choice, the owner leaves the set to a later owner whose decree
+        // adopts it, and that owner gives the starved member its own
+        // reconstruction as the bootstrap (#1841 (a later owner cannot
+        // bootstrap a chosen set again)).
+        let starved_member_walk = self.flavor.steer == super::Steer::StarvedMember;
+        let crash_point = if starved_member_walk && starved {
+            matches!(
+                step,
+                ReconfigurerStep::Published {
+                    new_remaining: 1,
+                    ..
+                }
+            )
+        } else {
+            matches!(step, ReconfigurerStep::Chosen { .. })
+        };
+        if crash_point && cx.phase() == Phase::Chaos && (starved || cx.rng().chance(1, 3)) {
             sometimes!(starved, reach::OWNER_CRASH_STARVED);
-            if let (Some(id), ReconfigurerStep::Chosen { successor }, super::Steer::StarvedMember) =
-                (starved_id, &step, self.flavor.steer)
-            {
-                self.starved_member = Some((id, successor.generation));
+            if let (Some(id), true) = (starved_id, starved_member_walk) {
+                let generation =
+                    owner_phase_successor.expect("a starved owner crashes while it publishes");
+                self.starved_member = Some((id, generation));
             }
             let from = Self::owner_id(index);
             cx.drop_where(|envelope| {

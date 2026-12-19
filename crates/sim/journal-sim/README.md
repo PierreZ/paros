@@ -242,6 +242,7 @@ every node, and only majorities).
 | mark | `journal-sim: a publication goes on after its owner stopped` | a controller that stops after the set is chosen, not published, leaves the publication to the next run |
 | mark | `journal-sim: another controller ends a handover` | the owner changes: a controller that never chose the set ends the handover that another one stopped |
 | mark | `journal-sim: two controllers run one handover, two targets` | two owners run the same handover at once with two targets, and choose one set |
+| mark | `journal-sim: a handover ends after a target member is lost` | a member of the target loses its store during the handover, and the handover ends (rule 6) |
 | mark | `journal-sim: a matchmaker set hands over to itself` | a set hands over to its own members, under a new generation |
 | mark | `reconfigurer: a member takes the bootstrap after the first write closed` | a member of the chosen set that missed the bootstrap takes it later and serves |
 | mark | `paros-journal: a node declares the shard of its registration` | each registered configuration keeps a majority, whoever leads next |

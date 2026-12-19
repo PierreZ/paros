@@ -1,0 +1,40 @@
+# One TLC run for each line: <configuration> <expected result> <where it runs>
+#   expected: pass       TLC explores every state and finds no error
+#             violation  TLC must find that the property of the file is false
+#   where:    ci         scripts/check-tla.sh runs it (CI's `tla` workflow)
+#             long       only `scripts/check-tla.sh --all` runs it
+#
+# More checks of the model `HandoverHeal.tla` of handover-heal/ (a link):
+# handover-heal/ alone does not fit in one job of the `tla` workflow.
+# #1841 (a later owner cannot bootstrap a chosen set again). With
+# `Keep = "booking"` the faults keep a majority of the set in force, of
+# each running target, and of the members that hold the bootstrap of the
+# set in force (the owner books each member that takes it). They may take
+# a member of a target, so a chosen set can be left with a live member
+# that holds no bootstrap and no majority that serves.
+# `reach_rebuild`: TLC finds that state. `rebuild`, `rebuild_owners` and
+# `rebuild_two`: the rule heals it. `noholders_two`: the control, the
+# booking with no holders, leaves a chosen set with no majority that can
+# serve it, for good. With the holders booked, the rule heals the set
+# also without item M1b (a `norebuild` run with `booking` passes): M1b
+# heals what a knower keeps (below), a wider fault than the engine takes.
+# `Keep = "knower"` books a frozen majority of the set before instead of
+# the holders. `knower`: the rule heals what it keeps with one lost
+# member, as an owner builds the bootstrap again from a frozen majority of
+# the set before (item M1b). `norebuild`: the control, the code before
+# #1841 (no bootstrap built again once a member serves, none kept by an
+# owner whose decree adopted another target), leaves the set with no
+# majority that serves, for good. `knower_two`: the control of the
+# holders, with two lost members the knower is not enough: a member of
+# the set before that never held it counts as a frozen copy.
+# The checks with two lost members run four generations: once the owner
+# reboots, a live member with no bootstrap heals only by a handover of
+# the set to itself, one generation more than the set it lost.
+reach_rebuild violation ci
+rebuild      pass       ci
+rebuild_owners pass     ci
+rebuild_two  pass       ci
+knower       pass       ci
+norebuild    violation  ci
+knower_two   violation  ci
+noholders_two violation ci

@@ -427,6 +427,10 @@ pub const MUST_REACH: &[Must] = &[
         "two owners run the same handover at once with two targets, and choose one set",
     ),
     mark(
+        "journal-sim: a handover ends after a target member is lost",
+        "a member of the target loses its store during the handover, and the handover ends (rule 6)",
+    ),
+    mark(
         "journal-sim: a matchmaker set hands over to itself",
         "a set hands over to its own members, under a new generation",
     ),

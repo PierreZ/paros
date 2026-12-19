@@ -179,8 +179,10 @@ Test only: `publish = false`, never a dependency of another crate.
     (`judge_wiped`). Two steers: an owner crashes at the chosen set and its bootstraps in
     flight are lost, and an owner starves one member of the bootstrap after the first write
     closed, then crashes at the chosen set. Flavor `owner-heal` (`Steer::StarvedMember`)
-    starves a member from the start of every handover and does not crash it until the set it
-    lacks is healed, so only a handover of the set to itself brings it in. Flavor `later-wipe`
+    starves a member from the start of every handover, crashes the owner once every other
+    member serves the chosen set, loses every bootstrap of that set to the member until the
+    chaos ends, and does not crash the member until the set it lacks is healed, so only a
+    handover of the set to itself brings it in. Flavor `later-wipe`
     (`Steer::LaterWipe`) keeps the last spare from a crash at generation 0 and, on every beat
     of the chaos, wipes a wipeable member of a later set in force.
   - `cluster/writers.rs` → the writers of a multi-writer journal (`specs/tla/many-writers/`):

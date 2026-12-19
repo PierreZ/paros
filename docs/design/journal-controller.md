@@ -160,7 +160,7 @@ Steps 1 to 6 of #1564 (journal controller, version 1) built version 1. Each item
   reconfiguration it holds. A replica reports nothing, since no rule reads it. No role reports a
   fact about another role that it did not see itself.
 - **The rules (steps 3 and 4, PRs #1573 (controller view and rules 1 to 7) and #1574 (replace a
-  silent acceptor)).** One ordered table of rules (14 at first, then the matchmaker rule with its items M1, M2 and M3 since 2026-12-14, #1769), in the doc of `rules.rs` of `paros-controller`. The
+  silent acceptor)).** One ordered table of rules (14 at first, then the matchmaker rule with its items M1, M2 and M3 since 2026-12-14, #1769, and M1b since #1841), in the doc of `rules.rs` of `paros-controller`. The
   first rule that applies gives the decision. A member is silent on two witnesses: the leader
   missed it for at least `Policy::silent_windows` windows in a row, and the member itself sent
   no fresh feedback. Each order needs fresh feedback from a matchmaker majority and from a
@@ -234,6 +234,18 @@ Steps 1 to 6 of #1564 (journal controller, version 1) built version 1. Each item
     decree chooses one set whatever each owner proposes (P2c; `specs/tla/handover/`, two owners,
     and the owner tests of `paros-journal`, `task/controller/owners.rs`: two controllers at
     once, a controller that stops after each step, its next run).
+  - **M1b, a chosen set that no majority serves** (#1841 (a later owner cannot bootstrap a
+    chosen set again)). The first write of a handover closes at a majority of its target, so a
+    set can be chosen while a member holds no bootstrap, and the owner keeps the bootstrap only
+    in memory. When the owner stops and a member that held it loses its store, fewer than a
+    majority can serve the set, and a `Chosen` alone brings a member with no bootstrap nothing.
+    M1b runs the handover of the set before toward the chosen set once the chosen set has stayed
+    unserved for
+    `Policy::install_ticks` ticks. A refusal of a member that names the chosen set turns the run
+    to that set, the reconstruction of the frozen majority is its bootstrap (any frozen majority
+    gives a valid one), and the run publishes the set until every member serves it.
+    `specs/tla/handover-rebuild/` checks it: `knower` passes when the engine keeps a frozen majority
+    of the set before, and the control `norebuild` leaves the set unserved.
   - **M2, a stuck member** (#1736 (no component replaces a matchmaker that stays Inactive in
     the set in force)). A member of a chosen set serves it only once it activates the bootstrap
     of the handover. A member that missed that bootstrap stays `Inactive`, and a member whose
@@ -284,10 +296,13 @@ Steps 1 to 6 of #1564 (journal controller, version 1) built version 1. Each item
     new set that hold the bootstrap, with the old set beside them until a quorum of the new set
     serves (before that, only the votes of the decree in the old set know the choice, and the
     owner keeps nothing on disk: the durable knower of `specs/tla/handover-heal/`), then every
-    member. From its first request until it declares the holders, the owner books every member
-    of its target, because no later owner can bootstrap a member of a chosen set again (#1841
-    (a later owner cannot bootstrap a chosen set again)). Every controller declares the set in
-    force once each of its members serves it, and then ends the bookings and the set shards
+    member. From its first request on, the owner books a quorum of each target and a quorum of
+    it among the members that took its bootstrap, so that the state of a chosen set survives
+    when the owner goes down before it declares the set (#1841 (a later owner cannot bootstrap a
+    chosen set again); `rebuild`, `rebuild_owners` and `rebuild_two` pass with that booking, and
+    the control `knower_two`, which books a frozen quorum of the set before instead, fails).
+    Every controller declares the set in force once each of its members serves it, and then
+    ends the bookings and the set shards
     below it: when a decree adopted the vote of another owner, no owner knows the holders until
     the set is published. A shard per generation means that a controller with an old view only
     adds a shard, and never replaces the shard of a later set. The owner also declares the

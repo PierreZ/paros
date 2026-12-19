@@ -91,8 +91,8 @@ data; both do nothing outside a simulation. With the `assertions` feature
   and ends them again for each replaced generation that a matchmaker
   reported since (a restarted controller may book a replaced set again,
   then go down).
-  The owner books its target (`shard::book_matchmaker_target`) until it
-  declares the holders. The owner also declares the matchmaker pool, as
+  The owner books a quorum of each target and a quorum of it among the
+  members that took its bootstrap (`shard::book_owner`). The owner also declares the matchmaker pool, as
   many clean copies as the set has members, so a lost member has a spare.
   A handle books the pool for a handover that it asks
   (`shard::HandOverBookings`).

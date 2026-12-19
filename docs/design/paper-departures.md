@@ -247,11 +247,17 @@ configuration"). A node also takes a configuration from a matchmaker's refusal: 
   majority of the target (frankenpaxos writes to every member); the owner sends the bootstrap to the
   other members until each serves the set. The frozen matchmakers keep the link to the successor,
   and no name service keeps it. A matchmaker store keeps an identity mark, so a lost store never
-  serves under its id again. Why: with the write to every member, a stopped set whose target lost a
-  member never finishes; a store that boots empty can take a bootstrap again and lose a
-  registration. Check: `specs/tla/handover/` (`handover` and `live` pass; `live_every`, `live_one`,
-  `lost_reboot` and `frozen_serves` fail), `specs/tla/decree-restart/` (the run id) and
-  `specs/tla/handover-heal/` (the owner's heal rules, each with its control).
+  serves under its id again. A later owner gives the members of a chosen set the bootstrap again
+  from a frozen majority of the set before, when no majority serves it: a refusal that names the chosen set turns
+  the run to it, and a run whose decree adopts another owner's set sends its own reconstruction as
+  that set's bootstrap (#1841 (a later owner cannot bootstrap a chosen set again)). Why: with the
+  write to every member, a stopped set whose target lost a member never finishes; a store that
+  boots empty can take a bootstrap again and lose a registration; with the first write at a
+  majority, a chosen set can lose holders after its owner stops. Check: `specs/tla/handover/`
+  (`handover` and `live` pass; `live_every`, `live_one`, `lost_reboot` and `frozen_serves` fail),
+  `specs/tla/decree-restart/` (the run id) and `specs/tla/handover-heal/` (the owner's heal rules,
+  each with its control) and `specs/tla/handover-rebuild/` (`rebuild*` and `knower` pass,
+  `norebuild`, `knower_two` and `noholders_two` fail).
 - **M8. A leadership ends on a timer or on an order.** Neither paper ends a leadership on a
   timer: a leader stops when a higher ballot preempts it. five rules of paros end one on a timer or an
   order, and each only resigns (`ColocatedNode::become_follower`): no promise and no record changes.

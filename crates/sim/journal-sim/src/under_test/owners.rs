@@ -6,7 +6,8 @@
 //! A run of a controller is one life of its task: from a start (a boot of
 //! its process, or a restart of the task alone) to the next. The log reads
 //! only the requests that a run sends to the matchmakers, and the event
-//! stream for the set in force. It judges nothing:
+//! stream for the set in force and for the matchmakers that lost their
+//! store. It judges nothing:
 //! each case that it sees is a mark (`assert_sometimes!`), which a night of
 //! seeds must reach (`crate::must_reach`).
 //!
@@ -21,6 +22,9 @@
 //!   set while the first one never did: the owner changed;
 //! - two controllers bootstrapped two targets for the same set: two owners
 //!   ran one handover at the same time;
+//! - a member of a target lost its store during the handover, and the
+//!   handover ends all the same (rule 6; #1841 (a later owner cannot
+//!   bootstrap a chosen set again));
 //! - the chosen set has the members of the set that it replaces: a set
 //!   handed over to itself.
 
@@ -31,7 +35,7 @@ use paros_consensus::matchmaker::{ReconfigurePurpose, ToMatchmaker};
 use paros_consensus::membership::MatchmakerId;
 use paros_journal::wire::Packet;
 
-use crate::event::Registry;
+use crate::event::{Event, MatchmakerRef, Registry};
 use crate::topology::TaskId;
 
 /// One run of a controller: its task, and the place in the event stream
@@ -59,6 +63,8 @@ struct Handover {
     first_stop: Option<Run>,
     /// The target of each run that sent a bootstrap.
     targets: BTreeMap<Run, BTreeSet<MatchmakerId>>,
+    /// The place in the stream of the first bootstrap.
+    first_bootstrap: Option<usize>,
     /// The runs that sent a `Chosen`.
     publishers: BTreeSet<Run>,
 }
@@ -105,6 +111,7 @@ impl Owners {
                     .targets
                     .entry(run)
                     .or_insert_with(|| bootstrap.set.members().iter().copied().collect());
+                handover.first_bootstrap.get_or_insert(registry.len());
                 (generation, Step::Bootstrap)
             }
             ReconfigurePurpose::DecreePrepare { generation, .. }
@@ -158,6 +165,19 @@ impl Owners {
                 true,
                 "journal-sim: two controllers run one handover, two targets"
             );
+        }
+        if let Some(from) = handover.first_bootstrap {
+            let named: BTreeSet<u64> = handover.targets.values().flatten().map(|id| id.0).collect();
+            let lost = registry.since(from).iter().any(|event| {
+                matches!(event.event, Event::MatchmakerLost { matchmaker: MatchmakerRef(id) }
+                    if named.contains(&id))
+            });
+            if lost {
+                assert_sometimes!(
+                    true,
+                    "journal-sim: a handover ends after a target member is lost"
+                );
+            }
         }
         let in_force: BTreeSet<u64> = registry
             .matchmakers_in_force()

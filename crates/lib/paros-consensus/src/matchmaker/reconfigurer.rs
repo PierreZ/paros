@@ -81,8 +81,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::SuccessorDecree;
 use super::{
-    JournalRegistry, MatchmakerId, MatchmakerSet, PendingBootstrap, ReconfigureOutcome,
-    ReconfigurePurpose, ReconfigureReply, ReconfigureRequest,
+    JournalRegistry, MatchmakerId, MatchmakerPhase, MatchmakerSet, PendingBootstrap,
+    ReconfigureOutcome, ReconfigurePurpose, ReconfigureReply, ReconfigureRequest,
 };
 use crate::decree::{AcceptFold, DecreePromise};
 use crate::membership::{AcceptorConfig, QuorumSystem};
@@ -112,6 +112,11 @@ pub enum ReconfigurerPhase {
         target: Vec<MatchmakerId>,
         /// The frozen registries collected so far, one per member.
         acks: BTreeMap<MatchmakerId, JournalRegistry>,
+        /// The members that refused the stop because they serve the chosen
+        /// successor (they activated it): they hold no frozen copy any
+        /// more. Once they are a majority, a majority of the successor
+        /// serves it, and the run is superseded.
+        activated: BTreeSet<MatchmakerId>,
         /// The highest decree ballot any frozen member reported promised:
         /// the decree opens strictly above it (see `decree_promised` on
         /// [`ReconfigureOutcome::Stopped`]).
@@ -148,11 +153,14 @@ pub enum ReconfigurerPhase {
         old: MatchmakerSet,
         /// The chosen successor.
         successor: MatchmakerSet,
-        /// The bootstrap of the successor, when it is the set this
-        /// reconfigurer proposed: a member that does not hold it gets it
-        /// again before its `Chosen`. `None` when the decree adopted the
-        /// proposal of another owner, whose bootstrap this one never held.
-        bootstrap: Option<PendingBootstrap>,
+        /// The bootstrap of the successor: a member that does not hold it
+        /// gets it again before its `Chosen`. When the decree adopted the
+        /// proposal of another owner, it is the registry that this run
+        /// reconstructed, for the chosen set: every reconstruction of a
+        /// frozen quorum is valid (see [`PendingBootstrap`]), so a later
+        /// owner can bootstrap a member of a chosen set that missed it
+        /// (#1841 (a later owner cannot bootstrap a chosen set again)).
+        bootstrap: PendingBootstrap,
         /// Members of the successor that hold the bootstrap.
         boot_acks: BTreeSet<MatchmakerId>,
         /// Old members that learned it.
@@ -204,8 +212,7 @@ pub enum ReconfigurerStep {
     },
     /// One more member learned the chosen successor; `old_remaining` more
     /// before a quorum of the replaced set has, and `new_remaining` more
-    /// before every member of the successor serves it (a quorum, when this
-    /// reconfigurer holds no bootstrap of the successor).
+    /// before every member of the successor serves it.
     Published {
         /// Learners still missing in the replaced generation.
         old_remaining: usize,
@@ -237,15 +244,17 @@ pub enum ReconfigurerStep {
         successor: MatchmakerSet,
     },
     /// Publishing completed: a quorum of the replaced set knows the
-    /// successor, and every member of the successor serves it (a quorum,
-    /// when this reconfigurer holds no bootstrap of the successor). Back
-    /// to idle.
+    /// successor, and every member of the successor serves it. Back to
+    /// idle.
     Done {
         /// The chosen successor.
         successor: MatchmakerSet,
     },
-    /// A member already serves a later generation (it refused with that
-    /// set): aborted, and the driver should adopt `successor`.
+    /// The run cannot finish its handover: a member serves a generation
+    /// past the next one, a majority of the replaced set already serves
+    /// the chosen successor (so a majority of the successor does), or the
+    /// successor chosen is not the set that this run bootstraps. Aborted,
+    /// and the driver should adopt `successor`.
     Superseded {
         /// The successor already chosen.
         successor: MatchmakerSet,
@@ -424,11 +433,25 @@ impl MatchmakerReconfigurer {
                 assert!(self.elapsed == 0, "an idle reconfigurer's clock is stopped");
             }
             ReconfigurerPhase::Stopping {
-                old, target, acks, ..
+                old,
+                target,
+                acks,
+                activated,
+                ..
             } => {
                 assert!(
                     acks.keys().all(|m| old.contains(*m)),
                     "only members of the replaced generation acknowledge its freeze"
+                );
+                assert!(
+                    activated
+                        .iter()
+                        .all(|m| old.contains(*m) && !acks.contains_key(m)),
+                    "only members of the replaced generation that never froze for this run serve the successor"
+                );
+                assert!(
+                    !old.has_quorum(activated),
+                    "a run whose replaced set mostly serves the successor is superseded"
                 );
                 assert!(
                     acks.values().all(JournalRegistry::holds_nothing_below),
@@ -498,14 +521,7 @@ impl MatchmakerReconfigurer {
                 boot_acks,
                 old_acks,
                 new_acks,
-            } => Self::assert_publishing(
-                old,
-                successor,
-                bootstrap.as_ref(),
-                boot_acks,
-                old_acks,
-                new_acks,
-            ),
+            } => Self::assert_publishing(old, successor, bootstrap, boot_acks, old_acks, new_acks),
         }
     }
 
@@ -513,7 +529,7 @@ impl MatchmakerReconfigurer {
     fn assert_publishing(
         old: &MatchmakerSet,
         successor: &MatchmakerSet,
-        bootstrap: Option<&PendingBootstrap>,
+        bootstrap: &PendingBootstrap,
         boot_acks: &BTreeSet<MatchmakerId>,
         old_acks: &BTreeSet<MatchmakerId>,
         new_acks: &BTreeSet<MatchmakerId>,
@@ -523,8 +539,12 @@ impl MatchmakerReconfigurer {
             "a published successor is the next generation"
         );
         assert!(
-            bootstrap.is_none_or(|b| b.set == *successor),
+            bootstrap.set == *successor,
             "a published bootstrap is the successor's"
+        );
+        assert!(
+            bootstrap.registry.holds_nothing_below(),
+            "a published bootstrap holds nothing below its watermark"
         );
         assert!(
             boot_acks.iter().all(|m| successor.contains(*m)),
@@ -624,6 +644,7 @@ impl MatchmakerReconfigurer {
             old: current.clone(),
             target,
             acks: BTreeMap::new(),
+            activated: BTreeSet::new(),
             decree_floor: Ballot::zero(),
         };
         self.elapsed = 0;
@@ -720,6 +741,7 @@ impl MatchmakerReconfigurer {
             target,
             acks,
             decree_floor,
+            ..
         } = &mut self.phase
         else {
             unreachable!("close_stop runs in the Stopping phase");
@@ -935,8 +957,17 @@ impl MatchmakerReconfigurer {
             }
         };
         match &self.phase {
-            ReconfigurerPhase::Stopping { old, acks, .. } => {
-                for m in old.members().iter().filter(|m| !acks.contains_key(m)) {
+            ReconfigurerPhase::Stopping {
+                old,
+                acks,
+                activated,
+                ..
+            } => {
+                for m in old
+                    .members()
+                    .iter()
+                    .filter(|m| !acks.contains_key(m) && !activated.contains(m))
+                {
                     queue.push((
                         *m,
                         ReconfigureRequest {
@@ -957,22 +988,21 @@ impl MatchmakerReconfigurer {
                 ..
             } => bootstrap_to(&mut queue, bootstrap, &|m| boot_acks.contains(m)),
             ReconfigurerPhase::Publishing {
-                bootstrap: Some(bootstrap),
+                bootstrap,
                 boot_acks,
                 new_acks,
                 ..
             } => bootstrap_to(&mut queue, bootstrap, &|m| {
                 boot_acks.contains(m) || new_acks.contains(m)
             }),
-            ReconfigurerPhase::Idle
-            | ReconfigurerPhase::Publishing {
-                bootstrap: None, ..
-            } => {}
+            ReconfigurerPhase::Idle => {}
         }
         // Only a member that has not answered is asked again.
         assert!(
             queue.iter().all(|(m, _)| match &self.phase {
-                ReconfigurerPhase::Stopping { acks, .. } => !acks.contains_key(m),
+                ReconfigurerPhase::Stopping {
+                    acks, activated, ..
+                } => !acks.contains_key(m) && !activated.contains(m),
                 ReconfigurerPhase::Bootstrapping { acks, .. } => !acks.contains(m),
                 ReconfigurerPhase::Deciding { boot_acks, .. }
                 | ReconfigurerPhase::Publishing { boot_acks, .. } => !boot_acks.contains(m),
@@ -1036,23 +1066,34 @@ impl MatchmakerReconfigurer {
         // its answer names the successor we must adopt, whatever phase we
         // are in.
         if let ReconfigureOutcome::Refused {
-            current, successor, ..
+            current,
+            phase,
+            successor,
         } = &reply
             && let Some(old) = self.old()
         {
-            if current.generation > old.generation {
+            let next = old.generation.next();
+            if current.generation > next {
                 let successor = current.clone();
                 self.abort();
                 return ReconfigurerStep::Superseded { successor };
             }
-            if current.generation == old.generation
+            // The successor that the decree chose: the set the member
+            // serves, or the one it recorded. A matchmaker moves to the
+            // next generation, or records it, only on a `Chosen`, which
+            // comes only from a party that knows the set was chosen.
+            let chosen = if current.generation == next {
+                current.clone()
+            } else if current.generation == old.generation
                 && let Some(successor) = successor
             {
-                let successor = successor.clone();
-                self.abort();
-                return ReconfigurerStep::Superseded { successor };
-            }
-            return ReconfigurerStep::Ignored;
+                successor.clone()
+            } else {
+                return ReconfigurerStep::Ignored;
+            };
+            let serves = current.generation == next
+                && matches!(phase, MatchmakerPhase::Active | MatchmakerPhase::Stopped);
+            return self.learn_chosen(from, chosen, serves);
         }
         match &mut self.phase {
             ReconfigurerPhase::Idle => ReconfigurerStep::Ignored,
@@ -1068,12 +1109,110 @@ impl MatchmakerReconfigurer {
         }
     }
 
+    /// A refusal of `from` names `chosen`, the successor that the decree of
+    /// the replaced generation chose; `serves` when `from` activated it.
+    ///
+    /// - Freezing: the run finishes `chosen`, whatever target it brought,
+    ///   as a `Stopped` that names it does. A member that serves `chosen`
+    ///   holds no frozen copy, so it is not asked again; once such members
+    ///   are a majority of the replaced set or of `chosen`, the run is
+    ///   superseded. Else the stop closes on the members that froze, and
+    ///   the run gives each member of `chosen` that does not serve it the
+    ///   reconstruction (#1841 (a later owner cannot bootstrap a chosen set
+    ///   again)). The step is `Stopped` with what the stop still needs.
+    /// - Bootstrapping or Deciding, `chosen` the set that this run
+    ///   proposes: the decree chose it, and the run publishes it at once
+    ///   (its own decree may never close, since a member that serves the
+    ///   successor refuses it).
+    /// - Publishing, `chosen` the set that this run bootstraps: a member
+    ///   that serves it holds its state, so it counts as one that holds
+    ///   the bootstrap.
+    /// - Else the run is superseded: its set was not chosen.
+    fn learn_chosen(
+        &mut self,
+        from: MatchmakerId,
+        chosen: MatchmakerSet,
+        serves: bool,
+    ) -> ReconfigurerStep {
+        let proposed = match &mut self.phase {
+            ReconfigurerPhase::Idle => return ReconfigurerStep::Ignored,
+            ReconfigurerPhase::Stopping {
+                old,
+                target,
+                acks,
+                activated,
+                ..
+            } => {
+                let mut moved = false;
+                if target.as_slice() != chosen.members() {
+                    probe!(
+                        reachable,
+                        "reconfigurer: a run finishes the successor that a refusal names"
+                    );
+                    *target = chosen.members().to_vec();
+                    moved = true;
+                }
+                if serves && old.contains(from) && !acks.contains_key(&from) {
+                    moved |= activated.insert(from);
+                }
+                assert!(
+                    target.as_slice() == chosen.members(),
+                    "a run that learns the chosen successor proposes it"
+                );
+                // A quorum of the chosen set serves it: nothing is left to
+                // finish. A quorum of the replaced set moved on: no frozen
+                // quorum is left to build a bootstrap from.
+                let superseded = old.has_quorum(activated) || chosen.has_quorum(activated);
+                if superseded {
+                    self.abort();
+                    return ReconfigurerStep::Superseded { successor: chosen };
+                }
+                if !moved {
+                    return ReconfigurerStep::Ignored;
+                }
+                // A retarget or a member that serves moves the run (an
+                // `Ignored` step moves nothing), though no member froze:
+                // the step reports what the stop still needs.
+                let remaining = old.remaining(&acks.keys().copied().collect());
+                return ReconfigurerStep::Stopped { remaining };
+            }
+            ReconfigurerPhase::Bootstrapping { bootstrap, .. }
+            | ReconfigurerPhase::Deciding { bootstrap, .. }
+            | ReconfigurerPhase::Publishing { bootstrap, .. } => bootstrap.set.clone(),
+        };
+        if proposed != chosen {
+            self.abort();
+            return ReconfigurerStep::Superseded { successor: chosen };
+        }
+        // A member moves on or records the successor only on a `Chosen`:
+        // the decree chose the set that this run proposes. A run that does
+        // not know it yet publishes it now. Its own decree may never close:
+        // a member that serves the successor refuses the decree.
+        if matches!(
+            self.phase,
+            ReconfigurerPhase::Bootstrapping { .. } | ReconfigurerPhase::Deciding { .. }
+        ) {
+            let step = self.publish(chosen.members().to_vec());
+            if serves && chosen.contains(from) {
+                let held = ReconfigureOutcome::Bootstrapped { set: chosen };
+                let _ = self.fold_late_bootstrap(from, &held);
+            }
+            return step;
+        }
+        if !serves || !chosen.contains(from) {
+            return ReconfigurerStep::Ignored;
+        }
+        let held = ReconfigureOutcome::Bootstrapped { set: chosen };
+        self.fold_late_bootstrap(from, &held)
+    }
+
     /// The frozen report of a member of the generation being replaced.
     fn fold_stopping(&mut self, from: MatchmakerId, reply: ReconfigureOutcome) -> ReconfigurerStep {
         let ReconfigurerPhase::Stopping {
             old,
             target,
             acks,
+            activated,
             decree_floor,
         } = &mut self.phase
         else {
@@ -1141,6 +1280,9 @@ impl MatchmakerReconfigurer {
         }
         *decree_floor = (*decree_floor).max(decree_promised);
         acks.insert(from, registry);
+        // A report that left before the member activated the successor
+        // arrives late: its frozen registry is still whole.
+        activated.remove(&from);
         // A counted freeze: the member is in, and the decree floor
         // covers its decree promise.
         assert!(acks.contains_key(&from), "a counted freeze is recorded");
@@ -1230,15 +1372,61 @@ impl MatchmakerReconfigurer {
         ReconfigurerStep::Deciding { ballot }
     }
 
-    /// A member of the old generation answers the successor decree.
-    fn fold_deciding(&mut self, from: MatchmakerId, reply: ReconfigureOutcome) -> ReconfigurerStep {
-        let ReconfigurerPhase::Deciding {
+    /// The successor decree is chosen: the run publishes it and sends the
+    /// bootstrap on to every member that does not hold it.
+    fn publish(&mut self, members: Vec<MatchmakerId>) -> ReconfigurerStep {
+        let (ReconfigurerPhase::Deciding {
             old,
-            decree,
             bootstrap,
             boot_acks,
-        } = &mut self.phase
+            ..
+        }
+        | ReconfigurerPhase::Bootstrapping {
+            old,
+            bootstrap,
+            acks: boot_acks,
+            ..
+        }) = &mut self.phase
         else {
+            unreachable!("publish runs in the Bootstrapping or Deciding phase");
+        };
+        let successor = MatchmakerSet::new(old.generation.next(), members);
+        assert!(
+            successor.generation == old.generation.next(),
+            "a chosen successor is the next generation"
+        );
+        // The bootstrap goes on to a member that does not hold it.
+        // When the decree adopted the set of another owner, this
+        // run's reconstruction is that set's bootstrap too: any
+        // frozen quorum gives a valid one (#1841 (a later owner
+        // cannot bootstrap a chosen set again)).
+        let own = bootstrap.set == successor;
+        self.phase = ReconfigurerPhase::Publishing {
+            old: old.clone(),
+            successor: successor.clone(),
+            bootstrap: PendingBootstrap {
+                set: successor.clone(),
+                registry: bootstrap.registry.clone(),
+            },
+            boot_acks: if own {
+                std::mem::take(boot_acks)
+            } else {
+                probe!(
+                    reachable,
+                    "reconfigurer: a run bootstraps the set of another owner"
+                );
+                BTreeSet::new()
+            },
+            old_acks: BTreeSet::new(),
+            new_acks: BTreeSet::new(),
+        };
+        self.resend();
+        ReconfigurerStep::Chosen { successor }
+    }
+
+    /// A member of the old generation answers the successor decree.
+    fn fold_deciding(&mut self, from: MatchmakerId, reply: ReconfigureOutcome) -> ReconfigurerStep {
+        let ReconfigurerPhase::Deciding { old, decree, .. } = &mut self.phase else {
             unreachable!("fold_deciding runs in the Deciding phase");
         };
         if !old.contains(from) {
@@ -1291,28 +1479,7 @@ impl MatchmakerReconfigurer {
                     }
                     AcceptFold::Chosen(members) => members,
                 };
-                let successor = MatchmakerSet::new(old.generation.next(), members);
-                assert!(
-                    successor.generation == old.generation.next(),
-                    "a chosen successor is the next generation"
-                );
-                // The bootstrap goes on to a member that does not hold it
-                // only when the chosen set is the one this run proposed.
-                let own = bootstrap.set == successor;
-                self.phase = ReconfigurerPhase::Publishing {
-                    old: old.clone(),
-                    successor: successor.clone(),
-                    bootstrap: own.then(|| bootstrap.clone()),
-                    boot_acks: if own {
-                        std::mem::take(boot_acks)
-                    } else {
-                        BTreeSet::new()
-                    },
-                    old_acks: BTreeSet::new(),
-                    new_acks: BTreeSet::new(),
-                };
-                self.resend();
-                ReconfigurerStep::Chosen { successor }
+                self.publish(members)
             }
             ReconfigureOutcome::Nacked {
                 generation,
@@ -1370,7 +1537,7 @@ impl MatchmakerReconfigurer {
                 ..
             }
             | ReconfigurerPhase::Publishing {
-                bootstrap: Some(bootstrap),
+                bootstrap,
                 boot_acks,
                 ..
             } => (&bootstrap.set, boot_acks),
@@ -1395,7 +1562,6 @@ impl MatchmakerReconfigurer {
         let ReconfigurerPhase::Publishing {
             old,
             successor,
-            bootstrap,
             old_acks,
             new_acks,
             ..
@@ -1430,28 +1596,20 @@ impl MatchmakerReconfigurer {
                 "a counted successor member is tallied"
             );
         }
-        // An owner that holds the bootstrap of the successor publishes until
-        // every member serves it: the first write closed at a majority, and
-        // only this owner can hand a member that missed it the bootstrap
-        // (`specs/tla/handover-heal/`, the control `nopub`). An owner whose
-        // decree adopted another owner's set holds no bootstrap to give,
-        // and stops at a majority.
-        let new_remaining = if bootstrap.is_some() {
-            successor
-                .members()
-                .iter()
-                .filter(|m| !new_acks.contains(m))
-                .count()
-        } else {
-            successor.remaining(new_acks)
-        };
+        // The owner publishes until every member serves the successor: the
+        // first write closed at a majority, and the owner hands a member
+        // that missed it the bootstrap (`specs/tla/handover-heal/`, the
+        // controls `nopub` and `norebuild`).
+        let new_remaining = successor
+            .members()
+            .iter()
+            .filter(|m| !new_acks.contains(m))
+            .count();
         if old.has_quorum(old_acks) && new_remaining == 0 {
-            if bootstrap.is_some() {
-                probe!(
-                    reachable,
-                    "reconfigurer: every member of the successor serves it"
-                );
-            }
+            probe!(
+                reachable,
+                "reconfigurer: every member of the successor serves it"
+            );
             let successor = successor.clone();
             self.phase = ReconfigurerPhase::Idle;
             self.pending.clear();

@@ -1001,6 +1001,103 @@ fn item_m1_reads_no_stopped_set_of_an_older_generation_or_of_a_stale_feedback() 
     assert_eq!(decide(&view), Decision::Steady);
 }
 
+/// The view of #1841 (a later owner cannot bootstrap a chosen set again):
+/// the set `{0, 1, 2}` of generation 0 stopped and recorded its successor
+/// `{3, 4, 5}`, member 3 serves the successor, member 4 lost its store and
+/// member 5 holds no bootstrap (it reports the set it knew, inactive). The
+/// members of `serving` serve the successor too. Each beat repeats the
+/// feedback, `beats` beats long.
+fn unserved_view(serving: &[u64], beats: u64) -> View {
+    let config = majority(&[1, 2, 3]);
+    let next = set(1, &[3, 4, 5]);
+    let mut view = View::new();
+    for beat in 0..=beats {
+        for id in 0..3 {
+            view.observe_matchmaker(MatchmakerFeedback {
+                active: false,
+                stopped: true,
+                successor: Some(next.clone()),
+                ..matchmaker(id, &config)
+            });
+        }
+        for id in [3].iter().chain(serving) {
+            view.observe_matchmaker(MatchmakerFeedback {
+                id: MatchmakerId(*id),
+                set: next.clone(),
+                ..matchmaker(*id, &config)
+            });
+        }
+        if !serving.contains(&4) {
+            view.observe_matchmaker(MatchmakerFeedback {
+                id: MatchmakerId(4),
+                active: false,
+                lost: true,
+                ..matchmaker(4, &config)
+            });
+        }
+        if !serving.contains(&5) {
+            view.observe_matchmaker(MatchmakerFeedback {
+                id: MatchmakerId(5),
+                active: false,
+                ..matchmaker(5, &config)
+            });
+        }
+        if beat < beats {
+            view.tick();
+        }
+    }
+    view
+}
+
+#[test]
+fn item_m1b_hands_the_set_before_over_to_a_chosen_set_that_no_majority_serves() {
+    let rebuild = Decision::Order(Order::RunHandover {
+        set: set(0, &[0, 1, 2]),
+        target: vec![MatchmakerId(3), MatchmakerId(4), MatchmakerId(5)],
+    });
+    // Once the set was known for the install wait, with no leader at all.
+    assert_eq!(decide(&unserved_view(&[], POLICY.install_ticks)), rebuild);
+    // Not before: the owner that chose the set may still publish it, and
+    // item M3 tells a member that lags meanwhile.
+    assert!(matches!(
+        decide(&unserved_view(&[], POLICY.install_ticks - 1)),
+        Decision::Order(Order::Publish { .. })
+    ));
+    // A majority serves: item M2 replaces the member that does not.
+    assert_ne!(decide(&unserved_view(&[5], POLICY.install_ticks)), rebuild);
+}
+
+#[test]
+fn item_m1b_needs_a_fresh_member_of_the_set_before_that_stopped() {
+    let config = majority(&[1, 2, 3]);
+    let next = set(1, &[3, 4, 5]);
+    let mut view = View::new();
+    for beat in 0..=POLICY.install_ticks {
+        // The set before reported once, then aged: no frozen member is
+        // left to rebuild the bootstrap from.
+        if beat == 0 {
+            for id in 0..3 {
+                view.observe_matchmaker(MatchmakerFeedback {
+                    active: false,
+                    stopped: true,
+                    successor: Some(next.clone()),
+                    ..matchmaker(id, &config)
+                });
+            }
+        }
+        view.observe_matchmaker(MatchmakerFeedback {
+            id: MatchmakerId(3),
+            set: next.clone(),
+            ..matchmaker(3, &config)
+        });
+        view.tick();
+    }
+    assert!(
+        !matches!(decide(&view), Decision::Order(Order::RunHandover { .. })),
+        "no handover without a fresh frozen member of the set before"
+    );
+}
+
 #[test]
 fn the_leader_with_the_lower_ballot_is_ignored() {
     let config = majority(&[1, 2, 3]);

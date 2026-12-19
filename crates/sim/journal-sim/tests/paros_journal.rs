@@ -31,6 +31,13 @@ const SEEDS: usize = 20;
 /// kind of answer and a wipe during a move of the operator.
 const WIPE_SEEDS: usize = 60;
 
+/// The seeds of the long-down level: about half its seeds start no
+/// handover, since the swarm turns the operator's handovers off (23 and 20
+/// of two runs of 40 seeds started none), and a handover that starts may
+/// not end, so 20 seeds can end with no answer after a handover. 60 seeds
+/// see one as the wipe level does.
+const LONG_DOWN_SEEDS: usize = 60;
+
 /// The seeds of the reboot level: about one seed in ten leaves an orphan
 /// vote at a member and reaches its fill (8 of 80 seeds when measured, before
 /// every seed of the level moved), so 20
@@ -45,8 +52,8 @@ const REBOOT_SEEDS: usize = 100;
 /// each), so 150 seeds miss a class about one run in two hundred million.
 const MESSAGES_SEEDS: usize = 150;
 
-/// Runs [`SEEDS`] seeds at `level` ([`WIPE_SEEDS`], [`REBOOT_SEEDS`] and
-/// [`MESSAGES_SEEDS`] at their levels), and checks that every seed is green and that the seeds
+/// Runs [`SEEDS`] seeds at `level` ([`WIPE_SEEDS`], [`LONG_DOWN_SEEDS`],
+/// [`REBOOT_SEEDS`] and [`MESSAGES_SEEDS`] at their levels), and checks that every seed is green and that the seeds
 /// did each kind of call (a write refused as too large too) and each change
 /// of the operator:
 /// the judges read runs that did something. A move or a handover must also
@@ -55,6 +62,7 @@ const MESSAGES_SEEDS: usize = 150;
 fn green_at(level: Level) -> Report {
     let seeds = match level {
         Level::Reboot => REBOOT_SEEDS,
+        Level::LongDown => LONG_DOWN_SEEDS,
         Level::Messages => MESSAGES_SEEDS,
         _ if level >= Level::Wipe => WIPE_SEEDS,
         _ => SEEDS,

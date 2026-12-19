@@ -8,6 +8,7 @@
 //! | # | Guard | Decision |
 //! |---|---|---|
 //! | M1 | A fresh matchmaker of the latest generation that the fresh matchmakers report, a member of its set, reports its set stopped with no successor; read first | Order: [`Order::RunHandover`] of that set toward the controller's own target (below) |
+//! | M1b | `S` is the chosen set of item M3 (below), no majority of its members sends a fresh feedback that it serves `S`, `S` was first reported at least [`Policy::install_ticks`] ticks ago ([`View::known_for`]), and a fresh member of the set before `S` reports that set stopped; read after item M1 | Order: [`Order::RunHandover`] of the set before `S` toward `S` |
 //! | 1 | No fresh feedback of a leader | Hold: [`HoldReason::NoLeader`] |
 //! | 2 | A fresh node or proxy reports a ballot above the ballot of `L` | Order: [`Order::StepDown`] of `L` when each such report is a node **stranded** above `L`; else hold: [`HoldReason::LeadershipMoves`] |
 //! | 3 | No set of the latest generation that the fresh, active matchmakers report has a majority of its own members that report it, or one of them reports a configuration in force above the one `L` believes | Hold: [`HoldReason::Matchmakers`] |
@@ -44,7 +45,7 @@
 //! matchmaker handover)). A step-down changes no promise and no
 //! record, so it is safe at any time; it costs one election.
 //!
-//! **The matchmaker rule** (items M1 to M3) makes the controller the one
+//! **The matchmaker rule** (items M1, M1b, M2 and M3) makes the controller the one
 //! owner of the matchmaker set (#1766 (matchmaker failure: one owner), rule
 //! 3), as the `Reconfigurer` role of frankenpaxos: the controller runs each
 //! handover itself, and no node starts or finishes one. Its orders are acts
@@ -60,6 +61,24 @@
 //! names no target (rule 5), so the item chooses one: the stopped set, with
 //! a fresh spare in place of each member that no longer holds it, and the
 //! member itself when no spare is left. The size never changes.
+//!
+//! Item M1b gives a chosen set its bootstrap again (#1841 (a later owner
+//! cannot bootstrap a chosen set again)). The first write of a handover
+//! closes at a majority of its target, so a set can be chosen while a
+//! member holds no bootstrap; the owner that chose it gives that member
+//! the bootstrap, but the owner keeps it only in memory. When the owner
+//! stops and the faults take a member that held the bootstrap, the
+//! members that serve the set and hold it can be fewer than a majority: no
+//! campaign is ever won, and item M2 needs a majority that serves. A
+//! `Chosen` alone brings a member with no bootstrap nothing. The set
+//! before still keeps a frozen majority (the fault engine keeps it until
+//! every member of the chosen set serves), so the item runs the handover of
+//! the set before toward the chosen set: the stop closes on the frozen
+//! members, the reconstruction is the bootstrap of the chosen set, the
+//! decree adopts the chosen set, and the publication gives the bootstrap
+//! to each member that does not serve. The item waits
+//! [`Policy::install_ticks`] ticks after the set was first reported, as item
+//! M2 does: meanwhile the owner that chose the set may still publish it.
 //!
 //! Item M2 replaces a matchmaker that stays **stuck** in the set in force
 //! (#1736 (no component replaces a matchmaker that stays Inactive in the
@@ -294,6 +313,67 @@ fn stopped_set(
     Some((set, target))
 }
 
+/// The chosen set of item M3: the set of the latest generation (above 0)
+/// that a fresh, active member of it reports, or that a fresh member of the
+/// set before reports as its recorded successor. A lost store never counts.
+fn chosen_set<'v>(fresh: &[&'v MatchmakerFeedback]) -> Option<&'v MatchmakerSet> {
+    let served = fresh
+        .iter()
+        .filter(|feedback| feedback.active && feedback.set.contains(feedback.id))
+        .map(|feedback| &feedback.set);
+    let recorded = fresh
+        .iter()
+        .filter(|feedback| !feedback.lost && feedback.set.contains(feedback.id))
+        .filter_map(|feedback| feedback.successor.as_ref());
+    served
+        .chain(recorded)
+        .max_by_key(|set| set.generation)
+        .filter(|set| set.generation.0 > 0)
+}
+
+/// Item M1b: the set before the chosen set `S` of item M3, and `S`, when no
+/// majority of `S` sends a fresh feedback that it serves `S`, `S` was first
+/// reported at least [`Policy::install_ticks`] ticks ago, and a fresh
+/// member of the set before reports it stopped. The handover of the set
+/// before toward `S` gives each member of `S` the bootstrap that a frozen
+/// majority of the set before rebuilds (#1841 (a later owner cannot
+/// bootstrap a chosen set again)).
+fn unserved_set(view: &View, policy: &Policy) -> Option<(MatchmakerSet, Vec<MatchmakerId>)> {
+    let fresh: Vec<&MatchmakerFeedback> = view
+        .matchmakers()
+        .values()
+        .filter(|aged| aged.age <= policy.max_age)
+        .map(|aged| &aged.feedback)
+        .collect();
+    let set = chosen_set(&fresh)?;
+    let serving: BTreeSet<MatchmakerId> = fresh
+        .iter()
+        .filter(|feedback| {
+            feedback.active
+                && !feedback.stopped
+                && feedback.set == *set
+                && set.contains(feedback.id)
+        })
+        .map(|feedback| feedback.id)
+        .collect();
+    if set.has_quorum(&serving) {
+        return None;
+    }
+    if view.known_for(set.generation)? < policy.install_ticks {
+        return None;
+    }
+    let before = fresh
+        .iter()
+        .find(|feedback| {
+            !feedback.lost
+                && feedback.stopped
+                && feedback.set.generation.0 + 1 == set.generation.0
+                && feedback.set.contains(feedback.id)
+        })
+        .map(|feedback| feedback.set.clone())?;
+    Some((before, set.members().to_vec()))
+}
+
 /// Item M3: `S` and who missed its publication, a matchmaker first, the
 /// matchmakers in turn (one at each tick since `S` was first reported),
 /// then the lowest node. `S` is the set of the latest generation that a
@@ -316,24 +396,13 @@ fn lagging(
     policy: &Policy,
     matchmakers_only: bool,
 ) -> Option<(MatchmakerSet, Learner)> {
-    let fresh: Vec<_> = view
+    let fresh: Vec<&MatchmakerFeedback> = view
         .matchmakers()
         .values()
         .filter(|aged| aged.age <= policy.max_age)
         .map(|aged| &aged.feedback)
         .collect();
-    let served = fresh
-        .iter()
-        .filter(|feedback| feedback.active && feedback.set.contains(feedback.id))
-        .map(|feedback| &feedback.set);
-    let recorded = fresh
-        .iter()
-        .filter(|feedback| !feedback.lost && feedback.set.contains(feedback.id))
-        .filter_map(|feedback| feedback.successor.as_ref());
-    let set = served.chain(recorded).max_by_key(|set| set.generation)?;
-    if set.generation.0 == 0 {
-        return None;
-    }
+    let set = chosen_set(&fresh)?;
     let lags = |feedback: &MatchmakerFeedback| {
         if feedback.lost {
             return false;
@@ -655,6 +724,11 @@ pub fn evaluate(view: &View, spares: &Spares, policy: &Policy) -> Decision {
     // Item M1 comes first: a set that a stop froze refuses every election,
     // so no leader may stand, and the controller finishes it itself.
     if let Some((set, target)) = stopped_set(view, policy, &spares.matchmakers) {
+        return Decision::Order(Order::RunHandover { set, target });
+    }
+    // Item M1b: a chosen set with no majority that serves it, as long as
+    // the set before can still give it its bootstrap.
+    if let Some((set, target)) = unserved_set(view, policy) {
         return Decision::Order(Order::RunHandover { set, target });
     }
     // Rule 1. With no leader, item M3 still runs for the matchmakers: a
