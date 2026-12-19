@@ -105,12 +105,12 @@
 //! A matchmaker store counts for every shard of its journal's matchmakers
 //! ([`matchmaker_family`]), so a wipe or damage of it costs each one. A
 //! matchmaker store checks nothing while it runs and repairs no damage
-//! from a peer (only a damaged metainfo copy can heal from its twin at
-//! open; any other damage makes the next load refuse), so every shard of
-//! the matchmakers is
-//! declared with `repairs = false`: the fault engine counts a damaged copy
-//! as one that never heals, and piles no second loss on it (#1851 (damage
-//! on a matchmaker store is never repaired)).
+//! from a peer, so every shard of the matchmakers is declared with
+//! `repairs = false` (#1851 (damage on a matchmaker store is never
+//! repaired)). The store still reads around a damaged metainfo copy from
+//! its twin, and serves on it: the fault engine counts such a copy as
+//! lost only once the disk shows it ruined (nothing left to read it
+//! from), and keeps it from a fault that would ruin it.
 //! A node store counts for every shard of its journal's nodes that holds
 //! no record ([`node_families`]): the older prior configurations, the
 //! registrations and the bookings. A damage of its bytes that hold no
