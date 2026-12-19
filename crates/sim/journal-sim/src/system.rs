@@ -95,6 +95,17 @@ pub trait System: Send + Sync + 'static {
         true
     }
 
+    /// May the operator ask for a handover of the matchmaker set to
+    /// `matchmakers` now? A system that loses matchmakers says no when one
+    /// of them is lost: the caller books the members of the target with
+    /// moonpool's fault engine, which counts each one as a whole copy, so
+    /// that the pool holds as many clean matchmakers as the target once it
+    /// is chosen. A system that loses no matchmaker says yes.
+    fn may_hand_over(&self, ctx: &SimContext, matchmakers: &[TaskId]) -> bool {
+        let _ = (ctx, matchmakers);
+        true
+    }
+
     /// Does a move onto `nodes` keep a majority of nodes that are not lost?
     /// The quiet tail asks this. A system that loses no node says yes.
     fn keeps_majority(&self, ctx: &SimContext, nodes: &[TaskId]) -> bool {

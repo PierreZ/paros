@@ -59,15 +59,49 @@
 //!   journal lands on its disk: the journal names its records
 //!   (`JournalConfig::shard` of moonpool-journal), and the fault engine
 //!   counts a copy that a call adds only once its disk holds one.
-//! - its matchmakers ([`matchmakers`]): the owner of the matchmaker set,
-//!   a journal controller, declares it when its handover chose a set: the
+//! - each matchmaker set ([`matchmakers`]), one shard per generation,
+//!   which keeps a quorum of the set: the owner of the matchmaker set, a
+//!   journal controller, declares it when its handover chose a set: the
 //!   members that hold the bootstrap of the new set (each one holds a
 //!   whole copy), then every member once each one serves it. A set is
-//!   chosen once, so two owners declare the same one, and an owner that
-//!   sees a later generation declares nothing.
+//!   chosen once, so two owners declare the same one. Until a quorum of
+//!   the new set serves it, the shard of the new set keeps the old set
+//!   too, as a move. Only the votes of the decree in the old set and the
+//!   members that serve the new set know which set the decree chose, and
+//!   the owner keeps nothing on disk: an owner that stops before any
+//!   member serves leaves the next owner only the old set to learn the
+//!   choice from (`specs/tla/handover-heal/`, the durable knower). A move
+//!   keeps the larger quorum of the two sets. Once every member of the
+//!   set in force serves it, every controller declares the whole set and
+//!   ends the bookings and the shards of the sets below it: when a decree
+//!   adopted the vote of another owner, no owner knows the holders until
+//!   the set is published. A controller with an old view adds a shard and
+//!   never replaces the shard of a later set, and a controller declares no
+//!   set below one that it saw whole.
+//! - its matchmaker pool ([`matchmaker_pool`]): every matchmaker of the
+//!   journal keeps at least as many clean copies as the set that the
+//!   owner chose last, so a lost member of the set always has a spare
+//!   to replace it (#1766 (matchmaker failure: one owner), open point 3: a
+//!   set with a lost member and no spare cannot heal). The owner declares
+//!   it with the set: the size of the set it chose. An operator's handle
+//!   that asks for a handover declares a booking of its own
+//!   ([`matchmaker_booking`]) before the call leaves, which keeps every
+//!   member of the target until the handle reads a later set in force.
+//! - the target of the handover that an owner drives
+//!   ([`matchmaker_owner_booking`]): every member, from the owner's first
+//!   request until it declares the chosen set with the members that hold
+//!   its bootstrap. The owner keeps nothing on disk, and a later owner
+//!   cannot bootstrap a member of a chosen set again (#1841 (a later owner
+//!   cannot bootstrap a chosen set again)): a member that took the
+//!   bootstrap and lost its store before that declaration would leave the
+//!   chosen set with too few holders to serve it.
 //!
-//! The program declares the first configuration and the first matchmaker
-//! set once with [`declare_first`], before it starts a task. Outside a
+//! A matchmaker store counts for every shard of its journal's matchmakers
+//! ([`matchmaker_family`]), so a wipe or damage of it costs each one.
+//!
+//! The program declares the first configuration, the first matchmaker
+//! set and the matchmaker pool once with [`declare_first`], before it
+//! starts a task. Outside a
 //! simulation, every declaration is inert: nothing is evaluated and
 //! nothing is recorded.
 //!
@@ -84,7 +118,7 @@ use moonpool_buggify::shard;
 use moonpool_buggify::shard::Keep;
 
 use paros_consensus::journal::JournalId;
-use paros_consensus::membership::MatchmakerId;
+use paros_consensus::membership::{MatchmakerGeneration, MatchmakerId, MatchmakerSet};
 use paros_consensus::{Ballot, NodeId};
 
 use crate::config::{Address, JournalConfig};
@@ -161,10 +195,20 @@ pub fn older(journal: JournalId, index: usize) -> String {
     format!("journal {} nodes older {index}", journal.0)
 }
 
-/// The name of the shard of the matchmakers of `journal`.
+/// The start of the name of the shard of each matchmaker set of `journal`
+/// ([`matchmakers`]).
 #[must_use]
-pub fn matchmakers(journal: JournalId) -> String {
-    format!("journal {} matchmakers", journal.0)
+pub fn matchmaker_sets(journal: JournalId) -> String {
+    format!("journal {} matchmakers of generation ", journal.0)
+}
+
+/// The name of the shard of the matchmaker set of `generation` of
+/// `journal`. Each set has a shard of its own: a controller that declares
+/// a set from an old view adds a shard, and never replaces the shard of a
+/// later set.
+#[must_use]
+pub fn matchmakers(journal: JournalId, generation: MatchmakerGeneration) -> String {
+    format!("{}{}", matchmaker_sets(journal), generation.0)
 }
 
 /// The name of the shard of the move that the caller at `by` asks of
@@ -187,15 +231,27 @@ pub fn booking(journal: JournalId, by: &Address, since: Ballot, members: &[NodeI
 /// a fence (`since`) and a target. A caller declares a target before its
 /// call leaves, since the leader declares the move only once the call
 /// reaches it, and a target that loses its majority in between binds every
-/// later campaign once it is registered.
+/// later campaign once it is registered. The caller books no call fenced
+/// above every fence that it read in force ([`Self::book`]): no booking
+/// can stand for good on a fence that never comes.
 #[derive(Debug, Default)]
 pub(crate) struct Bookings {
     booked: BTreeSet<(Ballot, Vec<NodeId>)>,
+    /// The latest fence of a configuration that the caller read in force.
+    read: Option<Ballot>,
 }
 
 impl Bookings {
     /// Declares the target `members` of the call fenced by `since` that the
     /// caller at `by` sends next: its hosts `hosts` must keep a majority.
+    ///
+    /// A fence above every fence that the caller read in force names a
+    /// configuration that the caller has no evidence of: nothing is
+    /// booked. Such a booking could stand for good (no later fence passes
+    /// a fence that never comes), and it would keep a majority of the
+    /// target from every fault for the rest of the run. Returns whether it
+    /// booked.
+    #[must_use]
     pub(crate) fn book(
         &mut self,
         config: &JournalConfig,
@@ -203,13 +259,22 @@ impl Bookings {
         since: Ballot,
         members: &[NodeId],
         hosts: &[String],
-    ) {
+    ) -> bool {
+        if self.read.is_none_or(|read| since > read) {
+            return false;
+        }
         shard!(
             booking(config.journal, by, since, members),
             keep = Keep::Majority,
             members = hosts
         );
         self.booked.insert((since, members.to_vec()));
+        true
+    }
+
+    /// The caller read a configuration bound to `since` in force.
+    pub(crate) fn read(&mut self, since: Ballot) {
+        self.read = self.read.max(Some(since));
     }
 
     /// Ends the shard of the call fenced by `since` to `members`, if it
@@ -340,14 +405,243 @@ pub(crate) fn declare_older(config: &JournalConfig, older: &[Vec<String>]) {
     }
 }
 
-/// Declares the matchmakers of the journal of `config`: `members`, the
-/// hosts of the set in force, which must keep a majority.
-pub(crate) fn declare_matchmakers(config: &JournalConfig, members: &[String]) {
+/// Declares the shard of the matchmaker set `set` of the journal of
+/// `config`: `members`, the hosts of the members that hold it. It keeps a
+/// quorum of `set`: `members` can name only a quorum of `set`, where a
+/// majority of the list is no quorum of the set.
+pub(crate) fn declare_matchmakers(config: &JournalConfig, set: &MatchmakerSet, members: &[String]) {
     shard!(
-        matchmakers(config.journal),
-        keep = Keep::Majority,
+        matchmakers(config.journal, set.generation),
+        keep = Keep::AtLeast(quorum_size(set)),
         members = members
     );
+}
+
+/// Declares the shard of the chosen set `set` as a move from the set
+/// `before` it: `old`, the hosts of `before`, and `holders`, the hosts of
+/// the members of `set` that hold it. Each list keeps a quorum of its own
+/// set, so the shard keeps the larger quorum of the two: a quorum of
+/// `before` holds the votes of the decree that chose `set`.
+pub(crate) fn declare_move(
+    config: &JournalConfig,
+    before: &MatchmakerSet,
+    set: &MatchmakerSet,
+    old: &[String],
+    holders: &[String],
+) {
+    let need = quorum_size(before).max(quorum_size(set));
+    shard!(
+        matchmakers(config.journal, set.generation),
+        keep = Keep::AtLeast(need),
+        members = old,
+        next = holders
+    );
+}
+
+/// Ends the shard of the matchmaker set of `generation`, if it stands: a
+/// quorum of a later set serves, or the shard of a later set keeps it.
+pub(crate) fn end_matchmakers(config: &JournalConfig, generation: MatchmakerGeneration) {
+    shard!(matchmakers(config.journal, generation), gone);
+}
+
+/// The size of the smallest quorum of `set`.
+pub(crate) fn quorum_size(set: &MatchmakerSet) -> usize {
+    let members = set.members();
+    (0..=members.len())
+        .find(|&size| set.has_quorum(&members[..size].iter().copied().collect()))
+        .expect("the whole set is a quorum")
+}
+
+/// The name of the shard of the matchmaker pool of `journal`: every
+/// matchmaker that a set may name.
+#[must_use]
+pub fn matchmaker_pool(journal: JournalId) -> String {
+    format!("journal {} matchmaker pool", journal.0)
+}
+
+/// Declares the matchmaker pool of the journal of `config`: every
+/// matchmaker of the pool keeps at least `need` clean copies, the size of
+/// the set that the owner chose. `host` names the process of an
+/// address.
+pub(crate) fn declare_matchmaker_pool(
+    config: &JournalConfig,
+    need: usize,
+    host: &impl Fn(&Address) -> String,
+) {
+    let pool: Vec<MatchmakerId> = config.matchmakers.keys().copied().collect();
+    let hosts = matchmaker_hosts(config, &pool, host);
+    shard!(
+        matchmaker_pool(config.journal),
+        keep = Keep::AtLeast(need),
+        members = hosts
+    );
+}
+
+/// The name of the shard of the target of the handover that the owner at
+/// `by` drives from the set of `generation`: every member of its target.
+#[must_use]
+pub fn matchmaker_owner_booking(
+    journal: JournalId,
+    by: &Address,
+    generation: MatchmakerGeneration,
+) -> String {
+    format!(
+        "journal {} matchmaker handover by {by} of generation {}",
+        journal.0, generation.0
+    )
+}
+
+/// Declares the target `members` of the handover that the owner at `by`
+/// drives from the set of `generation`: every member keeps its store
+/// until the owner declares the chosen set with the members that hold its
+/// bootstrap. A matchmaker store counts for it as for every shard of the
+/// matchmakers of its journal ([`matchmaker_family`]).
+pub(crate) fn book_matchmaker_target(
+    config: &JournalConfig,
+    by: &Address,
+    generation: MatchmakerGeneration,
+    members: &[MatchmakerId],
+    host: &impl Fn(&Address) -> String,
+) {
+    let mut target = members.to_vec();
+    target.sort_unstable();
+    target.dedup();
+    let hosts = matchmaker_hosts(config, &target, host);
+    shard!(
+        matchmaker_owner_booking(config.journal, by, generation),
+        keep = Keep::All,
+        members = hosts
+    );
+}
+
+/// Ends the shard of the target that the owner at `by` booked for the
+/// handover from the set of `generation`, if it stands.
+pub(crate) fn end_matchmaker_owner_booking(
+    config: &JournalConfig,
+    by: &Address,
+    generation: MatchmakerGeneration,
+) {
+    shard!(
+        matchmaker_owner_booking(config.journal, by, generation),
+        gone
+    );
+}
+
+/// The prefix of the name of every shard of the matchmakers of `journal`:
+/// the set, the pool, and the bookings of each caller and each owner. A
+/// matchmaker store counts for each of them on the machines that it names
+/// (`JournalConfig::families` of moonpool-journal).
+#[must_use]
+pub fn matchmaker_family(journal: JournalId) -> String {
+    format!("journal {} matchmaker", journal.0)
+}
+
+/// The name of the shard of the handover that the caller at `by` asks of
+/// `journal`: the set of `generation` to `members`. It keeps every member
+/// of the target, so that the pool is as large as the target once the
+/// owner chooses it, as [`matchmaker_pool`] keeps it for the set in force.
+#[must_use]
+pub fn matchmaker_booking(
+    journal: JournalId,
+    by: &Address,
+    generation: MatchmakerGeneration,
+    members: &[MatchmakerId],
+) -> String {
+    let named: Vec<String> = members.iter().map(|id| id.0.to_string()).collect();
+    format!(
+        "journal {} matchmaker booking by {by} of generation {} naming {}",
+        journal.0,
+        generation.0,
+        named.join(" ")
+    )
+}
+
+/// The handovers that one caller booked and whose shards still stand:
+/// each is the generation that it replaces and its target. The owner
+/// declares the pool for a set only once its decree chose it, and a
+/// member of the target lost in between would leave the chosen set with
+/// no spare: the booking covers the time between. A booking keeps the
+/// members of the target, not a count of the pool. Its shard has a name
+/// of its own, which no store claims, so the fault engine counts each
+/// machine that it names as a whole copy, also one that lost its store
+/// before: the caller names only matchmakers that hold theirs, and checks
+/// it with no await between the check and the booking.
+///
+/// A booking stands until the caller reads a later set in force
+/// ([`Self::end_below`]), or to the end of the run: a copy of the call
+/// can still start the handover until then. The caller books only a
+/// handover of the latest set that it read in force ([`Self::book`]): no
+/// booking can stand for good on a set that never comes.
+#[derive(Debug, Default)]
+pub(crate) struct HandOverBookings {
+    booked: BTreeSet<(MatchmakerGeneration, Vec<MatchmakerId>)>,
+    /// The latest generation of a set that the caller read in force.
+    read: Option<MatchmakerGeneration>,
+}
+
+impl HandOverBookings {
+    /// Declares the handover of the set of `generation` to `members` that
+    /// the caller at `by` sends next: every member of the target keeps its
+    /// store, so the pool holds as many clean copies as the target.
+    ///
+    /// Only a handover of the latest set that the caller read in force is
+    /// booked. A `generation` above it names a set that the caller has no
+    /// evidence of: such a booking could stand for good (a set that never
+    /// comes is never passed), and it would keep the target from every
+    /// fault for the rest of the run. A `generation` below it never
+    /// chooses its target: the set of the read was chosen out of it, so
+    /// its decree adopts that vote (Matchmaker Paxos §5). Returns whether
+    /// it booked.
+    #[must_use]
+    pub(crate) fn book(
+        &mut self,
+        config: &JournalConfig,
+        by: &Address,
+        generation: MatchmakerGeneration,
+        members: &[MatchmakerId],
+        host: &impl Fn(&Address) -> String,
+    ) -> bool {
+        if self.read != Some(generation) {
+            return false;
+        }
+        let mut target = members.to_vec();
+        target.sort_unstable();
+        target.dedup();
+        let hosts = matchmaker_hosts(config, &target, host);
+        shard!(
+            matchmaker_booking(config.journal, by, generation, members),
+            keep = Keep::All,
+            members = hosts
+        );
+        self.booked.insert((generation, members.to_vec()));
+        true
+    }
+
+    /// Ends the shard of every handover of a generation below `in_force`:
+    /// a set of `in_force` serves, so each such handover ended (its set was
+    /// chosen, and its owner declared the pool for it before any member
+    /// served) or never runs (a controller refuses a stale generation).
+    pub(crate) fn end_below(
+        &mut self,
+        config: &JournalConfig,
+        by: &Address,
+        in_force: MatchmakerGeneration,
+    ) {
+        self.read = self.read.max(Some(in_force));
+        let below: Vec<(MatchmakerGeneration, Vec<MatchmakerId>)> = self
+            .booked
+            .iter()
+            .take_while(|(generation, _)| *generation < in_force)
+            .cloned()
+            .collect();
+        for (generation, members) in below {
+            self.booked.remove(&(generation, members.clone()));
+            shard!(
+                matchmaker_booking(config.journal, by, generation, &members),
+                gone
+            );
+        }
+    }
 }
 
 /// The hosts of `members`, in the order of the members.
@@ -376,8 +670,8 @@ pub(crate) fn matchmaker_hosts(
         .collect()
 }
 
-/// Declares the first configuration of the journal of `config` and its
-/// first matchmaker set. `host` names the process of an address, as
+/// Declares the first configuration of the journal of `config`, its
+/// first matchmaker set and its matchmaker pool. `host` names the process of an address, as
 /// [`crate::ports::Network::host`] does. A program calls it once, before it
 /// starts a task: a later call could replace the declaration of a leader.
 /// It also clears the fence of the leaders of the journal (`Fence`), so
@@ -389,8 +683,13 @@ pub fn declare_first(config: &JournalConfig, host: impl Fn(&Address) -> String) 
     let members = hosts(config, &config.members, &host);
     declare_nodes(config, &members, None);
     declare_older(config, &[]);
-    let set = matchmaker_hosts(config, &config.matchmaker_members, &host);
-    declare_matchmakers(config, &set);
+    let first = MatchmakerSet::new(
+        MatchmakerGeneration::default(),
+        config.matchmaker_members.clone(),
+    );
+    let set = matchmaker_hosts(config, first.members(), &host);
+    declare_matchmakers(config, &first, &set);
+    declare_matchmaker_pool(config, config.matchmaker_members.len(), &host);
 }
 
 #[cfg(test)]
@@ -469,9 +768,16 @@ mod tests {
         let config = JournalConfig::new(JournalId(1), nodes, matchmakers);
         let by = Address("handle".to_owned());
         let mut bookings = Bookings::default();
-        bookings.book(&config, &by, ballot(1, 0), &[NodeId(1), NodeId(2)], &[]);
-        bookings.book(&config, &by, ballot(1, 0), &[NodeId(1), NodeId(3)], &[]);
-        bookings.book(&config, &by, ballot(2, 1), &[NodeId(2), NodeId(3)], &[]);
+        assert!(
+            !bookings.book(&config, &by, ballot(1, 0), &[NodeId(1), NodeId(2)], &[]),
+            "a caller that read no fence books nothing"
+        );
+        bookings.read(ballot(2, 1));
+        // A forged fence names a configuration that never comes.
+        assert!(!bookings.book(&config, &by, ballot(u64::MAX, 0), &[NodeId(1)], &[]));
+        assert!(bookings.book(&config, &by, ballot(1, 0), &[NodeId(1), NodeId(2)], &[]));
+        assert!(bookings.book(&config, &by, ballot(1, 0), &[NodeId(1), NodeId(3)], &[]));
+        assert!(bookings.book(&config, &by, ballot(2, 1), &[NodeId(2), NodeId(3)], &[]));
         bookings.end_below(&config, &by, ballot(2, 1));
         let left: Vec<_> = bookings.booked.iter().cloned().collect();
         assert_eq!(left, vec![(ballot(2, 1), vec![NodeId(2), NodeId(3)])]);
@@ -480,6 +786,41 @@ mod tests {
         // An end of a booking that does not stand changes nothing.
         bookings.end(&config, &by, ballot(2, 1), &[NodeId(2), NodeId(3)]);
         assert!(bookings.booked.is_empty());
+    }
+
+    #[test]
+    fn a_handover_booking_names_only_a_set_that_the_caller_read() {
+        let nodes = [1, 2, 3].map(|n| (NodeId(n), Address(format!("node-{n}"))));
+        let matchmakers = [0, 1, 2, 3].map(|m| (MatchmakerId(m), Address(format!("mm-{m}"))));
+        let config = JournalConfig::new(JournalId(1), nodes, matchmakers);
+        let by = Address("handle".to_owned());
+        let host = |a: &Address| a.0.clone();
+        let target = [1, 2, 3].map(MatchmakerId);
+        let mut bookings = HandOverBookings::default();
+        assert!(
+            !bookings.book(&config, &by, MatchmakerGeneration(0), &target, &host),
+            "a caller that read no set books nothing"
+        );
+        bookings.end_below(&config, &by, MatchmakerGeneration(2));
+        // A forged generation names a set that never comes: a booking of it
+        // would stand for good and keep its target from every fault.
+        assert!(!bookings.book(&config, &by, MatchmakerGeneration(u64::MAX), &target, &host));
+        assert!(!bookings.book(&config, &by, MatchmakerGeneration(3), &target, &host));
+        assert!(bookings.booked.is_empty());
+        assert!(bookings.book(&config, &by, MatchmakerGeneration(2), &target, &host));
+        // A set below the read was handed over already: its decree adopts
+        // the vote that chose the read, never this target.
+        assert!(!bookings.book(&config, &by, MatchmakerGeneration(1), &target, &host));
+        // A later read ends what it passes, and lets the caller book the
+        // set that it read.
+        bookings.end_below(&config, &by, MatchmakerGeneration(3));
+        assert!(bookings.booked.is_empty());
+        assert!(bookings.book(&config, &by, MatchmakerGeneration(3), &target, &host));
+        // A stale read never moves the latest read back.
+        bookings.end_below(&config, &by, MatchmakerGeneration(1));
+        assert!(bookings.book(&config, &by, MatchmakerGeneration(3), &target, &host));
+        let left: Vec<_> = bookings.booked.iter().cloned().collect();
+        assert_eq!(left, vec![(MatchmakerGeneration(3), target.to_vec())]);
     }
 
     #[test]

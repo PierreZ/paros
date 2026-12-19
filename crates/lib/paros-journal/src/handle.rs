@@ -143,6 +143,9 @@ struct Inner<N, C> {
     /// The moves that this handle and its clones booked and whose shards
     /// still stand ([`shard::Bookings`]).
     booked: Mutex<shard::Bookings>,
+    /// The handovers that this handle and its clones booked and whose
+    /// shards still stand ([`shard::HandOverBookings`]).
+    handovers: Mutex<shard::HandOverBookings>,
     /// The requests that wait for their reply, by client and id.
     requests: Mutex<BTreeMap<(ClientId, RequestId), Mailbox<Heard>>>,
     /// The pseudonyms that no request uses now.
@@ -217,6 +220,7 @@ impl<N: Network, C: Clock> Handle<N, C> {
             waiting: Mutex::new(BTreeMap::new()),
             first: Mutex::new(None),
             booked: Mutex::new(shard::Bookings::default()),
+            handovers: Mutex::new(shard::HandOverBookings::default()),
             requests: Mutex::new(BTreeMap::new()),
             idle: Mutex::new(Vec::new()),
             draws: Mutex::new(random.between(0, u64::MAX)),
@@ -437,7 +441,31 @@ impl<N: Network, C: Clock> Handle<N, C> {
     /// [`CallError::Unknown`] when no leader answered in time.
     pub async fn members(&self) -> Result<Members, CallError> {
         match self.ask(ClientCall::Members).await? {
-            ClientAnswer::Members(members) => Ok(members),
+            ClientAnswer::Members(members) => {
+                if moonpool_buggify::shard::is_active() {
+                    // The leader believes this set in force, so it was
+                    // chosen, and its owner declared the pool for it
+                    // before any party could learn it: an owner declares
+                    // the chosen set before its first `Chosen` leaves
+                    // (`flush_handover`), and a party learns a set only
+                    // from a `Chosen` or from a party that learned it. So
+                    // every handover of an older set ended or never runs.
+                    let inner = &self.inner;
+                    inner
+                        .handovers
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .end_below(&inner.config, &inner.me, members.matchmakers.generation);
+                    // The fence of the configuration in force: the caller
+                    // may book a call fenced by it.
+                    inner
+                        .booked
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .read(members.since);
+                }
+                Ok(members)
+            }
             answer => Err(CallError::Unexpected(answer)),
         }
     }
@@ -446,8 +474,9 @@ impl<N: Network, C: Clock> Handle<N, C> {
     /// pool that runs on a majority of them, if the configuration in force is still the one bound to `since`
     /// ([`Members::since`]): the fence that the caller read, never a
     /// later one, since a call ends the bookings of this handle below its
-    /// fence ([`crate::shard`]). Returns the ballot at which the move started:
-    /// it is done when [`Handle::members`] reports `members` bound to this
+    /// fence ([`crate::shard`]). Returns the ballot of the move, once a
+    /// matchmaker quorum registered it, so the move takes effect: it is
+    /// done when [`Handle::members`] reports `members` bound to this
     /// ballot or a later one, and no move. The ballot can be later: a
     /// leader that the move removes resigns once the move ran, and a node
     /// of the new configuration leads at a new ballot.
@@ -463,7 +492,9 @@ impl<N: Network, C: Clock> Handle<N, C> {
     /// # Errors
     ///
     /// [`CallError::ChangeRefused`], or [`CallError::Unknown`] when no
-    /// answer came in time: the move may start later, or never.
+    /// answer came in time: the move may start later, never, or it may be
+    /// under way or done (its registration took longer than the call, or
+    /// the answer was lost). Read [`Handle::members`] to know.
     pub async fn reconfigure(
         &self,
         since: Ballot,
@@ -485,11 +516,12 @@ impl<N: Network, C: Clock> Handle<N, C> {
             // The caller saw a configuration bound to `since` in force: a
             // call fenced below it is refused wherever it lands.
             booked.end_below(&inner.config, &inner.me, since);
-            booked.book(&inner.config, &inner.me, since, &members, &hosts);
-            probe!(
-                reachable,
-                "paros-journal: a caller declares the move it books"
-            );
+            if booked.book(&inner.config, &inner.me, since, &members, &hosts) {
+                probe!(
+                    reachable,
+                    "paros-journal: a caller declares the move it books"
+                );
+            }
         }
         let answer = self
             .ask(ClientCall::Reconfigure {
@@ -590,12 +622,33 @@ impl<N: Network, C: Clock> Handle<N, C> {
         if !inside(&matchmakers, &self.inner.config.matchmakers) {
             return Err(CallError::ChangeRefused(ChangeRefusal::UnknownMember));
         }
+        let inner = &self.inner;
+        if moonpool_buggify::shard::is_active() {
+            // The pool keeps as many clean copies as the target from the
+            // moment the caller books it: the owner declares the pool for
+            // the target only once its decree chose it, and a member of the
+            // target lost in between needs a spare ([`crate::shard`]). The
+            // booking runs before the first await of the call, so no fault
+            // lands between the caller's own check of the target and it.
+            let host = |a: &Address| inner.network.host(a);
+            let booked = inner
+                .handovers
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .book(&inner.config, &inner.me, generation, &matchmakers, &host);
+            if booked {
+                probe!(
+                    reachable,
+                    "paros-journal: a caller declares the handover it books"
+                );
+            }
+        }
         let call = ClientCall::HandOver {
             generation,
             matchmakers,
         };
-        for address in self.inner.config.controllers.values() {
-            match self.inner.ask_address(address, call.clone()).await {
+        for address in inner.config.controllers.values() {
+            match inner.ask_address(address, call.clone()).await {
                 Ok(ClientAnswer::HandingOver(generation)) => return Ok(generation),
                 Ok(ClientAnswer::ChangeRefused(refusal)) => {
                     return Err(CallError::ChangeRefused(refusal));

@@ -203,8 +203,24 @@ struct Controller<'a, N> {
     /// last set: a newer set starts again at the configured stall.
     patience_generation: Option<MatchmakerGeneration>,
     /// The chosen set that this controller last declared to a simulation,
-    /// and the members it named.
-    declared: Option<(MatchmakerGeneration, Vec<MatchmakerId>)>,
+    /// the members it named, and whether it declared the set before it too.
+    declared: Option<(MatchmakerGeneration, Vec<MatchmakerId>, bool)>,
+    /// The handover whose target this run booked and whose shard still
+    /// stands: the generation it replaces and its target
+    /// ([`shard::matchmaker_owner_booking`]).
+    target_booked: Option<(MatchmakerGeneration, BTreeSet<MatchmakerId>)>,
+    /// The beats since this run last drove a handover or published a set
+    /// it met: only a feedback younger than that tells that a set never
+    /// stopped after this run's handover.
+    idle_beats: u64,
+    /// The chosen set whose pool this run declared last, and its size.
+    pool_declared: Option<(MatchmakerGeneration, usize)>,
+    /// The generation below which this run ended the target bookings of
+    /// every controller: a majority of a later set serves it.
+    bookings_passed: MatchmakerGeneration,
+    /// The set that serves for which this run last ended its own target
+    /// booking while it drove no handover.
+    own_ended: Option<MatchmakerGeneration>,
     /// The operator calls that this run answered, newest last, at most
     /// [`TAKEN_CALLS`]: the network may repeat a packet, and a repeated
     /// handover call must not get a second answer (a refusal that reaches
@@ -253,6 +269,11 @@ impl<'a, N: Network> Controller<'a, N> {
             patience: config.tunables.handover_stall_ticks,
             patience_generation: None,
             declared: None,
+            target_booked: None,
+            idle_beats: 0,
+            pool_declared: None,
+            bookings_passed: MatchmakerGeneration(0),
+            own_ended: None,
             taken: VecDeque::new(),
         }
     }
@@ -349,6 +370,7 @@ impl<'a, N: Network> Controller<'a, N> {
     /// of the rules, if any.
     async fn beat(&mut self, random: &impl Random) {
         self.view.tick();
+        self.end_passed_bookings();
         self.beat_handover(random).await;
         self.asked += 1;
         let ask = Packet::AskFeedback {
@@ -595,12 +617,18 @@ impl<'a, N: Network> Controller<'a, N> {
     fn book(&mut self, since: Ballot, members: &[NodeId]) {
         if moonpool_buggify::shard::is_active() {
             let hosts = shard::hosts(self.config, members, &|a: &Address| self.network.host(a));
-            self.bookings
-                .book(self.config, &self.me, since, members, &hosts);
-            probe!(
-                reachable,
-                "paros-journal: controller: declares the move it orders"
-            );
+            // The controller books a fence that its own view showed in
+            // force: the evidence that a handle reads from a leader.
+            self.bookings.read(since);
+            if self
+                .bookings
+                .book(self.config, &self.me, since, members, &hosts)
+            {
+                probe!(
+                    reachable,
+                    "paros-journal: controller: declares the move it orders"
+                );
+            }
         }
     }
 

@@ -788,8 +788,9 @@ registration, a freeze and a bootstrap wait until the activation is durable (`Pe
 `Crash` keeps a party that knows the set in force on disk while a member does not serve it
 (`Recorded`): when the frozen majority of the set before stops for good and the owner reboots
 before any `Chosen`, nothing can tell the chosen bootstrap from another one. That is a duty of
-the fault engine of #1770 (journal-sim matchmaker faults); the simulations stop no matchmaker
-for good today. An
+the fault engine, which journal-sim meets (#1770 (journal-sim matchmaker faults)): the owner
+declares the old set with the new one (a move of the matchmaker shard) until a majority of the
+new set serves it, so the old set keeps a majority while only its votes know the choice. An
 operator hands the set over too, to any set of the same size, and one registration completes
 at a serving majority.
 

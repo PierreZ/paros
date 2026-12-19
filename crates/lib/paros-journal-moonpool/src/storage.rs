@@ -61,9 +61,14 @@
 //! `JournalConfig` (`paros_journal::shard`): moonpool-journal then declares
 //! each put as one record of that shard, its slot the identifier
 //! (`moonpool_buggify::record!`), so a simulation may damage one slot of one
-//! node, and the same slot on no majority. The matchmaker store names no
-//! shard: a simulation gives no storage fault to the matchmakers. Every
-//! provider but a simulator ignores it.
+//! node, and the same slot on no majority. The matchmaker store declares
+//! no record: it is one whole copy of every shard of the matchmakers of
+//! its journal (the set, the pool, the bookings of a handover:
+//! `paros_journal::shard`), and claims its meta file for that family
+//! (`JournalConfig::families`). A damage of any of its bytes costs every
+//! copy, and a wiped matchmaker holds no copy until its store is created
+//! again, which never happens under its id. Every provider but a simulator
+//! ignores both.
 //!
 //! **Scrub.** Every [`SCRUB_EVERY`] beats of its node
 //! (`paros_journal::ports::Storage::scrub`), the node store scrubs about

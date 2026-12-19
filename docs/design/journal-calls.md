@@ -113,8 +113,9 @@ ballot `since`, its nodes, the pool, the matchmaker set that it believes in forc
 a move is not done). The leader does not run a handover, so it cannot say whether one runs. `Unknown` means that no leader answered in time.
 
 **`reconfigure(since, members)`** moves the journal onto `members`, nodes of the pool, if the
-configuration in force is still the one bound to `since`. It returns the ballot of the move.
-The move is done when `members()` reports `members` bound to that ballot or a later one, and
+configuration in force is still the one bound to `since`. It returns the ballot of the move
+once a matchmaker quorum registered it: a leader that a later leader deposed never answers,
+since its move cannot take effect. The move is done when `members()` reports `members` bound to that ballot or a later one, and
 `moving` is false. The journal serves no write until it leads again on the new configuration.
 A set of one or two nodes survives no failure, so a replicated journal moves only onto three
 nodes or more; a single journal, chosen by a first configuration of one node, keeps that node.
@@ -137,7 +138,8 @@ writes during a handover. Both calls are refused with a `ChangeRefusal`; nothing
 | `HandingOver` | handover | The controller runs a handover. One runs at a time in each controller. |
 | `Replication` | move | A replicated journal never moves to fewer than three nodes, and a single journal (`Replication::Single`, a first configuration of one node) never moves. Every node gives the same answer. |
 
-`Unknown` means that the move or the handover may start later, or never: read `members()`.
+`Unknown` means that the move or the handover may start later, never, or that it is under way
+or done: read `members()`.
 
 **`retire(node)`** asks `node` itself to stop for good. It retires once no configuration in
 force names it, it heard a garbage-collection floor above every configuration that named it,

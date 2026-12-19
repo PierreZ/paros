@@ -20,18 +20,24 @@
 //!
 //! The owner alone declares the matchmaker shard to a simulation, when the
 //! decree chose a set: the members of the new set that hold its bootstrap,
-//! then every member once each one serves it.
+//! with the old set until a majority of the new set serves it, then every
+//! member once each one serves it; and the matchmaker pool, as large as
+//! the new set.
 //!
 //! [`Order::RunHandover`]: paros_controller::Order::RunHandover
 //! [`ClientCall::HandOver`]: crate::wire::ClientCall::HandOver
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use moonpool_buggify::hint;
+use paros_consensus::contract::feedback::MatchmakerFeedback;
 use paros_consensus::matchmaker::{
     MatchmakerPhase, ReconfigureOutcome, ReconfigurePurpose, ReconfigureReply, ReconfigureRequest,
     ReconfigurerPhase, ReconfigurerStep, StartRefusal, ToMatchmaker,
 };
 use paros_consensus::membership::{MatchmakerGeneration, MatchmakerId, MatchmakerSet};
 use paros_controller::matchmakers_in_force;
+use paros_controller::view::Aged;
 
 use super::Controller;
 use crate::config::Address;
@@ -275,7 +281,7 @@ impl<N: Network> Controller<'_, N> {
         self.answer_handover(&step).await;
         if let ReconfigurerStep::Done { successor } = &step {
             // Every member serves the set now: each one holds a whole copy.
-            self.declare(successor, successor.members());
+            let _ = self.declare(successor, successor.members(), None);
             hint!("paros-journal: a handover is done").await;
         }
         if let ReconfigurerStep::Superseded { successor } = &step {
@@ -286,11 +292,16 @@ impl<N: Network> Controller<'_, N> {
             // ever, and no member of it serves to publish it (item M3).
             // The owner that meets the chosen set tells each member, and
             // tells them again on its beats until each one serves it: the
-            // `Chosen` requests can be lost too.
+            // `Chosen` requests can be lost too. The pool keeps the spares
+            // of the set, and the owner books its members, before any
+            // member learns it from this owner: this owner does not know
+            // which members hold the bootstrap.
+            self.superseded = Some(successor.clone());
+            let _ = self.declare(successor, &[], None);
+            self.book_target();
             for member in successor.members() {
                 self.publish_to_matchmaker(successor, *member).await;
             }
-            self.superseded = Some(successor.clone());
         }
         self.flush_handover().await;
     }
@@ -407,6 +418,7 @@ impl<N: Network> Controller<'_, N> {
         let requests = ready.requests().to_vec();
         ready.advance();
         self.declare_matchmakers();
+        self.book_target();
         for (to, request) in requests {
             if let Some(address) = self.config.matchmakers.get(&to) {
                 let packet = Packet::ToMatchmaker(ToMatchmaker::Reconfigure(request));
@@ -415,62 +427,310 @@ impl<N: Network> Controller<'_, N> {
         }
     }
 
+    /// Declares to a simulation the target of the handover that this run
+    /// drives, before a request of it leaves: every member keeps its store
+    /// from the first request on. A member that took the bootstrap and lost
+    /// its store before the owner declared the chosen set with its holders
+    /// would leave a chosen set with too few holders to serve it, and no
+    /// later owner can bootstrap a member again (#1841 (a later owner
+    /// cannot bootstrap a chosen set again)).
+    ///
+    /// The booking of one generation keeps every target that this run
+    /// booked for it, and the chosen set when this run publishes it with
+    /// no holders known (its decree adopted the vote of another owner, or
+    /// a member named it): it never shrinks while the run lives. It ends
+    /// when this run declares the chosen set with the members that hold
+    /// its bootstrap, or once a majority of a later set serves
+    /// ([`Self::end_passed_bookings`]).
+    fn book_target(&mut self) {
+        if !moonpool_buggify::shard::is_active() {
+            return;
+        }
+        let (generation, members, holders_declared) = match self.handover.phase() {
+            ReconfigurerPhase::Stopping { old, target, .. } => {
+                (old.generation, target.clone(), false)
+            }
+            ReconfigurerPhase::Bootstrapping { old, bootstrap, .. }
+            | ReconfigurerPhase::Deciding { old, bootstrap, .. } => {
+                (old.generation, bootstrap.set.members().to_vec(), false)
+            }
+            ReconfigurerPhase::Publishing {
+                old,
+                successor,
+                bootstrap,
+                ..
+            } => {
+                let declared = bootstrap.is_some()
+                    && self
+                        .declared
+                        .as_ref()
+                        .is_some_and(|(declared, holders, _)| {
+                            *declared == successor.generation && !holders.is_empty()
+                        });
+                (old.generation, successor.members().to_vec(), declared)
+            }
+            ReconfigurerPhase::Idle => match &self.superseded {
+                Some(successor) => (
+                    MatchmakerGeneration(successor.generation.0.saturating_sub(1)),
+                    successor.members().to_vec(),
+                    false,
+                ),
+                None => return,
+            },
+        };
+        if holders_declared {
+            if self
+                .target_booked
+                .as_ref()
+                .is_some_and(|(booked, _)| *booked == generation)
+            {
+                self.target_booked = None;
+                shard::end_matchmaker_owner_booking(self.config, &self.me, generation);
+            }
+            return;
+        }
+        let mut target: BTreeSet<MatchmakerId> = match self.target_booked.take() {
+            Some((booked, target)) if booked == generation => target,
+            Some((booked, _)) => {
+                // A booking of an earlier generation: a later set was
+                // chosen, so its handover ended or never chooses.
+                shard::end_matchmaker_owner_booking(self.config, &self.me, booked);
+                BTreeSet::new()
+            }
+            None => BTreeSet::new(),
+        };
+        let before = target.len();
+        target.extend(members);
+        if target.len() != before {
+            let host = |address: &Address| self.network.host(address);
+            let members: Vec<MatchmakerId> = target.iter().copied().collect();
+            shard::book_matchmaker_target(self.config, &self.me, generation, &members, &host);
+            self.own_ended = None;
+            probe!(
+                reachable,
+                "paros-journal: handover: the owner books its target"
+            );
+        }
+        self.target_booked = Some((generation, target));
+    }
+
+    /// Ends the target bookings of every controller of a handover that
+    /// replaced a set below the latest set that a quorum of its members
+    /// serves, once every member of that set serves it: each such handover
+    /// chose a set that serves, or never chooses (its old set was
+    /// replaced). It first declares that whole set in its shard, and ends
+    /// the set shards below it. The booking of this controller for the set
+    /// that serves ends too when this run drives no handover and a quorum
+    /// of the set reports it serves and never stopped in a feedback that
+    /// came after the run went idle: a stop is for good, so no stop of it
+    /// closed, and no decree of an earlier run of this controller ever
+    /// voted on its target. The booking of another controller for the set
+    /// that serves stands: its handover may run.
+    pub(super) fn end_passed_bookings(&mut self) {
+        if !moonpool_buggify::shard::is_active() {
+            return;
+        }
+        let idle = !self.handover.is_busy() && self.superseded.is_none();
+        self.idle_beats = if idle {
+            self.idle_beats.saturating_add(1)
+        } else {
+            0
+        };
+        let matchmakers = self.view.matchmakers();
+        let Some(set_in_force) = matchmakers
+            .values()
+            .map(|aged| &aged.feedback.set)
+            .filter(|set| set.has_quorum(&serving_members(matchmakers, set, None)))
+            .max_by_key(|set| set.generation)
+            .cloned()
+        else {
+            return;
+        };
+        let in_force = set_in_force.generation;
+        if in_force < self.bookings_passed {
+            // An old view: this controller saw a later set in force.
+            return;
+        }
+        // The bookings below the set in force end only once every member
+        // of it reports that it serves: then each one holds a whole copy,
+        // and this controller first declares the whole set in its shard. A
+        // controller cannot tell which of the members that do not report
+        // hold a copy, and a shard that names fewer members than the last
+        // declaration keeps less: until every member serves, the bookings
+        // stand and keep more than needed. The owner that chose the set
+        // declares its holders only once it knows them, and a decree that
+        // adopted the vote of another owner knows none until it is done.
+        // A declaration that `declare` declines (a later set in the view)
+        // keeps the bookings: nothing else may keep the set in force.
+        let members: Vec<MatchmakerId> = set_in_force.members().to_vec();
+        let whole = serving_members(matchmakers, &set_in_force, None).len() == members.len()
+            && self.declare(&set_in_force, &members, None);
+        let matchmakers = self.view.matchmakers();
+        let serving = |set: &MatchmakerSet, fresh: Option<u64>| {
+            set.has_quorum(&serving_members(matchmakers, set, fresh))
+        };
+        if let Some((generation, _)) = &self.target_booked {
+            let generation = *generation;
+            let fresh_in_force = idle
+                && generation == in_force
+                && matchmakers
+                    .values()
+                    .map(|aged| &aged.feedback.set)
+                    .any(|set| set.generation == in_force && serving(set, Some(self.idle_beats)));
+            if (whole && generation < in_force) || fresh_in_force {
+                self.target_booked = None;
+                shard::end_matchmaker_owner_booking(self.config, &self.me, generation);
+            }
+        } else if idle && self.own_ended != Some(in_force) {
+            // A booking of an earlier run of this controller for the set
+            // in force, once a fresh majority shows that it never stopped.
+            let fresh = matchmakers
+                .values()
+                .map(|aged| &aged.feedback.set)
+                .any(|set| set.generation == in_force && serving(set, Some(self.idle_beats)));
+            if fresh {
+                shard::end_matchmaker_owner_booking(self.config, &self.me, in_force);
+                self.own_ended = Some(in_force);
+            }
+        }
+        if !whole {
+            return;
+        }
+        let mut generation = self.bookings_passed;
+        while generation < in_force {
+            for controller in self.config.controllers.values() {
+                shard::end_matchmaker_owner_booking(self.config, controller, generation);
+            }
+            shard::end_matchmakers(self.config, generation);
+            generation = MatchmakerGeneration(generation.0 + 1);
+        }
+        self.bookings_passed = self.bookings_passed.max(in_force);
+    }
+
     /// Declares to a simulation the matchmaker set that the running
     /// handover chose ([`crate::shard`]) while it publishes it: the members
     /// that hold its bootstrap or already serve it (only they hold a whole
-    /// copy). [`Self::take_handover_reply`] declares every member once the
-    /// handover is done. Only the owner declares the matchmaker shard, and
-    /// only a chosen set: a set is chosen once, so two owners declare the
-    /// same one.
+    /// copy). Until a quorum of the new set serves it, the old set keeps a
+    /// quorum too: the owner keeps nothing on disk, and before a member
+    /// serves the new set only the votes of the decree in the old set tell
+    /// which set was chosen, so an owner that stops then leaves the next
+    /// owner the old set to learn it from (the durable knower of
+    /// `specs/tla/handover-heal/`). [`Self::take_handover_reply`] declares
+    /// every member once the handover is done. A controller declares only a
+    /// chosen set, in the shard of its generation: a set is chosen once, so
+    /// two controllers declare the same one.
     fn declare_matchmakers(&mut self) {
-        let (successor, holders) = match self.handover.phase() {
+        let (old, successor, holders, known) = match self.handover.phase() {
             ReconfigurerPhase::Publishing {
+                old,
                 successor,
                 boot_acks,
                 new_acks,
                 ..
             } => (
+                old.clone(),
                 successor.clone(),
                 boot_acks.union(new_acks).copied().collect::<Vec<_>>(),
+                successor.has_quorum(new_acks),
             ),
             _ => return,
         };
-        self.declare(&successor, &holders);
+        if known {
+            probe!(
+                reachable,
+                "paros-journal: handover: the owner releases the old set"
+            );
+        }
+        let _ = self.declare(&successor, &holders, (!known).then_some(&old));
     }
 
     /// Declares `holders`, members of the chosen set `successor`, as the
-    /// holders of the matchmaker shard, when it changed since the last
-    /// declaration of this controller. A controller whose view shows a
-    /// later generation than `successor` declares nothing: its answer came
-    /// late.
-    fn declare(&mut self, successor: &MatchmakerSet, holders: &[MatchmakerId]) {
+    /// holders of the shard of `successor`, with the set `before` it while
+    /// no quorum of `successor` serves it, when it changed since the last
+    /// declaration of this controller. Without `before`, it ends the shard
+    /// of the set below. It declares the matchmaker pool first, also with
+    /// no holder: as many clean copies as `successor` has members, so a
+    /// lost member of it has a spare. A controller whose view shows a later
+    /// generation than `successor` declares nothing: its answer came late.
+    /// Nor does a controller that saw a set above `successor` whole, or a
+    /// move to a set that it saw whole. Returns whether the shard of
+    /// `successor` holds this declaration.
+    fn declare(
+        &mut self,
+        successor: &MatchmakerSet,
+        holders: &[MatchmakerId],
+        before: Option<&MatchmakerSet>,
+    ) -> bool {
         if !moonpool_buggify::shard::is_active() {
-            return;
+            return false;
         }
         let later = self
             .view
             .matchmakers()
             .values()
             .any(|aged| aged.feedback.set.generation > successor.generation);
-        if later {
-            return;
+        // A set below one that this controller saw whole, or a move of a
+        // set that it saw whole: a late packet took its view back.
+        let passed = successor.generation < self.bookings_passed
+            || (before.is_some() && successor.generation <= self.bookings_passed);
+        if later || passed {
+            return false;
         }
-        let declared = (successor.generation, holders.to_vec());
+        let declared = (successor.generation, holders.to_vec(), before.is_some());
         if self.declared.as_ref() == Some(&declared) {
-            return;
+            return true;
         }
         let host = |address: &Address| self.network.host(address);
+        // The pool needs no holder: a chosen set needs its spares from the
+        // moment any party can learn it, also when its bootstrap holders
+        // are not known to this controller yet (its decree adopted the
+        // proposal of another owner).
+        let pool = (successor.generation, successor.members().len());
+        if self.pool_declared != Some(pool) {
+            shard::declare_matchmaker_pool(self.config, pool.1, &host);
+            self.pool_declared = Some(pool);
+        }
         let hosts = shard::matchmaker_hosts(self.config, holders, &host);
         if hosts.is_empty() {
-            return;
+            return false;
         }
-        shard::declare_matchmakers(self.config, &hosts);
+        if let Some(before) = before {
+            let old = shard::matchmaker_hosts(self.config, before.members(), &host);
+            shard::declare_move(self.config, before, successor, &old, &hosts);
+        } else {
+            shard::declare_matchmakers(self.config, successor, &hosts);
+            if let Some(below) = successor.generation.0.checked_sub(1) {
+                shard::end_matchmakers(self.config, MatchmakerGeneration(below));
+            }
+        }
         probe!(
             reachable,
             "paros-journal: handover: the owner declares a chosen set"
         );
         self.declared = Some(declared);
+        true
     }
+}
+
+/// The members of `set` that report they serve it and never stopped, in a
+/// feedback younger than `fresh` beats when it is given.
+fn serving_members(
+    matchmakers: &BTreeMap<MatchmakerId, Aged<MatchmakerFeedback>>,
+    set: &MatchmakerSet,
+    fresh: Option<u64>,
+) -> BTreeSet<MatchmakerId> {
+    set.members()
+        .iter()
+        .copied()
+        .filter(|member| {
+            matchmakers.get(member).is_some_and(|aged| {
+                aged.feedback.active
+                    && !aged.feedback.stopped
+                    && aged.feedback.set.generation == set.generation
+                    && fresh.is_none_or(|beats| aged.age < beats)
+            })
+        })
+        .collect()
 }
 
 /// Marks each step of a matchmaker handover that a reply moves (MMP §5):

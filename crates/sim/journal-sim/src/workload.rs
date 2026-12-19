@@ -910,8 +910,10 @@ pub fn controller_restarts_on(level: Level) -> bool {
 ///   compare-and-set), so a repeated handover is refused;
 /// - it never names a node whose store refused on damage
 ///   ([`Event::Damaged`]): an operator knows that such a machine is broken,
-///   and the journal controller replaces it. A matchmaker store takes no
-///   storage fault, so it never refuses on damage.
+///   and the journal controller replaces it. The same holds for a
+///   matchmaker that lost its store ([`Event::MatchmakerLost`]), and a
+///   handover never names a matchmaker whose store a fault took, also
+///   before the store reads the damage ([`System::may_hand_over`]).
 struct Operator<'a> {
     ctx: &'a SimContext,
     registry: &'a Registry,
@@ -1213,6 +1215,12 @@ impl Operator<'_> {
             ChangeEdge::Unchanged => {
                 // Bound to the tag it read: if the configuration moved
                 // since, the move is refused and names no node that left.
+                // A member that left (lost its disk, retired: not in
+                // `free`) is never named, so a configuration with one is
+                // not sent.
+                if read.members.iter().any(|id| !free.contains(id)) {
+                    return;
+                }
                 self.refused_move(read.since, read.members.to_vec()).await;
             }
             ChangeEdge::OutsidePool => {
@@ -1270,13 +1278,14 @@ impl Operator<'_> {
     /// a set of an odd or even size.
     async fn odd_hand_over(&mut self, case: u8, read: &Read<'_>) {
         let pool = read.matchmaker_pool;
+        let free = self.free_matchmakers(pool);
         let (generation, matchmakers) = match case {
             0 if read.generation == 0 => return,
-            0 => (read.generation - 1, self.draw(pool, &[3])),
-            1 => (u64::MAX, self.draw(pool, &[3])),
+            0 => (read.generation - 1, self.draw(&free, &[3])),
+            1 => (u64::MAX, self.draw(&free, &[3])),
             2 => (read.generation, read.matchmakers.to_vec()),
             3 => {
-                let mut set = self.draw(pool, &[2]);
+                let mut set = self.draw(&free, &[2]);
                 set.push(TaskId(pool.iter().map(|id| id.0).max().unwrap_or(0) + 1));
                 (read.generation, set)
             }
@@ -1284,30 +1293,68 @@ impl Operator<'_> {
             6 => {
                 // A handover, then at once a second one: the first
                 // one runs, as the operator knows from its answer.
-                let first = Change::HandOver {
-                    generation: read.generation,
-                    matchmakers: self.draw(pool, &[3, 5]),
-                };
-                if !matches!(self.send(first).await, ChangeAnswer::HandingOver(_)) {
+                let first = self.draw(&free, &[3, 5]);
+                if !matches!(
+                    self.send_hand_over(read.generation, first).await,
+                    Some(ChangeAnswer::HandingOver(_))
+                ) {
                     return;
                 }
-                (read.generation, self.draw(pool, &[3, 5]))
+                (read.generation, self.draw(&free, &[3, 5]))
             }
             5 => {
-                let mut set = self.draw(pool, &[2, 3]);
+                let mut set = self.draw(&free, &[2, 3]);
                 if let Some(&id) = set.first() {
                     set.push(id);
                 }
                 (read.generation, set)
             }
-            7 => (read.generation, self.draw(pool, &[1])),
-            _ => (read.generation, self.draw(pool, &[2, 4])),
+            7 => (read.generation, self.draw(&free, &[1])),
+            _ => (read.generation, self.draw(&free, &[2, 4])),
         };
-        self.send(Change::HandOver {
-            generation,
-            matchmakers,
-        })
-        .await;
+        self.send_hand_over(generation, matchmakers).await;
+    }
+
+    /// Sends a handover of the set of `generation` to `matchmakers`, if the
+    /// system lets the operator name them ([`System::may_hand_over`]: no
+    /// lost matchmaker). The answer, or `None` when it sent nothing.
+    async fn send_hand_over(
+        &mut self,
+        generation: u64,
+        matchmakers: Vec<TaskId>,
+    ) -> Option<ChangeAnswer> {
+        if !self.system.may_hand_over(self.ctx, &matchmakers) {
+            assert_sometimes!(true, "journal-sim: the operator names no lost matchmaker");
+            return None;
+        }
+        Some(
+            self.send(Change::HandOver {
+                generation,
+                matchmakers,
+            })
+            .await,
+        )
+    }
+
+    /// The matchmakers of `pool` that a handover may name: every one that
+    /// did not lose its store ([`Event::MatchmakerLost`]). An operator
+    /// knows that such a machine lost its disk.
+    fn free_matchmakers(&self, pool: &[TaskId]) -> Vec<TaskId> {
+        let lost: BTreeSet<TaskId> = self
+            .registry
+            .since(0)
+            .iter()
+            .filter_map(|event| match event.event {
+                Event::MatchmakerLost { matchmaker } => {
+                    u16::try_from(matchmaker.0).ok().map(TaskId)
+                }
+                _ => None,
+            })
+            .collect();
+        pool.iter()
+            .filter(|id| !lost.contains(id))
+            .copied()
+            .collect()
     }
 
     /// Sends a move that the journal must refuse (a stale or forged tag,
@@ -1380,18 +1427,15 @@ impl Operator<'_> {
     }
 
     /// Hands the matchmaker set of `generation` over to 3 or 5 matchmakers
-    /// drawn from the matchmaker pool.
+    /// drawn from the matchmaker pool, none of them lost.
     async fn hand_over(&mut self, generation: u64, matchmakers: &[TaskId], pool: &[TaskId]) {
-        let chosen = self.draw(pool, &[3, 5]);
+        let free = self.free_matchmakers(pool);
+        let chosen = self.draw(&free, &[3, 5]);
         if chosen.is_empty() || chosen == matchmakers {
             return;
         }
         assert_sometimes!(true, "journal-sim: the operator hands the matchmakers over");
-        self.send(Change::HandOver {
-            generation,
-            matchmakers: chosen,
-        })
-        .await;
+        self.send_hand_over(generation, chosen).await;
     }
 
     /// The nodes that a matchmaker reported it holds retired, in any

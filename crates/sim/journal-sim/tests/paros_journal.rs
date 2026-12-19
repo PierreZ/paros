@@ -307,9 +307,9 @@ fn the_journal_is_green_when_the_disk_fails() {
 /// and whose ballot survived is a faulty record of the core (CTRL): the
 /// node reports it at its boot, and a leader heals it from its peers. Any
 /// other damage loses the state of the task: a node never runs again under
-/// its id and the controller replaces it with a spare. A matchmaker store
-/// takes no storage fault (#1770 (matchmaker faults in journal-sim)). Every judge stays green,
-/// and the journal heals.
+/// its id and the controller replaces it with a spare; a matchmaker too,
+/// and its owner replaces it with a spare matchmaker. Every judge stays
+/// green, and the journal heals.
 #[test]
 fn the_journal_survives_rot() {
     let report = green_at(Level::Rot);

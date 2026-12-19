@@ -45,10 +45,10 @@ const MARK: &[u8] = b"paros-journal matchmaker";
 /// below a raised watermark carries the round of that watermark.
 ///
 /// A store with no journal (never formatted, or a wiped disk) does not
-/// load: the task stops. The core would boot such a bootstrap member
-/// inactive (`MatchmakerHardState::formatted`), but a store needs its
-/// journal to persist what an inactive matchmaker learns later. Stage 1
-/// never wipes the disk of a matchmaker, so this case does not arise yet.
+/// load: the task stops, and its matchmaker never serves under its id
+/// again (#1766 (matchmaker failure: one owner), rule 1). Only
+/// [`MatchmakerStore::format`] writes the identity mark, once, when the
+/// program creates the task.
 pub struct MatchmakerStore<P: LocalStorageProvider> {
     provider: P,
     dir: String,
@@ -284,7 +284,8 @@ impl<P: LocalStorageProvider> Storage for MatchmakerStore<P> {
             }
         }
     }
-    /// A matchmaker store takes no storage fault and checks nothing.
+    /// A matchmaker store checks nothing while it runs: any damage loses
+    /// the whole store, and the next load refuses on it.
     fn scrub(&mut self) -> impl Future<Output = io::Result<()>> {
         std::future::ready(Ok(()))
     }

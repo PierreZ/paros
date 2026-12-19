@@ -3,13 +3,12 @@
 //!
 //! Each seed draws the tasks of the journal: `2F + 1` nodes of the first
 //! configuration, zero to three spare nodes, `2M + 1` matchmakers of the
-//! first set and zero to two spare matchmakers, with `F` and `M` in
-//! `1..=2`, and one or two journal controllers. Each kind runs in a
-//! group of processes of its own ([`Tasks::groups`]): the nodes, which
-//! the fault engine of moonpool judges on what the journal declares; the
-//! matchmakers, which only reboot (#1770 (matchmaker faults in
-//! journal-sim)); and the controllers, which hold nothing and take any
-//! fault. The runner places the tasks in the processes of their group and
+//! first set and one or two spare matchmakers, with `F` and `M` in
+//! `1..=2`, and two or three journal controllers. Each kind runs in a
+//! group of processes of its own ([`Tasks::groups`]): the nodes and the
+//! matchmakers, which the fault engine of moonpool judges on what the
+//! journal declares; the controllers, which hold nothing and take any
+//! fault; and the batchers and the unbatchers, which hold nothing either. The runner places the tasks in the processes of their group and
 //! starts each one at each boot, with the recording wrappers
 //! around its storage and its network ([`recorded`]). The client of the
 //! workload is a `paros-journal` handle: the four calls, and the changes of
@@ -26,11 +25,12 @@
 //! copy. A node that retired stops; the
 //! runner does not start it again at the next boot of its process.
 //!
-//! **Controllers.** Every seed draws one or two journal controllers
+//! **Controllers.** Every seed draws two or three journal controllers
 //! (`run_controller`), as a journal runs: they replace a silent member,
-//! retire each node that left, and depose a leader that a stranded node
-//! keeps from retiring. A controller is a task of its own, in the group of
-//! the controllers: a crash of its process restarts it with no memory. A
+//! retire each node that left, depose a leader that a stranded node keeps
+//! from retiring, and own the matchmaker set (they run each handover). A
+//! controller is a task of its own, on a machine of its own in the group
+//! of the controllers: a crash of its process restarts it with no memory. A
 //! seed that restarts its controllers
 //! ([`controller_restarts_on`]) also restarts each controller task alone,
 //! until the quiet tail. The system logs each start and each order of a
@@ -38,6 +38,17 @@
 //! that healed the journal came from a controller that restarted after the
 //! last wipe, and
 //! two controllers ordered a move in the same beat.
+//!
+//! **Matchmakers.** A matchmaker takes every fault of its level, as a
+//! node does: a wipe of its process and a damage of its store lose it for
+//! good (it holds no identity mark any more and never serves under its id
+//! again), and the owner of the set replaces it with a spare
+//! (#1766 (matchmaker failure: one owner), rules 1 and 2). The fault
+//! engine judges each fault on what the owner declares: the set in force
+//! keeps a majority, the set before it too until a majority of the new set
+//! serves (the durable knower), and the pool of matchmakers keeps as many
+//! clean copies as the set that the owner chose last, so a lost member
+//! always has a spare (`paros_journal::shard`).
 //!
 //! **Wipes** (step 5 of the plan). A seed that wipes disks ([`wipes_on`])
 //! also draws at least one spare node. moonpool's fault engine decides
@@ -66,6 +77,7 @@
 
 pub mod aimed_rot;
 pub mod disks;
+pub mod owners;
 pub mod planted;
 pub mod record_rot;
 pub mod recorded;
@@ -100,7 +112,6 @@ use paros_journal_moonpool::{JournalRpc, MoonpoolClock, MoonpoolRandom, RpcNetwo
 
 use crate::event::Registry;
 use crate::judge::settle::SILENT_WINDOWS;
-use crate::level::Holds;
 use crate::level::Level;
 use crate::operation::{
     Answer, Block, Change, ChangeAnswer, ConfigTag, LeaderUuid as SimLeader, Operation, Seq, View,
@@ -493,6 +504,8 @@ struct ControllerRecords {
     orders: std::collections::BTreeMap<TaskId, u64>,
     /// Each move ordered, with the start of its run ([`Controllers::moves`]).
     moves: Vec<(Vec<TaskId>, usize)>,
+    /// The steps of each handover that each run sent ([`owners`]).
+    owners: owners::Owners,
 }
 
 impl ControllerLog {
@@ -531,7 +544,8 @@ impl ControllerLog {
 }
 
 /// The network of a controller: it logs each move that the controller
-/// orders (a reconfiguration call to the leader), and forwards everything.
+/// orders (a reconfiguration call to the leader) and each step of a
+/// handover that it sends ([`owners`]), and forwards everything.
 /// Two moves in one beat are the case that the compare-and-set of the
 /// leader settles. The time is the clock of the controller's process, which
 /// drifts from the cut level on: a mark, never a judge, reads it.
@@ -541,6 +555,7 @@ struct Watched<'a, N> {
     /// The place in the stream where this run started.
     started: usize,
     log: ControllerLog,
+    registry: Registry,
     time: SimTimeProvider,
     beat: u64,
 }
@@ -557,6 +572,10 @@ impl<N: paros_journal::ports::Network> paros_journal::ports::Network for Watched
             self.log
                 .order(self.task, self.started, members, now, self.beat);
         }
+        self.log
+            .lock()
+            .owners
+            .send((self.task, self.started), &packet, &self.registry);
         self.inner.send(to, packet).await
     }
 
@@ -594,12 +613,23 @@ async fn controller<N: paros_journal::ports::Network>(
         ..u64::try_from(CONTROLLER_LIFETIME_MAX.as_millis()).unwrap_or(u64::MAX);
     loop {
         let started = registry.len();
-        log.lock().starts.push((task.id, started));
+        {
+            let mut records = log.lock();
+            let before = records
+                .starts
+                .iter()
+                .rev()
+                .find(|(other, _)| *other == task.id)
+                .copied();
+            records.owners.start(before);
+            records.starts.push((task.id, started));
+        }
         let watched = Watched {
             inner: network,
             task: task.id,
             started,
             log: log.clone(),
+            registry: registry.clone(),
             time: ctx.time().clone(),
             beat,
         };
@@ -744,10 +774,9 @@ fn stopped(error: impl std::fmt::Display) -> SimulationError {
 /// The stop of a task whose store failed with `error`: an operating
 /// failure of the disk restarts the process, and a refusal of the store
 /// fails the seed. A node's refusal on evidence of damage never gets here:
-/// the node lost its state ([`damaged`]). A matchmaker store takes no
-/// storage fault, so its refusal here is a finding, as is a refusal while
-/// a store formats (the program's first boot of the task) or on a broken
-/// rule of the store.
+/// the task lost its state ([`damaged`]). A refusal while a store formats
+/// (the program's first boot of the task) or on a broken rule of the store
+/// is a finding.
 fn disk(error: io::Error) -> Stop {
     if storage::refuses(&error) {
         Stop::Broken(stopped(error))
@@ -783,6 +812,34 @@ fn lost_nodes(ctx: &SimContext) -> BTreeSet<TaskId> {
         .collect()
 }
 
+/// The matchmakers lost for good in this run: wiped (also before the wipe
+/// reaches their next boot), blank, with a store that refused on damage,
+/// or whose copy of the matchmaker pool moonpool's fault engine counts as
+/// lost (damage that the store reads only at its next boot). Empty before
+/// the topology is drawn.
+fn lost_matchmakers(ctx: &SimContext) -> BTreeSet<TaskId> {
+    let Some(topology) = Topology::drawn(ctx.state()) else {
+        return BTreeSet::new();
+    };
+    let disks = Disks::of(ctx.state());
+    let damaged = ctx
+        .shards()
+        .lost(&paros_journal::shard::matchmaker_pool(JOURNAL));
+    topology
+        .tasks
+        .iter()
+        .filter(|task| task.role == MATCHMAKER || task.role == SPARE_MATCHMAKER)
+        .filter(|task| {
+            let ip = &topology.processes[task.process];
+            disks.gone(ctx, task.id, ip)
+                || ip
+                    .parse::<std::net::IpAddr>()
+                    .is_ok_and(|ip| damaged.contains(&ip))
+        })
+        .map(|task| task.id)
+        .collect()
+}
+
 /// Does a target of `nodes` keep a majority of nodes outside `lost`? A
 /// repeated node counts once.
 fn majority_kept(lost: &BTreeSet<TaskId>, nodes: &[TaskId]) -> bool {
@@ -791,45 +848,51 @@ fn majority_kept(lost: &BTreeSet<TaskId>, nodes: &[TaskId]) -> bool {
     kept * 2 > nodes.len()
 }
 
-/// Does `task` stay down in this iteration? A retired node and a node whose
-/// store refused on damage never run again under their id; a node whose
-/// disk moonpool wiped ([`Disks::wiped`]) is
-/// recorded once, and its run refuses the blank disk. A wiped matchmaker
-/// breaks the contract of the journal.
+/// Does `task` stay down in this iteration? A retired node and a task
+/// whose store refused on damage never run again under their id; a task
+/// whose disk moonpool wiped ([`Disks::wiped`]) is recorded once, and its
+/// run refuses the blank disk. A matchmaker that lost its store is lost
+/// for good, as a node is: it holds no identity mark, and the owner of the
+/// set replaces it with a spare (#1766 (matchmaker failure: one owner),
+/// rule 1).
 fn stays_down(
     task: &Task,
     ctx: &SimContext,
     disks: &Disks,
     retired: &Retired,
     recorder: &Recorder,
-) -> Result<bool, Stop> {
+) -> bool {
     if retired.lock().contains(&task.id) {
-        return Ok(true);
+        return true;
     }
     let node = task.role == NODE || task.role == SPARE;
-    let lost = disks.wiped(ctx, task.id, ctx.my_ip());
-    if lost && !node {
-        // The group of the matchmakers takes no wipe: a matchmaker that
-        // loses its state is not the crash-recovery machine of Matchmaker
-        // Paxos (MMP §2.1), so such a wipe breaks the contract of the
-        // journal and tests nothing.
-        return Err(Stop::Broken(SimulationError::InvalidState(format!(
-            "moonpool wiped the disk of matchmaker task {}",
-            task.id.0
-        ))));
-    }
-    if lost && disks.wipe(task.id) {
-        recorder.wiped();
-        assert_sometimes!(
-            ctx.shards()
-                .get(&paros_journal::shard::nodes(JOURNAL))
-                .is_some_and(|nodes| nodes.is_moving()),
-            "journal-sim: a wipe is seen during a move"
-        );
+    if disks.wiped(ctx, task.id, ctx.my_ip()) && disks.wipe(task.id) {
+        if node {
+            recorder.wiped();
+            assert_sometimes!(
+                ctx.shards()
+                    .get(&paros_journal::shard::nodes(JOURNAL))
+                    .is_some_and(|nodes| nodes.is_moving()),
+                "journal-sim: a wipe is seen during a move"
+            );
+        } else {
+            recorder.matchmaker_lost();
+            assert_sometimes!(true, "journal-sim: a matchmaker loses its disk");
+            let shards = ctx.shards();
+            let sets = paros_journal::shard::matchmaker_sets(JOURNAL);
+            assert_sometimes!(
+                shards
+                    .names()
+                    .iter()
+                    .filter(|name| name.starts_with(&sets))
+                    .any(|name| shards.get(name).is_some_and(|set| set.is_moving())),
+                "journal-sim: a matchmaker is wiped while a set is published"
+            );
+        }
     }
     // A task whose store refused on damage lost its state: it never runs
-    // again under its id, as a wiped node.
-    Ok(disks.damaged(task.id))
+    // again under its id, as a wiped task.
+    disks.damaged(task.id)
 }
 
 /// How many processes a seed gives the nodes and the spare nodes: three
@@ -838,8 +901,16 @@ fn stays_down(
 const NODE_PROCESSES: std::ops::RangeInclusive<usize> = 4..=8;
 
 /// How many processes a seed gives the matchmakers and the spare
-/// matchmakers: three matchmakers at least, five and two spares at most.
-const MATCHMAKER_PROCESSES: std::ops::RangeInclusive<usize> = 3..=7;
+/// matchmakers: three matchmakers and a spare at least, five and two
+/// spares at most. Each seed has a spare matchmaker (#1766 (matchmaker
+/// failure: one owner), open point 5), so the fault engine can take a
+/// matchmaker and the owner can replace it.
+const MATCHMAKER_PROCESSES: std::ops::RangeInclusive<usize> = 4..=7;
+
+/// How many processes a seed gives the journal controllers, one controller
+/// each: two or three (#1766 (matchmaker failure: one owner), open point
+/// 4), so that the owner of a handover can change.
+const CONTROLLER_PROCESSES: std::ops::RangeInclusive<usize> = 2..=3;
 
 /// The share of the seeds that run a single journal: one node, no copy
 /// elsewhere (`paros_journal::config::Replication::Single`).
@@ -854,16 +925,18 @@ fn most_failures(processes: usize) -> usize {
 
 #[async_trait]
 impl Tasks for ParosJournal {
-    /// Three groups of processes, each on machines of its own: the nodes
+    /// Four groups of processes, each on machines of its own: the nodes
     /// and the spare nodes, which hold the data and declare it (`shard!`
     /// of the leader); the matchmakers and the spare matchmakers, whose set
-    /// the journal controller declares, and which only reboot (#1770
-    /// (matchmaker faults in journal-sim)); and the stateless tasks (the
-    /// journal controllers, the batchers and the unbatchers), which hold
-    /// nothing and take any fault at random. The nodes and the matchmakers
-    /// are spread: each runs on a machine of its own, as a placement of a
-    /// journal puts them, so each copy of a shard is on its own machine.
-    /// The stateless tasks share their machines.
+    /// and pool the journal controller declares; the journal controllers,
+    /// which hold nothing and take any fault at random (#1766 (matchmaker
+    /// failure: one owner), open point 4); and the other stateless tasks
+    /// (the batchers and the unbatchers), which take any fault at random
+    /// too. The nodes, the matchmakers and the controllers are spread: each
+    /// runs on a machine of its own, as a placement of a journal puts them,
+    /// so each copy of a shard is on its own machine, and the loss of one
+    /// machine takes one controller. The batchers and the unbatchers share
+    /// their machines.
     fn groups(&self) -> Vec<Group> {
         vec![
             Group {
@@ -871,7 +944,6 @@ impl Tasks for ParosJournal {
                 roles: &[NODE, SPARE],
                 processes: NODE_PROCESSES,
                 faults: GroupFaults::Dynamic,
-                holds: Holds::Data,
                 spread: true,
             },
             Group {
@@ -879,15 +951,20 @@ impl Tasks for ParosJournal {
                 roles: &[MATCHMAKER, SPARE_MATCHMAKER],
                 processes: MATCHMAKER_PROCESSES,
                 faults: GroupFaults::Dynamic,
-                holds: Holds::Matchmakers,
+                spread: true,
+            },
+            Group {
+                name: "controllers",
+                roles: &[CONTROLLER],
+                processes: CONTROLLER_PROCESSES,
+                faults: GroupFaults::Random,
                 spread: true,
             },
             Group {
                 name: "stateless",
-                roles: &[CONTROLLER, BATCHER, UNBATCHER],
+                roles: &[BATCHER, UNBATCHER],
                 processes: 1..=2,
                 faults: GroupFaults::Random,
-                holds: Holds::Nothing,
                 spread: false,
             },
         ]
@@ -918,13 +995,14 @@ impl Tasks for ParosJournal {
         let matchmaker_processes = Topology::processes_in(ctx, "matchmakers");
         let m = ctx
             .random()
-            .random_range(1..most_failures(matchmaker_processes) + 1);
+            .random_range(1..most_failures(matchmaker_processes - 1) + 1);
         let matchmakers = 2 * m + 1;
         let spare_matchmakers = ctx
             .random()
-            .random_range(0..(matchmaker_processes - matchmakers).min(2) + 1);
-        // Every seed runs its controllers, as a journal does.
-        let controllers = ctx.random().random_range(1..3usize);
+            .random_range(1..(matchmaker_processes - matchmakers).min(2) + 1);
+        // Every seed runs its controllers, as a journal does: one on each
+        // process of their group.
+        let controllers = Topology::processes_in(ctx, "controllers");
         // Swarm: zero to two batchers and zero to two unbatchers.
         let batchers = ctx.random().random_range(0..MOST_BATCHERS + 1);
         let unbatchers = ctx.random().random_range(0..MOST_BATCHERS + 1);
@@ -959,7 +1037,7 @@ impl Tasks for ParosJournal {
         let retired = Retired::of(ctx.state());
         let node = task.role == NODE || task.role == SPARE;
         let matchmaker = task.role == MATCHMAKER || task.role == SPARE_MATCHMAKER;
-        if stays_down(task, ctx, &disks, &retired, &recorder)? {
+        if stays_down(task, ctx, &disks, &retired, &recorder) {
             ctx.shutdown().cancelled().await;
             return Ok(());
         }
@@ -980,13 +1058,22 @@ impl Tasks for ParosJournal {
             let stateless = self.stateless(ctx, &config, task, topology, network, &recorder);
             beside(driver, stateless).await
         } else if matchmaker {
+            let lost = disks.blank(task.id);
             let inner = disks.matchmaker(ctx, task.id);
             let storage = RecordedMatchmakerStorage::new(inner.await.map_err(disk)?, &recorder);
             let network = RecordedNetwork::new(network, recorder.clone(), Arc::new(|| {}));
             // A large future: it lives on the heap.
             let id = matchmaker_id(task.id);
             let matchmaker = Box::pin(run_matchmaker(&config, id, storage, network));
-            beside(driver, matchmaker).await
+            let ran = beside(driver, matchmaker).await;
+            if lost {
+                // A matchmaker must refuse its blank disk, and nothing else:
+                // then it never runs again in this iteration.
+                refused_blank_store(ran.map_err(stopped)?, task)?;
+                ctx.shutdown().cancelled().await;
+                return Ok(());
+            }
+            ran
         } else {
             let id = node_id(task.id);
             let inner = disks
@@ -1052,10 +1139,14 @@ impl Tasks for ParosJournal {
             return Ok(());
         }
         match ran {
-            // A matchmaker store takes no storage fault: its refusal is a
+            // A store that refused on damage lost its task, a node or a
+            // matchmaker alike, at a level that damages disks; at a level
+            // with honest disks, and for any other refusal, it is a
             // finding (`task_stopped`).
-            Err(TaskError::Storage(ref error)) if node && storage::is_damage(error) => {
-                damaged(&disks, task, &recorder);
+            Err(TaskError::Storage(ref error))
+                if storage::is_damage(error) && self.level.damages_disks() =>
+            {
+                damaged(&disks, task, node, &recorder);
                 ctx.shutdown().cancelled().await;
                 Ok(())
             }
@@ -1064,18 +1155,47 @@ impl Tasks for ParosJournal {
     }
 }
 
-/// Records that a store of node `task` refused on evidence of damage: the
-/// node lost its promises and votes, and it never runs again under its id.
-/// moonpool's fault engine placed the damage only where each entry of the
-/// shard of the nodes keeps a majority of clean copies (the stores declare
-/// each entry with `record!`), so the journal heals: the controller
-/// replaces the node with a spare. A damaged store that the engine did not
-/// allow would be a red of the judges or of liveness.
-fn damaged(disks: &Disks, task: &Task, recorder: &Recorder) {
+/// Records that a store of `task` refused on evidence of damage: a node
+/// lost its promises and votes, a matchmaker its registry, and the task
+/// never runs again under its id. moonpool's fault engine placed the
+/// damage only where each declared shard keeps what its rule needs (the
+/// node stores declare each entry with `record!`; a damage of a matchmaker
+/// store counts against its set and the matchmaker pool), so the journal
+/// heals: the controller replaces the task with a spare. A damaged store
+/// that the engine did not allow would be a red of the judges or of
+/// liveness.
+fn damaged(disks: &Disks, task: &Task, node: bool, recorder: &Recorder) {
     if disks.damage(task.id) {
-        recorder.damaged();
+        if node {
+            recorder.damaged();
+        } else {
+            recorder.matchmaker_lost();
+        }
     }
-    assert_sometimes!(true, "journal-sim: a node store refused on damage");
+    if node {
+        assert_sometimes!(true, "journal-sim: a node store refused on damage");
+    } else {
+        assert_sometimes!(true, "journal-sim: a matchmaker store refused on damage");
+    }
+}
+
+/// Checks that the run of a matchmaker on a blank disk ended with the
+/// refusal of its store: it holds no identity mark. A failed call of the
+/// disk while the store reads is a failure of the disk ([`disk`]): the
+/// process restarts, and the disk is still blank.
+fn refused_blank_store(ran: Result<(), TaskError>, task: &Task) -> Result<(), Stop> {
+    match ran {
+        Err(TaskError::Storage(error))
+            if storage::refuses(&error) && !storage::is_damage(&error) =>
+        {
+            Ok(())
+        }
+        Err(TaskError::Storage(error)) if !storage::refuses(&error) => Err(disk(error)),
+        ran => Err(Stop::Broken(SimulationError::InvalidState(format!(
+            "matchmaker task {} did not refuse its blank disk: {ran:?}",
+            task.id.0
+        )))),
+    }
 }
 
 /// Checks that the run of a node on a blank disk ended with the refusal of
@@ -1152,6 +1272,15 @@ impl System for ParosJournal {
     fn may_book(&self, ctx: &SimContext, nodes: &[TaskId]) -> bool {
         let lost = lost_nodes(ctx);
         !nodes.iter().any(|node| lost.contains(node))
+    }
+
+    /// No when `matchmakers` names a lost matchmaker ([`lost_matchmakers`]):
+    /// the booking of the target would count it as a whole copy
+    /// (`paros_journal::shard::HandOverBookings`). Yes before the topology
+    /// is drawn.
+    fn may_hand_over(&self, ctx: &SimContext, matchmakers: &[TaskId]) -> bool {
+        let lost = lost_matchmakers(ctx);
+        !matchmakers.iter().any(|id| lost.contains(id))
     }
 
     /// No when a majority of `nodes` is lost ([`lost_nodes`]). A repeated
@@ -1430,10 +1559,9 @@ impl ParosClient {
     /// Asserts that the journal declared the move to `members` that it
     /// answered as started: some declaration made after the call left
     /// (event `from` of the run on) names `members` as current or next. A
-    /// later declaration may replace it before the answer arrives (the
-    /// matchmakers refuse the move and the leader declares its old
-    /// configuration again), so the judge reads the history of the
-    /// declarations, not only the last one (Pierre, 2026-12-12).
+    /// later declaration may replace it before the answer arrives (a later
+    /// move of the leader, or a later leader), so the judge reads the
+    /// history of the declarations, not only the last one.
     ///
     /// # Panics
     ///

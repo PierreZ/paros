@@ -144,9 +144,10 @@ pub fn is_damage(error: &io::Error) -> bool {
 /// The name of the shard of the simulation whose records the store of
 /// `id` holds (`moonpool_buggify::shard`, `record!`): the store of a node
 /// holds its node's copy of each slot of the shard of the nodes, a record
-/// for each position. The store of a matchmaker names no shard: its group
-/// takes no storage fault. The id is the one [`journal_id`] gives. An id
-/// that names no node store names no shard.
+/// for each position. The store of a matchmaker declares no record: a
+/// damage of any byte of it loses the whole store ([`families_of`]). The id
+/// is the one [`journal_id`] gives. An id that names no node store names
+/// no shard.
 pub(super) fn shard_of(id: JournalId) -> Option<String> {
     let journal = ParosJournal(u64::try_from(id.0 >> 64).ok()?);
     match u8::try_from((id.0 >> 56) & 0xff).ok()? {
@@ -155,12 +156,39 @@ pub(super) fn shard_of(id: JournalId) -> Option<String> {
     }
 }
 
-/// `config` with the shard of the store of `id` ([`shard_of`]): moonpool
-/// declares each put of the store as a record of that shard, the position
-/// its identifier, so a simulation damages one slot of one node, not the
-/// whole copy. Every provider but a simulator ignores it.
+/// The families of shards of the simulation that the store of `id` is one
+/// whole copy of, with no record: the store of a matchmaker is a copy of
+/// every shard of the matchmakers of its journal
+/// ([`paros_journal::shard::matchmaker_family`]: its set, the pool, and the
+/// booking of each caller and each owner of a handover), on the machines
+/// that each one names. moonpool claims the meta file of the store for the
+/// family (`moonpool_buggify::record::claim_family`), when the store is
+/// created and each time it opens. So a wiped matchmaker holds no copy
+/// until its store is created again, which never happens under its id
+/// (#1766 (matchmaker failure: one owner), rule 1): a declaration that
+/// names it again does not count it as a copy. A damage of any byte of the
+/// store costs every copy. An id that names no matchmaker store claims
+/// nothing.
+pub(super) fn families_of(id: JournalId) -> Vec<String> {
+    let Ok(journal) = u64::try_from(id.0 >> 64).map(ParosJournal) else {
+        return Vec::new();
+    };
+    match u8::try_from((id.0 >> 56) & 0xff) {
+        Ok(k) if k == StoreKind::Matchmaker as u8 => {
+            vec![paros_journal::shard::matchmaker_family(journal)]
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// `config` with the shard of the store of `id` ([`shard_of`]) and its
+/// families ([`families_of`]): moonpool declares each put of a node store as a
+/// record of that shard, the position its identifier, so a simulation
+/// damages one slot of one node, not the whole copy. Every provider but a
+/// simulator ignores both.
 fn with_shard(id: JournalId, mut config: JournalConfig) -> JournalConfig {
     config.shard = shard_of(id);
+    config.families = families_of(id);
     config
 }
 
@@ -316,6 +344,45 @@ mod tests {
             "a matchmaker store declares no record"
         );
         assert_eq!(shard_of(JournalId(1)), None);
+    }
+
+    #[test]
+    fn a_matchmaker_store_claims_every_shard_of_its_matchmakers() {
+        let journal = ParosJournal(7);
+        let families = families_of(journal_id(journal, StoreKind::Matchmaker, 3));
+        assert_eq!(
+            families,
+            vec![paros_journal::shard::matchmaker_family(journal)]
+        );
+        let by = paros_journal::config::Address("c".to_owned());
+        let generation = paros_consensus::membership::MatchmakerGeneration(2);
+        for shard in [
+            paros_journal::shard::matchmakers(journal, generation),
+            paros_journal::shard::matchmaker_pool(journal),
+            paros_journal::shard::matchmaker_booking(journal, &by, generation, &[]),
+            paros_journal::shard::matchmaker_owner_booking(journal, &by, generation),
+        ] {
+            assert!(
+                families
+                    .iter()
+                    .any(|family| shard.starts_with(family.as_str())),
+                "{shard} is in the family"
+            );
+        }
+        let other = ParosJournal(70);
+        assert!(
+            !paros_journal::shard::matchmakers(other, generation).starts_with(families[0].as_str()),
+            "another journal is not"
+        );
+        assert!(
+            !paros_journal::shard::nodes(journal).starts_with(families[0].as_str()),
+            "the nodes are not"
+        );
+        assert_eq!(
+            families_of(journal_id(journal, StoreKind::Node, 3)),
+            Vec::<String>::new()
+        );
+        assert_eq!(families_of(JournalId(1)), Vec::<String>::new());
     }
 
     #[test]

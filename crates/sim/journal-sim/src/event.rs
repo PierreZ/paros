@@ -248,6 +248,15 @@ pub enum Event {
         /// The acceptor.
         acceptor: AcceptorId,
     },
+    /// A matchmaker lost its store: its disk was wiped, or its store
+    /// refused on evidence of damage. It holds no identity mark any more,
+    /// so it never serves under its id again (#1766 (matchmaker failure:
+    /// one owner), rule 1), and the owner of the set replaces it with a
+    /// spare.
+    MatchmakerLost {
+        /// The matchmaker.
+        matchmaker: MatchmakerRef,
+    },
     /// A task of a process met a failure of its disk, and the process
     /// crashed itself: it restarts and reads back only what its disk
     /// holds.
@@ -359,6 +368,7 @@ impl Event {
             Event::VoteSent { .. } => Some("vote sent"),
             Event::Wiped { .. } => Some("wiped"),
             Event::Damaged { .. } => Some("damaged"),
+            Event::MatchmakerLost { .. } => Some("matchmaker lost"),
             Event::DiskFailed => Some("disk failed"),
             Event::Retired { .. } => Some("retired"),
             Event::NodeReport { .. } => Some("node report"),
