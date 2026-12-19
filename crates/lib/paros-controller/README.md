@@ -11,7 +11,8 @@ paros is a learning project. It is not for production. Releases go to crates.io 
 ## How a driver uses it
 
 1. Read the `feedback()` of each `ColocatedNode`, `ProxyLeader` and `Matchmaker` of the journal,
-   and give it to a `View` (`observe_node`, `observe_proxy`, `observe_matchmaker`).
+   and give it to a `View` (`observe_node`, `observe_proxy`, `observe_matchmaker`, and
+   `observe_lost` for a node that answers that its store is lost).
 2. At each tick of the controller, call `View::tick`, then `evaluate(&view, &spares, &policy)`;
    `spares` names the spare nodes and the spare matchmakers, in the order of preference.
 3. Carry the `Decision`:

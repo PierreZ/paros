@@ -77,6 +77,15 @@ pub trait System: Send + Sync + 'static {
         None
     }
 
+    /// The pool of matchmakers that the topology of the seed drew: every
+    /// matchmaker that a set may name. The judge of the quiet tail reads it
+    /// from here, not from the system's own reports. A system with no pool
+    /// gives none.
+    fn matchmaker_pool(&self, ctx: &SimContext) -> Option<Vec<TaskId>> {
+        let _ = ctx;
+        None
+    }
+
     /// The nodes of the first configuration that the topology of the seed
     /// drew. The judge of the inputs reads from here whether the journal is
     /// single. A system with no such configuration gives none.

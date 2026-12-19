@@ -115,7 +115,9 @@ data; both do nothing outside a simulation. With the `assertions` feature
   `Option<Image>`: `None` (no identity mark: wiped, or never formatted)
   and a mark of another node or journal are `TaskError::Blank` and
   `TaskError::NotItsStorage`, so a wiped node never runs under its old id.
-  Nodes and matchmakers answer `Packet::AskFeedback` with their feedback.
+  Nodes and matchmakers answer `Packet::AskFeedback` with their feedback;
+  `run_lost_node` answers it with `Feedback::Lost` for a node whose store
+  is lost.
   A node takes only the first copy of a client call (by sender and call
   id, remembered for `pending_ticks`, `Node::take_once`): the network may
   repeat a packet. A later copy changes no record (a truncate names the

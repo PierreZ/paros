@@ -412,6 +412,10 @@ mod tests {
                 ask: 5,
                 feedback: paros_journal::wire::Feedback::Matchmaker(matchmaker_feedback()),
             },
+            Packet::Feedback {
+                ask: 6,
+                feedback: paros_journal::wire::Feedback::Lost(paros_consensus::NodeId(4)),
+            },
             Packet::Answer {
                 id: 11,
                 answer: ClientAnswer::Records {

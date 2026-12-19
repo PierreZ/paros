@@ -15,7 +15,7 @@
 //! | 4 | The fresh members of `C` are not a Phase-1 quorum of `C` | Hold: [`HoldReason::Phase1Lost`] |
 //! | 5 | A column of `C` has no Phase-2 quorum of fresh members | No hold by itself: a lost column is a hold only when Phase 1 is lost too, which is rule 4 (Pierre, 2026-11-26) |
 //! | 6 | `L` made the GC floor `w` effective, a fresh node outside `C` that is not a spare of the caller may retire at `w` and the matchmakers have not checked it at `w`, and rules 7 to 14 give no [`Order::Configure`] | Order: [`Order::Retire`] |
-//! | 7 | No member of `C` is both silent for the leader and without fresh feedback | [`Decision::Steady`] |
+//! | 7 | No member of `C` has a lost store (a fresh answer that it holds no identity mark: [`View::lost`]), and no member of `C` is both silent for the leader and without fresh feedback | [`Decision::Steady`] |
 //! | 8 | `L` is not settled | Hold: [`HoldReason::Unsettled`] |
 //! | 9 | A configuration other than `C` is still in force | Hold: [`HoldReason::GcNotEffective`] |
 //! | 10 | No spare is fresh, outside `C` and not retired | Hold: [`HoldReason::NoSpare`] |
@@ -124,12 +124,16 @@
 //!
 //! Past rule 7 a member is **silent** on two witnesses: the leader missed it
 //! for [`Policy::silent_windows`] windows in a row, and the member itself
-//! sent no fresh feedback. Rules 10 to 14 take the silent members from the
-//! lowest, and replace the first one that a spare can replace, with the
-//! first spare of the caller's list that rules 10 to 13 keep. When none can
-//! be replaced, the hold is the reason of the lowest one. A
-//! spare is **fresh** as a node is: the view holds a fresh feedback of it,
-//! so it runs the journal and can answer a `Prepare`.
+//! sent no fresh feedback. A member whose store is lost is silent on one
+//! witness, its own fresh answer that it holds no identity mark
+//! ([`View::lost`]): it never runs under its id again. Rules 10 to 14 take
+//! the members whose store is lost first, then the other silent members, each
+//! from the lowest, and replace the first one that a spare can replace, with
+//! the first spare of the caller's list that rules 10 to 13 keep. So a lost
+//! member takes a spare before a member that may only restart. When none can
+//! be replaced, the hold is the reason of the first one. A spare is **fresh**
+//! as a node is: the view holds a fresh feedback of it, so it runs the
+//! journal and can answer a `Prepare`.
 //!
 //! A grid places each member in a column by its position in the sorted
 //! membership. So the spare takes the place of the silent member only when
@@ -581,30 +585,46 @@ fn retirable(
         })
 }
 
-/// Rule 7: the members of `C` that the leader missed for
-/// [`Policy::silent_windows`] windows in a row and that sent no fresh
-/// feedback, lowest first.
+/// Rule 7: the members of `C` whose store is lost (a fresh answer that it
+/// holds no identity mark, [`View::lost`]), lowest first, then the members
+/// that the leader missed for [`Policy::silent_windows`] windows in a row
+/// and that sent no fresh feedback, lowest first. A lost store never comes
+/// back under its id, so its member is silent at once, and it is replaced
+/// before a member that may only restart.
 fn silent_members(
+    view: &View,
     config: &AcceptorConfig,
     leading: &LeaderFeedback,
     fresh: &BTreeSet<NodeId>,
     policy: &Policy,
 ) -> Vec<NodeId> {
-    let silent: Vec<NodeId> = config
-        .members()
-        .iter()
-        .copied()
-        .filter(|member| {
-            !fresh.contains(member)
-                && leading
-                    .missed
-                    .iter()
-                    .any(|(id, windows)| id == member && *windows >= policy.silent_windows)
-        })
-        .collect();
+    let lost = |member: &NodeId| {
+        view.lost()
+            .get(member)
+            .is_some_and(|age| *age <= policy.max_age)
+    };
+    let missed = |member: &NodeId| {
+        !fresh.contains(member)
+            && leading
+                .missed
+                .iter()
+                .any(|(id, windows)| id == member && *windows >= policy.silent_windows)
+    };
+    let members = config.members().iter().copied();
+    let first: Vec<NodeId> = members.clone().filter(lost).collect();
+    let then = members.filter(|member| !lost(member) && missed(member));
+    let then: Vec<NodeId> = then.collect();
     assert!(
-        silent.windows(2).all(|pair| pair[0] < pair[1]),
-        "the silent members come in order"
+        first.is_sorted() && then.is_sorted(),
+        "the lost members come in order, then the missed members in order"
+    );
+    let silent: Vec<NodeId> = first.iter().copied().chain(then).collect();
+    assert!(
+        silent
+            .iter()
+            .enumerate()
+            .all(|(i, id)| !silent[i + 1..].contains(id)),
+        "a silent member comes once"
     );
     assert!(
         silent.iter().all(|id| !fresh.contains(id)),
@@ -718,8 +738,8 @@ fn rules_3_to_14(
     }
 }
 
-/// Rules 7 to 14: replace the lowest silent member of `C` that a spare can
-/// replace, or say why none is replaced.
+/// Rules 7 to 14: replace the first silent member of `C` (rule 7's order)
+/// that a spare can replace, or say why none is replaced.
 fn heal(
     view: &View,
     policy: &Policy,
@@ -730,11 +750,11 @@ fn heal(
 ) -> Decision {
     let config = &leader.acceptors;
     // Rule 7.
-    let silent = silent_members(config, leading, fresh, policy);
-    let Some(&lowest) = silent.first() else {
+    let silent = silent_members(view, config, leading, fresh, policy);
+    let Some(&first) = silent.first() else {
         return Decision::Steady;
     };
-    assert!(config.contains(lowest), "a silent member is a member");
+    assert!(config.contains(first), "a silent member is a member");
     // Rule 8.
     if !leading.settled {
         return Decision::Hold(HoldReason::Unsettled);
@@ -744,7 +764,7 @@ fn heal(
         return Decision::Hold(HoldReason::GcNotEffective);
     }
     // Rules 10 to 13, for each silent member in order; the hold of the
-    // lowest one when none can be replaced.
+    // first one when none can be replaced.
     let mut first_hold = None;
     for &node in &silent {
         match replacement(view, policy, leader, fresh, node, spares) {
@@ -769,8 +789,8 @@ fn heal(
     }
     let reason = first_hold.expect("rule 7 names a silent member");
     assert!(
-        reason.node() == Some(lowest),
-        "the hold names the lowest silent member"
+        reason.node() == Some(first),
+        "the hold names the first silent member"
     );
     Decision::Hold(reason)
 }

@@ -33,11 +33,11 @@
 //!    silence that the journal controller acts on.
 //! 5. No wiped node is a member while a fresh spare is free: a live node
 //!    outside the configuration that no configuration or registration ever
-//!    named, that never voted, and that no matchmaker holds retired. The
-//!    journal controller replaces a silent member with such a spare, so a
-//!    wiped member with a fresh spare free is a heal that did not end. With
-//!    no fresh spare left, the journal cannot heal, and that is the
-//!    contract of the controller.
+//!    named, that never voted, and that no matchmaker holds retired. A
+//!    wiped node answers that it is lost, and the journal controller
+//!    replaces it with such a spare, so a wiped member with a fresh spare
+//!    free is a heal that did not end. With no fresh spare left, the
+//!    journal cannot heal, and that is the contract of the controller.
 //! 6. No matchmaker of the set in force (the highest generation that a
 //!    matchmaker reports) reports it stopped with no known successor: a
 //!    handover of it was left half done. Every matchmaker of the set in
@@ -47,7 +47,9 @@
 //!    old set, and the journal controller tells each other member that froze
 //!    (item M3 of `paros_controller::rules`), so a member that stays frozen
 //!    with no known successor is a publication that did not end (L26,
-//!    closed).
+//!    closed). Each member of the set in force is in the pool of
+//!    matchmakers that the topology drew ([`Event::MatchmakerPool`]), not
+//!    only in the system's own reports.
 //! 7. Each node that left is retired: a node that a configuration or a
 //!    registration named, or that voted, and that is not a member now and
 //!    not wiped. A node that left and forgot it (it reports that no
@@ -69,11 +71,12 @@
 //! **Steady.** Settled at one moment is not a stable state: a journal that
 //! keeps electing new leaders is settled whenever two polls land in calm
 //! moments. So the journal must stay settled, with the same leader, the
-//! same ballot and the same configuration, for [`STEADY_WINDOWS`] windows
-//! of beats ([`Event::Pace`]), as the polls of the quiet tail see it
-//! ([`Event::Poll`]). A report of a node that changes the leader, its
-//! ballot or its configuration starts the count again, and so does a poll
-//! that finds the journal not settled. The polls and the window come from
+//! same ballot, the same configuration and the same matchmaker set in
+//! force (generation and members), for [`STEADY_WINDOWS`] windows of beats
+//! ([`Event::Pace`]), as the polls of the quiet tail see it
+//! ([`Event::Poll`]). A report of a node or a matchmaker that changes one
+//! of them starts the count again, and so does a poll that finds the
+//! journal not settled. The polls and the window come from
 //! the workload, on its clock, so a drifting clock of a process does not
 //! shorten the count.
 //!
@@ -133,6 +136,9 @@ pub struct Settle {
     /// not a set, so that a stop of an old boot that lands after the start
     /// of the next one does not hide the next one.
     serving: BTreeMap<crate::topology::TaskId, u64>,
+    /// The pool of matchmakers of the topology
+    /// ([`Event::MatchmakerPool`]), if the stream holds it.
+    matchmaker_pool: Option<BTreeSet<MatchmakerRef>>,
     /// The window of beats, in milliseconds ([`Event::Pace`]).
     window_ms: Option<u64>,
     /// The time of the last poll after the faults stopped.
@@ -149,6 +155,7 @@ type Lead = (
     crate::event::Ballot,
     crate::event::Ballot,
     Vec<AcceptorId>,
+    Option<(u64, Vec<MatchmakerRef>)>,
 );
 
 impl Settle {
@@ -209,7 +216,14 @@ impl Settle {
     /// The leadership of the one live leader, if exactly one leads.
     fn lead(&self) -> Option<Lead> {
         self.leader().ok().map(|(leader, _, report)| {
-            (leader, report.ballot, report.since, report.members.clone())
+            (
+                leader,
+                report.ballot,
+                report.since,
+                report.members.clone(),
+                self.set_in_force()
+                    .map(|set| (set.generation, set.members.clone())),
+            )
         })
     }
 
@@ -403,17 +417,50 @@ impl Settle {
         }
     }
 
+    /// Starts the count of the steady windows again on a change of the
+    /// leadership or of the matchmaker set in force between two polls, even
+    /// when the next poll finds the journal settled in the old one.
+    fn unsteady_on_change(&mut self) {
+        if self
+            .steady
+            .as_ref()
+            .is_some_and(|(lead, _)| self.lead().as_ref() != Some(lead))
+        {
+            self.steady = None;
+        }
+    }
+
+    /// The matchmaker set in force: the highest generation that a
+    /// matchmaker reports.
+    fn set_in_force(&self) -> Option<&MatchmakerReport> {
+        self.matchmakers
+            .values()
+            .map(|(_, report)| report)
+            .max_by_key(|report| report.generation)
+    }
+
     /// Rule 6: no handover of the set in force left half done, and the set
     /// in force serves.
     fn judge_matchmakers(&self, why: &mut Vec<String>) {
-        let Some((_, set)) = self
-            .matchmakers
-            .values()
-            .max_by_key(|(_, report)| report.generation)
-        else {
+        let Some(set) = self.set_in_force() else {
             why.push("no matchmaker reported".into());
             return;
         };
+        if let Some(pool) = &self.matchmaker_pool {
+            let outside: Vec<u64> = set
+                .members
+                .iter()
+                .filter(|member| !pool.contains(member))
+                .map(|member| member.0)
+                .collect();
+            if !outside.is_empty() {
+                why.push(format!(
+                    "the matchmaker set in force (generation {}) names matchmakers {outside:?} \
+                     outside the pool of the topology",
+                    set.generation
+                ));
+            }
+        }
         for (matchmaker, (at, report)) in &self.matchmakers {
             if report.generation == set.generation && report.stopped {
                 why.push(format!(
@@ -506,20 +553,19 @@ impl Judge for Settle {
                     self.named.extend(lead.prior.iter().flatten().copied());
                 }
                 self.nodes.insert(*acceptor, (event.seq, report.clone()));
-                // A change of the leadership between two polls starts the
-                // count again, even when the next poll finds the journal
-                // settled in the old one.
-                if self
-                    .steady
-                    .as_ref()
-                    .is_some_and(|(lead, _)| self.lead().as_ref() != Some(lead))
-                {
-                    self.steady = None;
-                }
+                self.unsteady_on_change();
             }
             Event::MatchmakerReport { matchmaker, report } => {
                 self.matchmakers
                     .insert(*matchmaker, (event.seq, report.clone()));
+                self.unsteady_on_change();
+            }
+            Event::MatchmakerPool(pool) => {
+                self.matchmaker_pool = Some(
+                    pool.iter()
+                        .map(|task| MatchmakerRef(u64::from(task.0)))
+                        .collect(),
+                );
             }
             Event::Wiped { acceptor } | Event::Damaged { acceptor } => {
                 self.wiped.insert(*acceptor);

@@ -42,9 +42,18 @@ pub struct Aged<F> {
 /// successor, the ticks since the first such report ([`View::known_for`]).
 /// Item M3 walks its turns on it: a chosen set that no member serves yet
 /// still gets each member that lags told in turn.
+///
+/// It also keeps each node that answered that its store is **lost** (it
+/// holds no identity mark: a wiped disk, or a store that refused on
+/// damage), with the age of that answer ([`View::observe_lost`]). Such a
+/// node never runs under its id again, so rule 7 of [`super::rules`]
+/// counts it silent at once, and replaces it first.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct View {
     nodes: BTreeMap<NodeId, Aged<NodeFeedback>>,
+    /// The nodes that answered that their store is lost, and the age of
+    /// the last such answer.
+    lost: BTreeMap<NodeId, u64>,
     proxies: BTreeMap<ProxyId, Aged<ProxyFeedback>>,
     matchmakers: BTreeMap<MatchmakerId, Aged<MatchmakerFeedback>>,
     /// The latest generation that a member reported it serves, and the
@@ -83,7 +92,12 @@ impl View {
     pub fn observe_node(&mut self, feedback: NodeFeedback) {
         let id = feedback.id;
         let before = self.nodes.len();
+        self.lost.remove(&id);
         self.nodes.insert(id, Aged { feedback, age: 0 });
+        assert!(
+            self.nodes.keys().all(|node| !self.lost.contains_key(node)),
+            "no node is both lost and holds a feedback"
+        );
         assert!(
             self.nodes.len() <= before + 1,
             "a feedback replaces the last of its sender"
@@ -92,6 +106,30 @@ impl View {
             self.nodes.get(&id).is_some_and(|aged| aged.age == 0),
             "a new feedback is fresh"
         );
+    }
+
+    /// Keep that node `id` answered that its store is lost, at age 0. Its
+    /// last feedback goes: it came from a store that is gone. A later
+    /// feedback of the node replaces this answer ([`View::observe_node`]).
+    ///
+    /// # Panics
+    ///
+    /// If an assertion on its own invariants, preconditions or postconditions
+    /// fails: a programmer error, never an operating condition.
+    pub fn observe_lost(&mut self, id: NodeId) {
+        self.nodes.remove(&id);
+        self.lost.insert(id, 0);
+        assert!(
+            self.nodes.keys().all(|node| !self.lost.contains_key(node)),
+            "no node is both lost and holds a feedback"
+        );
+    }
+
+    /// The nodes that answered that their store is lost, each with the age
+    /// of its last such answer.
+    #[must_use]
+    pub fn lost(&self) -> &BTreeMap<NodeId, u64> {
+        &self.lost
     }
 
     /// Keep `feedback` as the last of its proxy leader, at age 0.
@@ -163,6 +201,9 @@ impl View {
         let known = (self.nodes.len(), self.proxies.len(), self.matchmakers.len());
         for aged in self.nodes.values_mut() {
             aged.age = aged.age.saturating_add(1);
+        }
+        for age in self.lost.values_mut() {
+            *age = age.saturating_add(1);
         }
         for aged in self.proxies.values_mut() {
             aged.age = aged.age.saturating_add(1);

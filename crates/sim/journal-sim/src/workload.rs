@@ -1637,6 +1637,9 @@ impl Workload for JournalWorkload {
         if let Some(tasks) = self.system.write_path(ctx) {
             registry.record(now_ms(ctx), Event::WritePath(tasks));
         }
+        if let Some(pool) = self.system.matchmaker_pool(ctx) {
+            registry.record(now_ms(ctx), Event::MatchmakerPool(pool));
+        }
         if let Some(members) = self.system.first_members(ctx) {
             registry.record(now_ms(ctx), Event::FirstMembers(members));
         }
