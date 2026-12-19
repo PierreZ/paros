@@ -9,7 +9,8 @@
 //! call that an operator makes: a reconfiguration to the leader, a
 //! retirement or a step down to the node. A reconfiguration leaves only
 //! once a Phase-1 quorum of its target answered an ask sent after the
-//! controller booked it (`Controller::configure`). The orders of the matchmaker rule
+//! controller booked it (`Controller::configure`), and only while no
+//! later fence passed it. The orders of the matchmaker rule
 //! are acts of the controller itself: it runs a handover, or tells a
 //! matchmaker or a node the set in force. The answer to an order shows only in the next
 //! feedback, with one exception: a reconfiguration refused because the
@@ -400,19 +401,7 @@ impl<'a, N: Network> Controller<'a, N> {
         let spares = self.spares();
         let decision = evaluate(&self.view, &spares, &self.policy);
         mark_decision(&decision);
-        // A leader bound to a later configuration refuses every call fenced
-        // below it, so the moves booked below its fence never start.
-        let fence = self
-            .view
-            .nodes()
-            .values()
-            .filter(|aged| aged.feedback.leading.is_some())
-            .map(|aged| aged.feedback.since)
-            .max();
-        if let Some(fence) = fence {
-            self.bookings.end_below(self.config, &self.me, fence);
-            self.called.retain(|(since, _)| *since >= fence);
-        }
+        self.pass_leader_fence();
         self.keep_proof_of(&decision);
         if let Decision::Order(order) = decision {
             self.carry(order).await;
@@ -627,19 +616,41 @@ impl<'a, N: Network> Controller<'a, N> {
         });
     }
 
+    /// Passes the latest fence of a leader in the view: a leader bound to a
+    /// later configuration refuses every call fenced below it, so the moves
+    /// booked below its fence never start there, and this controller books
+    /// and sends none of them ([`Self::book`]). The fence is the ballot that
+    /// the leader won, and every later leader wins a higher one, so no
+    /// move that the journal needs is fenced below it.
+    fn pass_leader_fence(&mut self) {
+        let fence = self
+            .view
+            .nodes()
+            .values()
+            .filter(|aged| aged.feedback.leading.is_some())
+            .map(|aged| aged.feedback.since)
+            .max();
+        if let Some(fence) = fence {
+            self.bookings.read(fence);
+            self.bookings.end_below(self.config, &self.me, fence);
+            self.called.retain(|(since, _)| *since >= fence);
+        }
+    }
+
     /// Books the move onto `members`, fenced by `since`, and declares it to
     /// a simulation: the target keeps a majority from the moment this
     /// controller books it, before the call reaches the leader
     /// ([`crate::shard`]). Returns false, and books nothing, when `since`
-    /// is below a fence that this controller already ordered at: every
+    /// is below a fence that this controller already ordered at or saw a
+    /// leader bound to ([`Self::pass_leader_fence`]): every
     /// leader that knows the later fence refuses the call, and a deposed
     /// leader still bound to `since` could start it with no booking. So
     /// the caller sends no such call; the rules order again from the view.
     #[must_use]
     fn book(&mut self, since: Ballot, members: &[NodeId]) -> bool {
         let hosts = shard::hosts(self.config, members, &|a: &Address| self.network.host(a));
-        // The controller books a fence that its own view showed in
-        // force: the evidence that a handle reads from a leader.
+        // The fence of an order is the fence of a settled leader in the
+        // view: the evidence that a handle reads from a leader.
         self.bookings.read(since);
         let booked = self
             .bookings
@@ -693,8 +704,9 @@ impl<'a, N: Network> Controller<'a, N> {
 
     /// Sends the call of a move onto `config`, fenced by `since`, to the
     /// leader `leader`, after its proof ([`Self::configure`]). It declares
-    /// the booking again first: a fence may have passed it while the proof
-    /// ran, and the call never leaves without its booking.
+    /// the booking again first, and sends nothing when `since` is below a
+    /// fence that this controller read since: the call never leaves
+    /// without its booking.
     async fn send_move(&mut self, leader: NodeId, since: Ballot, config: AcceptorConfig) {
         let id = self.next_call;
         let members = config.members().to_vec();
@@ -829,7 +841,7 @@ mod tests {
     use std::task::{Context, Waker};
 
     use paros_consensus::contract::MemStorage;
-    use paros_consensus::contract::feedback::NodeFeedback;
+    use paros_consensus::contract::feedback::{LeaderFeedback, NodeFeedback};
     use paros_consensus::journal::JournalId;
     use paros_consensus::membership::{AcceptorConfig, MatchmakerId};
     use paros_consensus::{Ballot, ColocatedNode};
@@ -1242,35 +1254,59 @@ mod tests {
         assert_eq!(calls(&controller).len(), 0);
     }
 
-    #[test]
-    fn a_move_fenced_below_a_fence_ordered_at_is_never_called() {
-        let config = journal();
-        let mut controller = controller(&config);
-        // A move fenced at zero is booked, and its proof runs.
-        order(&mut controller, [1, 2, 4]);
-        let ask = last_ask(&controller);
-        // The rules order a move at a later fence: the move at zero is
-        // passed, so its answers send no call.
-        let later = Ballot {
+    /// A ballot of node 1 at round 2, above the zero fence of [`order`].
+    fn later() -> Ballot {
+        Ballot {
             round: 2,
             node: NodeId(1),
             step: 0,
-        };
+        }
+    }
+
+    #[test]
+    fn a_move_fenced_below_a_fence_ordered_at_is_never_called_again() {
+        let config = journal();
+        let mut controller = controller(&config);
+        // A move fenced at zero is proven, and its call leaves.
+        order_proven(&mut controller, [1, 2, 4]);
+        let called = calls(&controller).len();
+        // The rules order a move at a later fence.
         done(controller.carry(Order::Configure {
             leader: NodeId(1),
-            ballot: later,
-            since: later,
+            ballot: later(),
+            since: later(),
             config: majority([1, 2, 5]),
         }));
         let asked = asks(&controller).len();
-        // A stale view orders the move at zero again: it is not booked, so
-        // it asks nothing and sends no call.
+        // A stale view orders the move at zero again: its target was
+        // called, but the fence is passed, so no call leaves.
         order(&mut controller, [1, 2, 4]);
+        assert_eq!(calls(&controller).len(), called, "no call of a passed move");
+        // A new target at zero is not booked: it asks nothing.
+        order(&mut controller, [1, 2, 3]);
         assert_eq!(asks(&controller).len(), asked, "no ask of a passed move");
-        answer(&mut controller, 1, ask);
-        answer(&mut controller, 2, ask);
-        answer(&mut controller, 4, ask);
-        assert_eq!(calls(&controller).len(), 0, "no call of a passed move");
+    }
+
+    #[test]
+    fn a_move_fenced_below_the_fence_of_a_leader_in_the_view_is_never_booked() {
+        let config = journal();
+        let mut controller = controller(&config);
+        // Node 2 leads at a later fence; this controller ordered nothing.
+        let mut leader = feedback(&config, 2);
+        leader.since = later();
+        leader.leading = Some(LeaderFeedback {
+            settled: true,
+            prior: Vec::new(),
+            gc_effective: None,
+            missed: Vec::new(),
+        });
+        take(&mut controller, node_packet(leader));
+        controller.pass_leader_fence();
+        // A deposed leader still reports it leads at zero: a move at zero
+        // is not booked, so it asks nothing and sends no call.
+        order(&mut controller, [1, 2, 4]);
+        assert!(asks(&controller).is_empty(), "no ask of a passed move");
+        assert!(calls(&controller).is_empty(), "no call of a passed move");
     }
 
     #[test]
