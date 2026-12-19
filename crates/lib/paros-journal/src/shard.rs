@@ -36,7 +36,7 @@
 //!   sends the call only once a Phase-1 quorum of it answered. Each call
 //!   (a fence and a target) gets its own shard (`Bookings`). It ends when
 //!   the answer says that the move started, or once a later fence passes
-//!   it: the next [`crate::Handle::members`] read of the handle that
+//!   it: the next [`crate::handle::Handle::members`] read of the handle that
 //!   finds a later configuration in force, or a leader bound to a later
 //!   configuration in the view of the controller. A refusal leaves it
 //!   standing, since a copy of the call can still start the move at
