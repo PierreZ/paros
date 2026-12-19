@@ -31,26 +31,48 @@
 //!   `up_to`, clamped to `next_seq`, never lowered. From anyone else it is
 //!   `TruncateRefused`.
 //! - Every refusal names the view it was judged against.
+//!
+//! A **multi-writer** journal (`WriterMode::Multi`) has no leader and no
+//! expected position (the same contract, §2.4):
+//!
+//! - `Write(unset, _, batch)` with records is `Accepted` at `next_seq`,
+//!   whatever position it names, and takes `[next_seq, next_seq + n)`. An
+//!   empty one is `Refused`.
+//! - `Truncate(unset, up_to, seen)` raises `first_seq` as above, from
+//!   anyone.
+//! - A call under a set uuid, and every `SetLeader`, is `WrongMode`.
 
 use std::collections::BTreeMap;
 
-use paros_consensus::Slot;
 use paros_consensus::journal::{
     ClientId, Command, Control, Entry, JournalView, LeaderUuid, Op, Outcome, RequestId, Seq,
+    WriterMode,
 };
+use paros_consensus::{Slot, Value};
 
 /// The oracle: every party folds a slot to the outcome the journal rules
 /// give, whatever the core computes.
 pub const JOURNAL_FOLD: &str = "a party folds a slot to the outcome the journal rules give";
 
+/// The oracle of many writers: a write of a multi-writer journal lands in
+/// the journal once, whatever copies of it the log chose. The walk's
+/// writers give each write records of their own (the bytes name the writer
+/// and its operation), so a record that the journal accepts twice is a
+/// write that ran twice (`specs/tla/many-writers/`, `OnceInJournal`).
+pub const ONCE_IN_JOURNAL: &str = "a multi-writer write lands in the journal once";
+
 /// The journal as the contract defines it, folded in slot order.
 #[derive(Debug, Default)]
 pub struct JournalSpec {
+    /// Who may write: fixed when the journal is created.
+    mode: WriterMode,
     leader: Option<LeaderUuid>,
     next: u64,
     first: u64,
     /// Every accepted write, by the position of its first record.
     accepted: BTreeMap<u64, Entry>,
+    /// Each record a multi-writer journal accepted, and its position.
+    landed: BTreeMap<Value, u64>,
     /// The client table: per client, its last request that ran and the
     /// outcome it got.
     clients: BTreeMap<ClientId, (RequestId, Outcome)>,
@@ -63,6 +85,15 @@ pub struct JournalSpec {
 }
 
 impl JournalSpec {
+    /// The empty journal of writer mode `mode`.
+    #[must_use]
+    pub fn new(mode: WriterMode) -> Self {
+        Self {
+            mode,
+            ..Self::default()
+        }
+    }
+
     /// The view before `slot` and the outcome of `slot`, once the spec
     /// folded every slot up to it. `chosen(s)` is the command a durable
     /// quorum chose at `s`.
@@ -177,6 +208,9 @@ impl JournalSpec {
     }
 
     fn run(&mut self, op: &Op) -> Outcome {
+        if self.mode == WriterMode::Multi {
+            return self.run_multi(op);
+        }
         match op {
             Op::Write(entry) => self.write(entry),
             Op::Control(Control::SetLeader { new, old }) => self.set_leader(*new, *old),
@@ -185,6 +219,46 @@ impl JournalSpec {
                 up_to,
                 seen,
             }) => self.truncate(*leader, *up_to, *seen),
+        }
+    }
+
+    /// The rules of a multi-writer journal: no leader, no expected
+    /// position, an open truncate.
+    fn run_multi(&mut self, op: &Op) -> Outcome {
+        match op {
+            Op::Write(entry) if entry.leader == LeaderUuid::UNSET => {
+                let count = entry.records.len() as u64;
+                if count == 0 {
+                    return Outcome::Refused(self.view());
+                }
+                let seq = self.next;
+                for (i, record) in (0..).zip(&entry.records) {
+                    let before = self.landed.insert(record.clone(), seq + i);
+                    assert!(
+                        before.is_none(),
+                        "{ONCE_IN_JOURNAL}: a record landed at position {} and again at {}",
+                        before.unwrap_or_default(),
+                        seq + i
+                    );
+                }
+                self.accepted.insert(seq, entry.clone());
+                self.next = seq + count;
+                Outcome::Accepted {
+                    seq: Seq(seq),
+                    count,
+                }
+            }
+            Op::Control(Control::Truncate {
+                leader: LeaderUuid::UNSET,
+                up_to,
+                seen,
+            }) => {
+                self.first = self.first.max(up_to.0.min(seen.0).min(self.next));
+                Outcome::Trimmed(self.view())
+            }
+            Op::Write(_) | Op::Control(Control::Truncate { .. } | Control::SetLeader { .. }) => {
+                Outcome::WrongMode(self.view())
+            }
         }
     }
 
@@ -458,6 +532,80 @@ mod tests {
             Outcome::Trimmed(view(Some(1), 5, 1)),
             "a copy after more writes trims no more"
         );
+    }
+
+    /// The outcomes of `log` on a multi-writer journal.
+    fn fold_multi(log: &[Command]) -> Vec<Outcome> {
+        let mut spec = JournalSpec::new(WriterMode::Multi);
+        let last = Slot(log.len() as u64 - 1);
+        spec.judge(last, |s| log.get(usize::try_from(s.0).ok()?));
+        spec.folded.into_iter().flat_map(|(_, o)| o).collect()
+    }
+
+    #[test]
+    fn a_multi_writer_write_takes_the_next_position_whatever_it_names() {
+        let outcomes = fold_multi(&[
+            write(0, 7, b"a"),
+            write(0, 0, b"bc"),
+            write(0, 1, b""),
+            write(1, 3, b"d"),
+            claim(1, None),
+            truncate(1, 1),
+        ]);
+        assert_eq!(
+            outcomes[0],
+            Outcome::Accepted {
+                seq: Seq(0),
+                count: 1
+            }
+        );
+        assert_eq!(
+            outcomes[1],
+            Outcome::Accepted {
+                seq: Seq(1),
+                count: 2
+            }
+        );
+        assert_eq!(outcomes[2], Outcome::Refused(view(None, 3, 0)), "empty");
+        assert_eq!(outcomes[3], Outcome::WrongMode(view(None, 3, 0)), "a uuid");
+        assert_eq!(outcomes[4], Outcome::WrongMode(view(None, 3, 0)), "a claim");
+        assert_eq!(outcomes[5], Outcome::WrongMode(view(None, 3, 0)), "fenced");
+    }
+
+    #[test]
+    fn anyone_truncates_a_multi_writer_journal_up_to_what_it_saw() {
+        let outcomes = fold_multi(&[
+            write(0, 0, b"abc"),
+            truncate_seen(0, 3, 1),
+            truncate_seen(0, 9, 9),
+            truncate_seen(0, 1, 1),
+        ]);
+        assert_eq!(outcomes[1], Outcome::Trimmed(view(None, 3, 1)));
+        assert_eq!(outcomes[2], Outcome::Trimmed(view(None, 3, 3)), "clamped");
+        assert_eq!(outcomes[3], Outcome::Trimmed(view(None, 3, 3)), "monotone");
+    }
+
+    #[test]
+    fn a_copy_under_its_own_id_runs_once_and_under_a_new_id_is_red() {
+        let write = |id, bytes: &[u8]| request(1, id, Op::Write(entry(0, 0, bytes)));
+        let outcomes = fold_multi(&[
+            Command::Batch(vec![write(1, b"a")]),
+            Command::Batch(vec![write(1, b"a")]),
+        ]);
+        assert_eq!(
+            outcomes[1],
+            Outcome::Repeat(Box::new(Outcome::Accepted {
+                seq: Seq(0),
+                count: 1
+            }))
+        );
+        let log = [
+            Command::Batch(vec![write(1, b"a")]),
+            Command::Batch(vec![write(2, b"a")]),
+        ];
+        let error = std::panic::catch_unwind(|| fold_multi(&log)).expect_err("a write twice");
+        let message = error.downcast_ref::<String>().cloned().unwrap_or_default();
+        assert!(message.contains(ONCE_IN_JOURNAL), "{message}");
     }
 
     #[test]
