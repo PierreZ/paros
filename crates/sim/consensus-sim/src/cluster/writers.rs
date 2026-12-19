@@ -30,7 +30,18 @@ pub(super) const WRITERS: u64 = 3;
 /// The first writer's client id: above the single-writer walk's clients.
 const FIRST_WRITER: u64 = 10;
 /// A writer sends its request again after this many ticks with no reply.
+/// Any value of one tick or more is safe: a re-send keeps its id, and the
+/// client table runs the request once. It sits inside the range of an
+/// election timeout (`TIMEOUT_MIN` to `TIMEOUT_MIN + TIMEOUT_SPREAD`, 3 to
+/// 8 ticks), so a request that a leader change lost goes to the next leader
+/// within about one election, and a request still in its round is often
+/// sent again too: a copy at a second slot, which the table answers.
 const TIMEOUT_TICKS: u64 = 6;
+const _: () = assert!(
+    TIMEOUT_TICKS >= super::TIMEOUT_MIN
+        && TIMEOUT_TICKS < super::TIMEOUT_MIN + super::TIMEOUT_SPREAD,
+    "a writer's timeout sits inside the range of an election timeout"
+);
 
 /// Oracle: every writer of a multi-writer journal gets an answer for each
 /// request once the faults stop. A request that the client table drops as
@@ -203,6 +214,7 @@ impl Writers {
         if let Some(request) = renamed {
             pending.request = request;
         }
+        sometimes!(true, reach::RESENT);
         sometimes!(
             !pending.sent_to.contains(&leader),
             reach::MULTI_RESENT_ELSEWHERE

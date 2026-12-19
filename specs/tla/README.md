@@ -1791,6 +1791,48 @@ not a check; the `NotLeader` answer of a deposed leader for a held batch is `hel
 over the limits alone, the byte limit, truncation and the trim-point jump, a faulty record that
 holds the walk, a read that expires, and a change of members.
 
+### `many-writers/`: many writers on a multi-writer journal, for #1836 (many writers in paros-consensus)
+
+A multi-writer journal (`WriterMode::Multi`) has no leader uuid and no expected position: the
+journal gives a write the next position at apply, and anyone may truncate. So the log does not
+deduplicate a write, as it does for a single writer; only the client table (Compartmentalized
+Paxos §3.3) makes a request that lands twice run once. The model checks that the table is
+enough when many writers write at once.
+
+`ManyWriters.tla` has writers with one request in flight each (a write of one record that names
+its writer and its operation, or a truncate with `seen` the end the writer last heard of and
+`up_to` that end or one past it), a timeout re-send that keeps the request id, a re-send of a
+lost request, a network that loses a request or delivers it one more time, and replicas that
+fold the chosen prefix through the client table and restart from a sealed state. The log is
+abstract, as in `compartments/` (`multi-paxos/` checks it): the leader proposes a batch at the
+lowest free slot, and a leader change keeps each open slot, fills it with a `Noop` below a slot
+that holds a value, or frees it above its frontier. A freed slot never gets an older value
+back; a copy of the request at a later slot covers that case, since the replicas fold in slot
+order. A restart refolds the chosen prefix below a slot the replica had folded, the sealed state
+of a compaction or a trim-point jump.
+
+`OnceInJournal` (each write lands once), `AnswerTrue` (an answer names the position of the
+writer's own record), `TrimSeen` (a truncate cuts no record its caller did not see) and `Ends`
+(every writer gets every answer) are the checks that judge the rules. `Agreement` and `Dense`
+hold by construction here (every replica folds one chosen map) and guard the model.
+
+| Check | Rule | Result |
+|---|---|---|
+| `copies`, `leader`, `restart`, `trunc` | the rules of the code, one class of fault each | pass |
+| `three`, `replicas` | three writers; two replicas with a restart, a leader change and a re-send | pass |
+| `safety` (`long`, 60 minutes) | every fault at once, two replicas, four slots | pass, bounded |
+| `table_none` | no client table | violation of `OnceInJournal`: a copy runs twice |
+| `retry_new` | a re-send under a new request id | violation of `OnceInJournal`: a single writer's log answers it as a `Duplicate`, a multi-writer journal has no such answer |
+| `seal_scalars` | the sealed state keeps the scalars only | violation of `OnceInJournal`: a replica that restarts runs a copy again |
+| `clamp_none` | a truncate ignores `seen` and stops at `up_to` | violation of `TrimSeen` |
+| `live`, `live_copy`, `live_trunc` | the rules of the code, with a slot for each request and each fault; `live_trunc` with truncates and no fault | pass |
+| `live_pipeline` | two requests in flight | violation of `Ends`: a request below the last one that ran is `Stale` and gets no reply |
+| `reach_copies`, `reach_shared`, `reach_cut`, `reach_done` | reachability | violation |
+
+The `many-writers` flavor of `consensus-sim` walks the same rules on the code, with the
+oracles `ONCE_IN_JOURNAL` (control `Mutant::ResendNewId`) and `WRITER_ANSWERED` (control
+`Mutant::Pipeline`).
+
 ### `truncation/`: the compaction floor, the trim-point jump and the faulty entries, for #1017 (truncation model) and #1216 (truncation model, part 2)
 
 The model is plain Multi-Paxos (`multi-paxos/`, on a majority and with no wipe) with truncation

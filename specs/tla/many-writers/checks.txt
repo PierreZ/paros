@@ -6,7 +6,8 @@
 #
 # Two writers with two operations each, one replica and three slots, unless
 # the comment of the configuration says otherwise. Each safety check has one
-# class of fault; `safety` has them all at once.
+# class of fault; `safety` has them all at once, on two replicas and four
+# slots: a run bounded at 60 minutes, not a proof.
 #
 # The rules of the code: the client table, a re-send under the same id, one
 # request in flight, a sealed state with the table, a truncate clamped to
@@ -17,12 +18,13 @@ restart        pass       ci
 trunc          pass       ci
 three          pass       ci
 replicas       pass       ci
-safety         pass       long
+safety         pass       long 60
 # Controls. No client table: a copy runs twice. A re-send under a new
 # request id: the write runs twice (a single writer's log answers it as a
 # `Duplicate`; a multi-writer journal has no such answer). A sealed state
 # without the client table: a replica that restarts runs a copy again. Each
-# breaks `OnceInJournal`. A truncate that ignores `seen` breaks `TrimSeen`.
+# breaks `OnceInJournal`. A truncate that ignores `seen` and stops only at
+# `up_to` (one past what its caller saw) breaks `TrimSeen`.
 table_none     violation  ci
 retry_new      violation  ci
 seal_scalars   violation  ci

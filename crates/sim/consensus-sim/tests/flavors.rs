@@ -20,6 +20,7 @@ const COMMON: &[&str] = &[
     reach::BATCH,
     reach::REPEAT,
     reach::STALE,
+    reach::RESENT,
     reach::REPLIED,
 ];
 
@@ -31,7 +32,6 @@ const SINGLE_WRITER: &[&str] = &[
     reach::WRITE_AFTER_GAP,
     reach::DUPLICATE,
     reach::FENCED,
-    reach::RESENT,
 ];
 
 /// Walk `flavor` over its seeds, each with the flavor's chaos steps; every

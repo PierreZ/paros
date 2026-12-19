@@ -24,9 +24,9 @@
 (*   - A writer is a client (`ClientId`) with one request in flight (the   *)
 (*     paper's closed-loop client, `journal/command.rs` `Request`). Its    *)
 (*     k-th operation is a write of one record (the record names the      *)
-(*     writer and k) or, with `Trunc`, a `Truncate` whose `up_to` and     *)
-(*     `seen` are the end the writer last heard of. A new request takes  *)
-(*     the next request id.                                                *)
+(*     writer and k) or, with `Trunc`, a `Truncate`: its `seen` is the    *)
+(*     end the writer last heard of, and its `up_to` is that end or one   *)
+(*     past it. A new request takes the next request id.                  *)
 (*   - A writer sends its request again at any time, up to `Resends`      *)
 (*     times in a run (a timeout: the request may still be on its way or  *)
 (*     chosen), and always when the request is lost (it is nowhere in the *)
@@ -66,7 +66,7 @@
 (*              code: `sealed_state` is the whole `JournalState`).         *)
 (*              "scalars": a control, it keeps the scalars only.           *)
 (*   Clamp      TRUE: a truncate stops at the end its caller saw (the code)*)
-(*              FALSE: a control, it ignores `seen`.                       *)
+(*              FALSE: a control, it ignores `seen`: `min(up_to, next)`.   *)
 (***************************************************************************)
 EXTENDS Naturals, FiniteSets, TLC
 
@@ -85,11 +85,13 @@ ASSUME Seal \in {"table", "scalars"}
 Slots == 0..(NS - 1)
 Ks == 1..Ops
 Ids == 1..MaxId
-\* The positions the journal can reach: each slot holds at most two writes.
-Positions == 0..(2 * NS)
+\* The positions the journal can reach (each slot holds at most two writes),
+\* and one past them: a truncate may ask up to one past what it saw.
+Positions == 0..(2 * NS + 1)
 
 \* A request: its writer, its id, its operation k, and what it asks.
-Requests == [w : Writers, id : Ids, k : Ks, op : {"write", "trunc"}, seen : Positions]
+Requests == [w : Writers, id : Ids, k : Ks, op : {"write", "trunc"},
+             up : Positions, seen : Positions]
 \* A batch: one request, or two of two writers.
 Len2(v) == 2 \in DOMAIN v
 IsBatch(v) ==
@@ -154,7 +156,7 @@ Run(s, q) ==
   THEN [s |-> [s EXCEPT !.next = s.next + 1,
                         !.recs = s.recs \cup {<<s.next, q.w, q.k>>}],
         out |-> [t |-> "acc", seq |-> s.next, next |-> s.next + 1]]
-  ELSE LET to == IF Clamp THEN Min(q.seen, s.next) ELSE s.next
+  ELSE LET to == IF Clamp THEN Min(q.up, Min(q.seen, s.next)) ELSE Min(q.up, s.next)
            first == Max(s.first, to)
        IN [s |-> [s EXCEPT !.first = first],
            out |-> [t |-> "trim", first |-> first, next |-> s.next]]
@@ -216,8 +218,9 @@ Start(w) ==
   /\ nid[w] < MaxId
   /\ IF Flight = "one" THEN fly[w] = {} ELSE Cardinality(fly[w]) < 2
   /\ \E op \in IF Trunc THEN {"write", "trunc"} ELSE {"write"} :
+     \E up \in {known[w], known[w] + 1} :
        LET q == [w |-> w, id |-> nid[w] + 1, k |-> ops[w] + 1, op |-> op,
-                 seen |-> known[w]]
+                 up |-> IF op = "trunc" THEN up ELSE 0, seen |-> known[w]]
        IN /\ ops' = [ops EXCEPT ![w] = ops[w] + 1]
           /\ nid' = [nid EXCEPT ![w] = nid[w] + 1]
           /\ fly' = [fly EXCEPT ![w] = fly[w] \cup {q}]
