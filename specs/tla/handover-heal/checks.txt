@@ -55,7 +55,11 @@ nosucc       violation  ci
 # a member of a target, so a chosen set can be left with a live member
 # that holds no bootstrap and no majority that serves.
 # `reach_rebuild`: TLC finds that state. `rebuild`, `rebuild_owners` and
-# `rebuild_two`: the rule heals it.
+# `rebuild_two`: the rule heals it. `noholders_two`: the control, the
+# booking with no holders, leaves a chosen set with no majority that can
+# serve it, for good. With the holders booked, the rule heals the set
+# also without item M1b (a `norebuild` run with `booking` passes): M1b
+# heals what a knower keeps (below), a wider fault than the engine takes.
 # `Keep = "knower"` books a frozen majority of the set before instead of
 # the holders. `knower`: the rule heals what it keeps with one lost
 # member, as an owner builds the bootstrap again from a frozen majority of
@@ -72,3 +76,4 @@ rebuild_two  pass       ci
 knower       pass       ci
 norebuild    violation  ci
 knower_two   violation  ci
+noholders_two violation ci

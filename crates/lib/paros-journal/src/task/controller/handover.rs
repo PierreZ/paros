@@ -191,8 +191,10 @@ impl<N: Network> Controller<'_, N> {
     ///   before the call (a choice needs the votes of a quorum, and two
     ///   quorums meet), and the answer is `HandingOver`;
     /// - a member reported a vote, even one for the same target, or a
-    ///   member names a successor: a handover of another owner may have
-    ///   gone first, and the answer is `Stale`.
+    ///   member names a successor (the run is superseded, or it learns
+    ///   that the set it proposes was chosen before its own decree): a
+    ///   handover of another owner may have gone first, and the answer is
+    ///   `Stale`.
     ///
     /// A handover given up gets no answer: the call of the operator times
     /// out, and the handover may or may not end.
@@ -204,9 +206,9 @@ impl<N: Network> Controller<'_, N> {
                 };
                 ClientAnswer::HandingOver(*generation)
             }
-            ReconfigurerStep::Proposing { .. } | ReconfigurerStep::Superseded { .. } => {
-                ClientAnswer::ChangeRefused(ChangeRefusal::Stale)
-            }
+            ReconfigurerStep::Proposing { .. }
+            | ReconfigurerStep::Superseded { .. }
+            | ReconfigurerStep::Chosen { .. } => ClientAnswer::ChangeRefused(ChangeRefusal::Stale),
             _ => return,
         };
         let Some((reply_to, id, _)) = self.answering.take() else {
@@ -440,8 +442,9 @@ impl<N: Network> Controller<'_, N> {
     /// The booking of one generation keeps every target that this run
     /// booked for it, and the chosen set when this run publishes it or
     /// meets it: it never shrinks while the run lives. A chosen set met
-    /// past the next generation (`Superseded`) has no set before that this
-    /// run knows, so it keeps every member. The booking ends once every
+    /// through `Superseded` (a set past the next generation, or a quorum
+    /// that already serves the chosen set) is booked with no set before,
+    /// so it keeps every member. The booking ends once every
     /// member of a later set serves ([`Self::end_passed_bookings`]).
     fn book_target(&mut self) {
         if !moonpool_buggify::shard::is_active() {
@@ -487,13 +490,11 @@ impl<N: Network> Controller<'_, N> {
                 None => return,
             },
         };
-        let target = MatchmakerSet::new(
-            MatchmakerGeneration(old.map_or(0, |old| old.generation.0) + 1),
-            members.clone(),
-        );
-        let quorum = shard::quorum_size(&target);
+        // A matchmaker quorum is a majority of the set (the only quorum
+        // model of matchmakers).
+        let quorum = members.len() / 2 + 1;
         let (generation, slack) = if let Some(old) = old {
-            (old.generation, target.members().len() - quorum)
+            (old.generation, members.len() - quorum)
         } else {
             let successor = self
                 .superseded

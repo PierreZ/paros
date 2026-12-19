@@ -1167,6 +1167,13 @@ fn a_refusal_supersedes_only_a_run_with_nothing_left_to_finish() {
         r.on_reply(refused(0, set(0, &[0, 1, 2]), Some(set(1, &[0, 1, 2])))),
         ReconfigurerStep::Ignored
     );
+    // A second member that only recorded it does not serve it: the run
+    // still waits for a frozen quorum.
+    assert_eq!(
+        r.on_reply(refused(1, set(0, &[0, 1, 2]), Some(set(1, &[0, 1, 2])))),
+        ReconfigurerStep::Ignored
+    );
+    assert!(r.is_busy());
     // Members that serve the successor: one is not a majority of the
     // stopped set, the run goes on; the second is, and it is superseded.
     let mut r = started();
@@ -1459,4 +1466,64 @@ fn a_run_that_adopts_another_target_bootstraps_its_members() {
         MatchmakerPhase::Active,
         "r2's own target never runs"
     );
+}
+
+/// A run in its decree meets a member that already serves the set that the
+/// run proposes: another owner's decree chose the same set. The run
+/// publishes it at once, since its own decree may never close.
+#[test]
+fn a_deciding_run_publishes_the_set_a_refusal_shows_chosen() {
+    let mut pool = pool(6, &[0, 1, 2, 3, 4]);
+    let mut r = MatchmakerReconfigurer::new(NodeId(7), 7);
+    r.start(&set(0, &[0, 1, 2, 3, 4]), ids(&[0, 1, 5]))
+        .expect("start");
+    // Member 5 never answers: the first write closes at 0 and 1.
+    while !matches!(r.phase(), ReconfigurerPhase::Deciding { .. }) {
+        let steps = exchange(&mut r, &mut pool, &[5]);
+        assert!(!steps.is_empty(), "the handover stalled: {:?}", r.phase());
+    }
+    let chosen = set(1, &[0, 1, 5]);
+    let refusal = |from: u64, phase: MatchmakerPhase| ReconfigureReply {
+        matchmaker: MatchmakerId(from),
+        outcome: ReconfigureOutcome::Refused {
+            current: set(1, &[0, 1, 5]),
+            phase,
+            successor: None,
+        },
+    };
+    let step = r.on_reply(refusal(0, MatchmakerPhase::Active));
+    assert_eq!(
+        step,
+        ReconfigurerStep::Chosen {
+            successor: chosen.clone()
+        }
+    );
+    let ReconfigurerPhase::Publishing {
+        successor,
+        boot_acks,
+        ..
+    } = r.phase()
+    else {
+        panic!("not publishing: {:?}", r.phase());
+    };
+    assert_eq!(successor, &chosen);
+    assert!(
+        boot_acks.contains(&MatchmakerId(0)),
+        "a member that serves holds the state"
+    );
+    assert!(!boot_acks.contains(&MatchmakerId(5)));
+    // A member of the set that does not serve it holds nothing.
+    assert_eq!(
+        r.on_reply(refusal(5, MatchmakerPhase::Inactive)),
+        ReconfigurerStep::Ignored
+    );
+    // Once it serves, it counts as one that holds the bootstrap.
+    assert_eq!(
+        r.on_reply(refusal(5, MatchmakerPhase::Active)),
+        ReconfigurerStep::Bootstrapped { remaining: 0 }
+    );
+    let ReconfigurerPhase::Publishing { boot_acks, .. } = r.phase() else {
+        panic!("not publishing: {:?}", r.phase());
+    };
+    assert!(boot_acks.contains(&MatchmakerId(5)));
 }

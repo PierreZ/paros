@@ -22,10 +22,9 @@
 //!   set while the first one never did: the owner changed;
 //! - two controllers bootstrapped two targets for the same set: two owners
 //!   ran one handover at the same time;
-//! - a member of a target lost its store after the target got its
-//!   bootstrap: the handover ends all the same (rule 6), and a member of
-//!   the chosen set that the owner never gave the bootstrap gets it again
-//!   (#1841 (a later owner cannot bootstrap a chosen set again));
+//! - a member of a target lost its store during the handover, and the
+//!   handover ends all the same (rule 6; #1841 (a later owner cannot
+//!   bootstrap a chosen set again));
 //! - the chosen set has the members of the set that it replaces: a set
 //!   handed over to itself.
 

@@ -628,7 +628,11 @@ impl OwnerBooking {
 /// set of `generation` ([`OwnerBooking`]): the shard of its targets, from
 /// which the faults take at most the smallest slack, and the shard of the
 /// holders of their bootstraps, from which they take at most as many as
-/// leaves a quorum of each target among its holders. A matchmaker store counts for both
+/// leaves a quorum of each target among its holders.
+///
+/// A holder can lose its store after its ack and before this declaration
+/// (past a quorum of holders). The engine reads each named copy when a
+/// shard is declared, so it counts that copy as lost, not as clean. A matchmaker store counts for both
 /// as for every shard of the matchmakers of its journal
 /// ([`matchmaker_family`]).
 pub(crate) fn book_owner(
@@ -857,7 +861,7 @@ mod tests {
         let mut booking = OwnerBooking::default();
         // A new target with no holder yet: only its members are booked.
         assert!(booking.add(&ids(&[1, 2, 3]), 1, 2, &[]));
-        assert!(booking.holders().is_empty());
+        assert_eq!(booking.holders(), Vec::<MatchmakerId>::new());
         assert!(!booking.add(&ids(&[1, 2, 3]), 1, 2, &[]), "nothing new");
         // While fewer than a quorum hold the bootstrap, every holder stays.
         assert!(booking.add(&ids(&[1, 2, 3]), 1, 2, &ids(&[1])));

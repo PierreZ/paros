@@ -90,6 +90,7 @@
 (*                        majority of the holders of the set in force;     *)
 (*            "knower"  = a control: the holders replaced by the knower of  *)
 (*                        the set before (`Knower`).                        *)
+(*            "target"  = a control: the booking with no holders.           *)
 EXTENDS Integers, FiniteSets, Sequences
 
 CONSTANTS Pool, First, Owners, MaxGen, MaxLost, MaxOps, MaxBoots, MaxForget, Rule,
@@ -98,7 +99,7 @@ CONSTANTS Pool, First, Owners, MaxGen, MaxLost, MaxOps, MaxBoots, MaxForget, Rul
 ASSUME First \subseteq Pool
 ASSUME Rule \in {"heal", "none", "eager", "nostop", "nopub", "noself", "nogiveup",
                   "nosucc", "norebuild"}
-ASSUME Keep \in {"whole", "booking", "knower"}
+ASSUME Keep \in {"whole", "booking", "knower", "target"}
 ASSUME MaxGen >= 1
 
 \* No bootstrap: generation -1 is never chosen.
@@ -384,9 +385,12 @@ Freeze(m) ==
 \* A member of the set before the set in force that still serves it
 \* freezes for a handover of that set, which an owner runs toward the set in
 \* force when no majority serves it (item M1b of the controller, #1841): a
-\* member of the set before reports it stopped.
+\* member of the set before reports it stopped. With `Keep = "whole"` a
+\* majority of the set in force stays whole, so no rebuild is needed: the
+\* checks of the other rules keep their state space.
 FreezeBefore(m) ==
     /\ Rule # "none"
+    /\ Keep # "whole"
     /\ RebuildGate
     /\ Freezable(m) /\ phase[m] = "active"
     /\ durable[m]
@@ -403,6 +407,7 @@ FreezeBefore(m) ==
 \* froze or moved on before the set in force was chosen.
 ActivateBefore(m) ==
     /\ Rule # "none"
+    /\ Keep # "whole"
     /\ RebuildGate
     /\ BehindBefore(m)
     /\ durable[m]

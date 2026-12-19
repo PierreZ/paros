@@ -1115,12 +1115,16 @@ impl MatchmakerReconfigurer {
     /// - Freezing: the run finishes `chosen`, whatever target it brought,
     ///   as a `Stopped` that names it does. A member that serves `chosen`
     ///   holds no frozen copy, so it is not asked again; once such members
-    ///   are a majority of the replaced set, a majority of `chosen` serves
-    ///   it, nothing is left to finish, and the run is superseded. Else
-    ///   the stop closes on the members that froze, and the run gives each
-    ///   member of `chosen` that does not serve it the reconstruction
-    ///   (#1841 (a later owner cannot bootstrap a chosen set again)).
-    /// - Later phases, `chosen` the set that this run bootstraps: a member
+    ///   are a majority of the replaced set or of `chosen`, the run is
+    ///   superseded. Else the stop closes on the members that froze, and
+    ///   the run gives each member of `chosen` that does not serve it the
+    ///   reconstruction (#1841 (a later owner cannot bootstrap a chosen set
+    ///   again)). The step is `Stopped` with what the stop still needs.
+    /// - Bootstrapping or Deciding, `chosen` the set that this run
+    ///   proposes: the decree chose it, and the run publishes it at once
+    ///   (its own decree may never close, since a member that serves the
+    ///   successor refuses it).
+    /// - Publishing, `chosen` the set that this run bootstraps: a member
     ///   that serves it holds its state, so it counts as one that holds
     ///   the bootstrap.
     /// - Else the run is superseded: its set was not chosen.
@@ -1155,8 +1159,10 @@ impl MatchmakerReconfigurer {
                     target.as_slice() == chosen.members(),
                     "a run that learns the chosen successor proposes it"
                 );
-                let superseded = old.has_quorum(activated);
-                let remaining = old.remaining(&acks.keys().copied().collect());
+                // A quorum of the chosen set serves it: nothing is left to
+                // finish. A quorum of the replaced set moved on: no frozen
+                // quorum is left to build a bootstrap from.
+                let superseded = old.has_quorum(activated) || chosen.has_quorum(activated);
                 if superseded {
                     self.abort();
                     return ReconfigurerStep::Superseded { successor: chosen };
@@ -1164,6 +1170,10 @@ impl MatchmakerReconfigurer {
                 if !moved {
                     return ReconfigurerStep::Ignored;
                 }
+                // A retarget or a member that serves moves the run (an
+                // `Ignored` step moves nothing), though no member froze:
+                // the step reports what the stop still needs.
+                let remaining = old.remaining(&acks.keys().copied().collect());
                 return ReconfigurerStep::Stopped { remaining };
             }
             ReconfigurerPhase::Bootstrapping { bootstrap, .. }
@@ -1174,15 +1184,26 @@ impl MatchmakerReconfigurer {
             self.abort();
             return ReconfigurerStep::Superseded { successor: chosen };
         }
+        // A member moves on or records the successor only on a `Chosen`:
+        // the decree chose the set that this run proposes. A run that does
+        // not know it yet publishes it now. Its own decree may never close:
+        // a member that serves the successor refuses the decree.
+        if matches!(
+            self.phase,
+            ReconfigurerPhase::Bootstrapping { .. } | ReconfigurerPhase::Deciding { .. }
+        ) {
+            let step = self.publish(chosen.members().to_vec());
+            if serves && chosen.contains(from) {
+                let held = ReconfigureOutcome::Bootstrapped { set: chosen };
+                let _ = self.fold_late_bootstrap(from, &held);
+            }
+            return step;
+        }
         if !serves || !chosen.contains(from) {
             return ReconfigurerStep::Ignored;
         }
         let held = ReconfigureOutcome::Bootstrapped { set: chosen };
-        if matches!(self.phase, ReconfigurerPhase::Bootstrapping { .. }) {
-            self.fold_bootstrapping(from, held)
-        } else {
-            self.fold_late_bootstrap(from, &held)
-        }
+        self.fold_late_bootstrap(from, &held)
     }
 
     /// The frozen report of a member of the generation being replaced.
@@ -1354,14 +1375,20 @@ impl MatchmakerReconfigurer {
     /// The successor decree is chosen: the run publishes it and sends the
     /// bootstrap on to every member that does not hold it.
     fn publish(&mut self, members: Vec<MatchmakerId>) -> ReconfigurerStep {
-        let ReconfigurerPhase::Deciding {
+        let (ReconfigurerPhase::Deciding {
             old,
             bootstrap,
             boot_acks,
             ..
-        } = &mut self.phase
+        }
+        | ReconfigurerPhase::Bootstrapping {
+            old,
+            bootstrap,
+            acks: boot_acks,
+            ..
+        }) = &mut self.phase
         else {
-            unreachable!("publish runs in the Deciding phase");
+            unreachable!("publish runs in the Bootstrapping or Deciding phase");
         };
         let successor = MatchmakerSet::new(old.generation.next(), members);
         assert!(
@@ -1374,12 +1401,6 @@ impl MatchmakerReconfigurer {
         // frozen quorum gives a valid one (#1841 (a later owner
         // cannot bootstrap a chosen set again)).
         let own = bootstrap.set == successor;
-        if !own {
-            probe!(
-                reachable,
-                "reconfigurer: a run bootstraps the set of another owner"
-            );
-        }
         self.phase = ReconfigurerPhase::Publishing {
             old: old.clone(),
             successor: successor.clone(),
@@ -1390,6 +1411,10 @@ impl MatchmakerReconfigurer {
             boot_acks: if own {
                 std::mem::take(boot_acks)
             } else {
+                probe!(
+                    reachable,
+                    "reconfigurer: a run bootstraps the set of another owner"
+                );
                 BTreeSet::new()
             },
             old_acks: BTreeSet::new(),
