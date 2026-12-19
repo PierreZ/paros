@@ -123,8 +123,8 @@ pub struct Tunables {
     /// answers [`CallError::Unknown`](crate::handle::CallError::Unknown).
     /// Floor: above zero.
     pub call_timeout: Duration,
-    /// How long a node keeps a call that waits for its slot or its read,
-    /// in ticks. A call that waits longer is dropped: its handle answers
+    /// How long a node keeps a call that waits for its slot, its read or
+    /// the registration of its move, in ticks. A call that waits longer is dropped: its handle answers
     /// unknown at its own timeout. Floor: above zero. Keep it at or above
     /// `call_timeout / tick`, or a node drops a call that its handle still
     /// waits for (the default keeps 10 s against 3 s).

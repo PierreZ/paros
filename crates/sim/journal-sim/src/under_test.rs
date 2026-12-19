@@ -1559,10 +1559,9 @@ impl ParosClient {
     /// Asserts that the journal declared the move to `members` that it
     /// answered as started: some declaration made after the call left
     /// (event `from` of the run on) names `members` as current or next. A
-    /// later declaration may replace it before the answer arrives (the
-    /// matchmakers refuse the move and the leader declares its old
-    /// configuration again), so the judge reads the history of the
-    /// declarations, not only the last one (Pierre, 2026-12-12).
+    /// later declaration may replace it before the answer arrives (a later
+    /// move of the leader, or a later leader), so the judge reads the
+    /// history of the declarations, not only the last one.
     ///
     /// # Panics
     ///

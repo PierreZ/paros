@@ -474,8 +474,9 @@ impl<N: Network, C: Clock> Handle<N, C> {
     /// pool that runs on a majority of them, if the configuration in force is still the one bound to `since`
     /// ([`Members::since`]): the fence that the caller read, never a
     /// later one, since a call ends the bookings of this handle below its
-    /// fence ([`crate::shard`]). Returns the ballot at which the move started:
-    /// it is done when [`Handle::members`] reports `members` bound to this
+    /// fence ([`crate::shard`]). Returns the ballot of the move, once a
+    /// matchmaker quorum registered it, so the move takes effect: it is
+    /// done when [`Handle::members`] reports `members` bound to this
     /// ballot or a later one, and no move. The ballot can be later: a
     /// leader that the move removes resigns once the move ran, and a node
     /// of the new configuration leads at a new ballot.
@@ -491,7 +492,9 @@ impl<N: Network, C: Clock> Handle<N, C> {
     /// # Errors
     ///
     /// [`CallError::ChangeRefused`], or [`CallError::Unknown`] when no
-    /// answer came in time: the move may start later, or never.
+    /// answer came in time: the move may start later, never, or it may be
+    /// under way or done (its registration took longer than the call, or
+    /// the answer was lost). Read [`Handle::members`] to know.
     pub async fn reconfigure(
         &self,
         since: Ballot,

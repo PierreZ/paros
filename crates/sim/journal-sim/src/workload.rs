@@ -1215,8 +1215,9 @@ impl Operator<'_> {
             ChangeEdge::Unchanged => {
                 // Bound to the tag it read: if the configuration moved
                 // since, the move is refused and names no node that left.
-                // A member that lost its disk left too: the operator never
-                // names it, so a configuration with one is not sent.
+                // A member that left (lost its disk, retired: not in
+                // `free`) is never named, so a configuration with one is
+                // not sent.
                 if read.members.iter().any(|id| !free.contains(id)) {
                     return;
                 }
