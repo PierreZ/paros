@@ -27,7 +27,8 @@ handover 10.5
 handover-budget 12
 handover-chain 1.5
 handover-gc 1.5
-handover-heal 6
+handover-heal 14
+handover-rebuild 12
 handover-scalars 2
 many-writers 6.5
 matchmaker 6.5

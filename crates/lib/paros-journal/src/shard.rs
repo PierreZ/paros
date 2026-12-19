@@ -94,7 +94,7 @@
 //!   target may lose its store before it takes the bootstrap, and a
 //!   holder past a quorum of holders may lose it too (#1841 (a later
 //!   owner cannot bootstrap a chosen set again), `Keep = "booking"` of
-//!   `specs/tla/handover-heal/`). Once every member of a
+//!   `specs/tla/handover-rebuild/`). Once every member of a
 //!   later set serves it, every controller ends the bookings of the
 //!   generations below, and ends them again for each replaced generation
 //!   that a matchmaker reported since: a controller that restarted with a
@@ -534,7 +534,7 @@ pub(crate) struct BookedTarget {
 /// members that took its bootstrap. The decree can choose a target while
 /// its owner is down, before any party declares the chosen set: its
 /// holders then keep its state until a later owner declares it
-/// (`specs/tla/handover-heal/`, `Keep = "booking"`; the control
+/// (`specs/tla/handover-rebuild/`, `Keep = "booking"`; the control
 /// `knower_two` books a frozen quorum of the set before instead, which a
 /// member that never held that set breaks).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

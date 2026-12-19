@@ -188,7 +188,7 @@ multi-paxos)). The index of the models is #1020 (the models of the rework).
 | Single-decree Paxos | `decree.rs` | `decree/` | #1186 (rework 1.15), done |
 | Plain Multi-Paxos, with the majority and the grid | `node.rs`, `proposer/`, `acceptor.rs`, `replica.rs`, `membership/` | `multi-paxos/` | #1185 (rework 1.14), done |
 | Matchmaker Paxos | `matchmaking.rs`, `matchmaker.rs`, `collector.rs` | `matchmaker/` | #1200 (TLA+ model Matchmaker Paxos), done |
-| The matchmaker set handover | `matchmaker/reconfigurer.rs` | `handover/` and `handover-budget/` (the same model); `handover-chain/` for three generations and clients that reach one member at a time; `handover-scalars/` for the retirement records; `generations/` for the chain of handovers that the code runs, with the registrations and the floor of a journal; `decree-restart/` for the decree ballot across a restart of the owner; `handover-heal/` for the owner's one matchmaker rule (#1766 (matchmaker failure: one owner); `paros-consensus` follows the models since #1768, the controller fully since #1769) | #1097 (rework 1.8), done |
+| The matchmaker set handover | `matchmaker/reconfigurer.rs` | `handover/` and `handover-budget/` (the same model); `handover-chain/` for three generations and clients that reach one member at a time; `handover-scalars/` for the retirement records; `generations/` for the chain of handovers that the code runs, with the registrations and the floor of a journal; `decree-restart/` for the decree ballot across a restart of the owner; `handover-heal/` (and `handover-rebuild/`, more checks of the same model) for the owner's one matchmaker rule (#1766 (matchmaker failure: one owner); `paros-consensus` follows the models since #1768, the controller fully since #1769) | #1097 (rework 1.8), done |
 | Grid quorums | `membership/quorum_system.rs` | `grid/`, used by `reads/`, `multi-paxos/`, `compartments/` and `proxy-leader/` | #1102 (rework 1.13), done |
 | Recovery by a new round on the grid (Compartmentalized Paxos): the choice of proxy and column for each `Phase2a`, and a replica below the chosen watermark | `node/recover.rs`, `membership/acceptor_config.rs` (`column_of`, `proxy_of`) | `grid-recover/` | #1787 (Compartmentalized C1), done |
 | The retirement guard when an owner chooses each configuration (full Matchmaker Paxos: the journal controller picks C_i, a node campaigns with the configuration it stores) | `node/gc.rs` (`may_retire`), `matchmaker.rs` (the check and the tombstones) | `owner-config/` | #1776 (owner-chosen configurations), done |
@@ -826,7 +826,10 @@ spare), `RegistrationCarried` and `MajorityKept`.
 | `Pool`, `First`, `Owners` | every matchmaker of the journal, the set of generation 0, the owners that run at one time. |
 | `MaxGen`, `MaxLost`, `MaxOps`, `MaxBoots`, `MaxForget` | the last generation, the faults, the handovers of the operator, the reboots of the owners, the lost activations. |
 
-`handover-heal/checks.txt` lists the checks. The trace of `nostop`: the operator starts a
+`handover-heal/checks.txt` lists the checks, and `handover-rebuild/checks.txt` the checks of #1841 (the
+configurations with `booking` or `knower`): the folder links the model, since one job does not fit both.
+The checks with two lost members run four generations: once the owner reboots, a live member with no
+bootstrap heals only by a handover of the set to itself. The trace of `nostop`: the operator starts a
 handover, every member freezes, the owner reboots, and the set stays stopped (#1727 (a stopped
 set stays stopped in a quiet journal)). The trace of `none`: a member stops for good and
 nothing moves the set on. Three rules come from this model, and each has its control: the owner

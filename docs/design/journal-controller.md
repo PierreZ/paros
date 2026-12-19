@@ -244,7 +244,7 @@ Steps 1 to 6 of #1564 (journal controller, version 1) built version 1. Each item
     `Policy::install_ticks` ticks. A refusal of a member that names the chosen set turns the run
     to that set, the reconstruction of the frozen majority is its bootstrap (any frozen majority
     gives a valid one), and the run publishes the set until every member serves it.
-    `specs/tla/handover-heal/` checks it: `knower` passes when the engine keeps a frozen majority
+    `specs/tla/handover-rebuild/` checks it: `knower` passes when the engine keeps a frozen majority
     of the set before, and the control `norebuild` leaves the set unserved.
   - **M2, a stuck member** (#1736 (no component replaces a matchmaker that stays Inactive in
     the set in force)). A member of a chosen set serves it only once it activates the bootstrap
