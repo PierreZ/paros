@@ -318,6 +318,21 @@ pub enum Event {
     /// node makes a single journal, which never moves. A stream without it
     /// learns that from the `Members` answers.
     FirstMembers(Vec<crate::topology::TaskId>),
+    /// The tasks of the write path, as the topology of the seed draws
+    /// them: the batchers and the unbatchers. The workload records it
+    /// once, before its first call. A stream without it has no such task.
+    WritePath(Vec<crate::topology::TaskId>),
+    /// A task of the write path started to run.
+    Serves {
+        /// The task.
+        task: crate::topology::TaskId,
+    },
+    /// A task of the write path stopped: its task ended, or its process
+    /// stopped.
+    Stops {
+        /// The task.
+        task: crate::topology::TaskId,
+    },
     /// The writer mode of the journal in this run. The workload records it
     /// once, before its first call. A stream without it has one writer.
     Writers(crate::operation::Writers),
@@ -397,6 +412,8 @@ impl Event {
             Event::NodeReport { .. } => Some("node report"),
             Event::MatchmakerReport { .. } => Some("matchmaker report"),
             Event::SetChosen { .. } => Some("set chosen"),
+            Event::Serves { .. } => Some("write path task runs"),
+            Event::Stops { .. } => Some("write path task stops"),
             Event::Reply { .. } => Some("reply"),
             Event::Sent { .. } => Some("request on the wire"),
             Event::Replied { .. } => Some("reply on the wire"),
@@ -407,6 +424,7 @@ impl Event {
             | Event::Limits(_)
             | Event::Pool(_)
             | Event::FirstMembers(_)
+            | Event::WritePath(_)
             | Event::Writers(_)
             | Event::Pace { .. }
             | Event::Poll

@@ -55,6 +55,13 @@
 //!    spare again ([`Settle::spares_again`]); the quiet tail books it, so it
 //!    ends as a member, or it left again and retires. So a retirement that
 //!    waits for the matchmakers' check for ever is unsettled.
+//! 8. Each task of the write path (each batcher and each unbatcher,
+//!    [`Event::WritePath`]) runs: its last event is [`Event::Serves`], not
+//!    [`Event::Stops`]. A client sends each write through one batcher and
+//!    gets each reply through one unbatcher, as the clients of
+//!    Compartmentalized Paxos do, and never around them. So while every
+//!    batcher is down, no write is answered, and a journal whose write path
+//!    did not come back after the faults stopped did not converge.
 //!
 //! **Steady.** Settled at one moment is not a stable state: a journal that
 //! keeps electing new leaders is settled whenever two polls land in calm
@@ -116,6 +123,10 @@ pub struct Settle {
     calls: Calls,
     /// A write first sent after the faults stopped was acknowledged.
     written: bool,
+    /// The tasks of the write path ([`Event::WritePath`]).
+    write_path: BTreeSet<crate::topology::TaskId>,
+    /// The tasks of the write path that run now ([`Event::Serves`]).
+    serving: BTreeSet<crate::topology::TaskId>,
     /// The window of beats, in milliseconds ([`Event::Pace`]).
     window_ms: Option<u64>,
     /// The time of the last poll after the faults stopped.
@@ -272,6 +283,14 @@ impl Settle {
         };
         self.judge_heal(&members, &mut why);
         self.judge_matchmakers(&mut why);
+        let down: Vec<u16> = self
+            .write_path
+            .difference(&self.serving)
+            .map(|task| task.0)
+            .collect();
+        if !down.is_empty() {
+            why.push(format!("tasks {down:?} of the write path do not run"));
+        }
         if !members.is_empty() {
             let left: Vec<u64> = self
                 .named
@@ -503,6 +522,13 @@ impl Judge for Settle {
             }
             Event::VoteSent { acceptor, .. } => {
                 self.named.insert(*acceptor);
+            }
+            Event::WritePath(tasks) => self.write_path.extend(tasks.iter().copied()),
+            Event::Serves { task } => {
+                self.serving.insert(*task);
+            }
+            Event::Stops { task } => {
+                self.serving.remove(task);
             }
             Event::Answer {
                 call,

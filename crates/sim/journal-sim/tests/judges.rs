@@ -3840,6 +3840,51 @@ fn fifth_write() -> Operation {
 }
 
 #[test]
+fn a_batcher_that_stops_and_does_not_run_again_is_red() {
+    let h = quiet(&Journal::new(), &Journal::new(), |h| {
+        h.push(Event::WritePath(vec![TaskId(20), TaskId(21)]));
+        h.push(Event::Serves { task: TaskId(20) });
+        h.push(Event::Serves { task: TaskId(21) });
+        h.push(Event::Stops { task: TaskId(21) });
+    });
+    h.assert_unsettled("tasks [21] of the write path do not run");
+}
+
+#[test]
+fn a_batcher_that_never_ran_is_red() {
+    let h = quiet(&Journal::new(), &Journal::new(), |h| {
+        h.push(Event::WritePath(vec![TaskId(20)]));
+    });
+    h.assert_unsettled("tasks [20] of the write path do not run");
+}
+
+#[test]
+fn a_batcher_that_runs_again_is_green() {
+    quiet(&Journal::new(), &Journal::new(), |h| {
+        h.push(Event::WritePath(vec![TaskId(20)]));
+        h.push(Event::Serves { task: TaskId(20) });
+        h.push(Event::Stops { task: TaskId(20) });
+        h.push(Event::Serves { task: TaskId(20) });
+    })
+    .assert_green();
+}
+
+#[test]
+fn a_write_with_no_answer_while_every_batcher_is_down_is_green() {
+    // The journal is settled in one leadership, but its only batcher is
+    // down: a client sends a write only through a batcher, so the journal
+    // is not settled and the write may end unknown.
+    let mut h = quiet(&Journal::new(), &Journal::new(), |h| {
+        h.push(Event::WritePath(vec![TaskId(20)]));
+        h.push(Event::Serves { task: TaskId(20) });
+    });
+    h.push(Event::Stops { task: TaskId(20) });
+    h.push(Event::Poll);
+    h.call(WRITER, fifth_write(), Answer::Unknown);
+    assert_eq!(h.verdict("answered"), Verdict::Green);
+}
+
+#[test]
 fn a_write_with_no_answer_while_the_journal_is_settled_is_red() {
     let mut h = settled_with(&Journal::new());
     let at = h.call(WRITER, fifth_write(), Answer::Unknown);
