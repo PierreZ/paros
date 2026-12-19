@@ -71,17 +71,20 @@ data; both do nothing outside a simulation. With the `assertions` feature
   highest one that declared them (`admit_leader`): a deposed leader that
   does not know it yet. Each node declares each configuration that it registers (a
   campaign, a move) in a shard of its own (`registration`, one for each
-  node and configuration), which it ends once a garbage-collection floor
-  above the highest ballot that registered it is effective (`passed`): a
-  later leader that never heard the registration replaces the shard of
-  the nodes. The caller that books a move (`Handle::reconfigure`, the
-  controller's `Configure` order) declares the target first (`booking`,
-  one for each fence and target, `Bookings`): it ends at the answer that
-  the move started or a `Replication` refusal (`settles_booking`; every
-  node that passes the fence gives that refusal), or once a later fence
-  passes it
-  (the next call of the handle, a leader bound to a later configuration
-  in the controller's view). Each matchmaker set has a shard of its own,
+  node and configuration), which ends once a garbage-collection floor
+  above the highest ballot that registered it is effective: a floor that
+  any node knows ends every registration below it, whoever declared it
+  (`pass_floor`, `Ledger`), since a later leader that never heard the
+  registration replaces the shard of the nodes. The caller that books a
+  move (`Handle::reconfigure`, the controller's `Configure` order)
+  declares the target first (`booking`, one for each fence and target,
+  `Bookings`), unless no node can start a move onto it (`may_start`, the
+  configuration bound to the fence): it ends at the answer that the move
+  started or a `Replication` or `Unchanged` refusal (`settles_booking`;
+  every node that passes the fence gives that refusal), or once a later
+  fence passes it (the next call of the handle, a leader bound to a later
+  configuration in the controller's view), also a booking of an earlier
+  run at the same address. Each matchmaker set has a shard of its own,
   under its generation, which keeps a quorum of the set. The owner of the
   matchmaker set (a journal controller) declares it once its decree chose
   a set: the members of the new set that hold the bootstrap (with the old

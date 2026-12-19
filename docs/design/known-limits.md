@@ -139,7 +139,7 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23 and L28 ar
   chose on 2026-12-14 that the leader alone declares the nodes). The fault engine of moonpool
   protects only what the journal declares with `shard!` (`paros_journal::shard`). Each node
   declares each configuration that it registers at the matchmakers (a campaign, a move) in a
-  shard of its own, and ends it once a garbage-collection floor above the highest ballot that
+  shard of its own, which ends once a garbage-collection floor above the highest ballot that
   registered it is effective: a registration can reach only some matchmakers, and a later
   leader whose campaign met none of them never declares it, while every later campaign that
   meets one of them needs a majority of it (#1803 (keep a started move protected)). A stale
@@ -150,13 +150,17 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23 and L28 ar
   the move only once the call reaches it, and a target wiped in between is registered with a
   lost majority. A journal controller chooses the target from feedback that can be older than
   a wipe, so it sends the call only once a Phase-1 quorum of the target answered an ask sent
-  after the booking. Six gaps stay:
-  - Only the node that registered a configuration ends its shard, from what it remembers. A
-    node that restarts forgets its registrations, so their shards stay declared until it
-    registers the same configuration again, and a node that retired or lost its disk never
-    ends them. The simulation then keeps a majority of each one, also once a floor passed it:
-    this protects more than the journal needs, never less, and the engine admits fewer faults
-    on those hosts for the rest of the run.
+  after the booking. The shards of the registrations and of the bookings belong to the run, not
+  to the task that declared them (the `Ledger` of `paros_journal::shard`): a floor that any node
+  knows ends every registration below it, so a node that restarted, retired or lost its disk
+  leaves its registrations only until the next floor, and a caller ends the bookings of its
+  earlier runs at the same address. journal-sim checks the views: a journal settles only once
+  the view of its leader names no next or older configuration. Six gaps stay:
+  - The shard of a registration ends only once a floor above its ballot is effective. A stale
+    campaign (a node outside the configuration in force) that every matchmaker refuses or never
+    hears leaves its shard until the next floor, which a steady leader never makes: a matchmaker
+    outside the quorum that took the floor would register a late copy of the request (#1853
+    (stale registration and booking shards)).
   - A registration shard has no records, so a call that adds a host counts it as a copy. A
     host that a wipe hit before that call counts as a whole copy. A booking has no records
     either: a controller's booking whose target holds a host wiped before it counts that host,
@@ -166,20 +170,25 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23 and L28 ar
   - A booking (one shard for each fence and target of a caller) ends at the answer that the
     move started (its leader declared it before the answer left), or once a later fence
     passes it: the next call of the handle, or a leader bound to a later configuration in the
-    controller's view. A refusal leaves it declared: it tells the state of one node, and a copy
-    of the call that the network repeated (L25) or that an earlier hop left at another node
-    can still start the move. A `Replication` refusal is the exception, and it ends the
-    booking: every node that passes the `Stale` fence gives the same answer. A booking of a handle that never calls again, or of a controller
-    that restarted (it keeps its bookings in memory), stays declared for the rest of the run:
-    the engine keeps a majority of its hosts, which are spares or members. A deposed leader
+    controller's view, also for a booking of an earlier run at the same address. A refusal
+    leaves it declared until then: it tells the state of one node, and a copy of the
+    call that the network repeated (L25) or that an earlier hop left at another node can still
+    start the move. A `Replication` or `Unchanged` refusal is the exception, and it ends the
+    booking: every node that passes the `Stale` fence gives the same answer. A caller books no
+    target that no node starts a move onto: one with no member, fewer than three nodes, or the
+    configuration bound to the fence. A booking of a handle that never calls again, or of a
+    caller that ends with no answer (`Unknown`, or a dropped call) at the fence in force,
+    stays declared until a later fence, which a steady journal never brings: the engine keeps
+    a majority of its hosts: no fact of the run tells when no copy of the call can start the
+    move any more (#1853). A deposed leader
     still bound to the old fence can take a late copy of the call after the booking ended; it
     declares the target in the shard of its registration before it registers it, but a host
     wiped between the end of the booking and that copy has no shard.
   - The last call of a shard wins, so the nodes shard takes only the calls of the highest leader
     ballot that declared it (`admit_leader` in `paros_journal::shard`): a deposed leader that
     does not know it yet declares nothing there. The fence takes only a ballot that won its
-    Phase 1, never the fresh round of a campaign. The fence is a value of the simulation thread
-    beside its shard book, which `declare_first` clears at the start of a run.
+    Phase 1, never the fresh round of a campaign. The fence is in the `Ledger`, a value of the
+    simulation thread beside its shard book, which `declare_first` clears at the start of a run.
   - A campaign that reconfigures declares its move in the nodes shard. When the campaign never
     wins, that call (the configuration that its leader left, and the target) stands until the
     next leader declares its view.
