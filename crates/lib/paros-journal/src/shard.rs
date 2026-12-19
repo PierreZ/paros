@@ -20,9 +20,10 @@
 //!   starts a move declares it at once, `members` the configuration it
 //!   leaves and `next` the target, before the registration of the target
 //!   leaves: once the registration reaches a matchmaker quorum, every
-//!   later Phase 1 needs the target, while the node is still a candidate. Each node also declares each configuration that it registers at the
+//!   later Phase 1 needs the target, while the node is still a candidate.
+//!   Each node also declares each configuration that it registers at the
 //!   matchmakers (a campaign, a move) in a shard of its own
-//!   ([`registration`]), which it ends only once a garbage-collection floor
+//!   ([`registration`]), which ends only once a garbage-collection floor
 //!   above the highest ballot that registered it is effective: the
 //!   registration can reach only some matchmakers, and a later leader whose
 //!   campaign met none of them declares its own view in the shard of the
@@ -36,8 +37,7 @@
 //!   sends the call only once a Phase-1 quorum of it answered. Each call
 //!   (a fence and a target) gets its own shard (`Bookings`). It ends when
 //!   the answer says that the move started, or once a later fence passes
-//!   it: the next [`crate::handle::Handle::members`] read of the handle that
-//!   finds a later configuration in force, or a leader bound to a later
+//!   it: a later fence that the handle reads, or a leader bound to a later
 //!   configuration in the view of the controller. A refusal leaves it
 //!   standing, since a copy of the call can still start the move at
 //!   another node. A leader declares again when its view changes.
@@ -122,11 +122,13 @@
 //! simulation, every declaration is inert: nothing is evaluated and
 //! nothing is recorded.
 //!
-//! The shard of a registration that a node
-//! restarted, retired or lost its disk after stays declared, and a booking
-//! stays until a later fence
-//! passes it, or for the rest of the run when its caller never calls again or
-//! restarts: these are entries of `docs/design/known-limits.md`.
+//! The shards of the registrations and of the bookings belong to the run,
+//! not to the task that declared them (`Ledger`): a node that restarted,
+//! retired or lost its disk leaves its registrations, and a floor that any
+//! node knows ends every registration below it, whoever declared it. A
+//! caller ends the bookings of its earlier runs at the same address; a
+//! booking of a caller that never calls again stays until the end of the
+//! run, an entry of `docs/design/known-limits.md` (L30).
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -135,62 +137,156 @@ use moonpool_buggify::shard;
 use moonpool_buggify::shard::Keep;
 
 use paros_consensus::journal::JournalId;
-use paros_consensus::membership::{MatchmakerGeneration, MatchmakerId, MatchmakerSet};
+use paros_consensus::membership::{
+    AcceptorConfig, MatchmakerGeneration, MatchmakerId, MatchmakerSet, QuorumSystem,
+};
 use paros_consensus::{Ballot, NodeId};
 
-use crate::config::{Address, JournalConfig};
+use crate::config::{Address, JournalConfig, Replication};
 use crate::wire::{ChangeRefusal, ClientAnswer};
 
-/// The highest leader of each journal that declared its nodes: the round
-/// and the node of its ballot ([`admit_leader`]).
+/// What the shards of one journal stand on in a run of a simulation: the
+/// highest leader that declared its nodes ([`admit_leader`]), the highest
+/// garbage-collection floor that a node knows is effective, and each
+/// registration and booking whose shard stands.
 ///
-/// The fence lives beside the shard book of the simulation: a run of a
+/// A shard of a registration or a booking belongs to the run, not to the
+/// task that declared it: a node that restarts, retires or loses its disk
+/// leaves its registrations behind, and a caller that restarts at the same
+/// address forgets its bookings. So a floor that any node knows ends every
+/// registration below it, whoever declared it ([`pass_floor`]), and a
+/// caller ends the bookings of each earlier run at its address
+/// ([`Bookings::end_below`]).
+///
+/// The ledger lives beside the shard book of the simulation: a run of a
 /// simulation is one thread, and [`declare_first`] clears the entry of its
 /// journal at the start of each run. Outside a simulation nothing reads or
 /// writes it.
 #[derive(Debug, Default)]
-pub(crate) struct Fence {
-    highest: BTreeMap<JournalId, (u64, NodeId)>,
+pub(crate) struct Ledger {
+    /// The round and the node of the ballot of the highest leader that
+    /// declared.
+    leader: Option<(u64, NodeId)>,
+    /// The highest garbage-collection floor that a node knows is effective.
+    floor: Option<Ballot>,
+    /// Each registration whose shard stands: the node and the
+    /// configuration, with the highest ballot that registered it.
+    registered: BTreeMap<(NodeId, Vec<NodeId>), Ballot>,
+    /// Each booking whose shard stands: the caller, the fence and the
+    /// target.
+    booked: BTreeSet<(Address, Ballot, Vec<NodeId>)>,
 }
 
-impl Fence {
-    /// Whether the leader at `ballot` may declare the nodes of `journal`:
-    /// no leader of a higher ballot declared them. The step of the ballot
-    /// does not count: the steps of one round and node are the moves of one
-    /// leader, which declares them in order, and a move that times out
-    /// leaves its leader at the step before. An admitted ballot is the new
-    /// fence.
-    pub(crate) fn admit(&mut self, journal: JournalId, ballot: Ballot) -> bool {
+/// A booking of the [`Ledger`]: the caller, the fence and the target.
+type Booked = (Address, Ballot, Vec<NodeId>);
+
+impl Ledger {
+    /// Whether the leader at `ballot` may declare the nodes: no leader of a
+    /// higher ballot declared them. The step of the ballot does not count:
+    /// the steps of one round and node are the moves of one leader, which
+    /// declares them in order, and a move that times out leaves its leader
+    /// at the step before. An admitted ballot is the new fence.
+    pub(crate) fn admit(&mut self, ballot: Ballot) -> bool {
         let leader = (ballot.round, ballot.node);
-        match self.highest.get(&journal) {
-            Some(highest) if leader < *highest => false,
-            _ => {
-                self.highest.insert(journal, leader);
-                true
-            }
+        if self.leader.is_some_and(|highest| leader < highest) {
+            return false;
         }
+        self.leader = Some(leader);
+        true
     }
 
-    /// Forgets the leaders of `journal`: a new run starts.
-    pub(crate) fn clear(&mut self, journal: JournalId) {
-        self.highest.remove(&journal);
+    /// Whether the registration of `members` by `node` at `ballot` needs a
+    /// new shard. A floor above `ballot` hides it from every later campaign
+    /// already (MMP §3.4), and a shard that stands for it takes the higher
+    /// ballot.
+    pub(crate) fn register(&mut self, node: NodeId, ballot: Ballot, members: &[NodeId]) -> bool {
+        if self.floor.is_some_and(|floor| ballot < floor) {
+            return false;
+        }
+        if let Some(highest) = self.registered.get_mut(&(node, members.to_vec())) {
+            *highest = (*highest).max(ballot);
+            return false;
+        }
+        self.registered.insert((node, members.to_vec()), ballot);
+        true
+    }
+
+    /// A node knows that the garbage-collection floor `floor` is effective:
+    /// returns each registration that it passes (its highest ballot is
+    /// below it), to end. A floor that a matchmaker quorum took durably
+    /// hides every registration below it from each later campaign (MMP
+    /// §3.4), also one that reaches a matchmaker after the floor: the
+    /// campaign takes the highest watermark of its quorum.
+    pub(crate) fn pass(&mut self, floor: Ballot) -> Vec<(NodeId, Vec<NodeId>)> {
+        self.floor = self.floor.max(Some(floor));
+        let passed: Vec<(NodeId, Vec<NodeId>)> = self
+            .registered
+            .iter()
+            .filter(|(_, ballot)| **ballot < floor)
+            .map(|(key, _)| key.clone())
+            .collect();
+        for key in &passed {
+            self.registered.remove(key);
+        }
+        passed
+    }
+
+    /// The call of `by` fenced by `since` to `members` has a shard.
+    pub(crate) fn book(&mut self, by: &Address, since: Ballot, members: &[NodeId]) {
+        self.booked.insert((by.clone(), since, members.to_vec()));
+    }
+
+    /// Whether the booking of `by` fenced by `since` to `members` stood:
+    /// it ends.
+    pub(crate) fn end(&mut self, by: &Address, since: Ballot, members: &[NodeId]) -> bool {
+        self.booked.remove(&(by.clone(), since, members.to_vec()))
+    }
+
+    /// Returns each booking of `by` fenced below `since`, to end.
+    pub(crate) fn end_below(&mut self, by: &Address, since: Ballot) -> Vec<Booked> {
+        let below: Vec<Booked> = self
+            .booked
+            .iter()
+            .filter(|(caller, fence, _)| caller == by && *fence < since)
+            .cloned()
+            .collect();
+        for booked in &below {
+            self.booked.remove(booked);
+        }
+        below
     }
 }
 
 thread_local! {
-    static FENCE: RefCell<Fence> = RefCell::new(Fence::default());
+    static LEDGER: RefCell<BTreeMap<JournalId, Ledger>> = const { RefCell::new(BTreeMap::new()) };
+}
+
+/// Runs `f` on the [`Ledger`] of `journal`, in a simulation only: outside
+/// one it returns `None`.
+fn with_ledger<T>(journal: JournalId, f: impl FnOnce(&mut Ledger) -> T) -> Option<T> {
+    if !moonpool_buggify::shard::is_active() {
+        return None;
+    }
+    Some(LEDGER.with(|ledger| f(ledger.borrow_mut().entry(journal).or_default())))
+}
+
+/// Ends the shard of each booking of `bookings`.
+fn end_bookings(config: &JournalConfig, bookings: &[Booked]) {
+    for (by, since, members) in bookings {
+        shard!(booking(config.journal, by, *since, members), gone);
+    }
 }
 
 /// Whether the leader at `ballot` may declare the nodes of the journal of
-/// `config` ([`Fence::admit`]). A leader of a lower ballot is deposed: the
+/// `config` ([`Ledger::admit`]). A leader of a lower ballot is deposed: the
 /// leader of the higher ballot won its Phase 1 later and declared a view
 /// that holds every configuration in force. `ballot` must have won its
 /// Phase 1: a round that never wins would hide the leader that wins
 /// instead. A call that runs before [`declare_first`] in a run reads the
-/// fence of the run before it; a dropped leader calls again at its next
+/// ledger of the run before it; a dropped leader calls again at its next
 /// declaration.
 pub(crate) fn admit_leader(config: &JournalConfig, ballot: Ballot) -> bool {
-    FENCE.with(|fence| fence.borrow_mut().admit(config.journal, ballot))
+    with_ledger(config.journal, |ledger| ledger.admit(ballot)) == Some(true)
 }
 
 /// The name of the shard of the nodes of `journal`.
@@ -244,22 +340,47 @@ pub fn booking(journal: JournalId, by: &Address, since: Ballot, members: &[NodeI
     )
 }
 
-/// The moves that one caller booked and whose shards still stand: each is
-/// a fence (`since`) and a target. A caller declares a target before its
-/// call leaves, since the leader declares the move only once the call
+/// What one caller read of the fences: a caller declares a target before
+/// its call leaves, since the leader declares the move only once the call
 /// reaches it, and a target that loses its majority in between binds every
 /// later campaign once it is registered. The caller books only a call
 /// fenced by the latest fence that it read in force ([`Self::book`]): no
 /// booking can stand for good on a fence that never comes, or on a fence
-/// that a later one already passed.
+/// that a later one already passed. The shards of its bookings
+/// stand in the [`Ledger`] of the run, keyed by the address of the caller,
+/// so a caller that restarts at the same address ends the bookings of its
+/// earlier runs too.
 #[derive(Debug, Default)]
 pub(crate) struct Bookings {
-    booked: BTreeSet<(Ballot, Vec<NodeId>)>,
     /// The latest fence of a configuration that the caller read in force.
     read: Option<Ballot>,
+    /// The members of the configuration bound to [`Self::read`], when the
+    /// caller read them.
+    in_force: Option<Vec<NodeId>>,
 }
 
 impl Bookings {
+    /// Whether `since` is the latest fence that the caller read in force.
+    fn reads(&self, since: Ballot) -> bool {
+        self.read == Some(since)
+    }
+
+    /// Whether the caller read a fence above `since` in force: every leader
+    /// that knows that fence refuses a call fenced by `since`.
+    pub(crate) fn passed(&self, since: Ballot) -> bool {
+        self.read.is_some_and(|read| since < read)
+    }
+
+    /// Whether `members` names the configuration bound to `since`, as the
+    /// caller read it: every node finds such a target unchanged
+    /// ([`settles_booking`]).
+    fn unchanged(&self, since: Ballot, members: &[NodeId]) -> bool {
+        let mut target = members.to_vec();
+        target.sort_unstable();
+        target.dedup();
+        self.read == Some(since) && self.in_force.as_ref() == Some(&target)
+    }
+
     /// Declares the target `members` of the call fenced by `since` that the
     /// caller at `by` sends next: its hosts `hosts` must keep a majority.
     ///
@@ -269,14 +390,12 @@ impl Bookings {
     /// a fence that never comes), and it would keep a majority of the
     /// target from every fault for the rest of the run. A fence below the
     /// latest one that the caller read in force is passed already: every
-    /// leader that knows the later fence refuses the call
-    /// ([`Self::end_below`]), so nothing is booked either. A deposed leader
-    /// still bound to the old fence can take it, and declares the target in
-    /// the shard of its registration before it registers it
-    /// (`docs/design/known-limits.md`). Such a booking would stand until the caller reads a later
-    /// fence, which may never come, and its target may have lost its
-    /// majority before the call (#1839 (damage in a node store does not
-    /// cost its registration shards)). Returns whether it booked.
+    /// leader that knows the later fence refuses the call, so nothing is
+    /// booked either, and the caller sends no such call ([`Self::passed`]).
+    /// Such a booking would stand until the caller reads a later fence,
+    /// which may never come. Nor is the configuration bound to the latest
+    /// read booked, which every node finds unchanged. Returns whether it
+    /// booked.
     #[must_use]
     pub(crate) fn book(
         &mut self,
@@ -286,7 +405,10 @@ impl Bookings {
         members: &[NodeId],
         hosts: &[String],
     ) -> bool {
-        if self.read != Some(since) {
+        if !self.reads(since)
+            || self.unchanged(since, members)
+            || with_ledger(config.journal, |ledger| ledger.book(by, since, members)).is_none()
+        {
             return false;
         }
         shard!(
@@ -294,43 +416,42 @@ impl Bookings {
             keep = Keep::Majority,
             members = hosts
         );
-        self.booked.insert((since, members.to_vec()));
         true
     }
 
     /// The caller read a configuration bound to `since` in force.
     pub(crate) fn read(&mut self, since: Ballot) {
+        if self.read < Some(since) {
+            self.in_force = None;
+        }
         self.read = self.read.max(Some(since));
+    }
+
+    /// The caller read the configuration `members` (sorted) bound to
+    /// `since` in force.
+    pub(crate) fn read_members(&mut self, since: Ballot, members: &[NodeId]) {
+        self.read(since);
+        if self.read == Some(since) {
+            self.in_force = Some(members.to_vec());
+        }
     }
 
     /// Ends the shard of the call fenced by `since` to `members`, if it
     /// stands: the call started (its leader declared the move before it
     /// answered) or never starts.
-    pub(crate) fn end(
-        &mut self,
-        config: &JournalConfig,
-        by: &Address,
-        since: Ballot,
-        members: &[NodeId],
-    ) {
-        if self.booked.remove(&(since, members.to_vec())) {
+    pub(crate) fn end(config: &JournalConfig, by: &Address, since: Ballot, members: &[NodeId]) {
+        if with_ledger(config.journal, |ledger| ledger.end(by, since, members)) == Some(true) {
             shard!(booking(config.journal, by, since, members), gone);
         }
     }
 
-    /// Ends the shard of every call fenced below `since`: a configuration
-    /// bound to `since` was in force, and a leader refuses a call whose
-    /// fence is not the configuration in force (`ChangeRefusal::Stale`).
-    pub(crate) fn end_below(&mut self, config: &JournalConfig, by: &Address, since: Ballot) {
-        let below: Vec<(Ballot, Vec<NodeId>)> = self
-            .booked
-            .iter()
-            .take_while(|(fence, _)| *fence < since)
-            .cloned()
-            .collect();
-        for (fence, members) in below {
-            self.end(config, by, fence, &members);
-        }
+    /// Ends the shard of every call of `by` fenced below `since`, of an
+    /// earlier run at the address too: a configuration bound to `since` was
+    /// in force, and a leader refuses a call whose fence is not the
+    /// configuration in force (`ChangeRefusal::Stale`).
+    pub(crate) fn end_below(config: &JournalConfig, by: &Address, since: Ballot) {
+        let below = with_ledger(config.journal, |ledger| ledger.end_below(by, since));
+        end_bookings(config, &below.unwrap_or_default());
     }
 }
 
@@ -340,16 +461,30 @@ impl Bookings {
 /// copy of the call that the network repeated or that an earlier hop left
 /// at another node can still start the move there (L25 of
 /// `docs/design/known-limits.md`), so the booking stands until
-/// a later fence passes it. The one exception is a refusal for
-/// [`ChangeRefusal::Replication`]: it reads only the first configuration,
-/// the target and the configuration bound to `since`, which every node that
-/// passes the `Stale` fence holds alike, so no copy of the call starts the
-/// move anywhere.
+/// a later fence passes it. The exceptions are a refusal for
+/// [`ChangeRefusal::Replication`] or [`ChangeRefusal::Unchanged`]: each
+/// reads only the first configuration, the target and the configuration
+/// bound to `since`, which every node that passes the `Stale` fence holds
+/// alike, so no copy of the call starts the move anywhere.
 pub(crate) fn settles_booking(answer: &ClientAnswer) -> bool {
     matches!(
         answer,
-        ClientAnswer::Reconfiguring(_) | ClientAnswer::ChangeRefused(ChangeRefusal::Replication)
+        ClientAnswer::Reconfiguring(_)
+            | ClientAnswer::ChangeRefused(ChangeRefusal::Replication | ChangeRefusal::Unchanged)
     )
+}
+
+/// Whether a call of the journal of `config` onto `members` can start a
+/// move at some node: the target has the shape of a configuration (a
+/// member at least), and the journal is replicated and the target names
+/// [`Replication::LEAST`] nodes or more. Every node refuses any other
+/// target from the target alone (`UnknownMember`, `Replication`), or finds
+/// it unchanged, so a call onto it needs no booking.
+pub(crate) fn may_start(config: &JournalConfig, members: &[NodeId]) -> bool {
+    AcceptorConfig::try_new(members.to_vec(), QuorumSystem::Majority).is_ok_and(|target| {
+        config.replication() == Replication::Replicated
+            && target.members().len() >= Replication::LEAST
+    })
 }
 
 /// The name of the shard of the configuration `members` that `node` of
@@ -366,44 +501,43 @@ pub fn registration(journal: JournalId, node: NodeId, members: &[NodeId]) -> Str
     )
 }
 
-/// Declares the configuration `members` that `node` registered: its hosts
-/// `hosts`, which must keep a majority.
+/// Declares the configuration `members` that `node` registered at
+/// `ballot`: its hosts `hosts` must keep a majority until a
+/// garbage-collection floor above the highest ballot that registered it is
+/// effective ([`pass_floor`]). Returns whether it declared a new shard: a
+/// floor above `ballot` hides the registration already, and a shard that
+/// stands for it takes the higher ballot ([`Ledger::register`]).
 pub(crate) fn declare_registration(
     config: &JournalConfig,
     node: NodeId,
+    ballot: Ballot,
     members: &[NodeId],
     hosts: &[String],
-) {
+) -> bool {
+    if with_ledger(config.journal, |ledger| {
+        ledger.register(node, ballot, members)
+    }) != Some(true)
+    {
+        return false;
+    }
     shard!(
         registration(config.journal, node, members),
         keep = Keep::Majority,
         members = hosts
     );
+    true
 }
 
-/// Ends the shard of the configuration `members` that `node` registered.
-pub(crate) fn end_registration(config: &JournalConfig, node: NodeId, members: &[NodeId]) {
-    shard!(registration(config.journal, node, members), gone);
-}
-
-/// The configurations of `registered` (each with the highest ballot that
-/// registered it) that the garbage-collection floor `floor` passed: each
-/// highest ballot is below it. A floor that a matchmaker quorum took
-/// durably hides every registration below it from each later campaign
-/// (MMP §3.4), also one that reaches a matchmaker after the floor: the
-/// campaign takes the highest watermark of its quorum.
-pub(crate) fn passed(
-    registered: &BTreeMap<Vec<NodeId>, Ballot>,
-    floor: Option<Ballot>,
-) -> Vec<Vec<NodeId>> {
-    let Some(floor) = floor else {
-        return Vec::new();
-    };
-    registered
-        .iter()
-        .filter(|(_, ballot)| **ballot < floor)
-        .map(|(members, _)| members.clone())
-        .collect()
+/// A node of the journal of `config` knows that the garbage-collection
+/// floor `floor` is effective: ends the shard of each registration below
+/// it, whichever node declared it ([`Ledger::pass`]). Returns how many it
+/// ended.
+pub(crate) fn pass_floor(config: &JournalConfig, floor: Ballot) -> usize {
+    let passed = with_ledger(config.journal, |ledger| ledger.pass(floor)).unwrap_or_default();
+    for (node, members) in &passed {
+        shard!(registration(config.journal, *node, members), gone);
+    }
+    passed.len()
 }
 
 /// Declares the nodes of the journal of `config`: the hosts `members`, and
@@ -868,11 +1002,11 @@ pub(crate) fn matchmaker_hosts(
 /// first matchmaker set and its matchmaker pool. `host` names the process of an address, as
 /// [`crate::ports::Network::host`] does. A program calls it once, before it
 /// starts a task: a later call could replace the declaration of a leader.
-/// It also clears the fence of the leaders of the journal (`Fence`), so
-/// that a run does not keep the ballots of the run before it.
+/// It also clears the `Ledger` of the journal, so that a run does not
+/// keep the leaders and the shards of the run before it.
 pub fn declare_first(config: &JournalConfig, host: impl Fn(&Address) -> String) {
     if moonpool_buggify::shard::is_active() {
-        FENCE.with(|fence| fence.borrow_mut().clear(config.journal));
+        LEDGER.with(|ledger| ledger.borrow_mut().remove(&config.journal));
     }
     let members = hosts(config, &config.members, &host);
     declare_nodes(config, &members, None);
@@ -934,10 +1068,12 @@ mod tests {
         assert!(settles_booking(&ClientAnswer::ChangeRefused(
             ChangeRefusal::Replication
         )));
+        assert!(settles_booking(&ClientAnswer::ChangeRefused(
+            ChangeRefusal::Unchanged
+        )));
         for refusal in [
             ChangeRefusal::Stale,
             ChangeRefusal::Moving,
-            ChangeRefusal::Unchanged,
             ChangeRefusal::UnknownMember,
             ChangeRefusal::Retired,
             ChangeRefusal::Unproven,
@@ -953,67 +1089,99 @@ mod tests {
 
     #[test]
     fn a_deposed_leader_never_replaces_the_view_of_a_later_one() {
-        let journal = JournalId(1);
-        let other = JournalId(2);
-        let mut fence = Fence::default();
-        assert!(
-            fence.admit(journal, ballot(2, 2)),
-            "the first leader declares"
-        );
+        let mut ledger = Ledger::default();
+        assert!(ledger.admit(ballot(2, 2)), "the first leader declares");
         // A leader of an earlier ballot that did not see the later one yet.
-        assert!(!fence.admit(journal, ballot(1, 3)));
-        assert!(
-            !fence.admit(journal, ballot(2, 1)),
-            "a lower node breaks the tie"
-        );
+        assert!(!ledger.admit(ballot(1, 3)));
+        assert!(!ledger.admit(ballot(2, 1)), "a lower node breaks the tie");
         // The same leader declares again, and its moves (later steps of its
         // ballot) and a move that times out back to the step before.
-        assert!(fence.admit(journal, ballot(2, 2)));
+        assert!(ledger.admit(ballot(2, 2)));
         let moved = Ballot {
             step: 1,
             ..ballot(2, 2)
         };
-        assert!(fence.admit(journal, moved));
-        assert!(fence.admit(journal, ballot(2, 2)));
-        // A later leader, and each journal has its own fence.
-        assert!(fence.admit(journal, ballot(3, 1)));
-        assert!(!fence.admit(journal, ballot(2, 2)));
-        assert!(fence.admit(other, ballot(1, 1)));
-        // A new run starts from no leader.
-        fence.clear(journal);
-        assert!(fence.admit(journal, ballot(1, 1)));
+        assert!(ledger.admit(moved));
+        assert!(ledger.admit(ballot(2, 2)));
+        // A later leader.
+        assert!(ledger.admit(ballot(3, 1)));
+        assert!(!ledger.admit(ballot(2, 2)));
     }
 
     #[test]
-    fn a_fence_ends_only_the_bookings_below_it() {
+    fn each_journal_has_its_own_ledger_and_a_run_starts_from_none() {
         let nodes = [1, 2, 3].map(|n| (NodeId(n), Address(format!("node-{n}"))));
         let matchmakers = [0, 1, 2].map(|m| (MatchmakerId(m), Address(format!("mm-{m}"))));
-        let config = JournalConfig::new(JournalId(1), nodes, matchmakers);
-        let by = Address("handle".to_owned());
+        let first = JournalConfig::new(JournalId(1), nodes.clone(), matchmakers.clone());
+        let other = JournalConfig::new(JournalId(2), nodes, matchmakers);
+        // Outside a simulation the ledger is inert: nothing is admitted.
+        assert!(!admit_leader(&first, ballot(1, 1)));
+        assert_eq!(with_ledger(first.journal, |_| ()), None);
+        LEDGER.with(|ledger| {
+            let mut ledger = ledger.borrow_mut();
+            assert!(ledger.entry(first.journal).or_default().admit(ballot(3, 1)));
+            assert!(ledger.entry(other.journal).or_default().admit(ballot(1, 1)));
+            assert!(!ledger.entry(first.journal).or_default().admit(ballot(2, 1)));
+            // `declare_first` removes the entry of its journal: a new run
+            // starts from no leader.
+            ledger.remove(&first.journal);
+            assert!(ledger.entry(first.journal).or_default().admit(ballot(1, 1)));
+            ledger.clear();
+        });
+    }
+
+    #[test]
+    fn a_caller_ends_only_its_own_bookings_below_its_fence() {
+        let handle = Address("handle".to_owned());
+        let other = Address("other".to_owned());
+        let mut ledger = Ledger::default();
+        ledger.book(&handle, ballot(1, 0), &[NodeId(1), NodeId(2)]);
+        ledger.book(&handle, ballot(2, 1), &[NodeId(2), NodeId(3)]);
+        ledger.book(&other, ballot(1, 0), &[NodeId(1), NodeId(3)]);
+        // A booking of an earlier run at the same address ends too: the
+        // ledger keys the bookings by the address alone.
+        assert_eq!(
+            ledger.end_below(&handle, ballot(2, 1)),
+            vec![(handle.clone(), ballot(1, 0), vec![NodeId(1), NodeId(2)])]
+        );
+        assert!(ledger.end(&other, ballot(1, 0), &[NodeId(1), NodeId(3)]));
+        assert!(ledger.end(&handle, ballot(2, 1), &[NodeId(2), NodeId(3)]));
+        assert!(
+            !ledger.end(&handle, ballot(2, 1), &[NodeId(2), NodeId(3)]),
+            "an end of a booking that does not stand changes nothing"
+        );
+    }
+
+    #[test]
+    fn a_caller_books_only_the_latest_fence_it_read() {
         let mut bookings = Bookings::default();
-        assert!(
-            !bookings.book(&config, &by, ballot(1, 0), &[NodeId(1), NodeId(2)], &[]),
-            "a caller that read no fence books nothing"
-        );
-        bookings.read(ballot(1, 0));
-        // A forged fence names a configuration that never comes.
-        assert!(!bookings.book(&config, &by, ballot(u64::MAX, 0), &[NodeId(1)], &[]));
-        assert!(bookings.book(&config, &by, ballot(1, 0), &[NodeId(1), NodeId(2)], &[]));
-        assert!(bookings.book(&config, &by, ballot(1, 0), &[NodeId(1), NodeId(3)], &[]));
+        assert!(!bookings.reads(ballot(1, 0)), "a caller that read no fence");
         bookings.read(ballot(2, 1));
+        // A forged fence names a configuration that never comes.
+        assert!(!bookings.reads(ballot(u64::MAX, 0)));
+        assert!(!bookings.passed(ballot(u64::MAX, 0)));
+        // A fence that a later one passed books nothing.
+        assert!(!bookings.reads(ballot(1, 0)));
+        assert!(bookings.passed(ballot(1, 0)));
+        assert!(bookings.reads(ballot(2, 1)));
+        assert!(!bookings.passed(ballot(2, 1)));
+        // A stale read never moves the latest read back.
+        bookings.read(ballot(1, 0));
+        assert!(bookings.reads(ballot(2, 1)));
+        // The configuration bound to the read is unchanged, in any order
+        // and with a repeated node; a later read forgets it.
+        let read = [NodeId(1), NodeId(2), NodeId(3)];
+        assert!(!bookings.unchanged(ballot(2, 1), &read), "members not read");
+        bookings.read_members(ballot(2, 1), &read);
+        assert!(bookings.unchanged(ballot(2, 1), &[NodeId(3), NodeId(1), NodeId(2), NodeId(1)]));
+        assert!(!bookings.unchanged(ballot(2, 1), &[NodeId(1), NodeId(2), NodeId(4)]));
+        bookings.read_members(ballot(1, 0), &[NodeId(1), NodeId(2), NodeId(4)]);
         assert!(
-            !bookings.book(&config, &by, ballot(1, 0), &[NodeId(2), NodeId(3)], &[]),
-            "a fence that a later one passed books nothing"
+            bookings.unchanged(ballot(2, 1), &read),
+            "a stale read changes nothing"
         );
-        assert!(bookings.book(&config, &by, ballot(2, 1), &[NodeId(2), NodeId(3)], &[]));
-        bookings.end_below(&config, &by, ballot(2, 1));
-        let left: Vec<_> = bookings.booked.iter().cloned().collect();
-        assert_eq!(left, vec![(ballot(2, 1), vec![NodeId(2), NodeId(3)])]);
-        bookings.end(&config, &by, ballot(2, 1), &[NodeId(2), NodeId(3)]);
-        assert!(bookings.booked.is_empty());
-        // An end of a booking that does not stand changes nothing.
-        bookings.end(&config, &by, ballot(2, 1), &[NodeId(2), NodeId(3)]);
-        assert!(bookings.booked.is_empty());
+        bookings.read(ballot(3, 1));
+        assert!(!bookings.unchanged(ballot(3, 1), &read));
     }
 
     #[test]
@@ -1052,6 +1220,29 @@ mod tests {
     }
 
     #[test]
+    fn only_a_target_that_a_move_can_reach_is_booked() {
+        let nodes = (1..=4).map(|n| (NodeId(n), Address(format!("node-{n}"))));
+        let matchmakers = [0, 1, 2].map(|m| (MatchmakerId(m), Address(format!("mm-{m}"))));
+        let config = JournalConfig::new(JournalId(1), nodes, matchmakers);
+        assert!(may_start(&config, &[NodeId(2), NodeId(3), NodeId(4)]));
+        assert!(!may_start(&config, &[]), "no member");
+        assert!(!may_start(&config, &[NodeId(1), NodeId(2)]), "below three");
+        assert!(
+            !may_start(&config, &[NodeId(1), NodeId(2), NodeId(1)]),
+            "a repeated node counts once"
+        );
+        let single = JournalConfig::new(
+            JournalId(2),
+            [(NodeId(1), Address("node-1".to_owned()))],
+            [(MatchmakerId(0), Address("mm-0".to_owned()))],
+        );
+        assert!(
+            !may_start(&single, &[NodeId(1)]),
+            "a single journal never moves"
+        );
+    }
+
+    #[test]
     fn a_booking_name_holds_its_fence_and_target() {
         let by = Address("handle".to_owned());
         assert_eq!(
@@ -1061,26 +1252,31 @@ mod tests {
     }
 
     #[test]
-    fn a_floor_passes_only_the_registrations_below_it() {
-        let registered: BTreeMap<Vec<NodeId>, Ballot> = [
-            (vec![NodeId(1), NodeId(2)], ballot(3, 5)),
-            (vec![NodeId(1), NodeId(3)], ballot(7, 5)),
-            (vec![NodeId(2), NodeId(3)], ballot(9, 5)),
-        ]
-        .into();
-        let none: [Vec<NodeId>; 0] = [];
-        assert_eq!(passed(&registered, None), none, "no floor passes nothing");
-        assert_eq!(passed(&registered, Some(ballot(3, 1))), none);
+    fn a_floor_passes_only_the_registrations_below_it_of_every_node() {
+        let mut ledger = Ledger::default();
+        assert!(ledger.register(NodeId(1), ballot(3, 5), &[NodeId(1), NodeId(2)]));
+        assert!(ledger.register(NodeId(2), ballot(7, 5), &[NodeId(1), NodeId(3)]));
+        assert!(ledger.register(NodeId(3), ballot(9, 5), &[NodeId(2), NodeId(3)]));
+        // A registration that stands takes the higher ballot: no new shard.
+        assert!(!ledger.register(NodeId(1), ballot(2, 5), &[NodeId(1), NodeId(2)]));
+        assert!(!ledger.register(NodeId(2), ballot(8, 1), &[NodeId(1), NodeId(3)]));
+        assert_eq!(ledger.pass(ballot(3, 1)), Vec::new());
         // A registration at the floor stays in the registry: only one
-        // below it is passed.
+        // below it is passed, whichever node registered it.
         assert_eq!(
-            passed(&registered, Some(ballot(7, 5))),
-            [vec![NodeId(1), NodeId(2)]]
+            ledger.pass(ballot(8, 1)),
+            vec![(NodeId(1), vec![NodeId(1), NodeId(2)])]
         );
         assert_eq!(
-            passed(&registered, Some(ballot(8, 3))),
-            [vec![NodeId(1), NodeId(2)], vec![NodeId(1), NodeId(3)]]
+            ledger.pass(ballot(8, 3)),
+            vec![(NodeId(2), vec![NodeId(1), NodeId(3)])]
         );
+        // A floor above a later registration hides it already.
+        assert!(!ledger.register(NodeId(1), ballot(8, 2), &[NodeId(1), NodeId(2)]));
+        assert!(ledger.register(NodeId(1), ballot(8, 3), &[NodeId(1), NodeId(2)]));
+        // A lower floor that a node heard late passes nothing new.
+        assert_eq!(ledger.pass(ballot(1, 0)), Vec::new());
+        assert!(!ledger.register(NodeId(2), ballot(8, 2), &[NodeId(2)]));
     }
 
     #[test]

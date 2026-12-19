@@ -151,8 +151,8 @@ struct Inner<N, C> {
     /// last call, the node that a hint named, or the node after one that
     /// did not answer.
     first: Mutex<Option<NodeId>>,
-    /// The moves that this handle and its clones booked and whose shards
-    /// still stand ([`shard::Bookings`]).
+    /// The latest fence that this handle and its clones read in force: they
+    /// book no call fenced above it ([`shard::Bookings`]).
     booked: Mutex<shard::Bookings>,
     /// The handovers that this handle and its clones booked and whose
     /// shards still stand ([`shard::HandOverBookings`]).
@@ -498,9 +498,12 @@ impl<N: Network, C: Clock> Handle<N, C> {
                     // The fence of the configuration in force: the caller
                     // may book a call fenced by it, and every leader that
                     // knows it refuses a call fenced below it.
-                    let mut booked = inner.booked.lock().unwrap_or_else(PoisonError::into_inner);
-                    booked.read(members.since);
-                    booked.end_below(&inner.config, &inner.me, members.since);
+                    inner
+                        .booked
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .read_members(members.since, &members.members);
+                    shard::Bookings::end_below(&inner.config, &inner.me, members.since);
                 }
                 Ok(members)
             }
@@ -542,7 +545,7 @@ impl<N: Network, C: Clock> Handle<N, C> {
             return Err(CallError::ChangeRefused(ChangeRefusal::UnknownMember));
         }
         let inner = &self.inner;
-        if moonpool_buggify::shard::is_active() {
+        if shard::may_start(&inner.config, &members) && moonpool_buggify::shard::is_active() {
             // The target keeps a majority from the moment the caller books
             // it: the leader declares the move only once the call reaches
             // it, and a target that loses its majority in between binds
@@ -570,11 +573,7 @@ impl<N: Network, C: Clock> Handle<N, C> {
         if let Ok(answer) = &answer
             && shard::settles_booking(answer)
         {
-            inner
-                .booked
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .end(&inner.config, &inner.me, since, &members);
+            shard::Bookings::end(&inner.config, &inner.me, since, &members);
         }
         match answer? {
             ClientAnswer::Reconfiguring(ballot) => Ok(ballot),

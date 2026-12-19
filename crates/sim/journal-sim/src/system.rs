@@ -111,6 +111,16 @@ pub trait System: Send + Sync + 'static {
         Writers::One
     }
 
+    /// The shards of the nodes of the journal that stand beyond the state
+    /// in force, once the journal settled with no move: a view with a next
+    /// configuration or an older one. Each one keeps nodes from the faults
+    /// that nothing needs any more. A system that declares no shard gives
+    /// none.
+    fn stale_shards(&self, ctx: &SimContext) -> Vec<String> {
+        let _ = ctx;
+        Vec::new()
+    }
+
     /// May the operator start a move onto `nodes` now? A system that
     /// loses nodes says no when a majority of `nodes` is not left once the
     /// lost nodes are out: a move onto them could never end, and every

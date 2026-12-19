@@ -114,10 +114,6 @@ struct Node<'a, S, N> {
     /// the leader: the hosts of the older prior configurations, of the
     /// last one before the move, and of the configuration it leads with.
     declared: Option<Declared>,
-    /// The configurations that this node registered at the matchmakers in
-    /// this run of its task, each with the highest ballot that registered
-    /// it, whose shard it declared and did not end yet ([`crate::shard`]).
-    registered: BTreeMap<Vec<NodeId>, Ballot>,
     /// The floors at which an operator's retirement asked the matchmakers
     /// to check this node. The node retires on its own once `may_retire`
     /// holds on one of them: the controller orders no more `Retire` once
@@ -223,7 +219,6 @@ where
         reading: BTreeMap::new(),
         moving: Vec::new(),
         declared: None,
-        registered: BTreeMap::new(),
         retiring: BTreeSet::new(),
     };
     let tick = config.tunables.tick;
@@ -357,9 +352,9 @@ where
     /// forgets the view it declared, so that it declares again when it
     /// leads again.
     fn declare(&mut self) {
+        self.end_passed_registrations();
         self.declare_view();
         self.declare_campaign();
-        self.end_passed_registrations();
     }
 
     /// Declares the view of this leader when it changed. The simulation
@@ -468,11 +463,6 @@ where
             return;
         };
         let (ballot, members) = (campaign.ballot(), campaign.config().members().to_vec());
-        if self.floor().is_some_and(|floor| ballot < floor) {
-            // A floor above the campaign hides its registration from every
-            // later campaign already (MMP §3.4).
-            return;
-        }
         self.declare_registration(ballot, &members);
     }
 
@@ -487,19 +477,15 @@ where
     /// configuration) can register an old configuration above the floor of
     /// the leader, so a configuration is needed again after the leader
     /// dropped it.
-    fn declare_registration(&mut self, ballot: Ballot, members: &[NodeId]) {
-        if let Some(highest) = self.registered.get_mut(members) {
-            *highest = (*highest).max(ballot);
-            return;
-        }
+    fn declare_registration(&self, ballot: Ballot, members: &[NodeId]) {
         let host = |address: &Address| self.network.host(address);
         let hosts = shard::hosts(self.config, members, &host);
-        shard::declare_registration(self.config, self.id, members, &hosts);
-        probe!(
-            reachable,
-            "paros-journal: a node declares the shard of its registration"
-        );
-        self.registered.insert(members.to_vec(), ballot);
+        if shard::declare_registration(self.config, self.id, ballot, members, &hosts) {
+            probe!(
+                reachable,
+                "paros-journal: a node declares the shard of its registration"
+            );
+        }
     }
 
     /// The highest garbage-collection floor this node knows is effective:
@@ -512,17 +498,19 @@ where
             .max(self.core.gc_floor_heard())
     }
 
-    /// Ends the shard of each configuration that this node registered and
-    /// that a garbage-collection floor passed: the one this node made
-    /// effective as the leader, or the highest one a leader's beat carried.
-    fn end_passed_registrations(&mut self) {
-        for members in shard::passed(&self.registered, self.floor()) {
+    /// Ends the shard of each registration that the garbage-collection
+    /// floor this node knows passed, whichever node declared it: a node
+    /// that restarted, retired or lost its disk leaves its registrations
+    /// behind ([`shard::pass_floor`]).
+    fn end_passed_registrations(&self) {
+        let Some(floor) = self.floor() else {
+            return;
+        };
+        if shard::pass_floor(self.config, floor) > 0 {
             probe!(
                 reachable,
                 "paros-journal: a floor ends the shard of a registration"
             );
-            shard::end_registration(self.config, self.id, &members);
-            self.registered.remove(&members);
         }
     }
 

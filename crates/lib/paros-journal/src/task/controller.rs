@@ -164,9 +164,10 @@ struct Controller<'a, N> {
     /// The id of the last reconfiguration call and the spares that it adds.
     /// An answer to an older call is late: the rules sent a newer order.
     last_order: Option<(u64, Vec<NodeId>)>,
-    /// The moves that this controller booked and whose shards still stand
+    /// The latest fence that this controller booked from its view
     /// ([`shard::Bookings`]). A leader bound to a later configuration ends
-    /// them: a started move moves the fence, and its leader declared it.
+    /// the bookings below it: a started move moves the fence, and its
+    /// leader declared it.
     bookings: shard::Bookings,
     /// The id of the next call that carries an order, from
     /// [`first_call`] up.
@@ -632,7 +633,7 @@ impl<'a, N: Network> Controller<'a, N> {
             .max();
         if let Some(fence) = fence {
             self.bookings.read(fence);
-            self.bookings.end_below(self.config, &self.me, fence);
+            shard::Bookings::end_below(self.config, &self.me, fence);
             self.called.retain(|(since, _)| *since >= fence);
         }
     }
@@ -648,20 +649,25 @@ impl<'a, N: Network> Controller<'a, N> {
     /// the caller sends no such call; the rules order again from the view.
     #[must_use]
     fn book(&mut self, since: Ballot, members: &[NodeId]) -> bool {
-        let hosts = shard::hosts(self.config, members, &|a: &Address| self.network.host(a));
         // The fence of an order is the fence of a settled leader in the
         // view: the evidence that a handle reads from a leader.
         self.bookings.read(since);
-        let booked = self
-            .bookings
-            .book(self.config, &self.me, since, members, &hosts);
-        if booked {
-            probe!(
-                reachable,
-                "paros-journal: controller: declares the move it orders"
-            );
+        if self.bookings.passed(since) {
+            return false;
         }
-        booked
+        if moonpool_buggify::shard::is_active() {
+            let hosts = shard::hosts(self.config, members, &|a: &Address| self.network.host(a));
+            if self
+                .bookings
+                .book(self.config, &self.me, since, members, &hosts)
+            {
+                probe!(
+                    reachable,
+                    "paros-journal: controller: declares the move it orders"
+                );
+            }
+        }
+        true
     }
 
     /// Counts the feedback of node `node` to the ask `ask` for the proof
