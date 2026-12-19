@@ -102,7 +102,16 @@
 //!   chooses no new set, and go down.
 //!
 //! A matchmaker store counts for every shard of its journal's matchmakers
-//! ([`matchmaker_family`]), so a wipe or damage of it costs each one.
+//! ([`matchmaker_family`]), so a wipe or damage of it costs each one. A
+//! matchmaker store repairs no damage (any damage loses the whole store,
+//! and the next load refuses on it), so every shard of the matchmakers is
+//! declared with `repairs = false`: the fault engine counts a damaged copy
+//! as one that never heals, and piles no second loss on it (#1851 (damage
+//! on a matchmaker store is never repaired)).
+//! A node store counts for every shard of its journal's nodes that holds
+//! no record ([`node_families`]): the older prior configurations, the
+//! registrations and the bookings. A damage of its bytes that hold no
+//! record, which can make the store refuse its whole disk, costs each one.
 //!
 //! The program declares the first configuration, the first matchmaker
 //! set and the matchmaker pool once with [`declare_first`], before it
@@ -236,9 +245,10 @@ pub fn booking(journal: JournalId, by: &Address, since: Ballot, members: &[NodeI
 /// a fence (`since`) and a target. A caller declares a target before its
 /// call leaves, since the leader declares the move only once the call
 /// reaches it, and a target that loses its majority in between binds every
-/// later campaign once it is registered. The caller books no call fenced
-/// above every fence that it read in force ([`Self::book`]): no booking
-/// can stand for good on a fence that never comes.
+/// later campaign once it is registered. The caller books only a call
+/// fenced by the latest fence that it read in force ([`Self::book`]): no
+/// booking can stand for good on a fence that never comes, or on a fence
+/// that a later one already passed.
 #[derive(Debug, Default)]
 pub(crate) struct Bookings {
     booked: BTreeSet<(Ballot, Vec<NodeId>)>,
@@ -254,8 +264,13 @@ impl Bookings {
     /// configuration that the caller has no evidence of: nothing is
     /// booked. Such a booking could stand for good (no later fence passes
     /// a fence that never comes), and it would keep a majority of the
-    /// target from every fault for the rest of the run. Returns whether it
-    /// booked.
+    /// target from every fault for the rest of the run. A fence below the
+    /// latest one that the caller read in force is passed already: every
+    /// leader refuses the call ([`Self::end_below`]), so nothing is booked
+    /// either. Such a booking would stand until the caller reads a later
+    /// fence, which may never come, and its target may have lost its
+    /// majority before the call (#1839 (damage in a node store does not
+    /// cost its registration shards)). Returns whether it booked.
     #[must_use]
     pub(crate) fn book(
         &mut self,
@@ -265,7 +280,7 @@ impl Bookings {
         members: &[NodeId],
         hosts: &[String],
     ) -> bool {
-        if self.read.is_none_or(|read| since > read) {
+        if self.read != Some(since) {
             return false;
         }
         shard!(
@@ -418,7 +433,8 @@ pub(crate) fn declare_matchmakers(config: &JournalConfig, set: &MatchmakerSet, m
     shard!(
         matchmakers(config.journal, set.generation),
         keep = Keep::AtLeast(quorum_size(set)),
-        members = members
+        members = members,
+        repairs = false
     );
 }
 
@@ -439,7 +455,8 @@ pub(crate) fn declare_move(
         matchmakers(config.journal, set.generation),
         keep = Keep::AtLeast(need),
         members = old,
-        next = holders
+        next = holders,
+        repairs = false
     );
 }
 
@@ -478,7 +495,8 @@ pub(crate) fn declare_matchmaker_pool(
     shard!(
         matchmaker_pool(config.journal),
         keep = Keep::AtLeast(need),
-        members = hosts
+        members = hosts,
+        repairs = false
     );
 }
 
@@ -646,7 +664,8 @@ pub(crate) fn book_owner(
     shard!(
         matchmaker_owner_booking(config.journal, by, generation),
         keep = Keep::AllBut(booking.target_slack()),
-        members = hosts
+        members = hosts,
+        repairs = false
     );
     let holders = booking.holders();
     if !holders.is_empty() {
@@ -654,7 +673,8 @@ pub(crate) fn book_owner(
         shard!(
             matchmaker_owner_holders(config.journal, by, generation),
             keep = Keep::AllBut(booking.holder_slack()),
-            members = hosts
+            members = hosts,
+            repairs = false
         );
     }
 }
@@ -674,6 +694,24 @@ pub(crate) fn end_matchmaker_owner_booking(
         matchmaker_owner_holders(config.journal, by, generation),
         gone
     );
+}
+
+/// The prefixes of the names of the shards of `journal` that hold no
+/// record and that a node store counts for: the older prior
+/// configurations ([`older`]), the registrations ([`registration`]) and
+/// the bookings of moves ([`booking`]). Each keeps a majority of the hosts
+/// of a configuration of nodes, and a node store refuses its whole disk on
+/// damage that it cannot repair, so such damage costs its copy of each
+/// (#1839 (damage in a node store does not cost its registration shards)).
+/// None of them matches the shard of the nodes ([`nodes`]), whose records
+/// the store names.
+#[must_use]
+pub fn node_families(journal: JournalId) -> Vec<String> {
+    vec![
+        format!("journal {} nodes older ", journal.0),
+        format!("journal {} registration of node ", journal.0),
+        format!("journal {} booking by ", journal.0),
+    ]
 }
 
 /// The prefix of the name of every shard of the matchmakers of `journal`:
@@ -760,7 +798,8 @@ impl HandOverBookings {
         shard!(
             matchmaker_booking(config.journal, by, generation, members),
             keep = Keep::All,
-            members = hosts
+            members = hosts,
+            repairs = false
         );
         self.booked.insert((generation, members.to_vec()));
         true
@@ -950,11 +989,16 @@ mod tests {
             !bookings.book(&config, &by, ballot(1, 0), &[NodeId(1), NodeId(2)], &[]),
             "a caller that read no fence books nothing"
         );
-        bookings.read(ballot(2, 1));
+        bookings.read(ballot(1, 0));
         // A forged fence names a configuration that never comes.
         assert!(!bookings.book(&config, &by, ballot(u64::MAX, 0), &[NodeId(1)], &[]));
         assert!(bookings.book(&config, &by, ballot(1, 0), &[NodeId(1), NodeId(2)], &[]));
         assert!(bookings.book(&config, &by, ballot(1, 0), &[NodeId(1), NodeId(3)], &[]));
+        bookings.read(ballot(2, 1));
+        assert!(
+            !bookings.book(&config, &by, ballot(1, 0), &[NodeId(2), NodeId(3)], &[]),
+            "a fence that a later one passed books nothing"
+        );
         assert!(bookings.book(&config, &by, ballot(2, 1), &[NodeId(2), NodeId(3)], &[]));
         bookings.end_below(&config, &by, ballot(2, 1));
         let left: Vec<_> = bookings.booked.iter().cloned().collect();

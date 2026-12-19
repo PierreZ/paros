@@ -496,12 +496,11 @@ impl<N: Network, C: Clock> Handle<N, C> {
                         .unwrap_or_else(PoisonError::into_inner)
                         .end_below(&inner.config, &inner.me, members.matchmakers.generation);
                     // The fence of the configuration in force: the caller
-                    // may book a call fenced by it.
-                    inner
-                        .booked
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .read(members.since);
+                    // may book a call fenced by it, and a call fenced below
+                    // it is refused wherever it lands.
+                    let mut booked = inner.booked.lock().unwrap_or_else(PoisonError::into_inner);
+                    booked.read(members.since);
+                    booked.end_below(&inner.config, &inner.me, members.since);
                 }
                 Ok(members)
             }
@@ -552,9 +551,9 @@ impl<N: Network, C: Clock> Handle<N, C> {
                 inner.network.host(a)
             });
             let mut booked = inner.booked.lock().unwrap_or_else(PoisonError::into_inner);
-            // The caller saw a configuration bound to `since` in force: a
-            // call fenced below it is refused wherever it lands.
-            booked.end_below(&inner.config, &inner.me, since);
+            // Only the fence of the configuration that the caller read in
+            // force books: the caller may name any fence, and a forged one
+            // ends no booking of a call that can still start.
             if booked.book(&inner.config, &inner.me, since, &members, &hosts) {
                 probe!(
                     reachable,

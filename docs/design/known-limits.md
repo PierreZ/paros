@@ -157,13 +157,16 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23 and L28 ar
     ends them. The simulation then keeps a majority of each one, also once a floor passed it:
     this protects more than the journal needs, never less, and the engine admits fewer faults
     on those hosts for the rest of the run.
-  - A registration shard has no records, so a call that adds a host counts it as a copy. A
-    host that a wipe hit before that call counts as a whole copy. A booking has no records
-    either: a controller's booking whose target holds a host wiped before it counts that host,
-    so until its leader declares the move the engine may take one of the hosts that answered
-    the proof more than the target can lose. A host whose wipe is
-    decided but not landed at the call counts as lost, and stays lost: no later call adds it.
-  - A booking (one shard for each fence and target of a caller) ends at the answer that the
+  - A registration, an older prior configuration and a booking have no records. Each node
+    store claims them (`paros_journal::shard::node_families`), so a host whose node store a
+    wipe erased counts as no copy, also when a later call names it, and a damage of the store's
+    bytes that hold no record costs each copy, since the store then refuses its whole disk
+    (#1839 (damage in a node store does not cost its registration shards)). A host counts once
+    any node store of the journal on it holds the claim, also a store of another node. A host
+    whose wipe is decided but not landed at the call counts as lost, and stays lost.
+  - A caller books only a call fenced by the latest configuration that it read in force: a
+    call fenced below it is refused wherever it lands. A booking (one shard for each fence and
+    target of a caller) ends at the answer that the
     move started (its leader declared it before the answer left), or once a later fence
     passes it: the next call of the handle, or a leader bound to a later configuration in the
     controller's view. A refusal leaves it declared: it tells the state of one node, and a copy
