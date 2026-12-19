@@ -48,19 +48,27 @@ nogiveup     violation  ci
 reach_forget violation  ci
 forget       pass       ci
 nosucc       violation  ci
-# The bookings of #1841 (a later owner cannot bootstrap a chosen set
-# again), `Keep = "booking"`: the faults may take a member of the target
-# before its holders are known, so a chosen set can be left with fewer
-# members that hold its bootstrap than a majority; an owner builds the
-# bootstrap again from a frozen majority of the set before.
-# `reach_rebuild`: TLC finds that state (a member lost, a live member with
-# no bootstrap, no majority that serves). `rebuild`, `rebuild_owners` and
-# `rebuild_two`: the rule heals it. `norebuild`: the control, the code
-# before #1841 (no bootstrap built again once a member serves, none kept
-# by an owner whose decree adopted another target), leaves the set with
-# no majority that serves, for good.
+# #1841 (a later owner cannot bootstrap a chosen set again). With
+# `Keep = "booking"` the faults keep a majority of the set in force, of
+# each running target, and of the members that hold the bootstrap of the
+# set in force (the owner books each member that takes it). They may take
+# a member of a target, so a chosen set can be left with a live member
+# that holds no bootstrap and no majority that serves.
+# `reach_rebuild`: TLC finds that state. `rebuild`, `rebuild_owners` and
+# `rebuild_two`: the rule heals it.
+# `Keep = "knower"` books a frozen majority of the set before instead of
+# the holders. `knower`: the rule heals what it keeps with one lost
+# member, as an owner builds the bootstrap again from a frozen majority of
+# the set before (item M1b). `norebuild`: the control, the code before
+# #1841 (no bootstrap built again once a member serves, none kept by an
+# owner whose decree adopted another target), leaves the set with no
+# majority that serves, for good. `knower_two`: the control of the
+# holders, with two lost members the knower is not enough: a member of
+# the set before that never held it counts as a frozen copy.
 reach_rebuild violation ci
 rebuild      pass       ci
 rebuild_owners pass     ci
 rebuild_two  pass       ci
+knower       pass       ci
 norebuild    violation  ci
+knower_two   violation  ci

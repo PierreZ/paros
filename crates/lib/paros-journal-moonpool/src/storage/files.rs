@@ -364,7 +364,7 @@ mod tests {
             paros_journal::shard::matchmaker_pool(journal),
             paros_journal::shard::matchmaker_booking(journal, &by, generation, &[]),
             paros_journal::shard::matchmaker_owner_booking(journal, &by, generation),
-            paros_journal::shard::matchmaker_owner_knower(journal, &by, generation),
+            paros_journal::shard::matchmaker_owner_holders(journal, &by, generation),
         ] {
             assert!(
                 families

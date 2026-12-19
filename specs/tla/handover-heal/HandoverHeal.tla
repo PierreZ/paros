@@ -86,8 +86,10 @@
 (* Keep     : what the faults keep (the shards of the fault engine):       *)
 (*            "whole"   = a majority of whole copies of the set in force;   *)
 (*            "booking" = the bookings of #1841: a majority of the set in   *)
-(*                        force and of each running target alive, and the   *)
-(*                        knower of the set before (`Knower`).              *)
+(*                        force and of each running target alive, and a     *)
+(*                        majority of the holders of the set in force;     *)
+(*            "knower"  = a control: the holders replaced by the knower of  *)
+(*                        the set before (`Knower`).                        *)
 EXTENDS Integers, FiniteSets, Sequences
 
 CONSTANTS Pool, First, Owners, MaxGen, MaxLost, MaxOps, MaxBoots, MaxForget, Rule,
@@ -96,7 +98,7 @@ CONSTANTS Pool, First, Owners, MaxGen, MaxLost, MaxOps, MaxBoots, MaxForget, Rul
 ASSUME First \subseteq Pool
 ASSUME Rule \in {"heal", "none", "eager", "nostop", "nopub", "noself", "nogiveup",
                   "nosucc", "norebuild"}
-ASSUME Keep \in {"whole", "booking"}
+ASSUME Keep \in {"whole", "booking", "knower"}
 ASSUME MaxGen >= 1
 
 \* No bootstrap: generation -1 is never chosen.
@@ -131,14 +133,22 @@ Current == Set(InForce)
 Running == {ho[o] : o \in Owners} \ {{}}
 
 Serves(m) == gen[m] = InForce /\ phase[m] = "active"
+\* m is a member of the set before the set in force that holds the
+\* bootstrap of that set and never activated it: no owner told it the set
+\* was chosen. A rebuilding owner tells it (`ActivateBefore`).
+BehindBefore(m) ==
+    /\ InForce > 0
+    /\ m \in Set(InForce - 1) /\ m \notin dead
+    /\ gen[m] < InForce - 1 /\ boot[m][1] = InForce - 1
 \* m is a member of the set before the set in force that froze it, or that
-\* an owner can still freeze (`FreezeBefore`): it never activated the set
-\* in force.
+\* an owner can still freeze (`FreezeBefore`), after it activates it
+\* (`ActivateBefore`): it never activated the set in force.
 Freezable(m) ==
     /\ InForce > 0
     /\ m \in Set(InForce - 1) /\ m \notin dead
-    /\ gen[m] = InForce - 1
-    /\ phase[m] = "frozen" \/ (phase[m] = "active" /\ Rule # "none")
+    /\ \/ /\ gen[m] = InForce - 1
+          /\ phase[m] = "frozen" \/ (phase[m] = "active" /\ Rule # "none")
+       \/ BehindBefore(m) /\ Rule # "none"
 \* A majority of the set before the set in force is frozen, or can still be
 \* frozen, and alive, so an owner can still build a bootstrap of the set in
 \* force.
@@ -230,30 +240,40 @@ Init == /\ sets = << First >>
         /\ durable = [m \in Pool |-> TRUE]
         /\ forgot = 0
 
-\* The bookings of #1841 (`Keep = "booking"`), as the shards of the fault
-\* engine keep them, over the machines that stay alive (`D`: the machines
-\* that stopped for good). They name machines, not what a machine holds:
-\* the engine cannot see a bootstrap or an activation. `Knower(O, T, D)`:
-\* the set `O` before a target `T` keeps a frozen majority whatever members
-\* of `T` activate. A member of both sets stops holding the frozen copy of
-\* `O` once it activates `T`, so when the two sets share fewer members than
-\* a majority of `O`, a majority of the members of `O` outside `T` stays
-\* alive; else every member of `O` does (then a frozen majority is left, or
-\* a majority of `T` serves).
+\* The bookings of #1841, as the shards of the fault engine keep them, over
+\* the machines that stay alive (`D`: the machines that stopped for good).
+\* They name machines, not what a machine holds: the engine cannot see a
+\* bootstrap or an activation.
 MajorityAlive(X, D) == 2 * Cardinality(X \ D) > Cardinality(X)
+\* The members of the set in force that activated it or hold its bootstrap.
+Holders == {n \in Current : gen[n] = InForce \/ boot[n][1] = InForce}
+\* `Keep = "knower"`: the set `O` before a target `T` keeps a frozen
+\* majority whatever members of `T` activate. A member of both sets stops
+\* holding the frozen copy of `O` once it activates `T`, so when the two
+\* sets share fewer members than a majority of `O`, a majority of the
+\* members of `O` outside `T` stays alive; else every member of `O` does.
+\* It counts every member of `O` as a frozen copy, also one that never held
+\* the set `O`: the control `knower_two` shows that this is not enough.
 Knower(O, T, D) ==
     IF 2 * Cardinality(O \cap T) > Cardinality(O)
     THEN O \cap D = {}
     ELSE 2 * Cardinality((O \ T) \ D) > Cardinality(O)
-\* The set in force keeps a majority alive (its set shard), and while not
-\* every member serves it, the set before keeps its knower (the bookings
-\* of the owners, ended only once every member serves). Each running
-\* target keeps a majority alive and the knower of the set in force (the
-\* owner books both from its first request).
+\* The set in force keeps a majority alive (its set shard), and each running
+\* target keeps a majority alive (the owner books it from its first
+\* request). With `booking`, while not every member serves the set in force,
+\* a majority of it holds the state of the set: the owner books each member
+\* of its target that takes the bootstrap (`book_owner`), and declares the
+\* set shard over these holders once the decree chooses the set; a later
+\* set shard replaces it only once every member serves. With `knower`, the
+\* set before keeps its knower instead, while not every member serves.
 Booked(D) ==
     /\ MajorityAlive(Current, D)
-    /\ InForce > 0 /\ ~ Healed => Knower(Set(InForce - 1), Current, D)
-    /\ \A T \in Running : MajorityAlive(T, D) /\ Knower(Current, T, D)
+    /\ \A T \in Running : MajorityAlive(T, D)
+    /\ Keep = "booking" /\ InForce > 0 /\ ~ Healed =>
+          2 * Cardinality(Holders \ D) > Cardinality(Current)
+    /\ Keep = "knower" =>
+          /\ InForce > 0 /\ ~ Healed => Knower(Set(InForce - 1), Current, D)
+          /\ \A T \in Running : Knower(Current, T, D)
 
 -----------------------------------------------------------------------------
 (* The client: one registration, at a majority of the set in force where    *)
@@ -373,6 +393,25 @@ FreezeBefore(m) ==
     /\ FrozenOld(FALSE) \cup FrozenOld(TRUE) # {}
     /\ phase' = [phase EXCEPT ![m] = "frozen"]
     /\ UNCHANGED <<sets, gen, reg, boot, ho, pub, lost, ops, boots, done, dead>>
+    /\ UNCHANGED lossVars
+
+\* A member of the set before the set in force holds its bootstrap and never
+\* activated it. An owner that rebuilds (item M1b of the controller) stops
+\* the set before, and this member refuses the stop with an older set: the
+\* owner sends it the `Chosen` of the set before, which it activates (#1841).
+\* No registration completes at the set before any more: a majority of it
+\* froze or moved on before the set in force was chosen.
+ActivateBefore(m) ==
+    /\ Rule # "none"
+    /\ RebuildGate
+    /\ BehindBefore(m)
+    /\ durable[m]
+    /\ FrozenOld(FALSE) \cup FrozenOld(TRUE) # {}
+    /\ gen' = [gen EXCEPT ![m] = InForce - 1]
+    /\ phase' = [phase EXCEPT ![m] = "active"]
+    /\ reg' = [reg EXCEPT ![m] = boot[m][2]]
+    /\ boot' = [boot EXCEPT ![m] = None]
+    /\ UNCHANGED <<sets, ho, pub, lost, ops, boots, done, dead>>
     /\ UNCHANGED lossVars
 
 \* The successor state of a frozen majority Q of generation g.
@@ -543,7 +582,8 @@ Next ==
     \/ \E o \in Owners : \/ \E T \in SUBSET Pool : Operator(o, T)
                          \/ Owner(o)
                          \/ Reboot(o)
-    \/ \E m \in Pool : Freeze(m) \/ FreezeBefore(m) \/ Bootstrap(m) \/ Resend(m)
+    \/ \E m \in Pool : Freeze(m) \/ FreezeBefore(m) \/ ActivateBefore(m)
+                       \/ Bootstrap(m) \/ Resend(m)
                        \/ Activate(m) \/ Persist(m) \/ LearnSucc(m) \/ Crash(m) \/ Forget(m)
     \/ Decide
 
@@ -556,6 +596,7 @@ LiveSpec ==
     /\ Spec
     /\ \A o \in Owners : WF_vars(Owner(o))
     /\ \A m \in Pool : WF_vars(Freeze(m)) /\ WF_vars(FreezeBefore(m))
+                       /\ WF_vars(ActivateBefore(m))
                        /\ WF_vars(Bootstrap(m))
                        /\ WF_vars(Resend(m)) /\ WF_vars(Activate(m))
                        /\ WF_vars(Persist(m)) /\ WF_vars(LearnSucc(m))

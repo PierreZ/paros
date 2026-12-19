@@ -797,18 +797,22 @@ at a serving majority.
 The constant `Keep` picks the duty of the fault engine. `whole` keeps a majority of whole
 copies of the set in force (`MajorityKept`), as above. `booking` keeps only what the owner books
 in journal-sim (#1841 (a later owner cannot bootstrap a chosen set again)): a majority of the set
-in force, a majority of each target that a running handover names, and a frozen knower of the
-set before. A member of the set before that is also in the target loses its frozen copy when it
-activates the target, so the knower keeps a frozen majority among the members outside every
-target (all members when a target holds a majority of the set before). With `booking`, a chosen
-set can lose members that held its bootstrap until fewer than a majority can serve it. The rule
-then rebuilds it (item M1b of `paros-controller`, `RebuildGate`): when no majority serves the
-chosen set, an owner runs the handover of the set before toward it, its stop freezes the members
-of the set before that never froze (`FreezeBefore`), and the reconstruction of a frozen majority
-is its bootstrap. `MajorityKept` is the duty of `whole` only, so the configurations with
-`booking` check `Heals` and `RegistrationCarried`. `rebuild`, `rebuild_owners` and `rebuild_two` pass; the control
-`norebuild` (`Rule` = `norebuild`, rebuild only a set that no member serves) leaves the set
-unserved, and `reach_rebuild` shows that the rebuild happens.
+in force, a majority of each target that a running handover names, and, until every member
+serves the set in force, a majority of it among the members that hold its bootstrap (the owner
+books each member of its target that takes the bootstrap, and declares the set shard over these
+holders once the decree chooses the set). A member of a target can lose its store, so a chosen
+set can be left with a live member that holds no bootstrap and no majority that serves
+(`reach_rebuild`). The rule heals it (`rebuild`, `rebuild_owners`, `rebuild_two`). `knower` is a
+control: it books a frozen majority of the set before instead of the holders. With one lost
+member the rule heals what it keeps (`knower`): when no majority serves the chosen set, an owner
+runs the handover of the set before toward it (item M1b of `paros-controller`, `RebuildGate`),
+its stop freezes the members of the set before that never froze (`FreezeBefore`) and the members
+that hold only its bootstrap after the owner sends them its `Chosen` (`ActivateBefore`), and the
+reconstruction of a frozen majority is its bootstrap; the control `norebuild` (`Rule` =
+`norebuild`, rebuild only a set that no member serves) leaves the set unserved. With two lost
+members the knower is not enough (`knower_two`): it counts a member of the set before that never
+held that set as a frozen copy. `MajorityKept` is the duty of `whole` only, so the configurations
+with `booking` or `knower` check `Heals` and `RegistrationCarried`.
 
 The properties: `Heals` (after the faults, the reboots and the operator stop, every member of
 the set in force serves it, for good), `Serving` (a majority serves for good: the check with no
@@ -817,7 +821,7 @@ spare), `RegistrationCarried` and `MajorityKept`.
 | Constant | Values |
 |---|---|
 | `Rule` | `heal`: the rule. `none`: a control, no owner acts by itself. `eager`: a control, the owner does not wait and also replaces a member that only waits for its bootstrap. `nostop`: a control, rule (a) is left out. `nopub`: a control, an owner keeps no bootstrap in memory. `noself`: a control, no handover of the set to itself. `nogiveup`: a control, an owner never gives up a target that lost its majority. `nosucc`: a control, item M3 publishes only a set that a member reports active, never the successor that the set before recorded. `norebuild`: a control, an owner rebuilds only a chosen set that no member serves. |
-| `Keep` | `whole`: the fault engine keeps a majority of whole copies of the set in force. `booking`: it keeps only the owner's booking. |
+| `Keep` | `whole`: the fault engine keeps a majority of whole copies of the set in force. `booking`: it keeps only the owner's booking. `knower`: a control, the booking keeps a frozen majority of the set before instead of the holders. |
 | `Pool`, `First`, `Owners` | every matchmaker of the journal, the set of generation 0, the owners that run at one time. |
 | `MaxGen`, `MaxLost`, `MaxOps`, `MaxBoots`, `MaxForget` | the last generation, the faults, the handovers of the operator, the reboots of the owners, the lost activations. |
 

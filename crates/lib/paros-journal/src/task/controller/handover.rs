@@ -430,12 +430,12 @@ impl<N: Network> Controller<'_, N> {
     /// Declares to a simulation the booking of the handover that this run
     /// drives, before a request of it leaves ([`shard::OwnerBooking`],
     /// #1841 (a later owner cannot bootstrap a chosen set again)): each
-    /// target keeps a quorum of its members, and the set it replaces keeps
-    /// a frozen quorum whatever members of the target activate it. A
-    /// member of a target may lose its store: if the target is chosen with
-    /// too few members that hold its bootstrap, an owner gives each member
-    /// the bootstrap again from a frozen quorum of the set before (the
-    /// rule `RebuildGate` of `specs/tla/handover-heal/`).
+    /// target keeps a quorum of its members, and a quorum of it among the
+    /// members that took its bootstrap. A member of a target may lose its
+    /// store before it takes the bootstrap, and a holder past a quorum of
+    /// holders may lose it too: the decree needs a quorum of holders, and
+    /// they keep the state of the chosen set until a later owner declares
+    /// it, also when this run goes down before it learns the choice.
     ///
     /// The booking of one generation keeps every target that this run
     /// booked for it, and the chosen set when this run publishes it or
@@ -447,25 +447,53 @@ impl<N: Network> Controller<'_, N> {
         if !moonpool_buggify::shard::is_active() {
             return;
         }
-        let (old, members) = match self.handover.phase() {
-            ReconfigurerPhase::Stopping { old, target, .. } => (Some(old), target.clone()),
-            ReconfigurerPhase::Bootstrapping { old, bootstrap, .. }
-            | ReconfigurerPhase::Deciding { old, bootstrap, .. } => {
-                (Some(old), bootstrap.set.members().to_vec())
+        let (old, members, holders) = match self.handover.phase() {
+            ReconfigurerPhase::Stopping { old, target, .. } => {
+                (Some(old), target.clone(), Vec::new())
             }
-            ReconfigurerPhase::Publishing { old, successor, .. } => {
-                (Some(old), successor.members().to_vec())
-            }
+            ReconfigurerPhase::Bootstrapping {
+                old,
+                bootstrap,
+                acks,
+                ..
+            } => (
+                Some(old),
+                bootstrap.set.members().to_vec(),
+                acks.iter().copied().collect(),
+            ),
+            ReconfigurerPhase::Deciding {
+                old,
+                bootstrap,
+                boot_acks,
+                ..
+            } => (
+                Some(old),
+                bootstrap.set.members().to_vec(),
+                boot_acks.iter().copied().collect(),
+            ),
+            ReconfigurerPhase::Publishing {
+                old,
+                successor,
+                boot_acks,
+                new_acks,
+                ..
+            } => (
+                Some(old),
+                successor.members().to_vec(),
+                boot_acks.union(new_acks).copied().collect(),
+            ),
             ReconfigurerPhase::Idle => match &self.superseded {
-                Some(successor) => (None, successor.members().to_vec()),
+                Some(successor) => (None, successor.members().to_vec(), Vec::new()),
                 None => return,
             },
         };
+        let target = MatchmakerSet::new(
+            MatchmakerGeneration(old.map_or(0, |old| old.generation.0) + 1),
+            members.clone(),
+        );
+        let quorum = shard::quorum_size(&target);
         let (generation, slack) = if let Some(old) = old {
-            let target =
-                MatchmakerSet::new(MatchmakerGeneration(old.generation.0 + 1), members.clone());
-            let slack = target.members().len() - shard::quorum_size(&target);
-            (old.generation, slack)
+            (old.generation, target.members().len() - quorum)
         } else {
             let successor = self
                 .superseded
@@ -486,14 +514,7 @@ impl<N: Network> Controller<'_, N> {
             }
             None => shard::OwnerBooking::default(),
         };
-        let mut changed = booking.add(&members, slack);
-        if booking.old.is_none()
-            && let Some(old) = old
-        {
-            booking.old = Some(old.clone());
-            changed = true;
-        }
-        if changed {
+        if booking.add(&members, slack, quorum, &holders) {
             let host = |address: &Address| self.network.host(address);
             shard::book_owner(self.config, &self.me, generation, &booking, &host);
             self.own_ended = None;

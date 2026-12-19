@@ -88,14 +88,13 @@
 //!   ([`matchmaker_booking`]) before the call leaves, which keeps every
 //!   member of the target until the handle reads a later set in force.
 //! - the handover that an owner drives ([`matchmaker_owner_booking`] and
-//!   [`matchmaker_owner_knower`]), from the owner's first request on: each
-//!   target keeps a quorum of its members, and the set it replaces keeps
-//!   a frozen quorum whatever members of a target activate it (the knower,
-//!   `OwnerBooking`). A member of a chosen set may lose its store before
-//!   a quorum serves the set: an owner then gives every member the
-//!   bootstrap again from a frozen quorum of the set before (#1841 (a
-//!   later owner cannot bootstrap a chosen set again), the rule
-//!   `RebuildGate` of `specs/tla/handover-heal/`). Once every member of a
+//!   [`matchmaker_owner_holders`]), from the owner's first request on:
+//!   each target keeps a quorum of its members, and a quorum of the
+//!   members that took its bootstrap (`OwnerBooking`). A member of a
+//!   target may lose its store before it takes the bootstrap, and a
+//!   holder past a quorum of holders may lose it too (#1841 (a later
+//!   owner cannot bootstrap a chosen set again), `Keep = "booking"` of
+//!   `specs/tla/handover-heal/`). Once every member of a
 //!   later set serves it, every controller ends the bookings of the
 //!   generations below, and ends them again for each replaced generation
 //!   that a matchmaker reported since: a controller that restarted with a
@@ -497,62 +496,92 @@ pub fn matchmaker_owner_booking(
     )
 }
 
-/// The name of the shard of the knower of the handover that the owner at
-/// `by` drives from the set of `generation`: the members of that set that
-/// keep a frozen majority of it, whatever members of the target activate.
+/// The name of the shard of the bootstrap holders of the handover that the
+/// owner at `by` drives from the set of `generation`: the members of each
+/// target that took its bootstrap, a quorum of the target among them.
 #[must_use]
-pub fn matchmaker_owner_knower(
+pub fn matchmaker_owner_holders(
     journal: JournalId,
     by: &Address,
     generation: MatchmakerGeneration,
 ) -> String {
     format!(
-        "journal {} matchmaker knower by {by} of generation {}",
+        "journal {} matchmaker holders by {by} of generation {}",
         journal.0, generation.0
     )
 }
 
-/// One target that an owner booked: its members, and how many of them the
-/// faults may take. A target that the owner can bootstrap again (it holds
-/// the set before, [`OwnerBooking::old`]) may lose the members outside its
-/// smallest quorum; a chosen set that the owner met with no set before
-/// (a member named a set past the next one) may lose none.
+/// One target that an owner booked: its members, how many of them the
+/// faults may take, and the members that took its bootstrap. A target
+/// that the owner bootstraps may lose the members outside its smallest
+/// quorum; a chosen set that the owner met with no set before (a member
+/// named a set past the next one) may lose none.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct BookedTarget {
     /// The members of the target.
     pub(crate) members: BTreeSet<MatchmakerId>,
     /// The members that the faults may take.
     pub(crate) slack: usize,
+    /// The members that took the bootstrap of the target.
+    pub(crate) holders: BTreeSet<MatchmakerId>,
+    /// The size of the smallest quorum of the target.
+    pub(crate) quorum: usize,
 }
 
 /// What an owner books for the handovers of one generation that it drives
 /// (#1841 (a later owner cannot bootstrap a chosen set again)): each target
-/// keeps a quorum of its members alive, and the set before (`old`) keeps a
-/// frozen quorum whatever members of a target activate it. With both, a
-/// chosen set whose bootstrap holders the faults took can always be given
-/// its bootstrap again (`specs/tla/handover-heal/`, `Keep = "booking"`).
+/// keeps a quorum of its members alive, and a quorum of it among the
+/// members that took its bootstrap. The decree can choose a target while
+/// its owner is down, before any party declares the chosen set: its
+/// holders then keep its state until a later owner declares it
+/// (`specs/tla/handover-heal/`, `Keep = "booking"`; the control
+/// `knower_two` books a frozen quorum of the set before instead, which a
+/// member that never held that set breaks).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct OwnerBooking {
-    /// The set before the targets, when the owner knows it.
-    pub(crate) old: Option<MatchmakerSet>,
     /// The targets, each once.
     pub(crate) targets: Vec<BookedTarget>,
 }
 
 impl OwnerBooking {
-    /// Adds `members` as a target that may lose `slack` members, or lowers
-    /// the slack of the same target. Whether the booking changed.
-    pub(crate) fn add(&mut self, members: &[MatchmakerId], slack: usize) -> bool {
+    /// Adds `members` as a target that may lose `slack` members and whose
+    /// smallest quorum has `quorum` members, or lowers the slack of the
+    /// same target, and adds `holders` to the members that took its
+    /// bootstrap. Whether the booking changed.
+    pub(crate) fn add(
+        &mut self,
+        members: &[MatchmakerId],
+        slack: usize,
+        quorum: usize,
+        holders: &[MatchmakerId],
+    ) -> bool {
         let members: BTreeSet<MatchmakerId> = members.iter().copied().collect();
-        if let Some(booked) = self.targets.iter_mut().find(|t| t.members == members) {
-            if booked.slack <= slack {
-                return false;
-            }
+        assert!(
+            holders.iter().all(|h| members.contains(h)),
+            "a holder of the bootstrap of a target is a member of it"
+        );
+        let mut changed = false;
+        let index = if let Some(index) = self.targets.iter().position(|t| t.members == members) {
+            index
+        } else {
+            self.targets.push(BookedTarget {
+                members,
+                slack,
+                holders: BTreeSet::new(),
+                quorum,
+            });
+            changed = true;
+            self.targets.len() - 1
+        };
+        let booked = &mut self.targets[index];
+        if booked.slack > slack {
             booked.slack = slack;
-            return true;
+            changed = true;
         }
-        self.targets.push(BookedTarget { members, slack });
-        true
+        for holder in holders {
+            changed |= booked.holders.insert(*holder);
+        }
+        changed
     }
 
     /// Every member of every target.
@@ -572,23 +601,24 @@ impl OwnerBooking {
         self.targets.iter().map(|t| t.slack).min().unwrap_or(0)
     }
 
-    /// The members of the set before that the faults may take: as many as
-    /// leaves a quorum of it outside each target. A member of a target
-    /// stops holding its frozen copy once it activates the target, so only
-    /// the members outside a target count for it; a target that holds a
-    /// quorum of the set before leaves no slack.
-    fn knower_slack(&self, old: &MatchmakerSet) -> usize {
-        let quorum = quorum_size(old);
+    /// Every holder of the bootstrap of every target.
+    fn holders(&self) -> Vec<MatchmakerId> {
+        let union: BTreeSet<MatchmakerId> = self
+            .targets
+            .iter()
+            .flat_map(|t| t.holders.iter().copied())
+            .collect();
+        union.into_iter().collect()
+    }
+
+    /// The holders that the faults may take: as many as leaves a quorum of
+    /// each target among its holders (all of them while fewer hold it),
+    /// since they can all fall in one target.
+    fn holder_slack(&self) -> usize {
         self.targets
             .iter()
-            .map(|t| {
-                let outside = old
-                    .members()
-                    .iter()
-                    .filter(|id| !t.members.contains(id))
-                    .count();
-                outside.saturating_sub(quorum)
-            })
+            .filter(|t| !t.holders.is_empty())
+            .map(|t| t.holders.len().saturating_sub(t.quorum))
             .min()
             .unwrap_or(0)
     }
@@ -597,8 +627,8 @@ impl OwnerBooking {
 /// Declares the booking of the owner at `by` for the handovers from the
 /// set of `generation` ([`OwnerBooking`]): the shard of its targets, from
 /// which the faults take at most the smallest slack, and the shard of the
-/// knower, the set before, from which they take at most as many as leaves
-/// a quorum of it outside each target. A matchmaker store counts for both
+/// holders of their bootstraps, from which they take at most as many as
+/// leaves a quorum of each target among its holders. A matchmaker store counts for both
 /// as for every shard of the matchmakers of its journal
 /// ([`matchmaker_family`]).
 pub(crate) fn book_owner(
@@ -614,11 +644,12 @@ pub(crate) fn book_owner(
         keep = Keep::AllBut(booking.target_slack()),
         members = hosts
     );
-    if let Some(old) = &booking.old {
-        let hosts = matchmaker_hosts(config, old.members(), host);
+    let holders = booking.holders();
+    if !holders.is_empty() {
+        let hosts = matchmaker_hosts(config, &holders, host);
         shard!(
-            matchmaker_owner_knower(config.journal, by, generation),
-            keep = Keep::AllBut(booking.knower_slack(old)),
+            matchmaker_owner_holders(config.journal, by, generation),
+            keep = Keep::AllBut(booking.holder_slack()),
             members = hosts
         );
     }
@@ -636,7 +667,7 @@ pub(crate) fn end_matchmaker_owner_booking(
         gone
     );
     shard!(
-        matchmaker_owner_knower(config.journal, by, generation),
+        matchmaker_owner_holders(config.journal, by, generation),
         gone
     );
 }
@@ -817,6 +848,35 @@ mod tests {
             node: NodeId(node),
             step: 0,
         }
+    }
+
+    #[test]
+    fn an_owner_booking_keeps_a_quorum_of_each_target_among_its_holders() {
+        let ids =
+            |ids: &[u64]| -> Vec<MatchmakerId> { ids.iter().map(|&id| MatchmakerId(id)).collect() };
+        let mut booking = OwnerBooking::default();
+        // A new target with no holder yet: only its members are booked.
+        assert!(booking.add(&ids(&[1, 2, 3]), 1, 2, &[]));
+        assert!(booking.holders().is_empty());
+        assert!(!booking.add(&ids(&[1, 2, 3]), 1, 2, &[]), "nothing new");
+        // While fewer than a quorum hold the bootstrap, every holder stays.
+        assert!(booking.add(&ids(&[1, 2, 3]), 1, 2, &ids(&[1])));
+        assert_eq!(booking.holder_slack(), 0);
+        assert!(booking.add(&ids(&[1, 2, 3]), 1, 2, &ids(&[1, 2])));
+        assert_eq!(booking.holder_slack(), 0);
+        // A third holder may be lost: a quorum of holders is left.
+        assert!(booking.add(&ids(&[1, 2, 3]), 1, 2, &ids(&[3])));
+        assert_eq!(booking.holders(), ids(&[1, 2, 3]));
+        assert_eq!(booking.holder_slack(), 1);
+        // A second target with one holder: the faults may take holders of
+        // either target, so the smaller slack counts.
+        assert!(booking.add(&ids(&[1, 2, 4]), 1, 2, &ids(&[4])));
+        assert_eq!(booking.holders(), ids(&[1, 2, 3, 4]));
+        assert_eq!(booking.holder_slack(), 0);
+        assert_eq!(booking.target_slack(), 1);
+        // A chosen set met with no set before keeps every member.
+        assert!(booking.add(&ids(&[1, 2, 3]), 0, 2, &[]));
+        assert_eq!(booking.target_slack(), 0);
     }
 
     #[test]
