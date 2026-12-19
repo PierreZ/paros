@@ -163,9 +163,10 @@ struct Controller<'a, N> {
     /// The id of the last reconfiguration call and the spares that it adds.
     /// An answer to an older call is late: the rules sent a newer order.
     last_order: Option<(u64, Vec<NodeId>)>,
-    /// The moves that this controller booked and whose shards still stand
+    /// The latest fence that this controller booked from its view
     /// ([`shard::Bookings`]). A leader bound to a later configuration ends
-    /// them: a started move moves the fence, and its leader declared it.
+    /// the bookings below it: a started move moves the fence, and its
+    /// leader declared it.
     bookings: shard::Bookings,
     /// The id of the next call that carries an order, from
     /// [`first_call`] up.
@@ -410,7 +411,7 @@ impl<'a, N: Network> Controller<'a, N> {
             .map(|aged| aged.feedback.since)
             .max();
         if let Some(fence) = fence {
-            self.bookings.end_below(self.config, &self.me, fence);
+            shard::Bookings::end_below(self.config, &self.me, fence);
             self.called.retain(|(since, _)| *since >= fence);
         }
         self.keep_proof_of(&decision);

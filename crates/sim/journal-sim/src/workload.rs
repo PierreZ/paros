@@ -1837,7 +1837,15 @@ async fn settle(
         registry.record(now_ms(ctx), Event::Poll);
         let events = registry.since(0);
         let judge = Settle::of(&events);
-        let open = judge.unsettled();
+        let mut open = judge.unsettled();
+        if open.is_empty() {
+            let stale = system.stale_shards(ctx);
+            if !stale.is_empty() {
+                open.push(format!(
+                    "a view beyond the configuration in force: {stale:?}"
+                ));
+            }
+        }
         if open.is_empty() && judge.steady() {
             settled_marks(ctx, system, &events, &judge);
             return Ok(());

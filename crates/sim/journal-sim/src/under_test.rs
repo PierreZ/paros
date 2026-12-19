@@ -1322,6 +1322,20 @@ impl System for ParosJournal {
         )
     }
 
+    fn stale_shards(&self, ctx: &SimContext) -> Vec<String> {
+        let shards = ctx.shards();
+        let nodes = paros_journal::shard::nodes(JOURNAL);
+        let older =
+            (0..paros_journal::shard::OLDER).map(|i| paros_journal::shard::older(JOURNAL, i));
+        let mut stale: Vec<String> = older
+            .filter(|name| shards.get(name).is_some_and(|s| !s.members.is_empty()))
+            .collect();
+        if shards.get(&nodes).is_some_and(|s| s.next.is_some()) {
+            stale.push(nodes);
+        }
+        stale
+    }
+
     fn matchmaker_pool(&self, ctx: &SimContext) -> Option<Vec<TaskId>> {
         let topology = Topology::drawn(ctx.state())?;
         Some(

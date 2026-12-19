@@ -56,6 +56,10 @@ rule.
   `paros-controller` tells each party that missed the publication, a
   member of either set or a node, and item M2 replaces a member of the set
   in force that lost its store.
+  Once the judge finds the journal settled, the view that its leader
+  declared names no next or older configuration (#1746, item 6): a shard
+  that stays keeps hosts from the faults that nothing needs any more.
+  Registrations and bookings are not judged yet (#1853).
 - **answered**: once the quiet tail finds the journal settled in one
   leadership, every write sent while it stays in that leadership is
   answered within the call timeout of its handle. A write that ends

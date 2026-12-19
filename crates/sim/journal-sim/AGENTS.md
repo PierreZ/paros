@@ -106,7 +106,8 @@ journal plan: <https://claude.ai/artifact/MwHhXTvf22h5sRTFfnHhZS>, tab
   writes one more block, reads the whole journal, and waits until the
   journal settled again (the last reports are the ones the judge reads);
   each wait ends only once the journal stayed settled in one leadership for
-  `STEADY_WINDOWS` windows of beats.
+  `STEADY_WINDOWS` windows of beats, and the leader's view names no next or
+  older configuration (`System::stale_shards`).
   A member is silent at two windows of beats in a row, as the journal
   controller counts it; one missed window heals. A node that left and
   forgot it was named is a spare again: the tail books it, and the move
