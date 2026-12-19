@@ -217,6 +217,7 @@ every node, and only majorities).
 | mark | `paros-journal: handover: a matchmaker learns the successor` | the successor is published |
 | mark | `paros-journal: handover: the successor is published` | the handover ends |
 | mark | `paros-journal: handover: the owner declares a chosen set` | only the owner declares the matchmaker shard, once a set is chosen |
+| mark | `paros-journal: handover: the owner books its target` | the owner keeps every member of its target before the bootstrap leaves |
 | mark | `paros-journal: handover: the owner releases the old set` | the old set keeps a majority until a majority of the new set serves (the durable knower) |
 | mark | `paros-journal: a caller declares the handover it books` | the pool keeps as many matchmakers as a booked target before its owner declares it |
 | mark | `journal-sim: handover ends after an owner reboot at the stop` | a controller that stops after the stop leaves a handover that ends |
@@ -225,7 +226,6 @@ every node, and only majorities).
 | mark | `journal-sim: a publication goes on after its owner stopped` | a controller that stops after the set is chosen, not published, leaves the publication to the next run |
 | mark | `journal-sim: another controller ends a handover` | the owner changes: a controller that never chose the set ends the handover that another one stopped |
 | mark | `journal-sim: two controllers run one handover, two targets` | two owners run the same handover at once with two targets, and choose one set |
-| mark | `journal-sim: a handover ends after a target member is lost` | a member of the target loses its store during the handover, and the handover ends (rule 6) |
 | mark | `journal-sim: a matchmaker set hands over to itself` | a set hands over to its own members, under a new generation |
 | mark | `reconfigurer: a member takes the bootstrap after the first write closed` | a member of the chosen set that missed the bootstrap takes it later and serves |
 | mark | `paros-journal: a node declares the shard of its registration` | each registered configuration keeps a majority, whoever leads next |

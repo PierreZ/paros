@@ -385,6 +385,10 @@ pub const MUST_REACH: &[Must] = &[
         "only the owner declares the matchmaker shard, once a set is chosen",
     ),
     mark(
+        "paros-journal: handover: the owner books its target",
+        "the owner keeps every member of its target before the bootstrap leaves",
+    ),
+    mark(
         "paros-journal: handover: the owner releases the old set",
         "the old set keeps a majority until a majority of the new set serves (the durable knower)",
     ),
@@ -417,10 +421,6 @@ pub const MUST_REACH: &[Must] = &[
     mark(
         "journal-sim: two controllers run one handover, two targets",
         "two owners run the same handover at once with two targets, and choose one set",
-    ),
-    mark(
-        "journal-sim: a handover ends after a target member is lost",
-        "a member of the target loses its store during the handover, and the handover ends (rule 6)",
     ),
     mark(
         "journal-sim: a matchmaker set hands over to itself",

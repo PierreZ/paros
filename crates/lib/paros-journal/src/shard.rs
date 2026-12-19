@@ -80,6 +80,17 @@
 //!   that asks for a handover declares a booking of its own
 //!   ([`matchmaker_booking`]) before the call leaves, which keeps every
 //!   member of the target until the handle reads a later set in force.
+//! - the target of the handover that an owner drives
+//!   ([`matchmaker_owner_booking`]): every member, from the owner's first
+//!   request until it declares the chosen set with the members that hold
+//!   its bootstrap. The owner keeps nothing on disk, and a later owner
+//!   cannot bootstrap a member of a chosen set again (#1841 (a later owner
+//!   cannot bootstrap a chosen set again)): a member that took the
+//!   bootstrap and lost its store before that declaration would leave the
+//!   chosen set with too few holders to serve it.
+//!
+//! A matchmaker store counts for every shard of its journal's matchmakers
+//! ([`matchmaker_family`]), so a wipe or damage of it costs each one.
 //!
 //! The program declares the first configuration, the first matchmaker
 //! set and the matchmaker pool once with [`declare_first`], before it
@@ -203,15 +214,26 @@ pub fn booking(journal: JournalId, by: &Address, since: Ballot, members: &[NodeI
 /// a fence (`since`) and a target. A caller declares a target before its
 /// call leaves, since the leader declares the move only once the call
 /// reaches it, and a target that loses its majority in between binds every
-/// later campaign once it is registered.
+/// later campaign once it is registered. The caller books no call fenced
+/// above every fence that it read in force ([`Self::book`]): no booking
+/// can stand for good on a fence that never comes.
 #[derive(Debug, Default)]
 pub(crate) struct Bookings {
     booked: BTreeSet<(Ballot, Vec<NodeId>)>,
+    /// The latest fence of a configuration that the caller read in force.
+    read: Option<Ballot>,
 }
 
 impl Bookings {
     /// Declares the target `members` of the call fenced by `since` that the
     /// caller at `by` sends next: its hosts `hosts` must keep a majority.
+    ///
+    /// A fence above every fence that the caller read in force names a
+    /// configuration that the caller has no evidence of: nothing is
+    /// booked. Such a booking could stand for good (no later fence passes
+    /// a fence that never comes), and it would keep a majority of the
+    /// target from every fault for the rest of the run. Returns whether it
+    /// booked.
     pub(crate) fn book(
         &mut self,
         config: &JournalConfig,
@@ -219,13 +241,22 @@ impl Bookings {
         since: Ballot,
         members: &[NodeId],
         hosts: &[String],
-    ) {
+    ) -> bool {
+        if self.read.is_none_or(|read| since > read) {
+            return false;
+        }
         shard!(
             booking(config.journal, by, since, members),
             keep = Keep::Majority,
             members = hosts
         );
         self.booked.insert((since, members.to_vec()));
+        true
+    }
+
+    /// The caller read a configuration bound to `since` in force.
+    pub(crate) fn read(&mut self, since: Ballot) {
+        self.read = self.read.max(Some(since));
     }
 
     /// Ends the shard of the call fenced by `since` to `members`, if it
@@ -396,6 +427,65 @@ pub(crate) fn declare_matchmaker_pool(
     );
 }
 
+/// The name of the shard of the target of the handover that the owner at
+/// `by` drives from the set of `generation` ([`book_matchmaker_target`]).
+#[must_use]
+pub fn matchmaker_owner_booking(
+    journal: JournalId,
+    by: &Address,
+    generation: MatchmakerGeneration,
+) -> String {
+    format!(
+        "journal {} matchmaker handover by {by} of generation {}",
+        journal.0, generation.0
+    )
+}
+
+/// Declares the target `members` of the handover that the owner at `by`
+/// drives from the set of `generation`: every member keeps its store
+/// until the owner declares the chosen set with the members that hold its
+/// bootstrap. A matchmaker store counts for it as for every shard of the
+/// matchmakers of its journal ([`matchmaker_family`]).
+pub(crate) fn book_matchmaker_target(
+    config: &JournalConfig,
+    by: &Address,
+    generation: MatchmakerGeneration,
+    members: &[MatchmakerId],
+    host: &impl Fn(&Address) -> String,
+) {
+    let mut target = members.to_vec();
+    target.sort_unstable();
+    target.dedup();
+    let hosts = matchmaker_hosts(config, &target, host);
+    shard!(
+        matchmaker_owner_booking(config.journal, by, generation),
+        keep = Keep::All,
+        members = hosts
+    );
+}
+
+/// Ends the shard of the target that the owner at `by` booked for the
+/// handover from the set of `generation`, if it stands.
+pub(crate) fn end_matchmaker_owner_booking(
+    config: &JournalConfig,
+    by: &Address,
+    generation: MatchmakerGeneration,
+) {
+    shard!(
+        matchmaker_owner_booking(config.journal, by, generation),
+        gone
+    );
+}
+
+/// The prefix of the name of every shard of the matchmakers of `journal`:
+/// the set, the pool, and the bookings of each caller and each owner. A
+/// matchmaker store counts for each of them on the machines that it names
+/// (`JournalConfig::families` of moonpool-journal).
+#[must_use]
+pub fn matchmaker_family(journal: JournalId) -> String {
+    format!("journal {} matchmaker", journal.0)
+}
+
 /// The name of the shard of the handover that the caller at `by` asks of
 /// `journal`: the set of `generation` to `members`. It keeps every member
 /// of the target, so that the pool is as large as the target once the
@@ -428,11 +518,10 @@ pub fn matchmaker_booking(
 /// it with no await between the check and the booking.
 ///
 /// A booking stands until the caller reads a later set in force
-/// ([`Self::end_below`]); the caller reads the set in force before each
-/// change, so it stands at most until the next change of that caller.
-/// The caller books no handover of a set that it never read in force
-/// ([`Self::book`]): no booking can stand for good on a set that never
-/// comes.
+/// ([`Self::end_below`]), or to the end of the run: a copy of the call
+/// can still start the handover until then. The caller books only a
+/// handover of the latest set that it read in force ([`Self::book`]): no
+/// booking can stand for good on a set that never comes.
 #[derive(Debug, Default)]
 pub(crate) struct HandOverBookings {
     booked: BTreeSet<(MatchmakerGeneration, Vec<MatchmakerId>)>,
@@ -445,11 +534,14 @@ impl HandOverBookings {
     /// the caller at `by` sends next: every member of the target keeps its
     /// store, so the pool holds as many clean copies as the target.
     ///
-    /// A `generation` above every set that the caller read in force names
-    /// a set that the caller has no evidence of: nothing is booked. Such a
-    /// booking could stand for good (a set that never comes is never
-    /// passed), and it would keep the target from every fault for the
-    /// rest of the run. Returns whether it booked.
+    /// Only a handover of the latest set that the caller read in force is
+    /// booked. A `generation` above it names a set that the caller has no
+    /// evidence of: such a booking could stand for good (a set that never
+    /// comes is never passed), and it would keep the target from every
+    /// fault for the rest of the run. A `generation` below it never
+    /// chooses its target: the set of the read was chosen out of it, so
+    /// its decree adopts that vote (Matchmaker Paxos §5). Returns whether
+    /// it booked.
     pub(crate) fn book(
         &mut self,
         config: &JournalConfig,
@@ -458,7 +550,7 @@ impl HandOverBookings {
         members: &[MatchmakerId],
         host: &impl Fn(&Address) -> String,
     ) -> bool {
-        if self.read.is_none_or(|read| generation > read) {
+        if self.read != Some(generation) {
             return false;
         }
         let mut target = members.to_vec();
@@ -621,6 +713,13 @@ mod tests {
         let config = JournalConfig::new(JournalId(1), nodes, matchmakers);
         let by = Address("handle".to_owned());
         let mut bookings = Bookings::default();
+        assert!(
+            !bookings.book(&config, &by, ballot(1, 0), &[NodeId(1), NodeId(2)], &[]),
+            "a caller that read no fence books nothing"
+        );
+        bookings.read(ballot(2, 1));
+        // A forged fence names a configuration that never comes.
+        assert!(!bookings.book(&config, &by, ballot(u64::MAX, 0), &[NodeId(1)], &[]));
         bookings.book(&config, &by, ballot(1, 0), &[NodeId(1), NodeId(2)], &[]);
         bookings.book(&config, &by, ballot(1, 0), &[NodeId(1), NodeId(3)], &[]);
         bookings.book(&config, &by, ballot(2, 1), &[NodeId(2), NodeId(3)], &[]);
@@ -654,18 +753,19 @@ mod tests {
         assert!(!bookings.book(&config, &by, MatchmakerGeneration(3), &target, &host));
         assert!(bookings.booked.is_empty());
         assert!(bookings.book(&config, &by, MatchmakerGeneration(2), &target, &host));
-        assert!(bookings.book(&config, &by, MatchmakerGeneration(1), &target, &host));
+        // A set below the read was handed over already: its decree adopts
+        // the vote that chose the read, never this target.
+        assert!(!bookings.book(&config, &by, MatchmakerGeneration(1), &target, &host));
         // A later read ends what it passes, and lets the caller book the
         // set that it read.
-        bookings.end_below(&config, &by, MatchmakerGeneration(2));
-        let left: Vec<_> = bookings.booked.iter().cloned().collect();
-        assert_eq!(left, vec![(MatchmakerGeneration(2), target.to_vec())]);
         bookings.end_below(&config, &by, MatchmakerGeneration(3));
         assert!(bookings.booked.is_empty());
         assert!(bookings.book(&config, &by, MatchmakerGeneration(3), &target, &host));
         // A stale read never moves the latest read back.
         bookings.end_below(&config, &by, MatchmakerGeneration(1));
         assert!(bookings.book(&config, &by, MatchmakerGeneration(3), &target, &host));
+        let left: Vec<_> = bookings.booked.iter().cloned().collect();
+        assert_eq!(left, vec![(MatchmakerGeneration(3), target.to_vec())]);
     }
 
     #[test]

@@ -456,6 +456,13 @@ impl<N: Network, C: Clock> Handle<N, C> {
                         .lock()
                         .unwrap_or_else(PoisonError::into_inner)
                         .end_below(&inner.config, &inner.me, members.matchmakers.generation);
+                    // The fence of the configuration in force: the caller
+                    // may book a call fenced by it.
+                    inner
+                        .booked
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .read(members.since);
                 }
                 Ok(members)
             }
@@ -506,11 +513,12 @@ impl<N: Network, C: Clock> Handle<N, C> {
             // The caller saw a configuration bound to `since` in force: a
             // call fenced below it is refused wherever it lands.
             booked.end_below(&inner.config, &inner.me, since);
-            booked.book(&inner.config, &inner.me, since, &members, &hosts);
-            probe!(
-                reachable,
-                "paros-journal: a caller declares the move it books"
-            );
+            if booked.book(&inner.config, &inner.me, since, &members, &hosts) {
+                probe!(
+                    reachable,
+                    "paros-journal: a caller declares the move it books"
+                );
+            }
         }
         let answer = self
             .ask(ClientCall::Reconfigure {

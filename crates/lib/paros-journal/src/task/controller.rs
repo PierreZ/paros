@@ -205,6 +205,16 @@ struct Controller<'a, N> {
     /// The chosen set that this controller last declared to a simulation,
     /// the members it named, and whether it declared the set before it too.
     declared: Option<(MatchmakerGeneration, Vec<MatchmakerId>, bool)>,
+    /// The handover whose target this run booked and whose shard still
+    /// stands: the generation it replaces and its target
+    /// ([`shard::matchmaker_owner_booking`]).
+    target_booked: Option<(MatchmakerGeneration, Vec<MatchmakerId>)>,
+    /// The generation below which this run ended the target bookings of
+    /// every controller: a majority of a later set serves it.
+    bookings_passed: MatchmakerGeneration,
+    /// The set that serves for which this run last ended its own target
+    /// booking while it drove no handover.
+    own_ended: Option<MatchmakerGeneration>,
     /// The operator calls that this run answered, newest last, at most
     /// [`TAKEN_CALLS`]: the network may repeat a packet, and a repeated
     /// handover call must not get a second answer (a refusal that reaches
@@ -253,6 +263,9 @@ impl<'a, N: Network> Controller<'a, N> {
             patience: config.tunables.handover_stall_ticks,
             patience_generation: None,
             declared: None,
+            target_booked: None,
+            bookings_passed: MatchmakerGeneration(0),
+            own_ended: None,
             taken: VecDeque::new(),
         }
     }
@@ -349,6 +362,7 @@ impl<'a, N: Network> Controller<'a, N> {
     /// of the rules, if any.
     async fn beat(&mut self, random: &impl Random) {
         self.view.tick();
+        self.end_passed_bookings();
         self.beat_handover(random).await;
         self.asked += 1;
         let ask = Packet::AskFeedback {
