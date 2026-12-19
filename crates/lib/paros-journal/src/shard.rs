@@ -59,18 +59,24 @@
 //!   journal lands on its disk: the journal names its records
 //!   (`JournalConfig::shard` of moonpool-journal), and the fault engine
 //!   counts a copy that a call adds only once its disk holds one.
-//! - its matchmakers ([`matchmakers`]): the owner of the matchmaker set,
-//!   a journal controller, declares it when its handover chose a set: the
+//! - each matchmaker set ([`matchmakers`]), one shard per generation,
+//!   which keeps a quorum of the set: the owner of the matchmaker set, a
+//!   journal controller, declares it when its handover chose a set: the
 //!   members that hold the bootstrap of the new set (each one holds a
 //!   whole copy), then every member once each one serves it. A set is
-//!   chosen once, so two owners declare the same one, and an owner that
-//!   sees a later generation declares nothing. Until a majority of the new
-//!   set serves it, the owner declares a move: the old set keeps a
-//!   majority too. Only the votes of the decree in the old set and the
+//!   chosen once, so two owners declare the same one. Until a quorum of
+//!   the new set serves it, the shard of the new set keeps the old set
+//!   too, as a move. Only the votes of the decree in the old set and the
 //!   members that serve the new set know which set the decree chose, and
 //!   the owner keeps nothing on disk: an owner that stops before any
 //!   member serves leaves the next owner only the old set to learn the
-//!   choice from (`specs/tla/handover-heal/`, the durable knower).
+//!   choice from (`specs/tla/handover-heal/`, the durable knower). Every
+//!   controller declares the set that a quorum serves with its serving
+//!   members, and ends the shards of the sets below it: when a decree
+//!   adopted the vote of another owner, no owner knows the holders until
+//!   the set is published. A controller with an old view can declare an
+//!   old set again; that adds a shard and never replaces the shard of a
+//!   later set, and the controller ends it once it sees the later set.
 //! - its matchmaker pool ([`matchmaker_pool`]): every matchmaker of the
 //!   journal keeps at least as many clean copies as the set that the
 //!   owner chose last, so a lost member of the set always has a spare
@@ -111,7 +117,7 @@ use moonpool_buggify::shard;
 use moonpool_buggify::shard::Keep;
 
 use paros_consensus::journal::JournalId;
-use paros_consensus::membership::{MatchmakerGeneration, MatchmakerId};
+use paros_consensus::membership::{MatchmakerGeneration, MatchmakerId, MatchmakerSet};
 use paros_consensus::{Ballot, NodeId};
 
 use crate::config::{Address, JournalConfig};
@@ -188,10 +194,20 @@ pub fn older(journal: JournalId, index: usize) -> String {
     format!("journal {} nodes older {index}", journal.0)
 }
 
-/// The name of the shard of the matchmakers of `journal`.
+/// The start of the name of the shard of each matchmaker set of `journal`
+/// ([`matchmakers`]).
 #[must_use]
-pub fn matchmakers(journal: JournalId) -> String {
-    format!("journal {} matchmakers", journal.0)
+pub fn matchmaker_sets(journal: JournalId) -> String {
+    format!("journal {} matchmakers of generation ", journal.0)
+}
+
+/// The name of the shard of the matchmaker set of `generation` of
+/// `journal`. Each set has a shard of its own: a controller that declares
+/// a set from an old view adds a shard, and never replaces the shard of a
+/// later set.
+#[must_use]
+pub fn matchmakers(journal: JournalId, generation: MatchmakerGeneration) -> String {
+    format!("{}{}", matchmaker_sets(journal), generation.0)
 }
 
 /// The name of the shard of the move that the caller at `by` asks of
@@ -388,19 +404,38 @@ pub(crate) fn declare_older(config: &JournalConfig, older: &[Vec<String>]) {
     }
 }
 
-/// Declares the matchmakers of the journal of `config`: `members`, the
-/// hosts of the set in force, and `next`, the hosts of a chosen set that
-/// no majority serves yet. Each set must keep a majority.
+/// Declares the shard of the matchmaker set `set` of the journal of
+/// `config`: `members` (hosts), and `next`, the hosts of the holders of
+/// `set` while the shard keeps the set before it too. Each list keeps a
+/// quorum of `set`: the sets of one journal have one size, and `members`
+/// can name only a quorum of `set`, where a majority of the list is no
+/// quorum of the set.
 pub(crate) fn declare_matchmakers(
     config: &JournalConfig,
+    set: &MatchmakerSet,
     members: &[String],
     next: Option<&[String]>,
 ) {
-    let name = matchmakers(config.journal);
+    let name = matchmakers(config.journal, set.generation);
+    let keep = Keep::AtLeast(quorum_size(set));
     match next {
-        None => shard!(name, keep = Keep::Majority, members = members),
-        Some(next) => shard!(name, keep = Keep::Majority, members = members, next = next),
+        None => shard!(name, keep = keep, members = members),
+        Some(next) => shard!(name, keep = keep, members = members, next = next),
     }
+}
+
+/// Ends the shard of the matchmaker set of `generation`, if it stands: a
+/// quorum of a later set serves, or the shard of a later set keeps it.
+pub(crate) fn end_matchmakers(config: &JournalConfig, generation: MatchmakerGeneration) {
+    shard!(matchmakers(config.journal, generation), gone);
+}
+
+/// The size of the smallest quorum of `set`.
+pub(crate) fn quorum_size(set: &MatchmakerSet) -> usize {
+    let members = set.members();
+    (0..=members.len())
+        .find(|&size| set.has_quorum(&members[..size].iter().copied().collect()))
+        .expect("the whole set is a quorum")
 }
 
 /// The name of the shard of the matchmaker pool of `journal`: every
@@ -429,7 +464,7 @@ pub(crate) fn declare_matchmaker_pool(
 }
 
 /// The name of the shard of the target of the handover that the owner at
-/// `by` drives from the set of `generation` ([`book_matchmaker_target`]).
+/// `by` drives from the set of `generation`: every member of its target.
 #[must_use]
 pub fn matchmaker_owner_booking(
     journal: JournalId,
@@ -634,8 +669,12 @@ pub fn declare_first(config: &JournalConfig, host: impl Fn(&Address) -> String) 
     let members = hosts(config, &config.members, &host);
     declare_nodes(config, &members, None);
     declare_older(config, &[]);
-    let set = matchmaker_hosts(config, &config.matchmaker_members, &host);
-    declare_matchmakers(config, &set, None);
+    let first = MatchmakerSet::new(
+        MatchmakerGeneration::default(),
+        config.matchmaker_members.clone(),
+    );
+    let set = matchmaker_hosts(config, first.members(), &host);
+    declare_matchmakers(config, &first, &set, None);
     declare_matchmaker_pool(config, config.matchmaker_members.len(), &host);
 }
 

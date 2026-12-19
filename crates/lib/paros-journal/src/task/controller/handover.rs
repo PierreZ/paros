@@ -545,16 +545,21 @@ impl<N: Network> Controller<'_, N> {
             return;
         };
         let in_force = set_in_force.generation;
+        if in_force < self.bookings_passed {
+            // An old view: this controller saw a later set in force.
+            return;
+        }
         // The bookings below the set in force end below: first the members
         // that serve it hold the matchmaker shard. The owner that chose it
         // declares its holders only once it knows them, and a decree that
         // adopted the vote of another owner knows none until it is done.
         // The holders only grow: a member that starts to serve joins them,
-        // and a stop of the set is for the next owner to declare.
+        // and a stop of the set is for the next owner to declare. A move
+        // that this controller declared ends: a quorum serves the set.
         let serving = serving_members(matchmakers, &set_in_force, None);
         let grows = match &self.declared {
-            Some((declared, holders, _)) if *declared == in_force => {
-                serving.iter().any(|member| !holders.contains(member))
+            Some((declared, holders, before)) if *declared == in_force => {
+                *before || serving.iter().any(|member| !holders.contains(member))
             }
             Some((declared, _, _)) => *declared < in_force,
             None => true,
@@ -602,6 +607,7 @@ impl<N: Network> Controller<'_, N> {
             for controller in self.config.controllers.values() {
                 shard::end_matchmaker_owner_booking(self.config, controller, generation);
             }
+            shard::end_matchmakers(self.config, generation);
             generation = MatchmakerGeneration(generation.0 + 1);
         }
         self.bookings_passed = self.bookings_passed.max(in_force);
@@ -610,15 +616,15 @@ impl<N: Network> Controller<'_, N> {
     /// Declares to a simulation the matchmaker set that the running
     /// handover chose ([`crate::shard`]) while it publishes it: the members
     /// that hold its bootstrap or already serve it (only they hold a whole
-    /// copy). Until a majority of the new set serves it, the old set keeps
-    /// a majority too: the owner keeps nothing on disk, and before a member
+    /// copy). Until a quorum of the new set serves it, the old set keeps a
+    /// quorum too: the owner keeps nothing on disk, and before a member
     /// serves the new set only the votes of the decree in the old set tell
     /// which set was chosen, so an owner that stops then leaves the next
     /// owner the old set to learn it from (the durable knower of
     /// `specs/tla/handover-heal/`). [`Self::take_handover_reply`] declares
-    /// every member once the handover is done. Only the owner declares the
-    /// matchmaker shard, and only a chosen set: a set is chosen once, so
-    /// two owners declare the same one.
+    /// every member once the handover is done. A controller declares only a
+    /// chosen set, in the shard of its generation: a set is chosen once, so
+    /// two controllers declare the same one.
     fn declare_matchmakers(&mut self) {
         let (old, successor, holders, known) = match self.handover.phase() {
             ReconfigurerPhase::Publishing {
@@ -645,13 +651,13 @@ impl<N: Network> Controller<'_, N> {
     }
 
     /// Declares `holders`, members of the chosen set `successor`, as the
-    /// holders of the matchmaker shard, with the set `before` it while no
-    /// majority of `successor` serves it, when it changed since the last
-    /// declaration of this controller. It declares the matchmaker pool
-    /// first, also with no holder: as many clean copies as `successor` has
-    /// members, so a lost member of it has a spare. A controller whose view shows a
-    /// later generation than `successor` declares nothing: its answer came
-    /// late.
+    /// holders of the shard of `successor`, with the set `before` it while
+    /// no quorum of `successor` serves it, when it changed since the last
+    /// declaration of this controller. Without `before`, it ends the shard
+    /// of the set below. It declares the matchmaker pool first, also with
+    /// no holder: as many clean copies as `successor` has members, so a
+    /// lost member of it has a spare. A controller whose view shows a later
+    /// generation than `successor` declares nothing: its answer came late.
     fn declare(
         &mut self,
         successor: &MatchmakerSet,
@@ -687,12 +693,14 @@ impl<N: Network> Controller<'_, N> {
         if hosts.is_empty() {
             return;
         }
-        match before {
-            Some(before) => {
-                let old = shard::matchmaker_hosts(self.config, before.members(), &host);
-                shard::declare_matchmakers(self.config, &old, Some(&hosts));
+        if let Some(before) = before {
+            let old = shard::matchmaker_hosts(self.config, before.members(), &host);
+            shard::declare_matchmakers(self.config, successor, &old, Some(&hosts));
+        } else {
+            shard::declare_matchmakers(self.config, successor, &hosts, None);
+            if let Some(below) = successor.generation.0.checked_sub(1) {
+                shard::end_matchmakers(self.config, MatchmakerGeneration(below));
             }
-            None => shard::declare_matchmakers(self.config, &hosts, None),
         }
         probe!(
             reachable,

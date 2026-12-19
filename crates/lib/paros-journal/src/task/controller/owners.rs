@@ -115,8 +115,9 @@ fn record_shards(config: &JournalConfig) -> (Rc<RefCell<Ledger>>, SinkGuard) {
     let ledger = Rc::new(RefCell::new(Ledger::default()));
     moonpool_buggify::shard::set_sink(Box::new(Recording(Rc::clone(&ledger))));
     let host = |address: &Address| address.0.clone();
-    let first = shard::matchmaker_hosts(config, first_set().members(), &host);
-    shard::declare_matchmakers(config, &first, None);
+    let set = MatchmakerSet::new(MatchmakerGeneration(0), config.matchmaker_members.clone());
+    let first = shard::matchmaker_hosts(config, set.members(), &host);
+    shard::declare_matchmakers(config, &set, &first, None);
     shard::declare_matchmaker_pool(config, first.len(), &host);
     (ledger, SinkGuard)
 }
@@ -250,8 +251,8 @@ impl<'a> World<'a> {
     }
 
     /// Checks that the shards settled with the handovers: no owner booking
-    /// stands, and the matchmaker shard names the members of `set`, the
-    /// set in force, with no next set.
+    /// stands, and the only matchmaker set shard is the shard of `set`, the
+    /// set in force, which names its members with no next set.
     fn assert_shards_settled(&self, set: &MatchmakerSet) {
         let ledger = self.ledger.as_ref().expect("the test records its shards");
         let ledger = ledger.borrow();
@@ -262,18 +263,26 @@ impl<'a> World<'a> {
         );
         let host = |address: &Address| address.0.clone();
         let members = shard::matchmaker_hosts(self.config, set.members(), &host);
+        let sets = shard::matchmaker_sets(self.config.journal);
+        let standing: Vec<_> = ledger
+            .0
+            .iter()
+            .filter(|(name, _)| name.starts_with(&sets))
+            .collect();
+        let name = shard::matchmakers(self.config.journal, set.generation);
+        let shape = (Keep::AtLeast(shard::quorum_size(set)), vec![members]);
         assert_eq!(
-            ledger.0.get(&shard::matchmakers(self.config.journal)),
-            Some(&(Keep::Majority, vec![members])),
-            "the matchmaker shard names the set in force"
+            standing,
+            [(&name, &shape)],
+            "only the shard of the set in force stands, with its members"
         );
     }
 
-    /// Checks that the shards keep what a fault must leave. Until a
-    /// majority of the latest chosen set serves it, a quorum of the set
-    /// before it (the votes of its decree tell which set was chosen). And a
-    /// quorum of the members of the latest chosen set that hold its
-    /// bootstrap: no later owner can bootstrap a member again.
+    /// Checks that the shards keep what a fault must leave. Until a quorum
+    /// of the latest chosen set serves it, a quorum of the set before it
+    /// (the votes of its decree tell which set was chosen). And a quorum of
+    /// the members of the latest chosen set that hold its bootstrap: no
+    /// later owner can bootstrap a member again.
     fn check_shards(&self) {
         let Some(ledger) = &self.ledger else {
             return;
@@ -357,9 +366,9 @@ impl<'a> World<'a> {
     }
 
     /// Controller `id` starts a handover of `set` toward `target`.
-    fn run(&mut self, id: u64, set: &MatchmakerSet, target: [u64; 3]) {
+    fn run(&mut self, id: u64, set: &MatchmakerSet, target: impl IntoIterator<Item = u64>) {
         let controller = self.controllers.get_mut(&NodeId(id)).expect("it runs");
-        let target = target.map(MatchmakerId).to_vec();
+        let target = target.into_iter().map(MatchmakerId).collect();
         assert!(
             done(controller.run_handover(set, target)),
             "the handover starts"
@@ -919,4 +928,67 @@ fn a_handover_whose_target_was_already_chosen_is_answered_stale() {
         operator_answers(&world),
         [ClientAnswer::ChangeRefused(ChangeRefusal::Stale)]
     );
+}
+
+/// A controller whose view still shows the first set in force declares it
+/// again on each beat while another controller hands it over: its shard
+/// adds to the shard of the new set and never replaces it, and it ends
+/// once the controller sees the new set.
+#[test]
+fn a_controller_with_an_old_view_never_replaces_the_shard_of_a_later_set() {
+    let config = journal();
+    let mut world = World::recorded(&config);
+    let before: Vec<_> = [0, 1, 2]
+        .map(|member| world.matchmakers[&MatchmakerId(member)].feedback())
+        .to_vec();
+    world.boot(100, 1);
+    world.boot(101, 1_000);
+    let late = world.controllers.get_mut(&NodeId(101)).expect("it runs");
+    for feedback in before {
+        done(late.take(Packet::Feedback {
+            ask: 0,
+            feedback: Feedback::Matchmaker(feedback),
+        }));
+    }
+    world.run(100, &first_set(), [2, 3, 4]);
+    loop {
+        let late = world.controllers.get_mut(&NodeId(101)).expect("it runs");
+        late.end_passed_bookings();
+        world.check_shards();
+        if !world.deliver(false) {
+            break;
+        }
+    }
+    world.settle(0);
+    let chosen = world.chosen();
+    assert_eq!(chosen.members(), [2, 3, 4].map(MatchmakerId));
+    world.assert_shards_settled(&chosen);
+}
+
+/// Five matchmakers in the first set and three spares.
+fn journal_of_five() -> JournalConfig {
+    let nodes = [1, 2, 3].map(|n| (NodeId(n), Address(format!("node-{n}"))));
+    let matchmakers = (0..8).map(|m| (MatchmakerId(m), Address(format!("mm-{m}"))));
+    JournalConfig::new(JournalId(1), nodes, matchmakers)
+        .with_members([1, 2, 3].map(NodeId))
+        .with_matchmaker_members((0..5).map(MatchmakerId))
+        .with_controllers([100, 101].map(|c| (NodeId(c), Address(format!("controller-{c}")))))
+}
+
+/// A set of five holds a quorum of three: each shard keeps a quorum of
+/// the set, also when it names only three holders.
+#[test]
+fn two_controllers_hand_over_a_set_of_five_and_keep_a_quorum_of_it() {
+    for schedule in 0..32u64 {
+        let config = journal_of_five();
+        let first = MatchmakerSet::new(MatchmakerGeneration(0), (0..5).map(MatchmakerId).collect());
+        let mut world = World::recorded(&config);
+        world.boot(100, 1);
+        world.boot(101, 1_000);
+        world.run(100, &first, [0, 1, 5, 6, 7]);
+        world.run(101, &first, [2, 3, 4, 5, 6]);
+        world.settle(schedule.wrapping_mul(0x9e37_79b9_7f4a_7c15));
+        let chosen = world.chosen();
+        world.assert_shards_settled(&chosen);
+    }
 }

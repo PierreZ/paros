@@ -878,10 +878,14 @@ fn stays_down(
         } else {
             recorder.matchmaker_lost();
             assert_sometimes!(true, "journal-sim: a matchmaker loses its disk");
+            let shards = ctx.shards();
+            let sets = paros_journal::shard::matchmaker_sets(JOURNAL);
             assert_sometimes!(
-                ctx.shards()
-                    .get(&paros_journal::shard::matchmakers(JOURNAL))
-                    .is_some_and(|set| set.is_moving()),
+                shards
+                    .names()
+                    .iter()
+                    .filter(|name| name.starts_with(&sets))
+                    .any(|name| shards.get(name).is_some_and(|set| set.is_moving())),
                 "journal-sim: a matchmaker is wiped while a set is published"
             );
         }

@@ -357,7 +357,7 @@ mod tests {
         let by = paros_journal::config::Address("c".to_owned());
         let generation = paros_consensus::membership::MatchmakerGeneration(2);
         for shard in [
-            paros_journal::shard::matchmakers(journal),
+            paros_journal::shard::matchmakers(journal, generation),
             paros_journal::shard::matchmaker_pool(journal),
             paros_journal::shard::matchmaker_booking(journal, &by, generation, &[]),
             paros_journal::shard::matchmaker_owner_booking(journal, &by, generation),
@@ -371,7 +371,7 @@ mod tests {
         }
         let other = ParosJournal(70);
         assert!(
-            !paros_journal::shard::matchmakers(other).starts_with(families[0].as_str()),
+            !paros_journal::shard::matchmakers(other, generation).starts_with(families[0].as_str()),
             "another journal is not"
         );
         assert!(
