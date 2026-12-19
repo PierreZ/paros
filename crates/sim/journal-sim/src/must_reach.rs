@@ -382,7 +382,7 @@ pub const MUST_REACH: &[Must] = &[
     ),
     mark(
         "paros-journal: handover: the owner declares a chosen set",
-        "only the owner declares the matchmaker shard, once a set is chosen",
+        "a controller declares the shard of a chosen set, under its generation",
     ),
     mark(
         "paros-journal: handover: the owner books its target",
@@ -390,7 +390,7 @@ pub const MUST_REACH: &[Must] = &[
     ),
     mark(
         "paros-journal: handover: the owner releases the old set",
-        "the old set keeps a majority until a majority of the new set serves (the durable knower)",
+        "the old set keeps a quorum until a quorum of the new set serves (the durable knower)",
     ),
     mark(
         "paros-journal: a caller declares the handover it books",

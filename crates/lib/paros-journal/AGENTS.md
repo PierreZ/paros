@@ -79,15 +79,18 @@ data; both do nothing outside a simulation. With the `assertions` feature
   node that passes the fence gives that refusal), or once a later fence
   passes it
   (the next call of the handle, a leader bound to a later configuration
-  in the controller's view). Only the owner of the matchmaker set (a
-  journal controller)
-  declares the matchmaker shard, once its decree chose a set: the members
-  of the new set that hold the bootstrap (with the old set until a
-  majority of the new set serves: the durable knower), then every member
-  (#1764 (adopt the fault engine): the leader alone declares the
-  nodes); and the matchmaker pool, as many clean copies as
-  the set has members, so a lost member has a spare. A handle books the
-  pool for a handover that it asks (`shard::HandOverBookings`).
+  in the controller's view). Each matchmaker set has a shard of its own,
+  under its generation, which keeps a quorum of the set. The owner of the
+  matchmaker set (a journal controller) declares it once its decree chose
+  a set: the members of the new set that hold the bootstrap (with the old
+  set until a quorum of the new set serves: the durable knower), then
+  every member. Every controller declares the set in force once each of
+  its members serves it, and ends the bookings and set shards below it.
+  The owner books its target (`shard::book_matchmaker_target`) until it
+  declares the holders. The owner also declares the matchmaker pool, as
+  many clean copies as the set has members, so a lost member has a spare.
+  A handle books the pool for a handover that it asks
+  (`shard::HandOverBookings`).
 - `src/task.rs` + `src/task/` → `run_node`, `run_matchmaker`,
   `run_controller`, `run_batcher` and `run_unbatcher`: one plain loop each.
   A node proposes each `Propose` batch as one slot (a batch above the

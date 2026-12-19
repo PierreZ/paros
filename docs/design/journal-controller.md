@@ -279,14 +279,22 @@ Steps 1 to 6 of #1564 (journal controller, version 1) built version 1. Each item
     `specs/tla/handover-heal/` checks it: `forget` passes, and the control `nosucc` (M3 reads
     only active members) leaves the set with no member that serves. The turns of M3 count the
     ticks since the set was first reported, active or as a successor (`View::known_for`).
-  - **The shard.** Only the owner declares the matchmaker shard to a simulation, once its decree
-    chose a set: the members of the new set that hold the bootstrap, with the old set beside
-    them until a majority of the new set serves (before that, only the votes of the decree in
-    the old set know the choice, and the owner keeps nothing on disk: the durable knower of
-    `specs/tla/handover-heal/`), then every member. It also declares the matchmaker pool: every
-    matchmaker keeps at least as many clean copies as the chosen set has members, so a lost
-    member always has a spare. An operator's handle books a handover in the same way before its
-    call leaves, so a target larger than the set in force has its spares too.
+  - **The shards.** Each matchmaker set has a shard of its own, under its generation, which keeps
+    a quorum of the set. The owner declares it once its decree chose a set: the members of the
+    new set that hold the bootstrap, with the old set beside them until a quorum of the new set
+    serves (before that, only the votes of the decree in the old set know the choice, and the
+    owner keeps nothing on disk: the durable knower of `specs/tla/handover-heal/`), then every
+    member. From its first request until it declares the holders, the owner books every member
+    of its target, because no later owner can bootstrap a member of a chosen set again (#1841
+    (a later owner cannot bootstrap a chosen set again)). Every controller declares the set in
+    force once each of its members serves it, and then ends the bookings and the set shards
+    below it: when a decree adopted the vote of another owner, no owner knows the holders until
+    the set is published. A shard per generation means that a controller with an old view only
+    adds a shard, and never replaces the shard of a later set. The owner also declares the
+    matchmaker pool: every matchmaker keeps at least as many clean copies as the chosen set has
+    members, so a lost member always has a spare. An operator's handle books a handover in the
+    same way before its call leaves, so a target larger than the set in force has its spares
+    too.
 - **What a controller and a node remember (decided by Pierre on 2026-12-12).** A controller
   keeps in memory which nodes a configuration named, so that it never offers a node that left as
   a spare. Each node also reports the highest ballot it knows names it (`NodeFeedback::named`:

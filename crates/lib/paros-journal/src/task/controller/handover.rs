@@ -281,7 +281,7 @@ impl<N: Network> Controller<'_, N> {
         self.answer_handover(&step).await;
         if let ReconfigurerStep::Done { successor } = &step {
             // Every member serves the set now: each one holds a whole copy.
-            self.declare(successor, successor.members(), None);
+            let _ = self.declare(successor, successor.members(), None);
             hint!("paros-journal: a handover is done").await;
         }
         if let ReconfigurerStep::Superseded { successor } = &step {
@@ -297,7 +297,7 @@ impl<N: Network> Controller<'_, N> {
             // member learns it from this owner: this owner does not know
             // which members hold the bootstrap.
             self.superseded = Some(successor.clone());
-            self.declare(successor, &[], None);
+            let _ = self.declare(successor, &[], None);
             self.book_target();
             for member in successor.members() {
                 self.publish_to_matchmaker(successor, *member).await;
@@ -560,11 +560,11 @@ impl<N: Network> Controller<'_, N> {
         // stand and keep more than needed. The owner that chose the set
         // declares its holders only once it knows them, and a decree that
         // adopted the vote of another owner knows none until it is done.
+        // A declaration that `declare` declines (a later set in the view)
+        // keeps the bookings: nothing else may keep the set in force.
         let members: Vec<MatchmakerId> = set_in_force.members().to_vec();
-        let whole = serving_members(matchmakers, &set_in_force, None).len() == members.len();
-        if whole && self.declared != Some((in_force, members.clone(), false)) {
-            self.declare(&set_in_force, &members, None);
-        }
+        let whole = serving_members(matchmakers, &set_in_force, None).len() == members.len()
+            && self.declare(&set_in_force, &members, None);
         let matchmakers = self.view.matchmakers();
         let serving = |set: &MatchmakerSet, fresh: Option<u64>| {
             set.has_quorum(&serving_members(matchmakers, set, fresh))
@@ -641,7 +641,7 @@ impl<N: Network> Controller<'_, N> {
                 "paros-journal: handover: the owner releases the old set"
             );
         }
-        self.declare(&successor, &holders, (!known).then_some(&old));
+        let _ = self.declare(&successor, &holders, (!known).then_some(&old));
     }
 
     /// Declares `holders`, members of the chosen set `successor`, as the
@@ -652,26 +652,33 @@ impl<N: Network> Controller<'_, N> {
     /// no holder: as many clean copies as `successor` has members, so a
     /// lost member of it has a spare. A controller whose view shows a later
     /// generation than `successor` declares nothing: its answer came late.
+    /// Nor does a controller that saw a set above `successor` whole, or a
+    /// move to a set that it saw whole. Returns whether the shard of
+    /// `successor` holds this declaration.
     fn declare(
         &mut self,
         successor: &MatchmakerSet,
         holders: &[MatchmakerId],
         before: Option<&MatchmakerSet>,
-    ) {
+    ) -> bool {
         if !moonpool_buggify::shard::is_active() {
-            return;
+            return false;
         }
         let later = self
             .view
             .matchmakers()
             .values()
             .any(|aged| aged.feedback.set.generation > successor.generation);
-        if later {
-            return;
+        // A set below one that this controller saw whole, or a move of a
+        // set that it saw whole: a late packet took its view back.
+        let passed = successor.generation < self.bookings_passed
+            || (before.is_some() && successor.generation <= self.bookings_passed);
+        if later || passed {
+            return false;
         }
         let declared = (successor.generation, holders.to_vec(), before.is_some());
         if self.declared.as_ref() == Some(&declared) {
-            return;
+            return true;
         }
         let host = |address: &Address| self.network.host(address);
         // The pool needs no holder: a chosen set needs its spares from the
@@ -685,13 +692,13 @@ impl<N: Network> Controller<'_, N> {
         }
         let hosts = shard::matchmaker_hosts(self.config, holders, &host);
         if hosts.is_empty() {
-            return;
+            return false;
         }
         if let Some(before) = before {
             let old = shard::matchmaker_hosts(self.config, before.members(), &host);
-            shard::declare_matchmakers(self.config, successor, &old, Some(&hosts));
+            shard::declare_move(self.config, before, successor, &old, &hosts);
         } else {
-            shard::declare_matchmakers(self.config, successor, &hosts, None);
+            shard::declare_matchmakers(self.config, successor, &hosts);
             if let Some(below) = successor.generation.0.checked_sub(1) {
                 shard::end_matchmakers(self.config, MatchmakerGeneration(below));
             }
@@ -701,6 +708,7 @@ impl<N: Network> Controller<'_, N> {
             "paros-journal: handover: the owner declares a chosen set"
         );
         self.declared = Some(declared);
+        true
     }
 }
 

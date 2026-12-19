@@ -117,7 +117,7 @@ fn record_shards(config: &JournalConfig) -> (Rc<RefCell<Ledger>>, SinkGuard) {
     let host = |address: &Address| address.0.clone();
     let set = MatchmakerSet::new(MatchmakerGeneration(0), config.matchmaker_members.clone());
     let first = shard::matchmaker_hosts(config, set.members(), &host);
-    shard::declare_matchmakers(config, &set, &first, None);
+    shard::declare_matchmakers(config, &set, &first);
     shard::declare_matchmaker_pool(config, first.len(), &host);
     (ledger, SinkGuard)
 }
@@ -988,6 +988,39 @@ fn two_controllers_hand_over_a_set_of_five_and_keep_a_quorum_of_it() {
         world.run(100, &first, [0, 1, 5, 6, 7]);
         world.run(101, &first, [2, 3, 4, 5, 6]);
         world.settle(schedule.wrapping_mul(0x9e37_79b9_7f4a_7c15));
+        let chosen = world.chosen();
+        world.assert_shards_settled(&chosen);
+    }
+}
+
+/// A set of five hands over to a set of three: until a quorum of the new
+/// set serves it, the shard keeps a quorum of the old set of five, which
+/// holds the votes of the decree.
+#[test]
+fn a_set_of_five_hands_over_to_a_set_of_three_and_keeps_the_old_quorum() {
+    let steps = {
+        let config = journal_of_five();
+        let first = MatchmakerSet::new(MatchmakerGeneration(0), (0..5).map(MatchmakerId).collect());
+        let mut world = World::recorded(&config);
+        world.boot(100, 1);
+        world.run(100, &first, [3, 5, 6]);
+        let mut steps = 0;
+        while world.deliver(false) {
+            steps += 1;
+        }
+        steps
+    };
+    for cut in 0..=steps {
+        let config = journal_of_five();
+        let first = MatchmakerSet::new(MatchmakerGeneration(0), (0..5).map(MatchmakerId).collect());
+        let mut world = World::recorded(&config);
+        world.boot(100, 1);
+        world.run(100, &first, [3, 5, 6]);
+        world.deliver_some(cut, 0);
+        world.stop(100);
+        world.boot(101, 1_000);
+        world.run(101, &first, [0, 1, 7]);
+        world.settle(0);
         let chosen = world.chosen();
         world.assert_shards_settled(&chosen);
     }

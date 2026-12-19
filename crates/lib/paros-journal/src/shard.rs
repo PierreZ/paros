@@ -70,13 +70,14 @@
 //!   members that serve the new set know which set the decree chose, and
 //!   the owner keeps nothing on disk: an owner that stops before any
 //!   member serves leaves the next owner only the old set to learn the
-//!   choice from (`specs/tla/handover-heal/`, the durable knower). Once
-//!   every member of the set in force serves it, every controller
-//!   declares the whole set and ends the shards of the sets below it:
-//!   when a decree adopted the vote of another owner, no owner knows the
-//!   holders until the set is published. A controller with an old view can declare an
-//!   old set again; that adds a shard and never replaces the shard of a
-//!   later set, and the controller ends it once it sees the later set.
+//!   choice from (`specs/tla/handover-heal/`, the durable knower). A move
+//!   keeps the larger quorum of the two sets. Once every member of the
+//!   set in force serves it, every controller declares the whole set and
+//!   ends the bookings and the shards of the sets below it: when a decree
+//!   adopted the vote of another owner, no owner knows the holders until
+//!   the set is published. A controller with an old view adds a shard and
+//!   never replaces the shard of a later set, and a controller declares no
+//!   set below one that it saw whole.
 //! - its matchmaker pool ([`matchmaker_pool`]): every matchmaker of the
 //!   journal keeps at least as many clean copies as the set that the
 //!   owner chose last, so a lost member of the set always has a spare
@@ -405,23 +406,36 @@ pub(crate) fn declare_older(config: &JournalConfig, older: &[Vec<String>]) {
 }
 
 /// Declares the shard of the matchmaker set `set` of the journal of
-/// `config`: `members` (hosts), and `next`, the hosts of the holders of
-/// `set` while the shard keeps the set before it too. Each list keeps a
-/// quorum of `set`: the sets of one journal have one size, and `members`
-/// can name only a quorum of `set`, where a majority of the list is no
-/// quorum of the set.
-pub(crate) fn declare_matchmakers(
+/// `config`: `members`, the hosts of the members that hold it. It keeps a
+/// quorum of `set`: `members` can name only a quorum of `set`, where a
+/// majority of the list is no quorum of the set.
+pub(crate) fn declare_matchmakers(config: &JournalConfig, set: &MatchmakerSet, members: &[String]) {
+    shard!(
+        matchmakers(config.journal, set.generation),
+        keep = Keep::AtLeast(quorum_size(set)),
+        members = members
+    );
+}
+
+/// Declares the shard of the chosen set `set` as a move from the set
+/// `before` it: `old`, the hosts of `before`, and `holders`, the hosts of
+/// the members of `set` that hold it. Each list keeps a quorum of its own
+/// set, so the shard keeps the larger quorum of the two: a quorum of
+/// `before` holds the votes of the decree that chose `set`.
+pub(crate) fn declare_move(
     config: &JournalConfig,
+    before: &MatchmakerSet,
     set: &MatchmakerSet,
-    members: &[String],
-    next: Option<&[String]>,
+    old: &[String],
+    holders: &[String],
 ) {
-    let name = matchmakers(config.journal, set.generation);
-    let keep = Keep::AtLeast(quorum_size(set));
-    match next {
-        None => shard!(name, keep = keep, members = members),
-        Some(next) => shard!(name, keep = keep, members = members, next = next),
-    }
+    let need = quorum_size(before).max(quorum_size(set));
+    shard!(
+        matchmakers(config.journal, set.generation),
+        keep = Keep::AtLeast(need),
+        members = old,
+        next = holders
+    );
 }
 
 /// Ends the shard of the matchmaker set of `generation`, if it stands: a
@@ -674,7 +688,7 @@ pub fn declare_first(config: &JournalConfig, host: impl Fn(&Address) -> String) 
         config.matchmaker_members.clone(),
     );
     let set = matchmaker_hosts(config, first.members(), &host);
-    declare_matchmakers(config, &first, &set, None);
+    declare_matchmakers(config, &first, &set);
     declare_matchmaker_pool(config, config.matchmaker_members.len(), &host);
 }
 

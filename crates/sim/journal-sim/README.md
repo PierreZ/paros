@@ -216,9 +216,9 @@ every node, and only majorities).
 | mark | `paros-journal: handover: the successor is chosen` | the decree chooses the successor |
 | mark | `paros-journal: handover: a matchmaker learns the successor` | the successor is published |
 | mark | `paros-journal: handover: the successor is published` | the handover ends |
-| mark | `paros-journal: handover: the owner declares a chosen set` | only the owner declares the matchmaker shard, once a set is chosen |
+| mark | `paros-journal: handover: the owner declares a chosen set` | a controller declares the shard of a chosen set, under its generation |
 | mark | `paros-journal: handover: the owner books its target` | the owner keeps every member of its target before the bootstrap leaves |
-| mark | `paros-journal: handover: the owner releases the old set` | the old set keeps a majority until a majority of the new set serves (the durable knower) |
+| mark | `paros-journal: handover: the owner releases the old set` | the old set keeps a quorum until a quorum of the new set serves (the durable knower) |
 | mark | `paros-journal: a caller declares the handover it books` | the pool keeps as many matchmakers as a booked target before its owner declares it |
 | mark | `journal-sim: handover ends after an owner reboot at the stop` | a controller that stops after the stop leaves a handover that ends |
 | mark | `journal-sim: handover ends after an owner reboot at bootstrap` | a controller that stops after the bootstrap leaves a handover that ends |
