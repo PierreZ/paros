@@ -22,15 +22,15 @@ paros-controller = { path = "crates/lib/paros-controller", version = "0.3.0", de
 # this patch with that version, so a release of paros waits until moonpool
 # publishes the commit (accepted, Pierre 2026-12-11).
 [patch.crates-io]
-moonpool-assertions = { git = "https://github.com/PierreZ/moonpool", rev = "1193babd3f7a818156942a8962072cd28ee3d6af" }
-moonpool-buggify = { git = "https://github.com/PierreZ/moonpool", rev = "1193babd3f7a818156942a8962072cd28ee3d6af" }
-moonpool-core = { git = "https://github.com/PierreZ/moonpool", rev = "1193babd3f7a818156942a8962072cd28ee3d6af" }
-moonpool-explorer = { git = "https://github.com/PierreZ/moonpool", rev = "1193babd3f7a818156942a8962072cd28ee3d6af" }
-moonpool-journal = { git = "https://github.com/PierreZ/moonpool", rev = "1193babd3f7a818156942a8962072cd28ee3d6af" }
-moonpool-rpc = { git = "https://github.com/PierreZ/moonpool", rev = "1193babd3f7a818156942a8962072cd28ee3d6af" }
-moonpool-sim = { git = "https://github.com/PierreZ/moonpool", rev = "1193babd3f7a818156942a8962072cd28ee3d6af" }
-moonpool-tla = { git = "https://github.com/PierreZ/moonpool", rev = "1193babd3f7a818156942a8962072cd28ee3d6af" }
-moonpool-walk = { git = "https://github.com/PierreZ/moonpool", rev = "1193babd3f7a818156942a8962072cd28ee3d6af" }
+moonpool-assertions = { git = "https://github.com/PierreZ/moonpool", rev = "2a624a5547bfb4422385af38759b6be88d5e5f94" }
+moonpool-buggify = { git = "https://github.com/PierreZ/moonpool", rev = "2a624a5547bfb4422385af38759b6be88d5e5f94" }
+moonpool-core = { git = "https://github.com/PierreZ/moonpool", rev = "2a624a5547bfb4422385af38759b6be88d5e5f94" }
+moonpool-explorer = { git = "https://github.com/PierreZ/moonpool", rev = "2a624a5547bfb4422385af38759b6be88d5e5f94" }
+moonpool-journal = { git = "https://github.com/PierreZ/moonpool", rev = "2a624a5547bfb4422385af38759b6be88d5e5f94" }
+moonpool-rpc = { git = "https://github.com/PierreZ/moonpool", rev = "2a624a5547bfb4422385af38759b6be88d5e5f94" }
+moonpool-sim = { git = "https://github.com/PierreZ/moonpool", rev = "2a624a5547bfb4422385af38759b6be88d5e5f94" }
+moonpool-tla = { git = "https://github.com/PierreZ/moonpool", rev = "2a624a5547bfb4422385af38759b6be88d5e5f94" }
+moonpool-walk = { git = "https://github.com/PierreZ/moonpool", rev = "2a624a5547bfb4422385af38759b6be88d5e5f94" }
 
 [workspace.package]
 version = "0.3.0"
