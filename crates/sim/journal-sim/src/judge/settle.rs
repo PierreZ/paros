@@ -55,6 +55,16 @@
 //!    spare again ([`Settle::spares_again`]); the quiet tail books it, so it
 //!    ends as a member, or it left again and retires. So a retirement that
 //!    waits for the matchmakers' check for ever is unsettled.
+//! 8. Each task of the write path (each batcher and each unbatcher,
+//!    [`Event::WritePath`]) runs: its last event is [`Event::Serves`], not
+//!    [`Event::Stops`]. A client sends each write through one batcher and
+//!    gets each reply through one unbatcher, as the clients of
+//!    Compartmentalized Paxos do, and never around them. The handle draws a
+//!    batcher at random for each copy of a request, so while any batcher is
+//!    down a call can draw it at each copy until its timeout; a reply that
+//!    an unbatcher that is down should carry is lost the same way. So a
+//!    journal whose write path did not come back after the faults stopped
+//!    did not converge.
 //!
 //! **Steady.** Settled at one moment is not a stable state: a journal that
 //! keeps electing new leaders is settled whenever two polls land in calm
@@ -116,6 +126,13 @@ pub struct Settle {
     calls: Calls,
     /// A write first sent after the faults stopped was acknowledged.
     written: bool,
+    /// The tasks of the write path ([`Event::WritePath`]).
+    write_path: BTreeSet<crate::topology::TaskId>,
+    /// The boots of each task of the write path that run now: one more at
+    /// each [`Event::Serves`], one less at each [`Event::Stops`]. A count,
+    /// not a set, so that a stop of an old boot that lands after the start
+    /// of the next one does not hide the next one.
+    serving: BTreeMap<crate::topology::TaskId, u64>,
     /// The window of beats, in milliseconds ([`Event::Pace`]).
     window_ms: Option<u64>,
     /// The time of the last poll after the faults stopped.
@@ -205,6 +222,14 @@ impl Settle {
         self.polled.map(|polled| polled.saturating_sub(*from))
     }
 
+    /// Is the journal settled in one leadership now: the last poll after
+    /// the faults stopped found it settled, and no report changed that
+    /// leadership since?
+    #[must_use]
+    pub fn settled_now(&self) -> bool {
+        self.steady.is_some()
+    }
+
     /// Did the journal stay settled in one leadership for
     /// [`STEADY_WINDOWS`] windows of beats? Never with no window
     /// ([`Event::Pace`]).
@@ -264,6 +289,15 @@ impl Settle {
         };
         self.judge_heal(&members, &mut why);
         self.judge_matchmakers(&mut why);
+        let down: Vec<u16> = self
+            .write_path
+            .iter()
+            .filter(|task| self.serving.get(task).is_none_or(|boots| *boots == 0))
+            .map(|task| task.0)
+            .collect();
+        if !down.is_empty() {
+            why.push(format!("tasks {down:?} of the write path do not run"));
+        }
         if !members.is_empty() {
             let left: Vec<u64> = self
                 .named
@@ -495,6 +529,16 @@ impl Judge for Settle {
             }
             Event::VoteSent { acceptor, .. } => {
                 self.named.insert(*acceptor);
+            }
+            Event::WritePath(tasks) => self.write_path.extend(tasks.iter().copied()),
+            Event::Serves { task } => {
+                *self.serving.entry(*task).or_default() += 1;
+            }
+            Event::Stops { task } => {
+                let boots = self.serving.entry(*task).or_default();
+                *boots = boots
+                    .checked_sub(1)
+                    .expect("a task of the write path stops only after it serves");
             }
             Event::Answer {
                 call,

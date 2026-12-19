@@ -152,6 +152,18 @@ fn now_ms(ctx: &SimContext) -> u64 {
     u64::try_from(ctx.time().now().as_millis()).unwrap_or(u64::MAX)
 }
 
+/// A task of the write path that runs ([`Recorder::serves`]).
+pub struct Serving {
+    recorder: Recorder,
+    task: TaskId,
+}
+
+impl Drop for Serving {
+    fn drop(&mut self) {
+        self.recorder.record(Event::Stops { task: self.task });
+    }
+}
+
 /// One process of the runner. moonpool creates a fresh one at each boot.
 struct Runner<T> {
     tasks: Arc<T>,
@@ -327,6 +339,24 @@ impl Recorder {
             acceptor: self.acceptor,
             report,
         });
+    }
+
+    /// The task of this recorder runs a role of the write path
+    /// ([`Event::Serves`]) until the guard drops ([`Event::Stops`]): its
+    /// task ends, or its process stops.
+    #[must_use]
+    pub fn serves(&self) -> Serving {
+        let task = self.task();
+        self.record(Event::Serves { task });
+        Serving {
+            recorder: self.clone(),
+            task,
+        }
+    }
+
+    /// The task of this recorder.
+    fn task(&self) -> TaskId {
+        TaskId(u16::try_from(self.acceptor.0).expect("a task id fits in 16 bits"))
     }
 
     /// The matchmaker of this task reports its state.

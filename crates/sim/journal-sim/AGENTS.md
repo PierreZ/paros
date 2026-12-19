@@ -12,8 +12,8 @@ journal plan: <https://claude.ai/artifact/MwHhXTvf22h5sRTFfnHhZS>, tab
   shares its code.
 - `src/event.rs`: the one event stream and its `Registry`, in the state of
   the iteration, outside the simulated processes, so it survives reboots.
-- `src/judge.rs` and `src/judge/`: the eight judges (chain, fresh reads,
-  fence, inputs, votes, once, writers, settle; writers judges a journal
+- `src/judge.rs` and `src/judge/`: the nine judges (chain, fresh reads,
+  fence, inputs, votes, once, writers, settle, answered; writers judges a journal
   with many writers (`Event::Writers`): each write lands once and whole at
   the position its answer names, after each write acknowledged before it
   was sent, never after its refusal; in every writer mode it also holds

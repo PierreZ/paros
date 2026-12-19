@@ -16,6 +16,7 @@
 //! | [`once::Once`] | two results of one request of the client table name two outcomes: the request ran two times |
 //! | [`writers::Writers`] | with many writers, a write lands twice, in pieces, after its refusal, or before a write acknowledged ahead of it; in every mode, a client of the table has two requests in flight |
 //! | [`settle::Settle`] | after the faults stop, a change of members that started never ends (a move, a retirement, a handover of the matchmakers, the heal of a wiped node), the journal does not settle in one leader and one configuration, or no write is acknowledged any more |
+//! | [`answered::Answered`] | a write sent while the journal is settled in one leadership gets no answer within the call timeout |
 //!
 //! Each judge has tests on hand-written histories (`tests/judges.rs`): a
 //! correct history stays green, and each planted break turns its judge red
@@ -33,6 +34,7 @@
 //!
 //! A later step adds a judge, and never makes one less strict.
 
+pub mod answered;
 pub mod chain;
 pub mod fence;
 pub mod fresh_reads;
@@ -82,7 +84,7 @@ pub trait Judge: Send {
     fn finish(&mut self) -> Verdict;
 }
 
-/// The eight judges, fresh, in the order of the table above.
+/// The nine judges, fresh, in the order of the table above.
 #[must_use]
 pub fn all() -> Vec<Box<dyn Judge>> {
     vec![
@@ -94,6 +96,7 @@ pub fn all() -> Vec<Box<dyn Judge>> {
         Box::new(once::Once::default()),
         Box::new(writers::Writers::default()),
         Box::new(settle::Settle::default()),
+        Box::new(answered::Answered::default()),
     ]
 }
 

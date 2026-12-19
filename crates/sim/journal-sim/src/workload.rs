@@ -88,7 +88,7 @@
 //! its `first_seq`, sending each call again until it has an answer. Then
 //! it waits until the journal settled again, so the judge reads a state
 //! that stays. A system that never settles or never answers there fails the seed: the
-//! quiet tail is where liveness is judged. Last, the eight judges read the
+//! quiet tail is where liveness is judged. Last, the nine judges read the
 //! stream, and a red verdict fails the seed.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -1633,6 +1633,9 @@ impl Workload for JournalWorkload {
         registry.record(now_ms(ctx), Event::Limits(limits));
         if let Some(pool) = self.system.pool(ctx) {
             registry.record(now_ms(ctx), Event::Pool(pool));
+        }
+        if let Some(tasks) = self.system.write_path(ctx) {
+            registry.record(now_ms(ctx), Event::WritePath(tasks));
         }
         if let Some(members) = self.system.first_members(ctx) {
             registry.record(now_ms(ctx), Event::FirstMembers(members));
