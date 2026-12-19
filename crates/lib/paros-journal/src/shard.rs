@@ -70,11 +70,11 @@
 //!   members that serve the new set know which set the decree chose, and
 //!   the owner keeps nothing on disk: an owner that stops before any
 //!   member serves leaves the next owner only the old set to learn the
-//!   choice from (`specs/tla/handover-heal/`, the durable knower). Every
-//!   controller declares the set that a quorum serves with its serving
-//!   members, and ends the shards of the sets below it: when a decree
-//!   adopted the vote of another owner, no owner knows the holders until
-//!   the set is published. A controller with an old view can declare an
+//!   choice from (`specs/tla/handover-heal/`, the durable knower). Once
+//!   every member of the set in force serves it, every controller
+//!   declares the whole set and ends the shards of the sets below it:
+//!   when a decree adopted the vote of another owner, no owner knows the
+//!   holders until the set is published. A controller with an old view can declare an
 //!   old set again; that adds a shard and never replaces the shard of a
 //!   later set, and the controller ends it once it sees the later set.
 //! - its matchmaker pool ([`matchmaker_pool`]): every matchmaker of the

@@ -515,15 +515,17 @@ impl<N: Network> Controller<'_, N> {
     }
 
     /// Ends the target bookings of every controller of a handover that
-    /// replaced a set below the latest set that a majority of its members
-    /// serves: each such handover chose a set that serves, or never
-    /// chooses (its old set was replaced). The booking of this controller
-    /// for the set that serves ends too when this run drives no handover
-    /// and a majority of the set reports it serves and never stopped in a
-    /// feedback that came after the run went idle: a stop is for good, so
-    /// no stop of it closed, and no decree of an earlier run of this
-    /// controller ever voted on its target. The booking of another
-    /// controller for the set that serves stands: its handover may run.
+    /// replaced a set below the latest set that a quorum of its members
+    /// serves, once every member of that set serves it: each such handover
+    /// chose a set that serves, or never chooses (its old set was
+    /// replaced). It first declares that whole set in its shard, and ends
+    /// the set shards below it. The booking of this controller for the set
+    /// that serves ends too when this run drives no handover and a quorum
+    /// of the set reports it serves and never stopped in a feedback that
+    /// came after the run went idle: a stop is for good, so no stop of it
+    /// closed, and no decree of an earlier run of this controller ever
+    /// voted on its target. The booking of another controller for the set
+    /// that serves stands: its handover may run.
     pub(super) fn end_passed_bookings(&mut self) {
         if !moonpool_buggify::shard::is_active() {
             return;
@@ -549,30 +551,19 @@ impl<N: Network> Controller<'_, N> {
             // An old view: this controller saw a later set in force.
             return;
         }
-        // The bookings below the set in force end below: first the members
-        // that serve it hold the matchmaker shard. The owner that chose it
+        // The bookings below the set in force end only once every member
+        // of it reports that it serves: then each one holds a whole copy,
+        // and this controller first declares the whole set in its shard. A
+        // controller cannot tell which of the members that do not report
+        // hold a copy, and a shard that names fewer members than the last
+        // declaration keeps less: until every member serves, the bookings
+        // stand and keep more than needed. The owner that chose the set
         // declares its holders only once it knows them, and a decree that
         // adopted the vote of another owner knows none until it is done.
-        // The holders only grow: a member that starts to serve joins them,
-        // and a stop of the set is for the next owner to declare. A move
-        // that this controller declared ends: a quorum serves the set.
-        let serving = serving_members(matchmakers, &set_in_force, None);
-        let grows = match &self.declared {
-            Some((declared, holders, before)) if *declared == in_force => {
-                *before || serving.iter().any(|member| !holders.contains(member))
-            }
-            Some((declared, _, _)) => *declared < in_force,
-            None => true,
-        };
-        if grows {
-            let mut holders = serving;
-            if let Some((declared, before, _)) = &self.declared
-                && *declared == in_force
-            {
-                holders.extend(before);
-            }
-            let holders: Vec<MatchmakerId> = holders.into_iter().collect();
-            self.declare(&set_in_force, &holders, None);
+        let members: Vec<MatchmakerId> = set_in_force.members().to_vec();
+        let whole = serving_members(matchmakers, &set_in_force, None).len() == members.len();
+        if whole && self.declared != Some((in_force, members.clone(), false)) {
+            self.declare(&set_in_force, &members, None);
         }
         let matchmakers = self.view.matchmakers();
         let serving = |set: &MatchmakerSet, fresh: Option<u64>| {
@@ -586,7 +577,7 @@ impl<N: Network> Controller<'_, N> {
                     .values()
                     .map(|aged| &aged.feedback.set)
                     .any(|set| set.generation == in_force && serving(set, Some(self.idle_beats)));
-            if generation < in_force || fresh_in_force {
+            if (whole && generation < in_force) || fresh_in_force {
                 self.target_booked = None;
                 shard::end_matchmaker_owner_booking(self.config, &self.me, generation);
             }
@@ -601,6 +592,9 @@ impl<N: Network> Controller<'_, N> {
                 shard::end_matchmaker_owner_booking(self.config, &self.me, in_force);
                 self.own_ended = Some(in_force);
             }
+        }
+        if !whole {
+            return;
         }
         let mut generation = self.bookings_passed;
         while generation < in_force {
