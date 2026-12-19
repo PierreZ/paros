@@ -160,7 +160,7 @@ Steps 1 to 6 of #1564 (journal controller, version 1) built version 1. Each item
   reconfiguration it holds. A replica reports nothing, since no rule reads it. No role reports a
   fact about another role that it did not see itself.
 - **The rules (steps 3 and 4, PRs #1573 (controller view and rules 1 to 7) and #1574 (replace a
-  silent acceptor)).** One ordered table of rules (14 at first, then the matchmaker rule with its items M1, M2 and M3 since 2026-12-14, #1769), in the doc of `rules.rs` of `paros-controller`. The
+  silent acceptor)).** One ordered table of rules (14 at first, then the matchmaker rule with its items M1, M2 and M3 since 2026-12-14, #1769, and M1b since #1841), in the doc of `rules.rs` of `paros-controller`. The
   first rule that applies gives the decision. A member is silent on two witnesses: the leader
   missed it for at least `Policy::silent_windows` windows in a row, and the member itself sent
   no fresh feedback. Each order needs fresh feedback from a matchmaker majority and from a

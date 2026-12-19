@@ -91,7 +91,7 @@
 //!   [`matchmaker_owner_knower`]), from the owner's first request on: each
 //!   target keeps a quorum of its members, and the set it replaces keeps
 //!   a frozen quorum whatever members of a target activate it (the knower,
-//!   [`OwnerBooking`]). A member of a chosen set may lose its store before
+//!   `OwnerBooking`). A member of a chosen set may lose its store before
 //!   a quorum serves the set: an owner then gives every member the
 //!   bootstrap again from a frozen quorum of the set before (#1841 (a
 //!   later owner cannot bootstrap a chosen set again), the rule
@@ -484,7 +484,7 @@ pub(crate) fn declare_matchmaker_pool(
 }
 
 /// The name of the shard of the target of the handover that the owner at
-/// `by` drives from the set of `generation`: every member of its target.
+/// `by` drives from the set of `generation`: a quorum of each target.
 #[must_use]
 pub fn matchmaker_owner_booking(
     journal: JournalId,

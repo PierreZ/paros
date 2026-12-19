@@ -254,8 +254,9 @@ pub mod reach {
     pub const MULTI_WRONG_MODE: &str = "cluster: a call of the other writer mode was refused";
     /// One slot accepted the writes of two writers of a multi-writer journal.
     pub const MULTI_TWO_WRITERS: &str = "cluster: one slot accepted the writes of two writers";
-    /// An owner starved one member of the bootstrap after the first write
-    /// closed, then crashed at the chosen set.
+    /// An owner starved one member of the bootstrap, then crashed at the
+    /// chosen set (in a `StarvedMember` walk, once the other members serve
+    /// it).
     pub const OWNER_CRASH_STARVED: &str =
         "cluster: an owner starved a member, then crashed at the choice";
 }

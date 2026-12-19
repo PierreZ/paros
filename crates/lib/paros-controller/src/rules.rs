@@ -45,7 +45,7 @@
 //! matchmaker handover)). A step-down changes no promise and no
 //! record, so it is safe at any time; it costs one election.
 //!
-//! **The matchmaker rule** (items M1 to M3) makes the controller the one
+//! **The matchmaker rule** (items M1, M1b, M2 and M3) makes the controller the one
 //! owner of the matchmaker set (#1766 (matchmaker failure: one owner), rule
 //! 3), as the `Reconfigurer` role of frankenpaxos: the controller runs each
 //! handover itself, and no node starts or finishes one. Its orders are acts
