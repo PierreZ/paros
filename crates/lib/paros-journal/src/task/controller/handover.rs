@@ -615,7 +615,10 @@ impl<N: Network> Controller<'_, N> {
         // ends that booking. A handover of a replaced set chooses no new
         // set, so the bookings and set shards of each replaced generation
         // that a matchmaker reported since they last ended end again
-        // (`reported`, filled at each beat).
+        // (`reported`, filled at each beat). Such a run can also learn the
+        // set in force as its successor and declare it as a move from the
+        // replaced set (#1841 (a later owner cannot bootstrap a chosen set
+        // again)), so the whole set in force is declared again too.
         let again: Vec<MatchmakerGeneration> = self
             .reported
             .iter_mut()
@@ -625,9 +628,14 @@ impl<N: Network> Controller<'_, N> {
                 *generation
             })
             .collect();
+        if again.is_empty() {
+            return;
+        }
         for generation in again {
             self.end_bookings_of(generation);
         }
+        self.declared = None;
+        self.declare(&set_in_force, &members, None);
     }
 
     /// Ends the target booking of every controller for a handover from the

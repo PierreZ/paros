@@ -131,12 +131,20 @@ Current == Set(InForce)
 Running == {ho[o] : o \in Owners} \ {{}}
 
 Serves(m) == gen[m] = InForce /\ phase[m] = "active"
-\* A majority of the set before the set in force is frozen and alive, so an
-\* owner can still build a bootstrap of the set in force.
+\* m is a member of the set before the set in force that froze it, or that
+\* an owner can still freeze (`FreezeBefore`): it never activated the set
+\* in force.
+Freezable(m) ==
+    /\ InForce > 0
+    /\ m \in Set(InForce - 1) /\ m \notin dead
+    /\ gen[m] = InForce - 1
+    /\ phase[m] = "frozen" \/ (phase[m] = "active" /\ Rule # "none")
+\* A majority of the set before the set in force is frozen, or can still be
+\* frozen, and alive, so an owner can still build a bootstrap of the set in
+\* force.
 CanRebuild ==
     InForce > 0 /\
-    \E Q \in Majorities(Set(InForce - 1)) :
-        \A n \in Q : gen[n] = InForce - 1 /\ phase[n] = "frozen"
+    \E Q \in Majorities(Set(InForce - 1)) : \A n \in Q : Freezable(n)
 \* An owner still holds, in memory, a bootstrap of the set in force.
 Published == \E o \in Owners : pub[o][1] = InForce
 \* A majority of the set in force serves it.
@@ -353,6 +361,20 @@ Freeze(m) ==
     /\ UNCHANGED <<sets, gen, reg, boot, ho, pub, lost, ops, boots, done, dead>>
     /\ UNCHANGED lossVars
 
+\* A member of the set before the set in force that still serves it
+\* freezes for a handover of that set, which an owner runs toward the set in
+\* force when no majority serves it (item M1b of the controller, #1841): a
+\* member of the set before reports it stopped.
+FreezeBefore(m) ==
+    /\ Rule # "none"
+    /\ RebuildGate
+    /\ Freezable(m) /\ phase[m] = "active"
+    /\ durable[m]
+    /\ FrozenOld(FALSE) \cup FrozenOld(TRUE) # {}
+    /\ phase' = [phase EXCEPT ![m] = "frozen"]
+    /\ UNCHANGED <<sets, gen, reg, boot, ho, pub, lost, ops, boots, done, dead>>
+    /\ UNCHANGED lossVars
+
 \* The successor state of a frozen majority Q of generation g.
 FrozenQ(g) == {Q \in Majorities(Set(g)) :
                   \A n \in Q : n \notin dead /\ gen[n] = g /\ phase[n] = "frozen"}
@@ -521,8 +543,8 @@ Next ==
     \/ \E o \in Owners : \/ \E T \in SUBSET Pool : Operator(o, T)
                          \/ Owner(o)
                          \/ Reboot(o)
-    \/ \E m \in Pool : Freeze(m) \/ Bootstrap(m) \/ Resend(m) \/ Activate(m)
-                       \/ Persist(m) \/ LearnSucc(m) \/ Crash(m) \/ Forget(m)
+    \/ \E m \in Pool : Freeze(m) \/ FreezeBefore(m) \/ Bootstrap(m) \/ Resend(m)
+                       \/ Activate(m) \/ Persist(m) \/ LearnSucc(m) \/ Crash(m) \/ Forget(m)
     \/ Decide
 
 Spec == Init /\ [][Next]_vars
@@ -533,7 +555,8 @@ Spec == Init /\ [][Next]_vars
 LiveSpec ==
     /\ Spec
     /\ \A o \in Owners : WF_vars(Owner(o))
-    /\ \A m \in Pool : WF_vars(Freeze(m)) /\ WF_vars(Bootstrap(m))
+    /\ \A m \in Pool : WF_vars(Freeze(m)) /\ WF_vars(FreezeBefore(m))
+                       /\ WF_vars(Bootstrap(m))
                        /\ WF_vars(Resend(m)) /\ WF_vars(Activate(m))
                        /\ WF_vars(Persist(m)) /\ WF_vars(LearnSucc(m))
     /\ WF_vars(Decide)

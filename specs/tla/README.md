@@ -794,13 +794,30 @@ new set serves it, so the old set keeps a majority while only its votes know the
 operator hands the set over too, to any set of the same size, and one registration completes
 at a serving majority.
 
+The constant `Keep` picks the duty of the fault engine. `whole` keeps a majority of whole
+copies of the set in force (`MajorityKept`), as above. `booking` keeps only what the owner books
+in journal-sim (#1841 (a later owner cannot bootstrap a chosen set again)): a majority of the set
+in force, a majority of each target that a running handover names, and a frozen knower of the
+set before. A member of the set before that is also in the target loses its frozen copy when it
+activates the target, so the knower keeps a frozen majority among the members outside every
+target (all members when a target holds a majority of the set before). With `booking`, a chosen
+set can lose members that held its bootstrap until fewer than a majority can serve it. The rule
+then rebuilds it (item M1b of `paros-controller`, `RebuildGate`): when no majority serves the
+chosen set, an owner runs the handover of the set before toward it, its stop freezes the members
+of the set before that never froze (`FreezeBefore`), and the reconstruction of a frozen majority
+is its bootstrap. `MajorityKept` is the duty of `whole` only, so the configurations with
+`booking` check `Heals` and `RegistrationCarried`. `rebuild`, `rebuild_owners` and `rebuild_two` pass; the control
+`norebuild` (`Rule` = `norebuild`, rebuild only a set that no member serves) leaves the set
+unserved, and `reach_rebuild` shows that the rebuild happens.
+
 The properties: `Heals` (after the faults, the reboots and the operator stop, every member of
 the set in force serves it, for good), `Serving` (a majority serves for good: the check with no
 spare), `RegistrationCarried` and `MajorityKept`.
 
 | Constant | Values |
 |---|---|
-| `Rule` | `heal`: the rule. `none`: a control, no owner acts by itself. `eager`: a control, the owner does not wait and also replaces a member that only waits for its bootstrap. `nostop`: a control, rule (a) is left out. `nopub`: a control, an owner keeps no bootstrap in memory. `noself`: a control, no handover of the set to itself. `nogiveup`: a control, an owner never gives up a target that lost its majority. `nosucc`: a control, item M3 publishes only a set that a member reports active, never the successor that the set before recorded. |
+| `Rule` | `heal`: the rule. `none`: a control, no owner acts by itself. `eager`: a control, the owner does not wait and also replaces a member that only waits for its bootstrap. `nostop`: a control, rule (a) is left out. `nopub`: a control, an owner keeps no bootstrap in memory. `noself`: a control, no handover of the set to itself. `nogiveup`: a control, an owner never gives up a target that lost its majority. `nosucc`: a control, item M3 publishes only a set that a member reports active, never the successor that the set before recorded. `norebuild`: a control, an owner rebuilds only a chosen set that no member serves. |
+| `Keep` | `whole`: the fault engine keeps a majority of whole copies of the set in force. `booking`: it keeps only the owner's booking. |
 | `Pool`, `First`, `Owners` | every matchmaker of the journal, the set of generation 0, the owners that run at one time. |
 | `MaxGen`, `MaxLost`, `MaxOps`, `MaxBoots`, `MaxForget` | the last generation, the faults, the handovers of the operator, the reboots of the owners, the lost activations. |
 
