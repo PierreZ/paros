@@ -87,7 +87,10 @@ data; both do nothing outside a simulation. With the `assertions` feature
   a set: the members of the new set that hold the bootstrap (with the old
   set until a quorum of the new set serves: the durable knower), then
   every member. Every controller declares the set in force once each of
-  its members serves it, and ends the bookings and set shards below it.
+  its members serves it, and ends the bookings and set shards below it,
+  and ends them again for each replaced generation that a matchmaker
+  reported since (a restarted controller may book a replaced set again,
+  then go down).
   The owner books its target (`shard::book_matchmaker_target`) until it
   declares the holders. The owner also declares the matchmaker pool, as
   many clean copies as the set has members, so a lost member has a spare.

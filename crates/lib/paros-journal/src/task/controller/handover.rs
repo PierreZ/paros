@@ -440,7 +440,7 @@ impl<N: Network> Controller<'_, N> {
     /// no holders known (its decree adopted the vote of another owner, or
     /// a member named it): it never shrinks while the run lives. It ends
     /// when this run declares the chosen set with the members that hold
-    /// its bootstrap, or once a majority of a later set serves
+    /// its bootstrap, or once every member of a later set serves
     /// ([`Self::end_passed_bookings`]).
     fn book_target(&mut self) {
         if !moonpool_buggify::shard::is_active() {
@@ -527,12 +527,23 @@ impl<N: Network> Controller<'_, N> {
     /// voted on its target. The booking of another controller for the set
     /// that serves stands: its handover may run. Once that set is whole,
     /// the bookings and set shards of every replaced generation that a
-    /// matchmaker still reports end again on each beat: a controller that
-    /// restarted with a view of only the old members can book a handover of
-    /// a replaced set after they ended, and go down.
+    /// matchmaker reported since they last ended end again: a controller
+    /// that restarted with a view of only the old members can book a
+    /// handover of a replaced set after they ended, and go down.
     pub(super) fn end_passed_bookings(&mut self) {
         if !moonpool_buggify::shard::is_active() {
             return;
+        }
+        // Each generation that a matchmaker reports: a controller that
+        // hears only its members may run a handover of it, and book it.
+        let heard: Vec<MatchmakerGeneration> = self
+            .view
+            .matchmakers()
+            .values()
+            .map(|aged| aged.feedback.set.generation)
+            .collect();
+        for generation in heard {
+            self.reported.insert(generation, false);
         }
         let idle = !self.handover.is_busy() && self.superseded.is_none();
         self.idle_beats = if idle {
@@ -612,15 +623,18 @@ impl<N: Network> Controller<'_, N> {
         // bookings of that generation ended. If it then goes down, nobody
         // ends that booking. A handover of a replaced set chooses no new
         // set, so the bookings and set shards of each replaced generation
-        // that a matchmaker still reports end again.
-        let reported: BTreeSet<MatchmakerGeneration> = self
-            .view
-            .matchmakers()
-            .values()
-            .map(|aged| aged.feedback.set.generation)
-            .filter(|reported| *reported < in_force)
+        // that a matchmaker reported since they last ended end again
+        // (`reported`, filled at each beat).
+        let again: Vec<MatchmakerGeneration> = self
+            .reported
+            .iter_mut()
+            .filter(|(generation, ended)| **generation < in_force && !**ended)
+            .map(|(generation, ended)| {
+                *ended = true;
+                *generation
+            })
             .collect();
-        for generation in reported {
+        for generation in again {
             self.end_bookings_of(generation);
         }
     }
