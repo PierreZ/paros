@@ -76,7 +76,9 @@
 //! repairs a damaged metainfo copy, file header or hint record from its
 //! twin, and reports a damaged entry. A damaged entry stops the task as a
 //! failed disk call does; the load after the restart hands it to the core
-//! as a faulty entry, and the node repairs it from its peers. So a running
+//! as a faulty entry, and the node repairs it from its peers. The read of
+//! the load marks the entry corrupt in the journal, so the scrub does not
+//! report it again and the node stays up until the repair. So a running
 //! node sees rot before a second fault makes its next open refuse. The
 //! beats drive the scrub, not the commits: a quiet journal still repairs
 //! its disk. A damaged entry that no key points at any more has no twin

@@ -531,6 +531,57 @@ fn the_beats_repair_a_store_that_takes_no_write() {
     });
 }
 
+/// A damaged vote and a damaged learned record that the load handed to the
+/// core as faulty are no news to a scrub: the scrubs of the beats after the
+/// load pass, so a node with known damage stays up and votes until its
+/// peers repair it. A crash at each scrub would keep it from an election.
+/// A rot that comes after the load still stops the task.
+#[test]
+fn a_scrub_does_not_report_again_the_damage_that_the_load_handed_over() {
+    let dir = Dir::new("node-known-damage");
+    run(async {
+        let mut store = formatted(&dir, JournalConfig::small()).await;
+        store.load().await.expect("load");
+        let first = vec![
+            WriteOp::Acceptor(AcceptorWrite::SetPromise(ballot(1, 2))),
+            accept(0, ballot(1, 2), write(0, b"rotten-vote-bytes")),
+            learn(0, ballot(1, 2), write(0, b"rotten-learned-bytes")),
+            accept(1, ballot(1, 2), write(1, b"later-rotten-vote")),
+        ];
+        store.persist(&first).await.expect("persist");
+        // A later batch: the open checks the entries of the last batch only,
+        // so the damage before it is found by a read.
+        let last = vec![accept(2, ballot(1, 2), write(2, b"the last batch"))];
+        store.persist(&last).await.expect("persist");
+        drop(store);
+        damage(&dir, b"rotten-vote-bytes");
+        damage(&dir, b"rotten-learned-bytes");
+        let mut store = NodeStore::new(
+            TokioStorageProvider::new(),
+            dir.path(),
+            ID,
+            JournalConfig::small(),
+        );
+        let image = store.load().await.expect("load").expect("a mark");
+        assert_eq!(image.faulty_entries(), vec![(Slot(0), ballot(1, 2))]);
+        assert_eq!(image.learned_faulty(), vec![Slot(0)]);
+        for _ in 0..4 * crate::storage::SCRUB_EVERY {
+            store.scrub().await.expect("known damage stops no task");
+        }
+        // New damage is news.
+        damage(&dir, b"later-rotten-vote");
+        let mut found = None;
+        for _ in 0..4 * crate::storage::SCRUB_EVERY {
+            if let Err(error) = store.scrub().await {
+                found = Some(error);
+                break;
+            }
+        }
+        let error = found.expect("a scrub reports the new damage");
+        assert!(error.to_string().contains("positions [1]"), "{error}");
+    });
+}
+
 /// A raised floor of the replica clears the learned keys below it only once
 /// the metainfo that raised it is durable: a batch may land without its
 /// metainfo. Until then the keys stay in the journal, a load never reads
