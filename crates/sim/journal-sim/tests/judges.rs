@@ -3752,7 +3752,8 @@ fn a_write_of_many_writers_refused_with_a_block_is_red() {
     h.assert_red("inputs", at, "takes every write with a block");
 }
 
-/// Pseudonyms 1 and 2 of a handle, each speaking as itself on the wire.
+/// A request of the handle with client and id `handle` goes on the wire
+/// as `wire`.
 fn sent(h: &mut History, handle: (u64, u64), wire: (u64, u64)) -> u64 {
     h.push(Event::Sent { handle, wire })
 }
@@ -3786,5 +3787,38 @@ fn a_client_speaks_again_once_its_reply_came() {
     sent(&mut h, (1, 0), (9, 1));
     h.push(Event::Replied { wire: (9, 1) });
     sent(&mut h, (2, 0), (9, 2));
+    h.assert_green();
+}
+
+#[test]
+fn a_pseudonym_that_gave_up_speaks_again_on_its_wire_client() {
+    let mut h = History::default();
+    // Pseudonym 1 gives its request up at the call timeout; its next id
+    // ends it, also with no reply.
+    sent(&mut h, (1, 0), (9, 1));
+    sent(&mut h, (1, 1), (9, 2));
+    h.assert_green();
+}
+
+#[test]
+fn another_pseudonym_on_a_client_whose_request_waits_is_red() {
+    let mut h = History::default();
+    sent(&mut h, (1, 0), (9, 1));
+    sent(&mut h, (1, 1), (9, 2));
+    // Request 1 of pseudonym 1 still waits on client 9.
+    let at = sent(&mut h, (2, 0), (9, 3));
+    h.assert_red("writers", at, "one request in flight for each client");
+}
+
+#[test]
+fn a_reply_to_the_first_copy_ends_a_request_sent_under_two_wire_ids() {
+    let mut h = History::default();
+    // A copy under a new client, as the break of a re-send under a new id.
+    sent(&mut h, (1, 0), (1, 0));
+    sent(&mut h, (1, 0), (7, 0));
+    h.push(Event::Replied { wire: (1, 0) });
+    // A reply to a request never sent changes nothing.
+    h.push(Event::Replied { wire: (5, 5) });
+    sent(&mut h, (2, 0), (7, 1));
     h.assert_green();
 }

@@ -16,7 +16,9 @@ journal plan: <https://claude.ai/artifact/MwHhXTvf22h5sRTFfnHhZS>, tab
   fence, inputs, votes, once, writers, settle; writers judges a journal
   with many writers (`Event::Writers`): each write lands once and whole at
   the position its answer names, after each write acknowledged before it
-  was sent, never after its refusal; chain, inputs and fence read the
+  was sent, never after its refusal; in every writer mode it also holds
+  one request in flight for each client of the table (`Event::Sent`,
+  `Event::Replied`); chain, inputs and fence read the
   writer mode too; once turns red when two results of
   one request of the client table name two outcomes (`Event::Reply`, from
   every result that a node or an unbatcher sends): the request ran two
@@ -203,8 +205,10 @@ journal plan: <https://claude.ai/artifact/MwHhXTvf22h5sRTFfnHhZS>, tab
   breaks of the writer rules (`ParosJournal::writer_break`, many writers
   on every seed): a wrapper of the handle's network that sends each copy
   of a request under a new client of the table (the judge of the writers
-  turns red), or speaks for every pseudonym as one client (a writer of the
-  quiet tail gets no answer).
+  turns red), or speaks for every pseudonym as one client (the judge of
+  the writers sees two requests of one client in flight). With a break or
+  without, it records each request on the wire and each reply
+  (`Event::Sent`, `Event::Replied`).
   At the rot levels two nemeses aim at the records of the nodes:
   `record_rot.rs` rots every location of one record (a store that refuses
   on damage), and `aimed_rot.rs` rots the entry of a chosen vote or

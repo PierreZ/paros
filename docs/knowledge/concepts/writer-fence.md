@@ -148,10 +148,12 @@ sequenceDiagram
   `append` writes under the unset uuid at the next position, keeps one request in flight for each
   pseudonym, and sends every copy under the same id. `journal-sim` runs a many-writer journal on
   three seeds in eight; its judge `writers` turns red when a write lands twice or in pieces, after
-  its refusal, or below a write acknowledged before it was sent, and its quiet tail asks that
-  three writers at once each get an answer. Its controls are planted breaks of the handle's
-  network: a copy under a new client of the table (red in `writers`), and every pseudonym as one
-  client (a writer of the quiet tail gets no answer). A caller never sends a write again after
+  its refusal, or below a write acknowledged before it was sent, and when a client of the table
+  sends a request while an earlier one waits for its reply. Its quiet tail has three writers
+  at once, each sending a new write after each `Unknown` until two are acknowledged. Its
+  controls are planted breaks of the handle's network: a copy under a new client of the table
+  (the write lands twice), and every pseudonym as one client (two requests in flight); both turn
+  red in `writers`. A caller never sends a write again after
   `Unknown`: the first copy may still land.
 
 **Divergences from the sources:**

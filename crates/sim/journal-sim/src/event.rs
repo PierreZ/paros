@@ -1,6 +1,6 @@
 //! The one event stream of a run, and the registry that holds it.
 //!
-//! Everything a judge knows comes from this stream. Two writers fill it:
+//! Everything a judge knows comes from this stream. Three writers fill it:
 //!
 //! - the workload: each call when it is sent, each answer when it comes
 //!   ([`Event::Call`], [`Event::Answer`]), the state of the hash chain
@@ -13,7 +13,10 @@
 //!   ([`Event::PromiseSent`], [`Event::VoteSent`]), the loss of its
 //!   disk ([`Event::Wiped`]), its retirement ([`Event::Retired`]), and what
 //!   each node and each matchmaker reports about itself in its feedback
-//!   ([`Event::NodeReport`], [`Event::MatchmakerReport`]).
+//!   ([`Event::NodeReport`], [`Event::MatchmakerReport`]);
+//! - the network of the workload's handle
+//!   ([`crate::under_test::writers::Writers`]): each request of the client
+//!   table on the wire and each reply ([`Event::Sent`], [`Event::Replied`]).
 //!
 //! The registry keeps only what a judge reads.
 //!

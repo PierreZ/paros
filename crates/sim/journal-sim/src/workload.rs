@@ -125,6 +125,11 @@ const CALL_TIMEOUT: Duration = Duration::from_secs(3);
 /// How long the quiet tail may take to read the whole journal back.
 const QUIET_FOR: Duration = Duration::from_secs(120);
 
+/// The pause of the quiet tail before it tries again: a call that ended
+/// unknown, or a change that cannot start yet. It is the default resend
+/// period of the handle (`Tunables::resend` of paros-journal).
+const PAUSE: Duration = Duration::from_millis(500);
+
 /// The kinds of call the swarm draws from. Each seed turns on a subset.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Kind {
@@ -917,7 +922,7 @@ impl Client<'_> {
                 Answer::Truncated(view) => from = view.first_seq,
                 Answer::Unknown => {
                     // The same read again, under the same call id.
-                    let _ = self.ctx.time().sleep(Duration::from_millis(500)).await;
+                    let _ = self.ctx.time().sleep(PAUSE).await;
                     continue;
                 }
                 answer => {
@@ -948,8 +953,8 @@ impl Client<'_> {
         loop {
             if now_ms(self.ctx) > end {
                 return Err(SimulationError::InvalidState(format!(
-                    "liveness: no write was acknowledged within {QUIET_FOR:?} after the journal \
-                     settled"
+                    "liveness: no write was acknowledged before the end of the quiet tail \
+                     ({QUIET_FOR:?})"
                 )));
             }
             let (first, next) = (self.view.first_seq.0, self.view.next_seq.0);
@@ -985,7 +990,7 @@ impl Client<'_> {
                     if !self.many {
                         unknown = Some((call, op));
                     }
-                    let _ = self.ctx.time().sleep(Duration::from_millis(500)).await;
+                    let _ = self.ctx.time().sleep(PAUSE).await;
                 }
                 Answer::Written { .. } | Answer::Duplicate { .. } => return Ok(()),
                 _ => {}
@@ -1875,7 +1880,7 @@ async fn settle(
                 // majority. No spare is kept in reserve: no wipe comes now.
                 if !system.keeps_majority(ctx, &chosen) {
                     declined.insert(spare);
-                    let _ = ctx.time().sleep(Duration::from_millis(500)).await;
+                    let _ = ctx.time().sleep(PAUSE).await;
                     continue;
                 }
                 booked.insert(spare);
@@ -1896,7 +1901,7 @@ async fn settle(
                 registry.record(now_ms(ctx), Event::Change { change, answer });
             }
         }
-        let _ = ctx.time().sleep(Duration::from_millis(500)).await;
+        let _ = ctx.time().sleep(PAUSE).await;
     }
 }
 
@@ -1910,10 +1915,10 @@ const TAIL_WRITES: u32 = 2;
 /// each one must see [`TAIL_WRITES`] of its writes acknowledged before
 /// `end`. A write that ends [`Answer::Unknown`] is not sent again (the log
 /// does not deduplicate): the writer sends a new write, as
-/// [`Client::write_once`] does. A request that the client table drops as
-/// stale gets no answer, so a client with two requests in flight keeps its
-/// writers unanswered (`specs/tla/many-writers/`, check `Ends`, control
-/// `live_pipeline`).
+/// [`Client::write_once`] does. The tail checks only that writes are
+/// acknowledged again once the faults stop; the judge of the writers holds
+/// the rule of one request in flight for each client
+/// ([`crate::judge::writers`]).
 async fn writers_answered(
     ctx: &SimContext,
     registry: &Registry,
@@ -1936,8 +1941,8 @@ async fn writers_answered(
             if now_ms(ctx) > end {
                 return Err(SimulationError::InvalidState(format!(
                     "liveness: writer {} of the quiet tail saw {written} of its {TAIL_WRITES} \
-                     writes acknowledged within {QUIET_FOR:?} after the journal settled: every \
-                     writer gets its answers once the faults stop",
+                     writes acknowledged before the end of the quiet tail ({QUIET_FOR:?}): \
+                     every writer gets its answers once the faults stop",
                     writer.id.0
                 )));
             }
@@ -1951,7 +1956,7 @@ async fn writers_answered(
             match writer.send(call, &op, false).await {
                 Answer::Written { .. } => written += 1,
                 Answer::Unknown => {
-                    let _ = ctx.time().sleep(Duration::from_millis(500)).await;
+                    let _ = ctx.time().sleep(PAUSE).await;
                 }
                 answer => {
                     return Err(SimulationError::InvalidState(format!(

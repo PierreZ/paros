@@ -566,7 +566,7 @@ pub const MUST_REACH: &[Must] = &[
     ),
     mark(
         "journal-sim: every writer of the quiet tail is answered",
-        "many writers write at once after the faults stop, and each one is answered",
+        "many writers write at once after the faults stop, and each one sees its writes acknowledged",
     ),
     mark(
         "journal-sim: the journal healed after a wipe",

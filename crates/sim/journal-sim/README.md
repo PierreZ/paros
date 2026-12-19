@@ -33,8 +33,8 @@ rule.
   whole, at the position that its answer names, and after every write that
   was acknowledged before it was sent; a refused write never shows; no
   answer is `Duplicate` or `Truncated`. In every writer mode, a client of
-  the table never has two requests in flight: the table would drop one,
-  and nobody would answer it (`specs/tla/many-writers/`). In the quiet
+  the table never sends a request while an earlier one waits for its
+  reply: the table would drop one, and nobody would answer it (`specs/tla/many-writers/`). In the quiet
   tail, three writers write at once, and each one must see its writes
   acknowledged, with a new write after each unknown one.
 - **settle**, the judge of the quiet tail: after the faults stop, the

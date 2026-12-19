@@ -449,8 +449,10 @@ const WRITER_SEEDS: usize = 40;
 /// `retry_new`). The message level makes the handle send copies. The judge
 /// of the writers turns red. The break also costs liveness: a batcher moves
 /// on from a node that does not answer only when a client sends the same
-/// request again, so a seed may stall too. No other judge of safety turns
-/// red.
+/// request again (#1844), so a seed may stall too. A stalled seed fails
+/// its last reads, and the chain then misses the blocks acknowledged in the
+/// quiet tail from those reads: that red comes only with the liveness
+/// error of the stall. No other judge of safety turns red.
 #[test]
 fn a_write_sent_again_under_a_new_id_turns_red() {
     let report = Campaign::new(
@@ -468,7 +470,20 @@ fn a_write_sent_again_under_a_new_id_turns_red() {
         report.red
     );
     for red in &report.red {
-        for judge in ["chain", "fence", "fresh reads", "inputs", "votes", "once"] {
+        let stalled = red.cause.contains("liveness:");
+        for line in red
+            .cause
+            .split("; judge ")
+            .filter(|line| line.contains("chain:"))
+        {
+            assert!(
+                stalled && line.contains("is missing from the last reads"),
+                "red in the judge chain, seed {}: {}",
+                red.seed,
+                red.cause
+            );
+        }
+        for judge in ["fence", "fresh reads", "inputs", "votes", "once"] {
             assert!(
                 !red.cause.contains(&format!("judge {judge}:")),
                 "red in the judge {judge}, seed {}: {}",
