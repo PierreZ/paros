@@ -8,7 +8,7 @@
 //! each test walks many orders with no random source.
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::future::Future;
 use std::io;
 use std::pin::pin;
@@ -16,15 +16,18 @@ use std::rc::Rc;
 use std::task::{Context, Poll, Waker};
 
 use paros_consensus::matchmaker::{
-    FromMatchmaker, MemRegistry, ReconfigureOutcome, ReconfigurePurpose, ReconfigureReply,
-    ReconfigureRequest, ToMatchmaker,
+    FromMatchmaker, MatchmakerPhase, MemRegistry, ReconfigureOutcome, ReconfigurePurpose,
+    ReconfigureReply, ReconfigureRequest, ToMatchmaker,
 };
 use paros_consensus::membership::{MatchmakerGeneration, MatchmakerId, MatchmakerSet};
 use paros_consensus::{Ballot, Matchmaker, NodeId, journal::JournalId};
 
+use moonpool_buggify::shard::{Declaration, Keep};
+
 use super::{Controller, Policy};
 use crate::config::{Address, JournalConfig};
 use crate::ports::{Network, Random};
+use crate::shard;
 use crate::wire::{ChangeRefusal, ClientAnswer, Feedback, Packet};
 
 /// The packets in flight, shared by every controller of a test.
@@ -64,6 +67,102 @@ const POLICY: Policy = Policy {
     silent_windows: 2,
     install_ticks: 8,
 };
+
+/// The shards that stand, as the fault engine of a simulation holds them:
+/// for each name, its rule and its sets of members (the members, and the
+/// next members of a move).
+#[derive(Default)]
+struct Ledger(BTreeMap<String, (Keep, Vec<Vec<String>>)>);
+
+/// A shard sink that writes each declaration into a shared [`Ledger`].
+struct Recording(Rc<RefCell<Ledger>>);
+
+impl moonpool_buggify::shard::Sink for Recording {
+    fn declare(&self, declaration: Declaration) {
+        let mut ledger = self.0.borrow_mut();
+        let Some(members) = declaration.members else {
+            ledger.0.remove(&declaration.name);
+            return;
+        };
+        let keep = declaration
+            .keep
+            .or_else(|| ledger.0.get(&declaration.name).map(|(keep, _)| *keep))
+            .expect("the first declaration of a shard gives its rule");
+        let hosts = |replicas: Vec<moonpool_buggify::shard::Replica>| {
+            replicas
+                .iter()
+                .map(|replica| replica.address().to_owned())
+                .collect()
+        };
+        let mut sets = vec![hosts(members)];
+        sets.extend(declaration.next.map(hosts));
+        ledger.0.insert(declaration.name, (keep, sets));
+    }
+}
+
+/// Clears the shard sink of the test thread when a test ends.
+struct SinkGuard;
+
+impl Drop for SinkGuard {
+    fn drop(&mut self) {
+        moonpool_buggify::shard::clear_sink();
+    }
+}
+
+/// Installs a [`Recording`] sink, and declares what the handle declares
+/// before the first handover: the first set and its pool.
+fn record_shards(config: &JournalConfig) -> (Rc<RefCell<Ledger>>, SinkGuard) {
+    let ledger = Rc::new(RefCell::new(Ledger::default()));
+    moonpool_buggify::shard::set_sink(Box::new(Recording(Rc::clone(&ledger))));
+    let host = |address: &Address| address.0.clone();
+    let first = shard::matchmaker_hosts(config, first_set().members(), &host);
+    shard::declare_matchmakers(config, &first, None);
+    shard::declare_matchmaker_pool(config, first.len(), &host);
+    (ledger, SinkGuard)
+}
+
+impl Ledger {
+    /// Whether every fault that the shards permit leaves a quorum of `set`
+    /// among `holders`: one shard alone must keep it, since the engine
+    /// keeps each shard on its own. The hosts of every shard that keeps all
+    /// its members stay together.
+    fn keeps_quorum(&self, set: &MatchmakerSet, holders: &BTreeSet<MatchmakerId>) -> bool {
+        let id = |host: &str| -> Option<MatchmakerId> {
+            host.strip_prefix("mm-")
+                .and_then(|id| id.parse().ok())
+                .map(MatchmakerId)
+                .filter(|id| holders.contains(id))
+        };
+        let pinned: BTreeSet<MatchmakerId> = self
+            .0
+            .values()
+            .filter(|(keep, _)| *keep == Keep::All)
+            .flat_map(|(_, sets)| sets.iter().flatten())
+            .filter_map(|host| id(host))
+            .collect();
+        if set.has_quorum(&pinned) {
+            return true;
+        }
+        self.0.values().any(|(keep, sets)| {
+            sets.iter().any(|members| {
+                // The worst case: the engine keeps the members outside
+                // `holders` first.
+                let kept = members.iter().filter_map(|host| id(host));
+                let outside = members.len() - kept.clone().count();
+                let need = keep.needs(members.len()).saturating_sub(outside);
+                set.has_quorum(&kept.take(need).collect())
+            })
+        })
+    }
+
+    /// The names of the owner bookings that stand.
+    fn owner_bookings(&self) -> Vec<&String> {
+        self.0
+            .keys()
+            .filter(|name| name.contains("matchmaker handover by"))
+            .collect()
+    }
+}
 
 /// Three nodes, matchmakers 0, 1 and 2 in the first set, and matchmakers 3
 /// and 4 spares; controllers 100 and 101.
@@ -107,6 +206,11 @@ struct World<'a> {
     /// The answers that reached an address that is no matchmaker and no
     /// controller (an operator).
     answers: Vec<(Address, Packet)>,
+    /// The shards that the controllers declared, checked after each packet
+    /// and each beat when a test records them.
+    ledger: Option<Rc<RefCell<Ledger>>>,
+    /// Clears the sink of [`Self::ledger`] when the test ends.
+    _sink: Option<SinkGuard>,
 }
 
 impl<'a> World<'a> {
@@ -129,7 +233,108 @@ impl<'a> World<'a> {
             down: Vec::new(),
             lose: |_, _| false,
             answers: Vec::new(),
+            ledger: None,
+            _sink: None,
         }
+    }
+
+    /// [`Self::new`], with the shards that the controllers declare
+    /// recorded and checked ([`Self::check_shards`]).
+    fn recorded(config: &'a JournalConfig) -> Self {
+        let (ledger, sink) = record_shards(config);
+        World {
+            ledger: Some(ledger),
+            _sink: Some(sink),
+            ..Self::new(config)
+        }
+    }
+
+    /// Checks that the shards settled with the handovers: no owner booking
+    /// stands, and the matchmaker shard names the members of `set`, the
+    /// set in force, with no next set.
+    fn assert_shards_settled(&self, set: &MatchmakerSet) {
+        let ledger = self.ledger.as_ref().expect("the test records its shards");
+        let ledger = ledger.borrow();
+        assert!(
+            ledger.owner_bookings().is_empty(),
+            "every owner booking ends: {:?}",
+            ledger.0
+        );
+        let host = |address: &Address| address.0.clone();
+        let members = shard::matchmaker_hosts(self.config, set.members(), &host);
+        assert_eq!(
+            ledger.0.get(&shard::matchmakers(self.config.journal)),
+            Some(&(Keep::Majority, vec![members])),
+            "the matchmaker shard names the set in force"
+        );
+    }
+
+    /// Checks that the shards keep what a fault must leave. Until a
+    /// majority of the latest chosen set serves it, a quorum of the set
+    /// before it (the votes of its decree tell which set was chosen). And a
+    /// quorum of the members of the latest chosen set that hold its
+    /// bootstrap: no later owner can bootstrap a member again.
+    fn check_shards(&self) {
+        let Some(ledger) = &self.ledger else {
+            return;
+        };
+        let ledger = ledger.borrow();
+        let mut known: BTreeMap<MatchmakerGeneration, MatchmakerSet> = BTreeMap::new();
+        for core in self.matchmakers.values() {
+            known.insert(core.set().generation, core.set().clone());
+            if let Some(successor) = core.successor() {
+                known.insert(successor.generation, successor.clone());
+            }
+        }
+        let (_, chosen) = known.last_key_value().expect("the first set is known");
+        let every = |set: &MatchmakerSet| set.members().iter().copied().collect();
+        if chosen.generation.0 == 0 {
+            assert!(
+                ledger.keeps_quorum(chosen, &every(chosen)),
+                "no set is chosen yet: the first set keeps a quorum: {:?}",
+                ledger.0
+            );
+            return;
+        }
+        // A member that served the chosen set holds it, also once it stops.
+        let serving: BTreeSet<MatchmakerId> = self
+            .matchmakers
+            .iter()
+            .filter(|(_, core)| {
+                core.set() == chosen
+                    && matches!(
+                        core.phase(),
+                        MatchmakerPhase::Active | MatchmakerPhase::Stopped
+                    )
+            })
+            .map(|(id, _)| *id)
+            .collect();
+        let before = &known[&MatchmakerGeneration(chosen.generation.0 - 1)];
+        if !chosen.has_quorum(&serving) {
+            assert!(
+                ledger.keeps_quorum(before, &every(before)),
+                "no quorum of {chosen:?} serves it: {before:?} keeps a quorum: {:?}",
+                ledger.0
+            );
+        }
+        let holders: BTreeSet<MatchmakerId> = self
+            .matchmakers
+            .iter()
+            .filter(|(id, core)| {
+                serving.contains(id)
+                    || core
+                        .hard_state()
+                        .pending
+                        .iter()
+                        .any(|pending| pending.set == *chosen)
+            })
+            .map(|(id, _)| *id)
+            .collect();
+        assert!(
+            ledger.keeps_quorum(chosen, &holders),
+            "the chosen set {chosen:?} keeps a quorum of its holders {holders:?}: {:?}",
+            ledger.0
+        );
     }
 
     /// Starts controller `id` with no memory, on a run of its own.
@@ -161,9 +366,16 @@ impl<'a> World<'a> {
         );
     }
 
-    /// Delivers one packet: the front of the queue, or its back when `back`.
-    /// Whether one was in flight.
+    /// Delivers one packet: the front of the queue, or its back when `back`,
+    /// then checks the shards. Whether one was in flight.
     fn deliver(&mut self, back: bool) -> bool {
+        let delivered = self.deliver_one(back);
+        self.check_shards();
+        delivered
+    }
+
+    /// [`Self::deliver`], with no check.
+    fn deliver_one(&mut self, back: bool) -> bool {
         let next = if back {
             self.queue.borrow_mut().pop_back()
         } else {
@@ -251,8 +463,10 @@ impl<'a> World<'a> {
                     };
                     done(controller.take(packet));
                 }
+                controller.end_passed_bookings();
                 done(controller.beat_handover(&random));
             }
+            self.check_shards();
             let busy = self
                 .controllers
                 .values()
@@ -310,7 +524,7 @@ impl<'a> World<'a> {
 /// fault: the steps that the stop tests cut at.
 fn steps_of_one_handover() -> usize {
     let config = journal();
-    let mut world = World::new(&config);
+    let mut world = World::recorded(&config);
     world.boot(100, 1);
     world.run(100, &first_set(), [0, 1, 3]);
     let mut steps = 0;
@@ -327,13 +541,14 @@ fn steps_of_one_handover() -> usize {
 fn two_controllers_that_run_the_same_handover_choose_one_set() {
     for schedule in 0..64u64 {
         let config = journal();
-        let mut world = World::new(&config);
+        let mut world = World::recorded(&config);
         world.boot(100, 1);
         world.boot(101, 1_000);
         world.run(100, &first_set(), [0, 1, 3]);
         world.run(101, &first_set(), [1, 2, 4]);
         world.settle(schedule.wrapping_mul(0x9e37_79b9_7f4a_7c15));
         let chosen = world.chosen();
+        world.assert_shards_settled(&chosen);
         assert!(
             chosen.members() == [0, 1, 3].map(MatchmakerId)
                 || chosen.members() == [1, 2, 4].map(MatchmakerId),
@@ -347,7 +562,7 @@ fn another_controller_ends_a_handover_that_one_left_at_any_step() {
     let steps = steps_of_one_handover();
     for cut in 0..=steps {
         let config = journal();
-        let mut world = World::new(&config);
+        let mut world = World::recorded(&config);
         world.boot(100, 1);
         world.run(100, &first_set(), [0, 1, 3]);
         world.deliver_some(cut, 0);
@@ -358,6 +573,7 @@ fn another_controller_ends_a_handover_that_one_left_at_any_step() {
         world.run(101, &first_set(), [1, 2, 4]);
         world.settle(0);
         let chosen = world.chosen();
+        world.assert_shards_settled(&chosen);
         if cut == steps {
             assert_eq!(chosen.members(), [0, 1, 3].map(MatchmakerId), "it was done");
         }
@@ -369,7 +585,7 @@ fn the_next_run_of_a_controller_ends_the_handover_of_its_last_run() {
     let steps = steps_of_one_handover();
     for cut in 0..=steps {
         let config = journal();
-        let mut world = World::new(&config);
+        let mut world = World::recorded(&config);
         world.boot(100, 1);
         world.run(100, &first_set(), [0, 1, 3]);
         world.deliver_some(cut, 0);
@@ -379,14 +595,16 @@ fn the_next_run_of_a_controller_ends_the_handover_of_its_last_run() {
         world.boot(100, 7_000);
         world.run(100, &first_set(), [0, 1, 3]);
         world.settle(u64::MAX);
-        assert_eq!(world.chosen().members(), [0, 1, 3].map(MatchmakerId));
+        let chosen = world.chosen();
+        assert_eq!(chosen.members(), [0, 1, 3].map(MatchmakerId));
+        world.assert_shards_settled(&chosen);
     }
 }
 
 #[test]
 fn a_member_that_missed_its_chosen_does_not_block_the_next_stop() {
     let config = journal();
-    let mut world = World::new(&config);
+    let mut world = World::recorded(&config);
     // The handover to {0, 1, 3} chooses its set, but the `Chosen` to 3 is
     // lost for good: 3 holds the bootstrap and stays inactive. The owner
     // stops before it tells 3 again.
@@ -425,7 +643,7 @@ fn a_member_that_missed_its_chosen_does_not_block_the_next_stop() {
 #[test]
 fn an_owner_that_meets_a_chosen_set_tells_its_members() {
     let config = journal();
-    let mut world = World::new(&config);
+    let mut world = World::recorded(&config);
     // The handover to {2, 3, 4} chooses its set, and 0 and 1 learn it, but
     // every `Chosen` to a member of the set is lost and the owner stops: no
     // member of the set serves it, so none can publish it.
@@ -455,7 +673,9 @@ fn an_owner_that_meets_a_chosen_set_tells_its_members() {
     world.boot(101, 1_000);
     world.run(101, &first_set(), [0, 1, 3]);
     world.settle(0);
-    assert_eq!(world.chosen().members(), [2, 3, 4].map(MatchmakerId));
+    let chosen = world.chosen();
+    assert_eq!(chosen.members(), [2, 3, 4].map(MatchmakerId));
+    world.assert_shards_settled(&chosen);
 }
 
 /// [`an_owner_that_meets_a_chosen_set_tells_its_members`], with the
@@ -466,7 +686,7 @@ fn an_owner_that_meets_a_chosen_set_tells_its_members() {
 #[test]
 fn an_owner_tells_a_chosen_set_again_when_its_publish_is_lost() {
     let config = journal();
-    let mut world = World::new(&config);
+    let mut world = World::recorded(&config);
     world.lose = |to, packet| {
         ["mm-2", "mm-3", "mm-4"].contains(&to.0.as_str())
             && matches!(
@@ -498,7 +718,9 @@ fn an_owner_tells_a_chosen_set_again_when_its_publish_is_lost() {
     );
     world.lose = |_, _| false;
     world.settle(0);
-    assert_eq!(world.chosen().members(), [2, 3, 4].map(MatchmakerId));
+    let chosen = world.chosen();
+    assert_eq!(chosen.members(), [2, 3, 4].map(MatchmakerId));
+    world.assert_shards_settled(&chosen);
 }
 
 /// An operator that read the set of generation 1 asks a controller whose
@@ -508,7 +730,7 @@ fn an_owner_tells_a_chosen_set_again_when_its_publish_is_lost() {
 #[test]
 fn a_handover_of_a_superseded_set_is_answered_stale() {
     let config = journal();
-    let mut world = World::new(&config);
+    let mut world = World::recorded(&config);
     // What the matchmakers of the first set report before the handover.
     let before: Vec<_> = [0, 1, 2]
         .map(|member| world.matchmakers[&MatchmakerId(member)].feedback())
@@ -516,7 +738,9 @@ fn a_handover_of_a_superseded_set_is_answered_stale() {
     world.boot(100, 1);
     world.run(100, &first_set(), [2, 3, 4]);
     world.settle(0);
-    assert_eq!(world.chosen().members(), [2, 3, 4].map(MatchmakerId));
+    let chosen = world.chosen();
+    assert_eq!(chosen.members(), [2, 3, 4].map(MatchmakerId));
+    world.assert_shards_settled(&chosen);
     world.stop(100);
     // A controller that saw only the first set in force.
     world.boot(101, 1_000);
@@ -533,7 +757,11 @@ fn a_handover_of_a_superseded_set_is_answered_stale() {
         operator_answers(&world),
         [ClientAnswer::ChangeRefused(ChangeRefusal::Stale)]
     );
-    assert_eq!(world.chosen().members(), [2, 3, 4].map(MatchmakerId));
+    // The beats of the controller end what its call booked.
+    world.settle(0);
+    let chosen = world.chosen();
+    assert_eq!(chosen.members(), [2, 3, 4].map(MatchmakerId));
+    world.assert_shards_settled(&chosen);
 }
 
 /// The operator's calls of the tests below: a handover of generation 0 to
@@ -566,7 +794,7 @@ fn operator_answers(world: &World<'_>) -> Vec<ClientAnswer> {
 #[test]
 fn a_handover_of_the_set_in_force_is_answered_once_it_proposes() {
     let config = journal();
-    let mut world = World::new(&config);
+    let mut world = World::recorded(&config);
     let before: Vec<_> = [0, 1, 2]
         .map(|member| world.matchmakers[&MatchmakerId(member)].feedback())
         .to_vec();
@@ -588,7 +816,9 @@ fn a_handover_of_the_set_in_force_is_answered_once_it_proposes() {
         operator_answers(&world),
         [ClientAnswer::HandingOver(MatchmakerGeneration(0))]
     );
-    assert_eq!(world.chosen().members(), [2, 3, 4].map(MatchmakerId));
+    let chosen = world.chosen();
+    assert_eq!(chosen.members(), [2, 3, 4].map(MatchmakerId));
+    world.assert_shards_settled(&chosen);
 }
 
 /// A promise that holds a vote but belongs to an earlier generation (the
@@ -597,7 +827,7 @@ fn a_handover_of_the_set_in_force_is_answered_once_it_proposes() {
 #[test]
 fn a_stale_promise_with_a_vote_does_not_refuse_the_call() {
     let config = journal();
-    let mut world = World::new(&config);
+    let mut world = World::recorded(&config);
     let before: Vec<_> = [0, 1, 2]
         .map(|member| world.matchmakers[&MatchmakerId(member)].feedback())
         .to_vec();
@@ -635,7 +865,9 @@ fn a_stale_promise_with_a_vote_does_not_refuse_the_call() {
         operator_answers(&world),
         [ClientAnswer::HandingOver(MatchmakerGeneration(0))]
     );
-    assert_eq!(world.chosen().members(), [2, 3, 4].map(MatchmakerId));
+    let chosen = world.chosen();
+    assert_eq!(chosen.members(), [2, 3, 4].map(MatchmakerId));
+    world.assert_shards_settled(&chosen);
 }
 
 /// An earlier owner chose {2, 3, 4} and told only matchmaker 3 before it
@@ -647,7 +879,7 @@ fn a_stale_promise_with_a_vote_does_not_refuse_the_call() {
 #[test]
 fn a_handover_whose_target_was_already_chosen_is_answered_stale() {
     let config = journal();
-    let mut world = World::new(&config);
+    let mut world = World::recorded(&config);
     let before: Vec<_> = [0, 1, 2]
         .map(|member| world.matchmakers[&MatchmakerId(member)].feedback())
         .to_vec();

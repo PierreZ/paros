@@ -234,6 +234,7 @@ impl Bookings {
     /// a fence that never comes), and it would keep a majority of the
     /// target from every fault for the rest of the run. Returns whether it
     /// booked.
+    #[must_use]
     pub(crate) fn book(
         &mut self,
         config: &JournalConfig,
@@ -542,6 +543,7 @@ impl HandOverBookings {
     /// chooses its target: the set of the read was chosen out of it, so
     /// its decree adopts that vote (Matchmaker Paxos §5). Returns whether
     /// it booked.
+    #[must_use]
     pub(crate) fn book(
         &mut self,
         config: &JournalConfig,
@@ -720,9 +722,9 @@ mod tests {
         bookings.read(ballot(2, 1));
         // A forged fence names a configuration that never comes.
         assert!(!bookings.book(&config, &by, ballot(u64::MAX, 0), &[NodeId(1)], &[]));
-        bookings.book(&config, &by, ballot(1, 0), &[NodeId(1), NodeId(2)], &[]);
-        bookings.book(&config, &by, ballot(1, 0), &[NodeId(1), NodeId(3)], &[]);
-        bookings.book(&config, &by, ballot(2, 1), &[NodeId(2), NodeId(3)], &[]);
+        assert!(bookings.book(&config, &by, ballot(1, 0), &[NodeId(1), NodeId(2)], &[]));
+        assert!(bookings.book(&config, &by, ballot(1, 0), &[NodeId(1), NodeId(3)], &[]));
+        assert!(bookings.book(&config, &by, ballot(2, 1), &[NodeId(2), NodeId(3)], &[]));
         bookings.end_below(&config, &by, ballot(2, 1));
         let left: Vec<_> = bookings.booked.iter().cloned().collect();
         assert_eq!(left, vec![(ballot(2, 1), vec![NodeId(2), NodeId(3)])]);

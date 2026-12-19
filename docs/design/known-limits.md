@@ -132,9 +132,11 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23 and L28 ar
     of a chosen set again once the owner that held the bootstrap is gone (#1841 (a later owner
     cannot bootstrap a chosen set again)). So the owner books every member of its target from
     its first request until it declares the chosen set with the members that hold the
-    bootstrap (`shard::book_matchmaker_target`), and journal-sim never loses a target member
-    during a handover: the case of rule 6 (a handover that ends after a member of its target
-    lost its store) is not reached there until #1841 lands.
+    bootstrap (`shard::book_matchmaker_target`). After that declaration the engine keeps a
+    majority of those holders, and may take a target member that holds no bootstrap or whose
+    acknowledgement the owner never got. So journal-sim does not take a member of the target
+    before the holders are known, and the case of rule 6 where a handover ends after such a
+    member lost its store is not reached there until #1841 lands.
   - **One journal for each set of tasks.** A `JournalConfig` names one `JournalId`, and each
     task (a node, a matchmaker, a controller) serves that journal alone. A runtime of
     paros-journal-moonpool can carry the tasks of many journals, each at its own address. A

@@ -208,7 +208,13 @@ struct Controller<'a, N> {
     /// The handover whose target this run booked and whose shard still
     /// stands: the generation it replaces and its target
     /// ([`shard::matchmaker_owner_booking`]).
-    target_booked: Option<(MatchmakerGeneration, Vec<MatchmakerId>)>,
+    target_booked: Option<(MatchmakerGeneration, BTreeSet<MatchmakerId>)>,
+    /// The beats since this run last drove a handover or published a set
+    /// it met: only a feedback younger than that tells that a set never
+    /// stopped after this run's handover.
+    idle_beats: u64,
+    /// The chosen set whose pool this run declared last, and its size.
+    pool_declared: Option<(MatchmakerGeneration, usize)>,
     /// The generation below which this run ended the target bookings of
     /// every controller: a majority of a later set serves it.
     bookings_passed: MatchmakerGeneration,
@@ -264,6 +270,8 @@ impl<'a, N: Network> Controller<'a, N> {
             patience_generation: None,
             declared: None,
             target_booked: None,
+            idle_beats: 0,
+            pool_declared: None,
             bookings_passed: MatchmakerGeneration(0),
             own_ended: None,
             taken: VecDeque::new(),
@@ -609,12 +617,18 @@ impl<'a, N: Network> Controller<'a, N> {
     fn book(&mut self, since: Ballot, members: &[NodeId]) {
         if moonpool_buggify::shard::is_active() {
             let hosts = shard::hosts(self.config, members, &|a: &Address| self.network.host(a));
-            self.bookings
-                .book(self.config, &self.me, since, members, &hosts);
-            probe!(
-                reachable,
-                "paros-journal: controller: declares the move it orders"
-            );
+            // The controller books a fence that its own view showed in
+            // force: the evidence that a handle reads from a leader.
+            self.bookings.read(since);
+            if self
+                .bookings
+                .book(self.config, &self.me, since, members, &hosts)
+            {
+                probe!(
+                    reachable,
+                    "paros-journal: controller: declares the move it orders"
+                );
+            }
         }
     }
 
