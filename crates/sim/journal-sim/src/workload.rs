@@ -1323,10 +1323,7 @@ impl Operator<'_> {
         matchmakers: Vec<TaskId>,
     ) -> Option<ChangeAnswer> {
         if !self.system.may_hand_over(self.ctx, &matchmakers) {
-            assert_sometimes!(
-                true,
-                "journal-sim: the operator gives up a handover with no spare"
-            );
+            assert_sometimes!(true, "journal-sim: the operator names no lost matchmaker");
             return None;
         }
         Some(

@@ -72,14 +72,14 @@
 //!   member serves leaves the next owner only the old set to learn the
 //!   choice from (`specs/tla/handover-heal/`, the durable knower).
 //! - its matchmaker pool ([`matchmaker_pool`]): every matchmaker of the
-//!   journal keeps at least as many clean copies as the largest set that
-//!   the journal needs, so a lost member of the set always has a spare
+//!   journal keeps at least as many clean copies as the set that the
+//!   owner chose last, so a lost member of the set always has a spare
 //!   to replace it (#1766 (matchmaker failure: one owner), open point 3: a
 //!   set with a lost member and no spare cannot heal). The owner declares
 //!   it with the set: the size of the set it chose. An operator's handle
-//!   that asks for a handover to a larger set declares a booking of its
-//!   own ([`matchmaker_booking`]) before the call leaves, which stands
-//!   until the handle reads a later set in force.
+//!   that asks for a handover declares a booking of its own
+//!   ([`matchmaker_booking`]) before the call leaves, which keeps every
+//!   member of the target until the handle reads a later set in force.
 //!
 //! The program declares the first configuration, the first matchmaker
 //! set and the matchmaker pool once with [`declare_first`], before it
@@ -380,7 +380,7 @@ pub fn matchmaker_pool(journal: JournalId) -> String {
 
 /// Declares the matchmaker pool of the journal of `config`: every
 /// matchmaker of the pool keeps at least `need` clean copies, the size of
-/// the largest set that the journal needs. `host` names the process of an
+/// the set that the owner chose. `host` names the process of an
 /// address.
 pub(crate) fn declare_matchmaker_pool(
     config: &JournalConfig,
@@ -417,22 +417,39 @@ pub fn matchmaker_booking(
 }
 
 /// The handovers that one caller booked and whose shards still stand:
-/// each is the generation that it replaces and its target. A handover to
-/// a larger set needs a larger pool from the moment it can be chosen, and
-/// the owner declares the pool only once it chose the set: the booking
-/// covers the time between. A booking keeps the members of the target,
-/// not a count of the pool: a new shard counts each machine it names as a
-/// whole copy, also one that lost its store before, and the caller names
-/// only matchmakers that hold theirs.
+/// each is the generation that it replaces and its target. The owner
+/// declares the pool for a set only once its decree chose it, and a
+/// member of the target lost in between would leave the chosen set with
+/// no spare: the booking covers the time between. A booking keeps the
+/// members of the target, not a count of the pool. Its shard has a name
+/// of its own, which no store claims, so the fault engine counts each
+/// machine that it names as a whole copy, also one that lost its store
+/// before: the caller names only matchmakers that hold theirs, and checks
+/// it with no await between the check and the booking.
+///
+/// A booking stands until the caller reads a later set in force
+/// ([`Self::end_below`]); the caller reads the set in force before each
+/// change, so it stands at most until the next change of that caller.
+/// The caller books no handover of a set that it never read in force
+/// ([`Self::book`]): no booking can stand for good on a set that never
+/// comes.
 #[derive(Debug, Default)]
 pub(crate) struct HandOverBookings {
     booked: BTreeSet<(MatchmakerGeneration, Vec<MatchmakerId>)>,
+    /// The latest generation of a set that the caller read in force.
+    read: Option<MatchmakerGeneration>,
 }
 
 impl HandOverBookings {
     /// Declares the handover of the set of `generation` to `members` that
     /// the caller at `by` sends next: every member of the target keeps its
     /// store, so the pool holds as many clean copies as the target.
+    ///
+    /// A `generation` above every set that the caller read in force names
+    /// a set that the caller has no evidence of: nothing is booked. Such a
+    /// booking could stand for good (a set that never comes is never
+    /// passed), and it would keep the target from every fault for the
+    /// rest of the run. Returns whether it booked.
     pub(crate) fn book(
         &mut self,
         config: &JournalConfig,
@@ -440,7 +457,10 @@ impl HandOverBookings {
         generation: MatchmakerGeneration,
         members: &[MatchmakerId],
         host: &impl Fn(&Address) -> String,
-    ) {
+    ) -> bool {
+        if self.read.is_none_or(|read| generation > read) {
+            return false;
+        }
         let mut target = members.to_vec();
         target.sort_unstable();
         target.dedup();
@@ -451,6 +471,7 @@ impl HandOverBookings {
             members = hosts
         );
         self.booked.insert((generation, members.to_vec()));
+        true
     }
 
     /// Ends the shard of every handover of a generation below `in_force`:
@@ -463,6 +484,7 @@ impl HandOverBookings {
         by: &Address,
         in_force: MatchmakerGeneration,
     ) {
+        self.read = self.read.max(Some(in_force));
         let below: Vec<(MatchmakerGeneration, Vec<MatchmakerId>)> = self
             .booked
             .iter()
@@ -610,6 +632,40 @@ mod tests {
         // An end of a booking that does not stand changes nothing.
         bookings.end(&config, &by, ballot(2, 1), &[NodeId(2), NodeId(3)]);
         assert!(bookings.booked.is_empty());
+    }
+
+    #[test]
+    fn a_handover_booking_names_only_a_set_that_the_caller_read() {
+        let nodes = [1, 2, 3].map(|n| (NodeId(n), Address(format!("node-{n}"))));
+        let matchmakers = [0, 1, 2, 3].map(|m| (MatchmakerId(m), Address(format!("mm-{m}"))));
+        let config = JournalConfig::new(JournalId(1), nodes, matchmakers);
+        let by = Address("handle".to_owned());
+        let host = |a: &Address| a.0.clone();
+        let target = [1, 2, 3].map(MatchmakerId);
+        let mut bookings = HandOverBookings::default();
+        assert!(
+            !bookings.book(&config, &by, MatchmakerGeneration(0), &target, &host),
+            "a caller that read no set books nothing"
+        );
+        bookings.end_below(&config, &by, MatchmakerGeneration(2));
+        // A forged generation names a set that never comes: a booking of it
+        // would stand for good and keep its target from every fault.
+        assert!(!bookings.book(&config, &by, MatchmakerGeneration(u64::MAX), &target, &host));
+        assert!(!bookings.book(&config, &by, MatchmakerGeneration(3), &target, &host));
+        assert!(bookings.booked.is_empty());
+        assert!(bookings.book(&config, &by, MatchmakerGeneration(2), &target, &host));
+        assert!(bookings.book(&config, &by, MatchmakerGeneration(1), &target, &host));
+        // A later read ends what it passes, and lets the caller book the
+        // set that it read.
+        bookings.end_below(&config, &by, MatchmakerGeneration(2));
+        let left: Vec<_> = bookings.booked.iter().cloned().collect();
+        assert_eq!(left, vec![(MatchmakerGeneration(2), target.to_vec())]);
+        bookings.end_below(&config, &by, MatchmakerGeneration(3));
+        assert!(bookings.booked.is_empty());
+        assert!(bookings.book(&config, &by, MatchmakerGeneration(3), &target, &host));
+        // A stale read never moves the latest read back.
+        bookings.end_below(&config, &by, MatchmakerGeneration(1));
+        assert!(bookings.book(&config, &by, MatchmakerGeneration(3), &target, &host));
     }
 
     #[test]

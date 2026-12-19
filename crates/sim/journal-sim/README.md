@@ -276,7 +276,7 @@ every node, and only majorities).
 | mark | `journal-sim: a node that forgot it left is booked again` | a node that left and forgot it is a spare again (#1711) |
 | mark | `paros-journal: a node refuses a blank storage` | a wiped node never runs under its id |
 | count | `wiped` | moonpool wipes the disk of a node |
-| mark | `journal-sim: the operator gives up a handover with no spare` | the operator names no more matchmakers than the pool can replace |
+| mark | `journal-sim: the operator names no lost matchmaker` | the operator gives up a handover whose target names a lost matchmaker |
 | mark | `journal-sim: a matchmaker loses its disk` | moonpool wipes a matchmaker, and the owner replaces it with a spare |
 | mark | `journal-sim: a matchmaker is wiped while a set is published` | the fault engine wipes a matchmaker while the old and the new set are both declared |
 | mark | `journal-sim: a matchmaker store refused on damage` | a matchmaker whose store refuses on damage is lost, and the owner replaces it |

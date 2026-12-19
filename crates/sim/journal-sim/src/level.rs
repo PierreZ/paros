@@ -146,7 +146,7 @@ impl Level {
     #[must_use]
     pub fn storage(self, survives_rot: bool) -> StorageFaultMask {
         let mut mask = StorageFaultMask::none();
-        if self >= Self::TornWrite {
+        if self.damages_disks() {
             for fault in [
                 StorageFault::CrashDamage,
                 StorageFault::DirEntryLoss,
@@ -182,6 +182,14 @@ impl Level {
         }
     }
 
+    /// Does this level damage disks: storage faults, from
+    /// [`Level::TornWrite`] on? A store that refuses on damage at a level
+    /// with honest disks is a finding, never a lost task.
+    #[must_use]
+    pub fn damages_disks(self) -> bool {
+        self >= Self::TornWrite
+    }
+
     /// The kinds of fault that moonpool's fault engine may use at this
     /// level: a reboot from [`Level::Reboot`]
     /// on, a wipe from [`Level::Wipe`] on and the storage faults from
@@ -197,7 +205,7 @@ impl Level {
         if self >= Self::Wipe {
             kinds.push(Kind::Wipe);
         }
-        if self >= Self::TornWrite {
+        if self.damages_disks() {
             kinds.push(Kind::Damage);
         }
         kinds
@@ -259,7 +267,7 @@ impl Level {
         if self >= Self::Cuts {
             chaos.push(Chaos::Clocks(ChaosMode::Swarm));
         }
-        if self >= Self::TornWrite {
+        if self.damages_disks() {
             chaos.push(Chaos::Storage(ChaosMode::Swarm));
         }
         if self >= Self::Top {

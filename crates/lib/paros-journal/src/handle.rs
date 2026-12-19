@@ -445,8 +445,11 @@ impl<N: Network, C: Clock> Handle<N, C> {
                 if moonpool_buggify::shard::is_active() {
                     // The leader believes this set in force, so it was
                     // chosen, and its owner declared the pool for it
-                    // before any party could learn it: every handover of
-                    // an older set ended or never runs.
+                    // before any party could learn it: an owner declares
+                    // the chosen set before its first `Chosen` leaves
+                    // (`flush_handover`), and a party learns a set only
+                    // from a `Chosen` or from a party that learned it. So
+                    // every handover of an older set ended or never runs.
                     let inner = &self.inner;
                     inner
                         .handovers
@@ -613,17 +616,21 @@ impl<N: Network, C: Clock> Handle<N, C> {
             // The pool keeps as many clean copies as the target from the
             // moment the caller books it: the owner declares the pool for
             // the target only once its decree chose it, and a member of the
-            // target lost in between needs a spare ([`crate::shard`]).
+            // target lost in between needs a spare ([`crate::shard`]). The
+            // booking runs before the first await of the call, so no fault
+            // lands between the caller's own check of the target and it.
             let host = |a: &Address| inner.network.host(a);
-            inner
+            let booked = inner
                 .handovers
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .book(&inner.config, &inner.me, generation, &matchmakers, &host);
-            probe!(
-                reachable,
-                "paros-journal: a caller declares the handover it books"
-            );
+            if booked {
+                probe!(
+                    reachable,
+                    "paros-journal: a caller declares the handover it books"
+                );
+            }
         }
         let call = ClientCall::HandOver {
             generation,

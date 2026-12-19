@@ -84,8 +84,8 @@ data; both do nothing outside a simulation. With the `assertions` feature
   declares the matchmaker shard, once its decree chose a set: the members
   of the new set that hold the bootstrap (with the old set until a
   majority of the new set serves: the durable knower), then every member
-  (Pierre, 2026-12-14, #1764 (adopt the fault engine): the leader alone
-  declares the nodes); and the matchmaker pool, as many clean copies as
+  (#1764 (adopt the fault engine): the leader alone declares the
+  nodes); and the matchmaker pool, as many clean copies as
   the set has members, so a lost member has a spare. A handle books the
   pool for a handover that it asks (`shard::HandOverBookings`).
 - `src/task.rs` + `src/task/` → `run_node`, `run_matchmaker`,

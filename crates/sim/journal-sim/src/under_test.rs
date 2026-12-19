@@ -47,8 +47,8 @@
 //! engine judges each fault on what the owner declares: the set in force
 //! keeps a majority, the set before it too until a majority of the new set
 //! serves (the durable knower), and the pool of matchmakers keeps as many
-//! clean copies as the largest set that the journal needs, so a lost
-//! member always has a spare (`paros_journal::shard`).
+//! clean copies as the set that the owner chose last, so a lost member
+//! always has a spare (`paros_journal::shard`).
 //!
 //! **Wipes** (step 5 of the plan). A seed that wipes disks ([`wipes_on`])
 //! also draws at least one spare node. moonpool's fault engine decides
@@ -1136,9 +1136,12 @@ impl Tasks for ParosJournal {
         }
         match ran {
             // A store that refused on damage lost its task, a node or a
-            // matchmaker alike; any other refusal is a finding
-            // (`task_stopped`).
-            Err(TaskError::Storage(ref error)) if storage::is_damage(error) => {
+            // matchmaker alike, at a level that damages disks; at a level
+            // with honest disks, and for any other refusal, it is a
+            // finding (`task_stopped`).
+            Err(TaskError::Storage(ref error))
+                if storage::is_damage(error) && self.level.damages_disks() =>
+            {
                 damaged(&disks, task, node, &recorder);
                 ctx.shutdown().cancelled().await;
                 Ok(())

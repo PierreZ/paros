@@ -1,8 +1,7 @@
 //! What the owners of the matchmaker set did: each step of a handover that
 //! each run of a journal controller sent, for the must-reach marks of the
-//! owner (#1766 (matchmaker failure: one owner), rule 9; Pierre,
-//! 2026-12-13: "the coordinator can change, run twice, and be rebooted
-//! during operations").
+//! owner (#1766 (matchmaker failure: one owner), rule 9: the owner can
+//! change, run twice, and reboot during a handover).
 //!
 //! A run of a controller is one life of its task: from a start (a boot of
 //! its process, or a restart of the task alone) to the next. The log reads
@@ -82,7 +81,7 @@ pub struct Owners {
 }
 
 impl Owners {
-    /// Run `run` starts; `before` is the run of the same task before it,
+    /// A run starts; `before` is the run of the same task before it,
     /// if any. A handover that `before` left at a step waits for a later
     /// run to finish it.
     pub fn start(&mut self, before: Option<Run>) {

@@ -582,8 +582,8 @@ pub const MUST_REACH: &[Must] = &[
     ),
     count("wiped", "moonpool wipes the disk of a node"),
     mark(
-        "journal-sim: the operator gives up a handover with no spare",
-        "the operator names no more matchmakers than the pool can replace",
+        "journal-sim: the operator names no lost matchmaker",
+        "the operator gives up a handover whose target names a lost matchmaker",
     ),
     mark(
         "journal-sim: a matchmaker loses its disk",

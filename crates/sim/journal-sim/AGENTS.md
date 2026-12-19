@@ -163,8 +163,8 @@ journal plan: <https://claude.ai/artifact/MwHhXTvf22h5sRTFfnHhZS>, tab
   (`Dynamic`: the journal declares them), the matchmakers and spare
   matchmakers (`Dynamic`: the owner declares the set in force, the set
   before it until a majority of the new set serves, and the matchmaker
-  pool, which keeps as many clean copies as the largest set needs, so a
-  lost member always has a spare), the two or three journal controllers,
+  pool, which keeps as many clean copies as the set the owner chose
+  last, so a lost member always has a spare), the two or three journal controllers,
   one on each machine (`Random`), and the batchers and the unbatchers
   (`Random`: they hold nothing). A matchmaker takes every fault of its
   level: a wipe or a store that refuses on damage loses it for good
