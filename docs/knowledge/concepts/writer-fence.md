@@ -136,8 +136,9 @@ sequenceDiagram
   deduplicate it: only the client table does. The model checks, through every outcome that
   Paxos allows for a request (chosen once, chosen at two slots, lost), that each write lands
   once (`OnceInJournal`), that an answer names the position of the writer's own record
-  (`AnswerTrue`), that a truncate cuts no record its caller did not see (`TrimSeen`), and that
-  every writer gets every answer (`Ends`). Its controls: no client table, a re-send under a new
+  (`AnswerTrue`), and that every writer gets every answer (`Ends`). A truncate cuts no record its
+  caller did not see (`TrimSeen`) because the truncate clamps to its `seen`; a control without
+  the clamp breaks it. Its controls: no client table, a re-send under a new
   request id, a sealed state without the table, a truncate that ignores what its caller saw, and two requests in flight (a stale request
   gets no reply, so the writer waits for good). The walk's three writers keep one request in
   flight and send it again, with the same id, to any leader; its oracles are

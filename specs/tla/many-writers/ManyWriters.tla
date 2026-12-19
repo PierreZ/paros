@@ -103,10 +103,12 @@ IsBatch(v) ==
 Outcomes == [t : {"acc"}, seq : Positions, next : Positions] \cup
             [t : {"trim"}, first : Positions, next : Positions]
 NoRow == [id |-> 0, out |-> None]
-\* `over` is history for `TrimSeen` only: a truncate of this fold moved
-\* `first` past both the old `first` and the `seen` of its request.
+\* History, for the checks only: `over`, a truncate of this fold moved
+\* `first` past both the old `first` and the `seen` of its request
+\* (`TrimSeen`); `cross`, a truncate of this fold cut a record of another
+\* writer (`NoCutOther`).
 EmptyState == [next |-> 0, first |-> 0, table |-> [w \in Writers |-> NoRow], recs |-> {},
-               over |-> FALSE]
+               over |-> FALSE, cross |-> FALSE]
 
 VARIABLES
   \* The writers.
@@ -160,7 +162,9 @@ Run(s, q) ==
   ELSE LET to == IF Clamp THEN Min(q.up, Min(q.seen, s.next)) ELSE Min(q.up, s.next)
            first == Max(s.first, to)
        IN [s |-> [s EXCEPT !.first = first,
-                           !.over = s.over \/ first > Max(s.first, q.seen)],
+                           !.over = s.over \/ first > Max(s.first, q.seen),
+                           !.cross = s.cross \/
+                             \E x \in s.recs : s.first <= x[1] /\ x[1] < first /\ x[2] # q.w],
            out |-> [t |-> "trim", first |-> first, next |-> s.next]]
 
 \* Apply request q: the client table first. The result: the state after it,
@@ -451,7 +455,8 @@ AnswerTrue ==
 
 \* A truncate removes no record its caller did not see: each truncate
 \* leaves the first position at most the old one or the end its own
-\* request saw.
+\* request saw. With `Clamp` it holds by the clamp of `Run`, so it guards
+\* the model; `clamp_none` shows that the clamp is the rule that keeps it.
 TrimSeen == \A r \in Replicas : ~st[r].over
 
 \* Every writer finishes every operation.
@@ -472,10 +477,7 @@ NoSharedSlot ==
   ~\E s \in Slots : chosen[s] \notin {Noop, None} /\ Len2(chosen[s]) /\
      chosen[s][1].op = "write" /\ chosen[s][2].op = "write"
 \* A truncate cuts a record of another writer.
-NoCutOther ==
-  ~\E r \in Replicas : \E x \in st[r].recs :
-     /\ x[1] < st[r].first
-     /\ \E g \in got : g[3].t = "trim" /\ g[1] # x[2] /\ g[3].first > x[1]
+NoCutOther == ~\E r \in Replicas : st[r].cross
 \* Every writer finishes after a leader change.
 NotDone ==
   ~(/\ \A w \in Writers : ops[w] = Ops /\ fly[w] = {}

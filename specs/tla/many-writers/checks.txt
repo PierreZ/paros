@@ -16,6 +16,7 @@ copies         pass       ci
 leader         pass       ci
 restart        pass       ci
 trunc          pass       ci
+trunc_faults   pass       ci
 three          pass       ci
 replicas       pass       ci
 safety         pass       long 60

@@ -1812,13 +1812,16 @@ order. A restart refolds the chosen prefix below a slot the replica had folded, 
 of a compaction or a trim-point jump.
 
 `OnceInJournal` (each write lands once), `AnswerTrue` (an answer names the position of the
-writer's own record), `TrimSeen` (a truncate cuts no record its caller did not see) and `Ends`
-(every writer gets every answer) are the checks that judge the rules. `Agreement` and `Dense`
-hold by construction here (every replica folds one chosen map) and guard the model.
+writer's own record) and `Ends` (every writer gets every answer) are the checks that judge the
+rules. `Agreement` and `Dense` hold by construction here (every replica folds one chosen map)
+and guard the model. So does `TrimSeen` (a truncate cuts no record its caller did not see): the
+clamp of the truncate keeps it true, and the control `clamp_none` shows that the clamp is the
+rule that keeps it.
 
 | Check | Rule | Result |
 |---|---|---|
 | `copies`, `leader`, `restart`, `trunc` | the rules of the code, one class of fault each | pass |
+| `trunc_faults` | truncates with a leader change and a replica restart | pass |
 | `three`, `replicas` | three writers; two replicas with a restart, a leader change and a re-send | pass |
 | `safety` (`long`, 60 minutes) | every fault at once, two replicas, four slots | pass, bounded |
 | `table_none` | no client table | violation of `OnceInJournal`: a copy runs twice |
