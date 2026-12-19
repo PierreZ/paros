@@ -298,7 +298,7 @@ impl<P: LocalStorageProvider> Storage for NodeStore<P> {
         .await
         .map_err(|e| open_failed("the store of a node does not open", e))?;
         // No journal: the store holds no identity mark.
-        let Some((journal, _recovery)) = opened else {
+        let Some((mut journal, _recovery)) = opened else {
             return Ok(None);
         };
         let meta = NodeMeta::decode(journal.meta())?;

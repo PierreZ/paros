@@ -260,6 +260,9 @@ pub(super) async fn merge<P: LocalStorageProvider>(journal: &mut Journal<P>) -> 
 /// - The scrub found a damaged entry: an operating failure ([`failed`]).
 ///   The task stops, its process restarts, and the load hands the entry
 ///   to the core as a faulty entry, which the node repairs from its peers.
+///   The load's read marks the entry corrupt, so no later scrub reports
+///   it again before a write of the key ends the damage: a node with known
+///   damage stays up and votes while its peers repair it.
 /// - A hint record and its entry are both damaged: a refusal on evidence
 ///   of damage ([`damaged`]), as the next open would give.
 /// - The provider failed, or an earlier failure poisoned the journal

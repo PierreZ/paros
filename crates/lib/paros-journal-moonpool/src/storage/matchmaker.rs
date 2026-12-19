@@ -143,7 +143,7 @@ impl<P: LocalStorageProvider> Storage for MatchmakerStore<P> {
         )
         .await
         .map_err(|e| open_failed("the store of a matchmaker does not open", e))?;
-        let Some((journal, _recovery)) = opened else {
+        let Some((mut journal, _recovery)) = opened else {
             return Err(refused(
                 "the store of a matchmaker",
                 "it was never formatted",
