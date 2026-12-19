@@ -69,6 +69,11 @@
 (*                  names it (its fence is 0 and its belief leaves it out:   *)
 (*                  `NodeFeedback::named` is zero), and no matchmaker holds  *)
 (*                  it retired (`MatchmakerFeedback::retired`).              *)
+(*         "unvoted" = the rule of #1718 (a spare stays a spare): a removed  *)
+(*                  node that runs and that no matchmaker holds retired,     *)
+(*                  whatever its fence and belief say. paros adds that it    *)
+(*                  never voted (`NodeFeedback::voted`); the model has no    *)
+(*                  votes, so it checks the wider rule.                      *)
 (*         "noTomb" = the control: the same without the matchmaker leg.      *)
 (*                                                                           *)
 (* Fix : the candidate rules of #1692 (no leader after a check of a named   *)
@@ -210,9 +215,8 @@ Removed ==
 \* The removed nodes that a reconfiguration may name again (`Spare`).
 SpareAgain(x) ==
     /\ x \notin retired \cup crashed
-    /\ fence[x] = 0
-    /\ x \notin belief[x][2]
-    /\ Spare = "rule" => \A m \in Matchmakers : \A t \in tomb[m] : t[1] # x
+    /\ Spare # "unvoted" => fence[x] = 0 /\ x \notin belief[x][2]
+    /\ Spare \in {"rule", "unvoted"} => \A m \in Matchmakers : \A t \in tomb[m] : t[1] # x
 SparesAgain == IF Spare = "none" THEN {} ELSE {x \in Nodes : SpareAgain(x)}
 
 \* The rule "skip" and its extension "report" (#1692 (no leader after a
@@ -779,6 +783,15 @@ NoSpareBooked ==
         /\ status[r] # "idle" /\ kind[r] = Reconf
         /\ status[b] # "idle" /\ kind[b] = Reconf
         /\ cfgOf[b] \ cfgOf[r] # {}
+
+\* Not a real property. Under `Spare = "unvoted"`, TLC must find a
+\* reconfiguration that names again a removed node whose fence is above 0:
+\* this shows that the rule of #1718 books a node that `Spare = "rule"`
+\* keeps out.
+NoFencedSpareBooked ==
+    [][\A b \in Ballots :
+          (status[b] = "idle" /\ status'[b] # "idle" /\ kind'[b] = Reconf)
+              => \A x \in cfgOf'[b] \cap Removed : fence[x] = 0]_vars
 
 \* Not a real invariant. TLC must find a trace where a node retires: this
 \* shows that the model reaches a retirement.

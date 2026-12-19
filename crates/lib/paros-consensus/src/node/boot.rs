@@ -84,6 +84,7 @@ impl ColocatedNode {
         let registration_fence = read_registration_fence(storage, &config);
         let phase2_opened = read_phase2_opened(storage, &config, ballot);
         let retire_mark = read_retire_mark(storage, &config);
+        let voted = read_voted(storage, &config);
         let stored = read_stored_config(storage, &config);
 
         let (first_slot, accepted, faulty) =
@@ -138,6 +139,7 @@ impl ColocatedNode {
             phase2_opened,
             registrations_checked: None,
             retire_mark,
+            voted,
             stored: None,
             gc_floor_heard: None,
             pool,
@@ -303,6 +305,22 @@ fn read_retire_mark<S: Storage>(storage: &S, config: &Config) -> RetireMark {
         );
     }
     mark
+}
+
+/// Read half of the vote mark pair (#1718 (a spare stays a spare)): a plain
+/// deployment never wrote one. The write half is
+/// [`WriteOp::Voted`](crate::contract::WriteOp::Voted), which
+/// [`ColocatedNode::mark_voted`] emits once.
+fn read_voted<S: Storage>(storage: &S, config: &Config) -> bool {
+    let voted = storage.voted();
+    if !config.has_matchmakers() {
+        assert!(
+            !voted,
+            "node {}: a plain deployment holds no vote mark",
+            config.id
+        );
+    }
+    voted
 }
 
 /// The node's own place in the configuration, asserted once at boot after

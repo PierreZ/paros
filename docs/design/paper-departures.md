@@ -203,13 +203,17 @@ configuration"). A node also takes a configuration from a matchmaker's refusal: 
   every candidate (PR #1820 (handover carries only completed retirements)). Check:
   `specs/tla/handover-scalars/` (`named` passes; `named_union`, `named_keep` and `named_merge`
   fail).
-- **M3. A node that no party knows was named is a spare again.** Paper-silent. A retirement is
-  final: a removed node id is never booked again. The one exception (#1711 (a spare again)): a node
-  that left, restarted, knows no configuration that names it and that no matchmaker holds retired
-  can be booked again, as a fresh machine (`journal-controller.md`, "What a controller and a node
-  remember"). Why: every configuration that named it was collected, so no Phase 1 needs its promise,
-  and a party that knows the node was named never books it. Check: `specs/tla/retire-fence/`
-  (`spare_again` passes; the control `spare_again_no_tomb` fails).
+- **M3. A node that left and never voted is a spare again.** Paper-silent. A retirement is
+  final: a removed node id is never booked again. The one exception (#1711 (a spare again), widened
+  by #1718 (a spare stays a spare)): a node that runs, that never voted (`NodeFeedback::voted`, a
+  durable mark) and that no matchmaker holds retired can be booked again, as a fresh machine
+  (`journal-controller.md`, "What a controller and a node remember"). A spare that only a campaign
+  that lost named stays a spare. Why: a node that did not retire still answers each Phase 1 that
+  needs it, so a new configuration that names it takes nothing away; only a matchmaker that holds
+  it retired refuses a registration that names it, and the tomb leg keeps it out. Check:
+  `specs/tla/retire-fence/` (`spare_again` and `spare_unvoted` pass; the control
+  `spare_again_no_tomb` fails; `spare_unvoted_reach` shows that a node whose fence is above 0 is
+  booked again).
 - **M4. A matchmaker refuses a stored configuration that every GC floor passed.** MMP §4.2 lets any
   configuration campaign. paros: a matchmaker refuses a belief bound below its GC floor whose
   configuration it keeps no registration of (`MatchRefusal::Released`), and the refusal names the

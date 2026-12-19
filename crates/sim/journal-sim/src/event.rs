@@ -94,11 +94,10 @@ pub struct NodeReport {
     pub since: Ballot,
     /// The nodes of that configuration.
     pub members: Vec<AcceptorId>,
-    /// It knows a configuration or a registration that names it. A node
-    /// that left and then restarted may know none: all the configurations
-    /// that named it were collected. It is then a spare again, as a fresh
-    /// machine is (#1711).
-    pub named: bool,
+    /// Its disk holds the mark of a vote that counts. A node that a leader
+    /// named and that never voted is a spare again once it leaves, as a
+    /// fresh machine is (#1711, #1718 (a spare stays a spare)).
+    pub voted: bool,
     /// What only a leader reports: `Some` exactly when the node leads.
     pub leading: Option<LeadReport>,
 }

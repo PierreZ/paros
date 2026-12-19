@@ -310,23 +310,28 @@ Steps 1 to 6 of #1564 (journal controller, version 1) built version 1. Each item
     members, so a lost member always has a spare. An operator's handle books a handover in the
     same way before its call leaves, so a target larger than the set in force has its spares
     too.
-- **What a controller and a node remember (decided by Pierre on 2026-12-12).** A controller
-  keeps in memory which nodes a configuration named, so that it never offers a node that left as
-  a spare. Each node also reports the highest ballot it knows names it (`NodeFeedback::named`:
-  its membership fence and its durable registration fence), so a controller that restarts still
-  learns it. Each matchmaker reports the nodes it holds retired (`MatchmakerFeedback::retired`):
-  such a node is no spare, whatever it remembers, because the matchmaker refuses each
-  registration that names it, so the controller never offers it and rule 6 finishes its
-  retirement. A node that left, restarted and knows of no configuration that names it any more
-  (each one was collected, and it reports `named` zero) is a spare again, as a fresh machine is:
-  journal-sim does not ask it to retire; its quiet tail books such a node again, and the move must end, so a spare that no configuration can take turns the run red. This narrows "a removed node id is never booked again"
-  (a retirement is final) to the nodes that some party knows were named: the journal-sim operator books
-  no node that it saw as a member or that voted, and a controller offers no node that reported
-  `named` above zero. Rule 6 may still retire such a node, since it hears the floor from the
-  beats. `specs/tla/retire-fence/` checks the exception (`Spare = "rule"`): each campaign stays
-  electable and no reconfiguration that opens names a node that a matchmaker holds retired
-  (`spare_again`), and the exception without the matchmaker leg breaks it
-  (`spare_again_no_tomb`). A node that the matchmakers
+- **What a controller and a node remember (decided by Pierre on 2026-12-12, narrowed on
+  2026-12-19 by #1718 (a spare stays a spare)).** A controller keeps in memory which nodes are
+  used, so that it never offers a node that left as a spare. A node is used when a leader named
+  it in a configuration in force (its own or a prior one), when it reports that it voted
+  (`NodeFeedback::voted`: a durable mark, `WriteOp::Voted`, that a node of a deployment with
+  matchmakers writes with its first vote that counts), or when a matchmaker reports it retired
+  (`MatchmakerFeedback::retired`). A follower's belief and a node's registration fence do not
+  count: a campaign that lost registers its target and leaves it in its candidate's belief, and a
+  spare that only that campaign named stays a spare. A node that a matchmaker holds retired is no
+  spare, whatever it remembers, because the matchmaker refuses each registration that names it,
+  so the controller never offers it and rule 6 finishes its retirement. A node that left and
+  never voted is a spare again, as a fresh machine is: a controller that restarts knows it as a
+  spare, journal-sim does not ask it to retire, and its quiet tail books such a node again, and
+  the move must end, so a spare that no configuration can take turns the run red. This narrows
+  "a removed node id is never booked again" (a retirement is final) to the nodes that voted or
+  that a matchmaker holds retired. Rule 6 may still retire a node that a controller knows as
+  used, since it hears the floor from the beats. `specs/tla/retire-fence/` checks the exception:
+  each campaign stays electable and no reconfiguration that opens names a node that a matchmaker
+  holds retired, for the rule of #1711 (`spare_again`) and for the wider rule with no fence or
+  belief leg (`spare_unvoted`; the model has no votes); `spare_unvoted_reach` shows that the
+  wider rule books a removed node whose fence is above 0, and the exception without the
+  matchmaker leg breaks it (`spare_again_no_tomb`). A node that the matchmakers
   checked retires on its own once `may_retire` holds on the floor of its check: rule 6 orders no
   more `Retire` after the check.
 

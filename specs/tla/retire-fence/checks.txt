@@ -52,6 +52,17 @@ spare_again_reach         violation  ci
 spare_none_reach          pass       ci
 spare_again               pass       ci
 spare_again_no_tomb       violation  ci
+# #1718 (a spare stays a spare, Pierre 2026-12-19): the journal controller
+# offers a removed node that never voted and that no matchmaker holds
+# retired, whatever its fence (a campaign that lost raises the fence of a
+# spare it names). The model has no votes, so `spare_unvoted` checks the wider
+# rule: each campaign stays electable and no opened reconfiguration names a
+# node that a matchmaker holds retired. `spare_unvoted_reach` shows that it
+# books a removed node whose fence is above 0, and `spare_rule_fenced` that
+# the rule of #1711 never does.
+spare_unvoted             pass       ci
+spare_unvoted_reach       violation  ci
+spare_rule_fenced         pass       ci
 # `no_rebook` with three ballots: 8.6 million distinct states, 16 min on 4 workers.
 no_rebook                 pass       long
 # The checks of #1692 (no leader after a check of a named node) are in

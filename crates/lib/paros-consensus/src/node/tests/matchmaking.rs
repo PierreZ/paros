@@ -417,7 +417,7 @@ fn a_timeout_ends_a_campaign_a_matchmaker_refused_for_good() {
 
 /// Drive `n` through matchmaking with an explicit history and return the
 /// Phase-1 `Prepare` targets.
-fn open_phase1(n: &mut ColocatedNode, prior: &[AcceptorConfig]) -> Vec<NodeId> {
+pub(super) fn open_phase1(n: &mut ColocatedNode, prior: &[AcceptorConfig]) -> Vec<NodeId> {
     campaign(n);
     let b = n.ballot();
     drain_match_requests(n);

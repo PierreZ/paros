@@ -313,7 +313,7 @@ fn node_report(feedback: &NodeFeedback) -> NodeReport {
         ballot: ballot(feedback.ballot),
         since: ballot(feedback.since),
         members: acceptors(feedback.acceptors.members()),
-        named: feedback.named > paros_consensus::Ballot::zero(),
+        voted: feedback.voted,
         leading: feedback.leading.as_ref().map(|leading| LeadReport {
             settled: leading.settled,
             prior: leading

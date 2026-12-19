@@ -55,6 +55,7 @@ impl MemStorage {
             registration_fence: n.registration_fence(),
             phase2_opened: n.phase2_opened(),
             retire_mark: n.retire_mark(),
+            voted: n.voted(),
             stored_config: n.stored_config().cloned(),
         }
     }
