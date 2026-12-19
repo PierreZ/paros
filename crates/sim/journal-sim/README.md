@@ -45,14 +45,17 @@ rule.
   runs again; and one more write is acknowledged. The journal must stay
   settled, with one leader, ballot and configuration, for four windows of
   beats as the polls of the quiet tail see it: a journal that keeps
-  electing leaders is not a stable state. A wiped node that is still a
-  member at the end is red while a fresh spare is free. The controller can
-  give a fresh spare to a member that only restarts, so red on every wiped
-  member waits for that fix (#1746 (stricter journal-sim judges), item 4).
-  A matchmaker of the set before the set in force that froze must know its
-  successor (L26, closed): item M3 of `paros-controller` tells each party
-  that missed the publication, a member of either set or a node, and item
-  M2 replaces a member of the set in force that lost its store.
+  electing leaders is not a stable state, and neither is one whose
+  matchmaker set in force changes. A wiped node that is still a member at
+  the end is red while a fresh spare is free: a wiped node answers that it
+  is lost, so the controller heals it first. Red on every wiped member is
+  still open (#1746 (stricter journal-sim judges), item 4). Each member of
+  the matchmaker set in force is in the pool of matchmakers that the
+  topology drew. A matchmaker of the set before the set in force that
+  froze must know its successor (L26, closed): item M3 of
+  `paros-controller` tells each party that missed the publication, a
+  member of either set or a node, and item M2 replaces a member of the set
+  in force that lost its store.
 - **answered**: once the quiet tail finds the journal settled in one
   leadership, every write sent while it stays in that leadership is
   answered within the call timeout of its handle. A write that ends
@@ -248,6 +251,7 @@ every node, and only majorities).
 | mark | `paros-journal: a caller declares the move it books` | a booked target keeps a majority before its leader declares it |
 | mark | `paros-journal: controller: declares the move it orders` | a controller's target keeps a majority before its leader declares it |
 | mark | `paros-journal: controller: a quorum of the target answers` | a controller calls a move only once a quorum of its target answered |
+| mark | `paros-journal: a lost node answers it is lost` | a node whose store is lost answers the controller that it is lost |
 | mark | `paros-journal: a floor ends the shard of a registration` | the protection of a registration ends once a floor passes its ballot |
 | mark | `paros-journal: handover: a node learns the set it is told` | a steady leader learns a set that it never met (#1762) |
 | mark | `paros-journal: handover: a reply of another phase is ignored` | a late reply changes nothing |

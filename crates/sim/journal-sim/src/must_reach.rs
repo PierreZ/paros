@@ -463,6 +463,10 @@ pub const MUST_REACH: &[Must] = &[
         "a controller calls a move only once a quorum of its target answered",
     ),
     mark(
+        "paros-journal: a lost node answers it is lost",
+        "a node whose store is lost answers the controller that it is lost",
+    ),
+    mark(
         "paros-journal: a floor ends the shard of a registration",
         "the protection of a registration ends once a floor passes its ballot",
     ),

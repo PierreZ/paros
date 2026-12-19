@@ -313,6 +313,12 @@ pub enum Event {
     /// does not take the pool from the system's own answer. A stream
     /// without it takes the pool from the first `Members` answer.
     Pool(Vec<crate::topology::TaskId>),
+    /// The pool of matchmakers of the journal, as the topology of the seed
+    /// draws it: every matchmaker that a set may name. The workload records
+    /// it once, before its first call, so that the judge of the quiet tail
+    /// does not take the pool from the system's own reports. A stream
+    /// without it takes no pool.
+    MatchmakerPool(Vec<crate::topology::TaskId>),
     /// The nodes of the first configuration, as the topology of the seed
     /// draws it. The workload records it once, before its first call: one
     /// node makes a single journal, which never moves. A stream without it
@@ -423,6 +429,7 @@ impl Event {
             | Event::Quiet
             | Event::Limits(_)
             | Event::Pool(_)
+            | Event::MatchmakerPool(_)
             | Event::FirstMembers(_)
             | Event::WritePath(_)
             | Event::Writers(_)

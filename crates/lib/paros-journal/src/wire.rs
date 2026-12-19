@@ -151,6 +151,10 @@ pub enum Feedback {
     Node(NodeFeedback),
     /// The feedback of a matchmaker.
     Matchmaker(MatchmakerFeedback),
+    /// The answer of a node whose store is lost: it holds no identity mark
+    /// (a wiped disk, or a store that refused on damage), so it never runs
+    /// under its id again ([`crate::task::run_lost_node`]).
+    Lost(NodeId),
 }
 
 /// The page that one read of a handle asks for: at most `max` records from

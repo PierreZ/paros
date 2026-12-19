@@ -149,8 +149,11 @@ enum Flow {
 /// that was never formatted) loads as `None`, and the node does not run:
 /// [`TaskError::Blank`]. A node that lost its disk forgot its promises and
 /// its votes, so its old id would break the safety of the journal. The
-/// program gives the machine a new id, as a spare, and a journal
-/// controller replaces the lost node ([`crate::task::run_controller`]).
+/// program then runs [`run_lost_node`] under the old id, so that a journal
+/// controller learns at once that the node is lost and replaces it first
+/// ([`crate::task::run_controller`]), and it may give the machine a new
+/// id, as a spare. A store that refuses on evidence of damage lost the
+/// node the same way.
 /// The core never books a removed id again, so the new id is the only way
 /// back.
 ///
@@ -261,6 +264,41 @@ where
                     return Ok(());
                 }
             }
+        }
+    }
+}
+
+/// Runs the answer of node `id` of the journal of `config` whose store is
+/// lost ([`TaskError::Blank`], or a store that refused on damage), until
+/// its network fails: it answers each ask of a journal controller with
+/// [`Feedback::Lost`], and drops every other packet. It holds no promise
+/// and no vote, so it takes no part in the journal. Without it the node is
+/// only silent, and a controller cannot tell it from a node that restarts:
+/// it would replace whichever silent member comes first, and a spare that
+/// healed a restart is no longer there for the lost node.
+///
+/// # Errors
+///
+/// The network failed ([`TaskError::Network`]), or the journal has no node
+/// `id`.
+pub async fn run_lost_node<N: Network>(
+    config: &JournalConfig,
+    id: NodeId,
+    network: N,
+) -> Result<(), TaskError> {
+    if !config.nodes.contains_key(&id) {
+        return Err(TaskError::NotInJournal(Role::Node(id)));
+    }
+    loop {
+        if let Packet::AskFeedback { reply_to, ask } =
+            network.receive().await.map_err(TaskError::Network)?
+        {
+            probe!(reachable, "paros-journal: a lost node answers it is lost");
+            let lost = Packet::Feedback {
+                ask,
+                feedback: Feedback::Lost(id),
+            };
+            let _ = network.send(&reply_to, lost).await;
         }
     }
 }
