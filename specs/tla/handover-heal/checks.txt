@@ -48,3 +48,19 @@ nogiveup     violation  ci
 reach_forget violation  ci
 forget       pass       ci
 nosucc       violation  ci
+# The bookings of #1841 (a later owner cannot bootstrap a chosen set
+# again), `Keep = "booking"`: the faults may take a member of the target
+# before its holders are known, so a chosen set can be left with fewer
+# members that hold its bootstrap than a majority; an owner builds the
+# bootstrap again from a frozen majority of the set before.
+# `reach_rebuild`: TLC finds that state (a member lost, a live member with
+# no bootstrap, no majority that serves). `rebuild`, `rebuild_owners` and
+# `rebuild_two`: the rule heals it. `norebuild`: the control, the code
+# before #1841 (no bootstrap built again once a member serves, none kept
+# by an owner whose decree adopted another target), leaves the set with
+# no majority that serves, for good.
+reach_rebuild violation ci
+rebuild      pass       ci
+rebuild_owners pass     ci
+rebuild_two  pass       ci
+norebuild    violation  ci
