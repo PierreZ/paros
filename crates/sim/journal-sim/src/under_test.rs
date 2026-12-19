@@ -351,6 +351,7 @@ impl ParosJournal {
             return Box::pin(controller(ctx, config, task, &network, clock, self.level)).await;
         }
         let index = stateless_index(topology, task);
+        let _serving = recorder.serves();
         let network = RecordedNetwork::new(network, recorder.clone(), Arc::new(|| {}));
         if task.role == BATCHER {
             run_batcher(config, index, network, clock).await
@@ -1272,6 +1273,18 @@ impl System for ParosJournal {
                 .tasks
                 .iter()
                 .filter(|task| task.role == NODE || task.role == SPARE)
+                .map(|task| task.id)
+                .collect(),
+        )
+    }
+
+    fn write_path(&self, ctx: &SimContext) -> Option<Vec<TaskId>> {
+        let topology = Topology::drawn(ctx.state())?;
+        Some(
+            topology
+                .tasks
+                .iter()
+                .filter(|task| task.role == BATCHER || task.role == UNBATCHER)
                 .map(|task| task.id)
                 .collect(),
         )

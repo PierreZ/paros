@@ -168,8 +168,12 @@ pub const MUST_REACH: &[Must] = &[
         "a batcher follows the hint of a node that does not lead",
     ),
     mark(
-        "paros-journal: a batcher moves on after a client re-sent",
-        "a batcher leaves a silent leader once a client sends a request again",
+        "paros-journal: a batcher asks every node on a client resend",
+        "a batcher sends a copy that a client sent again to every node (D9)",
+    ),
+    mark(
+        "paros-journal: a batcher follows the first hint it asked for",
+        "a batcher follows the first hint of a refusal of a copy sent to every node",
     ),
     mark(
         "paros-journal: a batcher drops a repeated copy",

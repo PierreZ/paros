@@ -3822,3 +3822,126 @@ fn a_reply_to_the_first_copy_ends_a_request_sent_under_two_wire_ids() {
     sent(&mut h, (2, 0), (7, 1));
     h.assert_green();
 }
+
+/// A write of the block after the last block of [`quiet`], at its end.
+fn fifth_write() -> Operation {
+    let [_, _, b3] = chain();
+    let b5 = Block {
+        n: 5,
+        prev: fourth(b3).digest(),
+        nonce: 5,
+        pad: 0,
+    };
+    Operation::Write {
+        leader: L1,
+        seq: Seq(4),
+        blocks: vec![b5],
+    }
+}
+
+#[test]
+fn a_batcher_that_stops_and_does_not_run_again_is_red() {
+    let h = quiet(&Journal::new(), &Journal::new(), |h| {
+        h.push(Event::WritePath(vec![TaskId(20), TaskId(21)]));
+        h.push(Event::Serves { task: TaskId(20) });
+        h.push(Event::Serves { task: TaskId(21) });
+        h.push(Event::Stops { task: TaskId(21) });
+    });
+    h.assert_unsettled("tasks [21] of the write path do not run");
+}
+
+#[test]
+fn a_stop_of_an_old_boot_after_the_next_boot_serves_is_green() {
+    quiet(&Journal::new(), &Journal::new(), |h| {
+        h.push(Event::WritePath(vec![TaskId(20)]));
+        h.push(Event::Serves { task: TaskId(20) });
+        h.push(Event::Serves { task: TaskId(20) });
+        h.push(Event::Stops { task: TaskId(20) });
+    })
+    .assert_green();
+}
+
+#[test]
+fn a_batcher_that_never_ran_is_red() {
+    let h = quiet(&Journal::new(), &Journal::new(), |h| {
+        h.push(Event::WritePath(vec![TaskId(20)]));
+    });
+    h.assert_unsettled("tasks [20] of the write path do not run");
+}
+
+#[test]
+fn a_batcher_that_runs_again_is_green() {
+    quiet(&Journal::new(), &Journal::new(), |h| {
+        h.push(Event::WritePath(vec![TaskId(20)]));
+        h.push(Event::Serves { task: TaskId(20) });
+        h.push(Event::Stops { task: TaskId(20) });
+        h.push(Event::Serves { task: TaskId(20) });
+    })
+    .assert_green();
+}
+
+#[test]
+fn a_write_with_no_answer_while_every_batcher_is_down_is_green() {
+    // The nodes are settled in one leadership, but the only batcher is
+    // down: a client sends a write only through a batcher, so the journal
+    // is not settled and the write may end unknown.
+    let mut h = quiet(&Journal::new(), &Journal::new(), |h| {
+        h.push(Event::WritePath(vec![TaskId(20)]));
+        h.push(Event::Serves { task: TaskId(20) });
+    });
+    h.push(Event::Stops { task: TaskId(20) });
+    h.push(Event::Poll);
+    h.call(WRITER, fifth_write(), Answer::Unknown);
+    assert_eq!(h.verdict("answered"), Verdict::Green);
+}
+
+#[test]
+fn a_write_with_no_answer_while_the_journal_is_settled_is_red() {
+    let mut h = settled_with(&Journal::new());
+    let at = h.call(WRITER, fifth_write(), Answer::Unknown);
+    h.assert_red("answered", at, "got no answer within the call timeout");
+}
+
+#[test]
+fn a_write_with_no_answer_before_the_journal_settled_is_green() {
+    // The write is sent after the faults stopped, before a poll finds the
+    // journal settled: a change of leader may still cost a timeout.
+    let h = quiet(&Journal::new(), &Journal::new(), |h| {
+        h.call(WRITER, fifth_write(), Answer::Unknown);
+    });
+    assert_eq!(h.verdict("answered"), Verdict::Green);
+}
+
+#[test]
+fn a_write_with_no_answer_across_a_change_of_leader_is_green() {
+    let mut h = settled_with(&Journal::new());
+    let call = h.send(WRITER, fifth_write());
+    // Node 2 leads now, on the same configuration: the leadership that the
+    // write was sent under ended before its answer.
+    Journal::new()
+        .node(1, follows(&[1, 2, 3]))
+        .node(2, leads(&[1, 2, 3]))
+        .report(&mut h);
+    h.answer(WRITER, call, fifth_write(), Answer::Unknown);
+    assert_eq!(h.verdict("answered"), Verdict::Green);
+}
+
+#[test]
+fn a_write_sent_again_while_the_journal_is_settled_with_no_answer_is_red() {
+    // The write was first sent before the journal settled and ended
+    // unknown; the workload sends it again once the journal is settled.
+    let mut call = None;
+    let mut h = quiet(&Journal::new(), &Journal::new(), |h| {
+        let sent = h.send(WRITER, fifth_write());
+        h.answer(WRITER, sent, fifth_write(), Answer::Unknown);
+        call = Some(sent);
+    });
+    let call = call.expect("the write was sent");
+    h.push(Event::Call {
+        client: WRITER,
+        call,
+        op: fifth_write(),
+    });
+    let at = h.answer(WRITER, call, fifth_write(), Answer::Unknown);
+    h.assert_red("answered", at, "got no answer within the call timeout");
+}
