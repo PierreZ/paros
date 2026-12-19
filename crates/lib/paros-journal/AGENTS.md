@@ -82,9 +82,11 @@ data; both do nothing outside a simulation. With the `assertions` feature
   configuration bound to the fence): it ends at the answer that the move
   started or a `Replication` or `Unchanged` refusal (`settles_booking`;
   every node that passes the fence gives that refusal), or once a later
-  fence passes it (the next call of the handle, a leader bound to a later
-  configuration in the controller's view), also a booking of an earlier
-  run at the same address. Each matchmaker set has a shard of its own,
+  fence passes it (the next `members()` read of the handle that finds a
+  later configuration in force, a leader bound to a later configuration
+  in the controller's view), also a booking of an earlier run at the same
+  address. A caller books only a call fenced by the latest fence it read,
+  and the controller sends no call fenced below a fence it read. Each matchmaker set has a shard of its own,
   under its generation, which keeps a quorum of the set. The owner of the
   matchmaker set (a journal controller) declares it once its decree chose
   a set: the members of the new set that hold the bootstrap (with the old

@@ -103,7 +103,18 @@
 //!   chooses no new set, and go down.
 //!
 //! A matchmaker store counts for every shard of its journal's matchmakers
-//! ([`matchmaker_family`]), so a wipe or damage of it costs each one.
+//! ([`matchmaker_family`]), so a wipe or damage of it costs each one. A
+//! matchmaker store checks nothing while it runs and repairs no damage
+//! from a peer, so every shard of the matchmakers is declared with
+//! `repairs = false` (#1851 (damage on a matchmaker store is never
+//! repaired)). The store still reads around a damaged metainfo copy from
+//! its twin, and serves on it: the fault engine counts such a copy as
+//! lost only once the disk shows it ruined (nothing left to read it
+//! from), and keeps it from a fault that would ruin it.
+//! A node store counts for every shard of its journal's nodes that holds
+//! no record ([`node_families`]): the older prior configurations, the
+//! registrations and the bookings. A damage of its bytes that hold no
+//! record, which can make the store refuse its whole disk, costs each one.
 //!
 //! The program declares the first configuration, the first matchmaker
 //! set and the matchmaker pool once with [`declare_first`], before it
@@ -332,9 +343,10 @@ pub fn booking(journal: JournalId, by: &Address, since: Ballot, members: &[NodeI
 /// What one caller read of the fences: a caller declares a target before
 /// its call leaves, since the leader declares the move only once the call
 /// reaches it, and a target that loses its majority in between binds every
-/// later campaign once it is registered. The caller books no call fenced
-/// above every fence that it read in force ([`Self::book`]): no booking can
-/// stand for good on a fence that never comes. The shards of its bookings
+/// later campaign once it is registered. The caller books only a call
+/// fenced by the latest fence that it read in force ([`Self::book`]): no
+/// booking can stand for good on a fence that never comes, or on a fence
+/// that a later one already passed. The shards of its bookings
 /// stand in the [`Ledger`] of the run, keyed by the address of the caller,
 /// so a caller that restarts at the same address ends the bookings of its
 /// earlier runs too.
@@ -348,9 +360,15 @@ pub(crate) struct Bookings {
 }
 
 impl Bookings {
-    /// Whether the caller read a fence at or above `since` in force.
+    /// Whether `since` is the latest fence that the caller read in force.
     fn reads(&self, since: Ballot) -> bool {
-        self.read.is_some_and(|read| since <= read)
+        self.read == Some(since)
+    }
+
+    /// Whether the caller read a fence above `since` in force: every leader
+    /// that knows that fence refuses a call fenced by `since`.
+    pub(crate) fn passed(&self, since: Ballot) -> bool {
+        self.read.is_some_and(|read| since < read)
     }
 
     /// Whether `members` names the configuration bound to `since`, as the
@@ -370,9 +388,14 @@ impl Bookings {
     /// configuration that the caller has no evidence of: nothing is
     /// booked. Such a booking could stand for good (no later fence passes
     /// a fence that never comes), and it would keep a majority of the
-    /// target from every fault for the rest of the run. Nor is the
-    /// configuration bound to the latest read booked, which every node
-    /// finds unchanged. Returns whether it booked.
+    /// target from every fault for the rest of the run. A fence below the
+    /// latest one that the caller read in force is passed already: every
+    /// leader that knows the later fence refuses the call, so nothing is
+    /// booked either, and the caller sends no such call ([`Self::passed`]).
+    /// Such a booking would stand until the caller reads a later fence,
+    /// which may never come. Nor is the configuration bound to the latest
+    /// read booked, which every node finds unchanged. Returns whether it
+    /// booked.
     #[must_use]
     pub(crate) fn book(
         &mut self,
@@ -550,7 +573,8 @@ pub(crate) fn declare_matchmakers(config: &JournalConfig, set: &MatchmakerSet, m
     shard!(
         matchmakers(config.journal, set.generation),
         keep = Keep::AtLeast(quorum_size(set)),
-        members = members
+        members = members,
+        repairs = false
     );
 }
 
@@ -571,7 +595,8 @@ pub(crate) fn declare_move(
         matchmakers(config.journal, set.generation),
         keep = Keep::AtLeast(need),
         members = old,
-        next = holders
+        next = holders,
+        repairs = false
     );
 }
 
@@ -610,7 +635,8 @@ pub(crate) fn declare_matchmaker_pool(
     shard!(
         matchmaker_pool(config.journal),
         keep = Keep::AtLeast(need),
-        members = hosts
+        members = hosts,
+        repairs = false
     );
 }
 
@@ -778,7 +804,8 @@ pub(crate) fn book_owner(
     shard!(
         matchmaker_owner_booking(config.journal, by, generation),
         keep = Keep::AllBut(booking.target_slack()),
-        members = hosts
+        members = hosts,
+        repairs = false
     );
     let holders = booking.holders();
     if !holders.is_empty() {
@@ -786,7 +813,8 @@ pub(crate) fn book_owner(
         shard!(
             matchmaker_owner_holders(config.journal, by, generation),
             keep = Keep::AllBut(booking.holder_slack()),
-            members = hosts
+            members = hosts,
+            repairs = false
         );
     }
 }
@@ -806,6 +834,24 @@ pub(crate) fn end_matchmaker_owner_booking(
         matchmaker_owner_holders(config.journal, by, generation),
         gone
     );
+}
+
+/// The prefixes of the names of the shards of `journal` that hold no
+/// record and that a node store counts for: the older prior
+/// configurations ([`older`]), the registrations ([`registration`]) and
+/// the bookings of moves ([`booking`]). Each keeps a majority of the hosts
+/// of a configuration of nodes, and a node store refuses its whole disk on
+/// damage that it cannot repair, so such damage costs its copy of each
+/// (#1839 (damage in a node store does not cost its registration shards)).
+/// None of them matches the shard of the nodes ([`nodes`]), whose records
+/// the store names.
+#[must_use]
+pub fn node_families(journal: JournalId) -> Vec<String> {
+    vec![
+        format!("journal {} nodes older ", journal.0),
+        format!("journal {} registration of node ", journal.0),
+        format!("journal {} booking by ", journal.0),
+    ]
 }
 
 /// The prefix of the name of every shard of the matchmakers of `journal`:
@@ -892,7 +938,8 @@ impl HandOverBookings {
         shard!(
             matchmaker_booking(config.journal, by, generation, members),
             keep = Keep::All,
-            members = hosts
+            members = hosts,
+            repairs = false
         );
         self.booked.insert((generation, members.to_vec()));
         true
@@ -1106,14 +1153,18 @@ mod tests {
     }
 
     #[test]
-    fn a_caller_books_no_fence_above_the_ones_it_read() {
+    fn a_caller_books_only_the_latest_fence_it_read() {
         let mut bookings = Bookings::default();
         assert!(!bookings.reads(ballot(1, 0)), "a caller that read no fence");
         bookings.read(ballot(2, 1));
         // A forged fence names a configuration that never comes.
         assert!(!bookings.reads(ballot(u64::MAX, 0)));
-        assert!(bookings.reads(ballot(1, 0)));
+        assert!(!bookings.passed(ballot(u64::MAX, 0)));
+        // A fence that a later one passed books nothing.
+        assert!(!bookings.reads(ballot(1, 0)));
+        assert!(bookings.passed(ballot(1, 0)));
         assert!(bookings.reads(ballot(2, 1)));
+        assert!(!bookings.passed(ballot(2, 1)));
         // A stale read never moves the latest read back.
         bookings.read(ballot(1, 0));
         assert!(bookings.reads(ballot(2, 1)));
@@ -1245,6 +1296,108 @@ mod tests {
             first,
             nodes(journal),
             "a later leader's view replaces no registration"
+        );
+    }
+
+    /// The name and the `repairs` flag of each declaration that names
+    /// members, in the order of the calls.
+    type Declared = Vec<(String, Option<bool>)>;
+
+    /// A shard sink that records each declaration into [`Declared`].
+    struct Repairs(std::rc::Rc<RefCell<Declared>>);
+
+    impl shard::Sink for Repairs {
+        fn declare(&self, declaration: shard::Declaration) {
+            if declaration.members.is_some() {
+                self.0
+                    .borrow_mut()
+                    .push((declaration.name, declaration.repairs));
+            }
+        }
+    }
+
+    /// Clears the shard sink of the test thread when the test ends.
+    struct ClearSink;
+
+    impl Drop for ClearSink {
+        fn drop(&mut self) {
+            shard::clear_sink();
+        }
+    }
+
+    #[test]
+    fn every_matchmaker_shard_repairs_nothing_and_every_node_shard_repairs() {
+        let declared = std::rc::Rc::new(RefCell::new(Vec::new()));
+        shard::set_sink(Box::new(Repairs(std::rc::Rc::clone(&declared))));
+        let _clear = ClearSink;
+        let nodes = [1, 2, 3].map(|n| (NodeId(n), Address(format!("node-{n}"))));
+        let matchmakers = [0, 1, 2, 3].map(|m| (MatchmakerId(m), Address(format!("mm-{m}"))));
+        let config = JournalConfig::new(JournalId(1), nodes, matchmakers)
+            .with_members([1, 2, 3].map(NodeId))
+            .with_matchmaker_members([0, 1, 2].map(MatchmakerId));
+        let host = |address: &Address| address.0.clone();
+        let by = Address("controller-100".to_owned());
+        let ids =
+            |ids: &[u64]| -> Vec<MatchmakerId> { ids.iter().map(|&id| MatchmakerId(id)).collect() };
+
+        // The set and the pool.
+        declare_first(&config, host);
+        // The move to a later set.
+        let first = MatchmakerSet::new(MatchmakerGeneration(0), ids(&[0, 1, 2]));
+        let next = MatchmakerSet::new(MatchmakerGeneration(1), ids(&[1, 2, 3]));
+        let old = matchmaker_hosts(&config, first.members(), &host);
+        let holders = matchmaker_hosts(&config, next.members(), &host);
+        declare_move(&config, &first, &next, &old, &holders);
+        // The owner booking and its holders.
+        let mut owner = OwnerBooking::default();
+        assert!(owner.add(&ids(&[1, 2, 3]), 1, 2, &ids(&[1, 2])));
+        book_owner(&config, &by, MatchmakerGeneration(0), &owner, &host);
+        // The handover booking of an operator.
+        let mut handovers = HandOverBookings::default();
+        handovers.end_below(&config, &by, MatchmakerGeneration(0));
+        assert!(handovers.book(
+            &config,
+            &by,
+            MatchmakerGeneration(0),
+            &ids(&[1, 2, 3]),
+            &host
+        ));
+        // A node booking.
+        let mut booked = Bookings::default();
+        booked.read(ballot(1, 1));
+        assert!(booked.book(
+            &config,
+            &by,
+            ballot(1, 1),
+            &[NodeId(1), NodeId(2)],
+            &hosts(&config, &[NodeId(1), NodeId(2)], &host),
+        ));
+
+        let declared = declared.borrow();
+        let matchmaker = |name: &str| name.starts_with("journal 1 matchmaker");
+        for shape in [
+            "journal 1 matchmakers of generation 0",
+            "journal 1 matchmakers of generation 1",
+            "journal 1 matchmaker pool",
+            "journal 1 matchmaker handover by",
+            "journal 1 matchmaker holders by",
+            "journal 1 matchmaker booking by",
+        ] {
+            assert!(
+                declared.iter().any(|(name, _)| name.starts_with(shape)),
+                "{shape} is declared"
+            );
+        }
+        for (name, repairs) in declared.iter() {
+            if matchmaker(name) {
+                assert_eq!(*repairs, Some(false), "{name} repairs nothing");
+            } else {
+                assert_eq!(*repairs, None, "{name} repairs as a node store does");
+            }
+        }
+        assert!(
+            declared.iter().any(|(name, _)| !matchmaker(name)),
+            "a node shard is declared"
         );
     }
 }

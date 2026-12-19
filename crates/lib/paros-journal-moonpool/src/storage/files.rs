@@ -167,7 +167,12 @@ pub(super) fn shard_of(id: JournalId) -> Option<String> {
 /// until its store is created again, which never happens under its id
 /// (#1766 (matchmaker failure: one owner), rule 1): a declaration that
 /// names it again does not count it as a copy. A damage of any byte of the
-/// store costs every copy. An id that names no matchmaker store claims
+/// store costs every copy. The store of a node is a copy of every shard
+/// of the nodes of its journal that holds no record
+/// ([`paros_journal::shard::node_families`]: the older prior
+/// configurations, the registrations and the bookings): a damage of its
+/// bytes that hold no record can make it refuse its whole disk, and then
+/// it lost its copy of each of them too. An id that names no store claims
 /// nothing.
 pub(super) fn families_of(id: JournalId) -> Vec<String> {
     let Ok(journal) = u64::try_from(id.0 >> 64).map(ParosJournal) else {
@@ -177,6 +182,7 @@ pub(super) fn families_of(id: JournalId) -> Vec<String> {
         Ok(k) if k == StoreKind::Matchmaker as u8 => {
             vec![paros_journal::shard::matchmaker_family(journal)]
         }
+        Ok(k) if k == StoreKind::Node as u8 => paros_journal::shard::node_families(journal),
         _ => Vec::new(),
     }
 }
@@ -289,6 +295,7 @@ pub(super) async fn scrub<P: LocalStorageProvider>(journal: &mut Journal<P>) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use paros_consensus::{Ballot, NodeId};
 
     fn eio() -> io::Error {
         io::Error::from_raw_os_error(5)
@@ -382,11 +389,45 @@ mod tests {
             !paros_journal::shard::nodes(journal).starts_with(families[0].as_str()),
             "the nodes are not"
         );
-        assert_eq!(
-            families_of(journal_id(journal, StoreKind::Node, 3)),
-            Vec::<String>::new()
-        );
         assert_eq!(families_of(JournalId(1)), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_node_store_claims_every_shard_of_its_nodes_with_no_record() {
+        let journal = ParosJournal(7);
+        let families = families_of(journal_id(journal, StoreKind::Node, 3));
+        assert_eq!(families, paros_journal::shard::node_families(journal));
+        let claimed = |shard: &str| {
+            families
+                .iter()
+                .any(|family| shard.starts_with(family.as_str()))
+        };
+        let by = paros_journal::config::Address("c".to_owned());
+        let members = [NodeId(1), NodeId(2), NodeId(3)];
+        for shard in [
+            paros_journal::shard::older(journal, 0),
+            paros_journal::shard::registration(journal, NodeId(2), &members),
+            paros_journal::shard::booking(journal, &by, Ballot::default(), &members),
+        ] {
+            assert!(claimed(&shard), "{shard} is in a family");
+        }
+        assert!(
+            !claimed(&paros_journal::shard::nodes(journal)),
+            "the shard of the nodes holds records"
+        );
+        assert!(
+            !claimed(&paros_journal::shard::matchmaker_pool(journal)),
+            "the matchmakers are not"
+        );
+        let other = ParosJournal(70);
+        assert!(
+            !claimed(&paros_journal::shard::registration(
+                other,
+                NodeId(2),
+                &members
+            )),
+            "another journal is not"
+        );
     }
 
     #[test]

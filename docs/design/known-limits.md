@@ -161,16 +161,20 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23 and L28 ar
     hears leaves its shard until the next floor, which a steady leader never makes: a matchmaker
     outside the quorum that took the floor would register a late copy of the request (#1853
     (stale registration and booking shards)).
-  - A registration shard has no records, so a call that adds a host counts it as a copy. A
-    host that a wipe hit before that call counts as a whole copy. A booking has no records
-    either: a controller's booking whose target holds a host wiped before it counts that host,
-    so until its leader declares the move the engine may take one of the hosts that answered
-    the proof more than the target can lose. A host whose wipe is
-    decided but not landed at the call counts as lost, and stays lost: no later call adds it.
-  - A booking (one shard for each fence and target of a caller) ends at the answer that the
+  - A registration, an older prior configuration and a booking have no records. Each node
+    store claims them (`paros_journal::shard::node_families`), so a host whose node store a
+    wipe erased counts as no copy, also when a later call names it, and a damage of the store's
+    bytes that hold no record costs each copy, since the store then refuses its whole disk
+    (#1839 (damage in a node store does not cost its registration shards)). A host counts once
+    any node store of the journal on it holds the claim, also a store of another node. A host
+    whose wipe is decided but not landed at the call counts as lost, and stays lost.
+  - A caller books only a call fenced by the latest configuration that it read in force, and
+    sends no call fenced below it: every leader that knows a later fence refuses such a call.
+    A booking (one shard for each fence and target of a caller) ends at the answer that the
     move started (its leader declared it before the answer left), or once a later fence
-    passes it: the next call of the handle, or a leader bound to a later configuration in the
-    controller's view, also for a booking of an earlier run at the same address. A refusal
+    passes it: the next `members()` read of the handle that finds a later configuration in
+    force, or a leader bound to a later configuration in the controller's view, also for a
+    booking of an earlier run at the same address. A refusal
     leaves it declared until then: it tells the state of one node, and a copy of the
     call that the network repeated (L25) or that an earlier hop left at another node can still
     start the move. A `Replication` or `Unchanged` refusal is the exception, and it ends the
@@ -181,9 +185,10 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23 and L28 ar
     stays declared until a later fence, which a steady journal never brings: the engine keeps
     a majority of its hosts: no fact of the run tells when no copy of the call can start the
     move any more (#1853). A deposed leader
-    still bound to the old fence can take a late copy of the call after the booking ended; it
+    still bound to the old fence can take a late copy of the call after the booking ended, or
+    the first copy of a handle's call fenced below the latest fence that it read (no booking); it
     declares the target in the shard of its registration before it registers it, but a host
-    wiped between the end of the booking and that copy has no shard.
+    wiped between the end of the booking (or the read) and that copy has no shard.
   - The last call of a shard wins, so the nodes shard takes only the calls of the highest leader
     ballot that declared it (`admit_leader` in `paros_journal::shard`): a deposed leader that
     does not know it yet declares nothing there. The fence takes only a ballot that won its
