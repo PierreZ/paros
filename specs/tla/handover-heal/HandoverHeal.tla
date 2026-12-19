@@ -77,13 +77,26 @@
 (*            "nosucc"  = a control: item M3 publishes only the set that a  *)
 (*                        member reports active, never the successor that a *)
 (*                        member of the set before recorded.                *)
+(*            "norebuild" = a control: an owner builds the bootstrap of a   *)
+(*                        chosen set again only while no member serves it,  *)
+(*                        and an owner whose decree adopted the target of   *)
+(*                        another owner keeps no bootstrap (the code before *)
+(*                        #1841 (a later owner cannot bootstrap a chosen set *)
+(*                        again)).                                          *)
+(* Keep     : what the faults keep (the shards of the fault engine):       *)
+(*            "whole"   = a majority of whole copies of the set in force;   *)
+(*            "booking" = the bookings of #1841: a majority of the set in   *)
+(*                        force and of each running target alive, and the   *)
+(*                        knower of the set before (`Knower`).              *)
 EXTENDS Integers, FiniteSets, Sequences
 
-CONSTANTS Pool, First, Owners, MaxGen, MaxLost, MaxOps, MaxBoots, MaxForget, Rule
+CONSTANTS Pool, First, Owners, MaxGen, MaxLost, MaxOps, MaxBoots, MaxForget, Rule,
+          Keep
 
 ASSUME First \subseteq Pool
 ASSUME Rule \in {"heal", "none", "eager", "nostop", "nopub", "noself", "nogiveup",
-                  "nosucc"}
+                  "nosucc", "norebuild"}
+ASSUME Keep \in {"whole", "booking"}
 ASSUME MaxGen >= 1
 
 \* No bootstrap: generation -1 is never chosen.
@@ -118,19 +131,40 @@ Current == Set(InForce)
 Running == {ho[o] : o \in Owners} \ {{}}
 
 Serves(m) == gen[m] = InForce /\ phase[m] = "active"
-\* A majority of the set before the set in force is frozen and alive, so an
-\* owner can still build a bootstrap of the set in force.
+\* m is a member of the set before the set in force that froze it, or that
+\* an owner can still freeze (`FreezeBefore`): it never activated the set
+\* in force.
+Freezable(m) ==
+    /\ InForce > 0
+    /\ m \in Set(InForce - 1) /\ m \notin dead
+    /\ gen[m] = InForce - 1
+    /\ phase[m] = "frozen" \/ (phase[m] = "active" /\ Rule # "none")
+\* A majority of the set before the set in force is frozen, or can still be
+\* frozen, and alive, so an owner can still build a bootstrap of the set in
+\* force.
 CanRebuild ==
     InForce > 0 /\
-    \E Q \in Majorities(Set(InForce - 1)) :
-        \A n \in Q : gen[n] = InForce - 1 /\ phase[n] = "frozen"
+    \E Q \in Majorities(Set(InForce - 1)) : \A n \in Q : Freezable(n)
 \* An owner still holds, in memory, a bootstrap of the set in force.
 Published == \E o \in Owners : pub[o][1] = InForce
+\* A majority of the set in force serves it.
+MajorityServes == \E Q \in Majorities(Current) : \A n \in Q : Serves(n)
+\* An owner builds a bootstrap of the set in force again from a frozen
+\* majority of the set before (item M1 of the controller runs the handover
+\* of the set before toward the chosen set) only while no majority of the
+\* set in force serves: with a majority that serves, item M2 replaces a
+\* member that does not serve. With "norebuild", only while no member
+\* serves (the latest generation that a matchmaker reports is then the
+\* stopped set before, and item M1 fires on it).
+RebuildGate ==
+    IF Rule = "norebuild" THEN \A n \in Current : ~ Serves(n)
+    ELSE ~ MajorityServes
+Rebuilds == CanRebuild /\ RebuildGate
 \* m can still serve the set in force: it serves it, it holds its bootstrap
 \* (a `Chosen` activates it), or an owner can still send it one.
 CanServe(m) ==
     /\ m \notin dead
-    /\ Serves(m) \/ boot[m][1] = InForce \/ CanRebuild \/ Published
+    /\ Serves(m) \/ boot[m][1] = InForce \/ Rebuilds \/ Published
 \* m serves the set in force, will, or froze it.
 Alive(m) == CanServe(m) \/ (m \notin dead /\ gen[m] = InForce /\ phase[m] = "frozen")
 \* m is stuck: it can never serve the set in force, and it holds no frozen
@@ -195,6 +229,31 @@ Init == /\ sets = << First >>
         /\ prev = [m \in Pool |-> << -1, "none", FALSE, -1 >>]
         /\ durable = [m \in Pool |-> TRUE]
         /\ forgot = 0
+
+\* The bookings of #1841 (`Keep = "booking"`), as the shards of the fault
+\* engine keep them, over the machines that stay alive (`D`: the machines
+\* that stopped for good). They name machines, not what a machine holds:
+\* the engine cannot see a bootstrap or an activation. `Knower(O, T, D)`:
+\* the set `O` before a target `T` keeps a frozen majority whatever members
+\* of `T` activate. A member of both sets stops holding the frozen copy of
+\* `O` once it activates `T`, so when the two sets share fewer members than
+\* a majority of `O`, a majority of the members of `O` outside `T` stays
+\* alive; else every member of `O` does (then a frozen majority is left, or
+\* a majority of `T` serves).
+MajorityAlive(X, D) == 2 * Cardinality(X \ D) > Cardinality(X)
+Knower(O, T, D) ==
+    IF 2 * Cardinality(O \cap T) > Cardinality(O)
+    THEN O \cap D = {}
+    ELSE 2 * Cardinality((O \ T) \ D) > Cardinality(O)
+\* The set in force keeps a majority alive (its set shard), and while not
+\* every member serves it, the set before keeps its knower (the bookings
+\* of the owners, ended only once every member serves). Each running
+\* target keeps a majority alive and the knower of the set in force (the
+\* owner books both from its first request).
+Booked(D) ==
+    /\ MajorityAlive(Current, D)
+    /\ InForce > 0 /\ ~ Healed => Knower(Set(InForce - 1), Current, D)
+    /\ \A T \in Running : MajorityAlive(T, D) /\ Knower(Current, T, D)
 
 -----------------------------------------------------------------------------
 (* The client: one registration, at a majority of the set in force where    *)
@@ -302,6 +361,20 @@ Freeze(m) ==
     /\ UNCHANGED <<sets, gen, reg, boot, ho, pub, lost, ops, boots, done, dead>>
     /\ UNCHANGED lossVars
 
+\* A member of the set before the set in force that still serves it
+\* freezes for a handover of that set, which an owner runs toward the set in
+\* force when no majority serves it (item M1b of the controller, #1841): a
+\* member of the set before reports it stopped.
+FreezeBefore(m) ==
+    /\ Rule # "none"
+    /\ RebuildGate
+    /\ Freezable(m) /\ phase[m] = "active"
+    /\ durable[m]
+    /\ FrozenOld(FALSE) \cup FrozenOld(TRUE) # {}
+    /\ phase' = [phase EXCEPT ![m] = "frozen"]
+    /\ UNCHANGED <<sets, gen, reg, boot, ho, pub, lost, ops, boots, done, dead>>
+    /\ UNCHANGED lossVars
+
 \* The successor state of a frozen majority Q of generation g.
 FrozenQ(g) == {Q \in Majorities(Set(g)) :
                   \A n \in Q : n \notin dead /\ gen[n] = g /\ phase[n] = "frozen"}
@@ -322,8 +395,9 @@ Bootstrap(m) ==
 
 \* After the decree, an owner sends the bootstrap again to a member of the
 \* set in force that holds none (rules 6 and 7 of #1766): the one it holds
-\* in memory, or, after a reboot, one built on a frozen majority of the set
-\* before.
+\* in memory, or one built on a frozen majority of the set before
+\* (`RebuildGate`, #1841): after a reboot, or when its run meets the chosen
+\* set as a member that serves it.
 Resend(m) ==
     /\ InForce > 0
     /\ m \in Current /\ m \notin dead
@@ -332,25 +406,29 @@ Resend(m) ==
     /\ \/ \E o \in Owners :
             /\ pub[o][1] = InForce
             /\ boot' = [boot EXCEPT ![m] = pub[o]]
-       \/ \E Q \in FrozenQ(InForce - 1) :
-            boot' = [boot EXCEPT ![m] = << InForce, \E n \in Q : reg[n] >>]
+       \/ /\ RebuildGate
+          /\ \E Q \in FrozenQ(InForce - 1) :
+                boot' = [boot EXCEPT ![m] = << InForce, \E n \in Q : reg[n] >>]
     /\ UNCHANGED <<sets, gen, phase, reg, ho, pub, lost, ops, boots, done, dead>>
     /\ UNCHANGED lossVars
 
 \* A majority of a running target holds the bootstrap: the decree over the
 \* set in force chooses it. Every owner learns the outcome and ends its run;
 \* an owner that ran a handover keeps the bootstrap it built (on a frozen
-\* majority) in memory, to publish it.
+\* majority) in memory, to publish it, also when the decree chose the
+\* target of another owner: the registry it built is the same state, for
+\* the chosen set (#1841).
 Decide ==
     /\ \E T \in Running :
           /\ {m \in T : boot[m][1] = InForce + 1} \in Majorities(T)
           /\ sets' = Append(sets, T)
-    /\ \E R \in [Owners -> BOOLEAN] :
-          /\ \A o \in Owners : ho[o] # {} =>
-                \E Q \in FrozenQ(InForce) : R[o] = \E n \in Q : reg[n]
-          /\ pub' = [o \in Owners |->
-                      IF ho[o] # {} /\ Rule # "nopub"
-                      THEN << InForce + 1, R[o] >> ELSE pub[o]]
+          /\ \E R \in [Owners -> BOOLEAN] :
+                /\ \A o \in Owners : ho[o] # {} =>
+                      \E Q \in FrozenQ(InForce) : R[o] = \E n \in Q : reg[n]
+                /\ pub' = [o \in Owners |->
+                            IF /\ ho[o] # {} /\ Rule # "nopub"
+                               /\ Rule # "norebuild" \/ ho[o] = T
+                            THEN << InForce + 1, R[o] >> ELSE pub[o]]
     /\ ho' = [o \in Owners |-> {}]
     /\ UNCHANGED <<gen, phase, reg, boot, lost, ops, boots, done, dead>>
     /\ UNCHANGED lossVars
@@ -435,8 +513,10 @@ Forget(m) ==
 Crash(m) ==
     /\ lost < MaxLost
     /\ m \notin dead
-    /\ LET after == {n \in Current : n # m /\ Whole(n)} IN
-       \E Q \in Majorities(Current) : Q \subseteq after
+    /\ IF Keep = "whole"
+       THEN LET after == {n \in Current : n # m /\ Whole(n)} IN
+            \E Q \in Majorities(Current) : Q \subseteq after
+       ELSE Booked(dead \cup {m})
     /\ dead' = dead \cup {m}
     /\ gen' = [gen EXCEPT ![m] = -1]
     /\ phase' = [phase EXCEPT ![m] = "none"]
@@ -463,8 +543,8 @@ Next ==
     \/ \E o \in Owners : \/ \E T \in SUBSET Pool : Operator(o, T)
                          \/ Owner(o)
                          \/ Reboot(o)
-    \/ \E m \in Pool : Freeze(m) \/ Bootstrap(m) \/ Resend(m) \/ Activate(m)
-                       \/ Persist(m) \/ LearnSucc(m) \/ Crash(m) \/ Forget(m)
+    \/ \E m \in Pool : Freeze(m) \/ FreezeBefore(m) \/ Bootstrap(m) \/ Resend(m)
+                       \/ Activate(m) \/ Persist(m) \/ LearnSucc(m) \/ Crash(m) \/ Forget(m)
     \/ Decide
 
 Spec == Init /\ [][Next]_vars
@@ -475,7 +555,8 @@ Spec == Init /\ [][Next]_vars
 LiveSpec ==
     /\ Spec
     /\ \A o \in Owners : WF_vars(Owner(o))
-    /\ \A m \in Pool : WF_vars(Freeze(m)) /\ WF_vars(Bootstrap(m))
+    /\ \A m \in Pool : WF_vars(Freeze(m)) /\ WF_vars(FreezeBefore(m))
+                       /\ WF_vars(Bootstrap(m))
                        /\ WF_vars(Resend(m)) /\ WF_vars(Activate(m))
                        /\ WF_vars(Persist(m)) /\ WF_vars(LearnSucc(m))
     /\ WF_vars(Decide)
@@ -531,6 +612,14 @@ NoForgotten ==
       /\ \A m \in Current : ~ Serves(m) /\ boot[m][1] = InForce
       /\ ~ Published
       /\ \E n \in Set(InForce - 1) : succ[n] = InForce /\ n \notin Current
+\* Not a real invariant: a member of the set in force stopped for good, and
+\* a live member holds no bootstrap and does not serve (the case of #1841:
+\* only a bootstrap built again lets the set reach a majority).
+NoRebuildNeeded ==
+    ~ /\ InForce > 0
+      /\ Current \cap dead # {}
+      /\ \E n \in Current : n \notin dead /\ ~ Serves(n) /\ boot[n][1] # InForce
+      /\ ~ MajorityServes
 \* Not a real invariant: two owners run two targets at one time.
 NoTwoOwners == Cardinality({o \in Owners : ho[o] # {}}) < 2
 =============================================================================

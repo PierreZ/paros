@@ -427,91 +427,82 @@ impl<N: Network> Controller<'_, N> {
         }
     }
 
-    /// Declares to a simulation the target of the handover that this run
-    /// drives, before a request of it leaves: every member keeps its store
-    /// from the first request on. A member that took the bootstrap and lost
-    /// its store before the owner declared the chosen set with its holders
-    /// would leave a chosen set with too few holders to serve it, and no
-    /// later owner can bootstrap a member again (#1841 (a later owner
-    /// cannot bootstrap a chosen set again)).
+    /// Declares to a simulation the booking of the handover that this run
+    /// drives, before a request of it leaves ([`shard::OwnerBooking`],
+    /// #1841 (a later owner cannot bootstrap a chosen set again)): each
+    /// target keeps a quorum of its members, and the set it replaces keeps
+    /// a frozen quorum whatever members of the target activate it. A
+    /// member of a target may lose its store: if the target is chosen with
+    /// too few members that hold its bootstrap, an owner gives each member
+    /// the bootstrap again from a frozen quorum of the set before (the
+    /// rule `RebuildGate` of `specs/tla/handover-heal/`).
     ///
     /// The booking of one generation keeps every target that this run
-    /// booked for it, and the chosen set when this run publishes it with
-    /// no holders known (its decree adopted the vote of another owner, or
-    /// a member named it): it never shrinks while the run lives. It ends
-    /// when this run declares the chosen set with the members that hold
-    /// its bootstrap, or once every member of a later set serves
-    /// ([`Self::end_passed_bookings`]).
+    /// booked for it, and the chosen set when this run publishes it or
+    /// meets it: it never shrinks while the run lives. A chosen set met
+    /// past the next generation (`Superseded`) has no set before that this
+    /// run knows, so it keeps every member. The booking ends once every
+    /// member of a later set serves ([`Self::end_passed_bookings`]).
     fn book_target(&mut self) {
         if !moonpool_buggify::shard::is_active() {
             return;
         }
-        let (generation, members, holders_declared) = match self.handover.phase() {
-            ReconfigurerPhase::Stopping { old, target, .. } => {
-                (old.generation, target.clone(), false)
-            }
+        let (old, members) = match self.handover.phase() {
+            ReconfigurerPhase::Stopping { old, target, .. } => (Some(old), target.clone()),
             ReconfigurerPhase::Bootstrapping { old, bootstrap, .. }
             | ReconfigurerPhase::Deciding { old, bootstrap, .. } => {
-                (old.generation, bootstrap.set.members().to_vec(), false)
+                (Some(old), bootstrap.set.members().to_vec())
             }
-            ReconfigurerPhase::Publishing {
-                old,
-                successor,
-                bootstrap,
-                ..
-            } => {
-                let declared = bootstrap.is_some()
-                    && self
-                        .declared
-                        .as_ref()
-                        .is_some_and(|(declared, holders, _)| {
-                            *declared == successor.generation && !holders.is_empty()
-                        });
-                (old.generation, successor.members().to_vec(), declared)
+            ReconfigurerPhase::Publishing { old, successor, .. } => {
+                (Some(old), successor.members().to_vec())
             }
             ReconfigurerPhase::Idle => match &self.superseded {
-                Some(successor) => (
-                    MatchmakerGeneration(successor.generation.0.saturating_sub(1)),
-                    successor.members().to_vec(),
-                    false,
-                ),
+                Some(successor) => (None, successor.members().to_vec()),
                 None => return,
             },
         };
-        if holders_declared {
-            if self
-                .target_booked
+        let (generation, slack) = if let Some(old) = old {
+            let target =
+                MatchmakerSet::new(MatchmakerGeneration(old.generation.0 + 1), members.clone());
+            let slack = target.members().len() - shard::quorum_size(&target);
+            (old.generation, slack)
+        } else {
+            let successor = self
+                .superseded
                 .as_ref()
-                .is_some_and(|(booked, _)| *booked == generation)
-            {
-                self.target_booked = None;
-                shard::end_matchmaker_owner_booking(self.config, &self.me, generation);
-            }
-            return;
-        }
-        let mut target: BTreeSet<MatchmakerId> = match self.target_booked.take() {
-            Some((booked, target)) if booked == generation => target,
+                .expect("a booking with no set before is of a superseded run");
+            (
+                MatchmakerGeneration(successor.generation.0.saturating_sub(1)),
+                0,
+            )
+        };
+        let mut booking = match self.target_booked.take() {
+            Some((booked, booking)) if booked == generation => booking,
             Some((booked, _)) => {
                 // A booking of an earlier generation: a later set was
                 // chosen, so its handover ended or never chooses.
                 shard::end_matchmaker_owner_booking(self.config, &self.me, booked);
-                BTreeSet::new()
+                shard::OwnerBooking::default()
             }
-            None => BTreeSet::new(),
+            None => shard::OwnerBooking::default(),
         };
-        let before = target.len();
-        target.extend(members);
-        if target.len() != before {
+        let mut changed = booking.add(&members, slack);
+        if booking.old.is_none()
+            && let Some(old) = old
+        {
+            booking.old = Some(old.clone());
+            changed = true;
+        }
+        if changed {
             let host = |address: &Address| self.network.host(address);
-            let members: Vec<MatchmakerId> = target.iter().copied().collect();
-            shard::book_matchmaker_target(self.config, &self.me, generation, &members, &host);
+            shard::book_owner(self.config, &self.me, generation, &booking, &host);
             self.own_ended = None;
             probe!(
                 reachable,
                 "paros-journal: handover: the owner books its target"
             );
         }
-        self.target_booked = Some((generation, target));
+        self.target_booked = Some((generation, booking));
     }
 
     /// Ends the target bookings of every controller of a handover that
@@ -624,7 +615,10 @@ impl<N: Network> Controller<'_, N> {
         // ends that booking. A handover of a replaced set chooses no new
         // set, so the bookings and set shards of each replaced generation
         // that a matchmaker reported since they last ended end again
-        // (`reported`, filled at each beat).
+        // (`reported`, filled at each beat). Such a run can also learn the
+        // set in force as its successor and declare it as a move from the
+        // replaced set (#1841 (a later owner cannot bootstrap a chosen set
+        // again)), so the whole set in force is declared again too.
         let again: Vec<MatchmakerGeneration> = self
             .reported
             .iter_mut()
@@ -634,9 +628,14 @@ impl<N: Network> Controller<'_, N> {
                 *generation
             })
             .collect();
+        if again.is_empty() {
+            return;
+        }
         for generation in again {
             self.end_bookings_of(generation);
         }
+        self.declared = None;
+        self.declare(&set_in_force, &members, None);
     }
 
     /// Ends the target booking of every controller for a handover from the
