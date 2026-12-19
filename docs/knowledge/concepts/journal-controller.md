@@ -150,9 +150,12 @@ judges:
   configuration in force (rules 3, 4). A `Configure` also needs the fresh nodes to be a
   Phase-1 quorum of `C'` that holds a Phase-2 quorum of each column of `C'` (rule 13). So an
   order that the controller gives can finish with the nodes that run.
-- A member is replaced only on two witnesses: the leader missed it for at least
-  `Policy::silent_windows` windows in a row,
-  and the member sent no fresh feedback. A member that runs again stops being silent.
+- A member is replaced on two witnesses: the leader missed it for at least
+  `Policy::silent_windows` windows in a row, and the member sent no fresh feedback. A member
+  that runs again stops being silent. A member whose store is lost is the one exception: it
+  never runs again under its id, and its own answer (`Feedback::Lost`, `View::observe_lost`) is
+  enough. Rule 7 names such members first, so the controller heals a lost member before a member
+  that may only restart, and it never offers a lost node as a spare.
 - A replacement waits for the GC of earlier configurations (rule 9), so the configurations in
   force are one when it starts.
 - The `healing` walk of `consensus-sim` judges liveness as Paxos Made Live tests it: faults

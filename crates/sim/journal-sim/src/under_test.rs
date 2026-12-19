@@ -51,14 +51,16 @@
 //! always has a spare (`paros_journal::shard`).
 //!
 //! **Wipes** (step 5 of the plan). A seed that wipes disks ([`wipes_on`])
-//! also draws at least one spare node. moonpool's fault engine decides
-//! each wipe on the live state, with no budget (always near the limit):
-//! each set that the journal declares keeps a majority of clean copies. A
-//! wipe deletes every file of the process. When the process boots again,
-//! each of its nodes finds its store gone ([`Disks::wiped`]), records
-//! [`Recorder::wiped`] once, and never runs again under its id: a node
-//! with no identity mark does not run. The controller sees it silent, and
-//! moves the journal onto a spare. Two planted breaks:
+//! also draws at least one spare node. moonpool's fault engine decides each
+//! wipe on the live state, with no budget (always near the limit): each set
+//! that the journal declares keeps a majority of clean copies. A wipe
+//! deletes every file of the process. When the process boots again, each of
+//! its nodes finds its store gone ([`Disks::wiped`]), records
+//! [`Recorder::wiped`] once, and never runs again under its id: a node with
+//! no identity mark does not run. It answers that it is lost instead
+//! ([`run_lost_node`]), and so does a node whose store refused on damage.
+//! The controller then moves the journal onto a spare at once. Two planted
+//! breaks:
 //! [`ParosJournal::rebooking_wiped`] formats the blank disk again under the
 //! old id, and the judge of votes turns red; [`ParosJournal::stale_accepts`]
 //! takes and answers each accept below the durable promise of a node
@@ -106,7 +108,8 @@ use paros_consensus::{NodeId, Value};
 use paros_journal::config::{Address, JournalConfig};
 use paros_journal::handle::{CallError, Handle};
 use paros_journal::task::{
-    Policy, TaskError, run_batcher, run_controller, run_matchmaker, run_node, run_unbatcher,
+    Policy, TaskError, run_batcher, run_controller, run_lost_node, run_matchmaker, run_node,
+    run_unbatcher,
 };
 use paros_journal::wire::{ChangeRefusal, ClientCall, Packet, RetireWait};
 use paros_journal_moonpool::{JournalRpc, MoonpoolClock, MoonpoolRandom, RpcNetwork, storage};
@@ -1066,8 +1069,8 @@ impl Tasks for ParosJournal {
         let node = task.role == NODE || task.role == SPARE;
         let matchmaker = task.role == MATCHMAKER || task.role == SPARE_MATCHMAKER;
         if stays_down(task, ctx, &disks, &retired, &recorder) {
-            ctx.shutdown().cancelled().await;
-            return Ok(());
+            // A node whose store refused on damage answers that it is lost.
+            return rest(ctx, &config, task, node && disks.damaged(task.id)).await;
         }
         // A node with no identity mark never runs under its id: `run_node`
         // refuses its blank disk (below), its machine is a new node now, and
@@ -1161,26 +1164,55 @@ impl Tasks for ParosJournal {
         let ran = ran.map_err(stopped)?;
         if blank {
             // A node must refuse its blank disk, and nothing else: then it
-            // never runs again in this iteration of the workload.
+            // never runs again under its id in this iteration of the
+            // workload, and answers that it is lost.
             refused_blank(ran, node_id(task.id), task)?;
-            ctx.shutdown().cancelled().await;
-            return Ok(());
-        }
-        match ran {
+        } else if let Err(TaskError::Storage(ref error)) = ran
+            && storage::is_damage(error)
+            && self.level.damages_disks()
+        {
             // A store that refused on damage lost its task, a node or a
             // matchmaker alike, at a level that damages disks; at a level
             // with honest disks, and for any other refusal, it is a
-            // finding (`task_stopped`).
-            Err(TaskError::Storage(ref error))
-                if storage::is_damage(error) && self.level.damages_disks() =>
-            {
-                damaged(&disks, task, node, &recorder);
-                ctx.shutdown().cancelled().await;
-                Ok(())
-            }
-            ran => ran.map_err(task_stopped),
+            // finding (`task_stopped`). A node then answers that it is lost.
+            damaged(&disks, task, node, &recorder);
+        } else {
+            return ran.map_err(task_stopped);
         }
+        rest(ctx, &config, task, node).await
     }
+}
+
+/// Waits until the iteration ends, for a task that never runs again under
+/// its id: a node whose store is `lost` answers that it is lost
+/// ([`serve_lost`]) meanwhile.
+async fn rest(
+    ctx: &SimContext,
+    config: &JournalConfig,
+    task: &Task,
+    lost: bool,
+) -> Result<(), Stop> {
+    if lost {
+        return serve_lost(ctx, config, task).await;
+    }
+    ctx.shutdown().cancelled().await;
+    Ok(())
+}
+
+/// Runs the answer of the node of `task` whose store is lost
+/// ([`run_lost_node`]) on a runtime of its own, until the iteration ends:
+/// the journal controllers learn at once that it is lost.
+async fn serve_lost(ctx: &SimContext, config: &JournalConfig, task: &Task) -> Result<(), Stop> {
+    let (driver, network) = runtime(ctx, config, &task.address, &task_address(task)).await?;
+    let lost = run_lost_node(config, node_id(task.id), network);
+    // The lost node answers until the iteration ends: a failure of its
+    // runtime or of its network breaks its contract, as for every task.
+    beside(driver, lost)
+        .await
+        .map_err(stopped)?
+        .map_err(task_stopped)?;
+    ctx.shutdown().cancelled().await;
+    Ok(())
 }
 
 /// Records that a store of `task` refused on evidence of damage: a node
@@ -1285,6 +1317,18 @@ impl System for ParosJournal {
                 .tasks
                 .iter()
                 .filter(|task| task.role == BATCHER || task.role == UNBATCHER)
+                .map(|task| task.id)
+                .collect(),
+        )
+    }
+
+    fn matchmaker_pool(&self, ctx: &SimContext) -> Option<Vec<TaskId>> {
+        let topology = Topology::drawn(ctx.state())?;
+        Some(
+            topology
+                .tasks
+                .iter()
+                .filter(|task| task.role == MATCHMAKER || task.role == SPARE_MATCHMAKER)
                 .map(|task| task.id)
                 .collect(),
         )

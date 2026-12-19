@@ -69,9 +69,10 @@ use crate::wire::{ChangeRefusal, ClientAnswer, ClientCall, Feedback, Packet};
 /// retire it. That uses up a spare, never safety. A spare that was a member
 /// and that the matchmakers did not hold retired may be offered again by a
 /// restarted controller, and join again: the rules then retire it only once
-/// it leaves again. A node whose storage was wiped never runs under its
-/// id again ([`super::run_node`]): it is silent, and the controller
-/// replaces it with a spare.
+/// it leaves again. A node whose store is lost never runs under its id
+/// again ([`super::run_node`]): it answers that it is lost
+/// ([`super::run_lost_node`]), the controller never offers it, and the
+/// rules replace it before any member that may only restart.
 ///
 /// # Errors
 ///
@@ -354,6 +355,12 @@ impl<'a, N: Network> Controller<'a, N> {
                 self.note_answer(ask, node).await;
             }
             Packet::Feedback {
+                feedback: Feedback::Lost(node),
+                ..
+            } if self.config.nodes.contains_key(&node) => {
+                self.view.observe_lost(node);
+            }
+            Packet::Feedback {
                 feedback: Feedback::Matchmaker(feedback),
                 ..
             } if self.config.matchmakers.contains_key(&feedback.id) => {
@@ -437,9 +444,11 @@ impl<'a, N: Network> Controller<'a, N> {
     /// The nodes that the controller offers to replace a silent member:
     /// the spares of the journal that no configuration it saw named, that
     /// did not report it was named, that no matchmaker holds retired, whose
-    /// retirement no check marked, that no refused reconfiguration added,
-    /// and whose machine holds no member of a configuration that a fresh
-    /// node reports ([`Self::member_hosts`]).
+    /// retirement no check marked, that are not lost (at any age: a lost
+    /// store never comes back under its id, unlike rule 7, which counts a
+    /// lost answer only while it is fresh), that no refused
+    /// reconfiguration added, and whose machine holds no member of a
+    /// configuration that a fresh node reports ([`Self::member_hosts`]).
     fn spare_nodes(&self) -> Vec<NodeId> {
         let checked = |id: &NodeId| {
             self.view
@@ -458,6 +467,7 @@ impl<'a, N: Network> Controller<'a, N> {
             .spares()
             .into_iter()
             .filter(|id| !self.named.contains(id) && !self.refused.contains(id) && !checked(id))
+            .filter(|id| !self.view.lost().contains_key(id))
             .filter(free)
             .collect()
     }
@@ -908,6 +918,23 @@ mod tests {
             std::task::Poll::Ready(output) => output,
             std::task::Poll::Pending => panic!("a send to a recording network is at once"),
         }
+    }
+
+    #[test]
+    fn a_lost_spare_is_not_offered_until_it_runs_again() {
+        let config = journal();
+        let mut controller = controller(&config);
+        take(
+            &mut controller,
+            Packet::Feedback {
+                ask: 0,
+                feedback: Feedback::Lost(NodeId(4)),
+            },
+        );
+        assert_eq!(controller.spare_nodes(), [NodeId(5)]);
+        // A node that reports as a node again is no longer lost.
+        take(&mut controller, node_packet(feedback(&config, 4)));
+        assert_eq!(controller.spare_nodes(), [NodeId(4), NodeId(5)]);
     }
 
     #[test]

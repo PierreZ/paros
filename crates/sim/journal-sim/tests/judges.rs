@@ -2947,6 +2947,60 @@ fn a_wiped_member_with_a_fresh_spare_free_is_red() {
     assert_eq!(h.verdict("settle"), Verdict::Green);
 }
 
+/// A quiet tail where the matchmakers report `set(round)` before each poll.
+fn matchmaker_sets_change(set: impl Fn(u64) -> MatchmakerReport) -> Settle {
+    let after = Journal::new();
+    let (mut h, _) = start();
+    after.report(&mut h);
+    h.push(Event::Pace { window_ms: 1 });
+    h.push(Event::Quiet);
+    after.report(&mut h);
+    for round in 1..=STEADY_WINDOWS * 2 {
+        for id in 10..13 {
+            h.push(Event::MatchmakerReport {
+                matchmaker: MatchmakerRef(id),
+                report: set(round),
+            });
+        }
+        h.push(Event::Poll);
+    }
+    Settle::of(&h.events)
+}
+
+#[test]
+fn a_change_of_the_matchmaker_set_restarts_the_steady_count() {
+    // A new generation between each two polls.
+    let judge = matchmaker_sets_change(|generation| MatchmakerReport {
+        generation,
+        ..serves()
+    });
+    assert_eq!(judge.steady_ms(), Some(0));
+    assert!(!judge.steady());
+    // The same generation, with other members between each two polls.
+    let judge = matchmaker_sets_change(|round| MatchmakerReport {
+        members: matchmakers(&[10, 11, 12 + round % 2]),
+        ..serves()
+    });
+    assert_eq!(judge.steady_ms(), Some(0));
+    assert!(!judge.steady());
+}
+
+#[test]
+fn a_matchmaker_set_outside_the_pool_of_the_topology_is_red() {
+    let h = quiet(&Journal::new(), &Journal::new(), |h| {
+        h.push(Event::MatchmakerPool(vec![TaskId(10), TaskId(11)]));
+    });
+    h.assert_unsettled("names matchmakers [12] outside the pool of the topology");
+    quiet(&Journal::new(), &Journal::new(), |h| {
+        h.push(Event::MatchmakerPool(vec![
+            TaskId(10),
+            TaskId(11),
+            TaskId(12),
+        ]));
+    })
+    .assert_green();
+}
+
 #[test]
 fn a_journal_that_does_not_stay_settled_is_red() {
     // The leader takes a new ballot between each two polls: every poll

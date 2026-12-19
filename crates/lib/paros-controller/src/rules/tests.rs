@@ -1323,6 +1323,45 @@ fn rule_7_names_a_member_silent_on_both_witnesses() {
     );
 }
 
+#[test]
+fn rule_7_names_a_member_whose_store_is_lost_at_once_and_first() {
+    let config = majority(&[1, 2, 3, 4, 5]);
+    // Node 5 answered that its store is lost: silent at once, with no
+    // missed window, and before node 4, which the leader missed.
+    let mut view = view_of(&config, &[(4, 3)], &[1, 2, 3]);
+    view.observe_lost(NodeId(5));
+    assert_eq!(
+        decide(&view),
+        Decision::Hold(HoldReason::NoSpare { node: NodeId(5) }),
+        "a lost member first"
+    );
+    view.observe_node(follower(6, &config));
+    assert_eq!(
+        evaluate(&view, &nodes(&[spare(6)]), &POLICY),
+        reconfigure_to(majority(&[1, 2, 3, 4, 6])),
+        "the spare replaces the lost member, not the member that may restart"
+    );
+    // A stale answer counts no more, and a feedback of the node replaces
+    // it.
+    let mut stale = View::new();
+    stale.observe_lost(NodeId(5));
+    for _ in 0..=POLICY.max_age {
+        stale.tick();
+    }
+    stale.observe_node(leader(&config, &[]));
+    for id in 2..=4 {
+        stale.observe_node(follower(id, &config));
+    }
+    for id in 0..3 {
+        stale.observe_matchmaker(matchmaker(id, &config));
+    }
+    assert_eq!(decide(&stale), Decision::Steady);
+    let mut back = view_of(&config, &[], &[1, 2, 3, 4]);
+    back.observe_lost(NodeId(5));
+    back.observe_node(follower(5, &config));
+    assert_eq!(decide(&back), Decision::Steady);
+}
+
 // ---- rules 8 to 14 ---------------------------------------------------------
 
 fn spare(id: u64) -> NodeId {

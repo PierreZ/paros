@@ -44,7 +44,7 @@ mod unbatcher;
 pub use batcher::run_batcher;
 pub use controller::run_controller;
 pub use matchmaker::run_matchmaker;
-pub use node::run_node;
+pub use node::{run_lost_node, run_node};
 pub use paros_controller::Policy;
 pub use unbatcher::run_unbatcher;
 

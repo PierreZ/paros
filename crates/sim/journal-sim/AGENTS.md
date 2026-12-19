@@ -43,8 +43,10 @@ journal plan: <https://claude.ai/artifact/MwHhXTvf22h5sRTFfnHhZS>, tab
   matchmakers, the heal of a wiped node), one live node leads, each member
   follows its configuration, each matchmaker of the set in force serves
   it, and a last write is acknowledged. The journal must stay settled in one
-  leadership for `STEADY_WINDOWS` windows of beats (`Event::Pace`), as the
-  polls of the quiet tail see it (`Event::Poll`). It reads the reports that the tasks
+  leadership and one matchmaker set in force for `STEADY_WINDOWS` windows of
+  beats (`Event::Pace`), as the polls of the quiet tail see it
+  (`Event::Poll`). The set in force stays inside the matchmaker pool of the
+  topology (`Event::MatchmakerPool`, recorded beside `Event::Pool`). It reads the reports that the tasks
   give in their feedback (`Event::NodeReport`, `Event::MatchmakerReport`).
 - `src/inputs.rs`: the input classes of each call and each change (the
   leader, the position, the size of a write, the `max` of a read, the set
@@ -189,13 +191,15 @@ journal plan: <https://claude.ai/artifact/MwHhXTvf22h5sRTFfnHhZS>, tab
   wipes of the fault timeline, so a wipe that did not reach its next boot
   counts): the fault engine takes a machine that a declaration adds as a
   whole copy. The judge of the quiet tail turns red on a wiped member
-  while a fresh spare is free; red on any wiped member waits for the
-  controller to heal a lost node before one that only restarts (#1746
-  (stricter journal-sim judges), item 4). A node whose store a wipe deleted
+  while a fresh spare is free; red on any wiped member is still open (#1746
+  (stricter journal-sim judges), item 4): a member that only restarts can
+  take the spare that a wiped member needs. A node whose store a wipe deleted
   (`Disks::wiped`: a wipe of its process, from the timeline, after its
   format) gets a blank disk, records `Event::Wiped` once, runs `run_node`
   on its blank disk, which must refuse it (`TaskError::Blank`, else the
-  seed is red), and never runs again; `ParosJournal::rebooking_wiped` is
+  seed is red), and never runs again under its id: it answers that it is
+  lost (`run_lost_node`), as a node whose store refused on damage does;
+  `ParosJournal::rebooking_wiped` is
   the planted break that formats it again under its old id, and
   `ParosJournal::stale_accepts` the planted break of a node that takes an
   accept late, below its durable promise, writes the vote and answers it
