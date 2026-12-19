@@ -112,7 +112,7 @@
 //! nothing is recorded.
 //!
 //! The shards of the registrations and of the bookings belong to the run,
-//! not to the task that declared them ([`Ledger`]): a node that restarted,
+//! not to the task that declared them (`Ledger`): a node that restarted,
 //! retired or lost its disk leaves its registrations, and a floor that any
 //! node knows ends every registration below it, whoever declared it. A
 //! caller ends the bookings of its earlier runs at the same address; a
@@ -955,7 +955,7 @@ pub(crate) fn matchmaker_hosts(
 /// first matchmaker set and its matchmaker pool. `host` names the process of an address, as
 /// [`crate::ports::Network::host`] does. A program calls it once, before it
 /// starts a task: a later call could replace the declaration of a leader.
-/// It also clears the [`Ledger`] of the journal, so that a run does not
+/// It also clears the `Ledger` of the journal, so that a run does not
 /// keep the leaders and the shards of the run before it.
 pub fn declare_first(config: &JournalConfig, host: impl Fn(&Address) -> String) {
     if moonpool_buggify::shard::is_active() {
