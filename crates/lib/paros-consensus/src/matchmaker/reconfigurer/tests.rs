@@ -1471,27 +1471,37 @@ fn a_run_that_adopts_another_target_bootstraps_its_members() {
 /// A run in its decree meets a member that already serves the set that the
 /// run proposes: another owner's decree chose the same set. The run
 /// publishes it at once, since its own decree may never close.
-#[test]
-fn a_deciding_run_publishes_the_set_a_refusal_shows_chosen() {
+/// A run from `{0..4}` to `{0, 1, 5}` in its Deciding phase: member 5
+/// never answered, so the first write closed at 0 and 1.
+fn deciding_without_member_5() -> MatchmakerReconfigurer {
     let mut pool = pool(6, &[0, 1, 2, 3, 4]);
     let mut r = MatchmakerReconfigurer::new(NodeId(7), 7);
     r.start(&set(0, &[0, 1, 2, 3, 4]), ids(&[0, 1, 5]))
         .expect("start");
-    // Member 5 never answers: the first write closes at 0 and 1.
     while !matches!(r.phase(), ReconfigurerPhase::Deciding { .. }) {
         let steps = exchange(&mut r, &mut pool, &[5]);
         assert!(!steps.is_empty(), "the handover stalled: {:?}", r.phase());
     }
-    let chosen = set(1, &[0, 1, 5]);
-    let refusal = |from: u64, phase: MatchmakerPhase| ReconfigureReply {
+    r
+}
+
+/// A refusal of `from` that names `{0, 1, 5}` of generation 1 as its set.
+fn chosen_refusal(from: u64, phase: MatchmakerPhase) -> ReconfigureReply {
+    ReconfigureReply {
         matchmaker: MatchmakerId(from),
         outcome: ReconfigureOutcome::Refused {
             current: set(1, &[0, 1, 5]),
             phase,
             successor: None,
         },
-    };
-    let step = r.on_reply(refusal(0, MatchmakerPhase::Active));
+    }
+}
+
+#[test]
+fn a_deciding_run_publishes_the_set_a_refusal_shows_chosen() {
+    let mut r = deciding_without_member_5();
+    let chosen = set(1, &[0, 1, 5]);
+    let step = r.on_reply(chosen_refusal(0, MatchmakerPhase::Active));
     assert_eq!(
         step,
         ReconfigurerStep::Chosen {
@@ -1514,16 +1524,40 @@ fn a_deciding_run_publishes_the_set_a_refusal_shows_chosen() {
     assert!(!boot_acks.contains(&MatchmakerId(5)));
     // A member of the set that does not serve it holds nothing.
     assert_eq!(
-        r.on_reply(refusal(5, MatchmakerPhase::Inactive)),
+        r.on_reply(chosen_refusal(5, MatchmakerPhase::Inactive)),
         ReconfigurerStep::Ignored
     );
     // Once it serves, it counts as one that holds the bootstrap.
     assert_eq!(
-        r.on_reply(refusal(5, MatchmakerPhase::Active)),
+        r.on_reply(chosen_refusal(5, MatchmakerPhase::Active)),
         ReconfigurerStep::Bootstrapped { remaining: 0 }
     );
     let ReconfigurerPhase::Publishing { boot_acks, .. } = r.phase() else {
         panic!("not publishing: {:?}", r.phase());
     };
     assert!(boot_acks.contains(&MatchmakerId(5)));
+}
+
+#[test]
+fn a_refusal_of_a_member_that_does_not_serve_publishes_without_its_bootstrap() {
+    let mut r = deciding_without_member_5();
+    let chosen = set(1, &[0, 1, 5]);
+    // Member 5 holds the chosen set but does not serve it: the decree
+    // chose the set, so the run publishes it, but 5 holds no bootstrap.
+    assert_eq!(
+        r.on_reply(chosen_refusal(5, MatchmakerPhase::Inactive)),
+        ReconfigurerStep::Chosen {
+            successor: chosen.clone()
+        }
+    );
+    let ReconfigurerPhase::Publishing {
+        successor,
+        boot_acks,
+        ..
+    } = r.phase()
+    else {
+        panic!("not publishing: {:?}", r.phase());
+    };
+    assert_eq!(successor, &chosen);
+    assert!(!boot_acks.contains(&MatchmakerId(5)));
 }
