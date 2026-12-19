@@ -44,7 +44,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use paros_consensus::contract::Reply;
-use paros_consensus::journal::{Command, JournalState, JournalView, Outcome, command_fingerprint};
+use paros_consensus::journal::{
+    Command, JournalState, JournalView, Outcome, WriterMode, command_fingerprint,
+};
 use paros_consensus::{Ballot, NodeId, Slot};
 
 pub use super::journal::JOURNAL_FOLD;
@@ -96,9 +98,10 @@ pub struct Ledger {
 }
 
 impl Ledger {
-    /// An empty ledger over one static configuration.
+    /// An empty ledger over one static configuration, for a journal of
+    /// writer mode `mode`.
     #[must_use]
-    pub fn new(rule: Phase2Rule) -> Self {
+    pub fn new(rule: Phase2Rule, mode: WriterMode) -> Self {
         Self {
             rule,
             bound: BTreeMap::new(),
@@ -108,7 +111,7 @@ impl Ledger {
             promises: BTreeMap::new(),
             chosen_index: BTreeMap::new(),
             durable: BTreeMap::new(),
-            journal: JournalSpec::default(),
+            journal: JournalSpec::new(mode),
             proposals: BTreeMap::new(),
         }
     }
@@ -472,7 +475,10 @@ mod tests {
 
     fn ledger() -> Ledger {
         let members: Vec<NodeId> = (0..3).map(NodeId).collect();
-        Ledger::new(Phase2Rule::new(&members, QuorumSystem::Majority))
+        Ledger::new(
+            Phase2Rule::new(&members, QuorumSystem::Majority),
+            WriterMode::Single,
+        )
     }
 
     fn write(byte: u8) -> Command {

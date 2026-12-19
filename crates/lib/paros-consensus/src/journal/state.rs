@@ -101,7 +101,8 @@ pub enum WriterMode {
     #[default]
     Single,
     /// Anyone with access writes (§2.4): no leader, no fence, no
-    /// deduplication, and an open `Truncate`.
+    /// deduplication by the log (the client table runs a request once),
+    /// and an open `Truncate`.
     Multi,
 }
 

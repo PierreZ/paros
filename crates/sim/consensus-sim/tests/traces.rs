@@ -326,6 +326,14 @@ fn tlc_accepts_the_compartment_walks() {
     accepts(Spec::ProxyLeader, &Flavor::compartments());
 }
 
+/// Many writers on a multi-writer journal: the log is plain Multi-Paxos
+/// over every compartment, whatever the journal folds.
+#[test]
+fn tlc_accepts_the_many_writer_walks() {
+    accepts(Spec::MultiPaxos, &Flavor::many_writers());
+    accepts(Spec::ProxyLeader, &Flavor::many_writers());
+}
+
 #[test]
 fn tlc_accepts_the_matchmaker_walks() {
     accepts(Spec::Matchmaker, &Flavor::matchmakers());

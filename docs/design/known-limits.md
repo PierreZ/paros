@@ -109,11 +109,10 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23 and L28 ar
   user that needs it: stage 2 lifts the first one for the election library, and parosd is the
   user of the others.
   - **One writer.** A journal of `paros-journal` is single-writer: a `Write` and a `Truncate`
-    carry the leader uuid, and a call with the unset uuid gets `WrongMode`. The core has
-    `WriterMode::Multi`, but no walk of consensus-sim runs its fold, and the TLA+ model of its
-    rules is not in the tree (the batcher models and walks cover the batches of a journal of
-    many writers, not the switch of modes). Stage 2 verifies it in the core first, then adds
-    many writers to the journal.
+    carry the leader uuid, and a call with the unset uuid gets `WrongMode`. The core's
+    `WriterMode::Multi` is checked by `specs/tla/many-writers/` and the `many-writers` walk of
+    consensus-sim; many writers in the journal are #1837 (many writers in paros-journal and
+    journal-sim).
   - **A majority only.** Each configuration of nodes and each matchmaker set uses majority
     quorums (`QuorumSystem::Majority`). The core builds grids, but the journal and its
     controller do not use them. So the holds of rules 11 and 13 of `paros-controller` (a
