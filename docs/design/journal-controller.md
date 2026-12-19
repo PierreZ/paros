@@ -280,7 +280,13 @@ Steps 1 to 6 of #1564 (journal controller, version 1) built version 1. Each item
     only active members) leaves the set with no member that serves. The turns of M3 count the
     ticks since the set was first reported, active or as a successor (`View::known_for`).
   - **The shard.** Only the owner declares the matchmaker shard to a simulation, once its decree
-    chose a set: the members of the new set that hold the bootstrap, then every member.
+    chose a set: the members of the new set that hold the bootstrap, with the old set beside
+    them until a majority of the new set serves (before that, only the votes of the decree in
+    the old set know the choice, and the owner keeps nothing on disk: the durable knower of
+    `specs/tla/handover-heal/`), then every member. It also declares the matchmaker pool: every
+    matchmaker keeps at least as many clean copies as the chosen set has members, so a lost
+    member always has a spare. An operator's handle books a handover in the same way before its
+    call leaves, so a target larger than the set in force has its spares too.
 - **What a controller and a node remember (decided by Pierre on 2026-12-12).** A controller
   keeps in memory which nodes a configuration named, so that it never offers a node that left as
   a spare. Each node also reports the highest ballot it knows names it (`NodeFeedback::named`:

@@ -62,8 +62,10 @@
 //! each put as one record of that shard, its slot the identifier
 //! (`moonpool_buggify::record!`), so a simulation may damage one slot of one
 //! node, and the same slot on no majority. The matchmaker store names no
-//! shard: a simulation gives no storage fault to the matchmakers. Every
-//! provider but a simulator ignores it.
+//! shard: a damage of any of its bytes loses the whole store, so a
+//! simulation counts it against every shard of the machine (the
+//! matchmaker set and the matchmaker pool of `paros_journal::shard`).
+//! Every provider but a simulator ignores it.
 //!
 //! **Scrub.** Every [`SCRUB_EVERY`] beats of its node
 //! (`paros_journal::ports::Storage::scrub`), the node store scrubs about

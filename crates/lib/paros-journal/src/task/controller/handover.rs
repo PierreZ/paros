@@ -20,7 +20,9 @@
 //!
 //! The owner alone declares the matchmaker shard to a simulation, when the
 //! decree chose a set: the members of the new set that hold its bootstrap,
-//! then every member once each one serves it.
+//! with the old set until a majority of the new set serves it, then every
+//! member once each one serves it; and the matchmaker pool, as large as
+//! the new set.
 //!
 //! [`Order::RunHandover`]: paros_controller::Order::RunHandover
 //! [`ClientCall::HandOver`]: crate::wire::ClientCall::HandOver
@@ -275,7 +277,7 @@ impl<N: Network> Controller<'_, N> {
         self.answer_handover(&step).await;
         if let ReconfigurerStep::Done { successor } = &step {
             // Every member serves the set now: each one holds a whole copy.
-            self.declare(successor, successor.members());
+            self.declare(successor, successor.members(), None);
             hint!("paros-journal: a handover is done").await;
         }
         if let ReconfigurerStep::Superseded { successor } = &step {
@@ -418,32 +420,55 @@ impl<N: Network> Controller<'_, N> {
     /// Declares to a simulation the matchmaker set that the running
     /// handover chose ([`crate::shard`]) while it publishes it: the members
     /// that hold its bootstrap or already serve it (only they hold a whole
-    /// copy). [`Self::take_handover_reply`] declares every member once the
-    /// handover is done. Only the owner declares the matchmaker shard, and
-    /// only a chosen set: a set is chosen once, so two owners declare the
-    /// same one.
+    /// copy). Until a majority of the new set serves it, the old set keeps
+    /// a majority too: the owner keeps nothing on disk, and before a member
+    /// serves the new set only the votes of the decree in the old set tell
+    /// which set was chosen, so an owner that stops then leaves the next
+    /// owner the old set to learn it from (the durable knower of
+    /// `specs/tla/handover-heal/`). [`Self::take_handover_reply`] declares
+    /// every member once the handover is done. Only the owner declares the
+    /// matchmaker shard, and only a chosen set: a set is chosen once, so
+    /// two owners declare the same one.
     fn declare_matchmakers(&mut self) {
-        let (successor, holders) = match self.handover.phase() {
+        let (old, successor, holders, serving) = match self.handover.phase() {
             ReconfigurerPhase::Publishing {
+                old,
                 successor,
                 boot_acks,
                 new_acks,
                 ..
             } => (
+                old.clone(),
                 successor.clone(),
                 boot_acks.union(new_acks).copied().collect::<Vec<_>>(),
+                new_acks.len(),
             ),
             _ => return,
         };
-        self.declare(&successor, &holders);
+        let known = serving * 2 > successor.members().len();
+        if known {
+            probe!(
+                reachable,
+                "paros-journal: handover: the owner releases the old set"
+            );
+        }
+        self.declare(&successor, &holders, (!known).then_some(&old));
     }
 
     /// Declares `holders`, members of the chosen set `successor`, as the
-    /// holders of the matchmaker shard, when it changed since the last
-    /// declaration of this controller. A controller whose view shows a
+    /// holders of the matchmaker shard, with the set `before` it while no
+    /// majority of `successor` serves it, when it changed since the last
+    /// declaration of this controller. It declares the matchmaker pool
+    /// with it: as many clean copies as `successor` has members, so a
+    /// lost member of it has a spare. A controller whose view shows a
     /// later generation than `successor` declares nothing: its answer came
     /// late.
-    fn declare(&mut self, successor: &MatchmakerSet, holders: &[MatchmakerId]) {
+    fn declare(
+        &mut self,
+        successor: &MatchmakerSet,
+        holders: &[MatchmakerId],
+        before: Option<&MatchmakerSet>,
+    ) {
         if !moonpool_buggify::shard::is_active() {
             return;
         }
@@ -455,7 +480,7 @@ impl<N: Network> Controller<'_, N> {
         if later {
             return;
         }
-        let declared = (successor.generation, holders.to_vec());
+        let declared = (successor.generation, holders.to_vec(), before.is_some());
         if self.declared.as_ref() == Some(&declared) {
             return;
         }
@@ -464,7 +489,14 @@ impl<N: Network> Controller<'_, N> {
         if hosts.is_empty() {
             return;
         }
-        shard::declare_matchmakers(self.config, &hosts);
+        match before {
+            Some(before) => {
+                let old = shard::matchmaker_hosts(self.config, before.members(), &host);
+                shard::declare_matchmakers(self.config, &old, Some(&hosts));
+            }
+            None => shard::declare_matchmakers(self.config, &hosts, None),
+        }
+        shard::declare_matchmaker_pool(self.config, successor.members().len(), &host);
         probe!(
             reachable,
             "paros-journal: handover: the owner declares a chosen set"

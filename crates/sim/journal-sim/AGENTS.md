@@ -106,8 +106,8 @@ journal plan: <https://claude.ai/artifact/MwHhXTvf22h5sRTFfnHhZS>, tab
   every reboot, wipe and storage fault on what the journal declares
   (`shard!`, `record!`): each set keeps a majority of clean copies; it
   chooses its faults from what the rule allows, pushes shards to their
-  edge on some seeds, and counts no wipe. Each group of processes takes the
-  kinds of fault that `Level::kinds` gives what it holds.
+  edge on some seeds, and counts no wipe. Every group of processes takes
+  the kinds of fault that `Level::kinds` gives.
 - `src/topology.rs`: the topology that each seed draws: the tasks that
   the system under test draws (`Shape`), the groups of processes it puts
   them in (`Group`: moonpool gives each group its own machines, draws its
@@ -144,7 +144,7 @@ journal plan: <https://claude.ai/artifact/MwHhXTvf22h5sRTFfnHhZS>, tab
 - `src/under_test.rs` and `src/under_test/`: the system under test, one
   journal of `paros-journal` (2F + 1 nodes, or one node in a single
   journal on `SINGLE_ODDS` of the seeds, 0 to 3 spare nodes, 2M + 1
-  matchmakers and 0 to 2 spare matchmakers, drawn), run by the runner, with a handle as the client.
+  matchmakers and 1 or 2 spare matchmakers, drawn), run by the runner, with a handle as the client.
   Every network is `Framed`: a packet larger than the frame of the runtime
   (`PacketTooLarge`) fails the seed. A
   node that retired is never started again in its iteration (`Retired`). Half of the seeds draw the pace of the journal controllers
@@ -158,12 +158,22 @@ journal plan: <https://claude.ai/artifact/MwHhXTvf22h5sRTFfnHhZS>, tab
   pages of 1 to 8 entries), so a long one walks its continuation. Each
   seed draws zero to two batchers and zero to two unbatchers
   (`MOST_BATCHERS`): with none, the handle sends its requests to the node
-  it believes leads, and the leader replies to it. Three
+  it believes leads, and the leader replies to it. Four
   groups of processes (`Tasks::groups`): the nodes and spare nodes
   (`Dynamic`: the journal declares them), the matchmakers and spare
-  matchmakers (`Dynamic`, reboot only: #1770 (matchmaker faults in
-  journal-sim)), and the stateless tasks: one or two journal controllers,
-  the batchers and the unbatchers (`Random`: they hold nothing). A seed that wipes disks (`workload::wipes_on`, from the wipe
+  matchmakers (`Dynamic`: the owner declares the set in force, the set
+  before it until a majority of the new set serves, and the matchmaker
+  pool, which keeps as many clean copies as the largest set needs, so a
+  lost member always has a spare), the two or three journal controllers,
+  one on each machine (`Random`), and the batchers and the unbatchers
+  (`Random`: they hold nothing). A matchmaker takes every fault of its
+  level: a wipe or a store that refuses on damage loses it for good
+  (`Event::MatchmakerLost`), a blank one must refuse its store, and the
+  owner replaces it with a spare. `owners.rs` logs each step of a handover
+  that each run of a controller sends, for the marks of the owner (#1766
+  (matchmaker failure: one owner), rule 9: a reboot at each step, a change
+  of owner, two owners with two targets, a lost target member, a set
+  handed over to itself). A seed that wipes disks (`workload::wipes_on`, from the wipe
   level) has a spare node at least. The operator moves the journal on wipe
   seeds too: it names no lost node (`System::may_book`, which reads the
   wipes of the fault timeline, so a wipe that did not reach its next boot
@@ -201,9 +211,8 @@ journal plan: <https://claude.ai/artifact/MwHhXTvf22h5sRTFfnHhZS>, tab
   `paros_journal_moonpool::storage::is_damage` (evidence of damage: rot, a
   misdirected or phantom write, a latent sector error) loses the state of
   the node: it never runs again under its id (`Event::Damaged`), as a wiped
-  node. A matchmaker store takes no storage fault (Pierre, 2026-12-13: the
-  fault tolerance of matchmakers is not decided yet), so its refusal is a
-  finding. The node stores declare each entry as a record of the shard of
+  node. A matchmaker store that refuses on damage loses the matchmaker as a
+  wipe does. The node stores declare each entry as a record of the shard of
   the nodes (`record!` in moonpool-journal), so the fault engine places
   damage only where each entry keeps a majority of clean copies. Any
   other refusal (a broken rule of the store) fails the seed, and any other

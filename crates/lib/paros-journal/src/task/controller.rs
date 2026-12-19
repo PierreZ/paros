@@ -203,8 +203,8 @@ struct Controller<'a, N> {
     /// last set: a newer set starts again at the configured stall.
     patience_generation: Option<MatchmakerGeneration>,
     /// The chosen set that this controller last declared to a simulation,
-    /// and the members it named.
-    declared: Option<(MatchmakerGeneration, Vec<MatchmakerId>)>,
+    /// the members it named, and whether it declared the set before it too.
+    declared: Option<(MatchmakerGeneration, Vec<MatchmakerId>, bool)>,
     /// The operator calls that this run answered, newest last, at most
     /// [`TAKEN_CALLS`]: the network may repeat a packet, and a repeated
     /// handover call must not get a second answer (a refusal that reaches

@@ -143,6 +143,9 @@ struct Inner<N, C> {
     /// The moves that this handle and its clones booked and whose shards
     /// still stand ([`shard::Bookings`]).
     booked: Mutex<shard::Bookings>,
+    /// The handovers that this handle and its clones booked and whose
+    /// shards still stand ([`shard::HandOverBookings`]).
+    handovers: Mutex<shard::HandOverBookings>,
     /// The requests that wait for their reply, by client and id.
     requests: Mutex<BTreeMap<(ClientId, RequestId), Mailbox<Heard>>>,
     /// The pseudonyms that no request uses now.
@@ -217,6 +220,7 @@ impl<N: Network, C: Clock> Handle<N, C> {
             waiting: Mutex::new(BTreeMap::new()),
             first: Mutex::new(None),
             booked: Mutex::new(shard::Bookings::default()),
+            handovers: Mutex::new(shard::HandOverBookings::default()),
             requests: Mutex::new(BTreeMap::new()),
             idle: Mutex::new(Vec::new()),
             draws: Mutex::new(random.between(0, u64::MAX)),
@@ -437,7 +441,21 @@ impl<N: Network, C: Clock> Handle<N, C> {
     /// [`CallError::Unknown`] when no leader answered in time.
     pub async fn members(&self) -> Result<Members, CallError> {
         match self.ask(ClientCall::Members).await? {
-            ClientAnswer::Members(members) => Ok(members),
+            ClientAnswer::Members(members) => {
+                if moonpool_buggify::shard::is_active() {
+                    // The leader believes this set in force, so it was
+                    // chosen, and its owner declared the pool for it
+                    // before any party could learn it: every handover of
+                    // an older set ended or never runs.
+                    let inner = &self.inner;
+                    inner
+                        .handovers
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .end_below(&inner.config, &inner.me, members.matchmakers.generation);
+                }
+                Ok(members)
+            }
             answer => Err(CallError::Unexpected(answer)),
         }
     }
@@ -590,12 +608,29 @@ impl<N: Network, C: Clock> Handle<N, C> {
         if !inside(&matchmakers, &self.inner.config.matchmakers) {
             return Err(CallError::ChangeRefused(ChangeRefusal::UnknownMember));
         }
+        let inner = &self.inner;
+        if moonpool_buggify::shard::is_active() {
+            // The pool keeps as many clean copies as the target from the
+            // moment the caller books it: the owner declares the pool for
+            // the target only once its decree chose it, and a member of the
+            // target lost in between needs a spare ([`crate::shard`]).
+            let host = |a: &Address| inner.network.host(a);
+            inner
+                .handovers
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .book(&inner.config, &inner.me, generation, &matchmakers, &host);
+            probe!(
+                reachable,
+                "paros-journal: a caller declares the handover it books"
+            );
+        }
         let call = ClientCall::HandOver {
             generation,
             matchmakers,
         };
-        for address in self.inner.config.controllers.values() {
-            match self.inner.ask_address(address, call.clone()).await {
+        for address in inner.config.controllers.values() {
+            match inner.ask_address(address, call.clone()).await {
                 Ok(ClientAnswer::HandingOver(generation)) => return Ok(generation),
                 Ok(ClientAnswer::ChangeRefused(refusal)) => {
                     return Err(CallError::ChangeRefused(refusal));

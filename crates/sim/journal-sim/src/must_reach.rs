@@ -385,6 +385,52 @@ pub const MUST_REACH: &[Must] = &[
         "only the owner declares the matchmaker shard, once a set is chosen",
     ),
     mark(
+        "paros-journal: handover: the owner releases the old set",
+        "the old set keeps a majority until a majority of the new set serves (the durable knower)",
+    ),
+    mark(
+        "paros-journal: a caller declares the handover it books",
+        "the pool keeps as many matchmakers as a booked target before its owner declares it",
+    ),
+    // The owner of the matchmaker set (#1766, rule 9): it can change, run
+    // twice, and reboot at each step of a handover.
+    mark(
+        "journal-sim: a handover ends after an owner reboot at the stop",
+        "a controller that stops after the stop leaves a handover that ends",
+    ),
+    mark(
+        "journal-sim: a handover ends after an owner reboot at bootstrap",
+        "a controller that stops after the bootstrap leaves a handover that ends",
+    ),
+    mark(
+        "journal-sim: a handover ends after an owner reboot at the decree",
+        "a controller that stops in the decree leaves a handover that ends",
+    ),
+    mark(
+        "journal-sim: a publication goes on after its owner stopped",
+        "a controller that stops after the set is chosen, not published, leaves the publication to the next run",
+    ),
+    mark(
+        "journal-sim: another controller ends a handover",
+        "the owner changes: a controller that never chose the set ends the handover that another one stopped",
+    ),
+    mark(
+        "journal-sim: two controllers run one handover, two targets",
+        "two owners run the same handover at once with two targets, and choose one set",
+    ),
+    mark(
+        "journal-sim: a handover ends after a target member is lost",
+        "a member of the target loses its store during the handover, and the handover ends (rule 6)",
+    ),
+    mark(
+        "journal-sim: a matchmaker set hands over to itself",
+        "a set hands over to its own members, under a new generation",
+    ),
+    mark(
+        "reconfigurer: a member takes the bootstrap after the first write closed",
+        "a member of the chosen set that missed the bootstrap takes it later and serves",
+    ),
+    mark(
         "paros-journal: a node declares the shard of its registration",
         "each registered configuration keeps a majority, whoever leads next",
     ),
@@ -535,6 +581,26 @@ pub const MUST_REACH: &[Must] = &[
         "a wiped node never runs under its id",
     ),
     count("wiped", "moonpool wipes the disk of a node"),
+    mark(
+        "journal-sim: the operator gives up a handover with no spare",
+        "the operator names no more matchmakers than the pool can replace",
+    ),
+    mark(
+        "journal-sim: a matchmaker loses its disk",
+        "moonpool wipes a matchmaker, and the owner replaces it with a spare",
+    ),
+    mark(
+        "journal-sim: a matchmaker is wiped while a set is published",
+        "the fault engine wipes a matchmaker while the old and the new set are both declared",
+    ),
+    mark(
+        "journal-sim: a matchmaker store refused on damage",
+        "a matchmaker whose store refuses on damage is lost, and the owner replaces it",
+    ),
+    count(
+        "matchmaker lost",
+        "a matchmaker loses its store, wiped or damaged",
+    ),
     count(
         "disk failed",
         "a task whose disk fails a call stops, and its process crashes and restarts (fsyncgate)",

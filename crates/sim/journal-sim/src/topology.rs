@@ -23,8 +23,6 @@
 
 use moonpool_sim::{GroupFaults, RandomProvider, SimContext, StateHandle};
 
-use crate::level::Holds;
-
 /// The group of the runner's processes, as moonpool names it, for a
 /// system with one group ([`Group::all`]).
 pub const GROUP: &str = "journal";
@@ -43,9 +41,6 @@ pub struct Group {
     pub processes: std::ops::RangeInclusive<usize>,
     /// Who gives the rule of the group's faults (moonpool's fault engine).
     pub faults: GroupFaults,
-    /// What the group holds: the level gives it the kinds of fault from it
-    /// ([`crate::level::Level::kinds`]).
-    pub holds: Holds,
     /// Each task of the group runs on a machine of its own. The system
     /// under test draws no more tasks of a spread group than the group has
     /// processes ([`Topology::processes_in`]). A shard keeps its copies on
@@ -65,7 +60,6 @@ impl Group {
             roles: &[],
             processes,
             faults: GroupFaults::Dynamic,
-            holds: Holds::Data,
             spread: false,
         }
     }
@@ -417,7 +411,6 @@ mod tests {
                 roles: &["node", "spare"],
                 processes: 1..=12,
                 faults: GroupFaults::Dynamic,
-                holds: Holds::Data,
                 spread: false,
             },
             Group {
@@ -425,7 +418,6 @@ mod tests {
                 roles: &["matchmaker"],
                 processes: 1..=4,
                 faults: GroupFaults::Dynamic,
-                holds: Holds::Matchmakers,
                 spread: false,
             },
         ]

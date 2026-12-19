@@ -135,7 +135,7 @@ pub fn processes<T: Tasks>(
                 })
             })
             .faults(group.faults)
-            .only(&level.kinds(group.holds));
+            .only(&level.kinds());
     }
     builder
 }
@@ -310,6 +310,14 @@ impl Recorder {
     pub fn damaged(&self) {
         self.record(Event::Damaged {
             acceptor: self.acceptor,
+        });
+    }
+
+    /// The matchmaker of this task lost its store
+    /// ([`Event::MatchmakerLost`]).
+    pub fn matchmaker_lost(&self) {
+        self.record(Event::MatchmakerLost {
+            matchmaker: MatchmakerRef(self.acceptor.0),
         });
     }
 

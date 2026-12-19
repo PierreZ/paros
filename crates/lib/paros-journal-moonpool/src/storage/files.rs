@@ -144,8 +144,10 @@ pub fn is_damage(error: &io::Error) -> bool {
 /// The name of the shard of the simulation whose records the store of
 /// `id` holds (`moonpool_buggify::shard`, `record!`): the store of a node
 /// holds its node's copy of each slot of the shard of the nodes, a record
-/// for each position. The store of a matchmaker names no shard: its group
-/// takes no storage fault. The id is the one [`journal_id`] gives. An id
+/// for each position. The store of a matchmaker names no shard and no
+/// record: a damage of any byte of it loses the whole store, so a
+/// simulation counts it against every shard of the machine of the
+/// matchmaker (its set and its pool). The id is the one [`journal_id`] gives. An id
 /// that names no node store names no shard.
 pub(super) fn shard_of(id: JournalId) -> Option<String> {
     let journal = ParosJournal(u64::try_from(id.0 >> 64).ok()?);

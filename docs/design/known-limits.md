@@ -122,9 +122,11 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23 and L28 ar
   - **A lost matchmaker store is not healed under its id.** A wiped node never runs again
     under its id, and the controller moves the journal onto a spare. A matchmaker store with
     no identity mark refuses every bootstrap, so it never serves again under its id, and item
-    M2 of `paros-controller` replaces it. journal-sim never wipes the disk of a matchmaker
-    process, and no matchmaker store takes a storage fault: what a matchmaker does when its
-    store fails is decided in #1770 (matchmaker faults in journal-sim).
+    M2 of `paros-controller` replaces it with a spare. The machine of a lost matchmaker comes
+    back with no matchmaker on it: the pool of a `JournalConfig` is fixed, so it never joins
+    again as a new spare under a new id. journal-sim wipes and damages matchmakers (#1770
+    (matchmaker faults in journal-sim)); its fault engine never takes more matchmakers than
+    the spares can replace (the matchmaker pool shard of `paros_journal::shard`).
   - **One journal for each set of tasks.** A `JournalConfig` names one `JournalId`, and each
     task (a node, a matchmaker, a controller) serves that journal alone. A runtime of
     paros-journal-moonpool can carry the tasks of many journals, each at its own address. A

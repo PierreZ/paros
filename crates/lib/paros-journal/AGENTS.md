@@ -82,9 +82,12 @@ data; both do nothing outside a simulation. With the `assertions` feature
   in the controller's view). Only the owner of the matchmaker set (a
   journal controller)
   declares the matchmaker shard, once its decree chose a set: the members
-  of the new set that hold the bootstrap, then every member (Pierre,
-  2026-12-14, #1764 (adopt the fault engine): the leader alone declares the
-  nodes).
+  of the new set that hold the bootstrap (with the old set until a
+  majority of the new set serves: the durable knower), then every member
+  (Pierre, 2026-12-14, #1764 (adopt the fault engine): the leader alone
+  declares the nodes); and the matchmaker pool, as many clean copies as
+  the set has members, so a lost member has a spare. A handle books the
+  pool for a handover that it asks (`shard::HandOverBookings`).
 - `src/task.rs` + `src/task/` → `run_node`, `run_matchmaker`,
   `run_controller`, `run_batcher` and `run_unbatcher`: one plain loop each.
   A node proposes each `Propose` batch as one slot (a batch above the

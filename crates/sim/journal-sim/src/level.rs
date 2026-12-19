@@ -31,14 +31,14 @@
 //! store declares its slots with `record!`). It chooses its faults from
 //! what the rule allows, and on a share of the seeds that it draws it
 //! pushes a shard to its edge or takes a whole quorum down for a while.
-//! The network is not judged: its faults stay random. Each group of
-//! processes takes the kinds of fault that the level gives what it holds
+//! The network is not judged: its faults stay random. Every group of
+//! processes takes the kinds of fault that the level gives
 //! ([`Level::kinds`]).
 //!
 //! No process is lost for good at any level (Pierre, 2026-12-11): a process
 //! always restarts. Below [`Level::Wipe`] it restarts with its data. From
-//! [`Level::Wipe`] on (step 5 of the plan: wipe the storage of a Paxos
-//! node, never of a matchmaker), a process may restart with an empty disk:
+//! [`Level::Wipe`] on (step 5 of the plan, and #1770 (matchmaker faults in
+//! journal-sim) for the matchmakers), a process may restart with an empty disk:
 //! a regime of its own draws only wipes, as many processes at a time as the
 //! crashes. So a seed at this level always has reboots, whatever its swarm
 //! draws. Each surface runs in swarm mode: each seed turns on a subset of
@@ -54,21 +54,6 @@ use moonpool_sim::{
 };
 
 use crate::system::System;
-
-/// What a group of processes holds: the level gives each group the kinds
-/// of fault that fit it ([`Level::kinds`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Holds {
-    /// Data that a node may lose and heal: the node and spare tasks.
-    Data,
-    /// The registries of the matchmakers. They reboot, and never lose
-    /// their disk nor take a storage fault: the behaviour of a matchmaker
-    /// whose store fails is not decided yet (#1770 (matchmaker faults in
-    /// journal-sim)).
-    Matchmakers,
-    /// Nothing durable: a stateless task, a journal controller.
-    Nothing,
-}
 
 /// One fault level.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -197,19 +182,17 @@ impl Level {
         }
     }
 
-    /// The kinds of fault that moonpool's fault engine may use on a group
-    /// that holds `holds` at this level: a reboot from [`Level::Reboot`]
+    /// The kinds of fault that moonpool's fault engine may use at this
+    /// level: a reboot from [`Level::Reboot`]
     /// on, a wipe from [`Level::Wipe`] on and the storage faults from
-    /// [`Level::TornWrite`] on, never a wipe nor a storage fault for the
-    /// matchmakers.
+    /// [`Level::TornWrite`] on. Every group takes the same kinds: the
+    /// engine judges each fault on what the journal declares, and a group
+    /// that holds nothing takes any fault (`GroupFaults::Random`).
     #[must_use]
-    pub fn kinds(self, holds: Holds) -> Vec<Kind> {
+    pub fn kinds(self) -> Vec<Kind> {
         let mut kinds = Vec::new();
         if self >= Self::Reboot {
             kinds.push(Kind::Reboot);
-        }
-        if holds == Holds::Matchmakers {
-            return kinds;
         }
         if self >= Self::Wipe {
             kinds.push(Kind::Wipe);

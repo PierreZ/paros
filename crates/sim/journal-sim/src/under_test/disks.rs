@@ -12,9 +12,10 @@
 //! stores of a task once, at the first boot of the task; a format that a
 //! crash interrupted is done again at the next boot. A store formatted
 //! before a wipe of its process is lost ([`Disks::wiped`]): moonpool
-//! deletes every file of a process that it wipes. The node is then blank
-//! ([`Disks::wipe`]): its store holds no identity mark, and the node never
-//! runs again under its id. Only the planted break formats a blank node again
+//! deletes every file of a process that it wipes. The task is then blank
+//! ([`Disks::wipe`]): its store holds no identity mark, and the task never
+//! runs again under its id (a matchmaker too: #1766 (matchmaker failure:
+//! one owner), rule 1). Only the planted break formats a blank node again
 //! ([`Disks::format_again`]). When a store of a task refused on evidence of
 //! damage (`paros_journal_moonpool::storage::is_damage`), the task is
 //! damaged ([`Disks::damage`]): it lost its state as on a wiped disk, and
@@ -52,7 +53,7 @@ enum Disk {
     /// The store of the matchmaker task is formatted, when its process
     /// had had `wipes` wipes.
     Matchmaker { wipes: usize },
-    /// The disk of a node after a wipe: its store holds no identity mark.
+    /// The disk of a task after a wipe: its store holds no identity mark.
     Blank,
     /// A store of the task refused on evidence of damage: the task lost
     /// its state.
@@ -219,23 +220,23 @@ impl Disks {
             .contains(&task)
     }
 
-    /// Records that moonpool wiped the disk of node `task` ([`Disks::wiped`]):
-    /// the node is blank now, and it never runs under its id again. Returns
-    /// whether the node lost its disk now (`false` when it was blank
+    /// Records that moonpool wiped the disk of `task` ([`Disks::wiped`]):
+    /// the task is blank now, and it never runs under its id again. Returns
+    /// whether the task lost its disk now (`false` when it was blank
     /// already), so that the loss is recorded once: the judges must know
-    /// every node that is gone for good.
+    /// every task that is gone for good.
     #[must_use]
     pub fn wipe(&self, task: TaskId) -> bool {
         self.lock().insert(task, Disk::Blank) != Some(Disk::Blank)
     }
 
-    /// Is the disk of node `task` blank: wiped?
+    /// Is the disk of `task` blank: wiped?
     #[must_use]
     pub fn blank(&self, task: TaskId) -> bool {
         self.lock().get(&task) == Some(&Disk::Blank)
     }
 
-    /// Records that a store of node `task` refused on
+    /// Records that a store of `task` refused on
     /// evidence of damage: the task lost its state and never runs again
     /// under its id. Returns whether it was not damaged before.
     #[must_use]
@@ -269,8 +270,9 @@ impl Disks {
         self.format_node(ctx, task, config).await
     }
 
-    /// The store of matchmaker `task`: at its first boot, formatted for a
-    /// member of the bootstrap set (`member`), fresh for a spare.
+    /// The store of matchmaker `task`: formatted at its first boot, for a
+    /// member of the bootstrap set and a spare alike. A blank or damaged
+    /// store stays as it is: it refuses to load.
     ///
     /// # Errors
     ///
@@ -278,7 +280,10 @@ impl Disks {
     pub async fn matchmaker(&self, ctx: &SimContext, task: TaskId) -> io::Result<MatchmakerDisk> {
         let provider = ctx.storage().clone();
         let id = journal_id(JOURNAL, StoreKind::Matchmaker, u64::from(task.0));
-        if !matches!(self.lock().get(&task), Some(Disk::Matchmaker { .. })) {
+        // A blank or damaged store is never formatted again: it holds no
+        // identity mark, and its matchmaker never serves under its id
+        // again (#1766 (matchmaker failure: one owner), rule 1).
+        if self.lock().get(&task).is_none() {
             let wipes = wipes(ctx, ctx.my_ip());
             MatchmakerStore::format(provider.clone(), &matchmaker_dir(task), id, store_config())
                 .await?;
