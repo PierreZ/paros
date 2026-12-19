@@ -605,7 +605,9 @@ impl<'a, N: Network> Controller<'a, N> {
         }
         self.abandon_proof();
         let members = target.1;
-        self.book(since, &members);
+        if !self.book(since, &members) {
+            return;
+        }
         self.asked += 1;
         let ask = Packet::AskFeedback {
             reply_to: self.me.clone(),
@@ -625,26 +627,30 @@ impl<'a, N: Network> Controller<'a, N> {
         });
     }
 
-    /// Declares to a simulation the booking of the move onto `members`,
-    /// fenced by `since`: the target keeps a majority from the moment this
+    /// Books the move onto `members`, fenced by `since`, and declares it to
+    /// a simulation: the target keeps a majority from the moment this
     /// controller books it, before the call reaches the leader
-    /// ([`crate::shard`]).
-    fn book(&mut self, since: Ballot, members: &[NodeId]) {
-        if moonpool_buggify::shard::is_active() {
-            let hosts = shard::hosts(self.config, members, &|a: &Address| self.network.host(a));
-            // The controller books a fence that its own view showed in
-            // force: the evidence that a handle reads from a leader.
-            self.bookings.read(since);
-            if self
-                .bookings
-                .book(self.config, &self.me, since, members, &hosts)
-            {
-                probe!(
-                    reachable,
-                    "paros-journal: controller: declares the move it orders"
-                );
-            }
+    /// ([`crate::shard`]). Returns false, and books nothing, when `since`
+    /// is below a fence that this controller already ordered at: every
+    /// leader that knows the later fence refuses the call, and a deposed
+    /// leader still bound to `since` could start it with no booking. So
+    /// the caller sends no such call; the rules order again from the view.
+    #[must_use]
+    fn book(&mut self, since: Ballot, members: &[NodeId]) -> bool {
+        let hosts = shard::hosts(self.config, members, &|a: &Address| self.network.host(a));
+        // The controller books a fence that its own view showed in
+        // force: the evidence that a handle reads from a leader.
+        self.bookings.read(since);
+        let booked = self
+            .bookings
+            .book(self.config, &self.me, since, members, &hosts);
+        if booked {
+            probe!(
+                reachable,
+                "paros-journal: controller: declares the move it orders"
+            );
         }
+        booked
     }
 
     /// Counts the feedback of node `node` to the ask `ask` for the proof
@@ -692,7 +698,9 @@ impl<'a, N: Network> Controller<'a, N> {
     async fn send_move(&mut self, leader: NodeId, since: Ballot, config: AcceptorConfig) {
         let id = self.next_call;
         let members = config.members().to_vec();
-        self.book(since, &members);
+        if !self.book(since, &members) {
+            return;
+        }
         let adds = members
             .iter()
             .filter(|id| self.config.spares().contains(id))
@@ -1232,6 +1240,37 @@ mod tests {
         answer(&mut controller, 1, ask);
         answer(&mut controller, 2, ask);
         assert_eq!(calls(&controller).len(), 0);
+    }
+
+    #[test]
+    fn a_move_fenced_below_a_fence_ordered_at_is_never_called() {
+        let config = journal();
+        let mut controller = controller(&config);
+        // A move fenced at zero is booked, and its proof runs.
+        order(&mut controller, [1, 2, 4]);
+        let ask = last_ask(&controller);
+        // The rules order a move at a later fence: the move at zero is
+        // passed, so its answers send no call.
+        let later = Ballot {
+            round: 2,
+            node: NodeId(1),
+            step: 0,
+        };
+        done(controller.carry(Order::Configure {
+            leader: NodeId(1),
+            ballot: later,
+            since: later,
+            config: majority([1, 2, 5]),
+        }));
+        let asked = asks(&controller).len();
+        // A stale view orders the move at zero again: it is not booked, so
+        // it asks nothing and sends no call.
+        order(&mut controller, [1, 2, 4]);
+        assert_eq!(asks(&controller).len(), asked, "no ask of a passed move");
+        answer(&mut controller, 1, ask);
+        answer(&mut controller, 2, ask);
+        answer(&mut controller, 4, ask);
+        assert_eq!(calls(&controller).len(), 0, "no call of a passed move");
     }
 
     #[test]
