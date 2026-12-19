@@ -229,7 +229,10 @@ impl<'a> Lane<'a> {
         );
         self.requests.insert(
             (request.client, request.id),
-            Place::Sent { to: To::Every, at: now },
+            Place::Sent {
+                to: To::Every,
+                at: now,
+            },
         );
         self.asking = true;
         let packet = Packet::Propose {
@@ -268,7 +271,10 @@ impl<'a> Lane<'a> {
             .filter(|request| sent_to(request) == Some(To::Node(from)))
             .collect();
         let valid = hint.filter(|hint| self.nodes.contains(hint));
-        if asked && self.asking && let Some(hint) = valid {
+        if asked
+            && self.asking
+            && let Some(hint) = valid
+        {
             probe!(
                 reachable,
                 "paros-journal: a batcher follows the first hint it asked for"
