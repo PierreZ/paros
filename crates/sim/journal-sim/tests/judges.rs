@@ -3142,6 +3142,44 @@ fn a_node_that_left_after_it_voted_must_retire() {
 }
 
 #[test]
+fn a_vote_with_no_mark_is_red() {
+    // Node 5 sent a vote, and a later report shows no vote mark: the mark
+    // rides the batch of the vote, so the store lost it. A wipe between
+    // the two forgets the vote.
+    let vote = Event::VoteSent {
+        acceptor: AcceptorId(5),
+        slot: 0,
+        ballot: Ballot {
+            round: 1,
+            node: 1,
+            step: 0,
+        },
+        value: 7,
+    };
+    let forgot = NodeReport {
+        voted: false,
+        ..follows(&[1, 2, 3])
+    };
+    let mut h = History::default();
+    h.push(vote.clone());
+    let at = h.push(Event::NodeReport {
+        acceptor: AcceptorId(5),
+        report: forgot.clone(),
+    });
+    h.assert_red("settle", at, "node 5 sent a vote and reports no vote mark");
+    let mut h = History::default();
+    h.push(vote);
+    h.push(Event::Wiped {
+        acceptor: AcceptorId(5),
+    });
+    h.push(Event::NodeReport {
+        acceptor: AcceptorId(5),
+        report: forgot,
+    });
+    assert_eq!(h.verdict("settle"), Verdict::Green);
+}
+
+#[test]
 fn a_spare_that_only_a_campaign_that_lost_named_stays_a_spare() {
     // Node 2 believes a target that a campaign that lost registered, which
     // names spare 4; no leader named 4 and 4 never voted (#1718 (a spare

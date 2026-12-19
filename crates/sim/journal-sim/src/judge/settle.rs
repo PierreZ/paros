@@ -59,7 +59,9 @@
 //!    mark, and no matchmaker holds it retired) is a spare again, since a
 //!    journal controller that restarts knows it as a spare
 //!    ([`Settle::spares_again`]); the quiet tail books it, so it ends as a
-//!    member, or it left again and retires. So a retirement that
+//!    member, or it left again and retires. A node that sent a vote
+//!    reports its vote mark until a wipe or damage of its disk: the mark
+//!    rides the batch of the vote, so a report with no mark is red at once. So a retirement that
 //!    waits for the matchmakers' check for ever is unsettled.
 //! 8. Each task of the write path (each batcher and each unbatcher,
 //!    [`Event::WritePath`]) runs: its last event is [`Event::Serves`], not
@@ -130,6 +132,9 @@ pub struct Settle {
     /// The nodes that a leader named in a configuration in force, or that
     /// voted.
     used: BTreeSet<AcceptorId>,
+    /// The nodes that sent a vote since their disk was last wiped or
+    /// damaged: each reports its vote mark from then on.
+    voters: BTreeSet<AcceptorId>,
     calls: Calls,
     /// A write first sent after the faults stopped was acknowledged.
     written: bool,
@@ -498,6 +503,14 @@ impl Settle {
         }
     }
 
+    /// Whether the last report of `node` shows its vote mark.
+    #[must_use]
+    pub fn voted(&self, node: AcceptorId) -> bool {
+        self.nodes
+            .get(&node)
+            .is_some_and(|(_, report)| report.voted)
+    }
+
     /// The nodes that left and never voted: live, named once by a leader,
     /// not a member of the configuration in force, reporting no vote mark,
     /// and held retired by no matchmaker. Each is a spare again, as a fresh
@@ -549,6 +562,14 @@ impl Judge for Settle {
                 };
             }
             Event::NodeReport { acceptor, report } => {
+                // A vote leaves only after its batch, the mark included, is
+                // durable: a node that sent one and reports no mark lost it.
+                if !report.voted && self.voters.contains(acceptor) {
+                    return red(
+                        event.seq,
+                        format!("node {} sent a vote and reports no vote mark", acceptor.0),
+                    );
+                }
                 if report.voted {
                     self.used.insert(*acceptor);
                 }
@@ -575,12 +596,14 @@ impl Judge for Settle {
             }
             Event::Wiped { acceptor } | Event::Damaged { acceptor } => {
                 self.wiped.insert(*acceptor);
+                self.voters.remove(acceptor);
             }
             Event::Retired { acceptor } => {
                 self.retired.insert(*acceptor);
             }
             Event::VoteSent { acceptor, .. } => {
                 self.used.insert(*acceptor);
+                self.voters.insert(*acceptor);
             }
             Event::WritePath(tasks) => self.write_path.extend(tasks.iter().copied()),
             Event::Serves { task } => {

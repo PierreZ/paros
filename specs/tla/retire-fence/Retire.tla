@@ -112,6 +112,8 @@ CONSTANTS Nodes, Matchmakers, Configs, C0, Leader0, NB, Restarts, Rebook,
           Fence, Ask, OperatorRule, Phase1All, Kinds, Crashes, Abandon,
           Fix, Spare
 
+ASSUME Spare \in {"none", "rule", "unvoted", "noTomb"}
+
 Ballots == 1..NB
 Belief  == "belief"
 Reconf  == "reconf"

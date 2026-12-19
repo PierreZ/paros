@@ -52,7 +52,7 @@ spare_again_reach         violation  ci
 spare_none_reach          pass       ci
 spare_again               pass       ci
 spare_again_no_tomb       violation  ci
-# #1718 (a spare stays a spare, Pierre 2026-12-19): the journal controller
+# #1718 (a spare stays a spare): the journal controller
 # offers a removed node that never voted and that no matchmaker holds
 # retired, whatever its fence (a campaign that lost raises the fence of a
 # spare it names). The model has no votes, so `spare_unvoted` checks the wider

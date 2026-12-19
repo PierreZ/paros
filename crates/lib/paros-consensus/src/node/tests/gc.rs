@@ -306,7 +306,7 @@ fn a_followed_beat_s_floor_is_kept_and_a_refused_one_is_not() {
     assert!(n.gc_floor_heard().is_none());
     assert!(!n.may_retire_heard());
     assert_eq!(
-        n.feedback().named,
+        n.last_member_ballot().max(n.registration_fence()),
         Ballot::zero(),
         "no configuration named the spare"
     );
@@ -322,7 +322,7 @@ fn a_followed_beat_s_floor_is_kept_and_a_refused_one_is_not() {
     assert!(n.may_retire(w));
     assert!(n.may_retire_heard());
     assert_eq!(
-        n.feedback().named,
+        n.last_member_ballot().max(n.registration_fence()),
         Ballot::zero(),
         "a configuration that leaves it outside does not name it"
     );
@@ -341,7 +341,7 @@ fn a_followed_beat_s_floor_is_kept_and_a_refused_one_is_not() {
     assert!(n.is_acceptor());
     assert!(!n.may_retire_heard());
     assert_eq!(
-        n.feedback().named,
+        n.last_member_ballot().max(n.registration_fence()),
         newer,
         "the node reports the ballot that names it"
     );

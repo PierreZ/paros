@@ -90,10 +90,9 @@ fn a_leader_marks_its_own_round_only_as_a_member() {
     let _ = outside.propose(one(entry(1, 1, 7)));
     let writes = drain_writes(&mut outside);
     assert!(
-        writes.iter().any(|op| matches!(
-            op,
-            WriteOp::Acceptor(AcceptorWrite::AppendAccepted { .. })
-        )),
+        writes
+            .iter()
+            .any(|op| matches!(op, WriteOp::Acceptor(AcceptorWrite::AppendAccepted { .. }))),
         "the leader records its own round"
     );
     assert_eq!(marks(&writes), 0);

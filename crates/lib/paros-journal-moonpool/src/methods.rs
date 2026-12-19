@@ -494,7 +494,6 @@ mod tests {
             pool: [1, 2, 3, 4, 5].map(NodeId).to_vec(),
             retire_mark: RetireMark { checked: false },
             voted: false,
-            named: ballot,
             retirement_unchecked: Some(paros_consensus::Ballot::zero()),
             matchmakers: Some(paros_consensus::membership::MatchmakerGeneration(2)),
             leading: Some(LeaderFeedback {

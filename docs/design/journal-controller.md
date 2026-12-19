@@ -310,8 +310,8 @@ Steps 1 to 6 of #1564 (journal controller, version 1) built version 1. Each item
     members, so a lost member always has a spare. An operator's handle books a handover in the
     same way before its call leaves, so a target larger than the set in force has its spares
     too.
-- **What a controller and a node remember (decided by Pierre on 2026-12-12, narrowed on
-  2026-12-19 by #1718 (a spare stays a spare)).** A controller keeps in memory which nodes are
+- **What a controller and a node remember (decided by Pierre on 2026-12-12, the exception
+  widened by #1718 (a spare stays a spare)).** A controller keeps in memory which nodes are
   used, so that it never offers a node that left as a spare. A node is used when a leader named
   it in a configuration in force (its own or a prior one), when it reports that it voted
   (`NodeFeedback::voted`: a durable mark, `WriteOp::Voted`, that a node of a deployment with

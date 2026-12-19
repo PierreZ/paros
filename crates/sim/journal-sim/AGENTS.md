@@ -110,8 +110,7 @@ journal plan: <https://claude.ai/artifact/MwHhXTvf22h5sRTFfnHhZS>, tab
   older configuration (`System::stale_shards`).
   A member is silent at two windows of beats in a row, as the journal
   controller counts it; one missed window heals. A node that left and
-  forgot it was named is a spare again: the tail books it, and the move
-  must end.
+  never voted is a spare again: the tail books it, and the move must end.
 - `src/level.rs`: the fault levels, from no fault family to every family
   (the `buggify!` points of the system under test fire at every level). No
   process is lost for good at any level. Near the limit (Pierre, 2026-12-12):

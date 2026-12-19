@@ -194,7 +194,7 @@ judges:
   tried.
 
 The departures from Matchmaker Paxos that this card touches are entries of
-[`paper-departures.md`](../../design/paper-departures.md): M3 (a spare again) and M7 (the controller
+[`paper-departures.md`](../../design/paper-departures.md): M3 (a node that never voted is a spare again) and M7 (the controller
 owns each matchmaker handover).
 
 ## 10. Pitfalls

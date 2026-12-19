@@ -500,14 +500,6 @@ impl ColocatedNode {
         self.retire_mark
     }
 
-    /// The durable vote mark (#1718 (a spare stays a spare)): whether this
-    /// node ever cast a vote that counts. Always `false` on plain
-    /// Multi-Paxos.
-    #[must_use]
-    pub fn voted(&self) -> bool {
-        self.voted
-    }
-
     /// Raise the registration fence to `ballot`: a matchmaker registration
     /// at `ballot` names this node, and every later Phase 1 covers it until a
     /// floor above it is effective. The membership fence follows at once, and

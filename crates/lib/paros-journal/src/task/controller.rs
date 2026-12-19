@@ -1019,19 +1019,19 @@ mod tests {
         let config = journal();
         let mut controller = controller(&config);
         // Node 1 campaigned with a target that names node 4 and lost: it
-        // believes the target, and node 4 knows a registration names it.
-        // No leader named node 4 and it never voted (#1718 (a spare stays a
-        // spare)).
+        // believes the target. No leader named node 4 and it never voted
+        // (#1718 (a spare stays a spare)).
         let mut candidate = feedback(&config, 1);
         candidate.acceptors = majority([1, 2, 4]);
         take(&mut controller, node_packet(candidate));
-        let mut registered = feedback(&config, 4);
-        registered.named = Ballot {
-            round: 3,
-            node: NodeId(1),
-            step: 0,
-        };
-        take(&mut controller, node_packet(registered));
+        take(&mut controller, node_packet(feedback(&config, 4)));
+        // While the candidate believes the target, node 4 shares a machine
+        // with a member it reports ([`Controller::member_hosts`]).
+        assert_eq!(controller.spare_nodes(), [NodeId(5)]);
+        // The candidate hears the leader of {1, 2, 3}: node 4 is a spare
+        // again.
+        take(&mut controller, node_packet(leader(&config, 2, [1, 2, 3])));
+        take(&mut controller, node_packet(feedback(&config, 1)));
         assert_eq!(controller.spare_nodes(), [NodeId(4), NodeId(5)]);
     }
 

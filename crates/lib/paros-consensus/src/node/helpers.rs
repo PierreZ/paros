@@ -12,18 +12,6 @@ impl ColocatedNode {
     /// Record `(ballot, command)` in the acceptor's log. The one path the
     /// wiring takes to [`crate::acceptor::Acceptor::record_accepted`] (which
     /// tallies an in-place repair of a faulty entry itself).
-    /// Write the durable vote mark at this node's first vote that counts
-    /// (#1718 (a spare stays a spare)): a caller tells a node that some leader
-    /// used apart from a spare that only a campaign that lost named. Only a
-    /// deployment with matchmakers writes it; it rides the batch of the vote.
-    pub(super) fn mark_voted(&mut self) {
-        if !self.config.has_matchmakers() || self.voted {
-            return;
-        }
-        self.voted = true;
-        self.pending_writes.push(WriteOp::Voted);
-    }
-
     pub(super) fn record_accepted(&mut self, slot: Slot, ballot: Ballot, command: Command) {
         // Agreement on every write path (P2c): every ballot at or above the
         // choosing one proposes the chosen command, so a vote at a slot
@@ -53,6 +41,19 @@ impl ColocatedNode {
                 .is_some_and(|(b, _)| *b == ballot),
             "a record lands at its ballot"
         );
+    }
+
+    /// Write the durable vote mark with this node's first vote that counts
+    /// (#1718 (a spare stays a spare)). A journal controller reads the mark
+    /// to tell a node that a won configuration used from a spare that only a
+    /// campaign that lost named. Only a deployment with matchmakers writes
+    /// it; it rides the batch of the vote.
+    pub(super) fn mark_voted(&mut self) {
+        if !self.config.has_matchmakers() || self.voted {
+            return;
+        }
+        self.voted = true;
+        self.pending_writes.push(WriteOp::Voted);
     }
 
     /// Whether `node` is in the addressable pool — the wire-hygiene boundary

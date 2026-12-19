@@ -116,7 +116,7 @@ beside its match arm: a write above the limits (the handle refuses it
 first), a read not served (a lagging replica's trim-point jump that
 races a read inside one read window), a move onto a node that a
 matchmaker holds retired (a restarted controller or the settle tail
-offers a node that left and forgot it, before the retirement shows), a
+offers a node that left and never voted, before the retirement shows), a
 move refused because the round counter ran out (the judge of the inputs
 is red on it), and the controller holds of rules 11 and 13 (one pool for
 every node, and only majorities).
@@ -297,7 +297,7 @@ every node, and only majorities).
 | mark | `journal-sim: the journal healed after a wipe` | the controller heals a wiped member onto a spare |
 | mark | `journal-sim: no fresh spare is left after a wipe` | a wiped seed uses its last spare, and the journal still serves |
 | mark | `journal-sim: every node that left retired` | every node that left retires |
-| mark | `journal-sim: a node that forgot it left is booked again` | a node that left and forgot it is a spare again (#1711) |
+| mark | `journal-sim: a node that left and never voted is booked again` | a node that left and never voted is a spare again (#1711, #1718) |
 | mark | `paros-journal: a node refuses a blank storage` | a wiped node never runs under its id |
 | count | `wiped` | moonpool wipes the disk of a node |
 | mark | `journal-sim: the operator names no lost matchmaker` | the operator gives up a handover whose target names a lost matchmaker |

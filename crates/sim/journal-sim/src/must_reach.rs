@@ -593,8 +593,8 @@ pub const MUST_REACH: &[Must] = &[
         "every node that left retires",
     ),
     mark(
-        "journal-sim: a node that forgot it left is booked again",
-        "a node that left and forgot it is a spare again (#1711)",
+        "journal-sim: a node that left and never voted is booked again",
+        "a node that left and never voted is a spare again (#1711, #1718)",
     ),
     mark(
         "paros-journal: a node refuses a blank storage",

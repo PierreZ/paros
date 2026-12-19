@@ -103,7 +103,7 @@ use moonpool_sim::{
 };
 
 use crate::edges::{Edge, Edges};
-use crate::event::{CallId, ClientId, Event, Registry, Stamped};
+use crate::event::{AcceptorId, CallId, ClientId, Event, Registry, Stamped};
 use crate::inputs;
 use crate::judge;
 use crate::judge::settle::Settle;
@@ -1813,13 +1813,15 @@ fn settled_marks(ctx: &SimContext, system: &dyn System, events: &[Stamped], judg
 /// judge of the quiet tail ([`Settle`]) reads the event stream at each poll
 /// and says what is still open. The tail only waits; the judge decides.
 ///
-/// One thing the tail does: a node that left and forgot it (it restarted,
-/// and each configuration that named it was collected) is a spare again, as
-/// a fresh machine is (#1711). A spare is settled only if the
-/// journal can use it, so the tail books it: once no move and no handover
-/// runs, it moves the journal onto the configuration in force with its
-/// lowest member replaced by that node. The replaced member then left, and
-/// must retire in turn. A matchmaker that holds the node retired refuses
+/// One thing the tail does: a node that left and never voted is a spare
+/// again, as a fresh machine is (#1711, #1718 (a spare stays a spare)): a
+/// journal controller that restarts offers it. A spare is settled only if
+/// the journal can use it, so the tail books it: once no move and no
+/// handover runs, it moves the journal onto the configuration in force with
+/// its lowest member that voted (else its lowest member) replaced by that
+/// node. The replaced member then left, and must retire in turn; a member
+/// that voted is no spare again, so two nodes that never voted do not take
+/// turns. A matchmaker that holds the node retired refuses
 /// the move (`retired member`): the node is no spare, and it settles only
 /// by its retirement (the controller reads the retired nodes from the
 /// matchmakers and finishes it, rule 6).
@@ -1881,12 +1883,15 @@ async fn settle(
                 moving: false,
                 ..
             } = answer
-                && let Some(&lowest) = members.first()
+                && let Some(&replaced) = members
+                    .iter()
+                    .find(|id| judge.voted(AcceptorId(u64::from(id.0))))
+                    .or(members.first())
             {
                 let mut chosen: Vec<TaskId> = members
                     .iter()
                     .copied()
-                    .filter(|id| *id != lowest)
+                    .filter(|id| *id != replaced)
                     .chain([spare])
                     .collect();
                 chosen.sort();
@@ -1909,7 +1914,7 @@ async fn settle(
                 if matches!(answer, ChangeAnswer::Started(_)) {
                     assert_sometimes!(
                         true,
-                        "journal-sim: a node that forgot it left is booked again"
+                        "journal-sim: a node that left and never voted is booked again"
                     );
                 }
                 registry.record(now_ms(ctx), Event::Change { change, answer });
