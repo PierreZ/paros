@@ -965,6 +965,43 @@ fn a_controller_with_an_old_view_never_replaces_the_shard_of_a_later_set() {
     world.assert_shards_settled(&chosen);
 }
 
+/// A controller that restarts with a view of only the old members runs a
+/// handover of the replaced set again and books its target, then goes
+/// down. The controller that runs ends that booking once the set in force
+/// is whole: a handover of a replaced set chooses no new set.
+#[test]
+fn a_booking_of_a_replaced_set_by_a_controller_that_went_down_ends() {
+    let config = journal();
+    let mut world = World::recorded(&config);
+    world.boot(100, 1);
+    world.run(100, &first_set(), [2, 3, 4]);
+    world.settle(0);
+    let chosen = world.chosen();
+    world.assert_shards_settled(&chosen);
+    world.boot(101, 1_000);
+    let stale = world.controllers.get_mut(&NodeId(101)).expect("it runs");
+    for member in [0, 1] {
+        let feedback = world.matchmakers[&MatchmakerId(member)].feedback();
+        done(stale.take(Packet::Feedback {
+            ask: 0,
+            feedback: Feedback::Matchmaker(feedback),
+        }));
+    }
+    world.run(101, &first_set(), [0, 1, 3]);
+    let booked = |world: &World| {
+        let ledger = world.ledger.as_ref().expect("the test records its shards");
+        ledger
+            .borrow()
+            .owner_bookings()
+            .iter()
+            .any(|name| name.contains("controller-101"))
+    };
+    assert!(booked(&world), "the restarted controller books its target");
+    world.stop(101);
+    world.settle(0);
+    world.assert_shards_settled(&chosen);
+}
+
 /// Five matchmakers in the first set and three spares.
 fn journal_of_five() -> JournalConfig {
     let nodes = [1, 2, 3].map(|n| (NodeId(n), Address(format!("node-{n}"))));
