@@ -22,10 +22,14 @@
 //! - a write lands below the end of a write that was acknowledged before it
 //!   was sent: the real-time order of a linearizable journal;
 //! - a write is answered `Duplicate` or `Truncated`: a many-writer journal
-//!   judges no retry and no position.
+//!   judges no retry and no position;
+//! - a client of the client table sends a request while an earlier request
+//!   of it waits for its reply ([`Event::Sent`]): one request in flight for
+//!   each client. This rule holds in every writer mode.
 //!
 //! A write answered `Unknown` may land once, or never. The judge reads
-//! nothing before [`Event::Writers`] names many writers: the hash chain
+//! nothing but the requests in flight before [`Event::Writers`] names many
+//! writers: the hash chain
 //! ([`crate::judge::chain`]) judges a journal with one writer.
 
 use std::collections::BTreeMap;
@@ -59,11 +63,16 @@ pub struct Writers {
     /// For each write, the highest end of a write acknowledged before its
     /// first send, and the event of that answer.
     floor: BTreeMap<CallId, (u64, u64)>,
+    /// The requests of the client table in flight ([`Flight`]).
+    flight: Flight,
     verdict: Option<Verdict>,
 }
 
 impl Writers {
     fn judge(&mut self, event: &Stamped) -> Option<Verdict> {
+        if let Some(verdict) = self.flight.judge(event) {
+            return Some(verdict);
+        }
         if let Event::Writers(mode) = &event.event {
             self.many = *mode == Mode::Many;
             return None;
@@ -267,6 +276,71 @@ fn shown(start: u64, blocks: &[Block]) -> impl Iterator<Item = (u64, Block)> + '
     (0u64..)
         .zip(blocks.iter().copied())
         .map(move |(offset, block)| (start.saturating_add(offset), block))
+}
+
+/// A client and an id of the client table: of a handle, or on the wire.
+type Key = (u64, u64);
+
+/// The requests in flight for each client of the table, as the network of
+/// the handle records them ([`Event::Sent`], [`Event::Replied`]). A request
+/// of the handle is in flight from its first copy until a reply reaches
+/// the handle, or until its pseudonym sends its next id (the handle gave
+/// it up). Two requests of one client of the table in flight at once break
+/// a writer rule: when the later one runs first, the table drops the
+/// earlier one as stale, and nobody answers it (`specs/tla/many-writers/`,
+/// control `live_pipeline`).
+#[derive(Debug, Default)]
+struct Flight {
+    /// The request of the handle for each request on the wire.
+    wired: BTreeMap<Key, Key>,
+    /// Each request of the handle in flight, with its request on the wire
+    /// and the event of its first copy.
+    open: BTreeMap<Key, (Key, u64)>,
+}
+
+impl Flight {
+    fn judge(&mut self, event: &Stamped) -> Option<Verdict> {
+        match event.event {
+            Event::Sent { handle, wire } => self.sent(event.seq, handle, wire),
+            Event::Replied { wire } => {
+                if let Some(handle) = self.wired.get(&wire) {
+                    self.open.remove(handle);
+                }
+                None
+            }
+            _ => None,
+        }
+    }
+
+    fn sent(&mut self, at: u64, handle: Key, wire: Key) -> Option<Verdict> {
+        self.wired.insert(wire, handle);
+        // The pseudonym speaks again: its earlier requests ended.
+        let ended: Vec<Key> = self
+            .open
+            .range((handle.0, 0)..handle)
+            .map(|(key, _)| *key)
+            .collect();
+        for key in ended {
+            self.open.remove(&key);
+        }
+        let other = self
+            .open
+            .iter()
+            .find(|(key, ((client, _), _))| **key != handle && *client == wire.0)
+            .map(|(key, (on_wire, by))| (*key, *on_wire, *by));
+        self.open.entry(handle).or_insert((wire, at)).0 = wire;
+        other.map(|(key, on_wire, by)| {
+            red(
+                at,
+                format!(
+                    "client {:#x} of the table sends request {} while its request {} \
+                     (event {by}, request {} of pseudonym {:#x}) waits for its reply: one \
+                     request in flight for each client",
+                    wire.0, wire.1, on_wire.1, key.1, key.0
+                ),
+            )
+        })
+    }
 }
 
 impl Judge for Writers {

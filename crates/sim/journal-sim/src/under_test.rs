@@ -1385,7 +1385,7 @@ impl System for ParosJournal {
             .map(matchmaker_task)
             .collect();
         let hosts = self.declared_hosts(&config);
-        let network = writers::Writers::new(network, self.writer_break, number);
+        let network = writers::Writers::new(network, self.writer_break, number, ctx);
         let (handle, receiver) = Handle::new(
             config,
             address,

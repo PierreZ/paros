@@ -32,9 +32,11 @@ rule.
 - **writers**: on a journal with many writers, each write lands once and
   whole, at the position that its answer names, and after every write that
   was acknowledged before it was sent; a refused write never shows; no
-  answer is `Duplicate` or `Truncated`. In the quiet tail, three writers
-  write at once, and each write must be answered: a client of the table
-  with two requests in flight loses one (`specs/tla/many-writers/`).
+  answer is `Duplicate` or `Truncated`. In every writer mode, a client of
+  the table never has two requests in flight: the table would drop one,
+  and nobody would answer it (`specs/tla/many-writers/`). In the quiet
+  tail, three writers write at once, and each one must see its writes
+  acknowledged, with a new write after each unknown one.
 - **settle**, the judge of the quiet tail: after the faults stop, the
   journal converges to one stable state. Each move, retirement, handover of
   the matchmakers and heal of a wiped node that started ends; one live node
@@ -277,7 +279,7 @@ every node, and only majorities).
 | mark | `journal-sim: the operator names no lost node` | the operator gives up a move that would name a lost node |
 | mark | `journal-sim: a wipe is seen during a move` | the fault engine wipes a node while the journal declares a move |
 | mark | `journal-sim: a call is sent again` | a client sends a call again |
-| mark | `journal-sim: every writer of the quiet tail is answered` | many writers write at once after the faults stop, and each one is answered |
+| mark | `journal-sim: every writer of the quiet tail is answered` | many writers write at once after the faults stop, and each one sees its writes acknowledged |
 | mark | `journal-sim: the journal healed after a wipe` | the controller heals a wiped member onto a spare |
 | mark | `journal-sim: no fresh spare is left after a wipe` | a wiped seed uses its last spare, and the journal still serves |
 | mark | `journal-sim: every node that left retired` | every node that left retires |

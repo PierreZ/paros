@@ -74,7 +74,7 @@ journal plan: <https://claude.ai/artifact/MwHhXTvf22h5sRTFfnHhZS>, tab
   eight, `under_test/writers.rs`) writes blocks that link to nothing under
   the unset uuid with no position, never sends a write again after
   `Unknown`, and ends its quiet tail with three writers that write at once,
-  each answered (`writers_answered`). With one writer, the writers write one hash chain
+  each until its writes are acknowledged (`writers_answered`). With one writer, the writers write one hash chain
   (Pierre, 2026-12-11): `H = hash(H, b)`, `N + 1`, and an `AppendBlock`
   event with `N` and `H` for each acknowledged block. A block is padded
   to fill its record (`Block::pad`); the padding comes from the nonce, so
@@ -257,8 +257,9 @@ journal plan: <https://claude.ai/artifact/MwHhXTvf22h5sRTFfnHhZS>, tab
   change (`under_test::planted`: a move that never ends, a retirement that
   waits for its check for ever, a handover left half done) each turn red
   in the judge of the quiet tail. The two planted breaks of a writer rule
-  turn red: a re-send under a new id in the judge of the writers, two
-  requests in flight in the quiet tail. These campaigns run in the
+  turn red in the judge of the writers: a re-send under a new id where the
+  write lands twice, two requests in flight on the wire (the network of
+  the handle records each request, `under_test/writers.rs`). These campaigns run in the
   `journal-sim` job of CI, in the `campaigns` profile (release, with debug
   assertions and overflow checks on); the `test` job leaves them out.
 - `tests/must_reach.rs`: the list names real marks (each message is in a

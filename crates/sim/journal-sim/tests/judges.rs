@@ -3751,3 +3751,40 @@ fn a_write_of_many_writers_refused_with_a_block_is_red() {
     );
     h.assert_red("inputs", at, "takes every write with a block");
 }
+
+/// Pseudonyms 1 and 2 of a handle, each speaking as itself on the wire.
+fn sent(h: &mut History, handle: (u64, u64), wire: (u64, u64)) -> u64 {
+    h.push(Event::Sent { handle, wire })
+}
+
+#[test]
+fn requests_of_pseudonyms_in_turn_are_green() {
+    let mut h = History::default();
+    // Two pseudonyms at once, each one request in flight.
+    sent(&mut h, (1, 0), (1, 0));
+    sent(&mut h, (2, 0), (2, 0));
+    // A reply ends request 0 of pseudonym 1; its next id goes out.
+    h.push(Event::Replied { wire: (1, 0) });
+    sent(&mut h, (1, 1), (1, 1));
+    // Pseudonym 2 gave up its request: its next id ends it.
+    sent(&mut h, (2, 1), (2, 1));
+    h.assert_green();
+}
+
+#[test]
+fn two_requests_of_one_client_in_flight_are_red() {
+    let mut h = History::default();
+    // Two pseudonyms of the handle speak as one client on the wire.
+    sent(&mut h, (1, 0), (9, 1));
+    let at = sent(&mut h, (2, 0), (9, 2));
+    h.assert_red("writers", at, "one request in flight for each client");
+}
+
+#[test]
+fn a_client_speaks_again_once_its_reply_came() {
+    let mut h = History::default();
+    sent(&mut h, (1, 0), (9, 1));
+    h.push(Event::Replied { wire: (9, 1) });
+    sent(&mut h, (2, 0), (9, 2));
+    h.assert_green();
+}

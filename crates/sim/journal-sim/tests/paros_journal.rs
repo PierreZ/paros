@@ -482,8 +482,9 @@ fn a_write_sent_again_under_a_new_id_turns_red() {
 /// The planted break of two requests in flight: the handle's network
 /// speaks for all its pseudonyms as one client of the table, so the table
 /// drops a request that a later one overtook, and nobody answers it
-/// (`specs/tla/many-writers/`, control `live_pipeline`). A writer of the
-/// quiet tail gets no answer, and for no other reason.
+/// (`specs/tla/many-writers/`, control `live_pipeline`). The judge of the
+/// writers sees two requests of one client in flight, and every red seed
+/// names that rule.
 #[test]
 fn two_requests_in_flight_turn_red() {
     let report = Campaign::new(
@@ -492,10 +493,10 @@ fn two_requests_in_flight_turn_red() {
     )
     .seeds(WRITER_SEEDS)
     .run();
-    let rule = "every writer gets its answers once the faults stop";
+    let rule = "one request in flight for each client";
     assert!(
         report.red.iter().any(|red| red.cause.contains(rule)),
-        "no seed turned red on a writer with no answer: {:?}",
+        "no seed turned red on two requests of one client in flight: {:?}",
         report.red
     );
     for red in &report.red {

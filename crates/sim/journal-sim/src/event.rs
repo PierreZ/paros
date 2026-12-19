@@ -350,6 +350,23 @@ pub enum Event {
         /// The outcome that the result names, as text.
         outcome: String,
     },
+    /// A handle sends a request of the client table, and the request goes
+    /// on the wire under `wire`. The network of the handle records it at the
+    /// first copy under each wire client and id. The judge of the writers
+    /// reads it: one request in flight for each client of the table.
+    Sent {
+        /// The client and id of the request in the handle: a pseudonym and
+        /// its id.
+        handle: (u64, u64),
+        /// The client and id of the request on the wire.
+        wire: (u64, u64),
+    },
+    /// A reply to the request with client and id `wire` on the wire reached
+    /// the handle.
+    Replied {
+        /// The client and id of the request on the wire.
+        wire: (u64, u64),
+    },
     /// The next call or change falls into this input class
     /// ([`crate::inputs::CLASSES`]). No judge reads it: a campaign counts
     /// the classes, to show what the workload tried.
@@ -378,6 +395,8 @@ impl Event {
             Event::MatchmakerReport { .. } => Some("matchmaker report"),
             Event::SetChosen { .. } => Some("set chosen"),
             Event::Reply { .. } => Some("reply"),
+            Event::Sent { .. } => Some("request on the wire"),
+            Event::Replied { .. } => Some("reply on the wire"),
             Event::Call { .. }
             | Event::Answer { .. }
             | Event::AppendBlock { .. }

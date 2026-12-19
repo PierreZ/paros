@@ -74,8 +74,9 @@
 //! leader uuid and a write that names a position are the odd inputs there.
 //! A write that ends [`Answer::Unknown`] is never sent again: its first copy
 //! may still land, and the log does not deduplicate. In the quiet tail,
-//! after the write of the reader, three writers write at once and each must
-//! be answered ([`writers_answered`]).
+//! after the write of the reader, three writers write at once, and each must
+//! see its writes acknowledged before the end of the tail, with a new write
+//! after each unknown one ([`writers_answered`]).
 //!
 //! The clients run while the faults run ([`Workload::run`]). Then, in the
 //! quiet tail ([`Workload::check`]), the workload records [`Event::Quiet`],
@@ -1710,7 +1711,8 @@ impl Workload for JournalWorkload {
             {
                 Ok(()) => match reader.write_once(end).await {
                     Ok(()) if writers == Writers::Many => {
-                        writers_answered(ctx, &registry, connection.client.as_ref(), &calls).await
+                        writers_answered(ctx, &registry, connection.client.as_ref(), &calls, end)
+                            .await
                     }
                     written => written,
                 },
@@ -1904,17 +1906,20 @@ const TAIL_WRITERS: u32 = 3;
 const TAIL_WRITES: u32 = 2;
 
 /// The writers of a many-writer journal in the quiet tail, once the journal
-/// settled and took a write: [`TAIL_WRITERS`] writers write at once,
-/// [`TAIL_WRITES`] writes each, and each write must be acknowledged within
-/// one call. No writer waits once the faults stopped: a request that the
-/// client table drops as stale gets no answer, so a client with two
-/// requests in flight turns this red (`specs/tla/many-writers/`, check
-/// `Ends`, control `live_pipeline`).
+/// settled and took a write: [`TAIL_WRITERS`] writers write at once, and
+/// each one must see [`TAIL_WRITES`] of its writes acknowledged before
+/// `end`. A write that ends [`Answer::Unknown`] is not sent again (the log
+/// does not deduplicate): the writer sends a new write, as
+/// [`Client::write_once`] does. A request that the client table drops as
+/// stale gets no answer, so a client with two requests in flight keeps its
+/// writers unanswered (`specs/tla/many-writers/`, check `Ends`, control
+/// `live_pipeline`).
 async fn writers_answered(
     ctx: &SimContext,
     registry: &Registry,
     journal: &dyn JournalClient,
     calls: &AtomicU64,
+    end: u64,
 ) -> SimulationResult<()> {
     let writers = (0..TAIL_WRITERS).map(|k| async move {
         let mut writer = Client::new(
@@ -1926,7 +1931,16 @@ async fn writers_answered(
             Writers::Many,
         );
         writer.classify = false;
-        for _ in 0..TAIL_WRITES {
+        let mut written = 0;
+        while written < TAIL_WRITES {
+            if now_ms(ctx) > end {
+                return Err(SimulationError::InvalidState(format!(
+                    "liveness: writer {} of the quiet tail saw {written} of its {TAIL_WRITES} \
+                     writes acknowledged within {QUIET_FOR:?} after the journal settled: every \
+                     writer gets its answers once the faults stop",
+                    writer.id.0
+                )));
+            }
             let blocks = writer.blocks(0, Digest::EMPTY, 1, writer.limits.pad());
             let op = Operation::Write {
                 leader: LeaderUuid(0),
@@ -1934,15 +1948,20 @@ async fn writers_answered(
                 blocks,
             };
             let call = writer.new_call();
-            let answer = writer.send(call, &op, false).await;
-            if !matches!(answer, Answer::Written { .. }) {
-                return Err(SimulationError::InvalidState(format!(
-                    "liveness: writer {} of the quiet tail got {} to call {} after the journal \
-                     settled: every writer gets its answers once the faults stop",
-                    writer.id.0,
-                    answer.kind(),
-                    call.0
-                )));
+            match writer.send(call, &op, false).await {
+                Answer::Written { .. } => written += 1,
+                Answer::Unknown => {
+                    let _ = ctx.time().sleep(Duration::from_millis(500)).await;
+                }
+                answer => {
+                    return Err(SimulationError::InvalidState(format!(
+                        "writer {} of the quiet tail got {} to call {}: a write of a \
+                         many-writer journal is acknowledged or unknown",
+                        writer.id.0,
+                        answer.kind(),
+                        call.0
+                    )));
+                }
             }
         }
         assert_sometimes!(

@@ -16,21 +16,25 @@
 //!   one client of the table, with ids in the order of their first copy: two
 //!   requests at once are then two requests of one client in flight. When
 //!   the later one runs first, the table drops the earlier one as stale
-//!   and nobody answers it: a writer of the quiet tail gets no answer.
+//!   and nobody answers it. The judge of the writers sees the two requests
+//!   in flight on the wire.
 //!
 //! The wrapper maps the answers back to the request that the handle sent,
-//! so the handle does not know.
+//! so the handle does not know. With a break or without, it records each
+//! request on the wire and each reply ([`Event::Sent`],
+//! [`Event::Replied`]).
 
 use std::collections::BTreeMap;
 use std::io;
 use std::sync::{Mutex, PoisonError};
 
-use moonpool_sim::{RandomProvider, SimContext};
+use moonpool_sim::{RandomProvider, SimContext, SimTimeProvider, TimeProvider};
 use paros_consensus::journal::{ClientId, Request, RequestId};
 use paros_journal::config::Address;
 use paros_journal::ports::Network;
 use paros_journal::wire::Packet;
 
+use crate::event::{Event, Registry};
 use crate::operation::Writers as Mode;
 
 /// The share of the seeds that run a many-writer journal.
@@ -91,6 +95,9 @@ pub struct Writers<N> {
     /// are its own, so the handle of the quiet tail starts fresh.
     pub connection: u64,
     ids: Mutex<Ids>,
+    /// Where the wrapper records each request on the wire, and each reply.
+    registry: Registry,
+    time: SimTimeProvider,
 }
 
 /// The high bits of the clients that a break makes up: a handle draws its
@@ -100,40 +107,51 @@ const MADE_UP: u64 = 0xb0ba << 48;
 impl<N> Writers<N> {
     /// The network `inner` of a handle of connection `connection`, with the
     /// break `planted`.
-    pub fn new(inner: N, planted: Option<WriterBreak>, connection: u64) -> Self {
+    pub fn new(inner: N, planted: Option<WriterBreak>, connection: u64, ctx: &SimContext) -> Self {
         Self {
             inner,
             planted,
             connection,
             ids: Mutex::new(Ids::default()),
+            registry: Registry::of(ctx.state()),
+            time: ctx.time().clone(),
         }
     }
 
-    /// The request that goes on the wire for `request` of the handle.
+    fn record(&self, event: Event) {
+        let now = u64::try_from(self.time.now().as_millis()).unwrap_or(u64::MAX);
+        self.registry.record(now, event);
+    }
+
+    /// The request that goes on the wire for `request` of the handle. The
+    /// first copy under each wire client and id is recorded
+    /// ([`Event::Sent`]).
     fn out(&self, mut request: Request) -> Request {
-        let Some(planted) = self.planted else {
-            return request;
-        };
         let mut ids = self.ids.lock().unwrap_or_else(PoisonError::into_inner);
         let key = (request.client, request.id);
         let made_up = |next: u64| ClientId(MADE_UP | (self.connection << 32) | next);
-        let wire = match (planted, ids.wire.get(&key).copied()) {
+        let wire = match (self.planted, ids.wire.get(&key).copied()) {
+            (None, _) | (Some(WriterBreak::ResendNewId), None) => key,
             // A copy after the first: a new client of the table.
-            (WriterBreak::ResendNewId, Some(_)) => {
+            (Some(WriterBreak::ResendNewId), Some(_)) => {
                 ids.next += 1;
                 (made_up(ids.next), RequestId(0))
             }
-            (WriterBreak::ResendNewId, None) => key,
-            (WriterBreak::Pipeline, Some(wire)) => wire,
+            (Some(WriterBreak::Pipeline), Some(wire)) => wire,
             // One client for the whole handle, ids in the order of the
             // first copies.
-            (WriterBreak::Pipeline, None) => {
+            (Some(WriterBreak::Pipeline), None) => {
                 ids.next += 1;
                 (made_up(0), RequestId(ids.next))
             }
         };
         ids.wire.entry(key).or_insert(wire);
-        ids.back.insert(wire, key);
+        if ids.back.insert(wire, key).is_none() {
+            self.record(Event::Sent {
+                handle: (key.0.0, key.1.0),
+                wire: (wire.0.0, wire.1.0),
+            });
+        }
         (request.client, request.id) = wire;
         request
     }
@@ -166,7 +184,12 @@ impl<N: Network> Network for Writers<N> {
     async fn receive(&self) -> io::Result<Packet> {
         let mut packet = self.inner.receive().await?;
         match &mut packet {
-            Packet::Reply(reply) => self.back(&mut reply.client, &mut reply.id),
+            Packet::Reply(reply) => {
+                self.record(Event::Replied {
+                    wire: (reply.client.0, reply.id.0),
+                });
+                self.back(&mut reply.client, &mut reply.id);
+            }
             Packet::NotLeader { requests, .. } => {
                 for request in requests {
                     self.back(&mut request.client, &mut request.id);
