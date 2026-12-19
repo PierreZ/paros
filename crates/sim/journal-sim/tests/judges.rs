@@ -3869,3 +3869,23 @@ fn a_write_with_no_answer_across_a_change_of_leader_is_green() {
     h.answer(WRITER, call, fifth_write(), Answer::Unknown);
     assert_eq!(h.verdict("answered"), Verdict::Green);
 }
+
+#[test]
+fn a_write_sent_again_while_the_journal_is_settled_with_no_answer_is_red() {
+    // The write was first sent before the journal settled and ended
+    // unknown; the workload sends it again once the journal is settled.
+    let mut call = None;
+    let mut h = quiet(&Journal::new(), &Journal::new(), |h| {
+        let sent = h.send(WRITER, fifth_write());
+        h.answer(WRITER, sent, fifth_write(), Answer::Unknown);
+        call = Some(sent);
+    });
+    let call = call.expect("the write was sent");
+    h.push(Event::Call {
+        client: WRITER,
+        call,
+        op: fifth_write(),
+    });
+    let at = h.answer(WRITER, call, fifth_write(), Answer::Unknown);
+    h.assert_red("answered", at, "got no answer within the call timeout");
+}

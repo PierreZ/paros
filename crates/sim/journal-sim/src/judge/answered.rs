@@ -5,7 +5,8 @@
 //! ([`Settle`]). From the first poll that finds it settled, and while it
 //! stays settled in that leadership, nothing stops a write: a handle sends
 //! it to a batcher or a node, a batcher that does not know the leader asks
-//! every node, and the leader answers. A write first sent in that time that
+//! every node, and the leader answers. A send of a write in that time (its
+//! first send, or a send again of a write that ended `Unknown` before) that
 //! ends [`Answer::Unknown`] (no answer within the call timeout of its
 //! handle) is red: the journal was steady and still did not answer.
 //!
@@ -27,11 +28,9 @@ use crate::operation::{Answer, Operation};
 pub struct Answered {
     /// The judge of the quiet tail, for when the journal is steady.
     settle: Settle,
-    /// The writes first sent while the journal stays settled in its
-    /// leadership now, with no answer yet.
+    /// The writes sent while the journal stays settled in its leadership
+    /// now, with no answer to that send yet.
     waiting: BTreeSet<CallId>,
-    /// Every call sent so far: a judge takes the first send of a call.
-    seen: BTreeSet<CallId>,
     verdict: Option<Verdict>,
 }
 
@@ -49,10 +48,14 @@ impl Judge for Answered {
             self.waiting.clear();
         }
         match &event.event {
-            Event::Call { call, op, .. } if self.seen.insert(*call) => {
-                if matches!(op, Operation::Write { .. }) && self.settle.settled_now() {
-                    self.waiting.insert(*call);
-                }
+            // Each send of a call gets its own answer, in order: a write
+            // sent again is judged at that send.
+            Event::Call {
+                call,
+                op: Operation::Write { .. },
+                ..
+            } if self.settle.settled_now() => {
+                self.waiting.insert(*call);
             }
             Event::Answer { call, answer, .. } if self.waiting.remove(call) => {
                 if matches!(answer, Answer::Unknown) {

@@ -13,10 +13,10 @@
 //! its request again. A copy of a request that this batcher already sent
 //! goes to every node of the journal at once, as frankenpaxos's batcher
 //! asks every leader who leads: the node that leads takes it, and the
-//! batcher follows the first hint that a refusal of that copy names. So a
-//! batcher finds the leader in one round trip, whatever number of nodes
-//! are down, and it never leaves a slow leader that every other node still
-//! names.
+//! batcher follows the first hint that a refusal of that copy names. So the
+//! copy reaches the leader in one round trip, whatever number of nodes are
+//! down, the batcher learns the leader from the first live node that knows
+//! it, and it never leaves a slow leader that every other node still names.
 //!
 //! The network may repeat a packet or bring it late, so the batcher keeps
 //! where each request is. A copy of a request that it holds, or sent less
@@ -104,8 +104,8 @@ struct Lane<'a> {
     /// Each request that the batcher holds, or sent within the last call
     /// timeout.
     requests: BTreeMap<(ClientId, RequestId), Place>,
-    /// Whether the batcher sent a copy to every node since it last followed
-    /// a hint: it follows the first hint of a refusal of such a copy.
+    /// Whether the batcher sent a copy to every node since its belief last
+    /// moved: it follows the first hint of a refusal of such a copy.
     asking: bool,
 }
 
@@ -312,6 +312,7 @@ impl<'a> Lane<'a> {
             }
             _ => self.leader = after(&self.nodes, self.leader),
         }
+        self.asking = false;
     }
 
     /// The beat: flush the lane, and send the held batches again to the
