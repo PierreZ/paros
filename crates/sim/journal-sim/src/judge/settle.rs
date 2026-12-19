@@ -205,6 +205,14 @@ impl Settle {
         self.polled.map(|polled| polled.saturating_sub(*from))
     }
 
+    /// Is the journal settled in one leadership now: the last poll after
+    /// the faults stopped found it settled, and no report changed that
+    /// leadership since?
+    #[must_use]
+    pub fn settled_now(&self) -> bool {
+        self.steady.is_some()
+    }
+
     /// Did the journal stay settled in one leadership for
     /// [`STEADY_WINDOWS`] windows of beats? Never with no window
     /// ([`Event::Pace`]).

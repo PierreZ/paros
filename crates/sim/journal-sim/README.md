@@ -2,7 +2,7 @@
 
 The simulation of one paros journal under moonpool-sim: clients make the
 four calls, an operator and journal controllers change the nodes and the
-matchmakers, faults stay on while they run, and eight judges read one event
+matchmakers, faults stay on while they run, and nine judges read one event
 stream. A seed in three of eight runs a journal with many writers. `AGENTS.md` is the map of the code.
 
 ## The judges
@@ -53,6 +53,10 @@ rule.
   successor (L26, closed): item M3 of `paros-controller` tells each party
   that missed the publication, a member of either set or a node, and item
   M2 replaces a member of the set in force that lost its store.
+- **answered**: once the quiet tail finds the journal settled in one
+  leadership, every write sent while it stays in that leadership is
+  answered within the call timeout of its handle. A write that ends
+  `Unknown` then is red (#1844 (batcher walks through dead nodes)).
 
 The fault levels stay inside what the journal can heal (Pierre,
 2026-12-12: no excuses, and the system always converges), but at the edge
@@ -148,7 +152,8 @@ every node, and only majorities).
 | mark | `paros-journal: a node gives a batch back` | a node that does not lead gives a batch back to its sender, with a hint |
 | mark | `paros-journal: a batcher sends a batch` | a batcher sends a lane to the node it believes leads (§4.1) |
 | mark | `paros-journal: a batcher moves to the hinted leader` | a batcher follows the hint of a node that does not lead |
-| mark | `paros-journal: a batcher moves on after a client re-sent` | a batcher leaves a silent leader once a client sends a request again |
+| mark | `paros-journal: a batcher asks every node on a client resend` | a batcher sends a copy that a client sent again to every node (D9) |
+| mark | `paros-journal: a batcher follows the first hint it asked for` | a batcher follows the first hint of a refusal of a copy sent to every node |
 | mark | `paros-journal: a batcher drops a repeated copy` | a batcher sends a repeated copy of a request no second time |
 | mark | `paros-journal: a batcher ignores a stale refusal` | a batcher holds no batch again for a repeated or late refusal |
 | mark | `paros-journal: a client ignores a stale refusal` | a client follows only the refusal of the node it sent its last copy to |

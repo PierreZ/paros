@@ -3822,3 +3822,50 @@ fn a_reply_to_the_first_copy_ends_a_request_sent_under_two_wire_ids() {
     sent(&mut h, (2, 0), (7, 1));
     h.assert_green();
 }
+
+/// A write of the block after the last block of [`quiet`], at its end.
+fn fifth_write() -> Operation {
+    let [_, _, b3] = chain();
+    let b5 = Block {
+        n: 5,
+        prev: fourth(b3).digest(),
+        nonce: 5,
+        pad: 0,
+    };
+    Operation::Write {
+        leader: L1,
+        seq: Seq(4),
+        blocks: vec![b5],
+    }
+}
+
+#[test]
+fn a_write_with_no_answer_while_the_journal_is_settled_is_red() {
+    let mut h = settled_with(&Journal::new());
+    let at = h.call(WRITER, fifth_write(), Answer::Unknown);
+    h.assert_red("answered", at, "got no answer within the call timeout");
+}
+
+#[test]
+fn a_write_with_no_answer_before_the_journal_settled_is_green() {
+    // The write is sent after the faults stopped, before a poll finds the
+    // journal settled: a change of leader may still cost a timeout.
+    let h = quiet(&Journal::new(), &Journal::new(), |h| {
+        h.call(WRITER, fifth_write(), Answer::Unknown);
+    });
+    assert_eq!(h.verdict("answered"), Verdict::Green);
+}
+
+#[test]
+fn a_write_with_no_answer_across_a_change_of_leader_is_green() {
+    let mut h = settled_with(&Journal::new());
+    let call = h.send(WRITER, fifth_write());
+    // Node 2 leads now, on the same configuration: the leadership that the
+    // write was sent under ended before its answer.
+    Journal::new()
+        .node(1, follows(&[1, 2, 3]))
+        .node(2, leads(&[1, 2, 3]))
+        .report(&mut h);
+    h.answer(WRITER, call, fifth_write(), Answer::Unknown);
+    assert_eq!(h.verdict("answered"), Verdict::Green);
+}

@@ -100,13 +100,16 @@ paros for a change of members, a disk fault or a compaction is paper-silent.
   `replica-watermark/` checks the floor point with `Keep = f + 1`.
 - **D9. A batcher follows a hint to the leader.** SRSM §4.1 is silent on a change of leader;
   frankenpaxos's batcher asks the leaders who leads when a batch comes back. paros: a batcher of
-  paros-journal follows the hint of the node that gave the batch back, and moves to the next
-  node when a client sends again a request that the batcher sent to the node it believes leads
-  (`paros-journal/src/task/batcher.rs`). Why: a hint costs no round trip, and a down leader
-  gives no hint. A batch can then land twice; the client table runs each request once, and
-  answers a copy of the client's last request with the outcome of its first run. Check:
-  `specs/tla/batcher/` (`batch` passes; the control `table_none`, with no client table, fails),
-  and the judge `once` of journal-sim.
+  paros-journal follows the hint of the node that gave the batch back. When a client sends again
+  a request that the batcher already sent, the batcher sends that copy to every node of the
+  journal: the node that leads takes it, and the batcher follows the first hint that a refusal of
+  the copy names (`paros-journal/src/task/batcher.rs`). This is frankenpaxos's question to every
+  leader, asked with the copy itself. Why: a hint costs no round trip, a down leader gives no hint,
+  and one copy to every node finds the leader whatever number of nodes are down. A batch can then
+  land twice; the client table runs each request once, and answers a copy of the client's last
+  request with the outcome of its first run. Check: `specs/tla/batcher/` (`batch` passes; the
+  control `table_none`, with no client table, fails), the judge `once` of journal-sim, and its
+  judge `settle`: once the journal is steady, every write is answered within one call timeout.
 - **D10. Some rounds run on the leader.** SRSM §3.1 sends every `Phase2a` through a proxy
   leader. paros runs a round colocated on the leader, whatever proxy the driver named, in two
   cases (`ColocatedNode::proxy_for`):
