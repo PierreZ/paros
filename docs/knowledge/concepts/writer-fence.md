@@ -148,9 +148,19 @@ sequenceDiagram
 - **The mode is fixed when the journal is created** (`WriterMode` in
   `paros-consensus/src/journal/state.rs`): it is configuration, recorded in the store's format
   marker, and nothing in the log changes it. A `SetLeader` on a multi-writer journal is
-  `Outcome::WrongMode`. No model in `specs/tla/` checks the multi-writer rules today: the
-  model [`specs/tla/multi-writer/` at 1c225fd](https://github.com/PierreZ/paros/tree/1c225fd1f3b5ac57846a92bba8f8a375225fb071/specs/tla/multi-writer)
-  checked a mode switch that the code no longer has.
+  `Outcome::WrongMode`.
+- **Many writers are checked** by `specs/tla/many-writers/` and the `many-writers` flavor of
+  `consensus-sim`. A multi-writer write has no expected position, so the log does not
+  deduplicate it: only the client table does. The model checks, through every outcome that
+  Paxos allows for a request (chosen once, chosen at two slots, lost), that each write lands
+  once (`OnceInJournal`), that an answer names the position of the writer's own record
+  (`AnswerTrue`), that a truncate cuts no record its caller did not see (`TrimSeen`), and that
+  every writer gets every answer (`Ends`). Its controls: no client table, a re-send under a new
+  request id, a sealed state without the table, and two requests in flight (a stale request
+  gets no reply, so the writer waits for good). The walk's three writers keep one request in
+  flight and send it again, with the same id, to any leader; its oracles are
+  `ONCE_IN_JOURNAL` (control `Mutant::ResendNewId`) and `WRITER_ANSWERED` (control
+  `Mutant::Pipeline`).
 
 ## 10. Pitfalls
 
@@ -160,6 +170,10 @@ sequenceDiagram
   made the leader uuid the one fence ([`02-data-plane.md` §2 at 7c5f3ab](https://github.com/PierreZ/paros/blob/7c5f3ab/docs/architecture/02-data-plane.md)).
 - **An unfenced truncate.** Anyone holding the tenant could truncate to a position that was not
   the leader's checkpoint (#228 (fenced Truncate)).
+- **A multi-writer re-send under a new request id.** A single writer may retry a write under a
+  new id, because its log answers the copy as a `Duplicate`. A multi-writer journal has no such
+  answer: the copy runs again and the write lands twice. A multi-writer client re-sends under the
+  same id (`specs/tla/many-writers/`, control `retry_new`).
 - **A batcher that merges fenced writes.** A re-send is an ack only if identical, so a batcher
   that re-merged a fenced write would make the journal refuse a write it holds. Fenced writes merge
   only in the client's `Pipeline` (#709 (merge fenced writes), [batchers](batchers.md)).

@@ -2,6 +2,7 @@
 //! the driver for a control run.
 
 use paros_consensus::Limits;
+use paros_consensus::journal::WriterMode;
 use paros_consensus::membership::QuorumSystem;
 
 use super::{Action, reach};
@@ -58,6 +59,9 @@ pub struct Flavor {
     /// matchmaker boots inactive (its store has no format marker) and waits
     /// for a handover to bring it back.
     pub matchmaker_wipes: bool,
+    /// Who may write the journal: one leader, or many writers
+    /// (`cluster/writers.rs`).
+    pub writers: WriterMode,
     /// The page sizes of every party.
     /// [`Limits::DEFAULT`] runs each page at its ceiling;
     /// [`paged`](Flavor::paged) makes every page as small as it can be.
@@ -186,6 +190,7 @@ macro_rules! for_each_flavor {
             grid,
             proxies,
             compartments,
+            many_writers,
             compaction,
             compartments_compacting,
             disk_faults,
@@ -236,6 +241,7 @@ impl Flavor {
             matchmaker_spares: 0,
             late_matchmakers: 0,
             matchmaker_wipes: false,
+            writers: WriterMode::Single,
             limits: Limits::DEFAULT,
             mutant: None,
             controllers: false,
@@ -319,6 +325,36 @@ impl Flavor {
                 reach::REPLICA_LOST_UNSYNCED,
             ],
             ..Self::multi_paxos()
+        }
+    }
+
+    /// Many writers on a multi-writer journal (`WriterMode::Multi`,
+    /// `specs/tla/many-writers/`), over every compartment: three writers,
+    /// each with one request in flight, write and truncate at once, send a
+    /// request again to any leader at their move and at their timeout, and
+    /// send the calls of the other writer mode. The client table runs each
+    /// request once; every writer gets each answer once the faults stop
+    /// ([`WRITER_ANSWERED`](crate::cluster::WRITER_ANSWERED)).
+    #[must_use]
+    pub fn many_writers() -> Self {
+        Self {
+            name: "many-writers",
+            writers: WriterMode::Multi,
+            options: &[Action::Read],
+            reach: &[
+                reach::PROXY_COMMIT,
+                reach::REPLICA_REPLIED,
+                reach::TRUNCATE_MOVED,
+                reach::MULTI_TWO_WRITERS,
+                reach::MULTI_RESENT_ELSEWHERE,
+                reach::MULTI_ANSWERED_AFTER_RESEND,
+                reach::MULTI_COPY_ANSWERED,
+                reach::MULTI_CUT_OTHER,
+                reach::MULTI_WRONG_MODE,
+                reach::COMPACTED,
+                reach::LOST_UNSYNCED,
+            ],
+            ..Self::compartments()
         }
     }
 
@@ -930,4 +966,16 @@ pub enum Mutant {
     /// registration that a quorum of the frozen one held; the trace check
     /// refuses the bootstrap (`HandoverTrace.tla`).
     ShrinkBootstrap,
+    /// A writer of a multi-writer journal sends its request again under a
+    /// new request id, as a single writer may (its log answers a
+    /// `Duplicate`). The client table then runs the write twice. Caught by
+    /// [`ONCE_IN_JOURNAL`](crate::oracle::journal::ONCE_IN_JOURNAL)
+    /// (`specs/tla/many-writers/`, control `retry_new`).
+    ResendNewId,
+    /// A writer of a multi-writer journal starts a new request while it
+    /// waits on one: two in flight. A request below the last one that ran
+    /// comes stale and gets no reply. Caught by
+    /// [`WRITER_ANSWERED`](crate::cluster::WRITER_ANSWERED) through the
+    /// liveness judge (`specs/tla/many-writers/`, control `live_pipeline`).
+    Pipeline,
 }

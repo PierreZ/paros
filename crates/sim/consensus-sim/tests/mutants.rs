@@ -3,9 +3,9 @@
 //! campaign must fail with that oracle's message.
 
 use consensus_sim::campaign::try_campaign;
-use consensus_sim::cluster::{Cluster, Flavor, Mutant, REPLIER};
+use consensus_sim::cluster::{Cluster, Flavor, Mutant, REPLIER, WRITER_ANSWERED};
 use consensus_sim::oracle::healed::{HEALED, NO_FALSE_SILENCE};
-use consensus_sim::oracle::journal::JOURNAL_FOLD;
+use consensus_sim::oracle::journal::{JOURNAL_FOLD, ONCE_IN_JOURNAL};
 use consensus_sim::oracle::ledger::{
     COMMIT_BACKED, LEARNED_CHOSEN, ONE_PROPOSAL, ONE_VALUE, PERSIST_BEFORE_SEND, PREFIX_SHRINKS,
     REPLY_RAN,
@@ -145,6 +145,18 @@ fn no_recover_is_caught_by_the_liveness_judge() {
         Mutant::NoRecover,
         "the model did not converge",
     );
+}
+
+#[test]
+fn a_resend_under_a_new_id_is_caught_by_once_in_journal() {
+    caught(Flavor::many_writers(), Mutant::ResendNewId, ONCE_IN_JOURNAL);
+}
+
+/// A stale request gets no reply, so the writer that pipelines waits for
+/// good: the liveness judge names the writer that still waits.
+#[test]
+fn a_writer_with_two_requests_in_flight_is_caught_by_the_liveness_judge() {
+    caught(Flavor::many_writers(), Mutant::Pipeline, WRITER_ANSWERED);
 }
 
 #[test]

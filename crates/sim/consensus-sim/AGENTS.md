@@ -104,7 +104,9 @@ Test only: `publish = false`, never a dependency of another crate.
     ([`docs/journal/02-data-plane.md` at 1c225fd](https://github.com/PierreZ/paros/blob/1c225fd1f3b5ac57846a92bba8f8a375225fb071/docs/journal/02-data-plane.md) §J2.1-§J2.3, §J2.6) written again, folded over the
     commands the ledger knows chosen. `JOURNAL_FOLD`: every party folds each slot to the outcome
     these rules give (so every party folds it the same way). It never calls
-    `paros_consensus::journal::state`; it uses the core's types as data only.
+    `paros_consensus::journal::state`; it uses the core's types as data only. It has the
+    multi-writer rules too (`JournalSpec::new(WriterMode::Multi)`), and their oracle
+    `ONCE_IN_JOURNAL`: a multi-writer write lands once (control `Mutant::ResendNewId`).
   - `reads.rs` → `Reads`: `READ_SEES_WRITES`, a leaderless read sees every write that completed
     before it started.
   - `healed.rs` → goal 2 for the journal controller (#1564 (journal controller, version 1)):
@@ -181,6 +183,12 @@ Test only: `publish = false`, never a dependency of another crate.
     lacks is healed, so only a handover of the set to itself brings it in. Flavor `later-wipe`
     (`Steer::LaterWipe`) keeps the last spare from a crash at generation 0 and, on every beat
     of the chaos, wipes a wipeable member of a later set in force.
+  - `cluster/writers.rs` → the writers of a multi-writer journal (`specs/tla/many-writers/`):
+    three clients, each with one request in flight, that write and truncate at once, send
+    their request again with the same id to any leader (at their move and at their timeout on
+    the clock, in every phase), and send the calls of the other writer mode. Its oracle
+    `WRITER_ANSWERED`: once the faults stop, no writer waits (the liveness judge asks it
+    first; control `Mutant::Pipeline`, two requests in flight).
   - `cluster.rs` → a client retry inside `Action::Propose` (the same records at a position
     written before). The core heals a stalled log by a new round on its own clock (`tick`, the
     `Recover` of frankenpaxos); the tick marks `reach::RECOVER_ROUND` when a leader opened one,
@@ -245,7 +253,8 @@ Test only: `publish = false`, never a dependency of another crate.
   grid of `2 × 3` with every Phase 2 colocated (`grid`: a column with a node down holds its
   rounds until a new round of the leader gives them another column), proxy leaders on a majority
   (`proxies`), every compartment on a `2 × 2` grid (`compartments`: proxies, replicas, reads,
-  truncation), Multi-Paxos on five steered toward compactions (`compaction`,
+  truncation), many writers on a multi-writer journal over every compartment (`many_writers`,
+  `cluster/writers.rs`), Multi-Paxos on five steered toward compactions (`compaction`,
   `Steer::Compacting`: a client claims an unclaimed journal and often truncates, and the first
   leader that compacts steps down once), every compartment steered the same way
   (`compartments_compacting`), disk faults (on five and on three), matchmakers with
@@ -302,8 +311,8 @@ Test only: `publish = false`, never a dependency of another crate.
   control that the oracles pass. Single decree against `decree/`; every cluster flavor against
   `node/`, the implementation model of `ColocatedNode`: the proxy leaders against
   `node/ProxyLeaderTrace` (control: a proxy that keeps its rounds across a crash,
-  `Mutant::KeepProxyRounds`); the flavors `multi_paxos`, `grid`, `proxies`, `compartments` and `compaction` against
-  `node/MultiPaxosTrace`; the matchmakers and the `healing` flavor against `node/MatchmakerTrace`; the lagging reads
+  `Mutant::KeepProxyRounds`); the flavors `multi_paxos`, `grid`, `proxies`, `compartments`, `many_writers` and
+  `compaction` against `node/MultiPaxosTrace`; the matchmakers and the `healing` flavor against `node/MatchmakerTrace`; the lagging reads
   against `node/ReadsTrace` (controls: a read fence below the promise, a hidden watermark); the
   `compaction` flavor against `node/TruncationTrace` (control: a compaction past the fold);
   every compartment against `node/CompartmentsTrace` (control: a replica read with no quorum);
