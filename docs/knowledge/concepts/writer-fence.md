@@ -131,6 +131,18 @@ sequenceDiagram
 - The models [`specs/tla/multi-writer/` at 1c225fd](https://github.com/PierreZ/paros/tree/1c225fd1f3b5ac57846a92bba8f8a375225fb071/specs/tla/multi-writer) and [`specs/tla/journal-state/` at 1c225fd](https://github.com/PierreZ/paros/tree/1c225fd1f3b5ac57846a92bba8f8a375225fb071/specs/tla/journal-state), and the journal's pure
   fold (`paros-journal`) walked by `journal-sim`, were removed with the journal of design A on
   2026-11-24; they are at commit `1c225fd`.
+- **Many writers are checked** by `specs/tla/many-writers/` and the `many-writers` flavor of
+  `consensus-sim`. A multi-writer write has no expected position, so the log does not
+  deduplicate it: only the client table does. The model checks, through every outcome that
+  Paxos allows for a request (chosen once, chosen at two slots, lost), that each write lands
+  once (`OnceInJournal`), that an answer names the position of the writer's own record
+  (`AnswerTrue`), that a truncate cuts no record its caller did not see (`TrimSeen`), and that
+  every writer gets every answer (`Ends`). Its controls: no client table, a re-send under a new
+  request id, a sealed state without the table, a truncate that ignores what its caller saw, and two requests in flight (a stale request
+  gets no reply, so the writer waits for good). The walk's three writers keep one request in
+  flight and send it again, with the same id, to any leader; its oracles are
+  `ONCE_IN_JOURNAL` (control `Mutant::ResendNewId`) and `WRITER_ANSWERED` (control
+  `Mutant::Pipeline`).
 
 **Divergences from the sources:**
 
@@ -149,18 +161,6 @@ sequenceDiagram
   `paros-consensus/src/journal/state.rs`): it is configuration, recorded in the store's format
   marker, and nothing in the log changes it. A `SetLeader` on a multi-writer journal is
   `Outcome::WrongMode`.
-- **Many writers are checked** by `specs/tla/many-writers/` and the `many-writers` flavor of
-  `consensus-sim`. A multi-writer write has no expected position, so the log does not
-  deduplicate it: only the client table does. The model checks, through every outcome that
-  Paxos allows for a request (chosen once, chosen at two slots, lost), that each write lands
-  once (`OnceInJournal`), that an answer names the position of the writer's own record
-  (`AnswerTrue`), that a truncate cuts no record its caller did not see (`TrimSeen`), and that
-  every writer gets every answer (`Ends`). Its controls: no client table, a re-send under a new
-  request id, a sealed state without the table, and two requests in flight (a stale request
-  gets no reply, so the writer waits for good). The walk's three writers keep one request in
-  flight and send it again, with the same id, to any leader; its oracles are
-  `ONCE_IN_JOURNAL` (control `Mutant::ResendNewId`) and `WRITER_ANSWERED` (control
-  `Mutant::Pipeline`).
 
 ## 10. Pitfalls
 

@@ -1816,22 +1816,20 @@ impl Cluster {
                 .collect();
             sometimes!(writers.len() > 1, reach::MULTI_TWO_WRITERS);
         }
+        let mut first = before.first_seq;
         for (request, outcome) in command.requests().iter().zip(outcomes) {
-            self.applied_request(slot, request, outcome, before);
+            self.applied_request(slot, request, outcome, first);
+            if let Outcome::Trimmed(after) = outcome {
+                first = after.first_seq;
+            }
         }
     }
 
     /// The reach of one request that a party applied at `slot`, over the
-    /// journal's view `before` the slot.
-    fn applied_request(
-        &mut self,
-        slot: Slot,
-        request: &Request,
-        outcome: &Outcome,
-        before: paros_consensus::journal::JournalView,
-    ) {
+    /// journal's `first` position just before the request.
+    fn applied_request(&mut self, slot: Slot, request: &Request, outcome: &Outcome, first: Seq) {
         if self.flavor.writers == WriterMode::Multi {
-            self.writers.applied(request, outcome, before.first_seq);
+            self.writers.applied(request, outcome, first);
         }
         sometimes!(matches!(outcome, Outcome::Repeat(_)), reach::REPEAT);
         sometimes!(matches!(outcome, Outcome::Stale), reach::STALE);
@@ -1856,7 +1854,7 @@ impl Cluster {
             );
         }
         sometimes!(
-            matches!(outcome, Outcome::Trimmed(after) if after.first_seq > before.first_seq),
+            matches!(outcome, Outcome::Trimmed(after) if after.first_seq > first),
             reach::TRUNCATE_MOVED
         );
         sometimes!(matches!(outcome, Outcome::Leader(_)), reach::SET_LEADER);

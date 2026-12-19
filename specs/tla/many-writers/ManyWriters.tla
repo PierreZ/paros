@@ -103,7 +103,10 @@ IsBatch(v) ==
 Outcomes == [t : {"acc"}, seq : Positions, next : Positions] \cup
             [t : {"trim"}, first : Positions, next : Positions]
 NoRow == [id |-> 0, out |-> None]
-EmptyState == [next |-> 0, first |-> 0, table |-> [w \in Writers |-> NoRow], recs |-> {}]
+\* `over` is history for `TrimSeen` only: a truncate of this fold moved
+\* `first` past both the old `first` and the `seen` of its request.
+EmptyState == [next |-> 0, first |-> 0, table |-> [w \in Writers |-> NoRow], recs |-> {},
+               over |-> FALSE]
 
 VARIABLES
   \* The writers.
@@ -124,12 +127,10 @@ VARIABLES
   wal,      \* how many slots each replica folded
   st,       \* each replica's journal state
   restarts, \* the replica restarts so far
-  replies,  \* the replies on the way to the writers: <<request, outcome>>
-  \* History, for the checks only.
-  seens     \* the `seen` of each truncate a writer sent
+  replies   \* the replies on the way to the writers: <<request, outcome>>
 
 vars == <<ops, nid, fly, known, got, resends, net, drops, copies, prop, chosen,
-          changes, wal, st, restarts, replies, seens>>
+          changes, wal, st, restarts, replies>>
 
 Max(a, b) == IF a > b THEN a ELSE b
 Min(a, b) == IF a < b THEN a ELSE b
@@ -158,7 +159,8 @@ Run(s, q) ==
         out |-> [t |-> "acc", seq |-> s.next, next |-> s.next + 1]]
   ELSE LET to == IF Clamp THEN Min(q.up, Min(q.seen, s.next)) ELSE Min(q.up, s.next)
            first == Max(s.first, to)
-       IN [s |-> [s EXCEPT !.first = first],
+       IN [s |-> [s EXCEPT !.first = first,
+                           !.over = s.over \/ first > Max(s.first, q.seen)],
            out |-> [t |-> "trim", first |-> first, next |-> s.next]]
 
 \* Apply request q: the client table first. The result: the state after it,
@@ -202,9 +204,8 @@ Init ==
   /\ st = [r \in Replicas |-> EmptyState]
   /\ restarts = 0
   /\ replies = {}
-  /\ seens = {}
 
-Unchanged_writers == UNCHANGED <<ops, nid, fly, known, got, resends, seens>>
+Unchanged_writers == UNCHANGED <<ops, nid, fly, known, got, resends>>
 Unchanged_log == UNCHANGED <<net, drops, copies, prop, chosen, changes>>
 Unchanged_replicas == UNCHANGED <<wal, st, restarts, replies>>
 
@@ -225,7 +226,6 @@ Start(w) ==
           /\ nid' = [nid EXCEPT ![w] = nid[w] + 1]
           /\ fly' = [fly EXCEPT ![w] = fly[w] \cup {q}]
           /\ net' = net \cup {q}
-          /\ seens' = IF op = "trunc" THEN seens \cup {known[w]} ELSE seens
   /\ UNCHANGED <<known, got, resends, drops, copies, prop, chosen, changes>>
   /\ Unchanged_replicas
 
@@ -245,7 +245,7 @@ Resend(w, q) ==
   /\ q \in fly[w]
   /\ SendAgain(w, q)
   /\ resends' = resends + 1
-  /\ UNCHANGED <<ops, known, got, seens, drops, copies, prop, chosen, changes>>
+  /\ UNCHANGED <<ops, known, got, drops, copies, prop, chosen, changes>>
   /\ Unchanged_replicas
 
 \* The operation of request q is nowhere: not on its way, not in the log,
@@ -263,7 +263,7 @@ Recover(w, q) ==
   /\ q \in fly[w]
   /\ Lost(q)
   /\ SendAgain(w, q)
-  /\ UNCHANGED <<ops, known, got, seens, resends, drops, copies, prop, chosen, changes>>
+  /\ UNCHANGED <<ops, known, got, resends, drops, copies, prop, chosen, changes>>
   /\ Unchanged_replicas
 
 \* Writer w takes a reply to its operation k (any copy of it).
@@ -275,7 +275,7 @@ Receive(w, rp) ==
   /\ got' = got \cup {<<w, rp[1].k, rp[2]>>}
   /\ known' = [known EXCEPT ![w] = Max(known[w], rp[2].next)]
   /\ replies' = replies \ {rp}
-  /\ UNCHANGED <<ops, nid, resends, seens>>
+  /\ UNCHANGED <<ops, nid, resends>>
   /\ Unchanged_log
   /\ UNCHANGED <<wal, st, restarts>>
 
@@ -449,11 +449,10 @@ AnswerTrue ==
     \A r \in Replicas : \A x \in st[r].recs :
       x[1] = g[3].seq => (x[2] = g[1] /\ x[3] = g[2])
 
-\* A truncate removes no record its caller did not see: the first position
-\* is at most the highest end a truncating writer saw.
-TrimSeen ==
-  \A r \in Replicas :
-    st[r].first = 0 \/ \E e \in seens : st[r].first <= e
+\* A truncate removes no record its caller did not see: each truncate
+\* leaves the first position at most the old one or the end its own
+\* request saw.
+TrimSeen == \A r \in Replicas : ~st[r].over
 
 \* Every writer finishes every operation.
 Ends == <>(\A w \in Writers : ops[w] = Ops /\ fly[w] = {})
@@ -477,7 +476,7 @@ NoCutOther ==
   ~\E r \in Replicas : \E x \in st[r].recs :
      /\ x[1] < st[r].first
      /\ \E g \in got : g[3].t = "trim" /\ g[1] # x[2] /\ g[3].first > x[1]
-\* Every writer finishes, with a leader change, a lost request and a copy.
+\* Every writer finishes after a leader change.
 NotDone ==
   ~(/\ \A w \in Writers : ops[w] = Ops /\ fly[w] = {}
     /\ changes > 0)

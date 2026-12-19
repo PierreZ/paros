@@ -35,6 +35,7 @@ named. Each flavor of `for_each_flavor!` has its row, or the build fails.
 | Matchmaker set handover | `handover/`, `handover-chain/`, `generations/` | `generations/HandoverTrace.tla` | `handover`; `owner_heal` (a starved member healed by a handover of the set to itself); `later_wipe` (a lost disk at a later generation); `retiring_handover` (retirements across handovers, oracles only) |
 | Truncation | `truncation/`, `truncation-reconfig/`, `node/` | `node/TruncationTrace.tla` | `compaction` |
 | Healing by the journal controller | `retire-fence/`, `node/` | `node/MatchmakerTrace.tla` | `healing` |
+| Many writers on a multi-writer journal | `many-writers/`, `node/` | `node/MultiPaxosTrace.tla`, `node/ProxyLeaderTrace.tla` | `many_writers` |
 | Disk faults (CTRL) | `node/` | `node/FaultsTrace.tla` | `disk_faults`, `disk_faults_three`, `disk_faults_proxies` |
 
 <aside class="callout" data-tag="What it does not do">
