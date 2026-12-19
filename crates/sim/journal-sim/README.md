@@ -38,19 +38,18 @@ rule.
   tail, three writers write at once, and each one must see its writes
   acknowledged, with a new write after each unknown one.
 - **settle**, the judge of the quiet tail: after the faults stop, the
-  journal converges to one stable state. Each move, retirement, handover of
-  the matchmakers and heal of a wiped node that started ends; one live node
-  leads; each member follows the leader's configuration; each matchmaker of
-  the set in force serves it; each batcher and unbatcher runs again; and
-  one more write is acknowledged. The
-  journal must stay settled, with one leader, ballot and configuration,
-  for four windows of beats as the polls of the quiet tail see it: a
-  journal that keeps electing leaders is not a stable state. A wiped node
-  that is still a member at the end is red while a fresh spare is free.
-  The controller can give a fresh spare to a member that only restarts,
-  so red on every wiped member waits for that fix (#1746 (stricter
-  journal-sim judges), item 4). A
-  matchmaker of the set before the set in force that froze must know its
+  journal converges to one stable state. Each move, retirement, handover
+  of the matchmakers and heal of a wiped node that started ends; one live
+  node leads; each member follows the leader's configuration; each
+  matchmaker of the set in force serves it; each batcher and unbatcher
+  runs again; and one more write is acknowledged. The journal must stay
+  settled, with one leader, ballot and configuration, for four windows of
+  beats as the polls of the quiet tail see it: a journal that keeps
+  electing leaders is not a stable state. A wiped node that is still a
+  member at the end is red while a fresh spare is free. The controller can
+  give a fresh spare to a member that only restarts, so red on every wiped
+  member waits for that fix (#1746 (stricter journal-sim judges), item 4).
+  A matchmaker of the set before the set in force that froze must know its
   successor (L26, closed): item M3 of `paros-controller` tells each party
   that missed the publication, a member of either set or a node, and item
   M2 replaces a member of the set in force that lost its store.

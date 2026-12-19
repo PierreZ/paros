@@ -3851,6 +3851,17 @@ fn a_batcher_that_stops_and_does_not_run_again_is_red() {
 }
 
 #[test]
+fn a_stop_of_an_old_boot_after_the_next_boot_serves_is_green() {
+    quiet(&Journal::new(), &Journal::new(), |h| {
+        h.push(Event::WritePath(vec![TaskId(20)]));
+        h.push(Event::Serves { task: TaskId(20) });
+        h.push(Event::Serves { task: TaskId(20) });
+        h.push(Event::Stops { task: TaskId(20) });
+    })
+    .assert_green();
+}
+
+#[test]
 fn a_batcher_that_never_ran_is_red() {
     let h = quiet(&Journal::new(), &Journal::new(), |h| {
         h.push(Event::WritePath(vec![TaskId(20)]));
@@ -3871,7 +3882,7 @@ fn a_batcher_that_runs_again_is_green() {
 
 #[test]
 fn a_write_with_no_answer_while_every_batcher_is_down_is_green() {
-    // The journal is settled in one leadership, but its only batcher is
+    // The nodes are settled in one leadership, but the only batcher is
     // down: a client sends a write only through a batcher, so the journal
     // is not settled and the write may end unknown.
     let mut h = quiet(&Journal::new(), &Journal::new(), |h| {

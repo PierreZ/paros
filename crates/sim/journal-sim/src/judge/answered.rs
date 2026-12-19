@@ -2,10 +2,12 @@
 //! answered within one call timeout.
 //!
 //! After the faults stop, the journal settles in one leader
-//! ([`Settle`]). From the first poll that finds it settled, and while it
-//! stays settled in that leadership, nothing stops a write: a handle sends
-//! it to a batcher or a node, a batcher that does not know the leader asks
-//! every node, and the leader answers. A send of a write in that time (its
+//! ([`Settle`]), and each batcher and unbatcher runs (settle rule 8). From
+//! the first poll that finds it settled, and while it stays settled in that
+//! leadership, nothing stops a write: a handle sends it to a batcher drawn
+//! at random (to the leader it believes when the journal has no batcher),
+//! a batcher that does not know the leader asks every node, and the leader
+//! answers. A send of a write in that time (its
 //! first send, or a send again of a write that ended `Unknown` before) that
 //! ends [`Answer::Unknown`] (no answer within the call timeout of its
 //! handle) is red: the journal was steady and still did not answer.

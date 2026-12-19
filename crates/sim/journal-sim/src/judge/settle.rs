@@ -59,9 +59,12 @@
 //!    [`Event::WritePath`]) runs: its last event is [`Event::Serves`], not
 //!    [`Event::Stops`]. A client sends each write through one batcher and
 //!    gets each reply through one unbatcher, as the clients of
-//!    Compartmentalized Paxos do, and never around them. So while every
-//!    batcher is down, no write is answered, and a journal whose write path
-//!    did not come back after the faults stopped did not converge.
+//!    Compartmentalized Paxos do, and never around them. The handle draws a
+//!    batcher at random for each copy of a request, so while any batcher is
+//!    down a call can draw it at each copy until its timeout; a reply that
+//!    an unbatcher that is down should carry is lost the same way. So a
+//!    journal whose write path did not come back after the faults stopped
+//!    did not converge.
 //!
 //! **Steady.** Settled at one moment is not a stable state: a journal that
 //! keeps electing new leaders is settled whenever two polls land in calm
@@ -125,8 +128,11 @@ pub struct Settle {
     written: bool,
     /// The tasks of the write path ([`Event::WritePath`]).
     write_path: BTreeSet<crate::topology::TaskId>,
-    /// The tasks of the write path that run now ([`Event::Serves`]).
-    serving: BTreeSet<crate::topology::TaskId>,
+    /// The boots of each task of the write path that run now: one more at
+    /// each [`Event::Serves`], one less at each [`Event::Stops`]. A count,
+    /// not a set, so that a stop of an old boot that lands after the start
+    /// of the next one does not hide the next one.
+    serving: BTreeMap<crate::topology::TaskId, u64>,
     /// The window of beats, in milliseconds ([`Event::Pace`]).
     window_ms: Option<u64>,
     /// The time of the last poll after the faults stopped.
@@ -285,7 +291,8 @@ impl Settle {
         self.judge_matchmakers(&mut why);
         let down: Vec<u16> = self
             .write_path
-            .difference(&self.serving)
+            .iter()
+            .filter(|task| self.serving.get(task).is_none_or(|boots| *boots == 0))
             .map(|task| task.0)
             .collect();
         if !down.is_empty() {
@@ -525,10 +532,13 @@ impl Judge for Settle {
             }
             Event::WritePath(tasks) => self.write_path.extend(tasks.iter().copied()),
             Event::Serves { task } => {
-                self.serving.insert(*task);
+                *self.serving.entry(*task).or_default() += 1;
             }
             Event::Stops { task } => {
-                self.serving.remove(task);
+                let boots = self.serving.entry(*task).or_default();
+                *boots = boots
+                    .checked_sub(1)
+                    .expect("a task of the write path stops only after it serves");
             }
             Event::Answer {
                 call,
