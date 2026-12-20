@@ -100,6 +100,23 @@ pub fn wipes(ctx: &SimContext, ip: &str) -> usize {
     wipes_in(ctx.observability(), ip)
 }
 
+/// The simulated time, in milliseconds, of the last wipe of any process
+/// at or before `until_ms`, from the faults of the timeline; `None` when
+/// none struck by then.
+#[must_use]
+pub fn last_wipe_ms(ctx: &SimContext, until_ms: u64) -> Option<u64> {
+    ctx.observability()
+        .snapshot(SIM_FAULT_EVENT_NAME)
+        .iter()
+        .filter(|event| {
+            event.str("kind") == Some("process_force_kill")
+                && event.str("cause") == Some("crash_and_wipe")
+        })
+        .map(|event| event.time_ms)
+        .filter(|at| *at <= until_ms)
+        .max()
+}
+
 /// How many wipes of the process at `ip` the timeline of `obs` holds.
 fn wipes_in(obs: &SimulationLayerHandle, ip: &str) -> usize {
     obs.snapshot(SIM_FAULT_EVENT_NAME)
@@ -110,6 +127,25 @@ fn wipes_in(obs: &SimulationLayerHandle, ip: &str) -> usize {
                 && event.str("cause") == Some("crash_and_wipe")
         })
         .count()
+}
+
+/// Runs a format of a store within the time limit of a storage call of the
+/// journal (`Tunables::storage_timeout`): a format on a hung disk fails as
+/// a failure of the device, and the process crashes and restarts, as a task
+/// whose storage call takes too long does.
+async fn within(
+    ctx: &SimContext,
+    format: impl Future<Output = io::Result<()>> + Send,
+) -> io::Result<()> {
+    let limit = paros_journal::config::Tunables::DEFAULT.storage_timeout;
+    moonpool_sim::TimeProvider::timeout(ctx.time(), limit, format)
+        .await
+        .unwrap_or_else(|_| {
+            Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                format!("a format took more than {limit:?}"),
+            ))
+        })
 }
 
 impl Disks {
@@ -164,12 +200,15 @@ impl Disks {
     async fn format_node(&self, ctx: &SimContext, task: TaskId, node: Config) -> io::Result<()> {
         let provider = ctx.storage().clone();
         let at = u64::from(task.0);
-        NodeStore::format(
-            provider,
-            &node_dir(task),
-            journal_id(JOURNAL, StoreKind::Node, at),
-            store_config(),
-            node,
+        within(
+            ctx,
+            NodeStore::format(
+                provider,
+                &node_dir(task),
+                journal_id(JOURNAL, StoreKind::Node, at),
+                store_config(),
+                node,
+            ),
         )
         .await?;
         let wipes = wipes(ctx, ctx.my_ip());
@@ -285,8 +324,16 @@ impl Disks {
         // again (#1766 (matchmaker failure: one owner), rule 1).
         if self.lock().get(&task).is_none() {
             let wipes = wipes(ctx, ctx.my_ip());
-            MatchmakerStore::format(provider.clone(), &matchmaker_dir(task), id, store_config())
-                .await?;
+            within(
+                ctx,
+                MatchmakerStore::format(
+                    provider.clone(),
+                    &matchmaker_dir(task),
+                    id,
+                    store_config(),
+                ),
+            )
+            .await?;
             self.lock().insert(task, Disk::Matchmaker { wipes });
         }
         Ok(MatchmakerStore::new(

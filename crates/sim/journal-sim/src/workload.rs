@@ -266,29 +266,58 @@ impl Tally {
         }
     }
 
-    /// Counts a seed in which moonpool wiped more than one process.
-    fn add_wipes(&self, wiped: usize) {
+    /// Counts a seed in which moonpool wiped more than one process, and
+    /// the failed disks of the processes that run a task.
+    fn add_disk_losses(
+        &self,
+        DiskLosses {
+            wiped,
+            failed,
+            full,
+        }: DiskLosses,
+    ) {
+        let mut counts = self
+            .0
+            .lock()
+            .expect("the tally lock: a prior task panicked");
         if wiped > 1 {
-            *self
-                .0
-                .lock()
-                .expect("the tally lock: a prior task panicked")
-                .entry("seed with many wiped processes")
-                .or_default() += 1;
+            *counts.entry("seed with many wiped processes").or_default() += 1;
         }
+        *counts.entry("disk failed under a task").or_default() += failed as u64;
+        *counts.entry("disk full under a task").or_default() += full as u64;
     }
 }
 
-/// How many processes that run a task moonpool wiped in this seed. A wipe
-/// of a process with no task tests nothing, so it does not count.
-fn wiped_with_tasks(ctx: &SimContext) -> usize {
-    let Some(topology) = Topology::drawn(ctx.state()) else {
-        return 0;
+/// What moonpool did to the disks of the processes that run a task in one
+/// seed. A fault on a process with no task tests nothing, so it does not
+/// count.
+struct DiskLosses {
+    /// The processes that moonpool wiped.
+    wiped: usize,
+    /// The disks that failed.
+    failed: usize,
+    /// The writes that found a full disk.
+    full: usize,
+}
+
+fn disk_losses_with_tasks(ctx: &SimContext) -> DiskLosses {
+    let mut losses = DiskLosses {
+        wiped: 0,
+        failed: 0,
+        full: 0,
     };
-    (0..topology.processes.len())
-        .filter(|process| topology.tasks_in(*process).next().is_some())
-        .filter(|process| crate::under_test::disks::wipes(ctx, &topology.processes[*process]) > 0)
-        .count()
+    let Some(topology) = Topology::drawn(ctx.state()) else {
+        return losses;
+    };
+    for process in
+        (0..topology.processes.len()).filter(|process| topology.tasks_in(*process).next().is_some())
+    {
+        let ip = &topology.processes[process];
+        losses.wiped += usize::from(crate::under_test::disks::wipes(ctx, ip) > 0);
+        losses.failed += crate::runner::disk_failures(ctx, ip);
+        losses.full += crate::runner::full_disk_writes(ctx, ip);
+    }
+    losses
 }
 
 /// The time now, in milliseconds of simulated time.
@@ -1757,7 +1786,7 @@ impl Workload for JournalWorkload {
         self.tally.add(&events);
         self.tally
             .add_shards(&ctx.shards().counts(), &ctx.shards().reports());
-        self.tally.add_wipes(wiped_with_tasks(ctx));
+        self.tally.add_disk_losses(disk_losses_with_tasks(ctx));
         let red = judge::reds(&events);
         match (red.is_empty(), liveness) {
             (true, result) => result,
@@ -1772,11 +1801,22 @@ impl Workload for JournalWorkload {
 
 /// The coverage marks of a journal that settled: what it healed from.
 fn settled_marks(ctx: &SimContext, system: &dyn System, events: &[Stamped], judge: &Settle) {
+    // The place in the stream of the last wipe of a node or a
+    // matchmaker: the number of events up to the strike that came
+    // before its boot, so that a run that started at or past it started
+    // after the wipe.
     let last_wipe = events
         .iter()
         .filter(|event| matches!(event.event, Event::Wiped { .. }))
-        .map(|event| event.seq)
-        .max();
+        .map(|event| event.time_ms)
+        .max()
+        .map(|booted| {
+            let struck = crate::under_test::disks::last_wipe_ms(ctx, booted).unwrap_or(booted);
+            events
+                .iter()
+                .filter(|event| event.time_ms <= struck)
+                .count() as u64
+        });
     if events
         .iter()
         .any(|event| matches!(event.event, Event::Damaged { .. }))
@@ -1795,8 +1835,8 @@ fn settled_marks(ctx: &SimContext, system: &dyn System, events: &[Stamped], judg
             assert_sometimes!(true, "journal-sim: no fresh spare is left after a wipe");
         }
         // The configuration in force came from a run of a
-        // controller that started after the last wipe: a restart
-        // that remembered nothing of the journal before it.
+        // controller that started after the last wipe struck: a
+        // restart that remembered nothing of the journal before it.
         let members: Vec<TaskId> = judge
             .members()
             .into_iter()
@@ -1804,7 +1844,7 @@ fn settled_marks(ctx: &SimContext, system: &dyn System, events: &[Stamped], judg
             .collect();
         if system
             .controllers(ctx)
-            .moved_by_a_run_after(&members, last_wipe)
+            .moved_by_a_run_after(&members, last_wipe.saturating_sub(1))
         {
             assert_sometimes!(
                 true,

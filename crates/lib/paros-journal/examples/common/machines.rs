@@ -236,8 +236,9 @@ impl Machines {
         let disk = MatchmakerDisk(Rc::new(RefCell::new(store)));
         let config = self.config.clone();
         let network = self.wire(&config.matchmakers[&id]);
+        let clock = self.clock.clone();
         executor.spawn(async move {
-            let stopped = run_matchmaker(&config, id, disk, network).await;
+            let stopped = run_matchmaker(&config, id, disk, network, clock).await;
             panic!("matchmaker {} stopped: {stopped:?}", id.0);
         });
     }

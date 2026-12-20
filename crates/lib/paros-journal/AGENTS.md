@@ -29,7 +29,8 @@ data; both do nothing outside a simulation. With the `assertions` feature
   first configuration `members`, the `Tunables`, with the write limits
   `write_records` and `write_bytes` and `Tunables::fits`, the batch
   limit `batch_requests` and `Tunables::fits_batch`, the re-send delay
-  `resend`), `batchers` and `unbatchers` (either may be empty), `Role`,
+  `resend`, the storage time limit `storage_timeout`), `batchers` and
+  `unbatchers` (either may be empty), `Role`,
   `Address` (`to_client`/`from_client`: the bytes that a request carries
   for its reply); `writer_mode` (`WriterMode` of the core, fixed when the
   journal is created, `Single` by default; `node_config` gives it to the
@@ -131,6 +132,10 @@ data; both do nothing outside a simulation. With the `assertions` feature
   repeat a packet. A later copy changes no record (a truncate names the
   end its caller saw, `seen`), but it can apply after a refusal of the
   first one (L25 of `docs/design/known-limits.md`).
+  Each storage call of a node or a matchmaker (load, persist, scrub) has
+  the time limit `Tunables::storage_timeout` (`task/limited.rs`): past it
+  the call fails with `TimedOut`, a failure of the device, so a hung disk
+  stops the task. `run_matchmaker` takes a `Clock` for it.
   The node and matchmaker loops: take one input, step, persist the batch,
   `hint!`, send, answer, advance. Inputs wait while a batch is in flight.
   A node also takes the packets that already wait behind its input, up

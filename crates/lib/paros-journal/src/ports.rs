@@ -33,6 +33,17 @@ use crate::wire::Packet;
 /// store of a node holds the node's `Config` from its creation, and the
 /// store of a bootstrap matchmaker is formatted
 /// (`MatchmakerHardState::formatted`).
+///
+/// **Time limit.** A task drops the future of a call that takes more than
+/// [`Tunables::storage_timeout`], and stops with an error of kind
+/// [`io::ErrorKind::TimedOut`]: a hung disk must not hold a task for ever.
+/// A dropped call may still land, since a real device does not stop a call
+/// it took. So after such an error the program restarts the whole process,
+/// or waits until the device ends the calls it holds, before it loads the
+/// storage again: a load that runs beside a late write of the dropped call
+/// may not read the last batch whole or not at all.
+///
+/// [`Tunables::storage_timeout`]: crate::config::Tunables::storage_timeout
 pub trait Storage {
     /// What a boot reads back.
     type Image;

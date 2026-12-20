@@ -308,6 +308,9 @@ every node, and only majorities).
 | mark | `journal-sim: a matchmaker store refused on damage` | a matchmaker whose store refuses on damage is lost, and the owner replaces it |
 | count | `matchmaker lost` | a matchmaker loses its store, wiped or damaged |
 | count | `disk failed` | a task whose disk fails a call stops, and its process crashes and restarts (fsyncgate) |
+| mark | `paros-journal: a storage call passes its time limit` | a task whose disk hangs stops at the time limit of its storage call, and its process restarts onto a replacement disk |
+| count | `disk failed under a task` | moonpool fails the disk of a process that runs a task: its calls park until the process reboots onto a replacement disk |
+| count | `disk full under a task` | a write finds the disk of a process that runs a task full (ENOSPC): the task stops, and its process crashes and restarts |
 | count | `seed with many wiped processes` | a seed loses more than one process |
 | count | `shard move started` | a move reaches the simulation as a shard move |
 | count | `shard move done` | a shard move ends |

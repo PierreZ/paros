@@ -37,6 +37,7 @@
 
 mod batcher;
 mod controller;
+mod limited;
 mod matchmaker;
 mod node;
 mod unbatcher;

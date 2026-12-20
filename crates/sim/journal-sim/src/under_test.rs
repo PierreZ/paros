@@ -80,6 +80,7 @@
 pub mod agreement;
 pub mod aimed_rot;
 pub mod disks;
+pub mod full_disk;
 pub mod owners;
 pub mod planted;
 pub mod record_rot;
@@ -620,9 +621,11 @@ impl<N: paros_journal::ports::Network> paros_journal::ports::Network for Watched
 /// Runs the controller `task` until its network fails. The task logs each
 /// start. In a seed that restarts its controllers
 /// ([`controller_restarts_on`]), the task also starts again with no memory
-/// after a drawn time, from two beats to [`CONTROLLER_LIFETIME_MAX`], apart
-/// from the restarts of its process, until the quiet tail: there the faults
-/// stop, and the run keeps its memory so that the journal can settle.
+/// after a drawn time, from two beats to [`CONTROLLER_LIFETIME_MAX`], or at
+/// the first beat after moonpool wipes a process, apart from the restarts
+/// of its process, until the quiet tail: there the faults stop, and the run
+/// keeps its memory so that the journal can settle. The restart at a wipe
+/// steers the heal to a run that remembers nothing from before the wipe.
 async fn controller<N: paros_journal::ports::Network>(
     ctx: &SimContext,
     config: &JournalConfig,
@@ -674,16 +677,25 @@ async fn controller<N: paros_journal::ports::Network>(
             return run.await;
         }
         let lifetime = Duration::from_millis(ctx.random().random_range(lifetimes.clone()));
-        match future::select(
-            std::pin::pin!(run),
-            std::pin::pin!(ctx.time().sleep(lifetime)),
-        )
-        .await
-        {
+        let wiped = disks::last_wipe_ms(ctx, u64::MAX);
+        let life = async {
+            let end = ctx.time().now() + lifetime;
+            while let Some(left) = end
+                .checked_sub(ctx.time().now())
+                .filter(|left| !left.is_zero())
+            {
+                let _ = ctx.time().sleep(tick.min(left)).await;
+                if disks::last_wipe_ms(ctx, u64::MAX) != wiped {
+                    assert_sometimes!(true, "journal-sim: a controller task restarts at a wipe");
+                    return;
+                }
+            }
+        };
+        match future::select(std::pin::pin!(run), std::pin::pin!(life)).await {
             Either::Left((ran, _)) => return ran,
             // A life that ends in the quiet tail does not restart: the run
             // goes on with its memory.
-            Either::Right((_, run)) if registry.quiet() => return run.await,
+            Either::Right(((), run)) if registry.quiet() => return run.await,
             Either::Right(_) => {
                 assert_sometimes!(true, "journal-sim: a controller task restarted");
             }
@@ -805,14 +817,17 @@ fn stopped(error: impl std::fmt::Display) -> SimulationError {
 }
 
 /// The stop of a task whose store failed with `error`: an operating
-/// failure of the disk restarts the process, and a refusal of the store
-/// fails the seed. A node's refusal on evidence of damage never gets here:
+/// failure of the disk restarts the process, a storage call past its time
+/// limit is a hung disk ([`Stop::Hung`]), and a refusal of the store fails
+/// the seed. A node's refusal on evidence of damage never gets here:
 /// the task lost its state ([`damaged`]). A refusal while a store formats
 /// (the program's first boot of the task) or on a broken rule of the store
 /// is a finding.
 fn disk(error: io::Error) -> Stop {
     if storage::refuses(&error) {
         Stop::Broken(stopped(error))
+    } else if error.kind() == io::ErrorKind::TimedOut {
+        Stop::Hung(error.to_string())
     } else {
         Stop::Disk(error.to_string())
     }
@@ -1103,7 +1118,7 @@ impl Tasks for ParosJournal {
             let network = RecordedNetwork::new(network, recorder.clone(), Arc::new(|| {}));
             // A large future: it lives on the heap.
             let id = matchmaker_id(task.id);
-            let matchmaker = Box::pin(run_matchmaker(&config, id, storage, network));
+            let matchmaker = Box::pin(run_matchmaker(&config, id, storage, network, clock));
             let ran = beside(driver, matchmaker).await;
             if lost {
                 // A matchmaker must refuse its blank disk, and nothing else:
@@ -1416,6 +1431,13 @@ impl System for ParosJournal {
         // (the case where a node store refuses on damage), and aim rot at
         // the records of a node in an order of crashes that reaches the
         // rare heals of a faulty record (`aimed_rot`).
+        // From the torn-write level on, a disk also fills for a while
+        // (`full_disk`).
+        let builder = if self.level.damages_disks() {
+            builder.fault_factory(|| Box::new(full_disk::FullDisk))
+        } else {
+            builder
+        };
         if self.level >= Level::Rot {
             builder
                 .fault_factory(|| Box::new(record_rot::RecordRot))
