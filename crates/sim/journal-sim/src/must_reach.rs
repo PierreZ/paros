@@ -195,6 +195,10 @@ pub const MUST_REACH: &[Must] = &[
         "paros-journal: a client sends a request again",
         "a client with no reply sends the same request again, to another batcher or node",
     ),
+    mark(
+        "paros-journal: a client asks every node on a resend",
+        "a client with no batcher and no reply sends the request again to every node",
+    ),
     // The leaderless read (Compartmentalized Paxos §3.4): the client is
     // the reader.
     mark(

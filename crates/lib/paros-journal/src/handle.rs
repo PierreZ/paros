@@ -9,7 +9,9 @@
 //! a hint. The result comes from the leader or an unbatcher (§4.2). With no
 //! result within [`Tunables::resend`](crate::config::Tunables::resend), the
 //! handle sends the same request again (the same client and id) to another
-//! batcher or the next node: the client table runs it once, and answers
+//! batcher, or, with no batcher, to every node of the journal at once, as a
+//! frankenpaxos client sends to every leader on a timeout: the client table
+//! runs it once, and answers
 //! each copy with the outcome of the first run. With no result within
 //! [`Tunables::call_timeout`](crate::config::Tunables::call_timeout), the
 //! request is [`CallError::Unknown`]: it may be applied later, or never.
@@ -703,10 +705,15 @@ impl<N: Network, C: Clock> Handle<N, C> {
     /// node that leads as far as this handle knows. The reply comes from
     /// the leader or an unbatcher. With no reply within
     /// [`Tunables::resend`](crate::config::Tunables::resend), the handle
-    /// sends the same request again (the same client and id) to another
-    /// batcher or the next node: the client table runs it once, and answers
-    /// each copy with the outcome of the first run. With no reply before
-    /// the call timeout, the request is [`CallError::Unknown`].
+    /// sends the same request again (the same client and id): to another
+    /// batcher, or, with no batcher, to every node of the journal at once,
+    /// as a batcher asks every node on a resend (`task/batcher.rs`). So the
+    /// copy reaches the leader in one round trip, whatever number of nodes
+    /// are down or gone, and the handle follows the first hint that a
+    /// refusal of that copy names. The client table runs the request once,
+    /// and answers each copy with the outcome of the first run. With no
+    /// reply before the call timeout, the request is
+    /// [`CallError::Unknown`].
     async fn request(&self, op: Op) -> Result<Outcome, CallError> {
         let inner = &self.inner;
         let tunables = inner.config.tunables;
@@ -722,6 +729,9 @@ impl<N: Network, C: Clock> Handle<N, C> {
         let mailbox = pseudonym.mailbox.clone();
         let mut target = inner.first().unwrap_or(nodes[0]);
         let mut copies = 0_u32;
+        // Whether the last copy went to every node: a copy to one node that
+        // heard no reply asks every node next.
+        let mut every = false;
         loop {
             let left = deadline.saturating_sub(inner.clock.now());
             if left.is_zero() {
@@ -737,26 +747,30 @@ impl<N: Network, C: Clock> Handle<N, C> {
                 probe!(reachable, "paros-journal: a client sends a request again");
             }
             copies += 1;
-            if inner.config.batchers.is_empty() {
-                let address = &inner.config.nodes[&target];
-                let packet = Packet::Propose {
-                    reply_to: inner.me.clone(),
-                    requests: vec![request.clone()],
-                };
-                let _ = inner.network.send(address, packet).await;
-            } else {
-                let batchers = &inner.config.batchers;
-                let count = u64::try_from(batchers.len()).unwrap_or(u64::MAX);
-                let index = usize::try_from(inner.draw() % count).unwrap_or(0);
-                let _ = inner
-                    .network
-                    .send(&batchers[index], Packet::Submit(request.clone()))
-                    .await;
-            }
+            self.send_copy(
+                &request,
+                copies,
+                if every { To::Every } else { To::One(target) },
+            )
+            .await;
             let until = inner.clock.now() + tunables.resend.min(left);
+            let mut hinted = false;
             let heard = loop {
                 let wait = until.saturating_sub(inner.clock.now());
                 match first(mailbox.take(), inner.clock.sleep(wait)).await {
+                    // A refusal of a copy that went to every node: a node
+                    // that leads took that copy, so the handle waits for
+                    // its reply, and the next call asks the node of the
+                    // first hint first.
+                    First::Left(Heard::NotLeader { hint, .. }) if every => {
+                        if let Some(hint) = hint
+                            && !hinted
+                            && inner.config.nodes.contains_key(&hint)
+                        {
+                            hinted = true;
+                            inner.move_first(hint);
+                        }
+                    }
                     // A refusal that a node other than the target sent: a
                     // copy that the network repeated or brought late. The
                     // target may still take this copy.
@@ -769,9 +783,10 @@ impl<N: Network, C: Clock> Handle<N, C> {
             match heard {
                 First::Left(Heard::Reply(outcome)) => {
                     mark_outcome(&outcome);
-                    if inner.config.batchers.is_empty() {
+                    if inner.config.batchers.is_empty() && !every {
                         // Only the leader proposes a request: the next
-                        // request goes to it first.
+                        // request goes to it first. After a copy to every
+                        // node, the first hint already moved it.
                         *inner.first_mut() = Some(target);
                     }
                     return Ok(outcome);
@@ -793,19 +808,52 @@ impl<N: Network, C: Clock> Handle<N, C> {
                 // No reply: a batcher or its leader may be down. The next
                 // copy goes to a batcher drawn again.
                 First::Right(()) if !inner.config.batchers.is_empty() => {}
+                // No reply: the node may be down or gone, or the leader
+                // slow. The next copy goes to every node, and the next
+                // call asks the node after the silent one first, unless a
+                // hint names a node before then.
                 First::Right(()) => {
-                    // No reply: the node may be down. The next copy goes to
-                    // the next node.
-                    let next = after(&nodes, target);
-                    {
-                        let mut first = inner.first_mut();
-                        if first.is_none_or(|node| node == target) {
-                            *first = Some(next);
-                        }
+                    if !every {
+                        inner.move_first(after(&nodes, target));
                     }
-                    target = next;
+                    every = true;
                 }
             }
+        }
+    }
+
+    /// Sends copy `copy` of `request`: to a batcher drawn at random, or,
+    /// with no batcher, to `to`.
+    async fn send_copy(&self, request: &Request, copy: u32, to: To) {
+        let inner = &self.inner;
+        if inner.config.batchers.is_empty() {
+            let packet = Packet::Propose {
+                reply_to: inner.me.clone(),
+                requests: vec![request.clone()],
+            };
+            match to {
+                To::Every => {
+                    probe!(
+                        reachable,
+                        "paros-journal: a client asks every node on a resend"
+                    );
+                    for address in inner.config.nodes.values() {
+                        let _ = inner.network.send(address, packet.clone()).await;
+                    }
+                }
+                To::One(node) => {
+                    let _ = inner.network.send(&inner.config.nodes[&node], packet).await;
+                }
+            }
+        } else {
+            let batchers = &inner.config.batchers;
+            let count = u64::try_from(batchers.len()).unwrap_or(u64::MAX);
+            let index = usize::try_from(inner.draw() % count).unwrap_or(0);
+            let packet = Packet::Submit {
+                request: request.clone(),
+                copy,
+            };
+            let _ = inner.network.send(&batchers[index], packet).await;
         }
     }
 
@@ -1058,6 +1106,15 @@ impl<N, C> Drop for Asked<'_, N, C> {
     fn drop(&mut self) {
         self.inner.pages().remove(&self.ctx);
     }
+}
+
+/// Where a copy of a request goes, when the journal has no batcher.
+#[derive(Clone, Copy, Debug)]
+enum To {
+    /// To this node.
+    One(NodeId),
+    /// To every node of the journal at once.
+    Every,
 }
 
 /// One tick, or less when the deadline comes first.
@@ -1691,7 +1748,7 @@ mod tests {
             .map(|(to, packet)| {
                 let requests = match packet {
                     Packet::Propose { requests, .. } => requests.clone(),
-                    Packet::Submit(request) => vec![request.clone()],
+                    Packet::Submit { request, .. } => vec![request.clone()],
                     _ => Vec::new(),
                 };
                 let ids = requests.iter().map(|r| (r.client, r.id)).collect();
@@ -1749,18 +1806,19 @@ mod tests {
     }
 
     #[test]
-    fn a_request_with_no_reply_goes_again_to_the_next_node_until_its_deadline() {
+    fn a_request_with_no_reply_asks_every_node_until_its_deadline() {
         let handle = path(0, Box::new(|_, _| None));
         let answer = poll_once(handle.write(LeaderUuid(1), Seq(0), one_write()));
         assert_eq!(answer, Poll::Ready(Err(CallError::Unknown)));
         let trail = trail(&handle);
-        // A copy each 500 ms over the 3 s of the call: six copies of the
-        // same request, round the nodes.
+        // A copy each 500 ms over the 3 s of the call: the first to the
+        // node it believes leads, each next one to every node at once.
         let to: Vec<&str> = trail.iter().map(|(to, _)| to.as_str()).collect();
-        assert_eq!(
-            to,
-            ["node-1", "node-2", "node-3", "node-1", "node-2", "node-3"]
-        );
+        let mut expected = vec!["node-1"];
+        for _ in 0..5 {
+            expected.extend(["node-1", "node-2", "node-3"]);
+        }
+        assert_eq!(to, expected);
         let first = trail[0].1.clone();
         assert_eq!(first.len(), 1);
         assert!(first[0].0.is_set(), "a request names its client");
@@ -1843,9 +1901,79 @@ mod tests {
         let answer = poll_once(handle.set_leader(LeaderUuid(2), None));
         assert!(matches!(answer, Poll::Ready(Err(_))), "{answer:?}");
         let to: Vec<String> = trail(&handle).into_iter().map(|(to, _)| to).collect();
-        // The refusal does not send the request to node 3 at once: each
-        // copy waits a resend period, then goes to the next node.
-        assert_eq!(&to[..3], ["node-1", "node-2", "node-3"]);
+        // The refusal does not send the request to node 3 at once: the copy
+        // waits a resend period, then asks every node.
+        assert_eq!(&to[..4], ["node-1", "node-1", "node-2", "node-3"]);
+        close(&handle);
+    }
+
+    #[test]
+    fn a_resend_reaches_a_leader_behind_silent_nodes_in_one_round_trip() {
+        let handle = path(
+            0,
+            Box::new(|to, packet| match (to.0.as_str(), packet) {
+                // Nodes 1 and 2 are down or retired: they answer nothing.
+                ("node-3", Packet::Propose { requests, .. }) => {
+                    let request = &requests[0];
+                    Some(Packet::Reply(paros_consensus::contract::reply::Reply {
+                        client: request.client,
+                        id: request.id,
+                        reply_to: request.reply_to.clone(),
+                        slot: paros_consensus::Slot(4),
+                        outcome: Outcome::Accepted {
+                            seq: Seq(0),
+                            count: 1,
+                        },
+                    }))
+                }
+                _ => None,
+            }),
+        );
+        let answer = poll_once(handle.write(LeaderUuid(1), Seq(0), one_write()));
+        assert!(matches!(answer, Poll::Ready(Ok(_))), "{answer:?}");
+        let to: Vec<String> = trail(&handle).into_iter().map(|(to, _)| to).collect();
+        assert_eq!(to, ["node-1", "node-1", "node-2", "node-3"]);
+        assert_eq!(
+            *handle.inner.clock.now.lock().unwrap(),
+            Duration::from_millis(500),
+            "one resend period, then the leader answers"
+        );
+        // The silent node is no longer first: the next call asks node 2.
+        assert_eq!(handle.inner.first(), Some(NodeId(2)));
+        close(&handle);
+    }
+
+    #[test]
+    fn a_refusal_of_a_copy_to_every_node_moves_the_next_call_to_its_hint() {
+        let handle = path(
+            0,
+            Box::new(|to, packet| match (to.0.as_str(), packet) {
+                // Node 1 is down, node 3 leads but answers late: only node
+                // 2 answers, and names node 3.
+                ("node-2", Packet::Propose { requests, .. }) => Some(Packet::NotLeader {
+                    from: NodeId(2),
+                    hint: Some(NodeId(3)),
+                    requests: requests.clone(),
+                }),
+                _ => None,
+            }),
+        );
+        let answer = poll_once(handle.write(LeaderUuid(1), Seq(0), one_write()));
+        assert_eq!(answer, Poll::Ready(Err(CallError::Unknown)));
+        let to: Vec<String> = trail(&handle).into_iter().map(|(to, _)| to).collect();
+        // The refusal sends nothing at once: each copy after the first
+        // still asks every node.
+        assert_eq!(
+            &to[..7],
+            [
+                "node-1", "node-1", "node-2", "node-3", "node-1", "node-2", "node-3"
+            ]
+        );
+        assert_eq!(
+            handle.inner.first(),
+            Some(NodeId(3)),
+            "the next call asks node 3 first"
+        );
         close(&handle);
     }
 
@@ -1916,7 +2044,7 @@ mod tests {
         close(&handle);
         assert!(matches!(answer, Poll::Ready(Ok(_))), "{answer:?}");
         let to: Vec<&str> = sent.iter().map(|(to, _)| to.as_str()).collect();
-        assert_eq!(to, ["node-1", "node-2", "node-3"]);
+        assert_eq!(to, ["node-1", "node-1", "node-2", "node-3"]);
         // Every copy is the same request of the client table: a copy under
         // a new id would write the records again.
         assert!(sent.iter().all(|(_, ids)| *ids == sent[0].1), "{sent:?}");

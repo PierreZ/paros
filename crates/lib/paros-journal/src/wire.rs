@@ -108,7 +108,14 @@ pub enum Packet {
         feedback: Feedback,
     },
     /// A handle's request to a batcher.
-    Submit(Request),
+    Submit {
+        /// The request.
+        request: Request,
+        /// The number of this copy of the request at its handle, from 1:
+        /// the batcher tells a copy that the handle sent again from one
+        /// that the network repeated or brought late.
+        copy: u32,
+    },
     /// A batch of requests to the node believed to lead, from a batcher or
     /// (with no batcher) from a handle: the leader proposes it as one slot.
     Propose {

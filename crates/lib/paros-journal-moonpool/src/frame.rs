@@ -362,7 +362,10 @@ mod tests {
                 config: Some(whole.clone()),
                 chosen: Slot(u64::MAX),
             }),
-            Packet::Submit(batch(tunables, write.clone()).swap_remove(0)),
+            Packet::Submit {
+                request: batch(tunables, write.clone()).swap_remove(0),
+                copy: u32::MAX,
+            },
             Packet::Propose {
                 reply_to,
                 requests: batch(tunables, write.clone()),

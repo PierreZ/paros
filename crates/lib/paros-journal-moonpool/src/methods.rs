@@ -118,7 +118,7 @@ impl Kind {
             Packet::Answer { .. } => Self::CallAnswer,
             Packet::AskFeedback { .. } => Self::AskFeedback,
             Packet::Feedback { .. } => Self::Feedback,
-            Packet::Submit(_) => Self::Submit,
+            Packet::Submit { .. } => Self::Submit,
             Packet::Propose { .. } => Self::Propose,
             Packet::NotLeader { .. } => Self::NotLeader,
             Packet::Results(_) => Self::Results,
@@ -338,7 +338,10 @@ mod tests {
             first_seq: Seq(1),
         };
         vec![
-            Packet::Submit(request()),
+            Packet::Submit {
+                request: request(),
+                copy: 1,
+            },
             Packet::Propose {
                 reply_to: Address::from("10.0.0.1:6000/batcher-0"),
                 requests: vec![request(), request()],
