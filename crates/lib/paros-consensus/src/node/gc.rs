@@ -60,9 +60,9 @@
 //! to raise the watermark to `b` (`GcRequest`, re-sent on the driver's
 //! cadence — [`ColocatedNode::resend_gc`] — because a lost request or ack only
 //! stalls it, and on until every matchmaker of the generation took the floor,
-//! as frankenpaxos asks every matchmaker) and treats the floor as **effective
-//! only once a quorum acked it**: every future matchmaking quorum intersects that set, and the
-//! **maximum** reported watermark filters `H` (#120's invariant 3), so every
+//! as frankenpaxos asks every matchmaker) and treats the floor as
+//! **effective only once a quorum acked it**: every future matchmaking
+//! quorum intersects that set, and the **maximum** reported watermark filters `H` (#120's invariant 3), so every
 //! future `H` excludes what was collected. Only then does it name the
 //! **retirable acceptors** — the members of `H_b` outside `C_b` — through
 //! [`GcStep::Effective`], the operator-visible consequence. Retirement never
@@ -195,8 +195,10 @@ impl ColocatedNode {
     }
 
     /// Re-queue the open GC request toward every matchmaker that has not
-    /// acked it. A no-op unless a GC campaign was requested and is not yet
-    /// effective.
+    /// acked it. A no-op unless a GC campaign was requested and some
+    /// matchmaker of the set in force has not acked it yet: the requests go
+    /// on after the floor is effective, until every matchmaker holds it, as
+    /// frankenpaxos does.
     ///
     /// **The driver is expected to call this on a steady cadence** while
     /// [`ColocatedNode::gc_pending`] reports one, and **skipping a call is always

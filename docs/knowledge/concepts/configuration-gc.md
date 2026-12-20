@@ -43,7 +43,9 @@ old configuration chose, so it fills the slot with a `Noop`.
 1. **Covered.** The leader waits until a Phase-2 quorum of `C_b` reports an acceptor floor past
    `F` (`Collector::covered`, from `HeartbeatAck.floor`).
 2. **Request.** It sends `GcRequest(b)` to every matchmaker of the current generation, and re-sends
-   it on the driver's cadence (`ColocatedNode::resend_gc`).
+   it on the driver's cadence (`ColocatedNode::resend_gc`) to each matchmaker that has not acked
+   it, also after the floor is effective, until every matchmaker of the generation holds it (as
+   frankenpaxos does, #1853 (stale registrations)).
 3. **Ack.** Each matchmaker deletes every registration below `b`, raises `w` to `b` durably, and
    acks with its durable watermark.
 4. **Effective.** On a matchmaker quorum of applied acks the floor is effective

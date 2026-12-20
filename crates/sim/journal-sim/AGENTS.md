@@ -91,9 +91,10 @@ journal plan: <https://claude.ai/artifact/MwHhXTvf22h5sRTFfnHhZS>, tab
   `min(max, next_seq - from, page)` blocks. Swarm testing of the
   kinds of call. The `Operator` moves the journal onto a new majority of the
   pool and hands the matchmaker set over to 3 or 5 matchmakers of the
-  matchmaker pool, when the swarm turns it on (swarm ids 4 and 6). It books no node that it saw as a member or that voted. It never
-  retires a node: every seed runs one or two journal controllers, and they
-  retire the nodes that left (Pierre, 2026-12-12). Swarm id 7 turns wipes on
+  matchmaker pool, when the swarm turns it on (swarm ids 4 and 6). A node that left is a spare again (departure M3), so it may name
+  one; it names no node that retired, that a matchmaker holds retired or that
+  it asked to retire. At the levels where no store is lost it retires a node
+  that left as an edge, and asks again until the node retires. Swarm id 7 turns wipes on
   from the wipe level; such a seed only hands the matchmakers over. Steer:
   every seed of the reboot level moves (the attrition
   aims at moves), and a seed that truncates also writes. Swarm
@@ -110,8 +111,9 @@ journal plan: <https://claude.ai/artifact/MwHhXTvf22h5sRTFfnHhZS>, tab
   older configuration (`System::stale_shards`).
   A member is silent at two windows of beats in a row, as the journal
   controller counts it; one missed window heals. A node that left is
-  a spare again, voted or not: the tail books each such node once, and the
-  move must end.
+  a spare again, voted or not: the tail ends only once each such node
+  served as a member of a settled configuration since the faults stopped,
+  and books it until then; the move must end.
 - `src/level.rs`: the fault levels, from no fault family to every family
   (the `buggify!` points of the system under test fire at every level). No
   process is lost for good at any level. Near the limit (Pierre, 2026-12-12):
@@ -194,11 +196,9 @@ journal plan: <https://claude.ai/artifact/MwHhXTvf22h5sRTFfnHhZS>, tab
   whole copy. The judge of the quiet tail turns red on any wiped member
   (#1746 (stricter journal-sim judges), item 4): the fault engine keeps a
   spare for each lost member (the node pool), and a copy on a process that
-  is down does not count for the next fault (moonpool #669). A member that
-  a controller may replace (it shows one witness of silence) and each
-  member that a booked or declared move retires give up their copies of
-  the pool first, so a member that only restarts does not take the spare
-  that a wiped member needs. A
+  is down does not count for the next fault (moonpool #669). Each member that
+  a booked or declared move takes out gives up its copy of the pool first;
+  a node that left counts again once every controller offers it. A
   node whose store a wipe deleted
   (`Disks::wiped`: a wipe of its process, from the timeline, after its
   format) gets a blank disk, records `Event::Wiped` once, runs `run_node`

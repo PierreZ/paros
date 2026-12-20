@@ -25,7 +25,9 @@ use crate::types::{Ballot, NodeId, Slot};
 /// What one GC ack did, returned in a [`MatchmakerStep::Gc`](crate::node::MatchmakerStep::Gc) by [`crate::ColocatedNode::step_matchmaker`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum GcStep {
-    /// Not for the open campaign: nothing changed.
+    /// Nothing changed for the tally of the open campaign: not for it, or a
+    /// late ack after the floor is effective, which only records its
+    /// matchmaker.
     Ignored,
     /// One more matchmaker holds the floor; `remaining` more before the
     /// quorum.

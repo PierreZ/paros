@@ -49,9 +49,10 @@ use crate::wire::{ChangeRefusal, ClientAnswer, ClientCall, Feedback, Packet};
 /// `policy`, until its network fails. `random` draws the id of its first
 /// call (`first_call` in this module) and the run id of its handovers.
 ///
-/// The controller offers as spares the spare nodes of the journal
-/// ([`JournalConfig::spares`]) that no configuration in force names (their
-/// machine holds no member, [`Controller::member_hosts`]), that no
+/// The controller offers as spares the nodes of the journal that no
+/// configuration in force names (their machine holds no member,
+/// [`Controller::member_hosts`]; before any fresh report, the nodes outside
+/// the first configuration, [`JournalConfig::spares`]), that no
 /// matchmaker holds retired or checked for a retirement, and that no
 /// reconfiguration onto it was refused as retired. A node that left is a
 /// spare again, whether it voted or not: its store keeps its promises and
@@ -70,9 +71,9 @@ use crate::wire::{ChangeRefusal, ClientAnswer, ClientCall, Feedback, Packet};
 /// That costs a lost order at most, never safety (the module doc of
 /// `paros_controller::rules`). The rules take a spare only once it answers,
 /// so a node that never answers is never a spare. The controller offers
-/// its spares to the node pool of a simulation ([`shard::node_pool`]), so that the fault engine keeps a
-/// spare for each lost member. A node whose store is
-/// lost never runs under its id again ([`super::run_node`]): it answers that
+/// its spares to the node pool of a simulation ([`shard::node_pool`]), so
+/// that the fault engine keeps a spare for each lost member. A node whose
+/// store is lost never runs under its id again ([`super::run_node`]): it answers that
 /// it is lost ([`super::run_lost_node`]), the controller never offers it,
 /// and the rules replace it before any member that may only restart.
 ///
@@ -397,8 +398,10 @@ impl<'a, N: Network> Controller<'a, N> {
         let spares = self.spares();
         if moonpool_buggify::shard::is_active() {
             let host = |address: &Address| self.network.host(address);
-            let spares = shard::hosts(self.config, &spares.nodes, &host);
-            shard::offer_pool(self.config, &self.me, &spares);
+            let (pool, gone) = self.pool_offer(&spares.nodes);
+            let pool = shard::hosts(self.config, &pool, &host);
+            let gone = shard::hosts(self.config, &gone, &host);
+            shard::offer_pool(self.config, &self.me, &pool, &gone);
         }
         let decision = evaluate(&self.view, &spares, &self.policy);
         mark_decision(&decision);
@@ -431,8 +434,41 @@ impl<'a, N: Network> Controller<'a, N> {
         }
     }
 
+    /// What the controller tells the node pool of a simulation
+    /// ([`shard::node_pool`]): the spares of `spares` that sent a fresh
+    /// feedback (the rules take only those), and the nodes it knows gone
+    /// for good: a lost store, a checked retirement, or a node that a
+    /// matchmaker holds retired. A controller that restarts knows none of
+    /// it yet, so it offers no spare until the spares answer, and the pool
+    /// remembers what is gone.
+    fn pool_offer(&self, spares: &[NodeId]) -> (Vec<NodeId>, Vec<NodeId>) {
+        let nodes = self.view.nodes();
+        let fresh = spares
+            .iter()
+            .copied()
+            .filter(|id| {
+                nodes
+                    .get(id)
+                    .is_some_and(|aged| aged.age <= self.policy.max_age)
+            })
+            .collect();
+        let checked = nodes
+            .values()
+            .filter(|aged| aged.feedback.retire_mark.checked)
+            .map(|aged| aged.feedback.id);
+        let gone: BTreeSet<NodeId> = self
+            .view
+            .lost()
+            .keys()
+            .copied()
+            .chain(self.held_retired.iter().copied())
+            .chain(checked)
+            .collect();
+        (fresh, gone.into_iter().collect())
+    }
+
     /// The nodes that the controller offers to replace a silent member:
-    /// the spares of the journal that no matchmaker holds retired, whose
+    /// the nodes of the journal that no matchmaker holds retired, whose
     /// retirement no check marked, that are not lost (at any age: a lost
     /// store never comes back under its id, unlike rule 7, which counts a
     /// lost answer only while it is fresh), that no refused
@@ -453,9 +489,14 @@ impl<'a, N: Network> Controller<'a, N> {
                 .get(id)
                 .is_some_and(|address| !taken.contains(&self.network.host(address)))
         };
+        // Before any fresh report, only the nodes outside the first
+        // configuration are known to be outside every configuration.
+        let first = |id: &NodeId| taken.is_empty() && self.config.members.contains(id);
         self.config
-            .spares()
-            .into_iter()
+            .nodes
+            .keys()
+            .copied()
+            .filter(|id| !first(id))
             .filter(|id| {
                 !self.held_retired.contains(id) && !self.refused.contains(id) && !checked(id)
             })
@@ -465,23 +506,40 @@ impl<'a, N: Network> Controller<'a, N> {
     }
 
     /// The machines ([`Network::host`]) of the members of every
-    /// configuration that a fresh node reports, and of every prior
-    /// configuration that a fresh leader reports in force. A journal keeps one copy
-    /// on each machine: a spare on the machine of a member would be a
-    /// second copy that one fault of that machine takes with the first, so
-    /// the journal could lose more copies than its configuration survives.
+    /// configuration in force that a fresh node may report: the
+    /// configuration of each fresh leader and its prior configurations, and
+    /// the configuration of each fresh node whose ballot is not below the
+    /// ballot of a fresh leader. A journal keeps one copy on each machine: a
+    /// spare on the machine of a member would be a second copy that one
+    /// fault of that machine takes with the first, so the journal could
+    /// lose more copies than its configuration survives.
+    ///
+    /// A node whose ballot is below the ballot of a fresh leader reports a
+    /// configuration that no campaign of that ballot can put in force: the
+    /// leader won its Phase 1 at a higher ballot. So that belief takes no
+    /// machine. A node that left believes the configuration it left until
+    /// it hears a newer one, and names itself in it; without this rule it
+    /// would never be a spare again. A node that campaigns again does so at
+    /// a ballot above the leader, and its belief counts again.
     fn member_hosts(&self) -> BTreeSet<String> {
-        self.view
-            .nodes()
-            .values()
-            .filter(|aged| aged.age <= self.policy.max_age)
-            .flat_map(|aged| {
-                let prior = aged
-                    .feedback
-                    .leading
-                    .iter()
-                    .flat_map(|leading| leading.prior.iter());
-                std::iter::once(&aged.feedback.acceptors).chain(prior)
+        let fresh = || {
+            self.view
+                .nodes()
+                .values()
+                .filter(|aged| aged.age <= self.policy.max_age)
+                .map(|aged| &aged.feedback)
+        };
+        let led = fresh()
+            .filter(|node| node.leading.is_some())
+            .map(|node| node.ballot)
+            .max();
+        fresh()
+            .flat_map(|node| {
+                let prior = node.leading.iter().flat_map(|leading| leading.prior.iter());
+                let believed = led
+                    .is_none_or(|ballot| node.ballot >= ballot)
+                    .then_some(&node.acceptors);
+                believed.into_iter().chain(prior)
             })
             .flat_map(|config| config.members().iter())
             .filter_map(|id| self.config.nodes.get(id))
@@ -1031,12 +1089,56 @@ mod tests {
         let config = journal();
         let mut controller = controller(&config);
         take(&mut controller, node_packet(leader(&config, 1, [1, 2, 4])));
-        assert_eq!(controller.spare_nodes(), [NodeId(5)]);
+        // Node 3 of the first configuration is out of the configuration in
+        // force.
+        assert_eq!(controller.spare_nodes(), [NodeId(3), NodeId(5)]);
         // Node 4 leaves the configuration: its store is whole, so it is a
         // spare again, whether it voted or not (departure M3).
         take(&mut controller, node_packet(leader(&config, 1, [1, 2, 3])));
         take(&mut controller, node_packet(feedback(&config, 4)));
         assert_eq!(controller.spare_nodes(), [NodeId(4), NodeId(5)]);
+    }
+
+    #[test]
+    fn a_node_that_left_and_did_not_hear_the_move_is_a_spare_again() {
+        let config = journal();
+        let mut controller = controller(&config);
+        let mut led = leader(&config, 1, [1, 2, 3]);
+        led.ballot = Ballot {
+            round: 2,
+            ..led.ballot
+        };
+        take(&mut controller, node_packet(led));
+        // Node 4 left and still believes the configuration it left, at the
+        // lower ballot that it followed.
+        let mut left = feedback(&config, 4);
+        left.acceptors = majority([1, 2, 4]);
+        take(&mut controller, node_packet(left.clone()));
+        assert_eq!(controller.spare_nodes(), [NodeId(4), NodeId(5)]);
+        // Node 4 campaigns above the leader with that belief: the belief
+        // may win, so node 4 is no spare while it campaigns.
+        left.ballot = Ballot {
+            round: 3,
+            ..left.ballot
+        };
+        take(&mut controller, node_packet(left));
+        assert_eq!(controller.spare_nodes(), [NodeId(5)]);
+    }
+
+    #[test]
+    fn a_member_of_the_first_configuration_that_left_is_a_spare_again() {
+        let config = journal();
+        let mut controller = controller(&config);
+        assert_eq!(controller.spare_nodes(), [NodeId(4), NodeId(5)]);
+        let mut led = leader(&config, 2, [2, 3, 4]);
+        led.ballot = Ballot {
+            round: 2,
+            ..led.ballot
+        };
+        take(&mut controller, node_packet(led));
+        // Node 1 left the first configuration and believes it still.
+        take(&mut controller, node_packet(feedback(&config, 1)));
+        assert_eq!(controller.spare_nodes(), [NodeId(1), NodeId(5)]);
     }
 
     #[test]

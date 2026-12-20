@@ -27,7 +27,7 @@
 //!
 //! **Controllers.** Every seed draws two or three journal controllers
 //! (`run_controller`), as a journal runs: they replace a silent member,
-//! retire each node that left, depose a leader that a stranded node keeps
+//! finish the retirement of a node that a matchmaker holds retired, depose a leader that a stranded node keeps
 //! from retiring, and own the matchmaker set (they run each handover). A
 //! controller is a task of its own, on a machine of its own in the group
 //! of the controllers: a crash of its process restarts it with no memory. A

@@ -1581,7 +1581,8 @@ impl Operator<'_> {
     }
 
     /// The nodes of `pool` that a move may name: every node that did not
-    /// retire, that no matchmaker reported it holds retired, whose disk was
+    /// retire, that it did not ask to retire, that no matchmaker reported
+    /// it holds retired, whose disk was
     /// not wiped and whose store did not refuse on damage. A node that left
     /// is a spare again (departure M3). A wiped node never runs again under
     /// its id, and an operator knows that its machine lost its disk. A node
@@ -1595,6 +1596,7 @@ impl Operator<'_> {
         let lost = self.lost_nodes();
         pool.iter()
             .filter(|id| !retired.contains(id) && !lost.contains(id))
+            .filter(|id| !self.retiring.contains(id))
             .copied()
             .collect()
     }
@@ -1861,16 +1863,17 @@ fn settled_marks(ctx: &SimContext, system: &dyn System, events: &[Stamped], judg
 ///
 /// One thing the tail does: a node that left is a spare again, whether it
 /// voted or not (departure M3): the journal controller offers it. A spare
-/// is settled only if the journal can use it, so the tail books each such
-/// node once: once no move and no handover runs, it moves the journal onto
-/// the configuration in force with its lowest member replaced by that
-/// node. The replaced member then left and is a spare again; it served as
-/// a member, so the tail does not book it again, and two nodes do not take
-/// turns for ever. A matchmaker that holds the node retired refuses the
-/// move (`retired member`): the node is no spare, and it settles only by
-/// its retirement (the controller reads the retired nodes from the
-/// matchmakers and finishes it, rule 6). A node that the operator asked
-/// to retire is no spare: the tail asks it again until it retires.
+/// is settled only if the journal can use it, so the tail waits until each
+/// such node served as a member of a settled configuration since the
+/// faults stopped, and books it until then: once no move and no handover
+/// runs, it moves the journal onto the configuration in force with its
+/// lowest member replaced by that node. The replaced member then left and
+/// is a spare again; it served as a member, so it is proven, and two nodes
+/// do not take turns for ever. A matchmaker that holds the node retired
+/// refuses the move (`retired member`): the node is no spare, and it
+/// settles only by its retirement (the controller reads the retired nodes
+/// from the matchmakers and finishes it, rule 6). A node that the operator
+/// asked to retire is no spare: the tail asks it again until it retires.
 async fn settle(
     ctx: &SimContext,
     registry: &Registry,
@@ -1878,9 +1881,10 @@ async fn settle(
     journal: &dyn JournalClient,
     end: u64,
 ) -> SimulationResult<()> {
-    let mut booked: BTreeSet<TaskId> = BTreeSet::new();
-    let mut refused: BTreeSet<TaskId> = BTreeSet::new();
-    let mut declined: BTreeSet<TaskId> = BTreeSet::new();
+    let mut tail = Tail::default();
+    // The nodes that served as members of a settled configuration since
+    // the faults stopped: each one is a usable spare once it leaves.
+    let mut proven: BTreeSet<TaskId> = BTreeSet::new();
     loop {
         registry.record(now_ms(ctx), Event::Poll);
         let events = registry.since(0);
@@ -1894,9 +1898,29 @@ async fn settle(
                 ));
             }
         }
-        if open.is_empty() && judge.steady() {
+        if open.is_empty() {
+            proven.extend(
+                judge
+                    .members()
+                    .into_iter()
+                    .filter_map(|node| u16::try_from(node.0).ok().map(TaskId)),
+            );
+        }
+        let unproven: Vec<TaskId> = judge
+            .spares_again()
+            .into_iter()
+            .filter_map(|node| u16::try_from(node.0).ok().map(TaskId))
+            .filter(|node| !proven.contains(node) && !tail.refused.contains(node))
+            .collect();
+        if open.is_empty() && unproven.is_empty() && judge.steady() {
             settled_marks(ctx, system, &events, &judge);
             return Ok(());
+        }
+        if !unproven.is_empty() {
+            open.push(format!(
+                "nodes {unproven:?} left and no settled configuration took them since the \
+                 faults stopped"
+            ));
         }
         if now_ms(ctx) > end {
             let steady = judge
@@ -1904,8 +1928,10 @@ async fn settle(
                 .map_or_else(|| "not settled".into(), |ms| format!("settled for {ms} ms"));
             return Err(SimulationError::InvalidState(format!(
                 "liveness: the journal did not settle and stay settled within {QUIET_FOR:?} \
-                 ({steady}; booked again: {booked:?}; not booked, a decided wipe leaves no \
-                 majority: {declined:?}): {}",
+                 ({steady}; booked again: {:?}; not booked, a decided wipe leaves no \
+                 majority: {:?}): {}",
+                tail.booked,
+                tail.declined,
                 open.join("; ")
             )));
         }
@@ -1918,59 +1944,80 @@ async fn settle(
                 registry.record(now_ms(ctx), Event::Change { change, answer });
             }
         }
-        let spare = judge
-            .spares_again()
-            .into_iter()
-            .filter_map(|node| u16::try_from(node.0).ok().map(TaskId))
-            .find(|node| !refused.contains(node) && !booked.contains(node));
-        if let Some(spare) = spare {
-            let answer = journal.change(&Change::Members, CALL_TIMEOUT).await;
-            registry.record(
-                now_ms(ctx),
-                Event::Change {
-                    change: Change::Members,
-                    answer: answer.clone(),
-                },
-            );
-            if let ChangeAnswer::Members {
-                since,
-                members,
-                moving: false,
-                ..
-            } = answer
-                && let Some(&replaced) = members.first()
-            {
-                let mut chosen: Vec<TaskId> = members
-                    .iter()
-                    .copied()
-                    .filter(|id| *id != replaced)
-                    .chain([spare])
-                    .collect();
-                chosen.sort();
-                // No move onto a target that a decided wipe leaves with no
-                // majority. No spare is kept in reserve: no wipe comes now.
-                if !system.keeps_majority(ctx, &chosen) {
-                    declined.insert(spare);
-                    let _ = ctx.time().sleep(PAUSE).await;
-                    continue;
-                }
-                booked.extend([spare, replaced]);
-                let change = Change::Reconfigure {
-                    since,
-                    members: chosen,
-                };
-                let answer = journal.change(&change, CALL_TIMEOUT).await;
-                if answer == ChangeAnswer::Refused("retired member") {
-                    refused.insert(spare);
-                }
-                if matches!(answer, ChangeAnswer::Started(_)) {
-                    assert_sometimes!(true, "journal-sim: a node that left is booked again");
-                }
-                registry.record(now_ms(ctx), Event::Change { change, answer });
-            }
+        // A node whose wipe has not reached its next boot is no spare: the
+        // fault engine knows its copy lost.
+        if let Some(&spare) = unproven.iter().find(|node| system.may_book(ctx, &[**node])) {
+            book_again(ctx, registry, system, journal, spare, &mut tail).await;
         }
         let _ = ctx.time().sleep(PAUSE).await;
     }
+}
+
+/// Moves the journal onto the configuration in force with its lowest
+/// member replaced by `spare`, once no move runs ([`settle`]).
+async fn book_again(
+    ctx: &SimContext,
+    registry: &Registry,
+    system: &dyn System,
+    journal: &dyn JournalClient,
+    spare: TaskId,
+    tail: &mut Tail,
+) {
+    let answer = journal.change(&Change::Members, CALL_TIMEOUT).await;
+    registry.record(
+        now_ms(ctx),
+        Event::Change {
+            change: Change::Members,
+            answer: answer.clone(),
+        },
+    );
+    if let ChangeAnswer::Members {
+        since,
+        members,
+        moving: false,
+        ..
+    } = answer
+        && let Some(&replaced) = members.first()
+    {
+        let mut chosen: Vec<TaskId> = members
+            .iter()
+            .copied()
+            .filter(|id| *id != replaced)
+            .chain([spare])
+            .collect();
+        chosen.sort();
+        // No move onto a target that a decided wipe leaves with no
+        // majority. No spare is kept in reserve: no wipe comes now.
+        if !system.keeps_majority(ctx, &chosen) {
+            tail.declined.insert(spare);
+            return;
+        }
+        tail.booked.insert(spare);
+        let change = Change::Reconfigure {
+            since,
+            members: chosen,
+        };
+        let answer = journal.change(&change, CALL_TIMEOUT).await;
+        if answer == ChangeAnswer::Refused("retired member") {
+            tail.refused.insert(spare);
+        }
+        if matches!(answer, ChangeAnswer::Started(_)) {
+            assert_sometimes!(true, "journal-sim: a node that left is booked again");
+        }
+        registry.record(now_ms(ctx), Event::Change { change, answer });
+    }
+}
+
+/// What the quiet tail booked ([`settle`]).
+#[derive(Default)]
+struct Tail {
+    /// The nodes that it booked again.
+    booked: BTreeSet<TaskId>,
+    /// The nodes whose booking a matchmaker refused as retired.
+    refused: BTreeSet<TaskId>,
+    /// The nodes that it did not book: a decided wipe leaves the target
+    /// with no majority.
+    declined: BTreeSet<TaskId>,
 }
 
 /// How many writers of a many-writer journal write at once in the quiet

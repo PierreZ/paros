@@ -313,18 +313,24 @@ Steps 1 to 6 of #1564 (journal controller, version 1) built version 1. Each item
 - **What a controller and a node remember (decided by Pierre on 2026-12-12; widened by #1718
   (a spare stays a spare) and by strict settle rule 5, Pierre's option B on 2026-12-20).** A node
   that left is a spare again, whether it voted or not (departure M3): its store keeps its
-  promises and its votes. A controller offers each spare node of the journal that no
-  configuration in force names (its machine holds no member of a configuration that a fresh node
-  reports, or of a prior configuration that a fresh leader reports), that no matchmaker holds
+  promises and its votes. A controller offers each node of the journal, a member of the first
+  configuration too, that no configuration in force names (its machine holds no member of a
+  configuration that a fresh leader reports, of a prior configuration that it reports, or of
+  the configuration that a fresh node believes at a ballot not below that leader's), that no
+  matchmaker holds
   retired or checked, whose store is not lost, and that no reconfiguration refused as retired
-  added. The one memory it keeps is the nodes that a matchmaker reported it holds retired
+  added. A node below the leader's ballot believes a configuration that no campaign of its
+  ballot can put in force; a node that left names itself in the configuration it left until it
+  hears a newer one, so that belief does not keep it out. The one memory it keeps is the nodes that a matchmaker reported it holds retired
   (`MatchmakerFeedback::retired`): such a node is no spare, whatever it remembers, because the
   matchmaker refuses each registration that names it, so the controller never offers it and
   rule 6 finishes its retirement. A follower's belief and a node's registration fence do not
   count: a campaign that lost registers its target and leaves it in its candidate's belief. A
-  controller that restarts knows the same spares, since each fact comes from a feedback. Rule 6
-  never retires a spare that the controller offers, so it retires a node that left only when its
-  machine holds a member; an operator may retire a node that left (journal-sim does it as an edge
+  controller that restarts learns the same spares from the feedback; until the spares answer it
+  offers none to the node pool of a simulation, which remembers the nodes that are gone. Rule 6
+  never retires a spare that the controller offers, so it retires a node that left only when it
+  does not offer it (its machine holds a member, a matchmaker holds it retired, or a check marked
+  it); an operator may retire a node that left (journal-sim does it as an edge
   at the levels where no store is lost). `specs/tla/retire-spare/` checks the rule: each
   campaign stays electable and no reconfiguration that opens names a node that a matchmaker holds
   retired (`spare_unvoted_small`; the model has no votes, so it books any removed node that runs);

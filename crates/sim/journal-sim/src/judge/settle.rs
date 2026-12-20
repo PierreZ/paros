@@ -31,13 +31,13 @@
 //!    ([`SILENT_WINDOWS`]). One missed window is a beat that a leader change
 //!    or a slow packet cut short, and the next window heals it; two are the
 //!    silence that the journal controller acts on.
-//! 5. No wiped node is a member. A wiped node answers that it is lost, and the journal controller replaces it with a spare:
-//!    a live node outside the configuration that no matchmaker holds
-//!    retired. A node that left is a spare again, whether it voted or not
-//!    (departure M3: its store keeps its promises and votes), and a
-//!    registration or a follower's belief does not count (#1718 (a spare
-//!    stays a spare)). The fault engine keeps such a spare
-//!    until the heal ends (the node pool of `paros_journal::shard`), so a
+//! 5. No wiped node is a member. A wiped node answers that it is lost, and
+//!    the journal controller replaces it with a spare: a live node outside
+//!    the configuration that no matchmaker holds retired. A node that left
+//!    is a spare again, whether it voted or not (departure M3: its store
+//!    keeps its promises and votes), and a registration or a follower's
+//!    belief does not count (#1718 (a spare stays a spare)). The fault
+//!    engine keeps such a spare until the heal ends (the node pool of `paros_journal::shard`), so a
 //!    wiped member at the end is a heal that did not end, whether a spare
 //!    is left or not.
 //! 6. No matchmaker of the set in force (the highest generation that a
@@ -59,8 +59,9 @@
 //!    finishes its retirement; the operator and the quiet tail ask a node
 //!    again until it retires. A node that left and that no matchmaker
 //!    holds retired is a spare again ([`Settle::spares_again`]); the quiet
-//!    tail books each such node once, so it ends as a member or proved that
-//!    a configuration can take it. So a retirement that waits for the
+//!    tail ends only once each such node served as a member of a settled
+//!    configuration since the faults stopped, and books it until then. So
+//!    a retirement that waits for the
 //!    matchmakers' check for ever is unsettled.
 //! 8. Each task of the write path (each batcher and each unbatcher,
 //!    [`Event::WritePath`]) runs: its last event is [`Event::Serves`], not

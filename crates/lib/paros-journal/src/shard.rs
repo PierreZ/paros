@@ -209,13 +209,15 @@ pub(crate) struct Ledger {
 /// and each member that leaves is no copy until a controller offers it
 /// again (a node that left is a spare again, departure M3). So each target
 /// of a move, booked or declared, gives the pool a second list, `next`,
-/// with the hosts that leave removed, and both lists keep the copies. The second list stands from the booking of the call, before
-/// it leaves: a spare that the move takes is no slack from then on.
+/// with the hosts that leave removed, and both lists keep the copies. The
+/// second list stands from the booking of the call, before it leaves: a
+/// spare that the move takes is no slack from then on.
 ///
-/// The pool may count fewer spares than can heal, never more: a spare
-/// counts only when every controller offers it, a target counts only the
-/// hosts that are members or spares now, and two nodes on one machine are
-/// one copy.
+/// The pool never counts more spares than can heal: a spare starts to
+/// count only when every controller offers it, and stops only when it is
+/// gone (lost, retired, or held retired) or a member; a target counts only
+/// the hosts that are members or spares now, and two nodes on one machine
+/// are one copy.
 #[derive(Debug, Default)]
 struct Pool {
     /// The hosts of the configuration that the highest leader declared.
@@ -229,6 +231,18 @@ struct Pool {
     /// The hosts of the spares that each journal controller offers, by the
     /// address of the controller.
     spares: BTreeMap<Address, BTreeSet<String>>,
+    /// Every host that a journal controller ever reported gone: its store
+    /// is lost, it retired, or a matchmaker holds it retired. Such a host
+    /// never comes back, so a controller that restarts and does not know
+    /// it yet adds no copy.
+    gone: BTreeSet<String>,
+    /// The hosts that every journal controller offered at one time and
+    /// that are no member and not gone since. A spare that counted keeps
+    /// counting when one controller stops offering it for a time (its
+    /// feedback is late, or the controller restarted): the engine may
+    /// have struck a member on its account, so it must stay a copy of the
+    /// pool, or a fault could take it too.
+    counted: BTreeSet<String>,
     /// The shard that the pool declared last.
     declared: Option<PoolShard>,
 }
@@ -239,20 +253,41 @@ struct Pool {
 type PoolShard = (Vec<String>, Option<Vec<String>>, usize);
 
 impl Pool {
+    /// Adds to the counted spares each host that every controller offers
+    /// now, and drops each counted host that is gone or a member. A
+    /// controller with an older view may offer a spare that the one that
+    /// acts no longer takes, so a spare starts to count only when all
+    /// offer it.
+    fn count(&mut self) {
+        let unanimous = self
+            .spares
+            .values()
+            .cloned()
+            .reduce(|all, spares| &all & &spares)
+            .unwrap_or_default();
+        self.counted.extend(unanimous);
+        let members: BTreeSet<&String> = self
+            .members
+            .iter()
+            .chain(self.next.iter().flatten())
+            .collect();
+        let gone = &self.gone;
+        self.counted
+            .retain(|host| !gone.contains(host) && !members.contains(host));
+    }
+
     /// The shard that the pool needs now ([`Pool`]).
     fn shard(&self, booked: &BTreeMap<Booked, Vec<String>>) -> PoolShard {
         let members: BTreeSet<&String> = self.members.iter().collect();
         let targets: Vec<&Vec<String>> = self.next.iter().chain(booked.values()).collect();
-        // A spare counts only when every controller offers it: a
-        // controller with an older view may offer a spare that the one
-        // that acts no longer takes.
-        let offered: BTreeSet<&String> = self
-            .spares
-            .values()
-            .map(|spares| spares.iter().collect::<BTreeSet<&String>>())
-            .reduce(|all, spares| &all & &spares)
-            .unwrap_or_else(|| self.first_spares.iter().collect());
-        let free = offered.into_iter().filter(|host| !members.contains(host));
+        let offered: BTreeSet<&String> = if self.spares.is_empty() {
+            self.first_spares.iter().collect()
+        } else {
+            self.counted.iter().collect()
+        };
+        let free = offered
+            .into_iter()
+            .filter(|host| !members.contains(host) && !self.gone.contains(*host));
         // A target that a leader declared holds its new members.
         let moving: BTreeSet<&String> = self.next.iter().flatten().collect();
         let before: BTreeSet<&String> =
@@ -511,6 +546,13 @@ impl Ledger {
     fn lead(&mut self, members: &[String], next: Option<&[String]>) {
         self.pool.members = members.to_vec();
         self.pool.next = next.map(<[String]>::to_vec);
+        self.pool.count();
+    }
+
+    /// The node on the host `host` retired: it is gone.
+    fn retired(&mut self, host: &str) {
+        self.pool.gone.insert(host.to_owned());
+        self.pool.count();
     }
 
     /// The journal has the spares `spares` (hosts) before any journal
@@ -519,13 +561,16 @@ impl Ledger {
         self.pool.first_spares = spares.iter().cloned().collect();
     }
 
-    /// The journal controller at `by` offers the spares `spares` (hosts).
-    /// A controller that restarts at the same address replaces what it
-    /// offered before.
-    fn offer(&mut self, by: &Address, spares: &[String]) {
+    /// The journal controller at `by` offers the spares `spares` and
+    /// reports the hosts `gone` gone (hosts). A controller that restarts at
+    /// the same address replaces what it offered before; what is gone stays
+    /// gone.
+    fn offer(&mut self, by: &Address, spares: &[String], gone: &[String]) {
         self.pool
             .spares
             .insert(by.clone(), spares.iter().cloned().collect());
+        self.pool.gone.extend(gone.iter().cloned());
+        self.pool.count();
     }
 
     /// The shard of the node pool, when it changed since the last
@@ -582,10 +627,19 @@ fn declare_node_pool(config: &JournalConfig) {
     }
 }
 
+/// The node of `config` on the host `host` retires: the node pool never
+/// counts it again ([`Pool`]).
+pub(crate) fn retired(config: &JournalConfig, host: &str) {
+    if with_ledger(config.journal, |ledger| ledger.retired(host)).is_some() {
+        declare_node_pool(config);
+    }
+}
+
 /// The journal controller at `by` of the journal of `config` offers the
-/// spares of the hosts `spares`: the node pool counts them ([`node_pool`]).
-pub(crate) fn offer_pool(config: &JournalConfig, by: &Address, spares: &[String]) {
-    let offered = with_ledger(config.journal, |ledger| ledger.offer(by, spares));
+/// spares of the hosts `spares`, and reports the hosts `gone` gone: the
+/// node pool counts the spares that are not gone ([`node_pool`]).
+pub(crate) fn offer_pool(config: &JournalConfig, by: &Address, spares: &[String], gone: &[String]) {
+    let offered = with_ledger(config.journal, |ledger| ledger.offer(by, spares, gone));
     if offered.is_some() {
         declare_node_pool(config);
     }
@@ -1553,12 +1607,12 @@ mod tests {
         // Once the move is done, b is a spare again when the controller
         // offers it (departure M3).
         ledger.lead(&names(&["a", "c", "d"]), None);
-        ledger.offer(&Address::from("controller"), &[]);
+        ledger.offer(&Address::from("controller"), &[], &[]);
         assert_eq!(
             ledger.pool_change(),
             Some((names(&["a", "c", "d"]), None, 3))
         );
-        ledger.offer(&Address::from("controller"), &names(&["b"]));
+        ledger.offer(&Address::from("controller"), &names(&["b"]), &[]);
         assert_eq!(
             ledger.pool_change(),
             Some((names(&["a", "b", "c", "d"]), None, 3))
@@ -1566,15 +1620,63 @@ mod tests {
     }
 
     #[test]
-    fn a_spare_counts_only_when_every_controller_offers_it() {
+    fn a_gone_host_adds_no_copy_again() {
+        let mut ledger = Ledger::default();
+        ledger.first_spares(&names(&["d", "e"]));
+        ledger.lead(&names(&["a", "b", "c"]), None);
+        assert!(ledger.pool_change().is_some());
+        // The controller reports d lost: d leaves the pool.
+        let controller = Address::from("controller");
+        ledger.offer(&controller, &names(&["e"]), &names(&["d"]));
+        assert_eq!(
+            ledger.pool_change(),
+            Some((names(&["a", "b", "c", "e"]), None, 3))
+        );
+        // It restarts with an empty view and offers every spare: d stays
+        // out.
+        ledger.offer(&controller, &names(&["d", "e"]), &[]);
+        assert_eq!(ledger.pool_change(), None);
+    }
+
+    #[test]
+    fn a_spare_counts_once_every_controller_offers_it_and_until_it_is_gone() {
         let mut ledger = Ledger::default();
         ledger.first_spares(&names(&["d"]));
         ledger.lead(&names(&["a", "b", "c"]), None);
         assert!(ledger.pool_change().is_some());
+        let (one, two) = (Address::from("controller 1"), Address::from("controller 2"));
+        ledger.offer(&one, &[], &[]);
+        ledger.offer(&two, &[], &[]);
+        let members = Some((names(&["a", "b", "c"]), None, 3));
+        assert_eq!(ledger.pool_change(), members);
         let spare = names(&["d"]);
-        ledger.offer(&Address::from("controller 1"), &spare);
+        ledger.offer(&one, &spare, &[]);
         assert_eq!(ledger.pool_change(), None);
-        ledger.offer(&Address::from("controller 2"), &[]);
+        ledger.offer(&two, &spare, &[]);
+        assert_eq!(
+            ledger.pool_change(),
+            Some((names(&["a", "b", "c", "d"]), None, 3))
+        );
+        // A controller that stops offering it (its feedback is late) does
+        // not take the spare out: a fault may have struck a member on its
+        // account.
+        ledger.offer(&one, &[], &[]);
+        assert_eq!(ledger.pool_change(), None);
+        ledger.offer(&one, &[], &spare);
+        assert_eq!(ledger.pool_change(), members);
+    }
+
+    #[test]
+    fn a_spare_that_retires_leaves_the_pool() {
+        let mut ledger = Ledger::default();
+        ledger.lead(&names(&["a", "b", "c"]), None);
+        let spare = names(&["d"]);
+        ledger.offer(&Address::from("controller 1"), &spare, &[]);
+        assert_eq!(
+            ledger.pool_change(),
+            Some((names(&["a", "b", "c", "d"]), None, 3))
+        );
+        ledger.retired("d");
         assert_eq!(
             ledger.pool_change(),
             Some((names(&["a", "b", "c"]), None, 3))
