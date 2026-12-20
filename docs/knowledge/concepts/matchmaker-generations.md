@@ -83,14 +83,14 @@ sequenceDiagram
   (`GcStep::Frozen`) waits.
 - **A member that does not serve the set.** It missed the bootstrap and its owner died. The
   owner replaces it with a spare, or, with no spare, hands the set over to itself, which gives
-  it the bootstrap of the next generation (item M2, [`specs/tla/handover-heal/` at hand-tla-final](https://github.com/PierreZ/paros/tree/hand-tla-final/specs/tla/handover-heal/), control
+  it the bootstrap of the next generation (item M2, [`specs/tla/handover-heal/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/handover-heal/), control
   `noself`).
 - **A chosen set that no majority serves.** Its owner died, and members that held the bootstrap
   lost their stores, so fewer than a majority can serve it. The owner runs the handover of the set
   before toward the chosen set (item M1b): a refusal that names the chosen set turns the run to it,
   and the reconstruction of a frozen majority of the set before is its bootstrap, since any frozen
   majority gives a valid one (#1841 (a later owner cannot bootstrap a chosen set again),
-  [`specs/tla/handover-rebuild/` at hand-tla-final](https://github.com/PierreZ/paros/tree/hand-tla-final/specs/tla/handover-rebuild/), control `norebuild`).
+  [`specs/tla/handover-rebuild/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/handover-rebuild/), control `norebuild`).
 - **A straggler.** A member that never heard `Chosen` is told again by the owner: the journal
   controller sees it in the feedback of the matchmakers (item M3 of `paros-controller`), and a
   node that believes an older set is told the same way. A node relays nothing.
@@ -110,7 +110,7 @@ sequenceDiagram
   winner's vote and proposes it. `Chosen` is sent only from `Publishing`, entered only on a
   Phase-2 quorum, so the published successor is always the chosen set, never a proposal.
 - **No ballot reuse.** A rebooted reconfigurer must never reuse a decree ballot of its earlier
-  run; each run carries a new run id in its ballots ([`specs/tla/decree-restart/` at hand-tla-final](https://github.com/PierreZ/paros/tree/hand-tla-final/specs/tla/decree-restart/), `run`).
+  run; each run carries a new run id in its ballots ([`specs/tla/decree-restart/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/decree-restart/), `run`).
 - **The facts survive.** The registrations above the watermark, the watermark and the retired
   nodes are carried into every successor generation ([configuration GC](configuration-gc.md)).
 
@@ -143,10 +143,10 @@ generations in one quorum.
 
 **Judges today:**
 
-- The models [`specs/tla/handover/` at hand-tla-final](https://github.com/PierreZ/paros/tree/hand-tla-final/specs/tla/handover/) (the owner design: no target in a `Stop`, the close at
+- The models [`specs/tla/handover/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/handover/) (the owner design: no target in a `Stop`, the close at
   f + 1, the first write at a majority, two owners, a reboot, a lost store),
-  [`specs/tla/handover-heal/` at hand-tla-final](https://github.com/PierreZ/paros/tree/hand-tla-final/specs/tla/handover-heal/) (the owner's heal rules), [`specs/tla/handover-chain/` at hand-tla-final](https://github.com/PierreZ/paros/tree/hand-tla-final/specs/tla/handover-chain/),
-  [`specs/tla/handover-gc/` at hand-tla-final](https://github.com/PierreZ/paros/tree/hand-tla-final/specs/tla/handover-gc/), [`specs/tla/decree-restart/` at hand-tla-final](https://github.com/PierreZ/paros/tree/hand-tla-final/specs/tla/decree-restart/) (the run id across a restart) and [`specs/tla/generations/` at hand-tla-final](https://github.com/PierreZ/paros/tree/hand-tla-final/specs/tla/generations/), which traces the walks
+  [`specs/tla/handover-heal/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/handover-heal/) (the owner's heal rules), [`specs/tla/handover-chain/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/handover-chain/),
+  [`specs/tla/handover-gc/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/handover-gc/), [`specs/tla/decree-restart/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/decree-restart/) (the run id across a restart) and [`specs/tla/generations/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/generations/), which traces the walks
   (`HandoverTrace.tla`).
 - `consensus-sim`'s flavor `Flavor::handover` and `Action::Handover` (`cluster/handover.rs`),
   with the sites "cluster: a handover chose a new matchmaker set" and "cluster: a wiped bootstrap
@@ -171,7 +171,7 @@ service keeps it).
   had a value accepted at: two values at one ballot (the handover model checker, seed 103). The
   floor of the stop quorum does not prevent it alone: a `Stopped` sent to the earlier incarnation
   can complete the stop quorum of the later one (#1229 (a stale `Stopped` reply reuses a decree
-  ballot), [`specs/tla/decree-restart/` at hand-tla-final](https://github.com/PierreZ/paros/tree/hand-tla-final/specs/tla/decree-restart/)). Each run of the reconfigurer puts a new run id in its
+  ballot), [`specs/tla/decree-restart/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/decree-restart/)). Each run of the reconfigurer puts a new run id in its
   decree ballots, so no ballot of an earlier run is one of this run.
 - **Publishing a proposal.** A successor published before it was chosen could leave two sets
   acting as `g + 1`. `Chosen` leaves only from `Publishing`.

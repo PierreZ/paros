@@ -20,7 +20,7 @@
 //! ([`JournalConfig::writer_mode`](crate::config::JournalConfig::writer_mode)),
 //! [`Handle::append`] writes at the next position, and the answer names it.
 //! The log does not deduplicate there: only the client table runs a request
-//! once, so the two writer rules of `hand-tla-final:specs/tla/many-writers/` matter. The
+//! once, so the two writer rules of `301b57d:specs/tla/many-writers/` matter. The
 //! handle keeps both: one request in flight for each pseudonym, and the
 //! same id on every copy. A caller that sends the records again after
 //! [`CallError::Unknown`] writes them two times when the first call lands.
@@ -304,7 +304,7 @@ impl<N: Network, C: Clock> Handle<N, C> {
     /// the client table, so the write runs at most once. After
     /// [`CallError::Unknown`] the write may still land: sending the same
     /// records again in a new call can write them two times, because a
-    /// many-writer journal does not deduplicate (`hand-tla-final:specs/tla/many-writers/`,
+    /// many-writer journal does not deduplicate (`301b57d:specs/tla/many-writers/`,
     /// control `retry_new`).
     ///
     /// # Errors

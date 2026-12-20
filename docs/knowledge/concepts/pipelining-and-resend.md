@@ -82,7 +82,7 @@ sequenceDiagram
   next column and the next proxy leader: at round `n`, slot `s` goes to the pair `k = s + n`,
   proxy `k mod p` and column `(k / p) mod cols` (`AcceptorConfig::proxy_of`, `column_of`). In
   `p * cols` rounds a slot meets every pair, so it meets the pair that is up
-  ([`specs/tla/grid-recover/` at hand-tla-final](https://github.com/PierreZ/paros/tree/hand-tla-final/specs/tla/grid-recover/)).
+  ([`specs/tla/grid-recover/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/grid-recover/)).
 - **A leader crash with a pipeline open.** Slots below the frontier can be undecided while a
   higher slot is decided. That is the #54 hole: the next leader's Phase 1 re-proposes what a
   quorum reports and fills the rest with `Noop` (election card).
@@ -131,7 +131,7 @@ that names a slot the leader knows chosen.
 - The walk reach `RECOVER_ROUND` and the core probes of `node/recover.rs`; the coverage gate
   judges every core probe.
 - The Phase-2 oracles `ONE_VALUE` and `ONE_PROPOSAL` (`oracle/ledger.rs`).
-- [`specs/tla/grid-recover/` at hand-tla-final](https://github.com/PierreZ/paros/tree/hand-tla-final/specs/tla/grid-recover/): every replica learns every slot with one acceptor and one proxy down
+- [`specs/tla/grid-recover/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/grid-recover/): every replica learns every slot with one acceptor and one proxy down
   and one lost message, with controls for the frankenpaxos counter, a fixed pair and no
   learning from a peer.
 

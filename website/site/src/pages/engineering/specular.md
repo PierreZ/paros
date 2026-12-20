@@ -37,8 +37,8 @@ nix run .#specular -- --assets-only   # only write the traces
 
 ## Before Specular
 
-The hand TLA+ models, trace specs and TLAPS proofs stay at the git tag
-[`hand-tla-final`](https://github.com/PierreZ/paros/tree/hand-tla-final/specs/tla), and a run can
+The hand TLA+ models, trace specs and TLAPS proofs stay at commit
+[commit `301b57d`](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla), and a run can
 start from them.
 
 <aside class="callout" data-tag="What it does not do">

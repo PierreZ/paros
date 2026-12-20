@@ -6,7 +6,7 @@
 //! method of [`Acceptor`]. The caller hands it a slot below which every
 //! slot is chosen and held by the learned logs of f+1 learners (the floor
 //! point), and the acceptor drops its votes there
-//! (`hand-tla-final:specs/tla/replica-watermark/`, `RaiseFloor`).
+//! (`301b57d:specs/tla/replica-watermark/`, `RaiseFloor`).
 
 use super::Acceptor;
 use crate::contract::write::WriteOp;
@@ -18,7 +18,7 @@ impl Acceptor<Command> {
     /// it, and emit the durable [`WriteOp::AcceptorFloor`]. The promise
     /// does not move: a floor carries no ballot, and a raise that took one
     /// could lower the promise below a ballot this acceptor already promised
-    /// (control `trim_promise` of `hand-tla-final:specs/tla/truncation/`).
+    /// (control `trim_promise` of `301b57d:specs/tla/truncation/`).
     ///
     /// # Panics
     ///

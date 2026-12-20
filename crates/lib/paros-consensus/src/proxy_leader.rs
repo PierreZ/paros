@@ -82,7 +82,7 @@
 //!
 //! A round is judged over the configuration that its delegation carried,
 //! the `C_b` its ballot registered, and over no other: the proxy keeps no
-//! configuration of its own (`hand-tla-final:specs/tla/proxy-leader/`, `Judge`, with the
+//! configuration of its own (`301b57d:specs/tla/proxy-leader/`, `Judge`, with the
 //! control `code_belief` where the proxy judges a round over the
 //! configuration of the first delegation it took). One ballot has one
 //! configuration, so every round of one ballot shares it. On plain
@@ -95,7 +95,7 @@
 //! ignored, so the watermark moves only on what the leader of the highest
 //! ballot knows chosen, at that ballot (`forgot_at`). A delegation that the
 //! watermark gates is then a copy of a round its own leader knows chosen,
-//! and the gate costs that leader no round (`hand-tla-final:specs/tla/proxy-leader/`,
+//! and the gate costs that leader no round (`301b57d:specs/tla/proxy-leader/`,
 //! `Learned`, with the control `live_stale`, where a deposed leader's beat
 //! moves the watermark and the leader of the highest ballot never learns
 //! the slot whose round the proxy dropped). A deposed leader's prefix is

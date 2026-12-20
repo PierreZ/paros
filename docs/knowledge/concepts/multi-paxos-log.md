@@ -130,7 +130,7 @@ never covers Phase-1-shaped work).
 
 **Judges today:**
 
-- The model [`specs/tla/multi-paxos/` at hand-tla-final](https://github.com/PierreZ/paros/tree/hand-tla-final/specs/tla/multi-paxos/) (Phase 1 recovery, the allocator frontier, the `Noop` gap
+- The model [`specs/tla/multi-paxos/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/multi-paxos/) (Phase 1 recovery, the allocator frontier, the `Noop` gap
   fill, commit and catch-up, restarts), with an inductive invariant `Inv` that TLC checks on drawn
   states and TLAPS proves at every size (`MultiPaxosProof.tla`).
 - `consensus-sim`'s walks of a `Cluster` (`Flavor::multi_paxos`, `Flavor::compaction`) and the
@@ -138,7 +138,7 @@ never covers Phase-1-shaped work).
   and `ONE_PROPOSAL`; `JOURNAL_FOLD` (`oracle/journal.rs`) folds the chosen commands with the
   journal rules written again. Controls: `Mutant::ForgetVotes`, `Mutant::EarlyCommit`,
   `Mutant::CorruptCommit`, `Mutant::LoseChosenIndex`.
-- Each walk is traced against [`specs/tla/node/MultiPaxosTrace.tla` at hand-tla-final](https://github.com/PierreZ/paros/tree/hand-tla-final/specs/tla/node/MultiPaxosTrace.tla).
+- Each walk is traced against [`specs/tla/node/MultiPaxosTrace.tla` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/node/MultiPaxosTrace.tla).
 
 **Divergences from the sources:**
 

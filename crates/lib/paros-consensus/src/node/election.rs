@@ -38,7 +38,7 @@ impl ColocatedNode {
     /// from them, and any configuration is safe, since Phase 1 covers every
     /// configuration of `H_b` (MMP §3.3). A configuration that names a node
     /// the matchmakers hold retired is refused at matchmaking (the
-    /// retirement check, `hand-tla-final:specs/tla/owner-config/`).
+    /// retirement check, `301b57d:specs/tla/owner-config/`).
     ///
     /// A node whose retirement check is open campaigns not: the clock asks
     /// the check again.
@@ -194,7 +194,7 @@ impl ColocatedNode {
         self.acceptor
             .set_promise(self.ballot, &mut self.pending_writes);
         // An owner's order is in force for the first campaign that
-        // registers it, as `Assign` of `hand-tla-final:specs/tla/owner-config` binds it to
+        // registers it, as `Assign` of `301b57d:specs/tla/owner-config` binds it to
         // its own ballot. From then on it is bound to that campaign, so a
         // later campaign that reuses it is a belief that a GC floor can
         // release (`MatchRefusal::Released`). The write is in this batch,
@@ -289,7 +289,7 @@ impl ColocatedNode {
         // The campaign asks from the floor point it heard (its acceptor
         // floor): below it every slot is chosen and held by `f + 1`
         // replicas (or folded away), and a replica pulls those slots from a peer
-        // (`hand-tla-final:specs/tla/replica-watermark/`, `FromPoints`). At and above it,
+        // (`301b57d:specs/tla/replica-watermark/`, `FromPoints`). At and above it,
         // the leader reads the votes of a Phase 1 quorum and never what its
         // colocated replica learned (Compartmentalized Paxos §3.3: a leader
         // and a replica are separate roles, #1791 (C5 code)). The Promise
@@ -882,7 +882,7 @@ impl ColocatedNode {
         // reported it (an acceptor that truncated the range Nacks instead of
         // under-reporting — see the floor guard in `on_prepare`). Nothing was
         // reported, so nothing is chosen there and the slot is genuinely free.
-        // `hand-tla-final:specs/tla/truncation/` checks it, with floors that differ, as
+        // `301b57d:specs/tla/truncation/` checks it, with floors that differ, as
         // `NoFillChosen`.
         //
         // Faulty **chosen** slots — holes below the contiguous prefix — are
@@ -1241,7 +1241,7 @@ impl ColocatedNode {
         // The sender's acceptor floor (a floor point it heard, or its fold
         // floor): every slot below it is chosen. A candidate that missed the
         // beats which carried the point learns it here, and its next
-        // campaign asks from a higher point (`hand-tla-final:specs/tla/replica-watermark/`,
+        // campaign asks from a higher point (`301b57d:specs/tla/replica-watermark/`,
         // `AskAgain`; `node/` `TaughtFloor`). Without it, a below-floor Nack
         // ends each campaign of a lagging candidate, while its own promise
         // refuses every other leader.

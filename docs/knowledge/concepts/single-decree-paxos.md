@@ -143,7 +143,7 @@ votes) and `decree.rs` (no separate kernel: a decree is the `Proposer` over one 
 
 **Judges today:**
 
-- The model [`specs/tla/decree/` at hand-tla-final](https://github.com/PierreZ/paros/tree/hand-tla-final/specs/tla/decree/), with its inductive invariant `Inv` checked by TLC and proved
+- The model [`specs/tla/decree/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/decree/), with its inductive invariant `Inv` checked by TLC and proved
   with TLAPS at every size (`DecreeProof.tla`).
 - `consensus-sim`'s decree walk (`src/decree.rs`) must reach "decree: a value was chosen",
   "decree: Phase 1 adopted a prior vote", "decree: a proposal was preempted" and "decree: a later

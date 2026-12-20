@@ -291,7 +291,7 @@ fn the_invariants_catch_a_watermark_above_the_highest_ballot() {
 /// its delegation carried, and over no other: neither the configuration
 /// the proxy started with nor the one of another ballot makes one vote a
 /// quorum of a wide round (the control `code_belief` of
-/// `hand-tla-final:specs/tla/proxy-leader/`).
+/// `301b57d:specs/tla/proxy-leader/`).
 #[test]
 fn a_round_is_judged_over_the_configuration_its_delegation_carried() {
     let wide = majority(&[0, 1, 2]);

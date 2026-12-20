@@ -145,7 +145,7 @@ pub enum Steer {
     /// `Commit`, so a watermark seldom meets a pending round.
     StalledProxyRounds,
     /// Steered toward a handover of the set in force to itself
-    /// (`hand-tla-final:specs/tla/handover-heal/`, the control `noself`): at each handover
+    /// (`301b57d:specs/tla/handover-heal/`, the control `noself`): at each handover
     /// that an owner starts in the chaos, the network loses every bootstrap
     /// to one member of the target that holds none; the owner crashes once
     /// every other member serves the chosen set, and until the chaos ends
@@ -330,7 +330,7 @@ impl Flavor {
     }
 
     /// Many writers on a multi-writer journal (`WriterMode::Multi`,
-    /// `hand-tla-final:specs/tla/many-writers/`), over every compartment: three writers,
+    /// `301b57d:specs/tla/many-writers/`), over every compartment: three writers,
     /// each with one request in flight, write and truncate at once, send a
     /// request again to any leader at their move and at their timeout, and
     /// send the calls of the other writer mode. The client table runs each
@@ -669,7 +669,7 @@ impl Flavor {
         }
     }
 
-    /// The owners heal the set in force (`hand-tla-final:specs/tla/handover-heal/`):
+    /// The owners heal the set in force (`301b57d:specs/tla/handover-heal/`):
     /// matchmakers, two spare matchmakers and handovers, no wiped disk and
     /// no retirement. Steered by [`Steer::StarvedMember`]: each handover
     /// starves one member of its bootstrap and its owner crashes once the
@@ -978,12 +978,12 @@ pub enum Mutant {
     /// new request id, as a single writer may (its log answers a
     /// `Duplicate`). The client table then runs the write twice. Caught by
     /// [`ONCE_IN_JOURNAL`](crate::oracle::journal::ONCE_IN_JOURNAL)
-    /// (`hand-tla-final:specs/tla/many-writers/`, control `retry_new`).
+    /// (`301b57d:specs/tla/many-writers/`, control `retry_new`).
     ResendNewId,
     /// A writer of a multi-writer journal starts a new request while it
     /// waits on one: two in flight. A request below the last one that ran
     /// comes stale and gets no reply. Caught by
     /// [`WRITER_ANSWERED`](crate::cluster::WRITER_ANSWERED) through the
-    /// liveness judge (`hand-tla-final:specs/tla/many-writers/`, control `live_pipeline`).
+    /// liveness judge (`301b57d:specs/tla/many-writers/`, control `live_pipeline`).
     Pipeline,
 }

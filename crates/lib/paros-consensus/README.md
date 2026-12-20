@@ -147,5 +147,5 @@ With `default-features = false` the crate has no dependency.
 
 - The rustdoc: `nix develop --command cargo doc -p paros-consensus --no-deps --open`.
 - `AGENTS.md` in this folder: the map of the modules, and the rules for a change.
-- [`specs/tla/` at hand-tla-final](https://github.com/PierreZ/paros/tree/hand-tla-final/specs/tla/): the TLA+ model of each Paxos flavor that the crate builds.
+- [`specs/tla/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/): the TLA+ model of each Paxos flavor that the crate builds.
 - `docs/knowledge/`: one card for each Paxos concept that paros uses.

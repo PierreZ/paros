@@ -10,7 +10,7 @@
 //! (the **fence Phase 1**), and decides no slot at `b + 1` before each of
 //! them did (the **decision hold**): a read that returns a slot of `b + 1`
 //! then comes after the fence, and a later read on an old basis meets a
-//! member that promised `b + 1` and ends. `hand-tla-final:specs/tla/zero-stall/` checks the
+//! member that promised `b + 1` and ends. `301b57d:specs/tla/zero-stall/` checks the
 //! rule (`Hold`, `ReadHold = "prefix"`), with the controls that fail without
 //! it.
 //!
@@ -36,7 +36,7 @@ pub struct Fence<Id> {
     /// Phase-1 seal (a Phase-1 quorum, and one member of each row of a full
     /// grid) of promises at `ballot`. A row of the ballot's own
     /// configuration meets each column that chooses at `ballot`, so it needs
-    /// none (the rule `Seal = "others"` of `hand-tla-final:specs/tla/reads/`).
+    /// none (the rule `Seal = "others"` of `301b57d:specs/tla/reads/`).
     prior: Vec<AcceptorConfig<Id>>,
     /// The acceptors that promised `ballot`.
     promised: BTreeSet<Id>,

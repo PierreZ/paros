@@ -4,8 +4,7 @@ paros checks its protocol rules with [Specular](https://github.com/specular-org/
 Coding agents read the code and its history, write a TLA+ model of what the code does,
 validate the model against traces of real runs, model-check it with TLC, and try to
 reproduce each counterexample as a failing test of the code. Specular replaces the hand
-TLA+ models, trace specs and proofs that paros kept in `specs/tla/` until December 2026
-(Pierre, 2026-12-20).
+TLA+ models, trace specs and proofs that paros kept until December 2026.
 
 Specular runs **on demand**, never on each pull request (Pierre chose it: its CI mode needs
 a dedicated self-hosted runner with an agent and about 32 GB of RAM, and costs an agent run
@@ -27,14 +26,14 @@ per push).
   little.
 - **The guidance** ([specular-guidance.md](specular-guidance.md)): the goal, the scope, the
   priority questions and the assumptions of the contract (a `Ready` batch is atomic).
-- **The old models**, at the git tag `hand-tla-final`. A comment or a document that names
-  `hand-tla-final:specs/tla/<folder>/` cites one of them: the check it names passed on that
+- **The old models**, at commit `301b57d`. A comment or a document that names
+  `301b57d:specs/tla/<folder>/` cites one of them: the check it names passed on that
   commit. `scripts/specular.sh --byom` gives them to Specular as a starting point.
 
 ## How to run it
 
     nix run .#specular                     # Specular analyses the code and writes its own models
-    nix run .#specular -- --byom           # Specular starts from the models of hand-tla-final
+    nix run .#specular -- --byom           # Specular starts from the hand models of commit 301b57d
     nix run .#specular -- --assets-only    # only write the traces (and models) it would use
     nix develop .#specular                 # a shell with `specular`, JDK 21 and Maven
 
@@ -72,4 +71,4 @@ not apply it.
   above the leader's ballot, and the controller held on `LeadershipMoves`). Pierre decided
   that a batch is atomic (PR #1650 (a Ready batch is atomic)); the torn fault is outside the
   contract. The full report is
-  [`docs/analysis/specular/README.md` at hand-tla-final](https://github.com/PierreZ/paros/blob/hand-tla-final/docs/analysis/specular/README.md).
+  [`docs/analysis/specular/README.md` at 301b57d](https://github.com/PierreZ/paros/blob/301b57dbd930b000b39a4a16ed1a508bac905e5c/docs/analysis/specular/README.md).

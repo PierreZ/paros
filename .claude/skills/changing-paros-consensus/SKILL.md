@@ -127,4 +127,4 @@ leader's first unchosen slot or under the open fence of a move (`proxy_for`), wh
 colocated. **Every round a leader opens is recorded in its own log**
 whenever its promise allows, whether or not its vote counts — that record is
 what a reboot derives the allocator frontier from (`OwnRecorded` in
-[`specs/tla/node/` at hand-tla-final](https://github.com/PierreZ/paros/tree/hand-tla-final/specs/tla/node/)).
+[`specs/tla/node/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/node/)).

@@ -134,8 +134,8 @@ Each crate's `AGENTS.md` is its map.
 - `crates/support/paros-wasm`: the website's wasm engine.
 - `crates/support/paros-authz-biscuit`: Biscuit tokens, standalone.
 - `docs/specular.md`: how Specular checks the protocol rules, and the guidance of a run. The
-  hand TLA+ models before Specular are at the git tag `hand-tla-final`; a name
-  `hand-tla-final:specs/tla/<folder>/` cites one.
+  hand TLA+ models before Specular are at commit `301b57d`; a name
+  `301b57d:specs/tla/<folder>/` cites one.
 - `docs/`: design, knowledge base, analysis and references (`docs/README.md`).
 - `website/site/`: the website (`website/site/AGENTS.md`).
 - `REVIEW.md`: what a reviewer checks. `.claude/skills/` and `.claude/agents/`: helpers.

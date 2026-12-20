@@ -18,7 +18,7 @@
 //! learner pulls it from a peer on the leader's beat (`node/replication.rs`)
 //! and the leader ignores the `Recover`.
 //!
-//! `hand-tla-final:specs/tla/grid-recover/` checks that these two rules end every slot
+//! `301b57d:specs/tla/grid-recover/` checks that these two rules end every slot
 //! with up to f acceptors and one proxy down, and its control
 //! `live_nopeer` that a learner that never pulls from a peer does not. The
 //! rule on a `Recover` below the watermark only saves a round: no control
@@ -83,7 +83,7 @@ impl ColocatedNode {
             // Below the acceptor floor no round can recover the slot: every
             // acceptor may have dropped its votes there, and `f + 1`
             // replicas hold it. The log pulls it from every peer and every
-            // replica of the tier (`hand-tla-final:specs/tla/replica-watermark/`,
+            // replica of the tier (`301b57d:specs/tla/replica-watermark/`,
             // `CatchUp` below the point, `Recover` above it).
             probe!(
                 reachable,

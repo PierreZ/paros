@@ -19,7 +19,7 @@
 //! a journal controller orders one, toward the target of the order. The
 //! handover keeps nothing on disk: each run draws a new run id, which its
 //! decree ballots carry, so a restart never reuses a decree ballot
-//! (`hand-tla-final:specs/tla/decree-restart/`, `Bind = "run"`). A node never finishes a
+//! (`301b57d:specs/tla/decree-restart/`, `Bind = "run"`). A node never finishes a
 //! stopped set on its own: the controller orders the finish toward its own
 //! target.
 //!

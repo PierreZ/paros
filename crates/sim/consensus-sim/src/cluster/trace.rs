@@ -1,4 +1,4 @@
-//! The steps of a cluster walk as events of the TLA+ models of `hand-tla-final:specs/tla/`
+//! The steps of a cluster walk as events of the TLA+ models of `301b57d:specs/tla/`
 //! (#1198 (trace checking)).
 //!
 //! The [`Tracer`] watches the driver loop at three seams: a batch of a
@@ -47,17 +47,17 @@
 //! again, so each of its fan-outs and `Commit`s is a step.
 //!
 //! Each trace spec reads the events it has and leaves the others out
-//! ([`Spec::keeps`]). At the git tag `hand-tla-final`, every hand trace spec
+//! ([`Spec::keeps`]). At commit `301b57d`, every hand trace spec
 //! extended a checked model and defined no step of its own (#1306 (trace
 //! specs extend the checked model)). The nine trace specs of the log family (`MultiPaxosTrace`,
 //! `ProxyLeaderTrace`, `MatchmakerTrace`,
 //! `MatchmakerGridTrace`, `RetireTrace`, `ReadsTrace`, `TruncationTrace`,
-//! `FaultsTrace` and `CompartmentsTrace`) extend `hand-tla-final:specs/tla/node/Node.tla`,
+//! `FaultsTrace` and `CompartmentsTrace`) extend `301b57d:specs/tla/node/Node.tla`,
 //! the implementation model of `ColocatedNode` and of the proxy leaders:
 //! `node.rs` writes their constants, and `multi_paxos.rs`,
 //! `proxy_leader.rs`, `matchmaker.rs`, `reads.rs`,
 //! `truncation.rs`, `compartments.rs` and `faults.rs` say which events each
-//! keeps. `handover.rs` writes the trace of `hand-tla-final:specs/tla/generations/`.
+//! keeps. `handover.rs` writes the trace of `301b57d:specs/tla/generations/`.
 
 mod compartments;
 mod encode;
@@ -863,42 +863,42 @@ impl Tracer {
 /// The trace specs a cluster walk is checked against.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Spec {
-    /// `hand-tla-final:specs/tla/node/MultiPaxosTrace.tla`: the log of every flavor
+    /// `301b57d:specs/tla/node/MultiPaxosTrace.tla`: the log of every flavor
     /// without matchmakers.
     MultiPaxos,
-    /// `hand-tla-final:specs/tla/node/ProxyLeaderTrace.tla`: the log and the rounds of
+    /// `301b57d:specs/tla/node/ProxyLeaderTrace.tla`: the log and the rounds of
     /// the proxy leaders: each delegation, fan-out, `Commit`, close and
     /// crash.
     ProxyLeader,
-    /// `hand-tla-final:specs/tla/node/MatchmakerTrace.tla`: matchmaking, Phase 1
+    /// `301b57d:specs/tla/node/MatchmakerTrace.tla`: matchmaking, Phase 1
     /// over `H_b`, Phase 2 in `C_b` and the GC, on a majority.
     Matchmaker,
-    /// `hand-tla-final:specs/tla/node/MatchmakerGridTrace.tla`: `MatchmakerTrace`
+    /// `301b57d:specs/tla/node/MatchmakerGridTrace.tla`: `MatchmakerTrace`
     /// with each configuration a grid: Phase 1 over every grid of `H_b`,
     /// Phase 2 in one column of `C_b`, and the rounds of the proxies, each
     /// `Commit` backed by a column of `C_b`.
     MatchmakerGrid,
-    /// `hand-tla-final:specs/tla/node/ReadsTrace.tla`: `MatchmakerTrace` and the
+    /// `301b57d:specs/tla/node/ReadsTrace.tla`: `MatchmakerTrace` and the
     /// leaderless reads: the read basis of a won leadership,
     /// the answers and their read fence, and the served index.
     Reads,
-    /// `hand-tla-final:specs/tla/node/TruncationTrace.tla`: `MultiPaxosTrace` and
+    /// `301b57d:specs/tla/node/TruncationTrace.tla`: `MultiPaxosTrace` and
     /// the compaction floor: the journal fold, each
     /// compaction and each trim-point jump.
     Truncation,
-    /// `hand-tla-final:specs/tla/node/CompartmentsTrace.tla`: `MultiPaxosTrace`,
+    /// `301b57d:specs/tla/node/CompartmentsTrace.tla`: `MultiPaxosTrace`,
     /// the floors and the read replica: its learns, its walk in
     /// slot order, its boot and its leaderless read.
     Compartments,
-    /// `hand-tla-final:specs/tla/node/FaultsTrace.tla`: `TruncationTrace` and the
+    /// `301b57d:specs/tla/node/FaultsTrace.tla`: `TruncationTrace` and the
     /// faulty entries of CTRL: a boot that reads a faulty record, the
     /// pages of a promise, the tri-state tally and the repair probe.
     Faults,
-    /// `hand-tla-final:specs/tla/node/RetireTrace.tla`: `MatchmakerTrace` and the
+    /// `301b57d:specs/tla/node/RetireTrace.tla`: `MatchmakerTrace` and the
     /// retirement: a node retires on an effective floor that no
     /// registration above names.
     Retire,
-    /// `hand-tla-final:specs/tla/generations/HandoverTrace.tla`: the matchmaker set
+    /// `301b57d:specs/tla/generations/HandoverTrace.tla`: the matchmaker set
     /// handover over many generations: each freeze, bootstrap, decree vote
     /// and activation, and the registrations and floors it carries.
     Handover,

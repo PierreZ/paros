@@ -168,7 +168,7 @@ impl<Id: Copy + Ord> AcceptorConfig<Id> {
         }
         // Both quorums fit the membership. That they meet is a property of
         // the two quorum systems themselves (`QuorumSystem`), checked by
-        // brute force in its tests and by `hand-tla-final:specs/tla/grid/GridCheck.tla`.
+        // brute force in its tests and by `301b57d:specs/tla/grid/GridCheck.tla`.
         let n = config.members.len();
         assert!(
             config.quorum_system.phase1_quorum_size(n) <= n,
@@ -401,7 +401,7 @@ impl<Id: Copy + Ord> AcceptorConfig<Id> {
     /// it. The sum `slot + round` wraps at `u64::MAX`; a log and a round
     /// counter that both come near `2^63` are out of reach, so the walk
     /// through the pairs holds for every reachable slot and round.
-    /// `hand-tla-final:specs/tla/grid-recover/` checks the rule, and its controls that
+    /// `301b57d:specs/tla/grid-recover/` checks the rule, and its controls that
     /// a counter that moves on each `Phase2a`, as frankenpaxos counts its
     /// proxies, a pair that moves the proxy and the column in lock step, or
     /// a pair fixed by the slot, can keep one slot on a dead pair.
@@ -597,7 +597,7 @@ impl<Id: Copy + Ord> AcceptorConfig<Id> {
     /// [`Slot(0)`](Slot) when fewer than `f + 1` learners reported. With at
     /// most `f` learner losses at once, a learner that reported at or above
     /// the point still holds each slot below it (Compartmentalized Paxos
-    /// §3.3; `hand-tla-final:specs/tla/replica-watermark/`, `FloorPoint`).
+    /// §3.3; `301b57d:specs/tla/replica-watermark/`, `FloorPoint`).
     ///
     /// # Panics
     ///

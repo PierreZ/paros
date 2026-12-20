@@ -108,7 +108,7 @@ const f = (n: number) => FLAVORS[n - 1];
           <span class="lesson-goal">After it, you can <span data-from="website/site/src/course.ts">{l.goal}</span></span>
           <span class="lesson-tlc">
             <span class="tnum">{l.tlc.states.toLocaleString("en-US")}</span> states: TLC checked that <span data-from="website/site/src/course.ts">{l.tlc.checks}</span>{" "}
-            (<a href={`${REPO}/blob/hand-tla-final/specs/tla/${l.tlc.model}/${l.tlc.config}.cfg`}><code>{l.tlc.model}/{l.tlc.config}</code></a>{l.tlc.date ? `, run on ${l.tlc.date}` : ""}).
+            (<a href={`${REPO}/blob/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/${l.tlc.model}/${l.tlc.config}.cfg`}><code>{l.tlc.model}/{l.tlc.config}</code></a>{l.tlc.date ? `, run on ${l.tlc.date}` : ""}).
           </span>
           <span class="lesson-meta label">
             <span>{l.pageName}</span>
@@ -123,7 +123,7 @@ const f = (n: number) => FLAVORS[n - 1];
     ))}
   </ol>
   <p class="aside">A figure is the count of distinct states that {TLC_RUN.tool} found, with no
-  error, in one run of the lesson's hand model (<a href={`${REPO}/tree/hand-tla-final/specs/tla`}><code>specs/tla/</code></a> at <code>hand-tla-final</code>) on {TLC_RUN.date} (or on the day that the lesson names).</p>
+  error, in one run of the lesson's hand model (<a href={`${REPO}/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla`}><code>specs/tla/</code></a>, commit <code>301b57d</code>) on {TLC_RUN.date} (or on the day that the lesson names).</p>
   <p class="aside">Your progress stays in this browser only.
   <button type="button" class="linkish" data-course-forget hidden>Forget my progress</button></p>
   <p>Then the <a href={url("paxos/concepts/")}>concepts</a>: one short entry for each idea that

@@ -62,7 +62,7 @@
 //!
 //! Further reading: Lamport, *Paxos Made Simple* (2001); Whittaker et al.,
 //! *Matchmaker Paxos* (2020) and *Scaling Replicated State Machines with
-//! Compartmentalization* (2021); and `hand-tla-final:specs/tla/` for the model of each
+//! Compartmentalization* (2021); and `301b57d:specs/tla/` for the model of each
 //! flavor.
 
 mod common;

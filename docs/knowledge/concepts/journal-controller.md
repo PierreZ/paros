@@ -141,7 +141,7 @@ judges:
 - Two controllers can give opposite orders: one retires node `n`, the other names `n` in a new
   configuration. The matchmakers decide alone: a matchmaker that holds a registration that names
   `n` above the floor refuses the check, and one that agreed refuses each later registration that
-  names `n` (`MatchRefusal::Retired`). [`specs/tla/retire-fence/` at hand-tla-final](https://github.com/PierreZ/paros/tree/hand-tla-final/specs/tla/retire-fence/) checks this
+  names `n` (`MatchRefusal::Retired`). [`specs/tla/retire-fence/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/retire-fence/) checks this
   (`two_controllers`, with the control `two_controllers_reach`; `docs/design/journal-controller.md`).
 
 ## 7. Liveness
@@ -249,5 +249,5 @@ owns each matchmaker handover).
   generation register read before a write).
 - [AWS] Cell-based architecture, `docs/references/papers/aws-cell-based-architecture/transcript.md`
   §6.1 (control plane and data plane, static stability).
-- paros: `docs/design/journal-controller.md`, [`specs/tla/retire-fence/` at hand-tla-final](https://github.com/PierreZ/paros/tree/hand-tla-final/specs/tla/retire-fence/),
+- paros: `docs/design/journal-controller.md`, [`specs/tla/retire-fence/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/retire-fence/),
   `crates/lib/paros-controller/src/rules.rs`.

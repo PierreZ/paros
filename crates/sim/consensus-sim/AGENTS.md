@@ -161,7 +161,7 @@ Test only: `publish = false`, never a dependency of another crate.
     parties (`Party::Owner`), each with a `MatchmakerReconfigurer` and no disk (a new run id at
     each restart), that crash and restart at each phase of a handover. `Action::Handover` asks
     a random owner for a handover to a target from the matchmaker pool. At each beat an idle
-    owner follows the rules of [`specs/tla/handover-heal/` at hand-tla-final](https://github.com/PierreZ/paros/tree/hand-tla-final/specs/tla/handover-heal/): it tells each matchmaker left behind
+    owner follows the rules of [`specs/tla/handover-heal/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/handover-heal/): it tells each matchmaker left behind
     the set in force, finishes a stopped set toward its own target, and hands over a set with a
     stuck member (a spare in its place, or the set to itself). A node starts no handover; it
     only adopts a chosen set and tells a matchmaker left behind. A matchmaker may be wiped at
@@ -176,7 +176,7 @@ Test only: `publish = false`, never a dependency of another crate.
     handover of the set to itself brings it in. Flavor `later-wipe`
     (`Steer::LaterWipe`) keeps the last spare from a crash at generation 0 and, on every beat
     of the chaos, wipes a wipeable member of a later set in force.
-  - `cluster/writers.rs` → the writers of a multi-writer journal ([`specs/tla/many-writers/` at hand-tla-final](https://github.com/PierreZ/paros/tree/hand-tla-final/specs/tla/many-writers/)):
+  - `cluster/writers.rs` → the writers of a multi-writer journal ([`specs/tla/many-writers/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/many-writers/)):
     three clients, each with one request in flight, that write and truncate at once, send
     their request again with the same id to any leader (at their move and at their timeout on
     the clock, in every phase), and send the calls of the other writer mode. Its oracle
@@ -207,7 +207,7 @@ Test only: `publish = false`, never a dependency of another crate.
   spec keeps (`Spec::keeps`, a list of the model's own steps). Every spec of `node/` keeps the floor steps
   (`Fold`, `Compact`, `Trim`): a node that jumps to a trim point learns from it on, so a spec
   that dropped the jump refuses a correct learn after it. `node.rs` defines the constants of
-  the nine trace specs of [`specs/tla/node/` at hand-tla-final](https://github.com/PierreZ/paros/tree/hand-tla-final/specs/tla/node/); `handover.rs` defines those of its own model. A
+  the nine trace specs of [`specs/tla/node/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/node/); `handover.rs` defines those of its own model. A
   proxy round never closes with no decision: it stays pending until a later delegation's
   watermark forgets it, or the proxy crashes. In a batch, the tracer writes the votes that
   are not the leader's own round and each trim jump before the learns, and each compaction
@@ -222,13 +222,13 @@ Test only: `publish = false`, never a dependency of another crate.
   event meets. `specular.rs` picks the walks with one search (`search`).
 - `decree.rs` → `DecreeModel`: single-decree Paxos (`paros_consensus::decree`), three acceptors
   and two proposers, for each `Phase1Rule`. `DecreeEvent` and `trace` are its steps for
-  [`specs/tla/decree/DecreeTrace.tla` at hand-tla-final](https://github.com/PierreZ/paros/tree/hand-tla-final/specs/tla/decree/DecreeTrace.tla).
+  [`specs/tla/decree/DecreeTrace.tla` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/decree/DecreeTrace.tla).
 - `trace.rs` → what every trace shares: `Ranks` (the code's ballots as `1..NB`), the names of
   nodes.
 - `specular.rs` → `Harness`, `Control`, `Search`: the views and controls of the Specular trace
   harness, and the seed search that meets the rules. `bin/specular-traces.rs` writes them.
 - `batcher.rs` → `BatchModel`: the batcher and the unbatcher (Compartmentalized Paxos §4.1-§4.2).
-  `BatchEvent` and `trace` are its steps for [`specs/tla/batcher/BatcherTrace.tla` at hand-tla-final](https://github.com/PierreZ/paros/tree/hand-tla-final/specs/tla/batcher/BatcherTrace.tla);
+  `BatchEvent` and `trace` are its steps for [`specs/tla/batcher/BatcherTrace.tla` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/batcher/BatcherTrace.tla);
   `BatchMutant::ReverseLane` is the control. Its leader lands a batch through a model of the
   client table, so `RUN_ONCE` judges the batcher (it keeps each request's id across re-sends);
   control `BatchMutant::NoTable`.

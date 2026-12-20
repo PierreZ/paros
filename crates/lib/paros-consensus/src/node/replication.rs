@@ -262,7 +262,7 @@ impl ColocatedNode {
     /// that the leader's Phase-1 quorum did not hold, counts that vote in
     /// every read it opens, and no peer read need ever report it. The ack
     /// reports it within one beat, so a read at that member waits one beat
-    /// and one Phase 2, not for ever (`hand-tla-final:specs/tla/reads-live/`, `live`; the
+    /// and one Phase 2, not for ever (`301b57d:specs/tla/reads-live/`, `live`; the
     /// control `live_no_fill` finds the read that waits for ever).
     #[cfg_attr(feature = "tracing", tracing::instrument(level = "trace", skip_all, fields(node = self.config.id.0, from = from.0, round = ballot.round)))]
     pub(super) fn on_heartbeat_ack(

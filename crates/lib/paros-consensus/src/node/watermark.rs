@@ -1,7 +1,7 @@
 //! The replicas' watermark reports and the acceptor floor that a leader's
 //! floor point raises (Matchmaker Paxos §3.5 scenario 3, frankenpaxos's
 //! `ChosenWatermark` and `persistedWatermark`; D7 of
-//! `docs/design/paper-departures.md`; `hand-tla-final:specs/tla/replica-watermark/`, #1791 (C5 code)).
+//! `docs/design/paper-departures.md`; `301b57d:specs/tla/replica-watermark/`, #1791 (C5 code)).
 //!
 //! The replica half of a node reports its watermark on each beat ack, and a
 //! [`crate::ReplicaNode`] answers each beat with a
@@ -22,7 +22,7 @@ impl ColocatedNode {
     /// does not hold readable (the fold's hole, or the first unchosen
     /// slot). When it rose since the last report, a [`WriteOp::Report`]
     /// joins the batch, so the fsync covers the learned log below it before
-    /// the report leaves (`hand-tla-final:specs/tla/replica-watermark/`, `Report`).
+    /// the report leaves (`301b57d:specs/tla/replica-watermark/`, `Report`).
     pub(super) fn report_watermark(&mut self) -> Slot {
         let watermark = self.catch_up_need();
         if watermark > self.reported {

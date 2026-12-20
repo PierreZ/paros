@@ -50,7 +50,7 @@ old configuration chose, so it fills the slot with a `Noop`.
    (`GcStep::Effective`), and the leader names the retirable acceptors: the members of `H_b`
    outside `C_b`. A refusal never counts, whatever floor it reports ([MMP §3.4]: f + 1
    `GarbageB`). The refuser serves a later generation, and a majority of that generation can
-   still hold a lower floor ([`specs/tla/handover-gc/` at hand-tla-final](https://github.com/PierreZ/paros/tree/hand-tla-final/specs/tla/handover-gc/): `collector_watermark` breaks
+   still hold a lower floor ([`specs/tla/handover-gc/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/handover-gc/): `collector_watermark` breaks
    `FloorCarried`, `collector_applied` holds). A refusal that names a later set teaches it, and
    the tally starts over there; a set that names a matchmaker outside the leader's pool is
    learned only once the pool grows.
@@ -103,7 +103,7 @@ fence (the `node/gc.rs` module doc):
   learners hold every slot there, and a member refuses a `Prepare` below its floor with a `Nack`
   that carries the floor, so any future Phase-1 quorum of `C_b` meets a member that informs the
   candidate. The controls `mm_gc_learned` (count chosen indices) and `mm_gc_early` of
-  [`specs/tla/node/` at hand-tla-final](https://github.com/PierreZ/paros/tree/hand-tla-final/specs/tla/node/) break `Agreement`.
+  [`specs/tla/node/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/node/) break `Agreement`.
 
 A floor is effective only once a matchmaker quorum acked it, so every future matchmaking quorum
 meets that quorum, and the **maximum** watermark filters every future `H` ([MMP §3.4]). [MMP
@@ -152,7 +152,7 @@ retired nodes that every frozen member of the stop quorum holds cross a handover
 #1002, decided on 2026-11-11, and on 2026-11-12 for every matchmaker; pruning dead beliefs was
 not chosen). A completed retirement is in every report. The record of a check that did not
 complete stays behind: a union would carry it next to a configuration in force that names the
-node, and the successor would refuse every candidate ([`specs/tla/handover-scalars/` at hand-tla-final](https://github.com/PierreZ/paros/tree/hand-tla-final/specs/tla/handover-scalars/)). The
+node, and the successor would refuse every candidate ([`specs/tla/handover-scalars/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/handover-scalars/)). The
 **operator's half** (#198): the watermark proves
 every configuration below it forgotten, never that no configuration above it names the node. The
 operator retires no node that a reconfiguration it asked for above the floor names, and asks no
@@ -161,7 +161,7 @@ reconfiguration naming the node leaves the matchmakers that agreed holding the n
 while that matchmaker still holds the reconfiguration. A node records which matchmaker holds
 which node retired, from each `Retired` refusal; once those matchmakers leave its stored
 configuration with no quorum, it stores the newest registration a refusal names instead (#1692
-(no leader after a check of a named node), [`specs/tla/retire-takeover/` at hand-tla-final](https://github.com/PierreZ/paros/tree/hand-tla-final/specs/tla/retire-takeover/)). This rule is paros's,
+(no leader after a check of a named node), [`specs/tla/retire-takeover/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/retire-takeover/)). This rule is paros's,
 not the paper's: [MMP] has no retirement record, and its configuration is the one a leader
 chose.
 
@@ -172,7 +172,7 @@ answering the journal until `may_retire` holds on a floor it heard
 checked it, the node reports the heard floor (`NodeFeedback::retirement_unchecked`), and rule 6
 of the journal controller (`paros-controller`) orders its `Retire` on that floor. The heard
 floor is one that a leader made effective, so the model of the retirement is the `Shutdown`
-step of [`specs/tla/node/` at hand-tla-final](https://github.com/PierreZ/paros/tree/hand-tla-final/specs/tla/node/), which needs an effective floor.
+step of [`specs/tla/node/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/node/), which needs an effective floor.
 A lingering node whose other legs hold asks the matchmakers on its next beat
 (`ColocatedNode::check_retirement_heard`), and the check is asked again on its own clock while
 the node follows a leader.
@@ -194,7 +194,7 @@ A node that stopped at the release instead left every later campaign short of a 
   for each retirement (#1002 (retire fence gaps)). A node that a stale belief names stays up
   until a later leader raises the floor above that belief. A retirement waits while a
   matchmaker of the set is down. A retirement is final: a removed node id is never booked
-  again, so a machine that comes back gets a new id (2026-12-08, bundle M; [`specs/tla/retire-fence` at hand-tla-final](https://github.com/PierreZ/paros/tree/hand-tla-final/specs/tla/retire-fence),
+  again, so a machine that comes back gets a new id (2026-12-08, bundle M; [`specs/tla/retire-fence` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/retire-fence),
   `Rebook = FALSE`). One more durable scalar per node, the checked retire mark, records it.
 
 - One round trip to the matchmakers per leadership, off the critical path.
@@ -216,12 +216,12 @@ A node that stopped at the release instead left every later campaign short of a 
 | The node's answer | `paros-roles/src/node/operator.rs`: `retire_refusal` |
 | The operator in a cell | `paros-coordinator/src/tenant/moves.rs`: step 3 of a move retires the old member with the watermark as evidence |
 | The analysis | `docs/analysis/consensus/matchmaker-gc-and-generations.md` |
-| The TLA+ model | [`specs/tla/matchmaker/` at hand-tla-final](https://github.com/PierreZ/paros/tree/hand-tla-final/specs/tla/matchmaker/) (#1200): scenarios 1 and 2, the effective floor and the retirement above it, with the controls `gc_early`, `retire_one_ack` and `retire_removed` |
+| The TLA+ model | [`specs/tla/matchmaker/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/matchmaker/) (#1200): scenarios 1 and 2, the effective floor and the retirement above it, with the controls `gc_early`, `retire_one_ack` and `retire_removed` |
 
 **Judges today:**
 
-- The models [`specs/tla/matchmaker/` at hand-tla-final](https://github.com/PierreZ/paros/tree/hand-tla-final/specs/tla/matchmaker/) (GC and retirement), [`specs/tla/retire-fence/` at hand-tla-final](https://github.com/PierreZ/paros/tree/hand-tla-final/specs/tla/retire-fence/),
-  [`specs/tla/truncation-reconfig/` at hand-tla-final](https://github.com/PierreZ/paros/tree/hand-tla-final/specs/tla/truncation-reconfig/) and the trace spec [`specs/tla/node/RetireTrace.tla` at hand-tla-final](https://github.com/PierreZ/paros/tree/hand-tla-final/specs/tla/node/RetireTrace.tla).
+- The models [`specs/tla/matchmaker/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/matchmaker/) (GC and retirement), [`specs/tla/retire-fence/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/retire-fence/),
+  [`specs/tla/truncation-reconfig/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/truncation-reconfig/) and the trace spec [`specs/tla/node/RetireTrace.tla` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/node/RetireTrace.tla).
 - `consensus-sim`'s flavors `Flavor::retirement` and `Flavor::retiring` and the walk moves
   `Action::Retire` and `Action::Admit` (`cluster/retire.rs`), with the sites
   "cluster: a matchmaker raised its GC watermark" and "cluster: the operator retired a node".

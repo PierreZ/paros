@@ -1865,7 +1865,7 @@ fn testimony_to(msgs: &[(NodeId, Message)], to: u64, b: Ballot) -> Option<Ballot
 /// A campaign that sent its `Prepare` but never won testifies below its own
 /// ballot: the ballot opened no Phase 2, and the node now promised a higher
 /// one, so it never will. A candidate may skip a configuration that only such
-/// ballots registered (`hand-tla-final:specs/tla/abandoned-ballot/`, `Skip = "phase2"`).
+/// ballots registered (`301b57d:specs/tla/abandoned-ballot/`, `Skip = "phase2"`).
 #[test]
 fn a_campaign_that_never_won_testifies_below_its_ballot() {
     let mut n = deployed_node(1, &[0, 1, 2], &[0, 1, 2], 1);
@@ -2082,7 +2082,7 @@ fn a_refusal_naming_a_retired_node_replaces_an_order() {
     );
 }
 
-/// The rule of `hand-tla-final:specs/tla/owner-config/` (`Stale = "refuse"`), on the
+/// The rule of `301b57d:specs/tla/owner-config/` (`Stale = "refuse"`), on the
 /// node's side: a node that stores nothing registers the bootstrap bound at
 /// ballot zero. A matchmaker quorum refuses it as released, naming the
 /// newest registration it keeps; the node stores that configuration, bound

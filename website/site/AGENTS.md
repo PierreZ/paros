@@ -212,7 +212,7 @@ the last screen opened. No account, no server, no score. The map shows "k of n s
 lesson and "Continue where you stopped", and has a button to forget the progress. Every page
 works the same when the storage is blocked.
 
-Each lesson names one TLC run of a hand model ([`specs/tla/` at hand-tla-final](https://github.com/PierreZ/paros/tree/hand-tla-final/specs/tla/);
+Each lesson names one TLC run of a hand model ([`specs/tla/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/);
 `tlc` in `src/course.ts`), and the map shows its count of distinct states with the day of the
 run (`TLC_RUN`). The figures come from TLC's output, never from an estimate. To run one again,
 check out the tag and run, in the folder of the model: `nix shell nixpkgs#tlaplus --command tlc

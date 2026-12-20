@@ -1630,7 +1630,7 @@ impl World {
 
     /// The owner's rule for a member that does not serve the set in force
     /// and has no spare to replace it (#1766 (matchmaker failure: one
-    /// owner), `hand-tla-final:specs/tla/handover-heal/`, the control `noself`): the first
+    /// owner), `301b57d:specs/tla/handover-heal/`, the control `noself`): the first
     /// write closed at a majority of the target, so a member of the top
     /// generation can hold no bootstrap, and once its owner is gone nothing
     /// sends it one. When no handover runs, an owner hands the top set over

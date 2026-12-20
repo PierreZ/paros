@@ -1,4 +1,4 @@
-//! The events of a cluster walk that `hand-tla-final:specs/tla/node/MatchmakerTrace.tla`
+//! The events of a cluster walk that `301b57d:specs/tla/node/MatchmakerTrace.tla`
 //! keeps: matchmaking, Phase 1 over every configuration of `H_b`, Phase 2
 //! in `C_b` and the GC, on the flavors with matchmakers.
 

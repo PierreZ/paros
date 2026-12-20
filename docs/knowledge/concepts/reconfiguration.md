@@ -157,9 +157,9 @@ configuration-based. It may be shut down only after GC ([configuration GC](confi
 
 **Judges today:**
 
-- The model [`specs/tla/matchmaker/` at hand-tla-final](https://github.com/PierreZ/paros/tree/hand-tla-final/specs/tla/matchmaker/) (a reconfiguration as a round change), and the trace rules "a leader selects a second configuration" and "a candidate prepares over two configurations" (`cluster/trace/rules.rs`).
-- The move: [`specs/tla/zero-stall/` at hand-tla-final](https://github.com/PierreZ/paros/tree/hand-tla-final/specs/tla/zero-stall/) (Phase 1 bypassing with the fence, the decision hold for the
-  quorum reads, the GC after the fence; each rule with a control that fails without it), [`specs/tla/node-move/` at hand-tla-final](https://github.com/PierreZ/paros/tree/hand-tla-final/specs/tla/node-move/) (`MoveOn` and `Cover` of [`specs/tla/node/` at hand-tla-final](https://github.com/PierreZ/paros/tree/hand-tla-final/specs/tla/node/), the model the
+- The model [`specs/tla/matchmaker/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/matchmaker/) (a reconfiguration as a round change), and the trace rules "a leader selects a second configuration" and "a candidate prepares over two configurations" (`cluster/trace/rules.rs`).
+- The move: [`specs/tla/zero-stall/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/zero-stall/) (Phase 1 bypassing with the fence, the decision hold for the
+  quorum reads, the GC after the fence; each rule with a control that fails without it), [`specs/tla/node-move/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/node-move/) (`MoveOn` and `Cover` of [`specs/tla/node/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/node/), the model the
   trace specs extend), and the trace rules "the fence Phase 1 of a leader's move is covered" and
   "a leader asks for GC after its move".
 - `consensus-sim`'s flavors `Flavor::reconfiguring` and `Flavor::reconfigured_compartments`, with
@@ -172,11 +172,11 @@ configuration-based. It may be shut down only after GC ([configuration GC](confi
 
 - frankenpaxos keeps rounds `i` and `i + 1` live at once during the matchmaking
   (`Phase2Matchmaking`); paros keeps proposing at `b`, then carries the open rounds of `b` to
-  `b⁺` at the switch (mode "carry" of [`specs/tla/zero-stall/` at hand-tla-final](https://github.com/PierreZ/paros/tree/hand-tla-final/specs/tla/zero-stall/)).
+  `b⁺` at the switch (mode "carry" of [`specs/tla/zero-stall/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/zero-stall/)).
 - [MMP §4.3] lets a leader select any new configuration. A paros leader refuses a
   reconfiguration onto a configuration that the matchmakers leave with no quorum because they
   hold its nodes retired (`ReconfigureRefusal::Retired`), and a node refuses such an order of
-  the owner (#1692 (no leader after a check of a named node), [`specs/tla/retire-takeover/` at hand-tla-final](https://github.com/PierreZ/paros/tree/hand-tla-final/specs/tla/retire-takeover/); the
+  the owner (#1692 (no leader after a check of a named node), [`specs/tla/retire-takeover/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/retire-takeover/); the
   [configuration GC card](configuration-gc.md) has the rule).
 - Plain Multi-Paxos refuses every reconfiguration: it is a permanent configuration, not a
   transitional one.

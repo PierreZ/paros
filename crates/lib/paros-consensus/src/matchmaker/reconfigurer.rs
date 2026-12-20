@@ -50,16 +50,16 @@
 //! target to `start`, the decree picks one, and an owner that meets a
 //! generation frozen with no successor (an owner that died after the
 //! freeze) starts the handover again toward a target of its own
-//! (`hand-tla-final:specs/tla/handover/`).
+//! (`301b57d:specs/tla/handover/`).
 //!
 //! The first write to the target needs a majority of it, not every member
 //! (#1766, rule 6; MMP §5 and frankenpaxos wait for every member). A target
 //! can hold a member that never answers: with a write to every member, a
 //! stopped set could never finish, and a lost store of the target would
-//! freeze the matchmakers for good (`hand-tla-final:specs/tla/handover/`, the control
+//! freeze the matchmakers for good (`301b57d:specs/tla/handover/`, the control
 //! `live_every`). A member with no bootstrap stays inactive; the owner keeps
 //! the bootstrap in memory and sends it again, also after the set is chosen
-//! (`hand-tla-final:specs/tla/handover-heal/`, the control `nopub`).
+//! (`301b57d:specs/tla/handover-heal/`, the control `nopub`).
 //!
 //! The reconfigurer keeps nothing on disk (#1766, rule 4). A crash loses the
 //! proposal, and the next run (this owner's or another's) re-runs the same
@@ -73,7 +73,7 @@
 //! quorum alone does not give this: a `Stopped` carries no run, so a reply
 //! sent to an earlier run can complete the stop quorum of a later one with a
 //! floor below a round the earlier one used (#1229 (a stale `Stopped` reply
-//! reuses a decree ballot), `hand-tla-final:specs/tla/decree-restart/`, `Bind = "run"`).
+//! reuses a decree ballot), `301b57d:specs/tla/decree-restart/`, `Bind = "run"`).
 //! The decree still opens above the floor, which skips rounds the
 //! matchmakers would refuse.
 
@@ -610,7 +610,7 @@ impl MatchmakerReconfigurer {
     /// decree then adopts whatever an earlier reconfigurer got voted, or
     /// chooses this target. A target may be `current`'s own members: a
     /// handover of a set to itself brings a live member that holds no
-    /// bootstrap back (`hand-tla-final:specs/tla/handover-heal/`, the control `noself`).
+    /// bootstrap back (`301b57d:specs/tla/handover-heal/`, the control `noself`).
     ///
     /// # Errors
     ///
@@ -766,7 +766,7 @@ impl MatchmakerReconfigurer {
         // did not complete: a member that registered a configuration naming
         // the node never agreed to it. A union would carry that record next
         // to the configuration in force, and the successor would refuse
-        // every candidate (`hand-tla-final:specs/tla/handover-scalars/`, `named_union`).
+        // every candidate (`301b57d:specs/tla/handover-scalars/`, `named_union`).
         // The check runs again on the successor.
         registry.retired = acks
             .values()
@@ -1236,7 +1236,7 @@ impl MatchmakerReconfigurer {
             // The decree of this generation chose `successor` (its `Chosen`
             // reached this member, and a matchmaker records only the next
             // generation's set). The run finishes it, whatever target it
-            // brought (`hand-tla-final:specs/tla/handover/`, `Start`: after the decree
+            // brought (`301b57d:specs/tla/handover/`, `Start`: after the decree
             // chose, an owner starts only on the chosen set): only an owner
             // sends a bootstrap, and a member of the successor with none
             // never activates. The decree adopts the value it finds, so the
@@ -1598,7 +1598,7 @@ impl MatchmakerReconfigurer {
         }
         // The owner publishes until every member serves the successor: the
         // first write closed at a majority, and the owner hands a member
-        // that missed it the bootstrap (`hand-tla-final:specs/tla/handover-heal/`, the
+        // that missed it the bootstrap (`301b57d:specs/tla/handover-heal/`, the
         // controls `nopub` and `norebuild`).
         let new_remaining = successor
             .members()

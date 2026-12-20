@@ -2,13 +2,13 @@
 // The safety case (#1361 (a safety case for consensus and journal)): one row
 // per safety claim of paros-consensus (#1444
 // (Engineering pages), part 1). Each row has the hand TLA+ model and trace
-// spec of the git tag hand-tla-final, the walk and the mutants behind it. The open rows stay: the
+// spec of commit 301b57d, the walk and the mutants behind it. The open rows stay: the
 // page says what is not proved. Every name below exists in the repository.
 import Doc from "../../layouts/Doc.astro";
 import { REPO, url } from "../../nav";
 // The hand models before Specular (docs/specular.md) stay at this tag.
-const TLA = `${REPO}/tree/hand-tla-final/specs/tla`;
-const BLOB = `${REPO}/blob/hand-tla-final/specs/tla`;
+const TLA = `${REPO}/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla`;
+const BLOB = `${REPO}/blob/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla`;
 const ISSUE = (n: number) => `${REPO}/issues/${n}`;
 
 /** A link to a model folder, a trace spec, or a crate path. */
@@ -180,7 +180,7 @@ const ALL = CONSENSUS;
   </div>
 
   <h2 id="read">How to read it</h2>
-  <p>Each row is one safety claim, with its judges: a hand TLA+ model and trace spec at the git tag <code>hand-tla-final</code>, and a seeded <a href={url("engineering/simulation/")}>walk</a> with its oracle. <a href={url("engineering/specular/")}>Specular</a> now checks the rules on demand. A <b>checked</b> claim had its models and trace specs green at that tag and has its walk green in CI, a <b>model only</b> claim has no code yet, and an <b>open</b> claim names its issue.</p>
+  <p>Each row is one safety claim, with its judges: a hand TLA+ model and trace spec at commit <code>301b57d</code>, and a seeded <a href={url("engineering/simulation/")}>walk</a> with its oracle. <a href={url("engineering/specular/")}>Specular</a> now checks the rules on demand. A <b>checked</b> claim had its models and trace specs green at that tag and has its walk green in CI, a <b>model only</b> claim has no code yet, and an <b>open</b> claim names its issue.</p>
   <p>"Must die" lists the tests of the judges: a TLC control that fails without its rule, and a <a href={url("engineering/mutants/")}>mutant</a> planted in a walk.</p>
 
   {[
@@ -217,7 +217,7 @@ const ALL = CONSENSUS;
 
   <h2 id="sources">Where each row comes from</h2>
   <ul>
-    <li>A name under <i>TLC</i> is a line of a folder's <code>checks.txt</code> in <a href={`${TLA}`}><code>specs/tla/</code></a> at the tag <code>hand-tla-final</code> whose result is <code>violation</code>.</li>
+    <li>A name under <i>TLC</i> is a line of a folder's <code>checks.txt</code> in <a href={`${TLA}`}><code>specs/tla/</code></a> at commit <code>301b57d</code> whose result is <code>violation</code>.</li>
     <li>A walk is a <code>Flavor</code>, and a walk mutant a <code>Mutant</code>, of <a href={`${REPO}/tree/main/crates/sim/consensus-sim`}><code>consensus-sim</code></a> (<code>src/cluster/flavor.rs</code>).</li>
   </ul>
 

@@ -687,7 +687,7 @@ impl ColocatedNode {
         // intersection), or sits below the floor it asked from; a slot
         // chosen above it ends the leadership in `learn`. So the allocator
         // sits at or past the chosen prefix (`LeaderFrontier` in
-        // `hand-tla-final:specs/tla/node/`).
+        // `301b57d:specs/tla/node/`).
         assert!(
             self.proposer.next_slot() >= self.first_unchosen(),
             "a leader's next slot never falls inside the chosen prefix"

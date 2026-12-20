@@ -52,7 +52,7 @@ Each flavor of `for_each_flavor!` has its row, or the build fails.
 
 - [`docs/specular.md`](https://github.com/PierreZ/paros/blob/main/docs/specular.md): how a
   Specular run works, and `nix run .#specular` to start one. The hand models before Specular
-  are at the git tag [`hand-tla-final`](https://github.com/PierreZ/paros/tree/hand-tla-final/specs/tla).
+  are at the git tag [commit `301b57d`](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla).
 - [`crates/sim/consensus-sim/`](https://github.com/PierreZ/paros/tree/main/crates/sim/consensus-sim):
   the walks (`tests/flavors.rs`), the trace harness (`src/specular.rs`, `tests/specular.rs`),
   the coverage gate (`tests/coverage.rs`) and the planted bugs (`tests/mutants.rs`). Its

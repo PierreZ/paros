@@ -103,8 +103,8 @@ found. They are a floor, not a limit.
 - #1002 (retire fence gaps), #1037 (rejoin), PR #1064 (gone-node gap), #1229 (a
   stale `Stopped` reply reuses a decree ballot), #278 (probe floor), #563
   (generation fence on `ReconfigureMatchmakers`).
-- The hand models of paros before Specular, at the git tag
-  `hand-tla-final` ([`specs/tla/README.md` at hand-tla-final](https://github.com/PierreZ/paros/tree/hand-tla-final/specs/tla/README.md)
+- The hand models of paros before Specular, at commit
+  `301b57d` ([`specs/tla/README.md` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/README.md)
   says what each folder checks). On a BYOM run (`scripts/specular.sh
   --byom`) they are in `models/`: each folder holds a model, its `.cfg` files
   and `checks.txt` (its TLC runs, with the expected result); `node/` is the

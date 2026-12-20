@@ -6,8 +6,8 @@
 # 1. Writes the traces of the consensus-sim walks in Specular's format to
 #    target/specular/assets/traces/ (and the planted-bug controls to
 #    traces/controls/), with the `specular-traces` binary of consensus-sim.
-# 2. With --byom, also exports the hand models of the git tag
-#    `hand-tla-final` to target/specular/assets/models/, and starts Specular
+# 2. With --byom, also exports the hand models of commit 301b57d
+#    (the last commit with specs/tla/) to target/specular/assets/models/, and starts Specular
 #    from them (`--byom`): it skips its own code analysis and fills the gaps.
 #    Without it, Specular analyses the code and writes its own models; the
 #    guidance tells it where the traces are.
@@ -28,6 +28,8 @@ if ! command -v specular >/dev/null; then
 fi
 OUT=${SPECULAR_OUT:-$ROOT/target/specular}
 ASSETS=$OUT/assets
+# The last commit that holds the hand TLA+ models (specs/tla/).
+HAND=301b57dbd930b000b39a4a16ed1a508bac905e5c
 
 byom=false
 assets_only=false
@@ -48,10 +50,11 @@ echo "== traces of the consensus-sim walks -> $ASSETS/traces"
   --bin specular-traces -- "$ASSETS/traces")
 
 if $byom; then
-  echo "== hand models of hand-tla-final -> $ASSETS/models"
-  git -C "$ROOT" fetch --quiet origin tag hand-tla-final 2>/dev/null || true
+  echo "== hand models of commit 301b57d -> $ASSETS/models"
+  git -C "$ROOT" cat-file -e "$HAND^{commit}" 2>/dev/null ||
+    git -C "$ROOT" fetch --quiet --depth 1 origin "$HAND"
   mkdir -p "$ASSETS/models"
-  git -C "$ROOT" archive hand-tla-final specs/tla | tar -x -C "$ASSETS/models" --strip-components=2
+  git -C "$ROOT" archive "$HAND" specs/tla | tar -x -C "$ASSETS/models" --strip-components=2
   args+=("--byom=$ASSETS")
 fi
 
@@ -65,7 +68,7 @@ cat > "$ASSETS/README.md" <<NOTE
   (source: crates/sim/consensus-sim/src/specular.rs).
 - traces/controls/: walks of a planted driver bug that the oracles passed. A trace
   spec must refuse some trace of each control, or it judges too little.
-$(if $byom; then echo "- models/: the hand TLA+ models of paros at the git tag hand-tla-final
+$(if $byom; then echo "- models/: the hand TLA+ models of paros at commit 301b57d
   (each folder: a model, MC.tla, its configs, checks.txt with the expected result of
   each TLC run, and *Trace.tla trace specs that read the same events as traces/)."; fi)
 NOTE

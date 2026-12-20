@@ -88,6 +88,6 @@ reviewer checked it, then `verified <date>`).
 - **Keep it current**: a PR that adds or changes a concept updates its card (AGENTS.md).
 - **Point to the tree.** §9 names the code and the judges in the tree (the core probes, the
   `consensus-sim` and `journal-sim` oracles). A path in a card exists on `main`; a hand TLA+
-  model is cited at the git tag `hand-tla-final`.
+  model is cited at commit `301b57d`.
 - **Writing**: ASD-STE100 Simplified Technical English, most of the time. Say "cell", never
   "cluster" (a source's own word stays in a quote).

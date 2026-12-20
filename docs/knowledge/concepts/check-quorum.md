@@ -103,7 +103,7 @@ below `next_slot - 1`, because the promise quorum reported it (and an acceptor t
 the range `Nack`s instead of under-reporting). The GC campaign and the read basis read the
 fence.
 
-[`specs/tla/check-quorum/` at hand-tla-final](https://github.com/PierreZ/paros/tree/hand-tla-final/specs/tla/check-quorum/) checks the window with TLC: a leader that is cut off from every
+[`specs/tla/check-quorum/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/check-quorum/) checks the window with TLC: a leader that is cut off from every
 quorum stops within two windows of its own clock (`StaleBound`). Its reach checks show what the
 window does not give: there can be two leaders at one time, and a member that answers each beat
 can still be counted as missed.
@@ -151,7 +151,7 @@ length) and of `Authority::holds` (why Phase 2).
 - Unit tests: `a_leader_without_an_ack_quorum_steps_down_after_its_window` and
   `a_leader_hearing_acks_keeps_leadership_across_windows`
   (`paros-consensus/src/node/tests/replication.rs`).
-- The TLA+ model [`specs/tla/check-quorum/` at hand-tla-final](https://github.com/PierreZ/paros/tree/hand-tla-final/specs/tla/check-quorum/) (the checks `safety`, `never`, `double`).
+- The TLA+ model [`specs/tla/check-quorum/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/check-quorum/) (the checks `safety`, `never`, `double`).
 
 **Divergences from the sources:**
 

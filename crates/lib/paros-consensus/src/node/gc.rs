@@ -34,7 +34,7 @@
 //!
 //! A learn writes no vote (Compartmentalized Paxos §3.3), so a chosen index
 //! says nothing about the votes a later Phase 1 finds: the rule counts the
-//! floors, never the chosen indices (`hand-tla-final:specs/tla/node/`, `Gc = "learned"`
+//! floors, never the chosen indices (`301b57d:specs/tla/node/`, `Gc = "learned"`
 //! is the control). It is also what the wrong rule lacks — an installed
 //! `C_b` whose members have not yet learned the prefix, a leader that GCs
 //! at once and dies, and a candidate from `C_b` whose Phase 1 reports
@@ -283,7 +283,7 @@ impl ColocatedNode {
     /// The check needs every matchmaker, not a quorum: a registration that
     /// only a minority stored is still seen, and the retired record at each
     /// matchmaker refuses a stale belief registered after the check (the
-    /// `allTomb` rule of `hand-tla-final:specs/tla/retire-fence/`).
+    /// `allTomb` rule of `301b57d:specs/tla/retire-fence/`).
     ///
     /// Condition 5 closes the retirement window (#165). Conditions 2 and 4
     /// are both read off what this node *heard*, and a node can be a member
@@ -409,7 +409,7 @@ impl ColocatedNode {
     /// of its own). Each matchmaker that agrees holds the node retired for
     /// good and refuses every registration that names it, so a campaign on
     /// such a configuration never reaches a matchmaker quorum
-    /// (`hand-tla-final:specs/tla/owner-config/`, guard "all").
+    /// (`301b57d:specs/tla/owner-config/`, guard "all").
     ///
     /// # Panics
     ///

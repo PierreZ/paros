@@ -1,7 +1,7 @@
 //! Single-decree Paxos under the walk: the [`Decree`] proposer of
 //! `paros-consensus` and its [`Acceptor`]s at [`DECREE_SLOT`], the flavor
 //! that the matchmaker handover and `cluster init` run (TLA+ model
-//! `hand-tla-final:specs/tla/decree/`).
+//! `301b57d:specs/tla/decree/`).
 //!
 //! Two proposers compete for one value over three acceptors. A proposer
 //! keeps only its round counter on disk; a decree in flight dies with it.
@@ -20,7 +20,7 @@
 //! The liveness claim: once the faults stop, one proposer gets a value
 //! chosen.
 //!
-//! The walk records each step of the model `hand-tla-final:specs/tla/decree/Decree.tla`
+//! The walk records each step of the model `301b57d:specs/tla/decree/Decree.tla`
 //! as a [`DecreeEvent`], and [`trace`] writes them as a trace for
 //! Specular (`crate::specular`).
 
@@ -664,7 +664,7 @@ fn value(pick: Pick) -> moonpool_tla::Value {
 }
 
 /// The events of one walk under `phase1` as a trace of
-/// `hand-tla-final:specs/tla/decree/DecreeTrace.tla`.
+/// `301b57d:specs/tla/decree/DecreeTrace.tla`.
 #[must_use]
 pub fn trace<'a>(phase1: Phase1Rule, events: impl IntoIterator<Item = &'a DecreeEvent>) -> Trace {
     let events: Vec<DecreeEvent> = events.into_iter().copied().collect();

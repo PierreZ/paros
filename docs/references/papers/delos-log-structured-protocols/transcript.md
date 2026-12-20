@@ -114,4 +114,4 @@ questions of #1213 (segments experiment):
   (`journal/state.rs`). A future change of an offload or trim policy can use the same pattern.
 - **Leases above the log.** The LeaseEngine shows that 0-RTT reads need a designated proposer,
   not a leader inside consensus. paros has one leader per journal, so this is already the
-  case; leaderless reads ([`specs/tla/reads/` at hand-tla-final](https://github.com/PierreZ/paros/tree/hand-tla-final/specs/tla/reads/)) are the other path.
+  case; leaderless reads ([`specs/tla/reads/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/reads/)) are the other path.

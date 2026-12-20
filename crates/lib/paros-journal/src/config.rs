@@ -321,7 +321,7 @@ pub struct JournalConfig {
     /// takes a write under [`LeaderUuid::UNSET`](paros_consensus::journal::LeaderUuid::UNSET)
     /// at the next position, has no leader uuid and refuses every
     /// `SetLeader`. Its writers follow two rules
-    /// (`hand-tla-final:specs/tla/many-writers/`): one request in flight for each client
+    /// (`301b57d:specs/tla/many-writers/`): one request in flight for each client
     /// of the client table, and a re-send keeps the request id. The
     /// [`Handle`](crate::handle::Handle) keeps both; a caller never sends a
     /// write again after [`CallError::Unknown`](crate::handle::CallError::Unknown):

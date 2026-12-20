@@ -1,6 +1,6 @@
 //! The floor events of a cluster walk, for
-//! `hand-tla-final:specs/tla/node/TruncationTrace.tla`: the log of `MultiPaxosTrace` and
-//! the compaction floor of `hand-tla-final:specs/tla/node/Node.tla` (#1231 (traced walks
+//! `301b57d:specs/tla/node/TruncationTrace.tla`: the log of `MultiPaxosTrace` and
+//! the compaction floor of `301b57d:specs/tla/node/Node.tla` (#1231 (traced walks
 //! reach the rules)).
 //!
 //! The floor is recorded at two seams: a batch reached the disk with a
