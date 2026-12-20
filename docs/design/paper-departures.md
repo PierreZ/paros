@@ -211,8 +211,9 @@ configuration"). A node also takes a configuration from a matchmaker's refusal: 
   that lost named stays a spare. Why: a node that did not retire still answers each Phase 1 that
   needs it, so a new configuration that names it takes nothing away; only a matchmaker that holds
   it retired refuses a registration that names it, and the tomb leg keeps it out. Check:
-  `specs/tla/retire-fence/` (`spare_again` and `spare_unvoted` pass; the control
-  `spare_again_no_tomb` fails; `spare_unvoted_reach` shows that a node whose fence is above 0 is
+  `specs/tla/retire-fence/` (`spare_again` passes; the control `spare_again_no_tomb` fails) and
+  `specs/tla/retire-spare/` (`spare_unvoted_small` passes; `spare_unvoted_reach` shows that a
+  node whose fence is above 0 is
   booked again).
 - **M4. A matchmaker refuses a stored configuration that every GC floor passed.** MMP §4.2 lets any
   configuration campaign. paros: a matchmaker refuses a belief bound below its GC floor whose

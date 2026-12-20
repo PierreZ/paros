@@ -329,7 +329,8 @@ Steps 1 to 6 of #1564 (journal controller, version 1) built version 1. Each item
   used, since it hears the floor from the beats. `specs/tla/retire-fence/` checks the exception:
   each campaign stays electable and no reconfiguration that opens names a node that a matchmaker
   holds retired, for the rule of #1711 (`spare_again`) and for the wider rule with no fence or
-  belief leg (`spare_unvoted`; the model has no votes); `spare_unvoted_reach` shows that the
+  belief leg (`specs/tla/retire-spare/`, `spare_unvoted_small`; the model has no votes);
+  `spare_unvoted_reach` shows that the
   wider rule books a removed node whose fence is above 0, and the exception without the
   matchmaker leg breaks it (`spare_again_no_tomb`). A node that the matchmakers
   checked retires on its own once `may_retire` holds on the floor of its check: rule 6 orders no

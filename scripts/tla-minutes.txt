@@ -47,6 +47,7 @@ replica-watermark 12
 replica-watermark-ballots 13
 replica-watermark-live 17
 retire-fence 20
+retire-spare 11
 retire-takeover 9.5
 stranded 0.5
 truncation 8.5
