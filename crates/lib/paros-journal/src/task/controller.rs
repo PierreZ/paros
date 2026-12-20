@@ -50,30 +50,30 @@ use crate::wire::{ChangeRefusal, ClientAnswer, ClientCall, Feedback, Packet};
 /// call (`first_call` in this module) and the run id of its handovers.
 ///
 /// The controller offers as spares the spare nodes of the journal
-/// ([`JournalConfig::spares`]) that no configuration it saw named, that no
+/// ([`JournalConfig::spares`]) that it does not know as used, that no
 /// matchmaker checked for a retirement, and that no reconfiguration onto it
-/// was refused as retired. A spare that never was a
-/// member hears the floor of the leader like a node that left, so this
-/// memory tells the two apart: the rules retire a node that left (rule 6 of
+/// was refused as retired. A node is used when a leader named it in a
+/// configuration in force (its own or a prior one), when it reports that it
+/// voted (`NodeFeedback::voted`, a durable mark that a restart reads back),
+/// or when a matchmaker holds it retired. A spare that never was a member
+/// hears the floor of the leader like a node that left, so this memory tells
+/// the two apart: the rules retire a node that left (rule 6 of
 /// `paros_controller::rules`), and never a spare that the controller
-/// offers. Each node also reports the highest ballot that it knows names
-/// it (`NodeFeedback::named`, read back from its disk after a restart), so
-/// a controller that restarts, or that never saw a short configuration,
-/// still learns that a node was a member. A node that forgot it too may be
-/// offered again; when the matchmakers hold it retired, the leader refuses
-/// the order as retired, and the controller offers the next spare. That
-/// costs a lost order at most, never safety (the module doc of
-/// `paros_controller::rules`). The
-/// rules take a spare only once it answers, so a node that never answers
-/// is never a spare. The memory is wide on purpose: a spare that only a
-/// campaign that lost named leaves the spares too, and the rules may then
-/// retire it. That uses up a spare, never safety. A spare that was a member
-/// and that the matchmakers did not hold retired may be offered again by a
-/// restarted controller, and join again: the rules then retire it only once
-/// it leaves again. A node whose store is lost never runs under its id
-/// again ([`super::run_node`]): it answers that it is lost
-/// ([`super::run_lost_node`]), the controller never offers it, and the
-/// rules replace it before any member that may only restart.
+/// offers. A follower's belief and a node's registration fence do not make
+/// it used: a campaign that lost can register a target and leave it in the
+/// belief of its candidate, and a spare that only that campaign named stays
+/// a spare (#1718 (a spare stays a spare)). The vote mark makes the memory
+/// survive a restart of the controller, which knows nothing. A member that
+/// a leader named and that never voted may be offered again by a restarted
+/// controller, and join again: the rules then retire it only once it leaves
+/// again. When the matchmakers hold a node of an order retired, the leader
+/// refuses the order as retired, and the controller offers the next spare.
+/// That costs a lost order at most, never safety (the module doc of
+/// `paros_controller::rules`). The rules take a spare only once it answers,
+/// so a node that never answers is never a spare. A node whose store is
+/// lost never runs under its id again ([`super::run_node`]): it answers that
+/// it is lost ([`super::run_lost_node`]), the controller never offers it,
+/// and the rules replace it before any member that may only restart.
 ///
 /// # Errors
 ///
@@ -155,9 +155,9 @@ struct Controller<'a, N> {
     /// The thresholds of the rules.
     policy: Policy,
     view: View,
-    /// Every node that a configuration in a feedback named, that reported
-    /// it was named, or that a matchmaker holds retired.
-    named: BTreeSet<NodeId>,
+    /// Every node that a leader named in a configuration in force, that
+    /// reported it voted, or that a matchmaker holds retired.
+    used: BTreeSet<NodeId>,
     /// The spares of a reconfiguration that the leader refused because the
     /// matchmakers hold one of them retired.
     refused: BTreeSet<NodeId>,
@@ -260,7 +260,7 @@ impl<'a, N: Network> Controller<'a, N> {
             network,
             policy,
             view: View::new(),
-            named: BTreeSet::new(),
+            used: BTreeSet::new(),
             refused: BTreeSet::new(),
             last_order: None,
             bookings: shard::Bookings::default(),
@@ -344,14 +344,17 @@ impl<'a, N: Network> Controller<'a, N> {
                 feedback: Feedback::Node(feedback),
             } if self.config.nodes.contains_key(&feedback.id) => {
                 let node = feedback.id;
-                self.named
-                    .extend(feedback.acceptors.members().iter().copied());
-                if feedback.named > Ballot::zero() {
-                    self.named.insert(feedback.id);
+                if feedback.voted {
+                    self.used.insert(node);
                 }
-                let prior = feedback.leading.iter().flat_map(|leading| &leading.prior);
-                for config in prior {
-                    self.named.extend(config.members().iter().copied());
+                // Only a leader names a configuration that a campaign won:
+                // a follower may believe a target that a campaign that lost
+                // registered (#1718 (a spare stays a spare)).
+                if let Some(leading) = &feedback.leading {
+                    let configs = std::iter::once(&feedback.acceptors).chain(&leading.prior);
+                    for config in configs {
+                        self.used.extend(config.members().iter().copied());
+                    }
                 }
                 self.view.observe_node(feedback);
                 self.note_answer(ask, node).await;
@@ -366,12 +369,9 @@ impl<'a, N: Network> Controller<'a, N> {
                 feedback: Feedback::Matchmaker(feedback),
                 ..
             } if self.config.matchmakers.contains_key(&feedback.id) => {
-                if let Some((_, reconfigured)) = &feedback.reconfigured {
-                    self.named.extend(reconfigured.members().iter().copied());
-                }
                 // A node that a matchmaker holds retired is no spare: rule 6
                 // finishes its retirement.
-                self.named.extend(feedback.retired.iter().copied());
+                self.used.extend(feedback.retired.iter().copied());
                 self.view.observe_matchmaker(feedback);
             }
             // A feedback of a task that the journal does not have, or a
@@ -432,8 +432,8 @@ impl<'a, N: Network> Controller<'a, N> {
     }
 
     /// The nodes that the controller offers to replace a silent member:
-    /// the spares of the journal that no configuration it saw named, that
-    /// did not report it was named, that no matchmaker holds retired, whose
+    /// the spares of the journal that it does not know as used (a leader
+    /// named it, it voted, or a matchmaker holds it retired), whose
     /// retirement no check marked, that are not lost (at any age: a lost
     /// store never comes back under its id, unlike rule 7, which counts a
     /// lost answer only while it is fresh), that no refused
@@ -456,7 +456,7 @@ impl<'a, N: Network> Controller<'a, N> {
         self.config
             .spares()
             .into_iter()
-            .filter(|id| !self.named.contains(id) && !self.refused.contains(id) && !checked(id))
+            .filter(|id| !self.used.contains(id) && !self.refused.contains(id) && !checked(id))
             .filter(|id| !self.view.lost().contains_key(id))
             .filter(free)
             .collect()
@@ -1002,34 +1002,72 @@ mod tests {
         assert_eq!(controller.spare_nodes(), [NodeId(4), NodeId(5)]);
     }
 
+    /// The feedback of node `id` leading the configuration `members`.
+    fn leader(config: &JournalConfig, id: u64, members: [u64; 3]) -> NodeFeedback {
+        let mut leader = feedback(config, id);
+        leader.acceptors = majority(members);
+        leader.leading = Some(paros_consensus::contract::feedback::LeaderFeedback {
+            settled: true,
+            prior: Vec::new(),
+            gc_effective: None,
+            missed: Vec::new(),
+        });
+        leader
+    }
+
     #[test]
-    fn a_spare_that_a_configuration_named_is_not_offered_again() {
+    fn a_spare_that_a_leader_named_is_not_offered_again() {
         let config = journal();
         let mut controller = controller(&config);
-        let mut member = feedback(&config, 1);
-        member.acceptors = majority([1, 2, 4]);
-        take(&mut controller, node_packet(member));
+        take(&mut controller, node_packet(leader(&config, 1, [1, 2, 4])));
         assert_eq!(controller.spare_nodes(), [NodeId(5)]);
         // Node 4 leaves the configuration again: it stays out of the
         // spares, so the rules may retire it.
-        let mut member = feedback(&config, 1);
-        member.acceptors = majority([1, 2, 3]);
-        take(&mut controller, node_packet(member));
+        take(&mut controller, node_packet(leader(&config, 1, [1, 2, 3])));
         assert_eq!(controller.spare_nodes(), [NodeId(5)]);
     }
 
     #[test]
-    fn a_spare_that_reports_it_was_named_is_not_offered() {
+    fn a_spare_that_a_prior_configuration_names_is_not_offered() {
+        let config = journal();
+        let mut controller = controller(&config);
+        let mut moving = leader(&config, 1, [1, 2, 3]);
+        if let Some(leading) = &mut moving.leading {
+            leading.prior = vec![majority([1, 2, 4])];
+        }
+        take(&mut controller, node_packet(moving));
+        assert_eq!(controller.spare_nodes(), [NodeId(5)]);
+    }
+
+    #[test]
+    fn a_spare_that_only_a_campaign_that_lost_named_stays_a_spare() {
+        let config = journal();
+        let mut controller = controller(&config);
+        // Node 1 campaigned with a target that names node 4 and lost: it
+        // believes the target. No leader named node 4 and it never voted
+        // (#1718 (a spare stays a spare)).
+        let mut candidate = feedback(&config, 1);
+        candidate.acceptors = majority([1, 2, 4]);
+        take(&mut controller, node_packet(candidate));
+        take(&mut controller, node_packet(feedback(&config, 4)));
+        // While the candidate believes the target, node 4 shares a machine
+        // with a member it reports ([`Controller::member_hosts`]).
+        assert_eq!(controller.spare_nodes(), [NodeId(5)]);
+        // The candidate hears the leader of {1, 2, 3}: node 4 is a spare
+        // again.
+        take(&mut controller, node_packet(leader(&config, 2, [1, 2, 3])));
+        take(&mut controller, node_packet(feedback(&config, 1)));
+        assert_eq!(controller.spare_nodes(), [NodeId(4), NodeId(5)]);
+    }
+
+    #[test]
+    fn a_spare_that_reports_it_voted_is_not_offered() {
         let config = journal();
         let mut controller = controller(&config);
         // A node that left before this controller started: no feedback this
-        // controller saw names it, but the node knows a configuration did.
+        // controller saw names it, but its disk holds a vote.
         let mut left = feedback(&config, 4);
-        left.named = Ballot {
-            round: 3,
-            node: NodeId(1),
-            step: 0,
-        };
+        left.voted = true;
         take(&mut controller, node_packet(left));
         assert_eq!(controller.spare_nodes(), [NodeId(5)]);
     }

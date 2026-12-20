@@ -427,6 +427,7 @@ impl ColocatedNode {
                 self.retire_mark == RetireMark::default(),
                 "a plain deployment holds no retire mark"
             );
+            assert!(!self.voted, "a plain deployment holds no vote mark");
         }
         if let Some(check) = self.query.retire() {
             assert!(

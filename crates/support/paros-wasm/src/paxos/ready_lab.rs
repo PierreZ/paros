@@ -484,6 +484,7 @@ fn write_view(op: &WriteOp) -> WriteView {
         WriteOp::Phase2Opened(ballot) => {
             ("Phase2Opened", format!("won at {}", show_ballot(*ballot)))
         }
+        WriteOp::Voted => ("Voted", "voted once".to_string()),
         WriteOp::RetireMark(mark) => (
             "RetireMark",
             if mark.checked {

@@ -52,6 +52,7 @@ spare_again_reach         violation  ci
 spare_none_reach          pass       ci
 spare_again               pass       ci
 spare_again_no_tomb       violation  ci
+# The wider rule of #1718 (a spare stays a spare) is in `../retire-spare/`.
 # `no_rebook` with three ballots: 8.6 million distinct states, 16 min on 4 workers.
 no_rebook                 pass       long
 # The checks of #1692 (no leader after a check of a named node) are in

@@ -52,6 +52,8 @@ pub struct MemStorage {
     pub(crate) registration_fence: Ballot,
     /// The owner testimony (the gone-node gap, PR #1064).
     pub(crate) phase2_opened: Ballot,
+    /// The vote mark ([`WriteOp::Voted`]).
+    pub(crate) voted: bool,
     /// The retire mark (#1002 (retire fence gaps)).
     pub(crate) retire_mark: RetireMark,
     /// The stored configuration (#1777 (campaign with the stored
@@ -76,6 +78,7 @@ impl MemStorage {
             sealed: JournalState::default(),
             registration_fence: Ballot::zero(),
             phase2_opened: Ballot::zero(),
+            voted: false,
             retire_mark: RetireMark::default(),
             stored_config: None,
         }
@@ -149,6 +152,11 @@ impl MemStorage {
                     "a persisted won ballot only rises"
                 );
                 self.phase2_opened = *ballot;
+            }
+            WriteOp::Voted => {
+                // Write half of the vote mark pair: the core writes it once.
+                assert!(!self.voted, "the vote mark is written once");
+                self.voted = true;
             }
             WriteOp::RetireMark(mark) => {
                 // Write half of the mark pair: a check is final.
@@ -276,6 +284,9 @@ impl Storage for MemStorage {
     }
     fn retire_mark(&self) -> RetireMark {
         self.retire_mark
+    }
+    fn voted(&self) -> bool {
+        self.voted
     }
     fn stored_config(&self) -> Option<StoredConfig> {
         self.stored_config.clone()

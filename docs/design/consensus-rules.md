@@ -101,13 +101,13 @@ these rules updates this page.
   A history page keeps each owner's lowest registration of each configuration, so the
   candidate sees every owner.
   **A retirement is final**: a removed node id is never booked again, so placement gives a machine
-  that comes back a new id. One exception (#1711): a node that left,
-  restarted and knows of no configuration that names it (`NodeFeedback::named` is zero), and
-  that no matchmaker holds retired (`MatchmakerFeedback::retired`), is a spare again, as a
-  fresh machine is; a party that knows the node was named never books it (the quiet tail of
-  journal-sim books it to prove that it is a usable spare, as a party that does not know
-  would; `specs/tla/retire-fence/` checks the exception, `Spare = "rule"`, with the control
-  `spare_again_no_tomb`)
+  that comes back a new id. One exception (#1711, widened by #1718 (a spare stays a spare)): a
+  node that never voted (`NodeFeedback::voted`, the durable mark `WriteOp::Voted`) and that no
+  matchmaker holds retired (`MatchmakerFeedback::retired`) is a spare again, as a fresh machine
+  is; a party that knows the node voted or that a leader named it never books it (the quiet tail
+  of journal-sim books it to prove that it is a usable spare, as a party that does not know
+  would; `specs/tla/retire-fence/` checks the exception, `Spare = "rule"` and
+  `Spare = "unvoted"`, with the control `spare_again_no_tomb`)
   (`journal-controller.md`, "What a controller and a node remember"). A check writes a durable `RetireMark { checked }`, and a boot that
   reads it stays checked and asks no matchmaker to take it back; a checked node never
   campaigns (#1777 (campaign with the stored configuration)). `specs/tla/retire-fence/` with

@@ -1,0 +1,23 @@
+# One TLC run for each line: <configuration> <expected result> <where it runs>
+#   expected: pass       TLC explores every state and finds no error
+#             violation  TLC must find that the invariant of the file is false
+#   where:    ci         scripts/check-tla.sh runs it (CI's `tla` workflow)
+#             long       only `scripts/check-tla.sh --all` runs it
+# The model is `../retire-fence/Retire.tla` (symlinks): these checks have a
+# folder of their own so that each folder fits one CI job.
+# #1718 (a spare stays a spare): the journal controller offers a removed node
+# that never voted and that no matchmaker holds retired, whatever its fence
+# (a campaign that lost raises the fence of a spare it names). The model has
+# no votes, so `Spare = "unvoted"` checks the wider rule: each campaign stays
+# electable and no opened reconfiguration names a node that a matchmaker
+# holds retired. Three ballots: one removes the node, one is a campaign that
+# lost and fences it, one books it again. `spare_unvoted_reach` shows that
+# the rule books a removed node whose fence is above 0, and
+# `spare_rule_fenced` that the rule of #1711 never does. The control of the
+# matchmaker leg is `../retire-fence/spare_again_no_tomb`: "noTomb" allows
+# fewer moves than "unvoted" with no tomb leg.
+spare_unvoted_reach       violation  ci
+# No restart: 9.1 million distinct states, 11 min on 4 workers.
+spare_unvoted_small       pass       ci
+spare_rule_fenced         pass       long
+spare_unvoted             pass       long 60

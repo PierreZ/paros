@@ -190,6 +190,16 @@ pub enum WriteOp {
     /// it, once, when a retirement check completes. Synced: the driver may
     /// shut the node down as soon as it reads the mark.
     RetireMark(RetireMark),
+    /// Write the durable **vote mark**: this node voted, as an acceptor of
+    /// a configuration that a leader won, or as a leader that records its
+    /// own round. Read back through [`crate::Storage::voted`]. Emitted by
+    /// the node's wiring with its first vote, and only on a matchmaker
+    /// deployment: plain Multi-Paxos never writes it. A journal controller
+    /// reads it (`NodeFeedback::voted`) to tell a node that a configuration
+    /// in force used from a spare that only a campaign that lost named
+    /// (#1718 (a spare stays a spare)). It changes no protocol
+    /// rule. Synced, as the vote of its batch is.
+    Voted,
     /// Write the **stored configuration** (#1777 (campaign with the stored
     /// configuration)): the last acceptor configuration this node received,
     /// from an owner order or from a leadership it heard. Read back through
@@ -320,8 +330,8 @@ impl MustSync {
 impl WriteOp {
     /// Whether this op requires an fsync (a promise-raise, an accepted
     /// record, an acceptor floor, a watermark report, a truncate, a trim-point jump, or a
-    /// registration fence, a won ballot, a retire mark or a stored
-    /// configuration). A learned record and the chosen index are relaxed.
+    /// registration fence, a won ballot, a retire mark, a vote mark or a
+    /// stored configuration). A learned record and the chosen index are relaxed.
     #[must_use]
     pub fn needs_sync(&self) -> bool {
         matches!(
@@ -334,6 +344,7 @@ impl WriteOp {
                 | WriteOp::RegistrationFence(_)
                 | WriteOp::Phase2Opened(_)
                 | WriteOp::RetireMark(_)
+                | WriteOp::Voted
                 | WriteOp::StoredConfig(_)
         )
     }

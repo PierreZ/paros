@@ -450,6 +450,19 @@ ballots) does.
 Not in the model: values and votes, the promises of the acceptors, matchmaker generations, the
 pages of an answer and lost matchmaker state.
 
+### `retire-spare/`: a spare that never voted, for #1718 (a spare stays a spare)
+
+The model is `retire-fence/Retire.tla` (the folder links it). The journal controller offers a
+removed node that never voted and that no matchmaker holds retired, whatever its fence: a campaign
+that lost raises the fence of a spare it names. The model has no votes, so `Spare = "unvoted"`
+drops the fence and belief legs of the rule of #1711 and keeps only the matchmaker leg, a wider
+rule than paros. With three ballots (one removes the node, one is a campaign that lost and fences
+it, one books it again), `spare_unvoted_small` passes (`Electable`, `NoTombNamed`),
+`spare_unvoted_reach` shows that the rule books a removed node whose fence is above 0, and
+`spare_rule_fenced` (long) that the rule of #1711 never does. `retire-fence/spare_again_no_tomb`
+is the control of the matchmaker leg. The checks have a folder of their own so that each folder
+fits one CI job.
+
 ### `retire-takeover/`: two controllers and a check of a named node, for #1692 (no leader after a check of a named node)
 
 The model is `retire-fence/Retire.tla` (the folder links it), with three matchmakers. One

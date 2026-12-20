@@ -104,6 +104,7 @@ fn same_as(image: &NodeImage, reference: &MemStorage) {
     assert_eq!(image.registration_fence(), reference.registration_fence());
     assert_eq!(image.phase2_opened(), reference.phase2_opened());
     assert_eq!(image.retire_mark(), reference.retire_mark());
+    assert_eq!(image.voted(), reference.voted());
     if let Some(last) = reference.last_slot() {
         for slot in 0..=last.0 + 1 {
             assert_eq!(
@@ -226,7 +227,7 @@ fn every_write_reads_back_as_the_reference_store_holds_it() {
             },
         ],
         vec![WriteOp::AcceptorFloor(Slot(3))],
-        // A jump below a trim point, then the retire mark.
+        // A jump below a trim point, then the retire mark and the vote mark.
         vec![
             WriteOp::TrimmedTo {
                 point: Slot(5),
@@ -235,6 +236,7 @@ fn every_write_reads_back_as_the_reference_store_holds_it() {
             WriteOp::AcceptorFloor(Slot(5)),
         ],
         vec![WriteOp::RetireMark(RetireMark { checked: true })],
+        vec![WriteOp::Voted],
     ];
     run(async {
         let mut store = formatted(&dir, JournalConfig::small()).await;

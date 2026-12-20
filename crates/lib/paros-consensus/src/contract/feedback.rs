@@ -40,14 +40,12 @@ pub struct NodeFeedback {
     pub pool: Vec<NodeId>,
     /// Its durable retire mark.
     pub retire_mark: RetireMark,
-    /// The highest ballot of a configuration or of a matchmaker
-    /// registration that the node knows names it: the larger of its
-    /// membership fence (`last_member_ballot`, volatile) and its durable
-    /// registration fence, which a restart reads back and a membership
-    /// probe raises. `Ballot::zero()` when the node knows of none: no
-    /// configuration it heard of named it, so a caller may offer it as a
-    /// spare.
-    pub named: Ballot,
+    /// Its durable vote mark: whether it ever cast a vote that counts, as an
+    /// acceptor of a leader's round or as a leader that is a member of its
+    /// own configuration. `false` on a deployment without matchmakers. A
+    /// spare that only a campaign that lost named never voted (#1718 (a
+    /// spare stays a spare)).
+    pub voted: bool,
     /// The floor that the node heard in a leader's beat, when it may retire
     /// at that floor on its local conditions and the matchmakers have not
     /// checked its registrations there yet (`check_retirement`). `None`

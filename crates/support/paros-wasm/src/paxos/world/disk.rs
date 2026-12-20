@@ -80,6 +80,7 @@ pub struct Disk {
     /// The owner testimony: the highest ballot the node won.
     phase2_opened: Ballot,
     retire_mark: RetireMark,
+    voted: bool,
     stored_config: Option<StoredConfig>,
 }
 
@@ -103,6 +104,7 @@ impl Disk {
             registration_fence: Ballot::zero(),
             phase2_opened: Ballot::zero(),
             retire_mark: RetireMark::default(),
+            voted: false,
             stored_config: None,
         }
     }
@@ -229,6 +231,7 @@ impl Disk {
         self.registration_fence = Ballot::zero();
         self.phase2_opened = Ballot::zero();
         self.retire_mark = RetireMark::default();
+        self.voted = false;
         self.stored_config = None;
     }
 
@@ -303,6 +306,7 @@ impl Disk {
                 self.phase2_opened = self.phase2_opened.max(*ballot);
             }
             WriteOp::RetireMark(mark) => self.retire_mark = *mark,
+            WriteOp::Voted => self.voted = true,
             WriteOp::StoredConfig(stored) => self.stored_config = Some(stored.clone()),
         }
     }
@@ -407,6 +411,10 @@ impl Storage for Disk {
 
     fn retire_mark(&self) -> RetireMark {
         self.retire_mark
+    }
+
+    fn voted(&self) -> bool {
+        self.voted
     }
 
     fn stored_config(&self) -> Option<StoredConfig> {
