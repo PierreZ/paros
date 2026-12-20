@@ -621,9 +621,11 @@ impl<N: paros_journal::ports::Network> paros_journal::ports::Network for Watched
 /// Runs the controller `task` until its network fails. The task logs each
 /// start. In a seed that restarts its controllers
 /// ([`controller_restarts_on`]), the task also starts again with no memory
-/// after a drawn time, from two beats to [`CONTROLLER_LIFETIME_MAX`], apart
-/// from the restarts of its process, until the quiet tail: there the faults
-/// stop, and the run keeps its memory so that the journal can settle.
+/// after a drawn time, from two beats to [`CONTROLLER_LIFETIME_MAX`], or at
+/// the first beat after moonpool wipes a process, apart from the restarts
+/// of its process, until the quiet tail: there the faults stop, and the run
+/// keeps its memory so that the journal can settle. The restart at a wipe
+/// steers the heal to a run that remembers nothing from before the wipe.
 async fn controller<N: paros_journal::ports::Network>(
     ctx: &SimContext,
     config: &JournalConfig,
@@ -675,16 +677,25 @@ async fn controller<N: paros_journal::ports::Network>(
             return run.await;
         }
         let lifetime = Duration::from_millis(ctx.random().random_range(lifetimes.clone()));
-        match future::select(
-            std::pin::pin!(run),
-            std::pin::pin!(ctx.time().sleep(lifetime)),
-        )
-        .await
-        {
+        let wiped = disks::last_wipe_ms(ctx, u64::MAX);
+        let life = async {
+            let end = ctx.time().now() + lifetime;
+            while let Some(left) = end
+                .checked_sub(ctx.time().now())
+                .filter(|left| !left.is_zero())
+            {
+                let _ = ctx.time().sleep(tick.min(left)).await;
+                if disks::last_wipe_ms(ctx, u64::MAX) != wiped {
+                    assert_sometimes!(true, "journal-sim: a controller task restarts at a wipe");
+                    return;
+                }
+            }
+        };
+        match future::select(std::pin::pin!(run), std::pin::pin!(life)).await {
             Either::Left((ran, _)) => return ran,
             // A life that ends in the quiet tail does not restart: the run
             // goes on with its memory.
-            Either::Right((_, run)) if registry.quiet() => return run.await,
+            Either::Right(((), run)) if registry.quiet() => return run.await,
             Either::Right(_) => {
                 assert_sometimes!(true, "journal-sim: a controller task restarted");
             }
