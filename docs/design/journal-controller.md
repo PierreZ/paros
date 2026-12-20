@@ -316,7 +316,8 @@ Steps 1 to 6 of #1564 (journal controller, version 1) built version 1. Each item
   promises and its votes. A controller offers each node of the journal, a member of the first
   configuration too, that no configuration in force names (its machine holds no member of a
   configuration that a fresh leader reports, of a prior configuration that it reports, or of
-  the configuration that a fresh node believes at a ballot not below that leader's), that no
+  the configuration that a fresh node believes at a ballot above that leader's, or at that
+  ballot and bound no lower than the leader's configuration), that no
   matchmaker holds
   retired or checked, whose store is not lost, and that no reconfiguration refused as retired
   added. A node below the leader's ballot believes a configuration that no campaign of its

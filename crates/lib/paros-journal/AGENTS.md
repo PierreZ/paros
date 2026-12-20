@@ -101,7 +101,7 @@ data; both do nothing outside a simulation. With the `assertions` feature
   many clean copies as the set has members, so a lost member has a spare.
   A handle books the pool for a handover that it asks
   (`shard::HandOverBookings`), and drops from the pool a node that it asks
-  to retire, before the call leaves (`shard::retiring`).
+  to retire, before the call leaves (`shard::asked_to_retire`), unless the leader names it.
 - `src/task.rs` + `src/task/` → `run_node`, `run_matchmaker`,
   `run_controller`, `run_batcher` and `run_unbatcher`: one plain loop each.
   A node proposes each `Propose` batch as one slot (a batch above the
@@ -152,8 +152,9 @@ data; both do nothing outside a simulation. With the `assertions` feature
   hide a wiped node, which never runs again) or a `StepDown` to the leader, a `Retire` to the node, a
   `Publish` to a node or a matchmaker, or a handover that it runs itself. Its spares are the nodes of the journal that no
   configuration in force names (a leader's configuration and priors, and
-  the belief of a node at or above the leader's ballot: a node that left
-  names itself in the configuration it left), minus the nodes a matchmaker
+  the belief of a node above the leader's ballot, or at it and bound no
+  lower than the leader's configuration: a node that left names itself in
+  the configuration it left), minus the nodes a matchmaker
   holds retired, minus checked retirements and lost stores, minus the nodes
   that a reconfiguration refused as `Retired` added (else it sends that
   order at every beat). A node that left is a spare again (departure M3). Each run draws the id of its first call (`first_call`, from the

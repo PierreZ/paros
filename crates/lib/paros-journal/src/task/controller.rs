@@ -525,12 +525,12 @@ impl<'a, N: Network> Controller<'a, N> {
     /// would never be a spare again. A node that campaigns again does so at
     /// a ballot above the leader, and its belief counts again.
     ///
-    /// At the leader's own ballot, the configurations are bound in order
-    /// (`since`). One bound below the leader's configuration is a prior
-    /// configuration of that leader: the leader reports it while it is in
-    /// force, so the belief adds nothing, and a node that left by a move of
-    /// that leader is a spare again. One bound above it is a move that the
-    /// leader started after its feedback, so it counts.
+    /// A leader's configuration is bound to its own ballot. A node can
+    /// follow that ballot and still believe a configuration bound lower:
+    /// the fence of a move reaches it with no configuration to learn. That
+    /// configuration is a prior configuration of the leader, which the
+    /// leader reports while it is in force, so the belief adds nothing,
+    /// and a node that left by that move is a spare again.
     fn member_hosts(&self) -> BTreeSet<String> {
         let fresh = || {
             self.view
@@ -1151,24 +1151,25 @@ mod tests {
         let config = journal();
         let mut controller = controller(&config);
         let mut led = leader(&config, 1, [1, 2, 3]);
-        led.since = Ballot {
+        led.ballot = Ballot {
             step: 2,
             ..led.ballot
         };
+        led.since = led.ballot;
         let ballot = led.ballot;
-        let since = led.since;
         take(&mut controller, node_packet(led));
         // Node 4 left by a move of the same leader: it follows the
         // leader's ballot and believes the configuration bound before.
         let mut left = feedback(&config, 4);
         left.ballot = ballot;
         left.acceptors = majority([1, 2, 4]);
-        left.since = Ballot { step: 1, ..since };
+        left.since = Ballot { step: 1, ..ballot };
         take(&mut controller, node_packet(left.clone()));
         assert_eq!(controller.spare_nodes(), [NodeId(4), NodeId(5)]);
-        // A belief bound above the leader's configuration is a move that
-        // the leader started after its feedback: node 4 is a member.
-        left.since = Ballot { step: 3, ..since };
+        // A move that the leader started after its feedback reaches node 4
+        // at the next step of the ballot: node 4 is a member.
+        left.ballot = Ballot { step: 3, ..ballot };
+        left.since = left.ballot;
         take(&mut controller, node_packet(left));
         assert_eq!(controller.spare_nodes(), [NodeId(5)]);
     }

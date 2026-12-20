@@ -618,9 +618,11 @@ where
     /// simulation, the node pool never counts its machine again
     /// ([`shard::retiring`]). Each matchmaker that agrees with the check
     /// refuses every later registration that names this node, so from the
-    /// start of the check it may heal no wiped member. A caller that asks
-    /// through [`crate::Handle::retire`] declares it before; the
-    /// controller's rule 6 sends its call straight to the node.
+    /// start of the check it may heal no wiped member. The core proved
+    /// the node outside every configuration in force, so the declaration
+    /// skips no member. A caller that asks through
+    /// [`crate::Handle::retire`] declares it before; the controller's rule
+    /// 6 sends its call straight to the node.
     fn declare_retiring(&self) {
         if let Some(address) = self.config.nodes.get(&self.id) {
             shard::retiring(self.config, &self.network.host(address));
