@@ -216,8 +216,8 @@ pub(crate) struct Ledger {
 /// The pool never counts more spares than can heal: a spare starts to
 /// count when every controller offers it or when it leaves the
 /// configuration of the highest leader, and stops only when it is
-/// gone (lost, held retired, checked, or in a retirement check from its
-/// start) or a member; a target counts only
+/// gone (lost, held retired, checked, or asked to retire, from the
+/// caller's call on) or a member; a target counts only
 /// the hosts that are members or spares now, and two nodes on one machine
 /// are one copy.
 #[derive(Debug, Default)]
@@ -235,7 +235,7 @@ struct Pool {
     spares: BTreeMap<Address, BTreeSet<String>>,
     /// Every host that was ever reported gone: a journal controller
     /// reported its node lost, held retired by a matchmaker, or checked
-    /// for a retirement, or the node started a retirement check or retired
+    /// for a retirement, or a caller asked the node to retire
     /// ([`retiring`]). Such a node never comes back, so a controller that
     /// restarts and does not know it yet adds no copy. The pool keeps it by
     /// host: another node on that machine is no copy either, which counts
@@ -569,8 +569,7 @@ impl Ledger {
         self.pool.count();
     }
 
-    /// The node on the host `host` starts a retirement check or retires:
-    /// it is gone.
+    /// A caller asks the node on the host `host` to retire: it is gone.
     fn retiring(&mut self, host: &str) {
         self.pool.gone.insert(host.to_owned());
         self.pool.count();
@@ -648,8 +647,9 @@ fn declare_node_pool(config: &JournalConfig) {
     }
 }
 
-/// The node of `config` on the host `host` starts a retirement check or
-/// retires: the node pool never counts it again ([`Pool`]).
+/// A caller asks the node of `config` on the host `host` to retire: the
+/// caller never names it again, so the node pool never counts it again
+/// ([`Pool`]). A member stays in the pool while it is a member.
 pub(crate) fn retiring(config: &JournalConfig, host: &str) {
     if with_ledger(config.journal, |ledger| ledger.retiring(host)).is_some() {
         declare_node_pool(config);

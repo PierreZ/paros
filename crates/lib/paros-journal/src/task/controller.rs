@@ -51,7 +51,7 @@ use crate::wire::{ChangeRefusal, ClientAnswer, ClientCall, Feedback, Packet};
 ///
 /// The controller offers as spares the nodes of the journal that no
 /// configuration in force names (their machine holds no member,
-/// [`Controller::member_hosts`]; before any fresh report, the nodes outside
+/// `Controller::member_hosts`; before any fresh report, the nodes outside
 /// the first configuration, [`JournalConfig::spares`]), that no
 /// matchmaker holds retired or checked for a retirement, and that no
 /// reconfiguration onto it was refused as retired. A node that left is a

@@ -608,7 +608,17 @@ impl<N: Network, C: Clock> Handle<N, C> {
     ///
     /// When `node` is not a node of the pool of the journal.
     pub async fn retire(&self, node: NodeId) -> Result<(), CallError> {
-        match self.inner.ask_at(node, ClientCall::Retire).await? {
+        let inner = &self.inner;
+        if moonpool_buggify::shard::is_active()
+            && let Some(address) = inner.config.nodes.get(&node)
+        {
+            // The caller never names the node again, so it is no spare from
+            // the call on. The pool drops it before the first await of the
+            // call: a fault may not spend the slack of a spare that the
+            // node's own check takes away later ([`shard::retiring`]).
+            shard::retiring(&inner.config, &inner.network.host(address));
+        }
+        match inner.ask_at(node, ClientCall::Retire).await? {
             ClientAnswer::Retired => Ok(()),
             ClientAnswer::RetireWaits(wait) => Err(CallError::RetireWaits(wait)),
             answer => Err(CallError::Unexpected(answer)),

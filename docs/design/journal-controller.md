@@ -333,8 +333,8 @@ Steps 1 to 6 of #1564 (journal controller, version 1) built version 1. Each item
   out after a fault struck a member on its account. Rule 6
   never retires a spare that the controller offers, so it retires a node that left only when it
   does not offer it (its machine holds a member, a matchmaker holds it retired, or a check marked
-  it); an operator may retire a node that left (journal-sim does it as an edge
-  at the levels where no store is lost). [`specs/tla/retire-spare/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/retire-spare/) checks the rule: each
+  it); an operator may retire a node that left (journal-sim retires a spare as an edge while no
+  member is lost and another spare stays). [`specs/tla/retire-spare/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/retire-spare/) checks the rule: each
   campaign stays electable and no reconfiguration that opens names a node that a matchmaker holds
   retired (`spare_unvoted_small`; the model has no votes, so it books any removed node that runs);
   `spare_unvoted_reach` shows that the rule books a removed node whose fence is above 0, and the

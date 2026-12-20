@@ -36,8 +36,8 @@
 //! a stale or forged tag or generation, the set in force, an empty set, a
 //! node outside the pool, a repeated id, a second change at once, the
 //! retirement of a member or of a node that retired (both refused, or
-//! unanswered), and, at the levels where no store is lost, the retirement
-//! of a node that left. Every change runs
+//! unanswered), and the retirement of a spare while no member is lost and
+//! another spare stays. Every change runs
 //! while the faults run, and the clients keep writing across it: the chain
 //! must stay unbroken across every change.
 //!
@@ -1063,9 +1063,6 @@ struct Operator<'a> {
     generation: u64,
     /// The system, which says which nodes retired.
     system: &'a dyn System,
-    /// Every node that a configuration in force named, as the operator
-    /// read it.
-    seen: BTreeSet<TaskId>,
     /// What it read last, and what it asked: the input classes of its
     /// changes are judged from it.
     belief: inputs::OperatorBelief,
@@ -1073,7 +1070,7 @@ struct Operator<'a> {
     edges: ChangeEdges,
     /// The odd changes that it made.
     taken: BTreeSet<ChangeEdge>,
-    /// The nodes that it asked to retire ([`ChangeEdge::RetireLeft`]): it
+    /// The nodes that it asked to retire ([`ChangeEdge::RetireSpare`]): it
     /// asks each one again at each round until it retires, since a restart
     /// forgets the check of a node.
     retiring: BTreeSet<TaskId>,
@@ -1113,10 +1110,13 @@ enum ChangeEdge {
     RetireMember,
     /// A retirement of a node that retired.
     RetireAgain,
-    /// A retirement of a node that left: an operator takes its machine
-    /// out of the journal. A node that left is a spare again (departure
-    /// M3), so only an operator retires it while its machine is free.
-    RetireLeft,
+    /// A retirement of a spare (a node outside the configuration in force,
+    /// one that left or one that never served): an operator takes its
+    /// machine out of the journal. A node that left is a spare again
+    /// (departure M3), so only an operator retires it while its machine is
+    /// free. A careful operator does so only while no member is lost and
+    /// another spare stays.
+    RetireSpare,
     /// A handover: from a stale generation (0), from a forged one (1),
     /// onto the set in force (2), with a matchmaker outside the pool (3),
     /// onto no matchmaker (4), with a repeated matchmaker (5), while a
@@ -1133,12 +1133,7 @@ struct ChangeEdges {
 }
 
 impl ChangeEdges {
-    fn draw(
-        random: &impl RandomProvider,
-        moves: bool,
-        decommission: bool,
-        hand_over: bool,
-    ) -> Self {
+    fn draw(random: &impl RandomProvider, moves: bool, hand_over: bool) -> Self {
         let mut all = Vec::new();
         if moves {
             all.extend([
@@ -1152,10 +1147,11 @@ impl ChangeEdges {
                 ChangeEdge::WhileMoving,
             ]);
         }
-        all.extend([ChangeEdge::RetireMember, ChangeEdge::RetireAgain]);
-        if decommission {
-            all.push(ChangeEdge::RetireLeft);
-        }
+        all.extend([
+            ChangeEdge::RetireMember,
+            ChangeEdge::RetireAgain,
+            ChangeEdge::RetireSpare,
+        ]);
         if hand_over {
             all.extend((0..9).map(ChangeEdge::HandOver));
         }
@@ -1230,13 +1226,9 @@ impl Operator<'_> {
             hand_over,
             generation: 0,
             system,
-            seen: BTreeSet::new(),
             belief: inputs::OperatorBelief::default(),
-            // A careful operator takes a spare out only at a level where
-            // the fault engine takes no store (no wipe, no disk damage): a
-            // lost member needs the spare to heal onto.
             retiring: BTreeSet::new(),
-            edges: ChangeEdges::draw(ctx.random(), moves, level < Level::Wipe, hand_over),
+            edges: ChangeEdges::draw(ctx.random(), moves, hand_over),
             taken: BTreeSet::new(),
         })
     }
@@ -1316,7 +1308,6 @@ impl Operator<'_> {
             else {
                 continue;
             };
-            self.seen.extend(members.iter().copied());
             let retired = self.system.retired(self.ctx);
             self.retiring
                 .retain(|node| !retired.contains(node) && !members.contains(node));
@@ -1429,16 +1420,30 @@ impl Operator<'_> {
                 let node = retired[random.random_range(0..retired.len())];
                 self.send(Change::Retire(node)).await;
             }
-            ChangeEdge::RetireLeft => {
+            ChangeEdge::RetireSpare => {
                 // The node waits for the matchmakers' check, then retires;
                 // a matchmaker that holds it retired keeps it out of every
-                // later configuration.
-                let left = self.left(read.members, read.pool);
-                if left.is_empty() {
+                // later configuration. A careful operator keeps a spare
+                // for a member that loses its store: it retires one only
+                // while no member is lost and another spare stays (a
+                // decided wipe counts, [`System::may_book`]). The node
+                // pool of the fault engine drops the spare from the call
+                // on, before the call leaves (`Handle::retire`).
+                if !self.system.may_book(self.ctx, read.members) {
                     return;
                 }
-                let node = left[random.random_range(0..left.len())];
-                assert_sometimes!(true, "journal-sim: the operator retires a node that left");
+                let spares: Vec<TaskId> = self
+                    .free(read.pool)
+                    .into_iter()
+                    .filter(|id| {
+                        !read.members.contains(id) && self.system.may_book(self.ctx, &[*id])
+                    })
+                    .collect();
+                if spares.len() < 2 {
+                    return;
+                }
+                let node = spares[random.random_range(0..spares.len())];
+                assert_sometimes!(true, "journal-sim: the operator retires a spare");
                 self.registry.record(
                     now_ms(self.ctx),
                     Event::Decommissioned {
@@ -1594,15 +1599,6 @@ impl Operator<'_> {
             .filter(|id| !retired.contains(id) && !lost.contains(id))
             .filter(|id| !self.retiring.contains(id))
             .copied()
-            .collect()
-    }
-
-    /// The nodes of `pool` that left: free ([`Self::free`]), outside
-    /// `members`, and named by a configuration that the operator read.
-    fn left(&self, members: &[TaskId], pool: &[TaskId]) -> Vec<TaskId> {
-        self.free(pool)
-            .into_iter()
-            .filter(|id| !members.contains(id) && self.seen.contains(id))
             .collect()
     }
 

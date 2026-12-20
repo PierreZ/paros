@@ -57,8 +57,8 @@ journal plan: <https://claude.ai/artifact/MwHhXTvf22h5sRTFfnHhZS>, tab
   lists the classes that the contract leaves to the caller (a uuid that
   led before, a move that names a retired or lost node, a retire of a node
   outside the pool): the workload never draws them. A node that left is a
-  spare again (departure M3); the operator retires one as an edge, only at
-  the levels where no store is lost.
+  spare again (departure M3); the operator retires a spare as an edge, only
+  while no member is lost and another spare stays.
 - `src/edges.rs`: the calls that a careful client never makes (the
   unset or a foreign leader, an empty write, a write past the end or at a
   taken position, a record above the byte limit, reads below the first or
@@ -93,8 +93,8 @@ journal plan: <https://claude.ai/artifact/MwHhXTvf22h5sRTFfnHhZS>, tab
   pool and hands the matchmaker set over to 3 or 5 matchmakers of the
   matchmaker pool, when the swarm turns it on (swarm ids 4 and 6). A node that left is a spare again (departure M3), so it may name
   one; it names no node that retired, that a matchmaker holds retired or that
-  it asked to retire. At the levels where no store is lost it retires a node
-  that left as an edge, and asks again until the node retires. Swarm id 7 turns wipes on
+  it asked to retire. It retires a spare as an edge while no member is lost
+  and another spare stays, and asks again until the node retires. Swarm id 7 turns wipes on
   from the wipe level; such a seed only hands the matchmakers over. Steer:
   every seed of the reboot level moves (the attrition
   aims at moves), and a seed that truncates also writes. Swarm

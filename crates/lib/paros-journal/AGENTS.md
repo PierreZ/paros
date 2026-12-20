@@ -100,7 +100,8 @@ data; both do nothing outside a simulation. With the `assertions` feature
   members that took its bootstrap (`shard::book_owner`). The owner also declares the matchmaker pool, as
   many clean copies as the set has members, so a lost member has a spare.
   A handle books the pool for a handover that it asks
-  (`shard::HandOverBookings`).
+  (`shard::HandOverBookings`), and drops from the pool a node that it asks
+  to retire, before the call leaves (`shard::retiring`).
 - `src/task.rs` + `src/task/` → `run_node`, `run_matchmaker`,
   `run_controller`, `run_batcher` and `run_unbatcher`: one plain loop each.
   A node proposes each `Propose` batch as one slot (a batch above the

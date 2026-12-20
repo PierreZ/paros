@@ -605,8 +605,8 @@ pub const MUST_REACH: &[Must] = &[
         "a wiped seed uses its last spare, and the journal still serves",
     ),
     mark(
-        "journal-sim: the operator retires a node that left",
-        "an operator takes a node that left out of the journal",
+        "journal-sim: the operator retires a spare",
+        "an operator takes a spare out of the journal, while no member is lost and another spare stays",
     ),
     mark(
         "journal-sim: a node retired",

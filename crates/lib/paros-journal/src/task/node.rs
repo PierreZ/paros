@@ -569,7 +569,6 @@ where
     async fn retire(&mut self, reply_to: &Address, id: u64) -> Flow {
         if self.core.may_retire_heard() || self.may_retire_checked() {
             hint!("paros-journal: a node retires").await;
-            self.declare_retiring();
             self.answer(reply_to, id, ClientAnswer::Retired).await;
             return Flow::Retired;
         }
@@ -580,7 +579,6 @@ where
             RetireWait::Member
         } else if self.core.check_retirement_heard() {
             self.retiring.extend(floor);
-            self.declare_retiring();
             RetireWait::Checking
         } else {
             RetireWait::NoFloor
@@ -610,19 +608,7 @@ where
             "a node retires only once the matchmakers checked it"
         );
         hint!("paros-journal: a node retires on its own").await;
-        self.declare_retiring();
         true
-    }
-
-    /// This node asks the matchmakers to check it, or retires: in a
-    /// simulation, the node pool never counts its machine again
-    /// ([`shard::retiring`]). Each matchmaker that agrees with the check
-    /// refuses every later registration that names this node, so from the
-    /// start of the check it may heal no wiped member.
-    fn declare_retiring(&self) {
-        if let Some(address) = self.config.nodes.get(&self.id) {
-            shard::retiring(self.config, &self.network.host(address));
-        }
     }
 
     /// The configuration in force, if this node leads.
