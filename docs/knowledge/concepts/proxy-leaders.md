@@ -115,14 +115,14 @@ The `proxy-leaders` walk of `consensus-sim` runs real `ColocatedNode`s and `Prox
 lossy, reordering, duplicating network, with proxies and nodes crashing. Its oracles check at
 most one value per slot (`ONE_VALUE`) and that every `Commit` is backed by a Phase-2 quorum of
 durable accepts at one ballot (`COMMIT_BACKED`), and each run is trace-checked against
-`specs/tla/node/` (`ProxyLeaderTrace.tla`; the mutant `KeepProxyRounds` is refused there).
+[`specs/tla/node/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/node/) (`ProxyLeaderTrace.tla`; the mutant `KeepProxyRounds` is refused there).
 
-The TLA+ model `specs/tla/proxy-leader/` (#1188 (rework 2.9), #1788) checks the same rule over
+The TLA+ model [`specs/tla/proxy-leader/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/proxy-leader/) (#1188 (rework 2.9), #1788) checks the same rule over
 every state of a small deployment, with a reconfiguration, a new leader, rounds of several
 ballots side by side, the watermark that forgets rounds and a proxy crash: each `Commit` is
 backed by a Phase-2 quorum of the configuration that the delegation carried. A proxy that
 counts a round over the configuration of the first delegation it took commits a value that no
-quorum chose (controls `code_belief` in `proxy-leader/` and `proxy_belief` in `specs/tla/node/`).
+quorum chose (controls `code_belief` in `proxy-leader/` and `proxy_belief` in [`specs/tla/node/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/node/)).
 
 ## 7. Liveness
 
@@ -133,7 +133,7 @@ quorum chose (controls `code_belief` in `proxy-leader/` and `proxy_belief` in `s
   only latency, because a stalled node's `Recover` opens a new round, which goes to the proxy of the pair rule for its ballot.
 - The watermark gate costs no round: a proxy takes a watermark only from the leader of its
   highest ballot, so a delegation that the gate ignores is a copy of a round that its own leader
-  knows chosen (`specs/tla/proxy-leader/`, `Learned`, with the control `live_stale`).
+  knows chosen ([`specs/tla/proxy-leader/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/proxy-leader/), `Learned`, with the control `live_stale`).
 
 ## 8. Costs
 
@@ -149,13 +149,13 @@ quorum chose (controls `code_belief` in `proxy-leader/` and `proxy_belief` in `s
 | The proxy's state machine | `paros-consensus/src/proxy_leader.rs`: `ProxyLeader`, `step`, `ready`, `pending_rounds`, `is_done` |
 | The leader's delegation | `paros-consensus/src/node.rs`: `Delegation`, `ColocatedNode::propose_in`; `membership/acceptor_config.rs`: `proxy_of`; `node/recover.rs`: the new round on a stalled log |
 | The proxy for a slot | `paros-consensus/src/membership/ids.rs`: `ProxyId`, `ProxyId::of` |
-| The walk | `consensus-sim`: the flavor `proxy-leaders`, the oracles `ONE_VALUE` and `COMMIT_BACKED`, the trace check `specs/tla/node/ProxyLeaderTrace.tla` |
-| The TLA+ model | `specs/tla/proxy-leader/` (#1188 (rework 2.9), #1788): a `Commit` only on a Phase-2 quorum of the configuration that the delegation carried |
+| The walk | `consensus-sim`: the flavor `proxy-leaders`, the oracles `ONE_VALUE` and `COMMIT_BACKED`, the trace check [`specs/tla/node/ProxyLeaderTrace.tla` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/node/ProxyLeaderTrace.tla) |
+| The TLA+ model | [`specs/tla/proxy-leader/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/proxy-leader/) (#1188 (rework 2.9), #1788): a `Commit` only on a Phase-2 quorum of the configuration that the delegation carried |
 | The driver | `paros-roles/src/proxy_leader.rs` at the tag `v0.2.0-alpha.1`: `run_proxy`; a machine runs the proxy of each `Role::ProxyLeader` booking the registry holds for it (PR #775 (machine proxy leaders), #765 (machines serve the booked proxy leaders and replicas)) |
 
 **Judges today:**
 
-- The model `specs/tla/proxy-leader/` and the trace spec `specs/tla/node/ProxyLeaderTrace.tla`.
+- The model [`specs/tla/proxy-leader/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/proxy-leader/) and the trace spec [`specs/tla/node/ProxyLeaderTrace.tla` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/node/ProxyLeaderTrace.tla).
 - `consensus-sim`'s flavors `proxy-leaders` (`Flavor::proxies`, the proxy's own judge),
   `compartments` (proxies on a grid) and `disk-faults-proxies` (the colocated repair), with the
   walk sites "cluster: a proxy leader committed a slot", "cluster: a proxy leader ignored a
@@ -192,7 +192,7 @@ quorum chose (controls `code_belief` in `proxy-leader/` and `proxy_belief` in `s
   higher ballot forgets them (a reconfiguration walk of `consensus-sim` found a proxy that held
   them for ever).
 - **A proxy with a belief.** A proxy that judged an old round over the configuration of the
-  latest ballot it heard committed a value that no quorum chose (`specs/tla/proxy-leader/`,
+  latest ballot it heard committed a value that no quorum chose ([`specs/tla/proxy-leader/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/proxy-leader/),
   control `code_belief`). A round is judged over the configuration of its own delegation.
 
 ## 11. Relatives

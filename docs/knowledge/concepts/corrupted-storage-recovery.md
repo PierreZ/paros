@@ -176,9 +176,9 @@ for every other slot.
   rotted a learned record", "cluster: a disk rotted a record below a peer's floor" and "cluster: a
   scrub wrote a rotted record again".
 - `ONE_VALUE` judges each step; `Mutant::HideFaulty` (a `Promise` that drops its faulty records)
-  is refused by the trace check (`specs/tla/node/FaultsTrace.tla`).
-- The models: the faulty entries of CTRL and the repair probe in `specs/tla/truncation/`, CTRL on
-  a grid in `specs/tla/ctrl-grid/`. Journal segments left `paros-consensus`; their copies were
+  is refused by the trace check ([`specs/tla/node/FaultsTrace.tla` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/node/FaultsTrace.tla)).
+- The models: the faulty entries of CTRL and the repair probe in [`specs/tla/truncation/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/truncation/), CTRL on
+  a grid in [`specs/tla/ctrl-grid/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/ctrl-grid/). Journal segments left `paros-consensus`; their copies were
   checked in [`specs/tla/ctrl-segments/` at 1c225fd](https://github.com/PierreZ/paros/tree/1c225fd1f3b5ac57846a92bba8f8a375225fb071/specs/tla/ctrl-segments).
 
 **Divergences from the sources:**

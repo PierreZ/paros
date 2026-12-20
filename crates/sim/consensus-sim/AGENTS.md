@@ -16,8 +16,8 @@ Test only: `publish = false`, never a dependency of another crate.
   the persist, and between the persist and the send). A crash may also lose a suffix of the
   writes that no fsync covers yet: the contract fsyncs only a batch that `MustSync::for_batch`
   marks `Sync`, so a relaxed `SetChosenIndex` may be lost, and a node may boot with a shorter
-  chosen prefix than it learned. The trace specs follow it: a `restart` event carries `upto`,
-  and the restart step forgets the learned slots at or above it.
+  chosen prefix than it learned. The traces follow it: a `restart` event carries `upto`, the
+  learned slots at or above it that the restart forgets.
 - **An oracle shares no code with the code it judges** (#909 (oracles that do not judge)). The
   Phase-2 rule (`oracle/quorum.rs`) is written again from the papers. Its one link to the core is
   a test that agrees with `AcceptorConfig::has_phase2_quorum` on every subset of small systems.
@@ -46,44 +46,40 @@ Test only: `publish = false`, never a dependency of another crate.
 - The moonpool version of `moonpool-walk`, `moonpool-assertions`, `moonpool-tla` and
   `moonpool-explorer` here is the crates.io version of the `moonpool-assertions` line of
   `paros-consensus`: one copy of the assertion table.
-- **A trace records only the steps that change the model's state** (#1198 (trace checking)). A
-  step is recorded when its batch reached the disk; a message sent again is not a step. Each
-  event names the action of the model it is, with every argument, so TLC follows the trace with
-  no search.
-- **Every trace spec extends a model that TLC checks and defines no step of its own** (#1306
-  (trace specs extend the checked model)). A step of the code that the model does not have
-  becomes a step of the model, with a TLC check and a control in its `checks.txt`, in the same
-  PR. The trace spec binds each event to an action and checks what the event observes; an event
-  that changes nothing is a stutter.
-- **Every trace spec has a control**: a mutant that the oracles miss on some seed and TLC
-  refuses (`tests/traces.rs`).
-- **Every trace spec refuses the edits of its recorded traces** (#1308 (mutate recorded
-  traces), `trace/mutate.rs`). A control shows that a check can fail; the edits show that the
-  binding refuses what it must. A named edit drops, repeats, moves or changes one event of a
-  recorded walk at the first place where no correct run records the result (a promise of a
-  ballot not opened yet, a vote at a slot its ballot never proposed, a repeated first `Accept`
-  of a (ballot, slot)), and TLC must refuse the edited trace at the edited event or after it.
-  Each trace spec has at least 20 edits with a place. An edit that TLC accepts is a binding
-  that accepts too much: fix the trace spec (or the walk, when it records a step that changes
-  nothing), never the place of the edit to dodge it. A place is a fact of the trace, never a
-  seed or an index. A new event kind gets its edits in the same PR. A step that the walk
-  records once (the first `Accept` of a (ballot, slot), a registration, a GC ack) is refused a
-  second time with `TracedBefore`.
-- **Every trace spec names the rules its checked walks must meet** (`Spec::rules`,
+- **A trace records only the steps that change a party's state** (#1198 (trace checking)).
+  A step is recorded when its batch reached the disk; a message sent again is not a step.
+  Each event names its step with every argument, so a trace spec follows the trace with no
+  search.
+- **The walks are Specular's trace harness** (`src/specular.rs`, `docs/specular.md`).
+  `Harness::all` lists the views (a `Spec` over a flavor, the decree and batcher walks);
+  `examples/specular-traces.rs` writes their traces as Specular NDJSON
+  (`Trace::to_specular_ndjson` of moonpool-tla). A new event kind gets its encoding in
+  `cluster/trace/encode.rs` and the `Spec`s that keep it, in the same PR.
+- **A tool of this crate is an example, never a bin target.** The coverage job builds
+  `tests/coverage.rs` with `paros-consensus` instrumented, and cargo links every bin of the
+  package for it; a bin cannot link the sancov runtime, a dev-dependency (moonpool-explorer).
+- **Every view names the rules its traces must meet** (`Spec::rules`,
   `cluster/trace/rules.rs`; #1231 (traced walks reach the rules)): a promise that reports a vote,
   a win above slot 0, three wins in one walk, a `Noop` gap fill, a vote, a learn, a `record`, a
-  restart, and the rules of the spec's own flavor (a proxy commit after a proxy crash; a second configuration, a `Prepare` over two
-  configurations and a GC request above frontier 0; a read basis from a beat, a round on a basis
-  that a later win passed, a read after a completed write, an answer above the basis; a compaction that
-  keeps a record, a trim jump, a promise after a compaction; a replica that boots again, moves
-  its floor and serves a read after a completed write; a boot that reads a faulty record, a
-  promise in pages that reports one, a win over it; a node that retires; a matchmaker that freezes, a bootstrap that carries a registration, a vote in the
-  successor decree, an activation, a registration after a handover, and two handovers in one
-  walk; a proxy commit under a configuration that a reconfiguration selected, and a win on half
-  of a grid). TLC accepting a walk that never takes a
-  step judges nothing, and an empty trace meets no rule. A new rule of a trace spec gets its
-  rule here in the same PR; when the walks cannot meet it, add the walk move or the steer, as
-  for a probe.
+  restart, and the rules of the view's own flavor (a proxy commit after a proxy crash; a second
+  configuration, a `Prepare` over two configurations and a GC request above frontier 0; a read
+  basis from a beat, a round on a basis that a later win passed, a read after a completed write,
+  an answer above the basis; a compaction that keeps a record, a trim jump, a promise after a
+  compaction; a replica that boots again, moves its floor and serves a read after a completed
+  write; a boot that reads a faulty record, a promise in pages that reports one, a win over it;
+  a node that retires; a matchmaker that freezes, a bootstrap that carries a registration, a
+  vote in the successor decree, an activation, a registration after a handover, and two
+  handovers in one walk; a proxy commit under a configuration that a reconfiguration selected,
+  and a win on half of a grid). `tests/specular.rs` fails when no searched walk meets a rule:
+  a trace that never takes a step shows Specular nothing. When the walks cannot meet a rule,
+  add the walk move or the steer, as for a probe.
+- **Every planted bug of the driver that the oracles miss is a control of the traces**
+  (`Control::all`): its walks that hold the bug and pass every oracle go to
+  `traces/controls/`, and a Specular model must refuse some trace of each. A walk holds the
+  bug when the bug's site recorded a `Planted` event (the bug changed a step); a new control
+  records `Planted` at its site. `tests/specular.rs` fails when no walk of a control within
+  `CONTROL_SEEDS` holds the bug and passes the oracles (when the oracles catch every walk,
+  it is an oracle control: move it to `tests/mutants.rs`).
 
 ## Map
 
@@ -128,7 +124,7 @@ Test only: `publish = false`, never a dependency of another crate.
   writes at the next position it believes free, continues from the position a refusal names,
   retries one of its last writes unchanged, and writes under a superseded uuid on purpose.
   `Mutant` is the bug of a control run: a planted driver bug that
-  an oracle or a trace check catches. `cluster/sites.rs` holds each party with its disk. The liveness judge (`Cluster::converged`): once the faults stop, one leader
+  an oracle catches, or that a Specular trace spec must refuse (`Control`). `cluster/sites.rs` holds each party with its disk. The liveness judge (`Cluster::converged`): once the faults stop, one leader
   stands with no open round, and every node and replica that is not retired learned its log.
   The moves beyond the clients and the clock (#1225 (walk moves for the unreached probes)):
   - `cluster/faults.rs` → `Action::Rot`: a disk loses the value of one record and keeps its
@@ -170,7 +166,7 @@ Test only: `publish = false`, never a dependency of another crate.
     parties (`Party::Owner`), each with a `MatchmakerReconfigurer` and no disk (a new run id at
     each restart), that crash and restart at each phase of a handover. `Action::Handover` asks
     a random owner for a handover to a target from the matchmaker pool. At each beat an idle
-    owner follows the rules of `specs/tla/handover-heal/`: it tells each matchmaker left behind
+    owner follows the rules of [`specs/tla/handover-heal/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/handover-heal/): it tells each matchmaker left behind
     the set in force, finishes a stopped set toward its own target, and hands over a set with a
     stuck member (a spare in its place, or the set to itself). A node starts no handover; it
     only adopts a chosen set and tells a matchmaker left behind. A matchmaker may be wiped at
@@ -185,7 +181,7 @@ Test only: `publish = false`, never a dependency of another crate.
     handover of the set to itself brings it in. Flavor `later-wipe`
     (`Steer::LaterWipe`) keeps the last spare from a crash at generation 0 and, on every beat
     of the chaos, wipes a wipeable member of a later set in force.
-  - `cluster/writers.rs` → the writers of a multi-writer journal (`specs/tla/many-writers/`):
+  - `cluster/writers.rs` → the writers of a multi-writer journal ([`specs/tla/many-writers/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/many-writers/)):
     three clients, each with one request in flight, that write and truncate at once, send
     their request again with the same id to any leader (at their move and at their timeout on
     the clock, in every phase), and send the calls of the other writer mode. Its oracle
@@ -210,13 +206,13 @@ Test only: `publish = false`, never a dependency of another crate.
   - `cluster.rs` → a crash loses a suffix of the writes that no fsync covers yet, in half of the
     crashes that have one (`LOST_UNSYNCED`).
 - `cluster/trace.rs` + `cluster/trace/` → `Tracer`, `ClusterEvent`, `Spec`: the steps of a cluster walk as
-  events, and the trace specs that judge them. `encode.rs` writes every event in one encoding;
+  events, and the views that keep and name them for Specular. `encode.rs` writes every event in one encoding;
   `multi_paxos.rs`, `proxy_leader.rs`, `matchmaker.rs`, `reads.rs`,
   `truncation.rs`, `compartments.rs`, `faults.rs` and `handover.rs` each say which events their
   spec keeps (`Spec::keeps`, a list of the model's own steps). Every spec of `node/` keeps the floor steps
   (`Fold`, `Compact`, `Trim`): a node that jumps to a trim point learns from it on, so a spec
   that dropped the jump refuses a correct learn after it. `node.rs` defines the constants of
-  the nine trace specs of `specs/tla/node/`; `handover.rs` defines those of its own model. A
+  the nine trace specs of [`specs/tla/node/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/node/); `handover.rs` defines those of its own model. A
   proxy round never closes with no decision: it stays pending until a later delegation's
   watermark forgets it, or the proxy crashes. In a batch, the tracer writes the votes that
   are not the leader's own round and each trim jump before the learns, and each compaction
@@ -227,17 +223,17 @@ Test only: `publish = false`, never a dependency of another crate.
   reports) and each record a boot reads faulty (`Rot`); `handover.rs` the handover steps of a
   matchmaker (`MmStop`, `MmBoot`, `MmVote`, `MmActivate`), read from its durable state before
   and after it steps a request. `rules.rs` → `Rule`,
-  `Spec::rules`: the steps each spec's checked walks must take; `exists!` writes a rule that one
-  event meets. `tests/traces.rs` picks the walks that TLC checks with one search (`search`).
+  `Spec::rules`: the steps each view's traces must take; `exists!` writes a rule that one
+  event meets. `specular.rs` picks the walks with one search (`search`).
 - `decree.rs` → `DecreeModel`: single-decree Paxos (`paros_consensus::decree`), three acceptors
   and two proposers, for each `Phase1Rule`. `DecreeEvent` and `trace` are its steps for
-  `specs/tla/decree/DecreeTrace.tla`.
-- `trace/mutate.rs` → `Edit`, `edits`: the named edits of a recorded trace (#1308), each
-  with the rule a correct run keeps and the place it finds.
-- `trace.rs` → what every trace check shares: `spec` (a trace spec of `specs/tla/`),
-  `require_tlc`, `Ranks` (the code's ballots as the model's `1..NB`), the names of nodes.
+  [`specs/tla/decree/DecreeTrace.tla` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/decree/DecreeTrace.tla).
+- `trace.rs` → what every trace shares: `Ranks` (the code's ballots as `1..NB`), the names of
+  nodes.
+- `specular.rs` → `Harness`, `Control`, `Search`: the views and controls of the Specular trace
+  harness, and the seed search that meets the rules. `examples/specular-traces.rs` writes them.
 - `batcher.rs` → `BatchModel`: the batcher and the unbatcher (Compartmentalized Paxos §4.1-§4.2).
-  `BatchEvent` and `trace` are its steps for `specs/tla/batcher/BatcherTrace.tla`;
+  `BatchEvent` and `trace` are its steps for [`specs/tla/batcher/BatcherTrace.tla` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/batcher/BatcherTrace.tla);
   `BatchMutant::ReverseLane` is the control. Its leader lands a batch through a model of the
   client table, so `RUN_ONCE` judges the batcher (it keeps each request's id across re-sends);
   control `BatchMutant::NoTable`.
@@ -308,57 +304,16 @@ Test only: `publish = false`, never a dependency of another crate.
   it, `moonpool_explorer::sancov_edges_covered_live` returns 0 and only the probes steer. The
   `test` job of CI leaves the gate out (it is too long in debug). The `Coverage nightly`
   workflow runs it with 900 root seeds from a first seed that moves with the date.
-- `tests/traces.rs` → model-based trace checking with TLC (moonpool-tla, moonpool #550): the
-  walks of each flavor are a behaviour of the flavor's model, and TLC refuses a seed of each
-  control that the oracles pass. Single decree against `decree/`; every cluster flavor against
-  `node/`, the implementation model of `ColocatedNode`: the proxy leaders against
-  `node/ProxyLeaderTrace` (control: a proxy that keeps its rounds across a crash,
-  `Mutant::KeepProxyRounds`); the flavors `multi_paxos`, `grid`, `proxies`, `compartments`, `many_writers` and
-  `compaction` against `node/MultiPaxosTrace`; the matchmakers and the `healing` flavor against `node/MatchmakerTrace`; the lagging reads
-  against `node/ReadsTrace` (controls: a read fence below the promise, a hidden watermark); the
-  `compaction` flavor against `node/TruncationTrace` (control: a compaction past the fold);
-  every compartment against `node/CompartmentsTrace` (control: a replica read with no quorum);
-  the flavors `disk-faults` and `disk-faults-3` against `node/FaultsTrace` (control: a promise
-  that hides a faulty record); the `retiring` flavor against `node/RetireTrace` (control: a
-  retirement with no evidence); the `reconfiguring` flavor against `node/MatchmakerGridTrace`
-  (control: an early GC request on a grid, `Mutant::EarlyGc` on `reconfigured-compartments`);
-  the batcher walk against `batcher/` (control: a lane sent out of push order); the `handover`
-  flavor against `generations/` (control: a bootstrap that lost a registration,
-  `Mutant::ShrinkBootstrap`). The tests
-  `tlc_refuses_the_edited_*` apply every edit of `trace::mutate` to the recorded walks of each
-  trace spec (the first seed and the seeds that meet a new rule; 40 seeds of the decree and
-  batcher walks) and require a refusal at or after the edited event; an invariant of the trace
-  that breaks there counts as a refusal. A learn writes no vote, so the tracer records a vote
-  only at or above the node's promise (it asserts so). CI runs the edits in release in the `trace-edits`
-  job of `rust.yml`, not in the debug `test` job. A retiring or a reconfiguring walk has 250 quiet steps, a healing walk 120 (the order to
-  replace a member follows the calm, and 250 quiet steps keep too many events), a lagging-reader
-  walk and any other walk with matchmakers 40 (a leader asks for GC some beats into the calm),
-  the others 10: a retirement needs a leader that stands while its GC floor becomes effective, and a
-  delegated round under a new configuration needs a leadership of it that settles. Every
-  control searches from seed 1 up to one bound that every control shares (`MUTANT_SEEDS` in
-  `tests/traces.rs`, `SEEDS` in `tests/mutants.rs`), never a seed or a bound of its own: a walk
-  change moves the seed at which a bug shows, and a control that finds none gets a steer
-  (Pierre, 2026-12-03: no pinned seed). A cluster walk has
-  150 chaos steps. Each test searches the seeds (at most 300, oracles on, no TLC) and TLC checks
-  the first seed and each seed that meets a rule of the spec that no checked seed met before; a
-  walk of more than 200 kept events is skipped (TLC grows faster than the trace). The test fails
-  when a rule stays unmet. About eight minutes in release on four CPUs. TLC (`tlc`) is in the nix
-  dev shell; a missing TLC fails the test (`require_tlc`), never skips it. CI runs the trace checks
-  in the two `traces` jobs of `rust.yml` for a change of the code (`refusals` and `rest`, in debug;
-  the edits in `trace-edits`), and in the `traces` job of the `TLA` workflow for
-  a change of `specs/tla/` alone that reaches a folder of a trace spec (`scripts/ci-plan.py`). That job runs in four shards (`--partition count:i/4`), so each
-  shard stays well under the 30 minutes of a CI job. Knobs: `TRACE_SEEDS`, `TRACE_FROM`, `TRACE_SEARCH`,
-  `TRACE_CHAOS`, `TRACE_MAX_EVENTS`, `TRACE_DUMP`.
+- `tests/specular.rs` → the Specular trace harness: each view meets its rules within the
+  search (at most 300 seeds from seed 1, oracles on; a walk of more than 200 kept events is
+  skipped, 400 for a retiring or a reconfiguring walk), each kept walk writes as NDJSON, and
+  each control keeps a walk that the oracles pass (seeds 1 to 80, one bound for every control:
+  no pinned seed, Pierre 2026-12-03). A cluster walk has 150 chaos steps; a retiring or a
+  reconfiguring walk 250 quiet steps, a healing walk 120, a lagging-reader walk and any other
+  walk with matchmakers 40, the others 10.
 - A long run: `MOONPOOL_WALK_SEEDS=1500 cargo nextest run --release -p consensus-sim`. One seed:
   `MOONPOOL_WALK_SEED=17`. The other knobs: `MOONPOOL_WALK_FROM`, `_STEPS`, `_TAIL`, and
   `_EXPLORE` (the runs each root seed may add). A failure in a branched run prints its timeline:
   `MOONPOOL_WALK_TIMELINE=17@120:9e37…` runs it again alone.
 - A red seed is a finding. Reproduce it alone, find the cause, and fix the core with a red unit
   test first, or fix the oracle with the reason in the commit message.
-
-## Not traced yet
-
-Every cluster flavor has a trace spec (#1198 (trace checking), #1231 (traced walks reach the
-rules)). Every cluster trace spec extends `node/`, so one model judges the log, the
-matchmaking, the GC, the proxy rounds and the leadership of every walk (#1343 (merge proxy and
-handoff into the node model)).

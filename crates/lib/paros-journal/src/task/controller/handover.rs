@@ -16,7 +16,7 @@
 //! idempotent, and the next owner that meets the stopped set (this
 //! controller again, or another one) finishes it toward its own target.
 //! Two controllers that run the same handover at one time run one decree,
-//! and choose one successor (`specs/tla/handover/`).
+//! and choose one successor (`301b57d:specs/tla/handover/`).
 //!
 //! The owner alone declares the matchmaker shard to a simulation, when the
 //! decree chose a set: the members of the new set that hold its bootstrap,
@@ -684,7 +684,7 @@ impl<N: Network> Controller<'_, N> {
     /// serves the new set only the votes of the decree in the old set tell
     /// which set was chosen, so an owner that stops then leaves the next
     /// owner the old set to learn it from (the durable knower of
-    /// `specs/tla/handover-heal/`). [`Self::take_handover_reply`] declares
+    /// `301b57d:specs/tla/handover-heal/`). [`Self::take_handover_reply`] declares
     /// every member once the handover is done. A controller declares only a
     /// chosen set, in the shard of its generation: a set is chosen once, so
     /// two controllers declare the same one.

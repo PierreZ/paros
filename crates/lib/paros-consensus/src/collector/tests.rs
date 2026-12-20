@@ -120,7 +120,7 @@ fn an_ack_for_a_set_the_tally_did_not_address_is_ignored() {
 
 /// A refusal never counts, even with a floor at or above the ballot: one
 /// applied ack and one refusal are not a quorum (MMP §3.4,
-/// `specs/tla/handover-gc/` `collector_applied`).
+/// `301b57d:specs/tla/handover-gc/` `collector_applied`).
 #[test]
 fn a_refusal_is_never_counted() {
     let mut gc = Collector::new(MatchmakerGeneration(0), None, &[config(&[0, 1, 2])]);

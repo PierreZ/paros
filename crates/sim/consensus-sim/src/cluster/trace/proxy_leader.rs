@@ -1,4 +1,4 @@
-//! The events of a cluster walk that `specs/tla/node/ProxyLeaderTrace.tla`
+//! The events of a cluster walk that `301b57d:specs/tla/node/ProxyLeaderTrace.tla`
 //! keeps beside the log: the rounds of the proxy leaders. `node.rs`
 //! writes the constants of the trace.
 

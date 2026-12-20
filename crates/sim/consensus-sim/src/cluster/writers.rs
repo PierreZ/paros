@@ -1,7 +1,7 @@
 //! The writers of a multi-writer journal (`WriterMode::Multi`): many
 //! clients that write and truncate at once, each with one request in
 //! flight (the paper's closed-loop client, `journal/command.rs`
-//! `Request`), as `specs/tla/many-writers/` models them.
+//! `Request`), as `301b57d:specs/tla/many-writers/` models them.
 //!
 //! A multi-writer journal has no leader uuid and no expected position, so
 //! the log does not deduplicate a write: only the client table makes a
@@ -46,7 +46,7 @@ const _: () = assert!(
 /// Oracle: every writer of a multi-writer journal gets an answer for each
 /// request once the faults stop. A request that the client table drops as
 /// stale gets no reply, so a writer with two requests in flight may wait
-/// for good (`specs/tla/many-writers/`, control `live_pipeline`).
+/// for good (`301b57d:specs/tla/many-writers/`, control `live_pipeline`).
 pub const WRITER_ANSWERED: &str = "a writer of a multi-writer journal gets every answer";
 
 /// One writer: a client of the journal.

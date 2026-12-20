@@ -995,7 +995,7 @@ impl ColocatedNode {
     ///
     /// A refusal that names a retired node, this one included, is no
     /// answer like any other: a retirement is final, and a removed node id
-    /// is never booked again (`specs/tla/retire-fence`, `Rebook = FALSE`).
+    /// is never booked again (`301b57d:specs/tla/retire-fence`, `Rebook = FALSE`).
     /// A belief that still names a retired node is stale, and the campaign
     /// on it ends once no quorum of the matchmakers can take it.
     fn fold_campaign_refusal(
@@ -1083,7 +1083,7 @@ impl ColocatedNode {
             } => {
                 // The next campaign may register the kept configuration
                 // (`store_replacing_retired`): it opens above that
-                // registration, as `Belief` of `specs/tla/owner-config`
+                // registration, as `Belief` of `301b57d:specs/tla/owner-config`
                 // binds a configuration below the campaign.
                 self.round_floor = self.round_floor.max(newest.round);
             }

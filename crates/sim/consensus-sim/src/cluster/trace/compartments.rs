@@ -1,7 +1,7 @@
 //! The read replica events of a cluster walk, for
-//! `specs/tla/node/CompartmentsTrace.tla`: the log of `MultiPaxosTrace`,
+//! `301b57d:specs/tla/node/CompartmentsTrace.tla`: the log of `MultiPaxosTrace`,
 //! the floors of `TruncationTrace` and the read replica of
-//! `specs/tla/node/Node.tla` (#1231 (traced walks reach the rules)).
+//! `301b57d:specs/tla/node/Node.tla` (#1231 (traced walks reach the rules)).
 //!
 //! A read replica is recorded by the driver loop of the cluster
 //! (`Cluster::drain_replica`): a `WriteOp::Learned` (`ReplicaLearn`), a floor

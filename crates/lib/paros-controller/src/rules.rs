@@ -57,7 +57,7 @@
 //! still serves (#1711). It comes before rule 1 too: a stopped set refuses
 //! every campaign, so no leader may stand. It can also fire while another
 //! owner still runs that handover: the two owners then run one decree and
-//! choose one successor (the decree of `specs/tla/handover/`). The stop
+//! choose one successor (the decree of `301b57d:specs/tla/handover/`). The stop
 //! names no target (rule 5), so the item chooses one: the stopped set, with
 //! a fresh spare in place of each member that no longer holds it, and the
 //! member itself when no spare is left. The size never changes.
@@ -98,7 +98,7 @@
 //! [`Policy::install_ticks`] ticks is stuck too; a restart is shorter than
 //! that wait. The controller's own view is the one witness: replacing a
 //! member that was only slow costs one handover, and a handover is safe.
-//! `specs/tla/handover-heal/` checks that the rule heals each such set
+//! `301b57d:specs/tla/handover-heal/` checks that the rule heals each such set
 //! once the faults stop, and that a controller that does not wait spends
 //! handovers on members that would have served (the control `eager`).
 //! The item is read after rules 7 to 14, as rule 6 is, so a stuck
@@ -261,7 +261,7 @@ fn leadership_moves(view: &View, policy: &Policy, leader: &NodeFeedback) -> Opti
 /// is replaced by a fresh spare outside the set while one is left, else it
 /// stays too. The size never changes; a target equal to the set itself
 /// brings back a member that holds no bootstrap
-/// (`specs/tla/handover-heal/`, the control `noself`).
+/// (`301b57d:specs/tla/handover-heal/`, the control `noself`).
 fn stopped_set(
     view: &View,
     policy: &Policy,
@@ -382,7 +382,7 @@ fn unserved_set(view: &View, policy: &Policy) -> Option<(MatchmakerSet, Vec<Matc
 /// safe to publish, and when every member of `S` lost its activation (each
 /// one crashed after its `Chosen`, before the activation was durable) and
 /// the owner that chose it stopped, the set before is the only party that
-/// knows it (`specs/tla/handover-heal/`, the control `nosucc`). A member of
+/// knows it (`301b57d:specs/tla/handover-heal/`, the control `nosucc`). A member of
 /// `S` missed it when it reports
 /// an older set, or `S` while it is inactive and not stopped (a stopped set
 /// is the handover of item M1). A member of the set before `S` missed it

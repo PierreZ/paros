@@ -155,7 +155,7 @@ keep-alive adds no entry to the merge and removes none.
 | The fold and the cursor check | `paros-consensus/src/proposer/election.rs`: `Proposer::fold_promise`; `paros-consensus/src/proposer.rs`: `PromiseFold`, `promise_page_shape_valid` |
 | Paging state and the keep-alive slot | `paros-consensus/src/proposer/election.rs`: `Election::paging`, `Election::keep_alive_from` |
 | The next-page request and the keep-alive | `paros-consensus/src/node/election.rs`: `request_promise_page`, `ColocatedNode::keep_paging_promisers` (called from `ColocatedNode::tick`) |
-| The model | `specs/tla/node/Node.tla`: the `Page(a, b, lo, hi)` action and the `Paged` constant; `specs/tla/multi-paxos/` names `Acceptor::promise_page` |
+| The model | [`specs/tla/node/Node.tla` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/node/Node.tla): the `Page(a, b, lo, hi)` action and the `Paged` constant; [`specs/tla/multi-paxos/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/multi-paxos/) names `Acceptor::promise_page` |
 
 The rule is stated in the doc comments of `Election::keep_alive_from` and
 `keep_paging_promisers`, and of `Message::Promise::next_from_slot`.
@@ -169,7 +169,7 @@ The rule is stated in the doc comments of `Election::keep_alive_from` and
   "repair: a leader's probe pages a straggler's late Promise".
 - `consensus-sim`: `Flavor::paged` puts every page at one entry in the walks of the coverage
   gate, and the oracles `ONE_VALUE` and `LEARNED_CHOSEN` judge each step. The traced
-  `Flavor::disk_faults` pages promises at two entries, and `specs/tla/node/FaultsTrace.tla` checks
+  `Flavor::disk_faults` pages promises at two entries, and [`specs/tla/node/FaultsTrace.tla` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/node/FaultsTrace.tla) checks
   each page against the `Page` action of `Node.tla`.
 - Unit tests: `promise_suffix_is_served_in_bounded_pages`,
   `a_partial_promise_page_does_not_count_toward_the_quorum` and

@@ -226,7 +226,7 @@ fn a_refused_ack_teaches_the_successor_set() {
 /// `GarbageB`, the acks of matchmakers that applied it). Here the
 /// successor names a matchmaker outside the leader's pool, so the leader
 /// cannot learn it: the refusal must not stand in for an applied ack
-/// (`specs/tla/handover-gc/`, `collector_watermark` breaks `FloorCarried`).
+/// (`301b57d:specs/tla/handover-gc/`, `collector_watermark` breaks `FloorCarried`).
 #[test]
 fn a_refusal_whose_successor_is_outside_the_pool_is_not_counted() {
     let (mut nodes, mut mms) = shrunk_cluster();

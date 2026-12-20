@@ -96,7 +96,7 @@ impl ColocatedNode {
     /// matchmaker deployment, nothing on plain Multi-Paxos (see the note
     /// above). It is the higher of this node's durable promise and the
     /// ballot its belief is bound to. The promise is the rule of the reads
-    /// model (`specs/tla/reads/Reads.tla`, `Fence`): a node that promised
+    /// model (`301b57d:specs/tla/reads/Reads.tla`, `Fence`): a node that promised
     /// a ballot above a read's basis may have helped a newer leadership win,
     /// whether or not it adopted that campaign's configuration. A node whose
     /// pool lags ignores a configuration that names nodes outside it
@@ -360,7 +360,7 @@ impl ColocatedNode {
     /// `config` that names `retired`, that no quorum can take or that lies
     /// outside the pool, leave the store as it is. This is a choice of which
     /// earlier configuration a campaign takes, which MMP leaves free
-    /// (`Belief` of `specs/tla/owner-config/`): safety comes from `H_b`.
+    /// (`Belief` of `301b57d:specs/tla/owner-config/`): safety comes from `H_b`.
     pub(super) fn store_replacing_retired(
         &mut self,
         retired: NodeId,

@@ -15,7 +15,8 @@
 //! | [`batcher`] | the batcher's lanes and the unbatcher under the walk |
 //! | [`oracle`] | the safety judges, written again from the papers |
 //! | [`probes`] | every `probe!` site of the core, for the coverage gate |
-//! | [`trace`] | model-based trace checking: a walk's steps checked by TLC against the flavor's TLA+ model |
+//! | [`trace`] | a walk's steps as a trace of events |
+//! | [`specular`] | the walks as a Specular trace harness: NDJSON traces that meet the rules of each view |
 //!
 //! The walks themselves are the tests of `tests/`: one per flavor, one
 //! control per oracle that plants a bug in the driver and expects that
@@ -29,4 +30,5 @@ pub mod cluster;
 pub mod decree;
 pub mod oracle;
 pub mod probes;
+pub mod specular;
 pub mod trace;

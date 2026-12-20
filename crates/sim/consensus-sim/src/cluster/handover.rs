@@ -4,9 +4,9 @@
 //! [`OWNERS`] owners, each a `MatchmakerReconfigurer` with no disk, so two
 //! owners can run at once and an owner can crash at any phase; a restarted
 //! owner draws a new run id, which keeps its decree ballots apart from
-//! those of every earlier run (`specs/tla/decree-restart/`, `Bind = "run"`).
+//! those of every earlier run (`301b57d:specs/tla/decree-restart/`, `Bind = "run"`).
 //!
-//! An owner follows the rules of `specs/tla/handover-heal/` at each beat:
+//! An owner follows the rules of `301b57d:specs/tla/handover-heal/` at each beat:
 //!
 //! - it finishes a set that a stop froze with no successor toward its own
 //!   target: the stopped set, with a spare for each member that no longer
@@ -188,7 +188,7 @@ impl Cluster {
     /// The owner's own target for `set`: each member that holds it stays,
     /// each other member gives its place to the next spare that runs
     /// outside the set, or stays when no spare runs (`stopped_set` of
-    /// `paros-controller`, `specs/tla/handover-heal/`).
+    /// `paros-controller`, `301b57d:specs/tla/handover-heal/`).
     fn own_target(&self, set: &MatchmakerSet) -> Vec<MatchmakerId> {
         self.target_keeping(set, |id| self.holds(id, set))
     }
@@ -197,7 +197,7 @@ impl Cluster {
     /// wiped stays, since a handover of the set to itself hands it the
     /// bootstrap it lacks; a member that is down or wiped gives its place to
     /// the next spare that runs, or stays when no spare runs
-    /// (`specs/tla/handover-heal/`, the control `noself`).
+    /// (`301b57d:specs/tla/handover-heal/`, the control `noself`).
     fn heal_target(&self, set: &MatchmakerSet) -> Vec<MatchmakerId> {
         self.target_keeping(set, |id| {
             self.matchmaker(id).live.is_some() && !self.wiped.contains(&id)
@@ -516,8 +516,8 @@ impl Cluster {
     ) {
         let from = request.from;
         let mut request = request;
-        if self.flavor.mutant == Some(Mutant::ShrinkBootstrap) {
-            shrink_bootstrap(&mut request);
+        if self.flavor.mutant == Some(Mutant::ShrinkBootstrap) && shrink_bootstrap(&mut request) {
+            cx.record(super::ClusterEvent::Planted);
         }
         let before = self
             .matchmaker(id)
@@ -823,8 +823,10 @@ impl Cluster {
 
 /// The [`Mutant::ShrinkBootstrap`] bug: a bootstrap loses its lowest
 /// record on the wire.
-fn shrink_bootstrap(request: &mut ReconfigureRequest) {
+fn shrink_bootstrap(request: &mut ReconfigureRequest) -> bool {
     if let ReconfigurePurpose::Bootstrap { bootstrap } = &mut request.purpose {
-        bootstrap.registry.history.pop_first();
+        bootstrap.registry.history.pop_first().is_some()
+    } else {
+        false
     }
 }

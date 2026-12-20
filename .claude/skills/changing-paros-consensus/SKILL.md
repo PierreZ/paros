@@ -111,8 +111,9 @@ cargo nextest run -p paros-consensus                   # incl. the handover mode
 ```
 
 Every core change needs unit tests that pin each mechanism locally, and a
-change to a protocol rule needs its TLA+ model in `specs/tla/` first, with a
-control that finds the bug without the rule. A rule that Compartmentalized Paxos
+change to a protocol rule needs a Specular verdict before it merges
+(`docs/specular.md`): a check that passes with the rule and a control that
+finds the bug without it. A rule that Compartmentalized Paxos
 does not give also gets its entry in `docs/design/paper-departures.md`.
 The handover model checker's knobs are env vars, the only ones in the workspace:
 `HANDOVER_MODEL_SEEDS`, `HANDOVER_MODEL_STEPS`, `HANDOVER_MODEL_TRACE`.
@@ -126,4 +127,4 @@ leader's first unchosen slot or under the open fence of a move (`proxy_for`), wh
 colocated. **Every round a leader opens is recorded in its own log**
 whenever its promise allows, whether or not its vote counts — that record is
 what a reboot derives the allocator frontier from (`OwnRecorded` in
-`specs/tla/node/`).
+[`specs/tla/node/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/node/)).

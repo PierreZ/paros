@@ -881,7 +881,7 @@ impl Replica {
     /// as it is: a retry above `up_to` may read a record at or below it,
     /// and a refold from that floor would judge the retry `Refused` where
     /// every other node judged it `Duplicate` (`CompactsKept` of
-    /// `specs/tla/truncation-retries/`).
+    /// `301b57d:specs/tla/truncation-retries/`).
     ///
     /// # Panics
     ///

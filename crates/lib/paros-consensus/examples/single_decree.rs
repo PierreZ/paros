@@ -88,7 +88,7 @@
 //! correct: Paxos guarantees one chosen value, not which one.
 //!
 //! Further reading: Lamport, *Paxos Made Simple* (2001), section 2, and
-//! `specs/tla/decree/` for the model.
+//! `301b57d:specs/tla/decree/` for the model.
 
 use std::collections::BTreeMap;
 
