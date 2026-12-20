@@ -451,6 +451,14 @@ pub const MUST_REACH: &[Must] = &[
         "each registered configuration keeps a majority, whoever leads next",
     ),
     mark(
+        "paros-journal: the node pool keeps a booked move's spare",
+        "a move takes its spare from the node pool from its booking on, before its call leaves",
+    ),
+    mark(
+        "paros-journal: the node pool keeps a spare for a suspect",
+        "a member that a controller may replace gives up its copy of the node pool first",
+    ),
+    mark(
         "paros-journal: a moving leader declares its target",
         "a leader's move keeps its target a majority if the move times out",
     ),

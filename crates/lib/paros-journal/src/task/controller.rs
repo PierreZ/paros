@@ -71,8 +71,9 @@ use crate::wire::{ChangeRefusal, ClientAnswer, ClientCall, Feedback, Packet};
 /// That costs a lost order at most, never safety (the module doc of
 /// `paros_controller::rules`). The rules take a spare only once it answers,
 /// so a node that never answers is never a spare. The controller offers
-/// its spares to the node pool of a simulation ([`shard::node_pool`]), so
-/// that a lost member always has a spare to heal onto. A node whose store is
+/// its spares and the members it may replace to the node pool of a
+/// simulation ([`shard::node_pool`]), so that the fault engine keeps a
+/// spare for each lost member. A node whose store is
 /// lost never runs under its id again ([`super::run_node`]): it answers that
 /// it is lost ([`super::run_lost_node`]), the controller never offers it,
 /// and the rules replace it before any member that may only restart.

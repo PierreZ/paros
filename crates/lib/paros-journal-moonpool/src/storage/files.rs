@@ -170,7 +170,8 @@ pub(super) fn shard_of(id: JournalId) -> Option<String> {
 /// store costs every copy. The store of a node is a copy of every shard
 /// of the nodes of its journal that holds no record
 /// ([`paros_journal::shard::node_families`]: the older prior
-/// configurations, the registrations and the bookings): a damage of its
+/// configurations, the registrations, the bookings and the node pool): a
+/// damage of its
 /// bytes that hold no record can make it refuse its whole disk, and then
 /// it lost its copy of each of them too. An id that names no store claims
 /// nothing.

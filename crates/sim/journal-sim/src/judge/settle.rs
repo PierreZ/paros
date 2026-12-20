@@ -31,8 +31,7 @@
 //!    ([`SILENT_WINDOWS`]). One missed window is a beat that a leader change
 //!    or a slow packet cut short, and the next window heals it; two are the
 //!    silence that the journal controller acts on.
-//! 5. No wiped node is a member. A wiped or damaged node answers that it
-//!    is lost, and the journal controller replaces it with a fresh spare:
+//! 5. No wiped node is a member. A wiped node answers that it is lost, and the journal controller replaces it with a fresh spare:
 //!    a live node outside the configuration that no leader ever named in a
 //!    configuration in force, that never voted, and that no matchmaker
 //!    holds retired (a registration or a follower's belief does not count,

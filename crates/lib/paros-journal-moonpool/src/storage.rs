@@ -70,7 +70,8 @@
 //! again, which never happens under its id. The node store claims its
 //! meta file in the same way for every shard of its journal's nodes that
 //! holds no record (`paros_journal::shard::node_families`): the older
-//! prior configurations, the registrations and the bookings. Every
+//! prior configurations, the registrations, the bookings and the node
+//! pool. Every
 //! provider but a simulator
 //! ignores both.
 //!

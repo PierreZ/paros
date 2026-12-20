@@ -49,8 +49,7 @@
 //! ([`System::may_book`]), which also knows a wipe that has not reached
 //! its next boot yet, and a disk that the record rot ruined before its
 //! node read the damage. The journal must heal with nobody watching: the judge of the
-//! quiet tail ([`Settle`]) turns red when a wiped node stays a member while
-//! a fresh spare is free.
+//! quiet tail ([`Settle`]) turns red when a wiped node stays a member.
 //!
 //! **The hash chain.** The chain is one state: `H`, the digest of every
 //! block so far, and `N`, the number of blocks. It starts at
