@@ -784,6 +784,9 @@ impl<N: Network, C: Clock> Handle<N, C> {
         let tunables = inner.config.tunables;
         let deadline = inner.clock.now() + tunables.call_timeout;
         let nodes: Vec<NodeId> = inner.config.nodes.keys().copied().collect();
+        // A refusal that came after an earlier wait of a ticket ended
+        // refuses no copy of this wait; a reply stays, it ends the request.
+        mailbox.drop_if(|heard| matches!(heard, Heard::NotLeader { .. }));
         let mut target = inner.first().unwrap_or(nodes[0]);
         let mut copies = 0_u32;
         // Whether the last copy went to every node: a copy to one node that
@@ -1157,8 +1160,8 @@ impl<N, C> Drop for Speaking<N, C> {
 /// [`CallError::Unknown`] ([`Handle::append_ticket`]). Clone it to keep it
 /// beside a wait that may be dropped: its client of the client table goes
 /// back to the handle when the last clone drops. Wait on one clone at a
-/// time: a reply wakes one wait only, and another wait that runs then ends
-/// [`CallError::Unknown`].
+/// time: a reply wakes one wait only, and another wait that runs then may
+/// wait until a later copy is answered, or end [`CallError::Unknown`].
 pub struct Ticket<N, C> {
     handle: Handle<N, C>,
     held: Arc<Held<N, C>>,

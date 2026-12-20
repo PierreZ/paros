@@ -76,8 +76,9 @@ journal plan: <https://claude.ai/artifact/MwHhXTvf22h5sRTFfnHhZS>, tab
   wrongly.
 - `src/workload.rs`: the workload. A seed with many writers (three in
   eight, `under_test/writers.rs`) writes blocks that link to nothing under
-  the unset uuid with no position, never sends a write again after
-  `Unknown`, and ends its quiet tail with three writers that write at once,
+  the unset uuid with no position, sends a write again after `Unknown`
+  only under its ticket (the same request of the client table,
+  `Handle::write_ticket`), and ends its quiet tail with three writers that write at once,
   each until its writes are acknowledged (`writers_answered`). With one writer, the writers write one hash chain
   (Pierre, 2026-12-11): `H = hash(H, b)`, `N + 1`, and an `AppendBlock`
   event with `N` and `H` for each acknowledged block. A block is padded

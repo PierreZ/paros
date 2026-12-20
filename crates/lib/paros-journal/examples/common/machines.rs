@@ -127,9 +127,10 @@ impl Machines {
     pub fn handle(&self, executor: &mut Executor, me: &str) -> Handle<Wire, VirtualClock> {
         // Each handle draws its own ids: two handles with the same draws
         // would speak as one client of the client table.
-        let salt = me
-            .bytes()
-            .fold(0_u64, |hash, byte| hash.rotate_left(8) ^ u64::from(byte));
+        // FNV-1a of the address.
+        let salt = me.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+        });
         let me = Address::from(me);
         let ids = Draws(Cell::new(0x6a09_e667_f3bc_c908 ^ salt));
         let network = self.wire(&me);

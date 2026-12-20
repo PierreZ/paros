@@ -36,7 +36,8 @@ rule.
   the table never sends a request while an earlier one waits for its
   reply: the table would drop one, and nobody would answer it ([`specs/tla/many-writers/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/many-writers/)). In the quiet
   tail, three writers write at once, and each one must see its writes
-  acknowledged, with a new write after each unknown one.
+  acknowledged, sending each unknown write again under its ticket (the same
+  request of the client table), which must land once.
 - **settle**, the judge of the quiet tail: after the faults stop, the
   journal converges to one stable state. Each move, retirement, handover
   of the matchmakers and heal of a wiped node that started ends; one live

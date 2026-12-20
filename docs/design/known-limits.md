@@ -214,3 +214,10 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23 and L28 ar
   the catch-up of a node that is below the floor. Forgetting a client is a rule that the papers
   do not give (a late copy of a forgotten client's request would run again), so it needs a
   model first.
+- **L33. A ticket lives in the memory of its handle** (#1872 (resume a request after
+  `Unknown`)). On a many-writer journal (`JournalConfig::writer_mode`) the log does not
+  deduplicate: only the client table runs a request once. A caller that waits on its `Ticket`
+  again after `CallError::Unknown` sends the same request, and the write runs once. A caller
+  that restarts (a new handle) loses its tickets: its next try is a new request, and it writes
+  the records two times when the first call lands. It must accept that, or read the journal to
+  find its records first.

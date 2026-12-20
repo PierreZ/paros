@@ -1566,7 +1566,8 @@ struct ParosClient {
     hosts: std::collections::BTreeMap<NodeId, String>,
     /// The ticket of each write under the unset uuid that ended unknown, by
     /// its records: the workload sends the same write again under it, so the
-    /// journal runs it once. A ticket stays until its write has an outcome.
+    /// journal runs it once. A ticket stays until its write has an outcome
+    /// or the workload gives the write up ([`JournalClient::forget`]).
     tickets: std::sync::Mutex<
         std::collections::BTreeMap<Vec<Value>, Ticket<WorkloadNetwork, WorkloadClock>>,
     >,
@@ -2022,6 +2023,21 @@ impl JournalClient for ParosClient {
             .timeout(timeout, self.answer(op))
             .await
             .unwrap_or(Answer::Unknown)
+    }
+
+    fn forget(&self, op: &Operation) {
+        if let Operation::Write { blocks, .. } = op {
+            let records: Vec<Value> = blocks
+                .iter()
+                .map(|block| Value::from(block.to_bytes()))
+                .collect();
+            // The ticket drops, and its client of the client table goes
+            // back to the handle.
+            self.tickets
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .remove(&records);
+        }
     }
 
     async fn change(&self, change: &Change, timeout: Duration) -> ChangeAnswer {
