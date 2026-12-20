@@ -15,8 +15,11 @@ const fail = (msg) => { bad += 1; console.log(`${page}: ${msg}`); };
 // A walk of consensus-sim is a name; "the decree walk (`src/decree.rs`)" is its own walk, a path.
 const walks = codesInColumn(html, "Walks").flat().filter((c) => !c.includes("/"));
 try { same("flavors of consensus-sim", "consensus/proof/", simFlavors(), walks); } catch (e) { fail(e.message); }
+// The names of Spec::name only: the arms between its `fn name` and the end of its match.
 const specs = readFileSync(ROOT + "crates/sim/consensus-sim/src/cluster/trace.rs", "utf8");
-const views = new Set(["decree", "batcher", ...[...specs.matchAll(/Self::\w+ => "(\w+)",/g)].map((m) => m[1])]);
+const nameFn = specs.match(/pub fn name\(self\) -> &'static str \{[\s\S]*?\n {4}\}\n/);
+if (!nameFn) fail("no Spec::name in crates/sim/consensus-sim/src/cluster/trace.rs");
+const views = new Set(["decree", "batcher", ...[...(nameFn ? nameFn[0] : "").matchAll(/Self::\w+ => "(\w+)",/g)].map((m) => m[1])]);
 for (const v of codesInColumn(html, "Trace view").flat()) {
   if (!views.has(v)) fail(`the trace view ${v} is not a Spec::name of consensus-sim`);
 }

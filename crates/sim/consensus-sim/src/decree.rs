@@ -126,6 +126,10 @@ pub enum DecreeMutant {
 /// when it changes the model's state: a re-sent message is not a step.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DecreeEvent {
+    /// The planted bug ([`DecreeMutant`]) changed what this step did. The
+    /// trace leaves it out: it marks the walks of a Specular control that
+    /// hold the bug (`crate::specular::Control`).
+    Planted,
     /// A proposer opened `ballot` (`Prepare`).
     Prepare { ballot: Ballot },
     /// An acceptor raised its promise to `ballot` and sent this vote
@@ -273,7 +277,7 @@ impl Model for DecreeModel {
         }
     }
 
-    fn crash(&mut self, who: &Who, _cx: &mut Cx<'_, Self>) {
+    fn crash(&mut self, who: &Who, cx: &mut Cx<'_, Self>) {
         let forget = self.mutant == DecreeMutant::ForgetPromise;
         match *who {
             Who::Acceptor(id) => {
@@ -281,7 +285,11 @@ impl Model for DecreeModel {
                 site.live = None;
                 if forget {
                     // The mutant: the promise was never synced.
-                    site.disk.promised = site.disk.vote.map_or(Ballot::zero(), |(b, _)| b);
+                    let voted = site.disk.vote.map_or(Ballot::zero(), |(b, _)| b);
+                    if site.disk.promised != voted {
+                        cx.record(DecreeEvent::Planted);
+                    }
+                    site.disk.promised = voted;
                 }
             }
             Who::Proposer(id) => {
@@ -501,12 +509,16 @@ impl DecreeModel {
                     "{PERSIST_BEFORE_SEND}: acceptor {} promised {ballot:?} with {disk:?} on disk",
                     to.0
                 );
+                let hid = self.mutant == DecreeMutant::HideVote && held.is_some();
                 let vote = if self.mutant == DecreeMutant::HideVote {
                     None
                 } else {
                     held
                 };
                 if raised {
+                    if hid {
+                        cx.record(DecreeEvent::Planted);
+                    }
                     cx.record(DecreeEvent::Promise {
                         acceptor: to,
                         ballot,
@@ -676,6 +688,7 @@ pub fn trace<'a>(phase1: Phase1Rule, events: impl IntoIterator<Item = &'a Decree
     let mut trace = Trace::new();
     for event in events {
         match event {
+            DecreeEvent::Planted => {}
             DecreeEvent::Prepare { ballot } => trace.event("prepare", [("bal", ranks.of(ballot))]),
             DecreeEvent::Promise {
                 acceptor,

@@ -34,15 +34,20 @@ pub const SEARCH: u64 = 300;
 /// The first walks of a harness that it always keeps.
 pub const FIRST: u64 = 1;
 
-/// The longest trace a harness keeps, in events: 200, and 400 for a walk
-/// of 250 quiet steps (a retiring or a reconfiguring walk).
+/// The longest trace a harness keeps, in events.
 pub const MAX_EVENTS: usize = 200;
+
+/// The longest trace a harness keeps for a walk of 250 quiet steps (a
+/// retiring or a reconfiguring walk), in events.
+pub const MAX_EVENTS_LONG_CALM: usize = 400;
 
 /// The chaos steps of a cluster walk.
 pub const CHAOS: u64 = 150;
 
 /// The seeds a control searches, from seed 1: one bound for every control,
-/// so no control names a seed of its own.
+/// so no control names a seed of its own. A control that finds no walk
+/// of its bug within the bound gets a steer of the walk, never a bound of
+/// its own.
 pub const CONTROL_SEEDS: u64 = 80;
 
 /// The traces a control keeps at most.
@@ -192,7 +197,11 @@ impl Harness {
                 let mut rules = spec.rules();
                 rules.extend_from_slice(extra);
                 let flavor: &Flavor = flavor;
-                let max = if long_calm(flavor) { 400 } else { MAX_EVENTS };
+                let max = if long_calm(flavor) {
+                    MAX_EVENTS_LONG_CALM
+                } else {
+                    MAX_EVENTS
+                };
                 search(
                     &rules,
                     max,
@@ -213,13 +222,13 @@ impl Harness {
 }
 
 /// A planted bug of the driver that the oracles miss on some seeds and
-/// that a trace spec must refuse: the control of a Specular trace
-/// validation (`docs/specular.md`). A trace spec that accepts every trace
-/// of a control judges too little.
+/// that a model must refuse: the control of a Specular trace validation
+/// (`docs/specular.md`). A model that accepts every trace of a control
+/// judges too little.
 #[derive(Clone, Debug)]
 pub enum Control {
-    /// The driver drops the vote from a promise of the decree walk.
-    DecreeHideVote,
+    /// A decree walk with a planted bug.
+    Decree(DecreeMutant),
     /// The batcher sends a merged lane in the reverse of push order.
     BatcherReverseLane,
     /// A cluster walk of `flavor` with `mutant`, of `chaos` chaos steps,
@@ -240,123 +249,60 @@ impl Control {
     /// Every control.
     #[must_use]
     pub fn all() -> Vec<Self> {
-        let cluster = |spec, flavor, mutant, chaos| Self::Cluster {
-            spec,
-            flavor: Box::new(flavor),
-            mutant,
-            chaos,
-        };
-        vec![
-            Self::DecreeHideVote,
+        let mut all = vec![
+            Self::Decree(DecreeMutant::HideVote),
+            Self::Decree(DecreeMutant::ForgetPromise),
             Self::BatcherReverseLane,
-            cluster(
-                Spec::MultiPaxos,
-                Flavor::multi_paxos(),
-                Mutant::ForgetVotes,
-                40,
-            ),
-            cluster(
-                Spec::MultiPaxos,
-                Flavor::multi_paxos(),
-                Mutant::HideVotes,
-                40,
-            ),
-            cluster(
-                Spec::MultiPaxos,
-                Flavor::multi_paxos(),
-                Mutant::InflateNackFloor,
-                60,
-            ),
-            cluster(
-                Spec::ProxyLeader,
-                Flavor::proxies(),
-                Mutant::KeepProxyRounds,
-                200,
-            ),
-            cluster(Spec::Matchmaker, Flavor::matchmakers(), Mutant::EarlyGc, 40),
-            cluster(
-                Spec::MatchmakerGrid,
-                Flavor::reconfigured_compartments(),
-                Mutant::EarlyGc,
-                150,
-            ),
-            cluster(
-                Spec::Reads,
-                Flavor::lagging_reads(),
-                Mutant::BeliefFence,
-                150,
-            ),
-            cluster(
-                Spec::Reads,
-                Flavor::lagging_reads(),
-                Mutant::HideWatermark,
-                150,
-            ),
-            cluster(
-                Spec::Truncation,
-                Flavor::compaction(),
-                Mutant::CompactPastFold,
-                150,
-            ),
-            cluster(
-                Spec::Compartments,
-                Flavor::compartments(),
-                Mutant::LocalRead,
-                150,
-            ),
-            cluster(
-                Spec::Faults,
-                Flavor::disk_faults_three(),
-                Mutant::HideFaulty,
-                150,
-            ),
-            cluster(
-                Spec::Retire,
-                Flavor::retiring(),
-                Mutant::RetireUnchecked,
-                150,
-            ),
-            cluster(
-                Spec::Handover,
-                Flavor::handover(),
-                Mutant::ShrinkBootstrap,
-                150,
-            ),
-        ]
+        ];
+        for (spec, flavor, mutants, chaos) in cluster_views() {
+            for &mutant in mutants {
+                all.push(Self::Cluster {
+                    spec,
+                    flavor: Box::new(flavor.clone()),
+                    mutant,
+                    chaos,
+                });
+            }
+        }
+        all
     }
 
     /// The name of the control, in the names of its trace files.
     #[must_use]
     pub fn name(&self) -> String {
         match self {
-            Self::DecreeHideVote => "decree-hide_vote".to_owned(),
+            Self::Decree(mutant) => format!("decree-{mutant:?}"),
             Self::BatcherReverseLane => "batcher-reverse_lane".to_owned(),
             Self::Cluster {
                 spec,
                 flavor,
                 mutant,
-                ..
-            } => format!("{}-{}-{mutant:?}", spec.name(), flavor.name),
+                chaos,
+            } => format!("{}-{}-{mutant:?}-{chaos}", spec.name(), flavor.name),
         }
     }
 
-    /// The walks of seeds `1..=CONTROL_SEEDS` that every oracle passes, at
-    /// most [`CONTROL_TRACES`] of them: the planted bug is in each, and the
-    /// oracles did not see it.
+    /// The walks of seeds `1..=CONTROL_SEEDS` that every oracle passes and
+    /// in which the planted bug changed a step (a `Planted` event), at most
+    /// [`CONTROL_TRACES`] of them: the bug is in each, and the oracles did
+    /// not see it.
     #[must_use]
     pub fn traces(&self) -> Vec<Recorded> {
         let walk = |seed: u64| -> Option<Trace> {
             match self {
-                Self::DecreeHideVote => {
-                    let run = decree_walk(Phase1Rule::Quorum, DecreeMutant::HideVote)
-                        .replay(seed)
-                        .ok()?;
+                Self::Decree(mutant) => {
+                    let run = decree_walk(Phase1Rule::Quorum, *mutant).replay(seed).ok()?;
                     let events: Vec<DecreeEvent> = run.events().copied().collect();
-                    Some(decree::trace(Phase1Rule::Quorum, &events))
+                    events
+                        .iter()
+                        .any(|e| matches!(e, DecreeEvent::Planted))
+                        .then(|| decree::trace(Phase1Rule::Quorum, &events))
                 }
                 Self::BatcherReverseLane => {
                     let run = batcher_walk(BatchMutant::ReverseLane).replay(seed).ok()?;
-                    Some(batcher::trace(run.events()))
+                    run.events()
+                        .any(|e| matches!(e, BatchEvent::Planted))
+                        .then(|| batcher::trace(run.events()))
                 }
                 Self::Cluster {
                     spec,
@@ -366,6 +312,9 @@ impl Control {
                 } => {
                     let flavor = Flavor::clone(flavor).with(*mutant);
                     let run = cluster_walk(flavor.clone(), *chaos).replay(seed).ok()?;
+                    if !run.events().any(|e| matches!(e, ClusterEvent::Planted)) {
+                        return None;
+                    }
                     let events: Vec<ClusterEvent> =
                         run.events().filter(|e| spec.keeps(e)).cloned().collect();
                     Some(spec.trace(&flavor, &events))
@@ -377,6 +326,124 @@ impl Control {
             .take(CONTROL_TRACES)
             .collect()
     }
+}
+
+/// The chaos steps of a walk that plants a bug shared by many views.
+const SHARED_CHAOS: u64 = 60;
+
+/// Each cluster view with the planted bugs it must refuse, and the chaos
+/// steps of its walks: the bug of each view, then the bugs that also break
+/// the rules a view shares with another.
+fn cluster_views() -> Vec<(Spec, Flavor, &'static [Mutant], u64)> {
+    let own: [(Spec, Flavor, &'static [Mutant], u64); 10] = [
+        (
+            Spec::MultiPaxos,
+            Flavor::multi_paxos(),
+            &[Mutant::ForgetVotes, Mutant::HideVotes],
+            40,
+        ),
+        (
+            Spec::ProxyLeader,
+            Flavor::proxies(),
+            &[Mutant::KeepProxyRounds],
+            200,
+        ),
+        (
+            Spec::Matchmaker,
+            Flavor::matchmakers(),
+            &[Mutant::EarlyGc],
+            40,
+        ),
+        (
+            Spec::MatchmakerGrid,
+            Flavor::reconfigured_compartments(),
+            &[Mutant::EarlyGc],
+            CHAOS,
+        ),
+        (
+            Spec::Reads,
+            Flavor::lagging_reads(),
+            &[Mutant::BeliefFence, Mutant::HideWatermark],
+            CHAOS,
+        ),
+        (
+            Spec::Truncation,
+            Flavor::compaction(),
+            &[Mutant::CompactPastFold],
+            CHAOS,
+        ),
+        (
+            Spec::Compartments,
+            Flavor::compartments(),
+            &[Mutant::LocalRead],
+            CHAOS,
+        ),
+        (
+            Spec::Faults,
+            Flavor::disk_faults_three(),
+            &[Mutant::HideFaulty],
+            CHAOS,
+        ),
+        (
+            Spec::Retire,
+            Flavor::retiring(),
+            &[Mutant::RetireUnchecked],
+            CHAOS,
+        ),
+        (
+            Spec::Handover,
+            Flavor::handover(),
+            &[Mutant::ShrinkBootstrap],
+            CHAOS,
+        ),
+    ];
+    own.into_iter()
+        .chain(
+            shared_views()
+                .into_iter()
+                .map(|(spec, flavor, mutants)| (spec, flavor, mutants, SHARED_CHAOS)),
+        )
+        .collect()
+}
+
+/// The bugs that also break the rules a view shares with another view,
+/// walked with [`SHARED_CHAOS`] chaos steps.
+fn shared_views() -> [(Spec, Flavor, &'static [Mutant]); 8] {
+    [
+        (
+            Spec::MultiPaxos,
+            Flavor::multi_paxos(),
+            &[Mutant::InflateNackFloor],
+        ),
+        (Spec::ProxyLeader, Flavor::proxies(), &[Mutant::HideVotes]),
+        (
+            Spec::Matchmaker,
+            Flavor::matchmakers(),
+            &[Mutant::HideVotes],
+        ),
+        (
+            Spec::MatchmakerGrid,
+            Flavor::reconfiguring(),
+            &[Mutant::HideVotes, Mutant::ForgetVotes, Mutant::EarlyGc],
+        ),
+        (Spec::Truncation, Flavor::compaction(), &[Mutant::HideVotes]),
+        (
+            Spec::Compartments,
+            Flavor::compartments_compacting(),
+            &[
+                Mutant::HideVotes,
+                Mutant::ForgetVotes,
+                Mutant::HideWatermark,
+                Mutant::LocalRead,
+            ],
+        ),
+        (Spec::Faults, Flavor::disk_faults(), &[Mutant::HideVotes]),
+        (
+            Spec::Retire,
+            Flavor::retiring(),
+            &[Mutant::HideVotes, Mutant::EarlyGc],
+        ),
+    ]
 }
 
 /// A rule some kept walk must meet.

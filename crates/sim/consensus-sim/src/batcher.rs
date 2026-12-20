@@ -137,6 +137,10 @@ pub enum BatchAction {
 /// One step of the batcher walk, for `301b57d:specs/tla/batcher/BatcherTrace.tla`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum BatchEvent {
+    /// The planted bug ([`BatchMutant`]) changed what this step did. The
+    /// trace leaves it out: it marks the walks of a Specular control that
+    /// hold the bug (`crate::specular::Control`).
+    Planted,
     /// A writer made the write `token`: `count` records and `bytes` bytes
     /// for the journal `journal`.
     Write {
@@ -536,6 +540,7 @@ impl BatchModel {
         for mut batch in batches {
             if self.mutant == BatchMutant::ReverseLane && batch.requests.len() > 1 {
                 batch.requests.reverse();
+                cx.record(BatchEvent::Planted);
             }
             let mut tokens = Vec::new();
             for request in &batch.requests {
@@ -671,6 +676,7 @@ pub fn trace<'a>(events: impl IntoIterator<Item = &'a BatchEvent>) -> Trace {
     let mut trace = Trace::new();
     for event in events {
         match event {
+            BatchEvent::Planted => {}
             BatchEvent::Write {
                 token,
                 journal,

@@ -26,6 +26,8 @@ on:
       - "docs/design/goals.md"
       - "crates/sim/consensus-sim/src/oracle/**"
       - "crates/sim/consensus-sim/src/cluster/flavor.rs"
+      # scripts/check-lists.mjs reads the trace views (Spec::name).
+      - "crates/sim/consensus-sim/src/cluster/trace.rs"
       - "scripts/layers.sh"
       - "scripts/check-core-layers.sh"
       - "Cargo.toml"

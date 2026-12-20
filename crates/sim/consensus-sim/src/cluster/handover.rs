@@ -516,8 +516,8 @@ impl Cluster {
     ) {
         let from = request.from;
         let mut request = request;
-        if self.flavor.mutant == Some(Mutant::ShrinkBootstrap) {
-            shrink_bootstrap(&mut request);
+        if self.flavor.mutant == Some(Mutant::ShrinkBootstrap) && shrink_bootstrap(&mut request) {
+            cx.record(super::ClusterEvent::Planted);
         }
         let before = self
             .matchmaker(id)
@@ -823,8 +823,10 @@ impl Cluster {
 
 /// The [`Mutant::ShrinkBootstrap`] bug: a bootstrap loses its lowest
 /// record on the wire.
-fn shrink_bootstrap(request: &mut ReconfigureRequest) {
+fn shrink_bootstrap(request: &mut ReconfigureRequest) -> bool {
     if let ReconfigurePurpose::Bootstrap { bootstrap } = &mut request.purpose {
-        bootstrap.registry.history.pop_first();
+        bootstrap.registry.history.pop_first().is_some()
+    } else {
+        false
     }
 }

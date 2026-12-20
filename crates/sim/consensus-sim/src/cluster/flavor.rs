@@ -868,7 +868,7 @@ pub enum Mutant {
     SequentialNoIndex,
     /// The driver drops the votes from every `Promise` it sends. The
     /// oracle [`ONE_VALUE`](crate::oracle::ledger::ONE_VALUE) catches it
-    /// only when a second value is chosen; the trace check refuses the
+    /// only when a second value is chosen; a model checked against the trace refuses the
     /// first promise that hid a vote (a Specular control).
     HideVotes,
     /// The driver gives a leader no election clock and never sends a
@@ -877,8 +877,9 @@ pub enum Mutant {
     NoRecover,
     /// A proxy leader crashes and the driver keeps it running with its
     /// rounds. Its later `Commit`s are backed, so the oracles pass; the
-    /// trace check refuses the `Commit` of a round the crash lost
-    /// (`node/ProxyLeaderTrace.tla`).
+    /// model checked against the trace refuses the `Commit` of a round the crash lost
+    /// (a Specular control; hand trace spec
+    /// `301b57d:specs/tla/node/ProxyLeaderTrace.tla`).
     KeepProxyRounds,
     /// The driver sends every copy of an `Accept` after the first with a
     /// `Noop` in place of its command, as a fan-out that encodes the later
@@ -889,27 +890,31 @@ pub enum Mutant {
     /// The driver asks the matchmakers for GC as soon as a node leads,
     /// before a majority of its configuration learned the slots below its
     /// frontier. Safety breaks only if an old configuration then decides
-    /// alone; the trace check refuses the request
-    /// (`MatchmakerTrace.tla`).
+    /// alone; a model checked against the trace refuses the request
+    /// (a Specular control; hand trace spec
+    /// `301b57d:specs/tla/node/MatchmakerTrace.tla`).
     EarlyGc,
     /// The driver writes the sender's belief ballot as the read fence of
     /// each `PreReadAck`, and not the higher of its promise and its belief
     /// (the fence before PR #1074, `Fence = "belief"` of `reads/`). A read
     /// goes stale only when a lagging acceptor promised a newer campaign
-    /// that chose a write; the trace check refuses the answer itself
-    /// (`ReadsTrace.tla`).
+    /// that chose a write; a model checked against the trace refuses the answer itself
+    /// (a Specular control; hand trace spec
+    /// `301b57d:specs/tla/node/ReadsTrace.tla`).
     BeliefFence,
     /// The driver drops the vote watermark from each `PreReadAck`: the
     /// sender says it never voted. A read goes stale only when every
     /// answer that holds a completed write is hidden and the fence is
-    /// below it; the trace check refuses the first answer whose watermark
-    /// is not its sender's (`ReadsTrace.tla`).
+    /// below it; a model checked against the trace refuses the first answer whose watermark
+    /// is not its sender's (a Specular control; hand trace spec
+    /// `301b57d:specs/tla/node/ReadsTrace.tla`).
     HideWatermark,
     /// The disk compacts each `WriteOp::Truncate` to the end of the chosen
     /// prefix, past the slots that still hold records at or above
     /// `first_seq` (`FloorRule = "slot"` of `truncation/`). A reader loses
-    /// a record only when it asks that disk for it; the trace check
-    /// refuses the compaction itself (`TruncationTrace.tla`).
+    /// a record only when it asks that disk for it; the model checked
+    /// against the trace refuses the compaction itself (a Specular control; hand trace spec
+    /// `301b57d:specs/tla/node/TruncationTrace.tla`).
     CompactPastFold,
     /// The network rewrites the command of each `Commit` it delivers to a
     /// replica. Caught by
@@ -922,8 +927,9 @@ pub enum Mutant {
     CorruptTrimJump,
     /// The network raises by one the acceptor floor of each `Nack` it
     /// delivers: the receiver drops its votes at a slot that its sender
-    /// does not know chosen. The trace check refuses the taught raise
-    /// (`NodeTrace.tla`, `TaughtFloor`).
+    /// does not know chosen. A model checked against the trace refuses the taught raise
+    /// (a Specular control; `TaughtFloor` of
+    /// `301b57d:specs/tla/node/NodeTrace.tla`).
     InflateNackFloor,
     /// The network empties the client table of the journal state that a
     /// trim-point jump carries. A copy of a request that ran below the
@@ -960,19 +966,22 @@ pub enum Mutant {
     /// The driver drops the faulty records from every `Promise` it sends:
     /// a lost value reads as no vote (`Tally = "none"` of `truncation/`).
     /// A value is lost only when the candidate fills a chosen slot with a
-    /// `Noop` over it; the trace check refuses the first promise that hid
-    /// a faulty record (`FaultsTrace.tla`).
+    /// `Noop` over it; a model checked against the trace refuses the first promise that hid
+    /// a faulty record (a Specular control; hand trace spec
+    /// `301b57d:specs/tla/node/FaultsTrace.tla`).
     HideFaulty,
     /// The operator retires a node with no evidence: no effective floor,
     /// no check by the matchmakers. It retires once, and only a node that
     /// the leader's configuration leaves out, so the walk keeps its quorum
-    /// and no oracle sees it; the trace check refuses the retirement
-    /// (`RetireTrace.tla`).
+    /// and no oracle sees it; a model checked against the trace refuses the retirement
+    /// (a Specular control; hand trace spec
+    /// `301b57d:specs/tla/node/RetireTrace.tla`).
     RetireUnchecked,
     /// The network drops the lowest record from each bootstrap of a
     /// handover. The successor generation then lacks a
-    /// registration that a quorum of the frozen one held; the trace check
-    /// refuses the bootstrap (`HandoverTrace.tla`).
+    /// registration that a quorum of the frozen one held; the model checked
+    /// against the trace refuses the bootstrap (a Specular control; hand trace spec
+    /// `301b57d:specs/tla/generations/HandoverTrace.tla`).
     ShrinkBootstrap,
     /// A writer of a multi-writer journal sends its request again under a
     /// new request id, as a single writer may (its log answers a

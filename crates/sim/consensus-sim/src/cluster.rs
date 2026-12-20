@@ -627,7 +627,9 @@ impl Model for Cluster {
                 }
                 match wire {
                     Wire::Paxos(mut msg) => {
-                        tamper(mutant, &mut msg, false);
+                        if tamper(mutant, &mut msg, false) {
+                            cx.record(ClusterEvent::Planted);
+                        }
                         self.judge_jump(id, &msg);
                         if let Message::Nack { from, floor, .. } = &msg {
                             self.tracer.taught(id, *from, *floor);
@@ -665,7 +667,9 @@ impl Model for Cluster {
                 self.drain_proxy(id, cx);
             }
             (Party::Replica(id), Wire::Paxos(mut msg)) => {
-                tamper(self.flavor.mutant, &mut msg, true);
+                if tamper(self.flavor.mutant, &mut msg, true) {
+                    cx.record(ClusterEvent::Planted);
+                }
                 self.judge_jump_at(&format!("replica {}", id.0), &msg);
                 let Some(replica) = self.replica_mut(id).live.as_mut() else {
                     return;
@@ -729,14 +733,15 @@ impl Model for Cluster {
             Party::Proxy(id) => {
                 let keep = self.flavor.mutant == Some(Mutant::KeepProxyRounds);
                 let site = self.proxy_mut(id);
-                sometimes!(
-                    site.live
-                        .as_ref()
-                        .is_some_and(|p| !p.pending_rounds().is_empty()),
-                    reach::PROXY_CRASH
-                );
+                let pending = site
+                    .live
+                    .as_ref()
+                    .is_some_and(|p| !p.pending_rounds().is_empty());
+                sometimes!(pending, reach::PROXY_CRASH);
                 if !keep {
                     site.live = None;
+                } else if pending {
+                    cx.record(ClusterEvent::Planted);
                 }
                 let event = trace::Tracer::proxy_crash(id);
                 cx.record(event);
@@ -1347,7 +1352,9 @@ impl Cluster {
         let keep = (unsynced > 0 && cx.rng().chance(1, 2))
             .then(|| Self::index(cx.rng().below(unsynced as u64)));
         sometimes!(keep.is_some_and(|k| k < unsynced), reach::LOST_UNSYNCED);
-        self.node_mut(id).crash(mutant, keep);
+        if self.node_mut(id).crash(mutant, keep) {
+            cx.record(ClusterEvent::Planted);
+        }
         self.leading.remove(&id);
         // What the crash left on the disk is what the restart reads.
         let index = self.node(id).disk.hard_state().chosen_index;
@@ -1455,8 +1462,8 @@ impl Cluster {
             let digest = node_digest(id, &ready);
             let writes = ready.writes().to_vec();
             let mut batch: Vec<(Audience, Message)> = ready.messages().to_vec();
-            plant(mutant, &mut batch);
-            plant_driver(mutant, &known, &mut batch);
+            let planted = plant(mutant, &mut batch);
+            let planted = plant_driver(mutant, &known, &mut batch) || planted;
             let mut out = route(&batch, &pool, Some(id), &replicas);
             let committed = ready.committed().to_vec();
             let mut results = ready.results().to_vec();
@@ -1469,8 +1476,11 @@ impl Cluster {
             let flight = ready.release();
             self.fold_digest(digest);
             let led = self.led(id, seen.leading.is_some());
-            if mutant == Some(Mutant::EarlyGc) {
-                self.early_gc(id, &seen, &mut gc, &mut out);
+            let planted = (mutant == Some(Mutant::EarlyGc)
+                && self.early_gc(id, &seen, &mut gc, &mut out))
+                || planted;
+            if planted {
+                cx.record(ClusterEvent::Planted);
             }
             let gc: Vec<GcRequest> = gc.into_iter().map(|(_, request)| request).collect();
             if writes.is_empty()
@@ -1574,12 +1584,12 @@ impl Cluster {
         seen: &Seen,
         gc: &mut Vec<(MatchmakerId, GcRequest)>,
         out: &mut Vec<Envelope>,
-    ) {
+    ) -> bool {
         let (Some((ballot, _)), Some(set)) = (seen.leading, seen.set.as_ref()) else {
-            return;
+            return false;
         };
         if !self.early_gc.insert(ballot) {
-            return;
+            return false;
         }
         let request = GcRequest {
             from: id,
@@ -1593,6 +1603,7 @@ impl Cluster {
                 msg: Wire::Gc(request),
             });
         }
+        true
     }
 
     /// After a batch of node `id`: advance its recovery and note the
@@ -1628,8 +1639,10 @@ impl Cluster {
                 cx.record(event);
             }
         }
-        if self.flavor.mutant == Some(Mutant::CompactPastFold) {
-            compact_past_fold(self.node(id).disk.hard_state().chosen_index, &mut writes);
+        if self.flavor.mutant == Some(Mutant::CompactPastFold)
+            && compact_past_fold(self.node(id).disk.hard_state().chosen_index, &mut writes)
+        {
+            cx.record(ClusterEvent::Planted);
         }
         writes
     }
@@ -2800,7 +2813,7 @@ impl Client {
 
 /// The bugs of `mutant` that the network plants in a message it delivers
 /// (to a replica when `to_replica`).
-fn tamper(mutant: Option<Mutant>, msg: &mut Message, to_replica: bool) {
+fn tamper(mutant: Option<Mutant>, msg: &mut Message, to_replica: bool) -> bool {
     match (mutant, msg) {
         (Some(Mutant::CorruptCommit), Message::Commit { command, .. }) if to_replica => {
             *command = Command::single(Request::anonymous(Op::Write(Entry {
@@ -2808,17 +2821,21 @@ fn tamper(mutant: Option<Mutant>, msg: &mut Message, to_replica: bool) {
                 seq: Seq(0),
                 records: vec![Value::from(b"corrupt".to_vec())],
             })));
+            true
         }
         (Some(Mutant::CorruptTrimJump), Message::TrimmedTo { state, .. }) => {
             state.next_seq = Seq(state.next_seq.0 + 1);
+            true
         }
         (Some(Mutant::DropTrimTable), Message::TrimmedTo { state, .. }) => {
             state.clients.clear();
+            true
         }
         (Some(Mutant::InflateNackFloor), Message::Nack { floor, .. }) => {
             *floor = Slot(floor.0 + 1);
+            true
         }
-        _ => {}
+        _ => false,
     }
 }
 
@@ -2891,13 +2908,18 @@ impl Traced<'_> {
 }
 
 /// The bugs of `mutant` that rewrite the messages of a node's batch.
-fn plant(mutant: Option<Mutant>, batch: &mut Vec<(Audience, Message)>) {
+/// Returns whether a bug changed the batch.
+fn plant(mutant: Option<Mutant>, batch: &mut Vec<(Audience, Message)>) -> bool {
     match mutant {
         Some(Mutant::HideVotes) => hide_votes(batch),
         Some(Mutant::HideWatermark) => hide_watermarks(batch),
         Some(Mutant::HideFaulty) => hide_faulty(batch),
-        Some(Mutant::NoRecover) => batch.retain(|(_, m)| !matches!(m, Message::Recover { .. })),
-        _ => {}
+        Some(Mutant::NoRecover) => {
+            let before = batch.len();
+            batch.retain(|(_, m)| !matches!(m, Message::Recover { .. }));
+            batch.len() < before
+        }
+        _ => false,
     }
 }
 
@@ -2918,10 +2940,9 @@ impl Known {
 
 /// The bug a node's driver plants on a batch from what the node knows:
 /// [`Mutant::BeliefFence`] from its belief.
-fn plant_driver(mutant: Option<Mutant>, known: &Known, batch: &mut [(Audience, Message)]) {
-    if mutant == Some(Mutant::BeliefFence) {
-        belief_fences(known.belief, batch);
-    }
+/// Returns whether the bug changed the batch.
+fn plant_driver(mutant: Option<Mutant>, known: &Known, batch: &mut [(Audience, Message)]) -> bool {
+    mutant == Some(Mutant::BeliefFence) && belief_fences(known.belief, batch)
 }
 
 /// The envelopes of a node's requests to the matchmakers.
@@ -3072,38 +3093,47 @@ fn route(
 }
 
 /// The [`Mutant::HideVotes`] bug: every `Promise` leaves with no vote.
-fn hide_votes(batch: &mut [(Audience, Message)]) {
+fn hide_votes(batch: &mut [(Audience, Message)]) -> bool {
+    let mut hid = false;
     for (_, message) in batch {
         if let Message::Promise { accepted, .. } = message {
+            hid |= !accepted.is_empty();
             accepted.clear();
         }
     }
+    hid
 }
 
 /// The [`Mutant::HideFaulty`] bug: every `Promise` leaves with no faulty
 /// record.
-fn hide_faulty(batch: &mut [(Audience, Message)]) {
+fn hide_faulty(batch: &mut [(Audience, Message)]) -> bool {
+    let mut hid = false;
     for (_, message) in batch {
         if let Message::Promise { faulty, .. } = message {
+            hid |= !faulty.is_empty();
             faulty.clear();
         }
     }
+    hid
 }
 
 /// The [`Mutant::HideWatermark`] bug: every `PreReadAck` says that its
 /// sender never voted.
-fn hide_watermarks(batch: &mut [(Audience, Message)]) {
+fn hide_watermarks(batch: &mut [(Audience, Message)]) -> bool {
+    let mut hid = false;
     for (_, message) in batch {
         if let Message::PreReadAck { watermark, .. } = message {
-            *watermark = None;
+            hid |= watermark.take().is_some();
         }
     }
+    hid
 }
 
 /// The [`Mutant::CompactPastFold`] bug: every compaction drops the whole
 /// chosen prefix, the slots that still hold records above `first_seq`
 /// too. `chosen` is the disk's chosen index before the batch.
-fn compact_past_fold(chosen: Option<Slot>, writes: &mut [WriteOp]) {
+/// Returns whether the bug changed a write.
+fn compact_past_fold(chosen: Option<Slot>, writes: &mut [WriteOp]) -> bool {
     let top = writes
         .iter()
         .filter_map(|op| match op {
@@ -3113,7 +3143,7 @@ fn compact_past_fold(chosen: Option<Slot>, writes: &mut [WriteOp]) {
         .chain(chosen)
         .max();
     let Some(top) = top else {
-        return;
+        return false;
     };
     let past = Slot(top.0 + 1);
     let compacts = writes
@@ -3121,28 +3151,39 @@ fn compact_past_fold(chosen: Option<Slot>, writes: &mut [WriteOp]) {
         .any(|op| matches!(op, WriteOp::Truncate { .. }));
     // The acceptor floor of the compaction follows it, as the node's own
     // compaction raises it in the same batch.
+    let mut moved = false;
     for op in writes {
         match op {
-            WriteOp::Truncate { first, .. } => *first = (*first).max(past),
-            WriteOp::AcceptorFloor(floor) if compacts => *floor = (*floor).max(past),
+            WriteOp::Truncate { first, .. } => {
+                moved |= *first < past;
+                *first = (*first).max(past);
+            }
+            WriteOp::AcceptorFloor(floor) if compacts => {
+                moved |= *floor < past;
+                *floor = (*floor).max(past);
+            }
             _ => {}
         }
     }
+    moved
 }
 
 /// The [`Mutant::BeliefFence`] bug: every `PreReadAck` carries the
 /// ballot of the sender's belief, `belief`, as its read fence, and not the
 /// higher of its promise and its belief.
-fn belief_fences(belief: Ballot, batch: &mut [(Audience, Message)]) {
+fn belief_fences(belief: Ballot, batch: &mut [(Audience, Message)]) -> bool {
+    let mut moved = false;
     for (_, message) in batch {
         if let Message::PreReadAck {
             config_since: Some(fence),
             ..
         } = message
         {
+            moved |= *fence != belief;
             *fence = belief;
         }
     }
+    moved
 }
 
 /// The bugs of `mutant` that the driver plants in the envelopes `out` that

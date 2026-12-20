@@ -133,6 +133,10 @@ impl Cmd {
 /// One step of a cluster walk, as the walk took it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ClusterEvent {
+    /// The driver's planted bug ([`Mutant`](super::Mutant)) changed what
+    /// this step did. No trace view keeps it: it marks the walks of a
+    /// Specular control that hold the bug (`crate::specular::Control`).
+    Planted,
     /// The owner of `ballot` opened Phase 1 from slot `from` (`Prepare`),
     /// over the configurations `prior` (`H_b`; empty without matchmakers).
     Prepare {
@@ -926,6 +930,9 @@ impl Spec {
     /// model does not have is left out of its trace.
     #[must_use]
     pub fn keeps(self, event: &ClusterEvent) -> bool {
+        if matches!(event, ClusterEvent::Planted) {
+            return false;
+        }
         // Every spec of `node/` judges the step downs, the proxy rounds and
         // the floors of its walks: one model has every step of
         // `ColocatedNode`.

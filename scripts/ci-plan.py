@@ -13,10 +13,12 @@ unknown or empty base (the first push of a branch) plans everything. The
 result is written as `key=value` lines to `$GITHUB_OUTPUT`, or to stdout.
 
 **Rust.** `rust` is false when every changed file is browser side or a
-document (`NOT_RUST`). The jobs that build and test the Rust code then have nothing to find: those files are not an input of any Rust build.
+document (`NOT_RUST`). The jobs that build and test the Rust code then have
+nothing to find: those files are not an input of any Rust build.
 
 **Journal only.** `consensus` is false when every changed file is a file of
-a journal crate other than its `Cargo.toml` (`JOURNAL`) or a Markdown file. The jobs of the consensus
+a journal crate other than its `Cargo.toml` (`JOURNAL`) or a Markdown file.
+The jobs of the consensus
 core (the walks, the coverage gate and the wasm tool of
 the site) then have nothing to find: their crates (`consensus-sim`,
 `paros-wasm` and what they build on) depend on no journal crate, and

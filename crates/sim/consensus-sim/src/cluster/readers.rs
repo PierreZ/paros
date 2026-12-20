@@ -85,6 +85,7 @@ impl Cluster {
         let ctx = self.next_ctx;
         self.next_ctx += 1;
         if self.flavor.mutant == Some(Mutant::LocalRead) {
+            cx.record(ClusterEvent::Planted);
             self.read_locally(host, ctx, basis.as_ref(), cx);
             return;
         }

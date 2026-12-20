@@ -123,16 +123,17 @@ fn every_harness_has_a_test() {
     }
 }
 
-/// Each control keeps some walk that every oracle passed: the planted bug
-/// is in its traces, for the trace spec to refuse.
+/// Each control keeps some walk that every oracle passed and in which the
+/// planted bug changed a step (`Control::traces` keeps no other walk): the
+/// bug is in its traces, for a model to refuse.
 #[test]
-fn every_control_has_traces_the_oracles_pass() {
+fn every_control_has_traces_that_hold_the_bug() {
     for control in Control::all() {
         let name = control.name();
         let recorded = control.traces();
         assert!(
             !recorded.is_empty(),
-            "control {name}: the oracles caught every walk"
+            "control {name}: no walk within the seed bound holds the bug and passes the oracles"
         );
         for one in &recorded {
             assert!(

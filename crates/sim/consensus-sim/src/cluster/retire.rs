@@ -129,6 +129,9 @@ impl Cluster {
         // operator never names it again.
         self.removed.insert(id);
         if may || unchecked {
+            if !may {
+                cx.record(ClusterEvent::Planted);
+            }
             self.retire_checked(id, cx);
             return;
         }

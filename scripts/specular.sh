@@ -11,7 +11,7 @@
 #    from them (`--byom`): it skips its own code analysis and fills the gaps.
 #    Without it, Specular analyses the code and writes its own models; the
 #    guidance tells it where the traces are.
-# 3. Unless --assets-only, runs `specular run` on a private copy of this checkout
+# 3. Unless --assets-only, runs `specular run` on a clean export of this checkout
 #    (`--keep-original`), with docs/specular-guidance.md. Every other option
 #    goes to `specular run` (`--agent=codex`, `--model=...`, `--effort=...`).
 #
@@ -78,10 +78,26 @@ if $assets_only; then
   exit 0
 fi
 
+# Specular copies the whole artifact folder (--keep-original) and refuses an
+# absolute symlink in it, so it gets a clean export of this checkout: the
+# files git tracks or would track, with no target/, node_modules/ or result
+# link. Uncommitted changes are in the export.
+SRC=$OUT/src
+echo "== clean export of the checkout -> $SRC"
+rm -rf "$SRC"
+mkdir -p "$SRC"
+git -C "$ROOT" ls-files -z --cached --others --exclude-standard |
+  (cd "$ROOT" && tar --null --files-from=- --create --file=- 2>/dev/null) |
+  tar --extract --file=- -C "$SRC"
+git -C "$SRC" init --quiet
+# The guidance names the traces at target/specular/assets/ of the artifact.
+mkdir -p "$SRC/target/specular"
+cp -R "$ASSETS" "$SRC/target/specular/assets"
+
 echo "== specular run"
-cd "$ROOT"
+cd "$SRC"
 exec specular run \
-  --artifact="$ROOT" \
+  --artifact="$SRC" \
   --guidance="$ROOT/docs/specular-guidance.md" \
   --keep-original \
   "${args[@]}" \
