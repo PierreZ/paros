@@ -186,7 +186,10 @@ data; both do nothing outside a simulation. With the `assertions` feature
   in flight, ids that count up), sends the request to a batcher drawn at
   random or to the node it believes leads, and sends the same request
   again after `resend` with no reply; it answers `Unknown` only at the
-  call timeout. A read runs the core `Reader` in the handle (named by a
+  call timeout. `append_ticket` gives a `Ticket` of a many-writer append:
+  after `Unknown` the caller waits on it again, the same request goes out
+  under the same client and id, and the pseudonym stays taken until the
+  last clone of the ticket drops. A read runs the core `Reader` in the handle (named by a
   `ReaderId` drawn at random, ticked by the clock, once per journal tick, at the start of each try
   and while a read waits): a node keeps the address of each reader that asked it and the
   page of each held read, and answers the page under the read's token;

@@ -284,11 +284,11 @@ type Key = (u64, u64);
 /// The requests in flight for each client of the table, as the network of
 /// the handle records them ([`Event::Sent`], [`Event::Replied`]). A request
 /// of the handle is in flight from its first copy until a reply reaches
-/// the handle, or until its pseudonym sends its next id: the handle gave
-/// it up at its call timeout, and a late copy may still run
-/// (`Speaking` in `handle.rs` of paros-journal; known limit L33). The
-/// model `301b57d:specs/tla/many-writers/` has no give-up: there a writer waits
-/// for its answer. Two requests of one client of the table in flight at
+/// the handle, or until its pseudonym sends its next id: the caller gave
+/// it up (it dropped the request, or its ticket), and a late copy may
+/// still run (`Speaking` in `handle.rs` of paros-journal). The model
+/// `301b57d:specs/tla/many-writers/` has no give-up: there a writer waits
+/// for its answer, as a caller that waits on its ticket again does. Two requests of one client of the table in flight at
 /// once break a writer rule: when the later one runs first, the table
 /// drops the earlier one as stale, and nobody answers it (control
 /// `live_pipeline` of the model).

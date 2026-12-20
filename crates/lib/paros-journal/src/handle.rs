@@ -22,8 +22,13 @@
 //! The log does not deduplicate there: only the client table runs a request
 //! once, so the two writer rules of `301b57d:specs/tla/many-writers/` matter. The
 //! handle keeps both: one request in flight for each pseudonym, and the
-//! same id on every copy. A caller that sends the records again after
-//! [`CallError::Unknown`] writes them two times when the first call lands.
+//! same id on every copy. A caller that needs its records written once
+//! across a timeout takes a [`Ticket`] ([`Handle::append_ticket`]): after
+//! [`CallError::Unknown`] it waits on the ticket again, and the handle sends
+//! the same request under the same client and id, as a frankenpaxos client
+//! sends a request again until it has the answer. The pseudonym stays in use
+//! until the last clone of the ticket drops. A caller that sends the records
+//! again in a new call writes them two times when the first call lands.
 //!
 //! A read is the leaderless read of Compartmentalized Paxos §3.4: the
 //! handle is the client, and it runs the reader
@@ -268,29 +273,7 @@ impl<N: Network, C: Clock> Handle<N, C> {
             seq,
             records,
         });
-        match self.request(op).await? {
-            // A single writer names the position: an answer at another one
-            // is not the answer to this call, and the call stays unknown. A
-            // many-writer write (under the unset uuid) names none: the
-            // journal takes it at its next position, and the answer names
-            // that position.
-            Outcome::Accepted { seq: at, .. } | Outcome::Duplicate { seq: at, .. }
-                if at != seq && leader != LeaderUuid::UNSET =>
-            {
-                Err(CallError::Unknown)
-            }
-            Outcome::Accepted { seq, count } => Ok(Written {
-                seq,
-                count,
-                duplicate: false,
-            }),
-            Outcome::Duplicate { seq, count } => Ok(Written {
-                seq,
-                count,
-                duplicate: true,
-            }),
-            outcome => Err(refusal(outcome)),
-        }
+        written(self.request(op).await?, leader, seq)
     }
 
     /// Appends `records` to a many-writer journal
@@ -305,7 +288,8 @@ impl<N: Network, C: Clock> Handle<N, C> {
     /// [`CallError::Unknown`] the write may still land: sending the same
     /// records again in a new call can write them two times, because a
     /// many-writer journal does not deduplicate (`301b57d:specs/tla/many-writers/`,
-    /// control `retry_new`).
+    /// control `retry_new`). To wait again for the same write, use
+    /// [`Handle::append_ticket`].
     ///
     /// # Errors
     ///
@@ -313,7 +297,41 @@ impl<N: Network, C: Clock> Handle<N, C> {
     /// [`CallError::Refused`] for no record), [`CallError::TooLarge`], or
     /// [`CallError::Unknown`] when no answer came in time.
     pub async fn append(&self, records: Vec<Value>) -> Result<Written, CallError> {
-        self.write(LeaderUuid::UNSET, Seq(0), records).await
+        self.append_ticket(records)?.wait().await
+    }
+
+    /// The ticket of an append of `records` to a many-writer journal: the
+    /// same write as [`Handle::append`], that the caller can wait for again
+    /// after [`CallError::Unknown`]. Nothing is sent before the first
+    /// [`Ticket::wait`].
+    ///
+    /// The ticket holds a client of the client table and one request id
+    /// (Compartmentalized Paxos §3.3). Each wait sends that request, so the
+    /// journal runs the write at most once, however many times the caller
+    /// waits; a wait after the write ran gets the outcome of that run. The
+    /// client takes no other request until the last clone of the ticket
+    /// drops.
+    ///
+    /// # Errors
+    ///
+    /// [`CallError::TooLarge`]: nothing was sent.
+    pub fn append_ticket(&self, records: Vec<Value>) -> Result<Ticket<N, C>, CallError> {
+        if !self.inner.config.tunables.fits(&records) {
+            return Err(CallError::TooLarge);
+        }
+        let speaking = Speaking::new(&self.inner);
+        let request = speaking.request(
+            Op::Write(Entry {
+                leader: LeaderUuid::UNSET,
+                seq: Seq(0),
+                records,
+            }),
+            &self.inner.me,
+        );
+        Ok(Ticket {
+            handle: self.clone(),
+            held: Arc::new(Held { speaking, request }),
+        })
     }
 
     /// Reads at most `max` records from `from`, at a linearizable point: the
@@ -726,18 +744,22 @@ impl<N: Network, C: Clock> Handle<N, C> {
     /// reply before the call timeout, the request is
     /// [`CallError::Unknown`].
     async fn request(&self, op: Op) -> Result<Outcome, CallError> {
+        let speaking = Speaking::new(&self.inner);
+        let request = speaking.request(op, &self.inner.me);
+        self.send_until_reply(&request, &speaking.mailbox).await
+    }
+
+    /// Sends `request` and its copies, and waits for its reply in
+    /// `mailbox`, until the call timeout ([`Handle::request`]).
+    async fn send_until_reply(
+        &self,
+        request: &Request,
+        mailbox: &Mailbox<Heard>,
+    ) -> Result<Outcome, CallError> {
         let inner = &self.inner;
         let tunables = inner.config.tunables;
         let deadline = inner.clock.now() + tunables.call_timeout;
         let nodes: Vec<NodeId> = inner.config.nodes.keys().copied().collect();
-        let pseudonym = Speaking::new(inner);
-        let request = Request {
-            client: pseudonym.client,
-            id: pseudonym.id,
-            reply_to: inner.me.to_client(),
-            op,
-        };
-        let mailbox = pseudonym.mailbox.clone();
         let mut target = inner.first().unwrap_or(nodes[0]);
         let mut copies = 0_u32;
         // Whether the last copy went to every node: a copy to one node that
@@ -759,7 +781,7 @@ impl<N: Network, C: Clock> Handle<N, C> {
             }
             copies += 1;
             self.send_copy(
-                &request,
+                request,
                 copies,
                 if every { To::Every } else { To::One(target) },
             )
@@ -1059,15 +1081,15 @@ fn mark_outcome(outcome: &Outcome) {
 /// with the next id, and the mailbox leaves the handle. A copy of the
 /// request that is still in flight then is older than the next request of
 /// the pseudonym: if it runs after it, the client table drops it.
-struct Speaking<'a, N, C> {
-    inner: &'a Inner<N, C>,
+struct Speaking<N, C> {
+    inner: Arc<Inner<N, C>>,
     client: ClientId,
     id: RequestId,
     mailbox: Mailbox<Heard>,
 }
 
-impl<'a, N, C> Speaking<'a, N, C> {
-    fn new(inner: &'a Inner<N, C>) -> Self {
+impl<N, C> Speaking<N, C> {
+    fn new(inner: &Arc<Inner<N, C>>) -> Self {
         let pseudonym = inner.idle().pop().unwrap_or_else(|| Pseudonym {
             // Zero is no client: the client table passes such a request by.
             client: ClientId(inner.draw().max(1)),
@@ -1078,21 +1100,102 @@ impl<'a, N, C> Speaking<'a, N, C> {
             .requests()
             .insert((pseudonym.client, pseudonym.next), mailbox.clone());
         Self {
-            inner,
+            inner: Arc::clone(inner),
             client: pseudonym.client,
             id: pseudonym.next,
             mailbox,
         }
     }
+
+    /// The request of `op` under this pseudonym and id, with its reply to
+    /// `me`.
+    fn request(&self, op: Op, me: &Address) -> Request {
+        Request {
+            client: self.client,
+            id: self.id,
+            reply_to: me.to_client(),
+            op,
+        }
+    }
 }
 
-impl<N, C> Drop for Speaking<'_, N, C> {
+impl<N, C> Drop for Speaking<N, C> {
     fn drop(&mut self) {
         self.inner.requests().remove(&(self.client, self.id));
         self.inner.idle().push(Pseudonym {
             client: self.client,
             next: RequestId(self.id.0 + 1),
         });
+    }
+}
+
+/// A request that its caller can wait for again after
+/// [`CallError::Unknown`] ([`Handle::append_ticket`]). Clone it to keep it
+/// beside a wait that may be dropped: its client of the client table goes
+/// back to the handle when the last clone drops. Wait on one clone at a
+/// time: a reply wakes one wait only, and another wait that runs then ends
+/// [`CallError::Unknown`].
+pub struct Ticket<N, C> {
+    handle: Handle<N, C>,
+    held: Arc<Held<N, C>>,
+}
+
+impl<N, C> Clone for Ticket<N, C> {
+    fn clone(&self) -> Self {
+        Self {
+            handle: self.handle.clone(),
+            held: Arc::clone(&self.held),
+        }
+    }
+}
+
+/// The pseudonym and the request of a ticket.
+struct Held<N, C> {
+    speaking: Speaking<N, C>,
+    request: Request,
+}
+
+impl<N: Network, C: Clock> Ticket<N, C> {
+    /// Sends the request of the ticket, under its client and id, and waits
+    /// for its outcome as [`Handle::append`] does.
+    ///
+    /// # Errors
+    ///
+    /// As [`Handle::append`]. After [`CallError::Unknown`], wait again.
+    pub async fn wait(&self) -> Result<Written, CallError> {
+        let held = &self.held;
+        let outcome = self
+            .handle
+            .send_until_reply(&held.request, &held.speaking.mailbox)
+            .await?;
+        written(outcome, LeaderUuid::UNSET, Seq(0))
+    }
+}
+
+/// The result of a write at `seq` under `leader` for its `outcome`.
+fn written(outcome: Outcome, leader: LeaderUuid, seq: Seq) -> Result<Written, CallError> {
+    match outcome {
+        // A single writer names the position: an answer at another one is
+        // not the answer to this call, and the call stays unknown. A
+        // many-writer write (under the unset uuid) names none: the journal
+        // takes it at its next position, and the answer names that
+        // position.
+        Outcome::Accepted { seq: at, .. } | Outcome::Duplicate { seq: at, .. }
+            if at != seq && leader != LeaderUuid::UNSET =>
+        {
+            Err(CallError::Unknown)
+        }
+        Outcome::Accepted { seq, count } => Ok(Written {
+            seq,
+            count,
+            duplicate: false,
+        }),
+        Outcome::Duplicate { seq, count } => Ok(Written {
+            seq,
+            count,
+            duplicate: true,
+        }),
+        outcome => Err(refusal(outcome)),
     }
 }
 
@@ -2059,6 +2162,86 @@ mod tests {
         // Every copy is the same request of the client table: a copy under
         // a new id would write the records again.
         assert!(sent.iter().all(|(_, ids)| *ids == sent[0].1), "{sent:?}");
+    }
+
+    #[test]
+    fn a_ticket_waited_on_again_after_unknown_sends_the_same_request() {
+        // No node answers until `on`; then node 1 accepts each copy.
+        let on = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let answering = Arc::clone(&on);
+        let handle = path(
+            0,
+            Box::new(move |to, packet| match (to.0.as_str(), packet) {
+                ("node-1", Packet::Propose { requests, .. })
+                    if answering.load(Ordering::Relaxed) =>
+                {
+                    let request = &requests[0];
+                    Some(Packet::Reply(paros_consensus::contract::reply::Reply {
+                        client: request.client,
+                        id: request.id,
+                        reply_to: request.reply_to.clone(),
+                        slot: paros_consensus::Slot(0),
+                        outcome: Outcome::Accepted {
+                            seq: Seq(4),
+                            count: 1,
+                        },
+                    }))
+                }
+                _ => None,
+            }),
+        );
+        let ticket = handle.append_ticket(one_write()).expect("the write fits");
+        // Nothing leaves before the first wait.
+        assert_eq!(trail(&handle).len(), 0);
+        let first = poll_once(ticket.wait());
+        assert_eq!(first, Poll::Ready(Err(CallError::Unknown)));
+        let asked = trail(&handle)[0].1.clone();
+        // The ticket keeps its client: another write speaks as another one.
+        assert!(handle.inner.idle().is_empty());
+        let other = poll_once(handle.append(one_write()));
+        assert_eq!(other, Poll::Ready(Err(CallError::Unknown)));
+        let others = trail(&handle)
+            .last()
+            .expect("the other write left")
+            .1
+            .clone();
+        assert_ne!(others[0].0, asked[0].0);
+        on.store(true, Ordering::Relaxed);
+        let again = poll_once(ticket.clone().wait());
+        let sent = trail(&handle);
+        assert_eq!(
+            again,
+            Poll::Ready(Ok(Written {
+                seq: Seq(4),
+                count: 1,
+                duplicate: false
+            }))
+        );
+        // The wait again sends the request of the first wait.
+        assert_eq!(sent.last().expect("a copy left").1, asked);
+        // The client goes back, with its next id, when the ticket drops.
+        assert!(!handle.inner.idle().iter().any(|p| p.client == asked[0].0));
+        drop(ticket);
+        let idle = handle.inner.idle().clone();
+        close(&handle);
+        assert!(
+            idle.iter()
+                .any(|p| p.client == asked[0].0 && p.next.0 == asked[0].1.0 + 1),
+            "{idle:?}"
+        );
+    }
+
+    #[test]
+    fn a_ticket_too_large_is_refused_before_it_leaves() {
+        let handle = path(0, Box::new(|_, _| None));
+        let records = vec![Value::new(vec![0]); 2_000];
+        assert!(matches!(
+            handle.append_ticket(records),
+            Err(CallError::TooLarge)
+        ));
+        let sent = trail(&handle);
+        close(&handle);
+        assert_eq!(sent.len(), 0);
     }
 
     #[test]

@@ -108,7 +108,7 @@ use paros_consensus::journal::{JournalId, LeaderUuid, Seq as CoreSeq, WriterMode
 use paros_consensus::membership::{MatchmakerGeneration, MatchmakerId};
 use paros_consensus::{NodeId, Value};
 use paros_journal::config::{Address, JournalConfig};
-use paros_journal::handle::{CallError, Handle};
+use paros_journal::handle::{CallError, Handle, Ticket};
 use paros_journal::task::{
     Policy, TaskError, run_batcher, run_controller, run_lost_node, run_matchmaker, run_node,
     run_unbatcher,
@@ -1540,6 +1540,7 @@ impl System for ParosJournal {
             time: ctx.time().clone(),
             shards: ctx.shards(),
             hosts,
+            tickets: std::sync::Mutex::new(std::collections::BTreeMap::new()),
         };
         // The connection ends when its network stops: the handle has no
         // way to send or to hear an answer any more.
@@ -1555,7 +1556,7 @@ impl System for ParosJournal {
 
 /// The client of the workload: a handle of paros-journal.
 struct ParosClient {
-    handle: Handle<writers::Writers<SimNetwork>, MoonpoolClock<SimTimeProvider>>,
+    handle: Handle<WorkloadNetwork, WorkloadClock>,
     /// Every matchmaker of the journal, by task.
     matchmaker_pool: Vec<TaskId>,
     time: SimTimeProvider,
@@ -1563,7 +1564,16 @@ struct ParosClient {
     shards: Shards,
     /// The host of each node, as the journal declares it.
     hosts: std::collections::BTreeMap<NodeId, String>,
+    /// The ticket of each many-writer append that ended unknown, by its
+    /// records: the workload sends the same write again under it, so the
+    /// journal runs it once. A ticket stays until its write has an outcome.
+    tickets: std::sync::Mutex<
+        std::collections::BTreeMap<Vec<Value>, Ticket<WorkloadNetwork, WorkloadClock>>,
+    >,
 }
+
+type WorkloadNetwork = writers::Writers<SimNetwork>;
+type WorkloadClock = MoonpoolClock<SimTimeProvider>;
 
 /// The view of the simulation for a view of the journal.
 fn view(view: paros_consensus::journal::JournalView) -> View {
@@ -1607,14 +1617,18 @@ impl ParosClient {
                 seq,
                 blocks,
             } => {
-                let records = blocks
+                let records: Vec<Value> = blocks
                     .iter()
                     .map(|block| Value::from(block.to_bytes()))
                     .collect();
-                match handle
-                    .write(LeaderUuid(leader.0), CoreSeq(seq.0), records)
-                    .await
-                {
+                let result = if leader.0 == 0 && seq.0 == 0 {
+                    self.append(records).await
+                } else {
+                    handle
+                        .write(LeaderUuid(leader.0), CoreSeq(seq.0), records)
+                        .await
+                };
+                match result {
                     Ok(written) if written.duplicate => Answer::Duplicate {
                         seq: Seq(written.seq.0),
                         count: written.count,
@@ -1669,6 +1683,43 @@ impl ParosClient {
 }
 
 impl ParosClient {
+    /// A many-writer append of `records`: under the ticket of the same
+    /// write that ended unknown, or a new one. A wait that the call timeout
+    /// of the workload drops keeps the ticket.
+    async fn append(
+        &self,
+        records: Vec<Value>,
+    ) -> Result<paros_journal::handle::Written, CallError> {
+        let held = self
+            .tickets
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&records)
+            .cloned();
+        let ticket = if let Some(ticket) = held {
+            assert_sometimes!(
+                true,
+                "journal-sim: a many-writer write waits on its ticket again"
+            );
+            ticket
+        } else {
+            let ticket = self.handle.append_ticket(records.clone())?;
+            self.tickets
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .insert(records.clone(), ticket.clone());
+            ticket
+        };
+        let result = ticket.wait().await;
+        if result != Err(CallError::Unknown) {
+            self.tickets
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .remove(&records);
+        }
+        result
+    }
+
     async fn change_answer(&self, change: &Change) -> ChangeAnswer {
         let handle = &self.handle;
         let tag =

@@ -593,6 +593,10 @@ pub const MUST_REACH: &[Must] = &[
         "a client sends a call again",
     ),
     mark(
+        "journal-sim: a many-writer write waits on its ticket again",
+        "a many-writer write sent again after Unknown under its ticket lands once",
+    ),
+    mark(
         "journal-sim: every writer of the quiet tail is answered",
         "many writers write at once after the faults stop, and each one sees its writes acknowledged",
     ),
