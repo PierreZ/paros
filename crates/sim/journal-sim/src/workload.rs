@@ -1018,6 +1018,18 @@ pub fn wipes_on(level: Level) -> bool {
     level >= Level::Wipe && swarm_op_enabled(WIPE)
 }
 
+/// Does the operator of this seed move the journal at `level`? Every seed
+/// of [`Level::Reboot`] moves, so that the attrition, which strikes the
+/// replicas of a moving shard more often (`level::AIM`), finds a move in
+/// flight in as many seeds as it can. The levels above keep the swarm's
+/// choice, and with it the seeds that reboot and never move, and the seeds
+/// that wipe and never move (the controller alone moves the journal off a
+/// wiped node). A system reads it to draw a spare node for the moves.
+#[must_use]
+pub fn moves_on(level: Level) -> bool {
+    level == Level::Reboot || swarm_op_enabled(RECONFIGURE)
+}
+
 /// Does this seed restart its controller tasks at `level`, apart from the
 /// restarts of their processes? From [`Level::Reboot`] on, the swarm of
 /// each seed decides. A controller task keeps its memory only while it
@@ -1198,14 +1210,7 @@ impl Operator<'_> {
         system: &'a dyn System,
         level: Level,
     ) -> Option<Operator<'a>> {
-        // At the reboot level every other seed moves, so that the
-        // attrition, which strikes the replicas of a moving shard more
-        // often (`level::AIM`), finds a move in flight in as many seeds as
-        // it can. The levels above keep the swarm's choice, and with it the
-        // seeds that reboot and never move, and the seeds that wipe and
-        // never move (the controller alone moves the journal off a wiped
-        // node).
-        let moves = level == Level::Reboot || swarm_op_enabled(RECONFIGURE);
+        let moves = moves_on(level);
         let hand_over = swarm_op_enabled(HAND_OVER);
         (moves || hand_over).then_some(Operator {
             ctx,
