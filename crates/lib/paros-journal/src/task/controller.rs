@@ -191,6 +191,12 @@ struct Controller<'a, N> {
     /// controller tells its members again on each re-send of the beat
     /// ([`handover`]).
     superseded: Option<paros_consensus::membership::MatchmakerSet>,
+    /// The members of the set that the handover stops that this
+    /// controller told that set since the last re-send of the handover,
+    /// after they refused the stop ([`handover`]). A member tells its
+    /// refusal again for each `Chosen` that it cannot take, so the
+    /// controller tells each member at most once for each re-send.
+    told: BTreeSet<MatchmakerId>,
     /// The operator's handover call that runs and is not answered yet: the
     /// address to answer, the call id and the generation it names
     /// ([`handover`]).
@@ -271,6 +277,7 @@ impl<'a, N: Network> Controller<'a, N> {
             handover: MatchmakerReconfigurer::new(id, random.between(1, u64::MAX)),
             resend_in: 0,
             superseded: None,
+            told: BTreeSet::new(),
             answering: None,
             saw_vote: false,
             patience: config.tunables.handover_stall_ticks,

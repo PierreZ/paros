@@ -650,6 +650,33 @@ fn a_member_that_missed_its_chosen_does_not_block_the_next_stop() {
 }
 
 #[test]
+fn a_member_with_no_bootstrap_does_not_trade_chosen_and_refusal_for_ever() {
+    let config = journal();
+    let mut world = World::recorded(&config);
+    // The handover to {0, 1, 3} chooses its set while every packet to 3 is
+    // lost: 3 never takes the bootstrap, and still holds no set.
+    world.lose = |to, _| to.0 == "mm-3";
+    world.boot(100, 1);
+    world.run(100, &first_set(), [0, 1, 3]);
+    while world.deliver(false) {}
+    world.stop(100);
+    let next = MatchmakerSet::new(
+        MatchmakerGeneration(1),
+        [0, 1, 3].map(MatchmakerId).to_vec(),
+    );
+    // Then matchmaker 1 is down, and the next owner stops {0, 1, 3}: the
+    // stop waits for 3. Member 3 refuses with an older set, and refuses
+    // each `Chosen` of {0, 1, 3} in the same way: the owner tells it once
+    // until its next re-send, so the packets in flight end with no beat.
+    world.lose = |_, _| false;
+    world.down.push(MatchmakerId(1));
+    world.boot(101, 1_000);
+    world.run(101, &next, [0, 3, 4]);
+    let delivered = world.deliver_some(10_000, 0);
+    assert!(delivered < 10_000, "the packets in flight end: {delivered}");
+}
+
+#[test]
 fn an_owner_that_meets_a_chosen_set_tells_its_members() {
     let config = journal();
     let mut world = World::recorded(&config);

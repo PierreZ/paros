@@ -102,6 +102,7 @@ impl<N: Network> Controller<'_, N> {
         self.handover.start(set, target)?;
         self.saw_vote = false;
         self.resend_in = 0;
+        self.told.clear();
         hint!("paros-journal: a controller starts a handover").await;
         self.flush_handover().await;
         Ok(())
@@ -248,13 +249,18 @@ impl<N: Network> Controller<'_, N> {
     /// that a member served, so the set was chosen, and the owner tells
     /// the member (the `Chosen` request): a member that holds the
     /// bootstrap activates and its next answer is a stop. Without it, a
-    /// stop that needs that member would never close.
+    /// stop that needs that member would never close. A member that does
+    /// not hold the bootstrap refuses the `Chosen` too, with the same
+    /// refusal: the owner tells it once for each re-send of the handover
+    /// ([`Controller::told`]), so the two do not send each other packets
+    /// with no end.
     pub(super) async fn take_handover_reply(&mut self, reply: ReconfigureReply) {
         if let ReconfigureOutcome::Refused { current, phase, .. } = &reply.outcome
             && let ReconfigurerPhase::Stopping { old, .. } = self.handover.phase()
             && old.contains(reply.matchmaker)
             && (current.generation < old.generation
                 || (current.generation == old.generation && *phase == MatchmakerPhase::Inactive))
+            && self.told.insert(reply.matchmaker)
         {
             probe!(
                 reachable,
@@ -367,6 +373,7 @@ impl<N: Network> Controller<'_, N> {
         }
         let (low, high) = RESEND_TICKS;
         self.resend_in = random.between(low, high);
+        self.told.clear();
         self.handover.resend();
         self.flush_handover().await;
     }
