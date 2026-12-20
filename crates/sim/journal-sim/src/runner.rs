@@ -15,7 +15,9 @@
 //!   inside what the journal tolerates, also when several tasks share one
 //!   process. The holders never change, so each boot declares the same
 //!   shard again. A system whose holders change declares its own shards;
-//! - when a task stops because its disk failed ([`Stop::Disk`]), the
+//! - when a task stops because its disk failed ([`Stop::Disk`]) or hangs
+//!   past the time limit of a storage call ([`Stop::Hung`], only on a disk
+//!   that failed during the boot, else the seed is red), the
 //!   process crashes itself and restarts, as a supervisor restarts a
 //!   process that exits on an I/O error. A task never goes on after a
 //!   failed write (fsyncgate: the page cache may hold pages that the
@@ -37,8 +39,8 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use moonpool_sim::{
-    Keep, Process, RandomProvider, RebootKind, SimContext, SimulationBuilder, SimulationError,
-    SimulationResult, TimeProvider, shard,
+    Keep, Process, RandomProvider, RebootKind, SIM_FAULT_EVENT_NAME, SimContext, SimulationBuilder,
+    SimulationError, SimulationResult, TimeProvider, TraceEvent, TraceQuery, shard,
 };
 
 use crate::event::{
@@ -47,6 +49,34 @@ use crate::event::{
 };
 use crate::level::Level;
 use crate::topology::{Group, PROCESSES, Shape, Task, TaskId, Topology};
+
+/// How many times the disk of the process at `ip` failed so far: each
+/// failure parks every later call of the process until it reboots onto a
+/// replacement disk, from the faults of the timeline.
+#[must_use]
+pub fn disk_failures(ctx: &SimContext, ip: &str) -> usize {
+    sim_faults(ctx, ip, |event| {
+        event.str("kind") == Some("storage_disk_failure")
+    })
+}
+
+/// How many writes of the process at `ip` found its disk full so far
+/// (`ENOSPC`), from the faults of the timeline.
+#[must_use]
+pub fn full_disk_writes(ctx: &SimContext, ip: &str) -> usize {
+    sim_faults(ctx, ip, |event| {
+        event.str("kind") == Some("storage_write_fault") && event.str("write_kind") == Some("full")
+    })
+}
+
+/// How many faults of the timeline on the process at `ip` match `kind`.
+fn sim_faults(ctx: &SimContext, ip: &str, kind: impl Fn(&TraceEvent) -> bool) -> usize {
+    ctx.observability()
+        .snapshot(SIM_FAULT_EVENT_NAME)
+        .iter()
+        .filter(|event| event.str("ip") == Some(ip) && kind(event))
+        .count()
+}
 
 /// How long a process that crashed itself on a failed disk stays down, in
 /// milliseconds: the time a supervisor takes to start it again.
@@ -59,6 +89,12 @@ pub enum Stop {
     /// and what the disk holds is still true. The process crashes itself
     /// and restarts; the task loads its storage again.
     Disk(String),
+    /// A storage call of the task passed its time limit: the disk hangs.
+    /// The process crashes itself and restarts, as on [`Stop::Disk`], onto
+    /// a replacement disk. Only a disk that failed hangs: a limit that a
+    /// healthy disk passes fails the seed (the limit is too short for the
+    /// slowest disk of the run).
+    Hung(String),
     /// The task broke its contract: the seed is red.
     Broken(SimulationError),
 }
@@ -73,6 +109,7 @@ impl std::fmt::Display for Stop {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Stop::Disk(error) => write!(f, "the disk failed: {error}"),
+            Stop::Hung(error) => write!(f, "the disk hangs: {error}"),
             Stop::Broken(error) => write!(f, "{error}"),
         }
     }
@@ -192,6 +229,7 @@ impl<T: Tasks> Process for Runner<T> {
                 members = topology.holder_addresses()
             );
         }
+        let failed_before = disk_failures(ctx, ctx.my_ip());
         let registry = Registry::of(ctx.state());
         let tasks = topology.tasks_in(me).map(|task| {
             let recorder = Recorder::new(registry.clone(), task.id, ctx);
@@ -203,7 +241,11 @@ impl<T: Tasks> Process for Runner<T> {
         };
         match stopped {
             Ok(()) => Ok(()),
-            Err(Stop::Disk(_)) => {
+            Err(Stop::Hung(error)) if disk_failures(ctx, ctx.my_ip()) == failed_before => panic!(
+                "a storage call of process {} passed its time limit on a disk that did not fail: {error}",
+                ctx.my_ip()
+            ),
+            Err(Stop::Disk(_) | Stop::Hung(_)) => {
                 // The process exits on the failure and its supervisor starts
                 // it again: a crash, so that the restart reads what the
                 // device holds and not what the page cache kept.
@@ -323,6 +365,12 @@ impl Recorder {
         self.record(Event::Damaged {
             acceptor: self.acceptor,
         });
+    }
+
+    /// A store of this task opened clean where moonpool's fault engine
+    /// priced its copy lost ([`Event::PricedTooHigh`]).
+    pub fn priced_too_high(&self) {
+        self.record(Event::PricedTooHigh);
     }
 
     /// The matchmaker of this task lost its store

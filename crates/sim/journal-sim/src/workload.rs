@@ -266,29 +266,58 @@ impl Tally {
         }
     }
 
-    /// Counts a seed in which moonpool wiped more than one process.
-    fn add_wipes(&self, wiped: usize) {
+    /// Counts a seed in which moonpool wiped more than one process, and
+    /// the failed disks of the processes that run a task.
+    fn add_disk_losses(
+        &self,
+        DiskLosses {
+            wiped,
+            failed,
+            full,
+        }: DiskLosses,
+    ) {
+        let mut counts = self
+            .0
+            .lock()
+            .expect("the tally lock: a prior task panicked");
         if wiped > 1 {
-            *self
-                .0
-                .lock()
-                .expect("the tally lock: a prior task panicked")
-                .entry("seed with many wiped processes")
-                .or_default() += 1;
+            *counts.entry("seed with many wiped processes").or_default() += 1;
         }
+        *counts.entry("disk failed under a task").or_default() += failed as u64;
+        *counts.entry("disk full under a task").or_default() += full as u64;
     }
 }
 
-/// How many processes that run a task moonpool wiped in this seed. A wipe
-/// of a process with no task tests nothing, so it does not count.
-fn wiped_with_tasks(ctx: &SimContext) -> usize {
-    let Some(topology) = Topology::drawn(ctx.state()) else {
-        return 0;
+/// What moonpool did to the disks of the processes that run a task in one
+/// seed. A fault on a process with no task tests nothing, so it does not
+/// count.
+struct DiskLosses {
+    /// The processes that moonpool wiped.
+    wiped: usize,
+    /// The disks that failed.
+    failed: usize,
+    /// The writes that found a full disk.
+    full: usize,
+}
+
+fn disk_losses_with_tasks(ctx: &SimContext) -> DiskLosses {
+    let mut losses = DiskLosses {
+        wiped: 0,
+        failed: 0,
+        full: 0,
     };
-    (0..topology.processes.len())
-        .filter(|process| topology.tasks_in(*process).next().is_some())
-        .filter(|process| crate::under_test::disks::wipes(ctx, &topology.processes[*process]) > 0)
-        .count()
+    let Some(topology) = Topology::drawn(ctx.state()) else {
+        return losses;
+    };
+    for process in
+        (0..topology.processes.len()).filter(|process| topology.tasks_in(*process).next().is_some())
+    {
+        let ip = &topology.processes[process];
+        losses.wiped += usize::from(crate::under_test::disks::wipes(ctx, ip) > 0);
+        losses.failed += crate::runner::disk_failures(ctx, ip);
+        losses.full += crate::runner::full_disk_writes(ctx, ip);
+    }
+    losses
 }
 
 /// The time now, in milliseconds of simulated time.
@@ -1018,6 +1047,18 @@ pub fn wipes_on(level: Level) -> bool {
     level >= Level::Wipe && swarm_op_enabled(WIPE)
 }
 
+/// Does the operator of this seed move the journal at `level`? Every seed
+/// of [`Level::Reboot`] moves, so that the attrition, which strikes the
+/// replicas of a moving shard more often (`level::AIM`), finds a move in
+/// flight in as many seeds as it can. The levels above keep the swarm's
+/// choice, and with it the seeds that reboot and never move, and the seeds
+/// that wipe and never move (the controller alone moves the journal off a
+/// wiped node). A system reads it to draw a spare node for the moves.
+#[must_use]
+pub fn moves_on(level: Level) -> bool {
+    level == Level::Reboot || swarm_op_enabled(RECONFIGURE)
+}
+
 /// Does this seed restart its controller tasks at `level`, apart from the
 /// restarts of their processes? From [`Level::Reboot`] on, the swarm of
 /// each seed decides. A controller task keeps its memory only while it
@@ -1209,14 +1250,7 @@ impl Operator<'_> {
         system: &'a dyn System,
         level: Level,
     ) -> Option<Operator<'a>> {
-        // At the reboot level every other seed moves, so that the
-        // attrition, which strikes the replicas of a moving shard more
-        // often (`level::AIM`), finds a move in flight in as many seeds as
-        // it can. The levels above keep the swarm's choice, and with it the
-        // seeds that reboot and never move, and the seeds that wipe and
-        // never move (the controller alone moves the journal off a wiped
-        // node).
-        let moves = level == Level::Reboot || swarm_op_enabled(RECONFIGURE);
+        let moves = moves_on(level);
         let hand_over = swarm_op_enabled(HAND_OVER);
         (moves || hand_over).then_some(Operator {
             ctx,
@@ -1833,7 +1867,7 @@ impl Workload for JournalWorkload {
         self.tally.add(&events);
         self.tally
             .add_shards(&ctx.shards().counts(), &ctx.shards().reports());
-        self.tally.add_wipes(wiped_with_tasks(ctx));
+        self.tally.add_disk_losses(disk_losses_with_tasks(ctx));
         let red = judge::reds(&events);
         match (red.is_empty(), liveness) {
             (true, result) => result,

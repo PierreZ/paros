@@ -77,8 +77,10 @@
 //! This module is the only one that knows paros-journal. The judges and
 //! the operations share no code with it.
 
+pub mod agreement;
 pub mod aimed_rot;
 pub mod disks;
+pub mod full_disk;
 pub mod owners;
 pub mod planted;
 pub mod record_rot;
@@ -124,8 +126,9 @@ use crate::operation::{
 use crate::runner::{self, Recorder, Stop, Tasks};
 use crate::system::{Connection, Controllers, JournalClient, System};
 use crate::topology::{Group, Shape, Task, TaskId, Topology};
-use crate::workload::{controller_restarts_on, wipes_on};
+use crate::workload::{controller_restarts_on, moves_on, wipes_on};
 use crate::writes::WriteLimits;
+use agreement::Agreement;
 use disks::Disks;
 use planted::{Break, Planted};
 use recorded::{Framed, Ordered, RecordedMatchmakerStorage, RecordedNetwork, RecordedStorage};
@@ -814,14 +817,17 @@ fn stopped(error: impl std::fmt::Display) -> SimulationError {
 }
 
 /// The stop of a task whose store failed with `error`: an operating
-/// failure of the disk restarts the process, and a refusal of the store
-/// fails the seed. A node's refusal on evidence of damage never gets here:
+/// failure of the disk restarts the process, a storage call past its time
+/// limit is a hung disk ([`Stop::Hung`]), and a refusal of the store fails
+/// the seed. A node's refusal on evidence of damage never gets here:
 /// the task lost its state ([`damaged`]). A refusal while a store formats
 /// (the program's first boot of the task) or on a broken rule of the store
 /// is a finding.
 fn disk(error: io::Error) -> Stop {
     if storage::refuses(&error) {
         Stop::Broken(stopped(error))
+    } else if error.kind() == io::ErrorKind::TimedOut {
+        Stop::Hung(error.to_string())
     } else {
         Stop::Disk(error.to_string())
     }
@@ -1025,9 +1031,11 @@ impl Tasks for ParosJournal {
         let wipes = wipes_on(self.level);
         // Each node and each matchmaker has a process of its own, so the
         // processes of a group bound its tasks. A seed that wipes disks has
-        // a spare to heal onto.
+        // a spare to heal onto, and a seed whose operator moves the journal
+        // has a spare to move onto: with none, every move it draws names
+        // the members in force.
         let node_processes = Topology::processes_in(ctx, "nodes");
-        let least_spares = usize::from(wipes);
+        let least_spares = usize::from(wipes || moves_on(self.level));
         // Swarm: a seed in `SINGLE_ODDS` runs a single journal
         // (`Replication::Single`): one node, which no move ever leaves.
         // The fault engine takes no copy that the shard needs, so the one
@@ -1111,11 +1119,15 @@ impl Tasks for ParosJournal {
         } else if matchmaker {
             let lost = disks.blank(task.id);
             let inner = disks.matchmaker(ctx, task.id);
-            let storage = RecordedMatchmakerStorage::new(inner.await.map_err(disk)?, &recorder);
+            let storage = RecordedMatchmakerStorage::new(
+                inner.await.map_err(disk)?,
+                &recorder,
+                Agreement::matchmaker(ctx, &recorder),
+            );
             let network = RecordedNetwork::new(network, recorder.clone(), Arc::new(|| {}));
             // A large future: it lives on the heap.
             let id = matchmaker_id(task.id);
-            let matchmaker = Box::pin(run_matchmaker(&config, id, storage, network));
+            let matchmaker = Box::pin(run_matchmaker(&config, id, storage, network, clock));
             let ran = beside(driver, matchmaker).await;
             if lost {
                 // A matchmaker must refuse its blank disk, and nothing else:
@@ -1134,6 +1146,7 @@ impl Tasks for ParosJournal {
             let storage = RecordedStorage {
                 inner,
                 recorder: recorder.clone(),
+                agreement: Agreement::node(ctx, &recorder),
             };
             // The node is retired once its answer `Retired` leaves: a crash
             // of the process right after it boots the node no more (the
@@ -1451,6 +1464,13 @@ impl System for ParosJournal {
         // (the case where a node store refuses on damage), and aim rot at
         // the records of a node in an order of crashes that reaches the
         // rare heals of a faulty record (`aimed_rot`).
+        // From the torn-write level on, a disk also fills for a while
+        // (`full_disk`).
+        let builder = if self.level.damages_disks() {
+            builder.fault_factory(|| Box::new(full_disk::FullDisk))
+        } else {
+            builder
+        };
         if self.level >= Level::Rot {
             builder
                 .fault_factory(|| Box::new(record_rot::RecordRot))

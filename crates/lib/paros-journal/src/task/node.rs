@@ -20,6 +20,7 @@ use crate::config::{Address, JournalConfig, Replication, Role};
 use crate::ports::{Clock, Network, Random, Storage};
 use crate::race::{First, first};
 use crate::shard;
+use crate::task::limited::Limited;
 use crate::task::{TaskError, next_beat_after, send_reply};
 
 use crate::wire::{
@@ -175,9 +176,11 @@ const TAKE_AT_ONCE: usize = 64;
 ///
 /// # Errors
 ///
-/// The storage or the network failed ([`TaskError`]), the journal has no
-/// node `id`, or the storage holds no identity mark, or the mark of
-/// another node or of another journal.
+/// The storage or the network failed ([`TaskError`]): a storage call that
+/// takes more than
+/// [`Tunables::storage_timeout`](crate::config::Tunables::storage_timeout)
+/// fails. Or the journal has no node `id`, or the storage holds no
+/// identity mark, or the mark of another node or of another journal.
 ///
 /// # Panics
 ///
@@ -186,7 +189,7 @@ const TAKE_AT_ONCE: usize = 64;
 pub async fn run_node<S, I, N, C, R>(
     config: &JournalConfig,
     id: NodeId,
-    mut storage: S,
+    storage: S,
     network: N,
     clock: C,
     random: R,
@@ -202,6 +205,7 @@ where
         return Err(TaskError::NotInJournal(Role::Node(id)));
     }
     config.tunables.assert_valid();
+    let mut storage = Limited::new(storage, &clock, config.tunables.storage_timeout);
     let Some(image) = storage.load().await.map_err(TaskError::Storage)? else {
         probe!(reachable, "paros-journal: a node refuses a blank storage");
         return Err(TaskError::Blank(id));
@@ -1391,6 +1395,57 @@ mod tests {
         {
             Poll::Ready(result) => result,
             Poll::Pending => panic!("node 1 ran on a storage that is not its own"),
+        }
+    }
+
+    /// A storage that never answers: a disk that hangs.
+    struct Hung;
+
+    impl Storage for Hung {
+        type Image = Option<MemStorage>;
+        type Write = WriteOp;
+
+        fn load(&mut self) -> impl Future<Output = io::Result<Option<MemStorage>>> {
+            std::future::pending()
+        }
+
+        fn persist(&mut self, _writes: &[WriteOp]) -> impl Future<Output = io::Result<()>> {
+            std::future::pending()
+        }
+
+        fn scrub(&mut self, _spare: bool) -> impl Future<Output = io::Result<bool>> {
+            std::future::pending()
+        }
+    }
+
+    /// A clock whose every wait is over at once.
+    struct Elapsed;
+
+    impl Clock for Elapsed {
+        fn now(&self) -> Duration {
+            Duration::ZERO
+        }
+
+        fn sleep(&self, _duration: Duration) -> impl Future<Output = ()> {
+            std::future::ready(())
+        }
+    }
+
+    #[test]
+    fn a_node_on_a_hung_disk_stops_at_the_time_limit() {
+        let config = journal(1);
+        let run = run_node(&config, NodeId(1), Hung, Unused, Elapsed, Unused);
+        let Poll::Ready(result) = pin!(run)
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()))
+        else {
+            panic!("node 1 waits for a hung disk");
+        };
+        match result {
+            Err(TaskError::Storage(error)) => {
+                assert_eq!(error.kind(), io::ErrorKind::TimedOut, "a device failure");
+            }
+            other => panic!("node 1 stopped with {other:?}, not a timed-out load"),
         }
     }
 

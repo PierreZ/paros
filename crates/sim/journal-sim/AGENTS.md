@@ -189,7 +189,8 @@ journal plan: <https://claude.ai/artifact/MwHhXTvf22h5sRTFfnHhZS>, tab
   (matchmaker failure: one owner), rule 9: a reboot at each step, a change
   of owner, two owners with two targets, a lost target member, a set
   handed over to itself). A seed that wipes disks (`workload::wipes_on`, from the wipe
-  level) has a spare node at least. The operator moves the journal on wipe
+  level) has a spare node at least, and so does a seed whose operator
+  moves the journal (`workload::moves_on`). The operator moves the journal on wipe
   seeds too: it names no lost node (`System::may_book`, which reads the
   wipes of the fault timeline, so a wipe that did not reach its next boot
   counts): the fault engine takes a machine that a declaration adds as a
@@ -219,6 +220,13 @@ journal plan: <https://claude.ai/artifact/MwHhXTvf22h5sRTFfnHhZS>, tab
   the writers sees two requests of one client in flight). With a break or
   without, it records each request on the wire and each reply
   (`Event::Sent`, `Event::Replied`).
+  From the torn-write level on, `full_disk.rs` fills the disk of one
+  process that holds data for 0.5 to 10 s, one to three times on half of
+  the seeds; moonpool's fault engine judges each `ENOSPC` like a failed
+  write. From the rot level on, moonpool may fail one disk at a time: its
+  calls park until the process reboots onto a replacement disk, and the
+  storage time limit of paros-journal (`Tunables::storage_timeout`, also
+  around a format in `disks.rs`) makes a hung task stop with a disk error.
   At the rot levels two nemeses aim at the records of the nodes:
   `record_rot.rs` rots every location of one record (a store that refuses
   on damage), and `aimed_rot.rs` rots the entry of a chosen vote or
@@ -232,7 +240,14 @@ journal plan: <https://claude.ai/artifact/MwHhXTvf22h5sRTFfnHhZS>, tab
   wrappers that call the `Recorder` (at a boot, the votes and the records
   that the disk reports damaged, the reports of the feedback of nodes and
   matchmakers, and the successor that a matchmaker writes: the matchmaker
-  set in force moves on it); `disks.rs` formats the stores of
+  set in force moves on it); `agreement.rs` judges each store against moonpool's
+  fault engine from those wrappers: a store that refuses on damage (at its
+  open or a scrub) while the engine counts its copy as kept in a declared
+  shard that names its machine turns the seed red, and so does a node store
+  that opens with a damaged record that the disk view of the engine shows
+  clean; each open of a store with every record while the disk view of the
+  engine priced its whole copy lost is counted (`Event::PricedTooHigh`,
+  printed by `nightly run`); `disks.rs` formats the stores of
   paros-journal-moonpool on the simulated disk, once at the first boot of a
   task, and knows which disks a wipe made blank and which tasks lost their
   state to damage. A store error that
