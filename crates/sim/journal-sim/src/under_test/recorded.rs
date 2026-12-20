@@ -21,7 +21,7 @@
 //! that leaves before it is durable turns the run red. The judge of the
 //! quiet tail reads the reports: the state that the journal settled in.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::sync::Arc;
 
@@ -38,6 +38,7 @@ use paros_journal::config::Address;
 use paros_journal::ports::{Network, Storage};
 use paros_journal::wire::{ClientAnswer, ClientCall, Feedback, Packet};
 use paros_journal_moonpool::PacketTooLarge;
+use paros_journal_moonpool::storage::NodeRecord;
 
 use super::agreement::Agreement;
 use crate::event::{
@@ -117,7 +118,7 @@ where
     async fn load(&mut self) -> io::Result<S::Image> {
         self.agreement.before_open();
         let image = self.agreement.judge(self.inner.load().await)?;
-        self.agreement.opened();
+        self.agreement.opened_clean();
         // A batch can be durable and its persist still fail: the boot
         // finds the successor first.
         self.learn(&image.initial_state());
@@ -125,7 +126,7 @@ where
     }
 
     async fn persist(&mut self, writes: &[MatchmakerWriteOp]) -> io::Result<()> {
-        self.agreement.judge(self.inner.persist(writes).await)?;
+        self.inner.persist(writes).await?;
         for write in writes {
             match write {
                 MatchmakerWriteOp::SetScalars(scalars) => self.learn(scalars),
@@ -172,7 +173,6 @@ where
         let Some(image) = self.agreement.judge(self.inner.load().await)? else {
             return Ok(None);
         };
-        self.agreement.opened();
         let (hard_state, _) = image.initial_state();
         let mut votes = Vec::new();
         if let Some(last) = image.last_slot() {
@@ -195,6 +195,21 @@ where
                 ballot: ballot(at),
             })
             .collect();
+        let lost: BTreeSet<u64> = damaged
+            .iter()
+            .map(|record| NodeRecord::Vote(Slot(record.slot)).id())
+            .chain(
+                image
+                    .learned_faulty()
+                    .iter()
+                    .map(|slot| NodeRecord::Learned(*slot).id()),
+            )
+            .collect();
+        if lost.is_empty() {
+            self.agreement.opened_clean();
+        } else {
+            self.agreement.opened_damaged(&lost);
+        }
         // The promise at a boot is the highest of the stored promise and the
         // ballots of the stored votes, the damaged ones too: a vote is a
         // promise of its ballot.
@@ -213,7 +228,7 @@ where
     }
 
     async fn persist(&mut self, writes: &[WriteOp]) -> io::Result<()> {
-        self.agreement.judge(self.inner.persist(writes).await)?;
+        self.inner.persist(writes).await?;
         for write in writes {
             match write {
                 WriteOp::Acceptor(AcceptorWrite::SetPromise(promise)) => {
