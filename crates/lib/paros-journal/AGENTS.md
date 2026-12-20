@@ -133,11 +133,11 @@ data; both do nothing outside a simulation. With the `assertions` feature
   first one (L25 of `docs/design/known-limits.md`).
   The node and matchmaker loops: take one input, step, persist the batch,
   `hint!`, send, answer, advance. Inputs wait while a batch is in flight.
-  A node also steps the peer messages and batches that already wait
-  behind its input, up to `TAKE_AT_ONCE`, before it persists: one persist
-  then covers them all (a group commit, `Node::take_waiting`). Any other
-  packet answers from the node's state at once, so it waits for the
-  persist of what the node took before it, and ends the group.
+  A node also takes the packets that already wait behind its input, up
+  to `TAKE_AT_ONCE`, before it persists: one persist then covers the peer
+  messages and batches among them (a group commit, `Node::take_waiting`).
+  Any other packet answers from the node's state at once, so the node
+  first persists what it took before it.
   The beat re-sends no `Accept`: a round that stalls for an election
   timeout heals by a new round of the leader (`node/recover.rs` of
   paros-consensus). A
