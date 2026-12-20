@@ -836,9 +836,7 @@ fn lost_nodes(ctx: &SimContext) -> BTreeSet<TaskId> {
         return BTreeSet::new();
     };
     let disks = Disks::of(ctx.state());
-    let damaged = ctx
-        .shards()
-        .lost(&paros_journal::shard::node_pool(JOURNAL));
+    let damaged = ctx.shards().lost(&paros_journal::shard::node_pool(JOURNAL));
     topology
         .tasks
         .iter()
