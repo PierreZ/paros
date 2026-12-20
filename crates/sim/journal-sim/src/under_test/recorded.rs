@@ -14,6 +14,9 @@
 //!   results of a slot to an unbatcher), and the feedback of a node or a
 //!   matchmaker ([`Report`]), when it changed.
 //!
+//! Each storage wrapper also judges its store against moonpool's fault
+//! engine ([`Agreement`]).
+//!
 //! The judge of votes reads the promises and the votes: a promise or a vote
 //! that leaves before it is durable turns the run red. The judge of the
 //! quiet tail reads the reports: the state that the journal settled in.
@@ -36,6 +39,7 @@ use paros_journal::ports::{Network, Storage};
 use paros_journal::wire::{ClientAnswer, ClientCall, Feedback, Packet};
 use paros_journal_moonpool::PacketTooLarge;
 
+use super::agreement::Agreement;
 use crate::event::{
     AcceptorId, Ballot, DamagedRecord, LeadReport, MatchmakerRef, MatchmakerReport, NodeReport,
     VoteRecord,
@@ -62,16 +66,19 @@ pub struct RecordedMatchmakerStorage<S> {
     /// The sets that the matchmaker holds a bootstrap for, by generation:
     /// a member installs only the registry of one of them, once chosen.
     bootstraps: BTreeMap<u64, Vec<MatchmakerRef>>,
+    /// The judge of the store against the fault engine.
+    agreement: Agreement,
 }
 
 impl<S> RecordedMatchmakerStorage<S> {
     /// The storage `inner` of a matchmaker that boots, recorded.
-    pub fn new(inner: S, recorder: &Recorder) -> Self {
+    pub fn new(inner: S, recorder: &Recorder, agreement: Agreement) -> Self {
         Self {
             inner,
             recorder: recorder.clone(),
             learned: None,
             bootstraps: BTreeMap::new(),
+            agreement,
         }
     }
 
@@ -108,7 +115,9 @@ where
     type Write = MatchmakerWriteOp;
 
     async fn load(&mut self) -> io::Result<S::Image> {
-        let image = self.inner.load().await?;
+        self.agreement.before_open();
+        let image = self.agreement.judge(self.inner.load().await)?;
+        self.agreement.opened();
         // A batch can be durable and its persist still fail: the boot
         // finds the successor first.
         self.learn(&image.initial_state());
@@ -116,7 +125,7 @@ where
     }
 
     async fn persist(&mut self, writes: &[MatchmakerWriteOp]) -> io::Result<()> {
-        self.inner.persist(writes).await?;
+        self.agreement.judge(self.inner.persist(writes).await)?;
         for write in writes {
             match write {
                 MatchmakerWriteOp::SetScalars(scalars) => self.learn(scalars),
@@ -134,7 +143,8 @@ where
     }
 
     async fn scrub(&mut self) -> io::Result<()> {
-        self.inner.scrub().await
+        let scrubbed = self.inner.scrub().await;
+        self.agreement.judge(scrubbed)
     }
 }
 
@@ -144,6 +154,8 @@ pub struct RecordedStorage<S> {
     pub inner: S,
     /// Where the events go.
     pub recorder: Recorder,
+    /// The judge of the store against the fault engine.
+    pub agreement: Agreement,
 }
 
 impl<S, I> Storage for RecordedStorage<S>
@@ -155,10 +167,12 @@ where
     type Write = WriteOp;
 
     async fn load(&mut self) -> io::Result<Option<I>> {
+        self.agreement.before_open();
         // A storage with no identity mark boots no node: nothing to record.
-        let Some(image) = self.inner.load().await? else {
+        let Some(image) = self.agreement.judge(self.inner.load().await)? else {
             return Ok(None);
         };
+        self.agreement.opened();
         let (hard_state, _) = image.initial_state();
         let mut votes = Vec::new();
         if let Some(last) = image.last_slot() {
@@ -199,7 +213,7 @@ where
     }
 
     async fn persist(&mut self, writes: &[WriteOp]) -> io::Result<()> {
-        self.inner.persist(writes).await?;
+        self.agreement.judge(self.inner.persist(writes).await)?;
         for write in writes {
             match write {
                 WriteOp::Acceptor(AcceptorWrite::SetPromise(promise)) => {
@@ -221,7 +235,8 @@ where
     }
 
     async fn scrub(&mut self) -> io::Result<()> {
-        self.inner.scrub().await
+        let scrubbed = self.inner.scrub().await;
+        self.agreement.judge(scrubbed)
     }
 }
 

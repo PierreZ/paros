@@ -226,7 +226,12 @@ journal plan: <https://claude.ai/artifact/MwHhXTvf22h5sRTFfnHhZS>, tab
   wrappers that call the `Recorder` (at a boot, the votes and the records
   that the disk reports damaged, the reports of the feedback of nodes and
   matchmakers, and the successor that a matchmaker writes: the matchmaker
-  set in force moves on it); `disks.rs` formats the stores of
+  set in force moves on it); `agreement.rs` judges each store against moonpool's
+  fault engine from those wrappers: a store that refuses on damage (at its
+  open, a persist or a scrub) while the engine counts its copy as kept in a
+  declared shard that names its machine turns the seed red; a store that
+  opens clean while the disk view of the engine priced its whole copy lost
+  is counted (`Event::PricedTooHigh`, printed by `nightly run`); `disks.rs` formats the stores of
   paros-journal-moonpool on the simulated disk, once at the first boot of a
   task, and knows which disks a wipe made blank and which tasks lost their
   state to damage. A store error that
