@@ -288,8 +288,9 @@ type Key = (u64, u64);
 /// it up (it dropped the request, or its ticket), and a late copy may
 /// still run (`Speaking` in `handle.rs` of paros-journal). The model
 /// `301b57d:specs/tla/many-writers/` has no give-up: there a writer waits
-/// for its answer, as a caller that waits on its ticket again does. Two requests of one client of the table in flight at
-/// once break a writer rule: when the later one runs first, the table
+/// for its answer, as a caller that waits on its ticket again does. Two
+/// requests of one client of the table in flight at once break a writer
+/// rule: when the later one runs first, the table
 /// drops the earlier one as stale, and nobody answers it (control
 /// `live_pipeline` of the model).
 #[derive(Debug, Default)]

@@ -79,6 +79,14 @@ impl<T> Mailbox<T> {
         }
     }
 
+    /// Takes the value out of the mailbox when `stale` says so.
+    pub(crate) fn drop_if(&self, stale: impl FnOnce(&T) -> bool) {
+        let mut inner = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if inner.value.as_ref().is_some_and(stale) {
+            inner.value = None;
+        }
+    }
+
     /// Waits for the value.
     pub(crate) async fn take(&self) -> T {
         std::future::poll_fn(|cx| {

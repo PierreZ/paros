@@ -216,6 +216,13 @@ pub trait JournalClient: Send + Sync {
     /// as the same call.
     async fn call(&self, op: &Operation, timeout: Duration) -> Answer;
 
+    /// The workload gives up the call `op` that ended [`Answer::Unknown`]:
+    /// it never sends it again. A system that kept something to send it
+    /// again as the same call lets go of it.
+    fn forget(&self, op: &Operation) {
+        let _ = op;
+    }
+
     /// Sends one change of members and waits for its answer, at most
     /// `timeout`. Like [`JournalClient::call`], it never sends it again by
     /// itself.

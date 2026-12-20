@@ -356,7 +356,8 @@ struct Client<'a> {
     /// How many times it took each edge.
     taken: BTreeMap<Edge, usize>,
     /// The journal has many writers ([`Writers::Many`]): a write names the
-    /// unset uuid and no position, and is never sent again.
+    /// unset uuid and no position, and is sent again only as the same
+    /// request of the client table (its ticket).
     many: bool,
 }
 
@@ -912,7 +913,12 @@ impl Client<'_> {
                         .record(now_ms(self.ctx), Event::Input("a call sent again"));
                     retry
                 }
-                _ => {
+                given_up => {
+                    // The workload never sends that call again: the system
+                    // lets go of what it kept for it.
+                    if let Some((_, op)) = given_up {
+                        self.journal.forget(&op);
+                    }
                     let leader_first = Operation::SetLeader {
                         new: self.fresh_leader(),
                         old: self.view.leader,

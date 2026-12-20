@@ -186,7 +186,9 @@ data; both do nothing outside a simulation. With the `assertions` feature
   in flight, ids that count up), sends the request to a batcher drawn at
   random or to the node it believes leads, and sends the same request
   again after `resend` with no reply; it answers `Unknown` only at the
-  call timeout. `append_ticket` gives a `Ticket` of a many-writer append:
+  call timeout. `write_ticket` and `append_ticket` give a `Ticket` of a
+  write (a many-writer journal takes a write under the unset uuid at its
+  next position whatever position it names, so its resend needs one):
   after `Unknown` the caller waits on it again, the same request goes out
   under the same client and id, and the pseudonym stays taken until the
   last clone of the ticket drops. A read runs the core `Reader` in the handle (named by a

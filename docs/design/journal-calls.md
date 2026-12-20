@@ -77,7 +77,9 @@ once. So a caller that sends the same records again in a new call after `Unknown
 two times.
 
 **`append_ticket(records)`** is the same write as a `Ticket`, which the caller can wait for
-again. Each `Ticket::wait` sends the same request under the same client and request id, so the
+again. `write_ticket(leader, seq, records)` gives the ticket of any write: a write under the
+unset uuid that names a position is taken at the next position too, so it needs a ticket the same
+way. Each `Ticket::wait` sends the same request under the same client and request id, so the
 journal runs the write at most once, however many times the caller waits; a wait after the write
 ran gets the outcome of that run. The client takes no other request until the last clone of the
 ticket drops. A caller that must not write its records two times waits on the ticket again
