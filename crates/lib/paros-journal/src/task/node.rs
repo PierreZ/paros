@@ -120,9 +120,14 @@ struct Node<'a, S, N> {
     /// holds on one of them: the controller orders no more `Retire` once
     /// the matchmakers checked the node, so the node decides.
     retiring: BTreeSet<Ballot>,
-    /// A scrub of the storage ended a pass over the whole store since the
-    /// load, with no damage found ([`Storage::scrub`]).
-    scrubbed: bool,
+    /// The passes of the scrub over the whole store that must still end
+    /// ([`Storage::scrub`]) before the node reports its store whole: one
+    /// after the load, whose first pass starts at the open; two after the
+    /// node left or joined its configuration, since the pass under way then
+    /// began before.
+    passes: u8,
+    /// The node was out of its configuration at its last scrub.
+    spare: bool,
 }
 
 /// What the loop does after an input.
@@ -216,6 +221,7 @@ where
     let core = ColocatedNode::new(&image, config.core_limits())
         .with_unbatcher_count(config.unbatchers.len());
     drop(image);
+    let spare = !core.is_acceptor();
     let mut node = Node {
         id,
         config,
@@ -229,7 +235,8 @@ where
         moving: Vec::new(),
         declared: None,
         retiring: BTreeSet::new(),
-        scrubbed: false,
+        passes: 1,
+        spare,
     };
     let tick = config.tunables.tick;
     let mut next_beat = clock.now() + tick;
@@ -396,10 +403,22 @@ where
     }
 
     /// Scrubs a part of the store at a beat ([`Storage::scrub`]), and
-    /// remembers when a pass over the whole store ended.
+    /// remembers when a pass over the whole store ended. A node that leaves
+    /// its configuration needs a new pass: rot that strikes it while it is
+    /// out stays unread until a pass reads it.
     async fn scrub(&mut self) -> Result<(), TaskError> {
-        if self.storage.scrub().await.map_err(TaskError::Storage)? {
-            self.scrubbed = true;
+        let spare = !self.core.is_acceptor();
+        if spare != self.spare {
+            self.spare = spare;
+            self.passes = 2;
+        }
+        if self
+            .storage
+            .scrub(spare)
+            .await
+            .map_err(TaskError::Storage)?
+        {
+            self.passes = self.passes.saturating_sub(1);
         }
         Ok(())
     }
@@ -411,7 +430,7 @@ where
     /// node with a whole store as a spare, so a move never makes a node a
     /// member while damage that it never read sits in its store.
     fn whole(&self) -> bool {
-        self.scrubbed
+        self.passes == 0
             && self.core.acceptor().faulty().is_empty()
             && self.core.replica().fold_hole().is_none()
     }
@@ -1316,7 +1335,7 @@ mod tests {
         fn persist(&mut self, _writes: &[WriteOp]) -> impl Future<Output = io::Result<()>> {
             std::future::ready(Err(io::Error::other("this test boots only")))
         }
-        fn scrub(&mut self) -> impl Future<Output = io::Result<bool>> {
+        fn scrub(&mut self, _spare: bool) -> impl Future<Output = io::Result<bool>> {
             std::future::ready(Ok(true))
         }
     }
@@ -1392,7 +1411,7 @@ mod tests {
             std::future::ready(Ok(()))
         }
 
-        fn scrub(&mut self) -> impl Future<Output = io::Result<bool>> {
+        fn scrub(&mut self, _spare: bool) -> impl Future<Output = io::Result<bool>> {
             std::future::ready(Ok(true))
         }
     }

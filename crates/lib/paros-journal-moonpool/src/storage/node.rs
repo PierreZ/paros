@@ -13,9 +13,9 @@ use paros_consensus::{Ballot, Config, HardState, NodeId, Slot, Storage as CoreSt
 use paros_journal::ports::Storage;
 use serde::{Deserialize, Serialize};
 
-use super::SCRUB_EVERY;
 use super::files;
 use super::files::{clear, commit_failed, failed, merge, open_failed, read_failed, refused, scrub};
+use super::{SCRUB_BUDGET, SCRUB_EVERY};
 
 /// The metainfo of a node store: its identity mark and its scalars.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -465,11 +465,16 @@ impl<P: LocalStorageProvider> Storage for NodeStore<P> {
         }
     }
 
-    async fn scrub(&mut self) -> io::Result<bool> {
+    async fn scrub(&mut self, spare: bool) -> io::Result<bool> {
         self.beats += 1;
-        if !self.beats.is_multiple_of(SCRUB_EVERY) {
+        if !spare && !self.beats.is_multiple_of(SCRUB_EVERY) {
             return Ok(false);
         }
+        let budget = if spare {
+            SCRUB_BUDGET * SCRUB_EVERY
+        } else {
+            SCRUB_BUDGET
+        };
         let Some((journal, meta)) = &mut self.open else {
             return Ok(false);
         };
@@ -497,7 +502,7 @@ impl<P: LocalStorageProvider> Storage for NodeStore<P> {
         }
         // A merge removes the damage that the scrub cannot repair.
         let scrubbed = match cleared {
-            Ok(()) => scrub(journal).await,
+            Ok(()) => scrub(journal, budget).await,
             Err(failed) => Err(failed),
         };
         let scrubbed = match scrubbed {

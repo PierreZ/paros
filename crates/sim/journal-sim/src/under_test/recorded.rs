@@ -133,8 +133,8 @@ where
         Ok(())
     }
 
-    async fn scrub(&mut self) -> io::Result<bool> {
-        self.inner.scrub().await
+    async fn scrub(&mut self, spare: bool) -> io::Result<bool> {
+        self.inner.scrub(spare).await
     }
 }
 
@@ -220,8 +220,8 @@ where
         Ok(())
     }
 
-    async fn scrub(&mut self) -> io::Result<bool> {
-        self.inner.scrub().await
+    async fn scrub(&mut self, spare: bool) -> io::Result<bool> {
+        self.inner.scrub(spare).await
     }
 }
 

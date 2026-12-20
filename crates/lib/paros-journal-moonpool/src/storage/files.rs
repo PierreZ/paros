@@ -10,7 +10,7 @@ use moonpool_journal::{
 };
 use paros_consensus::journal::JournalId as ParosJournal;
 
-use super::{MERGE_ABOVE, MERGE_BUDGET, SCRUB_BUDGET};
+use super::{MERGE_ABOVE, MERGE_BUDGET};
 
 /// The kind of a store, a part of the id of its moonpool journal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -257,7 +257,7 @@ pub(super) async fn merge<P: LocalStorageProvider>(journal: &mut Journal<P>) -> 
     }
 }
 
-/// Checks about [`SCRUB_BUDGET`] bytes of `journal` against the device,
+/// Checks about `budget` bytes of `journal` against the device,
 /// and repairs what moonpool can repair alone: a metainfo copy, a file
 /// header, a hint record from its entry. A running store so sees rot
 /// before a second fault makes the next open refuse. Returns `true` when
@@ -275,8 +275,11 @@ pub(super) async fn merge<P: LocalStorageProvider>(journal: &mut Journal<P>) -> 
 ///   of damage ([`damaged`]), as the next open would give.
 /// - The provider failed, or an earlier failure poisoned the journal
 ///   ([`failed`]): the next load reads what the disk holds.
-pub(super) async fn scrub<P: LocalStorageProvider>(journal: &mut Journal<P>) -> io::Result<bool> {
-    match journal.scrub(SCRUB_BUDGET).await {
+pub(super) async fn scrub<P: LocalStorageProvider>(
+    journal: &mut Journal<P>,
+    budget: u64,
+) -> io::Result<bool> {
+    match journal.scrub(budget).await {
         Ok(scrub) if scrub.damaged.is_empty() => Ok(scrub.pass_done),
         Ok(scrub) => {
             let positions: Vec<u64> = scrub

@@ -346,8 +346,8 @@ configuration"). A node also takes a configuration from a matchmaker's refusal: 
 - **M12. A node is a spare only once a scrub read its whole store.** Neither paper says anything
   on it: both take stable storage that keeps what it wrote. MMP reuses a node that left (M3).
   paros: a node reports in its feedback that its store is whole (`Feedback::Node::whole`) once a
-  scrub ended a pass over all of it since the store opened, with no damage found
-  (`Storage::scrub`), and it holds again each record that the store handed over as faulty (no
+  scrub read all of it, with no damage found, in a pass that began after the store opened and
+  after the node last left its configuration (`Storage::scrub`), and it holds again each record that the store handed over as faulty (no
   faulty accepted record, no hole under its chosen prefix). The journal controller offers only
   such a node as a spare (`spare_nodes` in `task/controller.rs`), and the operator of journal-sim
   names only such a node in a move. Why: rot can strike the store of a node while it is out of
@@ -357,4 +357,6 @@ configuration"). A node also takes a configuration from a matchmaker's refusal: 
   its peers still hold the record; a spare's scrub must end before a move counts on it. Check:
   no model (the models take stable storage). journal-sim is the control: settle rule 5 asks every
   spare to report a whole store, and the fault engine's shard rule fails on that seed without the
-  rule.
+  rule. A spare scrubs at every beat with a larger budget (`SCRUB_EVERY` in
+  `paros-journal-moonpool`), since it serves no traffic: at the pace of a member, a pass over a
+  busy store took longer than the quiet tail of journal-sim.

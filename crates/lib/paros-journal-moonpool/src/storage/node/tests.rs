@@ -523,10 +523,10 @@ fn the_beats_repair_a_store_that_takes_no_write() {
         std::fs::write(&meta, &bytes).expect("write back");
         let gap = || std::fs::read(&meta).expect("the metainfo file")[at];
         for _ in 1..crate::storage::SCRUB_EVERY {
-            store.scrub().await.expect("a beat");
+            store.scrub(false).await.expect("a beat");
         }
         assert_eq!(gap(), 0xa5, "no scrub before its beat");
-        store.scrub().await.expect("a beat");
+        store.scrub(false).await.expect("a beat");
         assert_eq!(gap(), 0, "the scrub of the beat repairs the gap");
     });
 }
@@ -543,13 +543,18 @@ fn a_scrub_reports_a_pass_over_the_whole_store() {
         store.persist(&[promise]).await.expect("persist");
         for _ in 1..crate::storage::SCRUB_EVERY {
             assert!(
-                !store.scrub().await.expect("a beat"),
+                !store.scrub(false).await.expect("a beat"),
                 "no scrub before its beat"
             );
         }
         assert!(
-            store.scrub().await.expect("a beat"),
+            store.scrub(false).await.expect("a beat"),
             "the scrub of the beat reads all of a small store"
+        );
+        // The store of a spare scrubs at every beat.
+        assert!(
+            store.scrub(true).await.expect("a beat"),
+            "a spare scrubs at once"
         );
     });
 }
@@ -589,13 +594,16 @@ fn a_scrub_does_not_report_again_the_damage_that_the_load_handed_over() {
         assert_eq!(image.faulty_entries(), vec![(Slot(0), ballot(1, 2))]);
         assert_eq!(image.learned_faulty(), vec![Slot(0)]);
         for _ in 0..4 * crate::storage::SCRUB_EVERY {
-            store.scrub().await.expect("known damage stops no task");
+            store
+                .scrub(false)
+                .await
+                .expect("known damage stops no task");
         }
         // New damage is news.
         damage(&dir, b"later-rotten-vote");
         let mut found = None;
         for _ in 0..4 * crate::storage::SCRUB_EVERY {
-            if let Err(error) = store.scrub().await {
+            if let Err(error) = store.scrub(false).await {
                 found = Some(error);
                 break;
             }
@@ -641,7 +649,7 @@ fn learned_keys_below_a_durable_floor_are_cleared_before_a_scrub() {
         damage(&dir, b"rotten-below-the-floor");
         for _ in 0..crate::storage::SCRUB_EVERY {
             store
-                .scrub()
+                .scrub(false)
                 .await
                 .expect("a beat clears the keys below the floor");
         }
