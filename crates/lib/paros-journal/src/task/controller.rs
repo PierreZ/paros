@@ -457,7 +457,9 @@ impl<'a, N: Network> Controller<'a, N> {
 
     /// What the controller tells the node pool of a simulation
     /// ([`shard::node_pool`]): the spares of `spares` that sent a fresh
-    /// feedback (the rules take only those), and the nodes it knows gone
+    /// feedback (the rules take only those; the caller passes only the
+    /// spares with a whole store, so a spare that waits for its scrub is
+    /// not counted), and the nodes it knows gone
     /// for good: a lost store, a checked retirement, or a node that a
     /// matchmaker holds retired. A controller that restarts knows none of
     /// it yet, so it offers no spare until the spares answer, and the pool

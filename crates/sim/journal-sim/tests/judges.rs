@@ -3103,6 +3103,27 @@ fn a_node_that_left_is_a_spare_again() {
 }
 
 #[test]
+fn a_spare_that_does_not_report_a_whole_store_is_unsettled() {
+    // Node 5 left, and its last report says that its scrub has not read
+    // all its store: a move may not name it yet (departure M12).
+    let before = Journal::new()
+        .node(1, leads(&[1, 2, 5]))
+        .node(5, follows(&[1, 2, 5]));
+    let scrubbing = Journal::new().node(
+        5,
+        NodeReport {
+            whole: false,
+            ..follows(&[1, 2, 3])
+        },
+    );
+    let h = quiet(&before, &scrubbing, |_| {});
+    h.assert_unsettled("spares [5] do not report a whole store");
+    let whole = Journal::new().node(5, follows(&[1, 2, 3]));
+    let h = quiet(&before, &whole, |_| {});
+    assert_eq!(h.verdict("settle"), Verdict::Green);
+}
+
+#[test]
 fn a_node_that_the_operator_asked_to_retire_must_retire() {
     // The operator asked node 5, which left, to retire: it is no spare
     // again, and only its retirement settles the journal.

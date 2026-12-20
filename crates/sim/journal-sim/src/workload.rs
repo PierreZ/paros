@@ -1353,6 +1353,7 @@ impl Operator<'_> {
     async fn odd(&mut self, edge: ChangeEdge, read: &Read<'_>) {
         let random = self.ctx.random();
         let free = self.free(read.pool);
+        let joinable = self.joinable(read.pool, read.members);
         let outside = |pool: &[TaskId]| TaskId(pool.iter().map(|id| id.0).max().unwrap_or(0) + 1);
         match edge {
             ChangeEdge::StaleSince | ChangeEdge::ForgedSince => {
@@ -1386,22 +1387,22 @@ impl Operator<'_> {
                 self.refused_move(read.since, Vec::new()).await;
             }
             ChangeEdge::RepeatedId => {
-                let mut members = self.draw(&free, &[2, 3, 4]);
+                let mut members = self.draw(&joinable, &[2, 3, 4]);
                 if let Some(&id) = members.first() {
                     members.push(id);
                 }
                 self.start_move(read.since, members).await;
             }
             ChangeEdge::OddSize => {
-                let members = self.draw(&free, &[1, 2, 4]);
+                let members = self.draw(&joinable, &[1, 2, 4]);
                 self.start_move(read.since, members).await;
             }
             ChangeEdge::WhileMoving => {
                 // A move, then at once a second one from the same read: the
                 // first one runs, as the operator knows from its answer.
-                let members = self.draw(&free, &[3, 5]);
+                let members = self.draw(&joinable, &[3, 5]);
                 if read.moving || self.start_move(read.since, members).await {
-                    let members = self.draw(&free, &[3, 5]);
+                    let members = self.draw(&joinable, &[3, 5]);
                     self.start_move(read.since, members).await;
                 }
             }
@@ -1574,7 +1575,7 @@ impl Operator<'_> {
     /// member now. A node of the first configuration may have sent no vote
     /// yet, so the vote alone does not say it.
     async fn move_to_new(&mut self, since: ConfigTag, members: &[TaskId], pool: &[TaskId]) {
-        let free = self.free(pool);
+        let free = self.joinable(pool, members);
         let chosen = self.draw(&free, &[3, 5]);
         if chosen.is_empty() || chosen == members {
             return;
@@ -1586,8 +1587,7 @@ impl Operator<'_> {
     /// The nodes of `pool` that a move may name: every node that did not
     /// retire, that it did not ask to retire, that no matchmaker reported
     /// it holds retired, whose disk was
-    /// not wiped, whose store did not refuse on damage and whose last report
-    /// says that its store is whole. A node that left
+    /// not wiped and whose store did not refuse on damage. A node that left
     /// is a spare again (departure M3). A wiped node never runs again under
     /// its id, and an operator knows that its machine lost its disk. A node
     /// that one matchmaker holds retired is no spare (#1711): a move that
@@ -1598,10 +1598,8 @@ impl Operator<'_> {
         let mut retired = self.system.retired(self.ctx);
         retired.extend(self.held_retired());
         let lost = self.lost_nodes();
-        let whole = self.whole_nodes();
         pool.iter()
             .filter(|id| !retired.contains(id) && !lost.contains(id))
-            .filter(|id| whole.contains(id))
             .filter(|id| !self.retiring.contains(id))
             .copied()
             .collect()
@@ -1631,6 +1629,20 @@ impl Operator<'_> {
             })
             .flatten()
             .filter_map(|acceptor| u16::try_from(acceptor.0).ok().map(TaskId))
+            .collect()
+    }
+
+    /// The nodes of [`Self::free`] that a move that starts may name: the
+    /// members of `members`, and each other node whose last report says
+    /// that its store is whole (departure M12). Rot that struck a node
+    /// while it was out stays unread until its scrub ends a pass. A move
+    /// that the leader refuses names no node that joins, so it draws from
+    /// [`Self::free`].
+    fn joinable(&self, pool: &[TaskId], members: &[TaskId]) -> Vec<TaskId> {
+        let whole = self.whole_nodes();
+        self.free(pool)
+            .into_iter()
+            .filter(|id| members.contains(id) || whole.contains(id))
             .collect()
     }
 

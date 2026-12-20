@@ -430,7 +430,10 @@ where
     /// node with a whole store as a spare, so a move never makes a node a
     /// member while damage that it never read sits in its store.
     fn whole(&self) -> bool {
+        // A node that left or joined since its last scrub starts a new
+        // pass at its next beat: until then its count is a member's.
         self.passes == 0
+            && self.spare != self.core.is_acceptor()
             && self.core.acceptor().faulty().is_empty()
             && self.core.replica().fold_hole().is_none()
     }
