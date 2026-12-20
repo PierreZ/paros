@@ -509,10 +509,11 @@ impl<'a, N: Network> Controller<'a, N> {
 
     /// The machines ([`Network::host`]) of the members of every
     /// configuration in force that a fresh node may report: the
-    /// configuration of each fresh leader and its prior configurations, and
-    /// the configuration of each fresh node whose ballot is above the
-    /// ballot of the highest fresh leader, or equal to it and bound no
-    /// lower than the leader's configuration. A journal keeps one copy on each machine: a
+    /// configuration of each fresh node whose ballot is above the ballot
+    /// of the highest fresh leader, or equal to it and bound no lower than
+    /// the leader's configuration, and the prior configurations of such a
+    /// node when it leads (the highest leader itself). A journal keeps one
+    /// copy on each machine: a
     /// spare on the machine of a member would be a second copy that one
     /// fault of that machine takes with the first, so the journal could
     /// lose more copies than its configuration survives.
@@ -520,7 +521,10 @@ impl<'a, N: Network> Controller<'a, N> {
     /// A node whose ballot is below the ballot of a fresh leader reports a
     /// configuration that no campaign of that ballot can put in force: the
     /// leader won its Phase 1 at a higher ballot. So that belief takes no
-    /// machine. A node that left believes the configuration it left until
+    /// machine, and neither does a deposed leader's configuration or prior
+    /// configuration: each was registered below the highest leader's
+    /// ballot, so it is a prior configuration of that leader while it is in
+    /// force. A node that left believes the configuration it left until
     /// it hears a newer one, and names itself in it; without this rule it
     /// would never be a spare again. A node that campaigns again does so at
     /// a ballot above the leader, and its belief counts again.
@@ -544,12 +548,10 @@ impl<'a, N: Network> Controller<'a, N> {
             .map(|node| (node.ballot, node.since))
             .max();
         fresh()
+            .filter(|node| led.is_none_or(|led| (node.ballot, node.since) >= led))
             .flat_map(|node| {
                 let prior = node.leading.iter().flat_map(|leading| leading.prior.iter());
-                let believed = led
-                    .is_none_or(|led| (node.ballot, node.since) >= led)
-                    .then_some(&node.acceptors);
-                believed.into_iter().chain(prior)
+                std::iter::once(&node.acceptors).chain(prior)
             })
             .flat_map(|config| config.members().iter())
             .filter_map(|id| self.config.nodes.get(id))
@@ -1172,6 +1174,29 @@ mod tests {
         left.since = left.ballot;
         take(&mut controller, node_packet(left));
         assert_eq!(controller.spare_nodes(), [NodeId(5)]);
+    }
+
+    #[test]
+    fn a_deposed_leader_names_no_spare() {
+        let config = journal();
+        let mut controller = controller(&config);
+        // Node 1 led at round 1 and moved from [1, 2, 4] to [1, 2, 3]: its
+        // feedback still reports [1, 2, 4] as a prior configuration.
+        let mut deposed = leader(&config, 1, [1, 2, 3]);
+        if let Some(leading) = &mut deposed.leading {
+            leading.prior = vec![majority([1, 2, 4])];
+        }
+        take(&mut controller, node_packet(deposed));
+        assert_eq!(controller.spare_nodes(), [NodeId(5)]);
+        // Node 2 leads at round 2 on [1, 2, 3], with the floor past [1, 2, 4].
+        let mut led = leader(&config, 2, [1, 2, 3]);
+        led.ballot = Ballot {
+            round: 2,
+            ..led.ballot
+        };
+        led.since = led.ballot;
+        take(&mut controller, node_packet(led));
+        assert_eq!(controller.spare_nodes(), [NodeId(4), NodeId(5)]);
     }
 
     #[test]

@@ -85,9 +85,10 @@ data; both do nothing outside a simulation. With the `assertions` feature
   fence passes it (the next `members()` read of the handle that finds a
   later configuration in force, a leader bound to a later configuration
   in the controller's view), also a booking of an earlier run at the same
-  address, or once the node of the fence leads at a later ballot of its own
-  (`Bookings::end_passed_by_owner`): only a leader bound to the fence, that
-  node at that ballot, starts the move. A caller books only a call fenced by the latest fence it read,
+  address, or once the node of the fence leads at a later ballot of its
+  own (`Bookings::end_passed_by_owner`): only a leader bound to the
+  fence, that node at that ballot, starts the move. The `Ledger` orders
+  the calls of the caller and of the node on a booking shard. A caller books only a call fenced by the latest fence it read,
   and the controller sends no call fenced below a fence it read. Each matchmaker set has a shard of its own,
   under its generation, which keeps a quorum of the set. The owner of the
   matchmaker set (a journal controller) declares it once its decree chose

@@ -184,7 +184,10 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23 and L28 ar
     caller that ends with no answer (`Unknown`, or a dropped call) at the fence in force,
     stays declared until a later fence, which a steady journal never brings: the engine keeps
     a majority of its hosts: no fact of the run tells when no copy of the call can start the
-    move any more (#1853). A deposed leader
+    move any more (#1853). The node of the fence ends every booking fenced at an earlier
+    ballot of its own once it leads at a later one (`Bookings::end_passed_by_owner`): only
+    that node at that ballot starts the move. A booking whose fence node never leads again
+    stays. A deposed leader
     still bound to the old fence can take a late copy of the call after the booking ended, or
     the first copy of a handle's call fenced below the latest fence that it read (no booking); it
     declares the target in the shard of its registration before it registers it, but a host

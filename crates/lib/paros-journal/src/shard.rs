@@ -555,8 +555,10 @@ impl Ledger {
     /// Returns each booking fenced below `ballot` at the node of `ballot`,
     /// to end. Only a leader bound to the fence starts a booked move, and
     /// a leader is bound to its own ballot: the node of the fence. That
-    /// node holds `ballot` durably, so it never leads at the fence again,
-    /// and no copy of the call starts the move anywhere.
+    /// node promised the round of the fence durably at its campaign, and
+    /// each later leadership of it is above it: once it leads at `ballot`,
+    /// it never leads at the fence again, and no copy of the call starts
+    /// the move anywhere.
     pub(crate) fn passed_by_owner(&mut self, ballot: Ballot) -> Vec<Booked> {
         let passed: Vec<Booked> = self
             .booked
@@ -1661,6 +1663,8 @@ mod tests {
         // lead at the fence, deposed, and take a call in transit.
         assert_eq!(ledger.passed_by_owner(ballot(3, 3)), Vec::new());
         assert_eq!(ledger.passed_by_owner(fence), Vec::new());
+        // A booking at a later round of node 1 stands.
+        ledger.book(&handle, ballot(3, 1), &[NodeId(1), NodeId(3)], &[]);
         // Node 1 holds a later step of its ballot: it never leads at the
         // fence again, so no call fenced there starts a move.
         assert_eq!(
@@ -1671,6 +1675,7 @@ mod tests {
             ]
         );
         assert!(ledger.end(&other, ballot(2, 2), &[NodeId(2), NodeId(3)]));
+        assert!(ledger.end(&handle, ballot(3, 1), &[NodeId(1), NodeId(3)]));
     }
 
     fn names(hosts: &[&str]) -> Vec<String> {
