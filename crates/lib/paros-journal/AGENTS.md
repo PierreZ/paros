@@ -204,7 +204,10 @@ data; both do nothing outside a simulation. With the `assertions` feature
   operator, which the four calls never get, become `Unexpected`).
 - `src/race.rs` → `first` (the first of two futures) and `Mailbox` (one
   answer for one waiting call), std only.
-- `examples/journal.rs` → the one example, run by the `checks` job: the
+- `examples/many_writers.rs` → a journal of many writers: two handles
+  append at once, and a ticket waited on two times lands once. Run by the
+  `checks` job.
+- `examples/journal.rs` → the main example, run by the `checks` job: the
   story, each call with what it asserts. `examples/common/` holds the rest:
   the four traits in memory (`disks.rs`, `wire.rs`, `clock.rs`), a small
   executor (`executor.rs`, the crate has no runtime) and `machines.rs`,

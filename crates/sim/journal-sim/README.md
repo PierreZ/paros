@@ -298,6 +298,7 @@ every node, and only majorities).
 | mark | `journal-sim: the operator names no lost node` | the operator gives up a move that would name a lost node |
 | mark | `journal-sim: a wipe is seen during a move` | the fault engine wipes a node while the journal declares a move |
 | mark | `journal-sim: a call is sent again` | a client sends a call again |
+| mark | `journal-sim: a many-writer write waits on its ticket again` | a many-writer write sent again after Unknown under its ticket lands once |
 | mark | `journal-sim: every writer of the quiet tail is answered` | many writers write at once after the faults stop, and each one sees its writes acknowledged |
 | mark | `journal-sim: the journal healed after a wipe` | the controller heals a wiped member onto a spare |
 | mark | `journal-sim: no spare is left after a wipe` | a wiped seed uses its last spare, and the journal still serves |
