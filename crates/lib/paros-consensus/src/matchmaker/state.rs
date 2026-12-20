@@ -133,12 +133,12 @@ pub struct JournalScalars {
     /// retained registration at or above the floor named it. A completed
     /// retirement (every matchmaker of one generation holds the node) is
     /// final: a removed node id is never booked again
-    /// (`specs/tla/retire-fence`, `Rebook = FALSE`). One matchmaker's
+    /// (`301b57d:specs/tla/retire-fence`, `Rebook = FALSE`). One matchmaker's
     /// record is final only in its generation. Written before the
     /// answer leaves, carried into every successor generation when every
     /// member of the frozen quorum holds it (a completed retirement always
     /// is; the record of a check that did not complete stays behind,
-    /// `specs/tla/handover-scalars/`). Every
+    /// `301b57d:specs/tla/handover-scalars/`). Every
     /// registration naming a retired node is refused
     /// ([`MatchRefusal::Retired`](super::MatchRefusal::Retired)): a node
     /// retires only once every matchmaker of the set holds it here, so no

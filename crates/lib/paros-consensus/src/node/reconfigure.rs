@@ -35,8 +35,8 @@
 //! only, so a row of `C_old` that never heard of the step would serve a
 //! stale read. The leader sends `Prepare` of the step to each other
 //! configuration of `H`, and it **holds every decision** at the step until a
-//! Phase-1 quorum of each promised (`ReadHold` of `specs/tla/zero-stall/`;
-//! `Cover` and `Hold` of `specs/tla/node/`). The GC of `H` and a second move
+//! Phase-1 quorum of each promised (`ReadHold` of `301b57d:specs/tla/zero-stall/`;
+//! `Cover` and `Hold` of `301b57d:specs/tla/node/`). The GC of `H` and a second move
 //! wait for the fence too. A move whose matchmaking or fence stays open for
 //! an election timeout ends the leadership (`tick_move`), and a later
 //! campaign runs the full Phase 1.
@@ -251,7 +251,7 @@ impl ColocatedNode {
         // The leader simply advances to a fresh ballot (MMP §4.3), settled or
         // not: an open recovery or repair probe dies with the old ballot, and
         // the new ballot's Phase 1 over H_b' reports the same slots again
-        // (`specs/tla/reconfig-guards/`, `no_settled`). Safety never rests on
+        // (`301b57d:specs/tla/reconfig-guards/`, `no_settled`). Safety never rests on
         // a refusal here: `node/` checks `Agreement` with campaigns at any
         // time.
         if self.next_campaign_round().is_none() {

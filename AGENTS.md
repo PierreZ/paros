@@ -61,9 +61,7 @@ If you think that a case needs an exception, stop and ask Pierre. Do not add the
 - **A job runs only when it can find something.** CI shares 40 jobs with moonpool. A path
   filter may skip a job only when it provably runs the job for every change of its inputs
   (`scripts/ci-plan.py`); the comment of the job names those inputs. Small checks of one
-  kind are steps of the `checks` job. A new folder of `specs/tla/` gets its line in
-  `scripts/tla-minutes.txt`, and a change that slows a folder measures its line again. A new
-  crate gets its row in `scripts/layers.sh`.
+  kind are steps of the `checks` job. A new crate gets its row in `scripts/layers.sh`.
 - **release-plz writes every changelog.** Never edit a `CHANGELOG.md`. Only Pierre merges a
   release PR (`release-plz.toml`). A new public crate gets the crates.io metadata, a
   `version` on its workspace dependency line and a `[[package]]` entry in the `paros` group of
@@ -80,13 +78,13 @@ Use the Nix dev shell for every tool (`nix develop --command ...`); never the pr
 - `cargo fmt --all -- --check`
 - `cargo clippy --all-targets -- -D warnings` (pedantic is on for the workspace; never
   `#[allow]`; a wrong lint on one item gets `#[expect(clippy::<lint>, reason = "..")]`)
-- `nix develop .#tla --command scripts/check-tla.sh` (TLC on `specs/tla/`)
+- `scripts/specular.sh` (Specular, on demand: `docs/specular.md`)
 
-CI runs more (examples, doc tests, wasm, layers, coverage gate, trace checks, mutants of the
-changed lines, journal campaigns): read `.github/workflows/rust.yml`, `tla.yml` and
-`scripts/ci-plan.py`. A PR that changes only Markdown, `docs/`, `specs/` or `website/site/`
-starts no job of `rust.yml` (its `paths-ignore`); the site and TLA workflows run when their
-paths match. Other browser-side files run only the `wasm` job of `rust.yml`.
+CI runs more (examples, doc tests, wasm, layers, coverage gate, the Specular trace harness,
+mutants of the changed lines, journal campaigns): read `.github/workflows/rust.yml` and
+`scripts/ci-plan.py`. A PR that changes only Markdown, `docs/` or `website/site/` starts no
+job of `rust.yml` (its `paths-ignore`); the site workflow runs when its paths match. Other
+browser-side files run only the `wasm` job of `rust.yml`.
 
 A Markdown file names only paths that exist: `scripts/check-doc-paths.py` (the `docs`
 workflow, on every PR) fails on a dead path. Point to a removed file with a link to the commit
@@ -98,10 +96,12 @@ Each line points to the file that owns the detail.
 
 - **Follow the papers.** paros builds a protocol as its paper and reference implementation
   give it, and uses the paper's names (proxy leader, acceptor grid, matchmaker, batcher).
-  A change to a protocol needs a TLA+ model in `specs/tla/` first: a check that passes with
-  the rule and a control that fails without it. When unsure about safety, write the check;
-  do not argue it in prose (`specs/tla/README.md`). A rule that Compartmentalized Paxos does
-  not give gets its entry in `docs/design/paper-departures.md`, in the PR that adds it.
+  A change to a protocol needs a Specular verdict before it merges: the model of an
+  on-demand run (`scripts/specular.sh`) has a check that passes with the rule and a control
+  that fails without it, and no reproduced counterexample. When unsure about safety, ask
+  Specular a guidance question; do not argue it in prose (`docs/specular.md`). A rule that
+  Compartmentalized Paxos does not give gets its entry in `docs/design/paper-departures.md`,
+  in the PR that adds it.
 - **Sans-IO core.** `paros-consensus` is a pure state machine: no I/O, clock, RNG, buggify or
   runtime. Persist before send. Hard `assert!` only, never on what a correct peer or client
   can send. Probes only observe (`crates/lib/paros-consensus/AGENTS.md`).
@@ -128,11 +128,14 @@ Each crate's `AGENTS.md` is its map.
 - `crates/lib/paros-journal-port`: the four journal calls as one trait, and `MemJournal`.
 - `crates/lib/paros-replicated-state-machine`: a state kept on a journal (parked).
 - `crates/lib/paros`: the facade, one module per layer.
-- `crates/sim/consensus-sim`: random walks, trace checks and the coverage gate of the core.
+- `crates/sim/consensus-sim`: random walks, the Specular trace harness and the coverage gate
+  of the core.
 - `crates/sim/journal-sim`: the journal under moonpool-sim, with its judges.
 - `crates/support/paros-wasm`: the website's wasm engine.
 - `crates/support/paros-authz-biscuit`: Biscuit tokens, standalone.
-- `specs/tla/`: the TLA+ models and proofs (`specs/tla/README.md`).
+- `docs/specular.md`: how Specular checks the protocol rules, and the guidance of a run. The
+  hand TLA+ models before Specular are at commit `301b57d`; a name
+  `301b57d:specs/tla/<folder>/` cites one.
 - `docs/`: design, knowledge base, analysis and references (`docs/README.md`).
 - `website/site/`: the website (`website/site/AGENTS.md`).
 - `REVIEW.md`: what a reviewer checks. `.claude/skills/` and `.claude/agents/`: helpers.

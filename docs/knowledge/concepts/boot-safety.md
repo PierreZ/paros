@@ -147,7 +147,7 @@ sequenceDiagram
   (`paros-consensus/src/matchmaker/state.rs`, `resolved_phase`; probe "matchmaker: a bootstrap
   member whose store lost its contents boots inactive"). The handover flavor of the walks wipes
   one bootstrap matchmaker's disk ("cluster: a wiped bootstrap matchmaker booted inactive"), and
-  `specs/tla/handover/` checks the rule (control `wipe_active`).
+  [`specs/tla/handover/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/handover/) checks the rule (control `wipe_active`).
 - The node's format marker and the amnesia refusal below were in `paros-storage` and
   `paros-roles`; they are not built again yet.
 

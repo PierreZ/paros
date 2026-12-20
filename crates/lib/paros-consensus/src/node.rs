@@ -112,7 +112,7 @@ pub enum NodeRole {
 /// `Unknown`, and it may answer `Unknown` at any time. It never answers
 /// `NotLeader` for a command that holds a slot: a resend of that command can land
 /// two times. A single writer resolves an `Unknown` with a resend at the same
-/// `expected_seq`. TLC checks the rule in `specs/tla/compartments/`
+/// `expected_seq`. TLC checks the rule in `301b57d:specs/tla/compartments/`
 /// (`AckedChosen`, controls `held_slot` and `held_notleader`).
 ///
 /// ```
@@ -738,7 +738,7 @@ impl ColocatedNode {
     /// on the next boot, so a restart folds the retained log from the same
     /// state a node that never restarted holds.
     ///
-    /// The clamp is `FloorChosen` of `specs/tla/truncation/`: a node that
+    /// The clamp is `FloorChosen` of `301b57d:specs/tla/truncation/`: a node that
     /// compacts past its chosen prefix drops a slot that is not chosen.
     ///
     /// # Panics

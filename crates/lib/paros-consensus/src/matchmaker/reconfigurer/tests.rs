@@ -847,7 +847,7 @@ fn ask_retire(mm: &mut Matchmaker, node: u64, watermark: Ballot, g: u64) -> bool
 
 /// #1002 (retire fence gaps): a completed retirement crosses a handover,
 /// and the record of a check that did not complete stays behind
-/// (`specs/tla/handover-scalars/`, `named`). The reconstruction (the close
+/// (`301b57d:specs/tla/handover-scalars/`, `named`). The reconstruction (the close
 /// of the freeze) keeps the retired nodes that every frozen member holds,
 /// and every member of the successor holds exactly those once it activates,
 /// the spare included, across a restart too. So a registration that names
@@ -971,7 +971,7 @@ fn raw(
 /// never sends a second value at a ballot of the earlier run, with nothing
 /// on disk (#1766 (matchmaker failure: one owner), rule 4). The schedule is
 /// the one of #1229 (a stale `Stopped` reply reuses a decree ballot) and of
-/// the control `stale` of `specs/tla/decree-restart/`: with one id for
+/// the control `stale` of `301b57d:specs/tla/decree-restart/`: with one id for
 /// every run and no round on disk, the code sent `{0,2,4}` at `(1,7)`,
 /// which matchmaker 1 had voted `{0,1,3}` at.
 #[test]
@@ -1295,7 +1295,7 @@ fn a_re_send_that_drops_a_request_breaks_its_postcondition() {
 /// left the old set frozen with a successor that no member serves, and that
 /// the frozen members name in their `Stopped` answers. A later
 /// owner, whatever target it brings, finishes that successor
-/// (`specs/tla/handover/`, `Start`: after the decree chose, an owner starts
+/// (`301b57d:specs/tla/handover/`, `Start`: after the decree chose, an owner starts
 /// only on the chosen set): it bootstraps the chosen members again, the
 /// decree adopts the chosen value, and the members activate.
 #[test]

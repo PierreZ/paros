@@ -47,7 +47,7 @@ below that floor `f + 1` learners hold every slot, and the acceptor refuses a `P
 
 Any future Phase-1 quorum of `C_b` meets that set, and a member of it informs the candidate.
 The rule lives in `ColocatedNode::gc_covered`; the derivation is the module doc of
-`node/gc.rs`; `specs/tla/node/` checks it (`Gc = "floor"`, the controls `mm_gc_learned` and
+`node/gc.rs`; [`specs/tla/node/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/node/) checks it (`Gc = "floor"`, the controls `mm_gc_learned` and
 `mm_gc_early`).
 
 Two more preconditions keep the "Region 2 is decided" half honest: GC waits while any
@@ -252,7 +252,7 @@ one. The handover model checker found this on seed 103.
 The rule: each run of the reconfigurer draws a new run id, and its decree ballots carry it
 (`MatchmakerReconfigurer::new(node, run)`), with nothing on disk (#1766 (matchmaker failure: one
 owner), rule 4, 2026-12-13). It replaced the durable decree round that Pierre chose on
-2026-11-19 for #1229 (a stale `Stopped` reply reuses a decree ballot); `specs/tla/decree-restart/`
+2026-11-19 for #1229 (a stale `Stopped` reply reuses a decree ballot); [`specs/tla/decree-restart/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/decree-restart/)
 checks both, and `durable` is now a long check.
 
 The rule before it was a floor: every `Stopped` reply carries the matchmaker's decree promise,
@@ -262,7 +262,7 @@ quorum. That holds only when each reply of the stop quorum was written after the
 incarnation died. A `Stopped` carries no incarnation, so a reply sent to the earlier incarnation
 (a duplicate, or a late one) can complete the stop quorum of the later one with a floor below a
 round the earlier one used. TLC finds two values at one round in seconds
-(`specs/tla/decree-restart/`, `stale`), and the unit test
+([`specs/tla/decree-restart/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/decree-restart/), `stale`), and the unit test
 `a_stale_stopped_reply_does_not_reuse_a_decree_ballot` replays that schedule. The decree still
 opens above the floor: it skips rounds the matchmakers would refuse, and it is no longer what
 keeps a ballot to one value. Retries within one incarnation keep the counter; a Nack still

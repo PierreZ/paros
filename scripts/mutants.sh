@@ -7,9 +7,7 @@
 # `--shard 3/8 --sharding round-robin`, `--in-diff pr.diff` or `-f <file>`.
 #
 # Each mutant runs against the fast tests: the tests of paros-consensus and
-# consensus-sim, without the coverage gate and the TLC
-# trace checks (`.cargo/mutants.toml`). There is no second pass against the
-# trace checks (Pierre, 2026-12-10: too costly for what it caught).
+# consensus-sim, without the coverage gate (`.cargo/mutants.toml`).
 #
 # `mutants.out/` holds the outcomes. A survivor is a mutant that the tests
 # missed: the script lists them in `survivors.txt`. The exit status is 0 when

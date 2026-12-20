@@ -3,8 +3,7 @@
 # A mutant is one small edit of the core (an operator, a return value, a
 # deleted call). The judge is every test that runs the core: the unit tests and
 # model checkers of paros-consensus, and the simulation of consensus-sim (the
-# walks of every flavor with their oracles and the oracle controls). The TLC
-# trace checks are not part of the judge (Pierre, 2026-12-10: too costly). A
+# walks of every flavor with their oracles and the oracle controls). A
 # mutant that every test passes is a survivor: a change of behaviour that no
 # test sees.
 #
@@ -24,17 +23,15 @@
 exclude_re = []
 
 # The judge: cargo-mutants builds the mutated package, then runs the tests of
-# both packages except two binaries of consensus-sim. The coverage gate
-# (`tests/coverage.rs`) judges that the walks reach every probe, not what the
-# core does once there, and it is a 20-minute run. The trace checks
-# (`tests/traces.rs`) run TLC: about 13 minutes for the suite, about 17 minutes
-# for each mutant. A mutant takes about 10 s of tests when it survives.
+# both packages except the coverage gate of consensus-sim
+# (`tests/coverage.rs`): it judges that the walks reach every probe, not what
+# the core does once there, and it is a 20-minute run. A mutant takes about 10 s of tests when it survives.
 test_package = ["paros-consensus", "consensus-sim"]
 test_tool = "nextest"
 # The workspace builds paros-consensus with `serde` on (paros-wasm asks for
 # it), so the serde code is mutated too: its tests must run.
 features = ["paros-consensus/serde"]
-additional_cargo_test_args = ["-E", "not binary(coverage) and not binary(traces)"]
+additional_cargo_test_args = ["-E", "not binary(coverage)"]
 
 # The `mutants` profile of the workspace `Cargo.toml`: release code with an
 # incremental build, so a mutant builds in seconds and the walks run fast.

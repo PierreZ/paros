@@ -1,6 +1,6 @@
 //! The replicas' **watermark reports** and the **floor point** a leader
 //! computes from them (Compartmentalized Paxos §3.3, frankenpaxos's
-//! `ChosenWatermark`; `specs/tla/replica-watermark/`, `FloorPoint`).
+//! `ChosenWatermark`; `301b57d:specs/tla/replica-watermark/`, `FloorPoint`).
 //!
 //! A replica reports its watermark: every slot below it is learned, readable
 //! and on disk ([`crate::contract::write::WriteOp::Report`] lands before the

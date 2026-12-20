@@ -5,8 +5,9 @@ Every tool comes from the Nix flake. Run each command in the dev shell
 `rustup`, `cargo` or `rustc`, and never `apt-get`, `pip install`, `npm -g` or `brew`. A
 missing tool goes into `flake.nix`; for a one-off, use `nix shell nixpkgs#<tool> -c ...`.
 
-The flake has four shells: the default (Rust), `.#tla` (TLC), `.#proofs` (TLAPS, Z3, LS4)
-and `.#site` (Node for the website).
+The flake has three shells: the default (Rust), `.#site` (Node and Playwright for the
+website) and `.#specular` (Specular, with its JDK and Maven). `nix run .#specular` runs
+Specular on demand (`docs/specular.md`).
 
 ## Claude Code on the web
 

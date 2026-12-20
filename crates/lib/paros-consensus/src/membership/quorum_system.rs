@@ -491,7 +491,7 @@ impl QuorumSystem {
     ///
     /// On a grid a quorum read asks one row, and two rows never meet. A Phase 1 that one row alone completes leaves the other rows
     /// unaware of the new ballot, so a reader of such a row misses what a
-    /// column of the new configuration chooses (`specs/tla/reads/`, check
+    /// column of the new configuration chooses (`301b57d:specs/tla/reads/`, check
     /// `grid_full`). With one promise in each row, each row holds an acceptor
     /// whose `PreReadAck` names the new ballot and ends the read (check
     /// `grid_full_seal_others`). A majority reads over the whole membership,

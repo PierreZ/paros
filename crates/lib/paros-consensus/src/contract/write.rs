@@ -123,7 +123,7 @@ pub enum WriteOp {
     /// and faulty entry below it. Monotonically non-decreasing. Emitted by
     /// the log's acceptor ([`crate::acceptor::Acceptor`]) only; the slot
     /// comes from a replica's fold (Compartmentalized Paxos §3.3,
-    /// `specs/tla/replica-watermark/`).
+    /// `301b57d:specs/tla/replica-watermark/`).
     AcceptorFloor(Slot),
     /// Advance the durable chosen index (commit index) to `slot`.
     SetChosenIndex(Slot),
@@ -134,7 +134,7 @@ pub enum WriteOp {
     /// A marker with no state of its own: a store applies nothing for it,
     /// and only fsyncs the batch ([`MustSync::Sync`]), so a crash never
     /// loses a slot that a leader's floor point counts
-    /// (`specs/tla/replica-watermark/`, the control `report_before`).
+    /// (`301b57d:specs/tla/replica-watermark/`, the control `report_before`).
     Report(Slot),
     /// Truncate the learned log below `first`, discarding the compacted
     /// prefix, and record `first` as the durable floor of the learned log. Decided by the log (a
@@ -212,7 +212,7 @@ pub enum WriteOp {
 }
 
 /// What binds a configuration that a node campaigns with (Pierre,
-/// 2026-12-15, `specs/tla/owner-config/`, `Stale = "refuse"`).
+/// 2026-12-15, `301b57d:specs/tla/owner-config/`, `Stale = "refuse"`).
 ///
 /// A node campaigns with the configuration it stores (MMP §4.2). A
 /// configuration it heard from a leader is bound to the ballot of that
@@ -259,7 +259,7 @@ impl StoredConfig {
 /// whether every matchmaker of the set agreed it may retire. A check is
 /// final: each matchmaker that agreed refuses every later registration that
 /// names the node, and a removed node id is never booked again
-/// (`specs/tla/retire-fence`, `Rebook = FALSE`). A boot that reads a checked
+/// (`301b57d:specs/tla/retire-fence`, `Rebook = FALSE`). A boot that reads a checked
 /// mark stays checked.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]

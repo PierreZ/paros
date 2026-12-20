@@ -1,6 +1,6 @@
 //! The replicas' watermark reports, the leader's floor point and the
 //! acceptor floor it raises (`node/watermark.rs`,
-//! `specs/tla/replica-watermark/`).
+//! `301b57d:specs/tla/replica-watermark/`).
 
 use super::*;
 use crate::contract::write::MustSync;

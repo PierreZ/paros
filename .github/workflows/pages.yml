@@ -20,15 +20,16 @@ on:
       # src/lib/source.mjs reads these at build time: the examples of every
       # library crate, the table of goals, the oracles and the flavors of
       # consensus-sim, the crates and their descriptions, the layers of the
-      # core, and the model folders that /consensus/proof/ names.
+      # core.
       - "crates/lib/*/examples/**"
       - "crates/*/*/Cargo.toml"
       - "docs/design/goals.md"
       - "crates/sim/consensus-sim/src/oracle/**"
       - "crates/sim/consensus-sim/src/cluster/flavor.rs"
+      # scripts/check-lists.mjs reads the trace views (Spec::name).
+      - "crates/sim/consensus-sim/src/cluster/trace.rs"
       - "scripts/layers.sh"
       - "scripts/check-core-layers.sh"
-      - "specs/tla/**"
       - "Cargo.toml"
       - "Cargo.lock"
       - "rust-toolchain.toml"

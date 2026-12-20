@@ -1,1 +1,0 @@
-../handover-heal/HandoverHeal.tla

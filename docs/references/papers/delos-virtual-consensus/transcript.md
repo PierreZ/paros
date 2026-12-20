@@ -217,7 +217,7 @@ for design A of #1213, with these points:
 - **Readers refetch on "sealed".** The same path applies to paros readers with a cached segment
   view (check 5 of #1213).
 - **The MetaStore is a chain of single-decree Paxos instances**, each naming the next
-  membership. This is close to the paros matchmaker set handover (`specs/tla/handover/`, #1097),
+  membership. This is close to the paros matchmaker set handover ([`specs/tla/handover/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/handover/), #1097),
   which uses a one-slot `Decree` per generation.
 
 Correction to earlier notes: the design doc and #1213 said the MetaStore is "a versioned

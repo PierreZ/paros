@@ -71,7 +71,7 @@
 //!   members that serve the new set know which set the decree chose, and
 //!   the owner keeps nothing on disk: an owner that stops before any
 //!   member serves leaves the next owner only the old set to learn the
-//!   choice from (`specs/tla/handover-heal/`, the durable knower). A move
+//!   choice from (`301b57d:specs/tla/handover-heal/`, the durable knower). A move
 //!   keeps the larger quorum of the two sets. Once every member of the
 //!   set in force serves it, every controller declares the whole set and
 //!   ends the bookings and the shards of the sets below it: when a decree
@@ -95,7 +95,7 @@
 //!   target may lose its store before it takes the bootstrap, and a
 //!   holder past a quorum of holders may lose it too (#1841 (a later
 //!   owner cannot bootstrap a chosen set again), `Keep = "booking"` of
-//!   `specs/tla/handover-rebuild/`). Once every member of a
+//!   `301b57d:specs/tla/handover-rebuild/`). Once every member of a
 //!   later set serves it, every controller ends the bookings of the
 //!   generations below, and ends them again for each replaced generation
 //!   that a matchmaker reported since: a controller that restarted with a
@@ -692,7 +692,7 @@ pub(crate) struct BookedTarget {
 /// members that took its bootstrap. The decree can choose a target while
 /// its owner is down, before any party declares the chosen set: its
 /// holders then keep its state until a later owner declares it
-/// (`specs/tla/handover-rebuild/`, `Keep = "booking"`; the control
+/// (`301b57d:specs/tla/handover-rebuild/`, `Keep = "booking"`; the control
 /// `knower_two` books a frozen quorum of the set before instead, which a
 /// member that never held that set breaks).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

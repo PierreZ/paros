@@ -608,7 +608,7 @@ impl Matchmaker {
 
     /// Whether `registration` is a belief bound below the GC floor whose
     /// configuration this matchmaker keeps no registration of (Pierre,
-    /// 2026-12-15, `specs/tla/owner-config/`, `Stale = "refuse"`, control
+    /// 2026-12-15, `301b57d:specs/tla/owner-config/`, `Stale = "refuse"`, control
     /// `stale_none`). Every registration this matchmaker keeps is at or
     /// above its floor, so a kept registration of the same configuration
     /// shows that the configuration is still in use above the floor.

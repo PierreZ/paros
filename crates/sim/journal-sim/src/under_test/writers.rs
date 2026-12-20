@@ -1,5 +1,5 @@
 //! The writer mode of a seed, and the planted breaks of the two writer
-//! rules of a many-writer journal (`specs/tla/many-writers/`).
+//! rules of a many-writer journal (`301b57d:specs/tla/many-writers/`).
 //!
 //! A many-writer journal does not deduplicate in its log: only the client
 //! table runs a request once. So its writers follow two rules, and the

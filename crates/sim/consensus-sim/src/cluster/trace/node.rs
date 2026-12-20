@@ -1,5 +1,5 @@
 //! The events of a cluster walk as a trace of the implementation model of
-//! `ColocatedNode`, `specs/tla/node/` (#1306 (trace specs extend the
+//! `ColocatedNode`, `301b57d:specs/tla/node/` (#1306 (trace specs extend the
 //! checked model)): the log, the rounds of the proxy leaders,
 //! matchmaking, the GC, the retirement, the floors and the faulty entries
 //! of CTRL, the read replica and the leaderless reads. Every trace spec of
@@ -52,7 +52,7 @@ fn layout(config: &[NodeId]) -> Value {
 }
 
 /// The events of one cluster walk of `flavor` as a trace of a spec of
-/// `specs/tla/node/`.
+/// `301b57d:specs/tla/node/`.
 pub(super) fn trace(flavor: &Flavor, events: &[ClusterEvent]) -> Trace {
     let ballots = ballots(events);
     let ranks = Ranks::new(ballots.iter().copied());

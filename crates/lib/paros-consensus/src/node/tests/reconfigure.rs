@@ -231,7 +231,7 @@ fn a_reconfiguration_refused_by_a_quorum_as_naming_a_retired_node_is_abandoned()
 
 /// A node whose own campaign a matchmaker refuses as naming this very node
 /// retired does not come back: a retirement is final, and a removed node id
-/// is never booked again (`specs/tla/retire-fence`, `Rebook = FALSE`). The
+/// is never booked again (`301b57d:specs/tla/retire-fence`, `Rebook = FALSE`). The
 /// refusal counts as no answer, and the node writes and asks nothing new.
 #[test]
 fn a_node_refused_as_retired_itself_asks_nothing_new() {
@@ -496,7 +496,7 @@ fn a_passed_promise_ends_a_move() {
 /// A leader whose fence Phase 1 is open is not settled, so a second
 /// reconfiguration does not move by the next step until the fence is
 /// covered (the chained bypass waits for the fence, `ChainRule` of
-/// `specs/tla/zero-stall/`).
+/// `301b57d:specs/tla/zero-stall/`).
 #[test]
 fn a_second_move_waits_for_the_fence_of_the_first() {
     let (mut nodes, mut mms) = deployed_cluster();

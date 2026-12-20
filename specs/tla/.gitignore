@@ -1,2 +1,0 @@
-# The trace files that TLC writes beside a spec when a check finds a violation.
-*_TTrace_*
