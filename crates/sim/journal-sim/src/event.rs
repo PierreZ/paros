@@ -94,10 +94,6 @@ pub struct NodeReport {
     pub since: Ballot,
     /// The nodes of that configuration.
     pub members: Vec<AcceptorId>,
-    /// Its disk holds the mark of a vote that counts. A node that a leader
-    /// named and that never voted is a spare again once it leaves, as a
-    /// fresh machine is (#1711, #1718 (a spare stays a spare)).
-    pub voted: bool,
     /// What only a leader reports: `Some` exactly when the node leads.
     pub leading: Option<LeadReport>,
 }
@@ -299,6 +295,12 @@ pub enum Event {
         /// The acceptor of the node.
         acceptor: AcceptorId,
     },
+    /// The operator asked a node that left to retire: it takes the machine
+    /// out of the journal, and asks again until the node retires.
+    Decommissioned {
+        /// The acceptor of the node.
+        acceptor: AcceptorId,
+    },
     /// The faults stopped and the workload makes its last reads. From here
     /// on, the judges also decide what was left open.
     Quiet,
@@ -425,6 +427,7 @@ impl Event {
             Event::Call { .. }
             | Event::Answer { .. }
             | Event::AppendBlock { .. }
+            | Event::Decommissioned { .. }
             | Event::Quiet
             | Event::Limits(_)
             | Event::Pool(_)

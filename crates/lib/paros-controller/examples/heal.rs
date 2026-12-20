@@ -76,7 +76,6 @@ fn node(id: u64, config: &AcceptorConfig) -> NodeFeedback {
         since: SINCE,
         pool: (1..=4).map(NodeId).collect(),
         retire_mark: RetireMark::default(),
-        voted: false,
         retirement_unchecked: None,
         matchmakers: Some(MatchmakerGeneration(0)),
         leading: None,

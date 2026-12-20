@@ -37,8 +37,6 @@ struct NodeMeta {
     won: Ballot,
     /// The retire mark.
     retire: RetireMark,
-    /// The vote mark.
-    voted: bool,
     /// The stored configuration.
     stored: Option<StoredConfig>,
 }
@@ -55,7 +53,6 @@ impl NodeMeta {
             fence: Ballot::zero(),
             won: Ballot::zero(),
             retire: RetireMark::default(),
-            voted: false,
             stored: None,
         }
     }
@@ -216,10 +213,6 @@ impl CoreStorage for NodeImage {
 
     fn retire_mark(&self) -> RetireMark {
         self.meta.retire
-    }
-
-    fn voted(&self) -> bool {
-        self.meta.voted
     }
 
     fn stored_config(&self) -> Option<StoredConfig> {
@@ -416,7 +409,6 @@ impl<P: LocalStorageProvider> Storage for NodeStore<P> {
                 WriteOp::RegistrationFence(ballot) => next.fence = *ballot,
                 WriteOp::Phase2Opened(ballot) => next.won = *ballot,
                 WriteOp::RetireMark(mark) => next.retire = *mark,
-                WriteOp::Voted => next.voted = true,
                 WriteOp::StoredConfig(stored) => next.stored = Some(stored.clone()),
             }
         }

@@ -310,31 +310,28 @@ Steps 1 to 6 of #1564 (journal controller, version 1) built version 1. Each item
     members, so a lost member always has a spare. An operator's handle books a handover in the
     same way before its call leaves, so a target larger than the set in force has its spares
     too.
-- **What a controller and a node remember (decided by Pierre on 2026-12-12, the exception
-  widened by #1718 (a spare stays a spare)).** A controller keeps in memory which nodes are
-  used, so that it never offers a node that left as a spare. A node is used when a leader named
-  it in a configuration in force (its own or a prior one), when it reports that it voted
-  (`NodeFeedback::voted`: a durable mark, `WriteOp::Voted`, that a node of a deployment with
-  matchmakers writes with its first vote that counts), or when a matchmaker reports it retired
-  (`MatchmakerFeedback::retired`). A follower's belief and a node's registration fence do not
-  count: a campaign that lost registers its target and leaves it in its candidate's belief, and a
-  spare that only that campaign named stays a spare. A node that a matchmaker holds retired is no
-  spare, whatever it remembers, because the matchmaker refuses each registration that names it,
-  so the controller never offers it and rule 6 finishes its retirement. A node that left and
-  never voted is a spare again, as a fresh machine is: a controller that restarts knows it as a
-  spare, journal-sim does not ask it to retire, and its quiet tail books such a node again, and
-  the move must end, so a spare that no configuration can take turns the run red. This narrows
-  "a removed node id is never booked again" (a retirement is final) to the nodes that voted or
-  that a matchmaker holds retired. Rule 6 may still retire a node that a controller knows as
-  used, since it hears the floor from the beats. `specs/tla/retire-fence/` checks the exception:
-  each campaign stays electable and no reconfiguration that opens names a node that a matchmaker
-  holds retired, for the rule of #1711 (`spare_again`) and for the wider rule with no fence or
-  belief leg (`specs/tla/retire-spare/`, `spare_unvoted_small`; the model has no votes);
-  `spare_unvoted_reach` shows that the
-  wider rule books a removed node whose fence is above 0, and the exception without the
-  matchmaker leg breaks it (`spare_again_no_tomb`). A node that the matchmakers
-  checked retires on its own once `may_retire` holds on the floor of its check: rule 6 orders no
-  more `Retire` after the check.
+- **What a controller and a node remember (decided by Pierre on 2026-12-12; widened by #1718
+  (a spare stays a spare) and by strict settle rule 5, Pierre's option B on 2026-12-20).** A node
+  that left is a spare again, whether it voted or not (departure M3): its store keeps its
+  promises and its votes. A controller offers each spare node of the journal that no
+  configuration in force names (its machine holds no member of a configuration that a fresh node
+  reports, or of a prior configuration that a fresh leader reports), that no matchmaker holds
+  retired or checked, whose store is not lost, and that no reconfiguration refused as retired
+  added. The one memory it keeps is the nodes that a matchmaker reported it holds retired
+  (`MatchmakerFeedback::retired`): such a node is no spare, whatever it remembers, because the
+  matchmaker refuses each registration that names it, so the controller never offers it and
+  rule 6 finishes its retirement. A follower's belief and a node's registration fence do not
+  count: a campaign that lost registers its target and leaves it in its candidate's belief. A
+  controller that restarts knows the same spares, since each fact comes from a feedback. Rule 6
+  never retires a spare that the controller offers, so it retires a node that left only when its
+  machine holds a member; an operator may retire a node that left (journal-sim does it as an edge
+  at the levels where no store is lost). `specs/tla/retire-spare/` checks the rule: each
+  campaign stays electable and no reconfiguration that opens names a node that a matchmaker holds
+  retired (`spare_unvoted_small`; the model has no votes, so it books any removed node that runs);
+  `spare_unvoted_reach` shows that the rule books a removed node whose fence is above 0, and the
+  rule without the matchmaker leg breaks it (`retire-fence/spare_again_no_tomb`). A node that the
+  matchmakers checked retires on its own once `may_retire` holds on the floor of its check: rule
+  6 orders no more `Retire` after the check.
 
 **Decided (2026-11-26, step 6, on Pierre's standing rule to take the recommendation on an open
 point): the core has no default `Policy`.** Open point 2 of #1564 (journal controller,

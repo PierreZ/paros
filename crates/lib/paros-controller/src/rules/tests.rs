@@ -68,7 +68,6 @@ fn follower(id: u64, config: &AcceptorConfig) -> NodeFeedback {
         since: SINCE,
         pool: ids(&[1, 2, 3, 4, 5, 6, 7]),
         retire_mark: RetireMark::default(),
-        voted: false,
         retirement_unchecked: None,
         // No belief: item M3 tells a node only in the tests that name one.
         matchmakers: None,

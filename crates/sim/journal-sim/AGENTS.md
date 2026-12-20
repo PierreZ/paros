@@ -55,10 +55,10 @@ journal plan: <https://claude.ai/artifact/MwHhXTvf22h5sRTFfnHhZS>, tab
   campaign counts the seeds that drew each one, so the test at the
   message level asks for every class in `CLASSES`. `OUTSIDE_THE_CONTRACT`
   lists the classes that the contract leaves to the caller (a uuid that
-  led before, a move that names a node that left, a retire of a node
-  outside the configuration or outside the pool): the workload never
-  draws them. The journal controller retires the nodes that left; the
-  operator only asks a retire of a member or of a retired node, as edges.
+  led before, a move that names a retired or lost node, a retire of a node
+  outside the pool): the workload never draws them. A node that left is a
+  spare again (departure M3); the operator retires one as an edge, only at
+  the levels where no store is lost.
 - `src/edges.rs`: the calls that a careful client never makes (the
   unset or a foreign leader, an empty write, a write past the end or at a
   taken position, a record above the byte limit, reads below the first or
@@ -109,8 +109,9 @@ journal plan: <https://claude.ai/artifact/MwHhXTvf22h5sRTFfnHhZS>, tab
   `STEADY_WINDOWS` windows of beats, and the leader's view names no next or
   older configuration (`System::stale_shards`).
   A member is silent at two windows of beats in a row, as the journal
-  controller counts it; one missed window heals. A node that left and
-  never voted is a spare again: the tail books it, and the move must end.
+  controller counts it; one missed window heals. A node that left is
+  a spare again, voted or not: the tail books each such node once, and the
+  move must end.
 - `src/level.rs`: the fault levels, from no fault family to every family
   (the `buggify!` points of the system under test fire at every level). No
   process is lost for good at any level. Near the limit (Pierre, 2026-12-12):

@@ -133,7 +133,6 @@ mod tests {
                     step: 0,
                 },
                 members: members.iter().copied().map(AcceptorId).collect(),
-                voted: true,
                 leading: Some(LeadReport::default()),
             },
         }

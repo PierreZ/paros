@@ -314,12 +314,6 @@ pub struct ColocatedNode {
     /// [`WriteOp::RetireMark`]): whether every matchmaker agreed this node
     /// may retire. Read back at boot; unchecked on plain Multi-Paxos.
     retire_mark: RetireMark,
-    /// The durable vote mark (#1718 (a spare stays a spare),
-    /// [`WriteOp::Voted`]): whether this node ever cast a vote that counts,
-    /// as an acceptor of a leader's round or as a leader that is a member of
-    /// its own configuration. Read back at boot; never set on plain
-    /// Multi-Paxos.
-    voted: bool,
     /// The **stored configuration** (#1777 (campaign with the stored
     /// configuration)): the last acceptor configuration this node received,
     /// from an owner order ([`ColocatedNode::order_configuration`]) or a

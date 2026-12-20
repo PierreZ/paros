@@ -193,9 +193,9 @@ A node that stopped at the release instead left every later campaign short of a 
 - One durable scalar per node (the registration fence) and one round trip to every matchmaker
   for each retirement (#1002 (retire fence gaps)). A node that a stale belief names stays up
   until a later leader raises the floor above that belief. A retirement waits while a
-  matchmaker of the set is down. A retirement is final: a removed node id is never booked
-  again, so a machine that comes back gets a new id (2026-12-08, bundle M; `specs/tla/retire-fence`,
-  `Rebook = FALSE`). One more durable scalar per node, the checked retire mark, records it.
+  matchmaker of the set is down. A retirement is final: a node that retired is never booked
+  again, so a machine that comes back gets a new id (`specs/tla/retire-fence`, `Rebook = FALSE`).
+  A node that left and did not retire is a spare again (departure M3). One more durable scalar per node, the checked retire mark, records it.
 
 - One round trip to the matchmakers per leadership, off the critical path.
 - [MMP §7.1]: old acceptors were collected within 5 ms, so the matchmakers returned one
@@ -241,7 +241,7 @@ A node that stopped at the release instead left every later campaign short of a 
 
 The departures from Matchmaker Paxos that this card touches are entries of
 [`paper-departures.md`](../../design/paper-departures.md): M1 (every matchmaker checks a removed
-acceptor), M2 (the records cross a handover as a meet), M3 (a node that never voted is a spare again) and M11 (a node replaces a
+acceptor), M2 (the records cross a handover as a meet), M3 (a node that left is a spare again) and M11 (a node replaces a
 configuration held dead for a retired node).
 
 ## 10. Pitfalls

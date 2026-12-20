@@ -5,12 +5,12 @@
 #             long       only `scripts/check-tla.sh --all` runs it
 # The model is `../retire-fence/Retire.tla` (symlinks): these checks have a
 # folder of their own so that each folder fits one CI job.
-# #1718 (a spare stays a spare): the journal controller offers a removed node
-# that never voted and that no matchmaker holds retired, whatever its fence
-# (a campaign that lost raises the fence of a spare it names). The model has
-# no votes, so `Spare = "unvoted"` checks the wider rule: each campaign stays
-# electable and no opened reconfiguration names a node that a matchmaker
-# holds retired. Three ballots: one removes the node, one is a campaign that
+# Departure M3 (a node that left is a spare again): the journal controller
+# offers a removed node that no matchmaker holds retired, whatever its fence
+# (a campaign that lost raises the fence of a spare it names) and whether it
+# voted or not. The model has no votes, and `Spare = "unvoted"` is that rule:
+# each campaign stays electable and no opened reconfiguration names a node
+# that a matchmaker holds retired. Three ballots: one removes the node, one is a campaign that
 # lost and fences it, one books it again. `spare_unvoted_reach` shows that
 # the rule books a removed node whose fence is above 0, and
 # `spare_rule_fenced` that the rule of #1711 never does. The control of the

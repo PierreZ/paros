@@ -43,19 +43,6 @@ impl ColocatedNode {
         );
     }
 
-    /// Write the durable vote mark with this node's first vote that counts
-    /// (#1718 (a spare stays a spare)). A journal controller reads the mark
-    /// to tell a node that a won configuration used from a spare that only a
-    /// campaign that lost named. Only a deployment with matchmakers writes
-    /// it; it rides the batch of the vote.
-    pub(super) fn mark_voted(&mut self) {
-        if !self.config.has_matchmakers() || self.voted {
-            return;
-        }
-        self.voted = true;
-        self.pending_writes.push(WriteOp::Voted);
-    }
-
     /// Whether `node` is in the addressable pool — the wire-hygiene boundary
     /// every handler draws around a sender: a misrouted or misconfigured id
     /// is never followed, counted, or replied to. Membership of a

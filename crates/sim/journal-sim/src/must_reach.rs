@@ -459,10 +459,6 @@ pub const MUST_REACH: &[Must] = &[
         "a move takes its spare from the node pool from its booking on, before its call leaves",
     ),
     mark(
-        "paros-journal: the node pool keeps a spare for a suspect",
-        "a member that a controller may replace gives up its copy of the node pool first",
-    ),
-    mark(
         "paros-journal: a moving leader declares its target",
         "a leader's move keeps its target a majority if the move times out",
     ),
@@ -605,16 +601,20 @@ pub const MUST_REACH: &[Must] = &[
         "the controller heals a wiped member onto a spare",
     ),
     mark(
-        "journal-sim: no fresh spare is left after a wipe",
+        "journal-sim: no spare is left after a wipe",
         "a wiped seed uses its last spare, and the journal still serves",
     ),
     mark(
-        "journal-sim: every node that left retired",
-        "every node that left retires",
+        "journal-sim: the operator retires a node that left",
+        "an operator takes a node that left out of the journal",
     ),
     mark(
-        "journal-sim: a node that left and never voted is booked again",
-        "a node that left and never voted is a spare again (#1711, #1718)",
+        "journal-sim: a node retired",
+        "a node that the operator retires stops for good",
+    ),
+    mark(
+        "journal-sim: a node that left is booked again",
+        "a node that left is a spare again, voted or not (departure M3)",
     ),
     mark(
         "paros-journal: a node refuses a blank storage",

@@ -255,7 +255,6 @@ impl ColocatedNode {
                     );
                 }
                 self.record_accepted(slot, ballot, command);
-                self.mark_voted();
                 // The `Accepted` reply's durability claim: the promise sits
                 // exactly at the accepted ballot, and the matching
                 // `AppendAccepted` write is in this same batch
