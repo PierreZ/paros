@@ -98,8 +98,8 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use moonpool_sim::{
-    RandomProvider, SimContext, SimulationError, SimulationResult, TimeProvider, Workload,
-    assert_sometimes, swarm_op_enabled,
+    RandomProvider, SIM_FAULT_EVENT_NAME, SimContext, SimulationError, SimulationResult,
+    TimeProvider, TraceQuery, Workload, assert_sometimes, swarm_op_enabled,
 };
 
 use crate::edges::{Edge, Edges};
@@ -1849,6 +1849,32 @@ fn settled_marks(ctx: &SimContext, system: &dyn System, events: &[Stamped], judg
     }
 }
 
+/// The processes that moonpool's faults took down and did not start again:
+/// a process is down from its shutdown or kill until its next restart. A
+/// process that moonpool retires never comes back, and nothing waits for it.
+fn down_processes(ctx: &SimContext) -> Vec<String> {
+    let mut down: BTreeMap<&str, bool> = BTreeMap::new();
+    let events = ctx.observability().snapshot(SIM_FAULT_EVENT_NAME);
+    for event in &events {
+        let (Some(kind), Some(ip)) = (event.str("kind"), event.str("ip")) else {
+            continue;
+        };
+        match kind {
+            "process_graceful_shutdown" | "process_force_kill" => {
+                down.insert(ip, true);
+            }
+            "process_restart" | "process_spawn" | "process_retire" => {
+                down.insert(ip, false);
+            }
+            _ => {}
+        }
+    }
+    down.into_iter()
+        .filter(|(_, down)| *down)
+        .map(|(ip, _)| ip.to_owned())
+        .collect()
+}
+
 /// Waits until the journal settled, with nobody watching, until `end`: the
 /// judge of the quiet tail ([`Settle`]) reads the event stream at each poll
 /// and says what is still open. The tail only waits; the judge decides.
@@ -1866,6 +1892,10 @@ fn settled_marks(ctx: &SimContext, system: &dyn System, events: &[Stamped], judg
 /// settles only by its retirement (the controller reads the retired nodes
 /// from the matchmakers and finishes it, rule 6). A node that the operator
 /// asked to retire is no spare: the tail asks it again until it retires.
+/// The tail waits until every process that moonpool took down is up again
+/// ([`down_processes`]): the faults stopped only then. A node that a wipe
+/// left blank answers that it is lost only once its process runs, and the
+/// journal controllers count it as gone only once they hear that.
 async fn settle(
     ctx: &SimContext,
     registry: &Registry,
@@ -1889,6 +1919,10 @@ async fn settle(
                     "a view beyond the configuration in force: {stale:?}"
                 ));
             }
+        }
+        let down = down_processes(ctx);
+        if !down.is_empty() {
+            open.push(format!("processes {down:?} are down"));
         }
         if open.is_empty() {
             proven.extend(
