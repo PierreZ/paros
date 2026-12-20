@@ -214,9 +214,3 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23 and L28 ar
   the catch-up of a node that is below the floor. Forgetting a client is a rule that the papers
   do not give (a late copy of a forgotten client's request would run again), so it needs a
   model first.
-- **L33. A write sent again after `Unknown` on a many-writer journal** (#1837 (many writers in
-  paros-journal and journal-sim)). A many-writer journal
-  (`JournalConfig::writer_mode`) does not deduplicate in its log: only the client table runs
-  a request once, and the handle's request ends at its call timeout. A caller that sends the
-  same records again after `CallError::Unknown` writes them two times when the first call
-  lands. The caller must accept that, or read the journal to find its records first.

@@ -72,11 +72,13 @@
 //! gives the write its position, and the nonce of each block names its
 //! writer and its write ([`judge::writers`]). A `SetLeader`, a call under a
 //! leader uuid and a write that names a position are the odd inputs there.
-//! A write that ends [`Answer::Unknown`] is never sent again: its first copy
-//! may still land, and the log does not deduplicate. In the quiet tail,
-//! after the write of the reader, three writers write at once, and each must
-//! see its writes acknowledged before the end of the tail, with a new write
-//! after each unknown one ([`writers_answered`]).
+//! The log does not deduplicate there: a write that ends [`Answer::Unknown`]
+//! is sent again only as the same request of the client table, under the
+//! ticket of the handle (`Handle::append_ticket` of paros-journal), and the
+//! judge of the writers holds that it lands once. In the quiet tail, after
+//! the write of the reader, three writers write at once, and each must see
+//! its writes acknowledged before the end of the tail, sending each unknown
+//! write again until it is answered ([`writers_answered`]).
 //!
 //! The clients run while the faults run ([`Workload::run`]). Then, in the
 //! quiet tail ([`Workload::check`]), the workload records [`Event::Quiet`],
@@ -919,10 +921,7 @@ impl Client<'_> {
                     (self.new_call(), op)
                 }
             };
-            // A many-writer write is never sent again: its first copy may
-            // still land, and the log does not deduplicate.
-            let write = matches!(op, Operation::Write { .. });
-            if self.send(call, &op, again).await == Answer::Unknown && !(self.many && write) {
+            if self.send(call, &op, again).await == Answer::Unknown {
                 unknown = Some((call, op));
             }
         }
@@ -968,9 +967,9 @@ impl Client<'_> {
 impl Client<'_> {
     /// The last write of the quiet tail: one write, under a leader that
     /// this client sets if it knows none, sent again until it is
-    /// acknowledged. With many writers, the write goes under the unset uuid
-    /// and is never sent again: after `Unknown` the next try is a new
-    /// write. A settled journal still takes writes.
+    /// acknowledged. With many writers, the write goes under the unset uuid,
+    /// and a write sent again is the same request of the client table. A
+    /// settled journal still takes writes.
     async fn write_once(&mut self, end: u64) -> SimulationResult<()> {
         // An ordinary write: the tail takes no edge.
         let plain = Edges {
@@ -1014,11 +1013,7 @@ impl Client<'_> {
             });
             match self.send(call, &op, again).await {
                 Answer::Unknown => {
-                    // A many-writer write is never sent again: the next try
-                    // is a new write.
-                    if !self.many {
-                        unknown = Some((call, op));
-                    }
+                    unknown = Some((call, op));
                     let _ = self.ctx.time().sleep(PAUSE).await;
                 }
                 Answer::Written { .. } | Answer::Duplicate { .. } => return Ok(()),
@@ -2165,11 +2160,11 @@ const TAIL_WRITES: u32 = 2;
 /// The writers of a many-writer journal in the quiet tail, once the journal
 /// settled and took a write: [`TAIL_WRITERS`] writers write at once, and
 /// each one must see [`TAIL_WRITES`] of its writes acknowledged before
-/// `end`. A write that ends [`Answer::Unknown`] is not sent again (the log
-/// does not deduplicate): the writer sends a new write, as
-/// [`Client::write_once`] does. The tail checks only that writes are
-/// acknowledged again once the faults stop; the judge of the writers holds
-/// the rule of one request in flight for each client
+/// `end`. A write that ends [`Answer::Unknown`] is sent again, as the same
+/// request of the client table, until it is answered, as
+/// [`Client::write_once`] does. The tail checks that writes are acknowledged
+/// again once the faults stop; the judge of the writers holds that each
+/// write lands once and the rule of one request in flight for each client
 /// ([`crate::judge::writers`]).
 async fn writers_answered(
     ctx: &SimContext,
@@ -2189,6 +2184,7 @@ async fn writers_answered(
         );
         writer.classify = false;
         let mut written = 0;
+        let mut unknown: Option<(CallId, Operation)> = None;
         while written < TAIL_WRITES {
             if now_ms(ctx) > end {
                 return Err(SimulationError::InvalidState(format!(
@@ -2198,16 +2194,20 @@ async fn writers_answered(
                     writer.id.0
                 )));
             }
-            let blocks = writer.blocks(0, Digest::EMPTY, 1, writer.limits.pad());
-            let op = Operation::Write {
-                leader: LeaderUuid(0),
-                seq: Seq(0),
-                blocks,
-            };
-            let call = writer.new_call();
-            match writer.send(call, &op, false).await {
+            let again = unknown.is_some();
+            let (call, op) = unknown.take().unwrap_or_else(|| {
+                let blocks = writer.blocks(0, Digest::EMPTY, 1, writer.limits.pad());
+                let op = Operation::Write {
+                    leader: LeaderUuid(0),
+                    seq: Seq(0),
+                    blocks,
+                };
+                (writer.new_call(), op)
+            });
+            match writer.send(call, &op, again).await {
                 Answer::Written { .. } => written += 1,
                 Answer::Unknown => {
+                    unknown = Some((call, op));
                     let _ = ctx.time().sleep(PAUSE).await;
                 }
                 answer => {
