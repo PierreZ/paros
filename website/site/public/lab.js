@@ -298,7 +298,11 @@ function mountLab(mount, engine) {
     show(lab.play(JSON.stringify(move)), one ? { message: move.id, lost: move.kind === "drop" } : null);
   }
 
-  function start(id) {
+  // `own`: the reader chose the exercise (a tab, Next, a link), so the
+  // address names it. The first mount keeps the address as it was: the
+  // engine loads after the page, and a late rewrite would move the
+  // reader's own place.
+  function start(id, own = true) {
     current = id;
     closeNarrator();
     if (lab && lab.free) lab.free();
@@ -313,7 +317,7 @@ function mountLab(mount, engine) {
       for (let k = 0; k < first.intro; k++) steps.push(JSON.parse(lab.intro_step(k)));
       narrate("intro", JSON.parse(lab.intro_start()), (k) => steps[k] || null, steps.length);
     } else show(lab.view());
-    if (window.history && window.history.replaceState) window.history.replaceState(null, "", "#lab=" + id);
+    if (own && window.history && window.history.replaceState) window.history.replaceState(null, "", "#lab=" + id);
   }
 
   // The narrator. `fetch(k)` answers step k ({ says, frames }) or null;
@@ -513,7 +517,7 @@ function mountLab(mount, engine) {
   for (const id of ids) {
     try { const l = new engine.PaxosLab(id); titles[id] = JSON.parse(l.view()).title; if (l.free) l.free(); } catch (e) { titles[id] = id; }
   }
-  start(current);
+  start(current, false);
 }
 
 for (const mount of document.querySelectorAll("[data-lab]")) {
