@@ -55,7 +55,7 @@ Test only: `publish = false`, never a dependency of another crate.
   `examples/specular-traces.rs` writes their traces as Specular NDJSON
   (`Trace::to_specular_ndjson` of moonpool-tla). A new event kind gets its encoding in
   `cluster/trace/encode.rs` and the `Spec`s that keep it, in the same PR.
-- **A tool of this crate is an example, never a `src/bin/` target.** The coverage job builds
+- **A tool of this crate is an example, never a bin target.** The coverage job builds
   `tests/coverage.rs` with `paros-consensus` instrumented, and cargo links every bin of the
   package for it; a bin cannot link the sancov runtime, a dev-dependency (moonpool-explorer).
 - **Every view names the rules its traces must meet** (`Spec::rules`,
