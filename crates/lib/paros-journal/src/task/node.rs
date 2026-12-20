@@ -130,6 +130,11 @@ enum Flow {
     Retired,
 }
 
+/// The most packets that a node takes between two persists: the packet
+/// that wakes it, and the packets that already wait behind it
+/// ([`Node::take_waiting`]).
+const TAKE_AT_ONCE: usize = 64;
+
 /// Runs node `id` of the journal until it retires, or its storage or its
 /// network fails.
 ///
@@ -250,6 +255,9 @@ where
                 if node.take(packet).await? == Flow::Retired {
                     return Ok(());
                 }
+                if node.take_waiting().await? == Flow::Retired {
+                    return Ok(());
+                }
             }
             First::Right(()) => {
                 node.beat();
@@ -303,6 +311,40 @@ where
     S: Storage<Write = WriteOp>,
     N: Network,
 {
+    /// Steps into the node the packets that already wait, up to
+    /// [`TAKE_AT_ONCE`] with the packet that woke it, so that one persist
+    /// covers them all ([`Self::drain`]): a group commit. Under load the
+    /// leader then opens many slots in one persist, not one slot in each,
+    /// and a disk that is slow on each call keeps up.
+    ///
+    /// A peer message and a batch only step the core, and what the core
+    /// sends leaves after the persist. (A node that does not lead gives a
+    /// batch back at once, with its hint of the leader, which it keeps only
+    /// in memory: it never waits for a persist.) Any other packet answers
+    /// at once from the state of the node (a read, a call, a feedback), so
+    /// the node first persists what it took before it.
+    async fn take_waiting(&mut self) -> Result<Flow, TaskError> {
+        for _ in 1..TAKE_AT_ONCE {
+            let First::Left(packet) = first(self.network.receive(), std::future::ready(())).await
+            else {
+                break;
+            };
+            let packet = packet.map_err(TaskError::Network)?;
+            if matches!(packet, Packet::Peer { .. } | Packet::Propose { .. }) {
+                probe!(
+                    reachable,
+                    "paros-journal: a node persists the packets that wait at once"
+                );
+            } else {
+                self.drain().await?;
+            }
+            if self.take(packet).await? == Flow::Retired {
+                return Ok(Flow::Retired);
+            }
+        }
+        Ok(Flow::Go)
+    }
+
     /// Steps one packet into the node.
     async fn take(&mut self, packet: Packet) -> Result<Flow, TaskError> {
         match packet {
@@ -1187,9 +1229,12 @@ fn mark_change_refused(refusal: ChangeRefusal) {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
+    use std::collections::VecDeque;
     use std::future::Future;
     use std::io;
     use std::pin::pin;
+    use std::sync::Mutex;
     use std::task::{Context, Poll, Waker};
     use std::time::Duration;
 
@@ -1271,36 +1316,48 @@ mod tests {
         }
     }
 
-    /// A node storage that keeps nothing and never fails.
-    struct Sink(Option<MemStorage>);
+    /// A node storage that keeps nothing, never fails, and counts its
+    /// persists.
+    struct Sink<'a> {
+        image: Option<MemStorage>,
+        persists: &'a Cell<usize>,
+    }
 
-    impl Storage for Sink {
+    impl Storage for Sink<'_> {
         type Image = Option<MemStorage>;
         type Write = WriteOp;
 
         fn load(&mut self) -> impl Future<Output = io::Result<Option<MemStorage>>> {
-            std::future::ready(Ok(self.0.take()))
+            std::future::ready(Ok(self.image.take()))
         }
 
         fn persist(&mut self, _writes: &[WriteOp]) -> impl Future<Output = io::Result<()>> {
+            self.persists.set(self.persists.get() + 1);
             std::future::ready(Ok(()))
         }
+
         fn scrub(&mut self) -> impl Future<Output = io::Result<()>> {
             std::future::ready(Ok(()))
         }
     }
 
+    /// A packet that the node sent: where, what, and the persists done
+    /// before it left.
+    type Sent = (Address, Packet, usize);
+
     /// A network that hands out its packets once, then waits for ever, and
-    /// keeps every packet that the node sends.
-    #[derive(Default)]
-    struct Script {
-        inbox: std::sync::Mutex<std::collections::VecDeque<Packet>>,
-        sent: std::sync::Mutex<Vec<(Address, Packet)>>,
+    /// keeps every packet that the node sends, with the persists of its
+    /// [`Sink`] done before it.
+    struct Script<'a> {
+        inbox: Mutex<VecDeque<Packet>>,
+        sent: Mutex<Vec<Sent>>,
+        persists: &'a Cell<usize>,
     }
 
-    impl Network for &Script {
+    impl Network for &Script<'_> {
         fn send(&self, to: &Address, packet: Packet) -> impl Future<Output = io::Result<()>> {
-            self.sent.lock().unwrap().push((to.clone(), packet));
+            let done = self.persists.get();
+            self.sent.lock().unwrap().push((to.clone(), packet, done));
             std::future::ready(Ok(()))
         }
 
@@ -1315,6 +1372,33 @@ mod tests {
         fn host(&self, address: &Address) -> String {
             address.0.clone()
         }
+    }
+
+    /// Node 1 of `config` takes `packets`, which all wait when it starts:
+    /// the number of its persists, and the packets that it sent.
+    fn run_on(config: &JournalConfig, packets: Vec<Packet>) -> (usize, Vec<Sent>) {
+        let persists = Cell::new(0);
+        let script = Script {
+            inbox: Mutex::new(packets.into()),
+            sent: Mutex::default(),
+            persists: &persists,
+        };
+        let storage = Sink {
+            image: Some(MemStorage::new(config.node_config(NodeId(1)))),
+            persists: &persists,
+        };
+        let run = run_node(config, NodeId(1), storage, &script, Unused, Unused);
+        let mut run = pin!(run);
+        let mut cx = Context::from_waker(Waker::noop());
+        for _ in 0..8 {
+            assert!(run.as_mut().poll(&mut cx).is_pending(), "the node runs");
+        }
+        assert!(
+            script.inbox.lock().unwrap().is_empty(),
+            "the node took every packet"
+        );
+        let sent = std::mem::take(&mut *script.sent.lock().unwrap());
+        (persists.get(), sent)
     }
 
     /// The answer that node 1 of `config` sends to a handle for `call`.
@@ -1335,23 +1419,73 @@ mod tests {
 
     /// The packets that node 1 of `config` sends after it takes `packet`.
     fn sent_after(config: &JournalConfig, packet: Packet) -> Vec<(Address, Packet)> {
-        let script = Script::default();
-        script.inbox.lock().unwrap().push_back(packet);
-        let image = MemStorage::new(config.node_config(NodeId(1)));
-        let run = run_node(
-            config,
-            NodeId(1),
-            Sink(Some(image)),
-            &script,
-            Unused,
-            Unused,
-        );
-        let mut run = pin!(run);
-        let mut cx = Context::from_waker(Waker::noop());
-        for _ in 0..4 {
-            assert!(run.as_mut().poll(&mut cx).is_pending(), "the node runs");
+        let (_, sent) = run_on(config, vec![packet]);
+        sent.into_iter()
+            .map(|(to, packet, _)| (to, packet))
+            .collect()
+    }
+
+    /// A `Prepare` of node 2 at `round`: node 1 promises it, a write.
+    fn prepare(round: u64) -> Packet {
+        Packet::Peer {
+            from: NodeId(2),
+            message: Message::Prepare {
+                reply_to: NodeId(2),
+                ballot: Ballot {
+                    round,
+                    node: NodeId(2),
+                    step: 0,
+                },
+                from_slot: Slot(1),
+                config: Some(
+                    AcceptorConfig::try_new(nodes(&[1, 2, 3]), QuorumSystem::Majority)
+                        .expect("a configuration"),
+                ),
+            },
         }
-        script.sent.lock().unwrap().clone()
+    }
+
+    #[test]
+    fn the_packets_that_wait_share_one_persist() {
+        let config = journal(1);
+        assert_eq!(run_on(&config, vec![prepare(1)]).0, 1);
+        let (persists, sent) = run_on(&config, vec![prepare(1), prepare(2), prepare(3)]);
+        assert_eq!(persists, 1);
+        // Each promise leaves, after the one persist.
+        let promises: Vec<usize> = sent
+            .iter()
+            .filter(|(_, packet, _)| {
+                matches!(
+                    packet,
+                    Packet::Peer {
+                        message: Message::Promise { .. },
+                        ..
+                    }
+                )
+            })
+            .map(|(_, _, done)| *done)
+            .collect();
+        assert_eq!(promises, [1, 1, 1]);
+    }
+
+    #[test]
+    fn a_call_waits_for_the_persist_of_the_packets_before_it() {
+        let config = journal(1);
+        let call = Packet::Call {
+            reply_to: Address::from("handle"),
+            id: 7,
+            call: ClientCall::Members,
+        };
+        let (persists, sent) = run_on(&config, vec![prepare(1), call, prepare(2)]);
+        assert_eq!(persists, 2);
+        let answered = sent.iter().find_map(|(_, packet, done)| {
+            matches!(packet, Packet::Answer { id: 7, .. }).then_some(*done)
+        });
+        assert_eq!(
+            answered,
+            Some(1),
+            "the call is answered after the first persist"
+        );
     }
 
     fn nodes(ids: &[u64]) -> Vec<NodeId> {
@@ -1529,7 +1663,6 @@ mod tests {
     #[test]
     fn a_call_that_comes_two_times_is_taken_once() {
         let config = journal(1);
-        let script = Script::default();
         let handle = Address::from("handle");
         let members = Packet::Call {
             reply_to: handle.clone(),
@@ -1542,29 +1675,10 @@ mod tests {
             id: 8,
             call: ClientCall::Members,
         };
-        script
-            .inbox
-            .lock()
-            .unwrap()
-            .extend([members.clone(), members, next]);
-        let image = MemStorage::new(config.node_config(NodeId(1)));
-        let run = run_node(
-            &config,
-            NodeId(1),
-            Sink(Some(image)),
-            &script,
-            Unused,
-            Unused,
-        );
-        let mut run = pin!(run);
-        let mut cx = Context::from_waker(Waker::noop());
-        for _ in 0..6 {
-            assert!(run.as_mut().poll(&mut cx).is_pending(), "the node runs");
-        }
-        let sent = script.sent.lock().unwrap();
+        let (_, sent) = run_on(&config, vec![members.clone(), members, next]);
         let answers = |of| {
             sent.iter()
-                .filter(|(to, packet)| {
+                .filter(|(to, packet, _)| {
                     *to == handle && matches!(packet, Packet::Answer { id, .. } if *id == of)
                 })
                 .count()

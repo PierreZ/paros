@@ -157,6 +157,7 @@ every node, and only majorities).
 | mark | `paros-journal: a write is applied across a move` | a write proposed before a move is acknowledged after it |
 | mark | `paros-journal: a leader proposes a batch` | a leader proposes a batch of requests as one slot (§4.1) |
 | mark | `paros-journal: a node gives a batch back` | a node that does not lead gives a batch back to its sender, with a hint |
+| mark | `paros-journal: a node persists the packets that wait at once` | a node steps the packets that wait behind its input, and persists them once (group commit) |
 | mark | `paros-journal: a batcher sends a batch` | a batcher sends a lane to the node it believes leads (§4.1) |
 | mark | `paros-journal: a batcher moves to the hinted leader` | a batcher follows the hint of a node that does not lead |
 | mark | `paros-journal: a batcher asks every node on a client resend` | a batcher sends a copy that a client sent again to every node (D9) |

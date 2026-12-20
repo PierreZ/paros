@@ -56,7 +56,9 @@ bounds of L21, L25 and L27.
 4. `src/task.rs` and `src/task/`: the tasks, one plain loop for each kind of
    role (a node, a matchmaker, a journal controller). The node and the
    matchmaker loops take one input, step their role, write the batch, and
-   only then send. A role holds its inputs while a batch is in flight. The
+   only then send. A role holds its inputs while a batch is in flight. A
+   node also steps the peer messages and batches that already wait, and
+   writes them in one batch (a group commit). The
    controller persists nothing: each beat it asks for feedback and carries
    the order of the rules; it runs the matchmaker handovers itself.
 5. `src/wire.rs`: the ten calls of the protocol, which carry the types of
