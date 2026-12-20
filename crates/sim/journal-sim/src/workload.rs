@@ -1260,9 +1260,14 @@ impl Operator<'_> {
                 belief.matchmakers.clone_from(matchmakers);
                 belief.matchmaker_pool.clone_from(matchmaker_pool);
                 belief.handing_over = false;
-                belief
-                    .retired
-                    .extend(self.system.retired(self.ctx).iter().copied());
+                let retired = self.system.retired(self.ctx);
+                belief.retired.extend(retired.iter().copied());
+                // A node that retired needs no ask any more, and a member
+                // cannot retire: the operator stops asking, and a move may
+                // name the member again. The nodes that are gone come after,
+                // so that the operator's belief and its draws agree.
+                self.retiring
+                    .retain(|node| !retired.contains(node) && !members.contains(node));
                 let free = self.free(pool);
                 self.belief.gone = pool
                     .iter()
@@ -1308,9 +1313,6 @@ impl Operator<'_> {
             else {
                 continue;
             };
-            let retired = self.system.retired(self.ctx);
-            self.retiring
-                .retain(|node| !retired.contains(node) && !members.contains(node));
             for node in self.retiring.clone() {
                 self.send(Change::Retire(node)).await;
             }
