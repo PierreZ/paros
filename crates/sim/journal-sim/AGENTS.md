@@ -186,7 +186,8 @@ journal plan: <https://claude.ai/artifact/MwHhXTvf22h5sRTFfnHhZS>, tab
   (matchmaker failure: one owner), rule 9: a reboot at each step, a change
   of owner, two owners with two targets, a lost target member, a set
   handed over to itself). A seed that wipes disks (`workload::wipes_on`, from the wipe
-  level) has a spare node at least. The operator moves the journal on wipe
+  level) has a spare node at least, and so does a seed whose operator
+  moves the journal (`workload::moves_on`). The operator moves the journal on wipe
   seeds too: it names no lost node (`System::may_book`, which reads the
   wipes of the fault timeline, so a wipe that did not reach its next boot
   counts): the fault engine takes a machine that a declaration adds as a
