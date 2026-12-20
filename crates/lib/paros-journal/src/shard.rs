@@ -214,7 +214,8 @@ pub(crate) struct Ledger {
 /// spare that the move takes is no slack from then on.
 ///
 /// The pool never counts more spares than can heal: a spare starts to
-/// count only when every controller offers it, and stops only when it is
+/// count when every controller offers it or when it leaves the
+/// configuration of the highest leader, and stops only when it is
 /// gone (lost, held retired, checked, or in a retirement check from its
 /// start) or a member; a target counts only
 /// the hosts that are members or spares now, and two nodes on one machine
@@ -243,8 +244,9 @@ struct Pool {
     /// that the order adds: its tomb comes from a check, which the node
     /// already reported.
     gone: BTreeSet<String>,
-    /// The hosts that every journal controller offered at one time and
-    /// that are no member and not gone since. A spare that counted keeps
+    /// The hosts that every journal controller offered at one time, or
+    /// that left the configuration of the highest leader, and that are no
+    /// member and not gone since. A spare that counted keeps
     /// counting when one controller stops offering it for a time (its
     /// feedback is late, or the controller restarted): the engine may
     /// have struck a member on its account, so it must stay a copy of the
@@ -261,7 +263,8 @@ type PoolShard = (Vec<String>, Option<Vec<String>>, usize);
 
 impl Pool {
     /// Adds to the counted spares each host that every controller offers
-    /// now, and drops each counted host that is gone or a member. A
+    /// now, and drops each counted host that is gone or a member of the
+    /// configuration that the highest leader declared. A
     /// controller with an older view may offer a spare that the one that
     /// acts no longer takes, so a spare starts to count only when all
     /// offer it.
@@ -273,11 +276,10 @@ impl Pool {
             .reduce(|all, spares| &all & &spares)
             .unwrap_or_default();
         self.counted.extend(unanimous);
-        let members: BTreeSet<&String> = self
-            .members
-            .iter()
-            .chain(self.next.iter().flatten())
-            .collect();
+        // A move keeps its target in `next` and may end with no change: a
+        // spare that only a target names stays counted until a
+        // configuration in force names it.
+        let members: BTreeSet<&String> = self.members.iter().collect();
         let gone = &self.gone;
         self.counted
             .retain(|host| !gone.contains(host) && !members.contains(host));
@@ -288,7 +290,7 @@ impl Pool {
         let members: BTreeSet<&String> = self.members.iter().collect();
         let targets: Vec<&Vec<String>> = self.next.iter().chain(booked.values()).collect();
         let offered: BTreeSet<&String> = if self.spares.is_empty() {
-            self.first_spares.iter().collect()
+            self.first_spares.iter().chain(&self.counted).collect()
         } else {
             self.counted.iter().collect()
         };
@@ -551,6 +553,17 @@ impl Ledger {
     /// The highest leader declared the configuration `members` (hosts),
     /// and `next` during a move.
     fn lead(&mut self, members: &[String], next: Option<&[String]>) {
+        // A member that leaves keeps its store: it is a spare again
+        // (departure M3), and a fault may not take it before the
+        // controllers offer it, since a configuration can go back to it.
+        let left: Vec<String> = self
+            .pool
+            .members
+            .iter()
+            .filter(|host| !members.contains(host))
+            .cloned()
+            .collect();
+        self.pool.counted.extend(left);
         self.pool.members = members.to_vec();
         self.pool.next = next.map(<[String]>::to_vec);
         self.pool.count();
@@ -1612,15 +1625,10 @@ mod tests {
         ledger.lead(&names(&["a", "b", "c"]), Some(&names(&["a", "c", "d"])));
         assert!(ledger.end(&handle, ballot(1, 0), &target));
         assert_eq!(ledger.pool_change(), None);
-        // Once the move is done, b is a spare again when the controller
-        // offers it (departure M3).
+        // Once the move is done, b left with its store: it is a spare
+        // again at once (departure M3), whatever the controller offers.
         ledger.lead(&names(&["a", "c", "d"]), None);
         ledger.offer(&Address::from("controller"), &[], &[]);
-        assert_eq!(
-            ledger.pool_change(),
-            Some((names(&["a", "c", "d"]), None, 3))
-        );
-        ledger.offer(&Address::from("controller"), &names(&["b"]), &[]);
         assert_eq!(
             ledger.pool_change(),
             Some((names(&["a", "b", "c", "d"]), None, 3))
@@ -1672,6 +1680,24 @@ mod tests {
         assert_eq!(ledger.pool_change(), None);
         ledger.offer(&one, &[], &spare);
         assert_eq!(ledger.pool_change(), members);
+    }
+
+    #[test]
+    fn a_member_that_leaves_counts_as_a_spare_at_once() {
+        let mut ledger = Ledger::default();
+        ledger.lead(&names(&["a", "b", "c"]), None);
+        ledger.offer(&Address::from("controller 1"), &[], &[]);
+        assert_eq!(
+            ledger.pool_change(),
+            Some((names(&["a", "b", "c"]), None, 3))
+        );
+        // The leader moves onto d in place of a: a keeps its store, and a
+        // configuration can go back to it before any controller offers it.
+        ledger.lead(&names(&["b", "c", "d"]), None);
+        assert_eq!(
+            ledger.pool_change(),
+            Some((names(&["a", "b", "c", "d"]), None, 3))
+        );
     }
 
     #[test]

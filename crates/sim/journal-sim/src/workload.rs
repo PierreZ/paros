@@ -1902,11 +1902,14 @@ async fn settle(
                     .filter_map(|node| u16::try_from(node.0).ok().map(TaskId)),
             );
         }
+        // A node whose disk the fault engine took is no spare, also before
+        // the node reads the loss at its next boot or load
+        // (`System::may_book`): its store is gone for good.
         let unproven: Vec<TaskId> = judge
             .spares_again()
             .into_iter()
             .filter_map(|node| u16::try_from(node.0).ok().map(TaskId))
-            .filter(|node| !proven.contains(node))
+            .filter(|node| !proven.contains(node) && system.may_book(ctx, &[*node]))
             .collect();
         if open.is_empty() && unproven.is_empty() && judge.steady() {
             settled_marks(ctx, system, &events, &judge);
@@ -1940,9 +1943,7 @@ async fn settle(
                 registry.record(now_ms(ctx), Event::Change { change, answer });
             }
         }
-        // A node whose wipe has not reached its next boot is no spare: the
-        // fault engine knows its copy lost.
-        if let Some(&spare) = unproven.iter().find(|node| system.may_book(ctx, &[**node])) {
+        if let Some(&spare) = unproven.first() {
             book_again(ctx, registry, system, journal, spare, &mut tail).await;
         }
         let _ = ctx.time().sleep(PAUSE).await;
