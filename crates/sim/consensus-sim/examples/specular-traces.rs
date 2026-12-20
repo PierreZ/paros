@@ -1,11 +1,11 @@
 //! Write the traces of every harness of `consensus_sim::specular` as the
 //! NDJSON files of a Specular trace harness (`docs/specular.md`).
 //!
-//! `cargo run --release -p consensus-sim --bin specular-traces -- <folder>`
+//! `cargo run --release -p consensus-sim --example specular-traces -- <folder>`
 //! writes `<folder>/<harness>-<seed>.ndjson` for each kept walk and
-//! `<folder>/controls/<control>-<seed>.ndjson` for each walk of a planted
-//! bug that the oracles passed, and fails when a harness leaves a rule
-//! unmet. `scripts/specular.sh` runs it.
+//! `<folder>/controls/<control>-<seed>.ndjson` for each walk that holds a
+//! planted bug and passes the oracles, and fails when a harness leaves a
+//! rule unmet. `scripts/specular.sh` runs it.
 
 use std::path::PathBuf;
 use std::process::ExitCode;

@@ -15,7 +15,7 @@ per push).
 - **A trace harness.** The walks of `consensus-sim` are the harness that Specular would
   otherwise have its agents write. `crates/sim/consensus-sim/src/specular.rs` lists the
   views: a `Spec` (which steps a trace keeps and how it names them) over a flavor, plus the
-  decree and batcher walks. The binary `specular-traces` writes one NDJSON file per kept walk
+  decree and batcher walks. The example `specular-traces` writes one NDJSON file per kept walk
   in Specular's envelope, with moonpool-tla's `Trace::to_specular_ndjson` (a `config` line,
   then one `trace` line per step). Each view searches the seeds for walks that meet its rules
   (`Spec::rules`), so the traces show every step that a rule names; `tests/specular.rs`

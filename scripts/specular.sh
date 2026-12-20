@@ -5,7 +5,7 @@
 #
 # 1. Writes the traces of the consensus-sim walks in Specular's format to
 #    target/specular/assets/traces/ (and the planted-bug controls to
-#    traces/controls/), with the `specular-traces` binary of consensus-sim.
+#    traces/controls/), with the `specular-traces` example of consensus-sim.
 # 2. With --byom, also exports the hand models of commit 301b57d
 #    (the last commit with specs/tla/) to target/specular/assets/models/, and starts Specular
 #    from them (`--byom`): it skips its own code analysis and fills the gaps.
@@ -47,7 +47,7 @@ mkdir -p "$ASSETS"
 
 echo "== traces of the consensus-sim walks -> $ASSETS/traces"
 (cd "$ROOT" && nix develop --command cargo run --release -p consensus-sim \
-  --bin specular-traces -- "$ASSETS/traces")
+  --example specular-traces -- "$ASSETS/traces")
 
 if $byom; then
   echo "== hand models of commit 301b57d -> $ASSETS/models"
@@ -64,7 +64,7 @@ cat > "$ASSETS/README.md" <<NOTE
 - traces/: one NDJSON file per walk of consensus-sim (\`<view>-<flavor>-<seed>.ndjson\`),
   in Specular's envelope. Line 1 is the \`config\` line (the sets and bounds of the
   run); each other line is one step that changed a party's state. Regenerate:
-  \`cargo run --release -p consensus-sim --bin specular-traces -- <folder>\`
+  \`cargo run --release -p consensus-sim --example specular-traces -- <folder>\`
   (source: crates/sim/consensus-sim/src/specular.rs).
 - traces/controls/: walks of a planted driver bug that the oracles passed. A trace
   spec must refuse some trace of each control, or it judges too little.

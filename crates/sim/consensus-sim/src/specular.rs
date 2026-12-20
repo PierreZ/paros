@@ -6,7 +6,7 @@
 //! crate are that harness already: a seed is a run of the real core, the
 //! walk records each step that changes a party's state, and
 //! [`moonpool_tla::Trace::to_specular_ndjson`] writes the run in Specular's
-//! format. `src/bin/specular-traces.rs` writes the files; a Specular run
+//! format. `examples/specular-traces.rs` writes the files; a Specular run
 //! takes the folder as its traces.
 //!
 //! Each [`Harness`] is one view of the walks: a [`Spec`] (the steps it

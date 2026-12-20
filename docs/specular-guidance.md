@@ -24,7 +24,7 @@ found. They are a floor, not a limit.
 ### Trace harness (already built)
 
 - Do not instrument the code again. The walks of `consensus-sim` are the
-  trace harness: `cargo run --release -p consensus-sim --bin specular-traces
+  trace harness: `cargo run --release -p consensus-sim --example specular-traces
   -- <folder>` writes one NDJSON file per walk in Specular's envelope
   (`{"tag":"trace","ts":..,"event":{"name":..,"state":{..}}}`, a `config`
   line first). `crates/sim/consensus-sim/src/specular.rs` lists the views

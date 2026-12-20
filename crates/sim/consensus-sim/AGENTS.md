@@ -52,9 +52,12 @@ Test only: `publish = false`, never a dependency of another crate.
   search.
 - **The walks are Specular's trace harness** (`src/specular.rs`, `docs/specular.md`).
   `Harness::all` lists the views (a `Spec` over a flavor, the decree and batcher walks);
-  `src/bin/specular-traces.rs` writes their traces as Specular NDJSON
+  `examples/specular-traces.rs` writes their traces as Specular NDJSON
   (`Trace::to_specular_ndjson` of moonpool-tla). A new event kind gets its encoding in
   `cluster/trace/encode.rs` and the `Spec`s that keep it, in the same PR.
+- **A tool of this crate is an example, never a `src/bin/` target.** The coverage job builds
+  `tests/coverage.rs` with `paros-consensus` instrumented, and cargo links every bin of the
+  package for it; a bin cannot link the sancov runtime, a dev-dependency (moonpool-explorer).
 - **Every view names the rules its traces must meet** (`Spec::rules`,
   `cluster/trace/rules.rs`; #1231 (traced walks reach the rules)): a promise that reports a vote,
   a win above slot 0, three wins in one walk, a `Noop` gap fill, a vote, a learn, a `record`, a
@@ -71,10 +74,12 @@ Test only: `publish = false`, never a dependency of another crate.
   a trace that never takes a step shows Specular nothing. When the walks cannot meet a rule,
   add the walk move or the steer, as for a probe.
 - **Every planted bug of the driver that the oracles miss is a control of the traces**
-  (`Control::all`): its walks that every oracle passed go to `traces/controls/`, and a
-  Specular trace spec must refuse some trace of each. `tests/specular.rs` fails when the
-  oracles catch every walk of a control (then it is an oracle control: move it to
-  `tests/mutants.rs`).
+  (`Control::all`): its walks that hold the bug and pass every oracle go to
+  `traces/controls/`, and a Specular model must refuse some trace of each. A walk holds the
+  bug when the bug's site recorded a `Planted` event (the bug changed a step); a new control
+  records `Planted` at its site. `tests/specular.rs` fails when no walk of a control within
+  `CONTROL_SEEDS` holds the bug and passes the oracles (when the oracles catch every walk,
+  it is an oracle control: move it to `tests/mutants.rs`).
 
 ## Map
 
@@ -226,7 +231,7 @@ Test only: `publish = false`, never a dependency of another crate.
 - `trace.rs` → what every trace shares: `Ranks` (the code's ballots as `1..NB`), the names of
   nodes.
 - `specular.rs` → `Harness`, `Control`, `Search`: the views and controls of the Specular trace
-  harness, and the seed search that meets the rules. `bin/specular-traces.rs` writes them.
+  harness, and the seed search that meets the rules. `examples/specular-traces.rs` writes them.
 - `batcher.rs` → `BatchModel`: the batcher and the unbatcher (Compartmentalized Paxos §4.1-§4.2).
   `BatchEvent` and `trace` are its steps for [`specs/tla/batcher/BatcherTrace.tla` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/batcher/BatcherTrace.tla);
   `BatchMutant::ReverseLane` is the control. Its leader lands a batch through a model of the
