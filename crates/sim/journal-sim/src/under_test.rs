@@ -80,6 +80,7 @@
 pub mod agreement;
 pub mod aimed_rot;
 pub mod disks;
+pub mod full_disk;
 pub mod owners;
 pub mod planted;
 pub mod record_rot;
@@ -1101,7 +1102,7 @@ impl Tasks for ParosJournal {
             let network = RecordedNetwork::new(network, recorder.clone(), Arc::new(|| {}));
             // A large future: it lives on the heap.
             let id = matchmaker_id(task.id);
-            let matchmaker = Box::pin(run_matchmaker(&config, id, storage, network));
+            let matchmaker = Box::pin(run_matchmaker(&config, id, storage, network, clock));
             let ran = beside(driver, matchmaker).await;
             if lost {
                 // A matchmaker must refuse its blank disk, and nothing else:
@@ -1414,6 +1415,13 @@ impl System for ParosJournal {
         // (the case where a node store refuses on damage), and aim rot at
         // the records of a node in an order of crashes that reaches the
         // rare heals of a faulty record (`aimed_rot`).
+        // From the torn-write level on, a disk also fills for a while
+        // (`full_disk`).
+        let builder = if self.level.damages_disks() {
+            builder.fault_factory(|| Box::new(full_disk::FullDisk))
+        } else {
+            builder
+        };
         if self.level >= Level::Rot {
             builder
                 .fault_factory(|| Box::new(record_rot::RecordRot))

@@ -266,29 +266,59 @@ impl Tally {
         }
     }
 
-    /// Counts a seed in which moonpool wiped more than one process.
-    fn add_wipes(&self, wiped: usize) {
+    /// Counts a seed in which moonpool wiped more than one process, and
+    /// the failed disks of the processes that run a task.
+    fn add_disk_losses(
+        &self,
+        DiskLosses {
+            wiped,
+            failed,
+            full,
+        }: DiskLosses,
+    ) {
+        let mut counts = self
+            .0
+            .lock()
+            .expect("the tally lock: a prior task panicked");
         if wiped > 1 {
-            *self
-                .0
-                .lock()
-                .expect("the tally lock: a prior task panicked")
-                .entry("seed with many wiped processes")
-                .or_default() += 1;
+            *counts.entry("seed with many wiped processes").or_default() += 1;
         }
+        *counts.entry("disk failed under a task").or_default() += failed as u64;
+        *counts.entry("disk full under a task").or_default() += full as u64;
     }
 }
 
-/// How many processes that run a task moonpool wiped in this seed. A wipe
-/// of a process with no task tests nothing, so it does not count.
-fn wiped_with_tasks(ctx: &SimContext) -> usize {
-    let Some(topology) = Topology::drawn(ctx.state()) else {
-        return 0;
+/// What moonpool did to the disks of the processes that run a task in one
+/// seed. A fault on a process with no task tests nothing, so it does not
+/// count.
+struct DiskLosses {
+    /// The processes that moonpool wiped.
+    wiped: usize,
+    /// The disks that failed.
+    failed: usize,
+    /// The writes that found a full disk.
+    full: usize,
+}
+
+fn disk_losses_with_tasks(ctx: &SimContext) -> DiskLosses {
+    use crate::under_test::disks;
+    let mut losses = DiskLosses {
+        wiped: 0,
+        failed: 0,
+        full: 0,
     };
-    (0..topology.processes.len())
-        .filter(|process| topology.tasks_in(*process).next().is_some())
-        .filter(|process| crate::under_test::disks::wipes(ctx, &topology.processes[*process]) > 0)
-        .count()
+    let Some(topology) = Topology::drawn(ctx.state()) else {
+        return losses;
+    };
+    for process in
+        (0..topology.processes.len()).filter(|process| topology.tasks_in(*process).next().is_some())
+    {
+        let ip = &topology.processes[process];
+        losses.wiped += usize::from(disks::wipes(ctx, ip) > 0);
+        losses.failed += disks::failures(ctx, ip);
+        losses.full += disks::full_writes(ctx, ip);
+    }
+    losses
 }
 
 /// The time now, in milliseconds of simulated time.
@@ -1752,7 +1782,7 @@ impl Workload for JournalWorkload {
         self.tally.add(&events);
         self.tally
             .add_shards(&ctx.shards().counts(), &ctx.shards().reports());
-        self.tally.add_wipes(wiped_with_tasks(ctx));
+        self.tally.add_disk_losses(disk_losses_with_tasks(ctx));
         let red = judge::reds(&events);
         match (red.is_empty(), liveness) {
             (true, result) => result,

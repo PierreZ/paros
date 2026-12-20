@@ -30,7 +30,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use moonpool_sim::{
     SIM_FAULT_EVENT_NAME, SimContext, SimStorageProvider, SimulationLayerHandle, StateHandle,
-    TraceQuery,
+    TraceEvent, TraceQuery,
 };
 use paros_consensus::Config;
 use paros_journal_moonpool::storage::{JournalConfig, StoreKind, journal_id};
@@ -112,6 +112,53 @@ fn wipes_in(obs: &SimulationLayerHandle, ip: &str) -> usize {
         .count()
 }
 
+/// How many times the disk of the process at `ip` failed so far: each
+/// failure parks every later call of the process until it reboots onto a
+/// replacement disk, from the faults of the timeline.
+#[must_use]
+pub fn failures(ctx: &SimContext, ip: &str) -> usize {
+    faults_of(ctx, ip, |event| {
+        event.str("kind") == Some("storage_disk_failure")
+    })
+}
+
+/// How many writes of the process at `ip` found its disk full so far
+/// (`ENOSPC`), from the faults of the timeline.
+#[must_use]
+pub fn full_writes(ctx: &SimContext, ip: &str) -> usize {
+    faults_of(ctx, ip, |event| {
+        event.str("kind") == Some("storage_write_fault") && event.str("write_kind") == Some("full")
+    })
+}
+
+/// How many faults of the timeline on the process at `ip` match `kind`.
+fn faults_of(ctx: &SimContext, ip: &str, kind: impl Fn(&TraceEvent) -> bool) -> usize {
+    ctx.observability()
+        .snapshot(SIM_FAULT_EVENT_NAME)
+        .iter()
+        .filter(|event| event.str("ip") == Some(ip) && kind(event))
+        .count()
+}
+
+/// Runs a format of a store within the time limit of a storage call of the
+/// journal (`Tunables::storage_timeout`): a format on a hung disk fails as
+/// a failure of the device, and the process crashes and restarts, as a task
+/// whose storage call takes too long does.
+async fn within(
+    ctx: &SimContext,
+    format: impl Future<Output = io::Result<()>> + Send,
+) -> io::Result<()> {
+    let limit = paros_journal::config::Tunables::DEFAULT.storage_timeout;
+    moonpool_sim::TimeProvider::timeout(ctx.time(), limit, format)
+        .await
+        .unwrap_or_else(|_| {
+            Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                format!("a format took more than {limit:?}"),
+            ))
+        })
+}
+
 impl Disks {
     /// The disks of this iteration.
     #[must_use]
@@ -164,12 +211,15 @@ impl Disks {
     async fn format_node(&self, ctx: &SimContext, task: TaskId, node: Config) -> io::Result<()> {
         let provider = ctx.storage().clone();
         let at = u64::from(task.0);
-        NodeStore::format(
-            provider,
-            &node_dir(task),
-            journal_id(JOURNAL, StoreKind::Node, at),
-            store_config(),
-            node,
+        within(
+            ctx,
+            NodeStore::format(
+                provider,
+                &node_dir(task),
+                journal_id(JOURNAL, StoreKind::Node, at),
+                store_config(),
+                node,
+            ),
         )
         .await?;
         let wipes = wipes(ctx, ctx.my_ip());
@@ -285,8 +335,16 @@ impl Disks {
         // again (#1766 (matchmaker failure: one owner), rule 1).
         if self.lock().get(&task).is_none() {
             let wipes = wipes(ctx, ctx.my_ip());
-            MatchmakerStore::format(provider.clone(), &matchmaker_dir(task), id, store_config())
-                .await?;
+            within(
+                ctx,
+                MatchmakerStore::format(
+                    provider.clone(),
+                    &matchmaker_dir(task),
+                    id,
+                    store_config(),
+                ),
+            )
+            .await?;
             self.lock().insert(task, Disk::Matchmaker { wipes });
         }
         Ok(MatchmakerStore::new(

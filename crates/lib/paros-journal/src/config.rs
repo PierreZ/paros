@@ -170,6 +170,12 @@ pub struct Tunables {
     /// table runs a request once, however many copies reach the leader.
     /// Floor: above zero.
     pub resend: Duration,
+    /// The time limit of one call of a node or a matchmaker to its
+    /// storage (a load, a batch, a scrub). A call past it fails as a
+    /// failure of the device, the task stops, and the program restarts it:
+    /// a hung disk never holds a task for ever. Keep it above the slowest
+    /// call of a slow but healthy disk. Floor: above zero.
+    pub storage_timeout: Duration,
 }
 
 impl Tunables {
@@ -179,7 +185,8 @@ impl Tunables {
     /// of the open rounds, a controller that beats every 250 ms, a write
     /// of at most 1,024 records and 10 MB (10,000,000 bytes, the size limit
     /// of a `FoundationDB` transaction), batches of at most 16 requests,
-    /// and a re-send of a request after 500 ms with no reply.
+    /// a re-send of a request after 500 ms with no reply, and a storage
+    /// call that fails after 30 s.
     pub const DEFAULT: Self = Self {
         tick: Duration::from_millis(50),
         election_ticks: (10, 20),
@@ -191,6 +198,7 @@ impl Tunables {
         write_bytes: 10_000_000,
         batch_requests: 16,
         resend: Duration::from_millis(500),
+        storage_timeout: Duration::from_secs(30),
     };
 
     /// Whether a write of `records` is inside the write limits
@@ -258,6 +266,10 @@ impl Tunables {
         );
         assert!(self.write_records > 0, "a write carries a record");
         assert!(self.write_bytes > 0, "a write carries a byte");
+        assert!(
+            !self.storage_timeout.is_zero(),
+            "a storage call has time to answer"
+        );
         assert!(self.batch_requests > 0, "a batch carries a request");
         assert!(!self.resend.is_zero(), "a re-send waits above zero");
     }
@@ -683,6 +695,16 @@ mod tests {
     fn a_write_limit_is_above_zero() {
         Tunables {
             write_bytes: 0,
+            ..Tunables::DEFAULT
+        }
+        .assert_valid();
+    }
+
+    #[test]
+    #[should_panic(expected = "a storage call has time to answer")]
+    fn a_storage_timeout_is_above_zero() {
+        Tunables {
+            storage_timeout: Duration::ZERO,
             ..Tunables::DEFAULT
         }
         .assert_valid();

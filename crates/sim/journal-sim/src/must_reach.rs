@@ -634,6 +634,14 @@ pub const MUST_REACH: &[Must] = &[
         "a task whose disk fails a call stops, and its process crashes and restarts (fsyncgate)",
     ),
     count(
+        "disk failed under a task",
+        "moonpool fails the disk of a process that runs a task: its calls park until the process reboots onto a replacement disk, and the journal heals",
+    ),
+    count(
+        "disk full under a task",
+        "a write finds the disk of a process that runs a task full (ENOSPC): the task stops, its process crashes and restarts, and the journal heals once the disk has room",
+    ),
+    count(
         "seed with many wiped processes",
         "a seed loses more than one process",
     ),

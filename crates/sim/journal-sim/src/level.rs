@@ -75,7 +75,8 @@ pub enum Level {
     LongDown,
     /// The disk of a process is wiped, when the system survives it.
     Wipe,
-    /// A torn write at a crash, failed disk calls and a slow disk.
+    /// A torn write at a crash, failed disk calls, a slow disk and a disk
+    /// that fills for a while (`under_test::full_disk`).
     TornWrite,
     /// A rotted, misdirected or phantom write, and a read that fails with
     /// `EIO` (a latent sector error, [`Level::storage`]).
@@ -132,8 +133,12 @@ impl Level {
     }
 
     /// The storage faults this level allows, for a system that survives a
-    /// rotted record or not. A failed disk never answers again: it is a
-    /// lost process, and no level loses one.
+    /// rotted record or not.
+    ///
+    /// A failed disk parks every later call of its process until the
+    /// process reboots onto a replacement disk. The fault engine judges it
+    /// like the loss of every copy on the machine, so it is in the family
+    /// of rot.
     ///
     /// A read that fails with `EIO` is in the family of rot: it is a latent
     /// sector error (the drive and the kernel retried first), so the sector
@@ -166,6 +171,7 @@ impl Level {
                 StorageFault::ReadEio,
                 StorageFault::Misdirect,
                 StorageFault::PhantomWrite,
+                StorageFault::DiskFailure,
             ] {
                 mask = mask.with(fault);
             }

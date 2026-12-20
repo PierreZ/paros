@@ -213,6 +213,13 @@ journal plan: <https://claude.ai/artifact/MwHhXTvf22h5sRTFfnHhZS>, tab
   the writers sees two requests of one client in flight). With a break or
   without, it records each request on the wire and each reply
   (`Event::Sent`, `Event::Replied`).
+  From the torn-write level on, `full_disk.rs` fills the disk of one
+  process that holds data for 0.5 to 10 s, one to three times on half of
+  the seeds; moonpool's fault engine judges each `ENOSPC` like a failed
+  write. From the rot level on, moonpool may fail one disk at a time: its
+  calls park until the process reboots onto a replacement disk, and the
+  storage time limit of paros-journal (`Tunables::storage_timeout`, also
+  around a format in `disks.rs`) makes a hung task stop with a disk error.
   At the rot levels two nemeses aim at the records of the nodes:
   `record_rot.rs` rots every location of one record (a store that refuses
   on damage), and `aimed_rot.rs` rots the entry of a chosen vote or

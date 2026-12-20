@@ -1,0 +1,88 @@
+//! The full disk: a nemesis of the torn-write levels that fills the disk of
+//! one process that holds data for a while, then gives the room back.
+//!
+//! A full disk refuses every write that needs new space with `ENOSPC`, and
+//! none of its bytes land. paros answers a failed disk call with a crash of
+//! its own (fsyncgate): the task stops, and its process crashes and
+//! restarts. While the disk stays full, the process cannot grow its stores,
+//! so its copy of the journal is lost for that time, and the journal goes
+//! on with the other copies. When the episode ends, the process writes
+//! again and catches up.
+//!
+//! moonpool's fault engine judges each `ENOSPC` like a failed write: the
+//! error lands only where the crash it causes keeps every shard of the
+//! machine within its rule. Elsewhere the write fits. So a full disk stays
+//! inside what the journal can heal. Recovery mode lifts every limit, so
+//! the quiet tail runs on disks with room.
+
+use std::time::Duration;
+
+use async_trait::async_trait;
+use moonpool_sim::{DiskCapacity, FaultContext, FaultInjector, RandomProvider, SimulationResult};
+
+use super::{MATCHMAKER, NODE, SPARE, SPARE_MATCHMAKER};
+use crate::topology::Topology;
+
+/// The nemesis ([module docs](self)).
+pub struct FullDisk;
+
+#[async_trait]
+impl FaultInjector for FullDisk {
+    fn name(&self) -> &'static str {
+        "full disk"
+    }
+
+    async fn inject(&mut self, ctx: &FaultContext) -> SimulationResult<()> {
+        // Swarm: half of the seeds have no full disk.
+        if !ctx.random().random_bool(0.5) {
+            return Ok(());
+        }
+        let episodes = ctx.random().random_range(1..4usize);
+        for _ in 0..episodes {
+            let wait = ctx.random().random_range(1_000..15_000u64);
+            ctx.sleep(Duration::from_millis(wait)).await?;
+            if ctx.chaos_shutdown().is_cancelled() {
+                return Ok(());
+            }
+            let Some(ip) = target(ctx) else {
+                continue;
+            };
+            fill(ctx, &ip)?;
+            let hold = ctx.random().random_range(500..10_000u64);
+            ctx.sleep(Duration::from_millis(hold)).await?;
+            ctx.set_disk_capacity(&ip, None)?;
+        }
+        Ok(())
+    }
+}
+
+/// A live process that runs a task that holds data, drawn.
+fn target(ctx: &FaultContext) -> Option<String> {
+    let topology = Topology::drawn(ctx.state())?;
+    let mut processes: Vec<&String> = topology
+        .tasks
+        .iter()
+        .filter(|task| [NODE, SPARE, MATCHMAKER, SPARE_MATCHMAKER].contains(&task.role))
+        .map(|task| &topology.processes[task.process])
+        .filter(|ip| !ctx.is_dead(ip))
+        .collect();
+    processes.sort();
+    processes.dedup();
+    if processes.is_empty() {
+        return None;
+    }
+    Some(processes[ctx.random().random_range(0..processes.len())].clone())
+}
+
+/// Gives the disk of `ip` a size: what its files use now, and a few
+/// sectors of room or none.
+fn fill(ctx: &FaultContext, ip: &str) -> SimulationResult<()> {
+    // A disk with no limit reports no space: a limit of every byte reads
+    // what the files use.
+    ctx.set_disk_capacity(ip, Some(DiskCapacity::new(u64::MAX)))?;
+    let used = ctx
+        .disk_space(ip)?
+        .map_or(0, |space| space.total_bytes - space.free_bytes);
+    let room = ctx.random().random_range(0..8u64) * 4_096;
+    ctx.set_disk_capacity(ip, Some(DiskCapacity::new(used + room)))
+}

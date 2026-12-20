@@ -19,6 +19,7 @@ use crate::config::{Address, JournalConfig, Replication, Role};
 use crate::ports::{Clock, Network, Random, Storage};
 use crate::race::{First, first};
 use crate::shard;
+use crate::task::limited::Limited;
 use crate::task::{TaskError, next_beat_after, send_reply};
 
 use crate::wire::{
@@ -166,9 +167,11 @@ const TAKE_AT_ONCE: usize = 64;
 ///
 /// # Errors
 ///
-/// The storage or the network failed ([`TaskError`]), the journal has no
-/// node `id`, or the storage holds no identity mark, or the mark of
-/// another node or of another journal.
+/// The storage or the network failed ([`TaskError`]): a storage call that
+/// takes more than
+/// [`Tunables::storage_timeout`](crate::config::Tunables::storage_timeout)
+/// fails. Or the journal has no node `id`, or the storage holds no
+/// identity mark, or the mark of another node or of another journal.
 ///
 /// # Panics
 ///
@@ -177,7 +180,7 @@ const TAKE_AT_ONCE: usize = 64;
 pub async fn run_node<S, I, N, C, R>(
     config: &JournalConfig,
     id: NodeId,
-    mut storage: S,
+    storage: S,
     network: N,
     clock: C,
     random: R,
@@ -193,6 +196,7 @@ where
         return Err(TaskError::NotInJournal(Role::Node(id)));
     }
     config.tunables.assert_valid();
+    let mut storage = Limited::new(storage, &clock, config.tunables.storage_timeout);
     let Some(image) = storage.load().await.map_err(TaskError::Storage)? else {
         probe!(reachable, "paros-journal: a node refuses a blank storage");
         return Err(TaskError::Blank(id));
