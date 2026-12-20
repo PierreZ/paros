@@ -104,6 +104,15 @@ impl NodeRecord {
             Self::Vote(Slot(id))
         }
     }
+
+    /// The identifier of the record: the inverse of [`NodeRecord::of`].
+    #[must_use]
+    pub fn id(self) -> u64 {
+        match self {
+            Self::Vote(slot) => slot.0,
+            Self::Learned(slot) => learned_key(slot),
+        }
+    }
 }
 
 /// The id of an entry: the ballot of the record, its round, its node and

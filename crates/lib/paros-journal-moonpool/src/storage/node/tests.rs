@@ -644,4 +644,7 @@ fn a_record_id_names_its_vote_or_its_learned_record() {
         NodeRecord::of(learned_key(Slot(42))),
         NodeRecord::Learned(Slot(42))
     );
+    for id in [0, 42, learned_key(Slot(0)), learned_key(Slot(42))] {
+        assert_eq!(NodeRecord::of(id).id(), id, "id is the inverse of of");
+    }
 }

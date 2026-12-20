@@ -325,6 +325,12 @@ impl Recorder {
         });
     }
 
+    /// A store of this task opened clean where moonpool's fault engine
+    /// priced its copy lost ([`Event::PricedTooHigh`]).
+    pub fn priced_too_high(&self) {
+        self.record(Event::PricedTooHigh);
+    }
+
     /// The matchmaker of this task lost its store
     /// ([`Event::MatchmakerLost`]).
     pub fn matchmaker_lost(&self) {

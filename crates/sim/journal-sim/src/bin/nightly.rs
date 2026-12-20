@@ -89,10 +89,12 @@ fn run(level: &str, seeds: &str, hits: &str) -> ExitCode {
         return ExitCode::FAILURE;
     }
     println!(
-        "{level:?}: {} seeds, {} red, {} stalled",
+        "{level:?}: {} seeds, {} red, {} stalled, {} opens of a whole store that the fault engine \
+         priced lost",
         report.seeds,
         report.red.len(),
-        report.stalled.len()
+        report.stalled.len(),
+        report.recorded("copy priced lost, opened clean"),
     );
     for red in &report.red {
         println!("RED {level:?} seed {}: {}", red.seed, red.cause);

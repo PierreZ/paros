@@ -259,6 +259,10 @@ pub enum Event {
         /// The matchmaker.
         matchmaker: MatchmakerRef,
     },
+    /// A store opened and read its state clean while the disk view of
+    /// moonpool's fault engine priced its whole copy lost before the open:
+    /// damage priced too high (`under_test::agreement`).
+    PricedTooHigh,
     /// A task of a process met a failure of its disk, and the process
     /// crashed itself: it restarts and reads back only what its disk
     /// holds.
@@ -413,6 +417,7 @@ impl Event {
             Event::Damaged { .. } => Some("damaged"),
             Event::MatchmakerLost { .. } => Some("matchmaker lost"),
             Event::DiskFailed => Some("disk failed"),
+            Event::PricedTooHigh => Some("copy priced lost, opened clean"),
             Event::Retired { .. } => Some("retired"),
             Event::NodeReport { .. } => Some("node report"),
             Event::MatchmakerReport { .. } => Some("matchmaker report"),

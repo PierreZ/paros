@@ -77,6 +77,7 @@
 //! This module is the only one that knows paros-journal. The judges and
 //! the operations share no code with it.
 
+pub mod agreement;
 pub mod aimed_rot;
 pub mod disks;
 pub mod owners;
@@ -126,6 +127,7 @@ use crate::system::{Connection, Controllers, JournalClient, System};
 use crate::topology::{Group, Shape, Task, TaskId, Topology};
 use crate::workload::{controller_restarts_on, wipes_on};
 use crate::writes::WriteLimits;
+use agreement::Agreement;
 use disks::Disks;
 use planted::{Break, Planted};
 use recorded::{Framed, Ordered, RecordedMatchmakerStorage, RecordedNetwork, RecordedStorage};
@@ -1091,7 +1093,11 @@ impl Tasks for ParosJournal {
         } else if matchmaker {
             let lost = disks.blank(task.id);
             let inner = disks.matchmaker(ctx, task.id);
-            let storage = RecordedMatchmakerStorage::new(inner.await.map_err(disk)?, &recorder);
+            let storage = RecordedMatchmakerStorage::new(
+                inner.await.map_err(disk)?,
+                &recorder,
+                Agreement::matchmaker(ctx, &recorder),
+            );
             let network = RecordedNetwork::new(network, recorder.clone(), Arc::new(|| {}));
             // A large future: it lives on the heap.
             let id = matchmaker_id(task.id);
@@ -1114,6 +1120,7 @@ impl Tasks for ParosJournal {
             let storage = RecordedStorage {
                 inner,
                 recorder: recorder.clone(),
+                agreement: Agreement::node(ctx, &recorder),
             };
             // The node is retired once its answer `Retired` leaves: a crash
             // of the process right after it boots the node no more (the
