@@ -9,7 +9,8 @@ not write the change. Report a finding with its file and line, and say which rul
 - **The description matches the diff.** Each change is named, the small ones too. A file that
   the description does not explain is a finding.
 - **The evidence is real.** The description says what was run and what it printed: the gates
-  of `AGENTS.md` (*Build and test*), and the TLA+ check when a spec changed. "Verified" with
+  of `AGENTS.md` (*Build and test*), and the Specular verdict when a protocol rule changed
+  (`docs/specular.md`). "Verified" with
   no run named is a finding.
 - **The judge did not move.** Compare the judges on the branch with `main`. A pull request that
   changes behaviour and also loosens a judge of that behaviour is a finding, whatever its
@@ -29,7 +30,8 @@ These paths are judges. Read each change to them line by line.
 | Path | Loosened means |
 |---|---|
 | an `assert!` in `crates/lib/paros-consensus/` | an assertion deleted or made weaker with no Paxos rule named in its place |
-| `specs/tla/` | an expected result changed in `checks.txt`; a control deleted; a constant made smaller so that a check passes |
+| `crates/sim/consensus-sim/src/specular.rs`, `cluster/trace/rules.rs` | a rule or a control deleted; a smaller search; a step that a view no longer keeps |
+| `docs/specular-guidance.md` | a priority question or an assumption removed with no reason named |
 | `crates/lib/paros-consensus/src/models/` (the model checkers) | a property deleted; fewer seeds or a shorter schedule |
 | `.github/workflows/`, `scripts/check-*.sh`, `scripts/ci-plan.py` | a job or a step removed; a new `paths-ignore` or plan rule that skips a job when one of its inputs changed (`AGENTS.md`, "A job runs only when it can find something"); `continue-on-error`; a retry |
 | `clippy.toml`, `[workspace.lints]`, a new `#[allow]` | a lint turned off |
@@ -61,7 +63,7 @@ The site states facts about the code, and a false sentence there is a bug
 
 - A comparison of ballots, a promise, a leader uuid fence, a generation fence, a retire leg or a
   quorum predicate: the description names the Paxos rule, and a unit test shows the bug with the
-  rule off. A rule that the paper does not have needs its model in `specs/tla/` first, and a rule
+  rule off. A rule that the paper does not have needs a Specular verdict first (`docs/specular.md`), and a rule
   that Compartmentalized Paxos does not give needs its entry in `docs/design/paper-departures.md`.
 - Every quorum question goes through `membership/`. A count compared with a threshold in
   another place is a finding.

@@ -48,7 +48,7 @@ unbatchers fan the replica's results back out to the clients.
 A lost `Accept` or `Accepted` heals by a new round: the leader's own election clock, or a
 learner's `Recover` (frankenpaxos), one election timeout later (`node/recover.rs`). At round `n`,
 slot `s` goes to the pair `s + n`: proxy `(s + n) mod p` and column `((s + n) / p) mod cols`, so in
-`p * cols` rounds a slot meets every pair (`specs/tla/grid-recover/`). The new round's Phase 1
+`p * cols` rounds a slot meets every pair ([`specs/tla/grid-recover/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/grid-recover/)). The new round's Phase 1
 meets every column, so it finds the value or proves that none was chosen. On plain Multi-Paxos a
 lost `Accept` costs a campaign; frankenpaxos's plain MultiPaxos keeps a re-send timer, the core
 does not.
@@ -94,7 +94,7 @@ builds it, run by one owner, the journal controller, as the `Reconfigurer` role 
   served would drop registrations and the floor from a quorum. It comes back only as a new
   spare id.
 
-The model `specs/tla/handover/` checks these rules: the journal controller owns the
+The model [`specs/tla/handover/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/handover/) checks these rules: the journal controller owns the
 set and runs the handover, a `Stop` names no target, the
 first write needs a majority of the new set, the owner keeps nothing on disk, and a lost store
 never runs again under its id. `FloorCarried`, `RegistrationCarried` and `ChosenOnce` hold with
@@ -122,6 +122,6 @@ and so is each order of the owner to the matchmakers; matchmaker quorums are
 log (no second Paxos kernel). The owner that runs the handover keeps nothing on disk: each run
 draws a new run id, and its decree ballots carry it. A `Stopped` reply carries no incarnation, so a reply sent to an
 earlier run can reach a later one, and the floor of the stop quorum alone does not keep the
-ballots apart; the run id does (`specs/tla/decree-restart/`, `run`). The decree still opens above
+ballots apart; the run id does ([`specs/tla/decree-restart/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/decree-restart/), `run`). The decree still opens above
 that floor, which skips rounds that the matchmakers would refuse. A set holds the state of one journal, and one `Matchmaker` serves one journal: a `Stopped` answer carries the whole registry of
 its member, and a `Bootstrap` carries the whole rebuilt registry. The handover pages no journal.

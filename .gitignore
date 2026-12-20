@@ -27,9 +27,4 @@ mutants.out/
 mutants.out.old/
 survivors.txt
 
-# TLC writes its state files here when it runs without -metadir.
-specs/tla/*/states/
-
-# TLAPS writes its fingerprint cache beside each proof (scripts/check-proofs.sh).
-specs/tla/**/*.tlaps/
 __pycache__/

@@ -20,7 +20,7 @@ in the repository; the old service is named only as "at the tag". No long book p
 | `/paxos/` | `src/pages/paxos/*.md`, `index.astro` | the course map (`src/course.ts`), the map of the flavors and the words (#949); one page per flavor: the problem, a story and a step-through diagram, the rule, where in paros |
 | `/paxos/concepts/` | `src/pages/paxos/concepts.astro` | one entry per verified card of `docs/knowledge/concepts/`, built from the card at build time (#950): a new card needs its page in `SHOWN`, or the build fails |
 | `/consensus/` | `src/pages/consensus/*` | the `paros-consensus` library (#1349 (Consensus, Journal and parosd page groups)): what the crate is and each flavor with its type and example (`index.astro`), the driver loop with the `Ready` widget (`driver.md`, the former Engineering page "The sans-IO core"), the three deployments and the matchmaker (`deployments.md`), how it is checked (`proof.md`). Each Paxos page's "In paros" section links its Consensus page, and back |
-| `/engineering/` | `src/pages/engineering/*` + `public/engineering.js` | how paros is made safe (#1361 (safety case)): the safety case (`index.astro`: one row per safety claim of `paros-consensus` and of the layered parosd (#1444 (Engineering pages), part 1: each model of #1409 adds its row in the pull request that merges the model), with its model and invariant, trace spec, walk and oracle, the controls and mutants that must die, and its state: checked, model only or open, with the issue; the open rows stay), one page each for TLA+ models (`tla.md`), simulation (`simulation.md`) and mutants and assertions (`mutants.md`), and grid quorums with its live widget. A figure on these pages comes from a dated run, with its date |
+| `/engineering/` | `src/pages/engineering/*` + `public/engineering.js` | how paros is made safe (#1361 (safety case)): the safety case (`index.astro`: one row per safety claim of `paros-consensus` and of the layered parosd (#1444 (Engineering pages), part 1: each model of #1409 adds its row in the pull request that merges the model), with its model and invariant, trace spec, walk and oracle, the controls and mutants that must die, and its state: checked, model only or open, with the issue; the open rows stay), one page each for Specular (`specular.md`), simulation (`simulation.md`) and mutants and assertions (`mutants.md`), and grid quorums with its live widget. A figure on these pages comes from a dated run, with its date |
 | `/parosd/` | `src/pages/parosd/index.astro` | the service that paros is for (#1439 (the parosd page group)): what it will be, the goals of paros (read at build time from the table of `docs/design/goals.md`, "The goals"), the limits (nothing of it is built), and how to run the version before the rewrite at the tag. One page: the design is in [`docs/architecture/` at 7c5f3ab](https://github.com/PierreZ/paros/tree/7c5f3ab/docs/architecture), and the page links it and copies no rule. The five design pages (layers, control, machines, names and tokens, universe) left on 2026-12-03 and redirect to `/parosd/`. A page comes back when its code is built |
 
 The top bar (`src/nav.ts`) is `Paxos · Consensus · parosd · Engineering` (#1349).
@@ -85,7 +85,7 @@ an item has no entry or when an entry names an item that is gone (`same` in
 |---|---|---|
 | crates of `scripts/layers.sh` | `PAGE_OF` of `src/pages/index.astro` | the page, at build |
 | role and deployment modules of `paros-consensus` | `modules` of each row of `FLAVORS` in `src/pages/consensus/index.astro` | the page, at build |
-| flavors of `for_each_flavor!` of `consensus-sim` | the column "Walks" of `src/pages/consensus/proof.md` (each folder of "Model" and file of "Trace spec" exists in `specs/tla/`) | `scripts/check-lists.mjs`, after the build |
+| flavors of `for_each_flavor!` of `consensus-sim` | the column "Walks" of `src/pages/consensus/proof.md` (each name of "Trace view" is a `Spec::name` of `crates/sim/consensus-sim/src/cluster/trace.rs`, or `decree` or `batcher`) | `scripts/check-lists.mjs`, after the build |
 
 The check proves that each item has an entry, not that the entry is right: the row of a walk and
 its trace spec are for the review. `.github/workflows/pages.yml` builds the site on a pull request
@@ -212,11 +212,12 @@ the last screen opened. No account, no server, no score. The map shows "k of n s
 lesson and "Continue where you stopped", and has a button to forget the progress. Every page
 works the same when the storage is blocked.
 
-Each lesson names one TLC run of a model of `specs/tla/` (`tlc` in `src/course.ts`), and the
-map shows its count of distinct states with the day of the run (`TLC_RUN`). The figures come
-from TLC's output, never from an estimate. To refresh them, run for each lesson, in
-`specs/tla/<model>/`: `nix develop .#tla --command tlc -workers auto -deadlock -config
-<config>.cfg MC.tla`, copy "distinct states found", and change `TLC_RUN` the same day. A lesson whose run alone is
+Each lesson names one TLC run of a hand model ([`specs/tla/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/);
+`tlc` in `src/course.ts`), and the map shows its count of distinct states with the day of the
+run (`TLC_RUN`). The figures come from TLC's output, never from an estimate. To run one again,
+check out the tag and run, in the folder of the model: `nix shell nixpkgs#tlaplus --command tlc
+-workers auto -deadlock -config <config>.cfg MC.tla`, copy "distinct states found", and change
+`TLC_RUN` the same day. A lesson whose run alone is
 new names its own day (`date` of its `tlc`).
 
 ## The tour (`src/tour.ts`, `public/tour.js`)

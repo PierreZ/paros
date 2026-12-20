@@ -23,8 +23,8 @@ moonpool-walk = "0.9.0"
 # The campaign owns the assertion table, so it judges which sites a flavor
 # must reach (`src/campaign.rs`).
 moonpool-assertions = "0.9.0"
-# Model-based trace checking (moonpool #550): a walk's steps as a TLA+
-# trace, judged by TLC against the models of `specs/tla/` (#1198).
+# A walk's steps as a trace (moonpool #550), written as the NDJSON of a
+# Specular trace harness (`src/specular.rs`, `docs/specular.md`).
 moonpool-tla = "0.9.0"
 
 # Tests only: `tests/coverage.rs`.

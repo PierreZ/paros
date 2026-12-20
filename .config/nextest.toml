@@ -1,4 +1,4 @@
 # The `ci` profile is what the test jobs of `.github/workflows/rust.yml` run
-# (`test`, `traces`, `trace-edits`, `coverage-shard`, `coverage`).
+# (`test`, `coverage-shard`, `coverage`).
 [profile.ci]
 fail-fast = false

@@ -1,1 +1,0 @@
-../truncation/Truncation.tla

@@ -1,1 +1,0 @@
-../handover-heal/MC.tla

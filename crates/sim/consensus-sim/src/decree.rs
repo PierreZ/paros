@@ -1,7 +1,7 @@
 //! Single-decree Paxos under the walk: the [`Decree`] proposer of
 //! `paros-consensus` and its [`Acceptor`]s at [`DECREE_SLOT`], the flavor
 //! that the matchmaker handover and `cluster init` run (TLA+ model
-//! `specs/tla/decree/`).
+//! `301b57d:specs/tla/decree/`).
 //!
 //! Two proposers compete for one value over three acceptors. A proposer
 //! keeps only its round counter on disk; a decree in flight dies with it.
@@ -20,9 +20,9 @@
 //! The liveness claim: once the faults stop, one proposer gets a value
 //! chosen.
 //!
-//! The walk records each step of the model `specs/tla/decree/Decree.tla`
-//! as a [`DecreeEvent`], and [`trace`] writes them for TLC
-//! (`DecreeTrace.tla`, #1198 (trace checking)).
+//! The walk records each step of the model `301b57d:specs/tla/decree/Decree.tla`
+//! as a [`DecreeEvent`], and [`trace`] writes them as a trace for
+//! Specular (`crate::specular`).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -117,7 +117,8 @@ pub enum DecreeMutant {
     /// never synced. The oracle [`ONE_VALUE`] catches it on a rare seed.
     ForgetPromise,
     /// The driver drops the vote from the promise it sends: the proposer
-    /// does not see a prior vote. TLC refuses the first such promise.
+    /// does not see a prior vote. A model checked against the trace refuses
+    /// the first such promise.
     HideVote,
 }
 
@@ -125,6 +126,10 @@ pub enum DecreeMutant {
 /// when it changes the model's state: a re-sent message is not a step.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DecreeEvent {
+    /// The planted bug ([`DecreeMutant`]) changed what this step did. The
+    /// trace leaves it out: it marks the walks of a Specular control that
+    /// hold the bug (`crate::specular::Control`).
+    Planted,
     /// A proposer opened `ballot` (`Prepare`).
     Prepare { ballot: Ballot },
     /// An acceptor raised its promise to `ballot` and sent this vote
@@ -272,7 +277,7 @@ impl Model for DecreeModel {
         }
     }
 
-    fn crash(&mut self, who: &Who, _cx: &mut Cx<'_, Self>) {
+    fn crash(&mut self, who: &Who, cx: &mut Cx<'_, Self>) {
         let forget = self.mutant == DecreeMutant::ForgetPromise;
         match *who {
             Who::Acceptor(id) => {
@@ -280,7 +285,11 @@ impl Model for DecreeModel {
                 site.live = None;
                 if forget {
                     // The mutant: the promise was never synced.
-                    site.disk.promised = site.disk.vote.map_or(Ballot::zero(), |(b, _)| b);
+                    let voted = site.disk.vote.map_or(Ballot::zero(), |(b, _)| b);
+                    if site.disk.promised != voted {
+                        cx.record(DecreeEvent::Planted);
+                    }
+                    site.disk.promised = voted;
                 }
             }
             Who::Proposer(id) => {
@@ -500,12 +509,16 @@ impl DecreeModel {
                     "{PERSIST_BEFORE_SEND}: acceptor {} promised {ballot:?} with {disk:?} on disk",
                     to.0
                 );
+                let hid = self.mutant == DecreeMutant::HideVote && held.is_some();
                 let vote = if self.mutant == DecreeMutant::HideVote {
                     None
                 } else {
                     held
                 };
                 if raised {
+                    if hid {
+                        cx.record(DecreeEvent::Planted);
+                    }
                     cx.record(DecreeEvent::Promise {
                         acceptor: to,
                         ballot,
@@ -663,7 +676,7 @@ fn value(pick: Pick) -> moonpool_tla::Value {
 }
 
 /// The events of one walk under `phase1` as a trace of
-/// `specs/tla/decree/DecreeTrace.tla`.
+/// `301b57d:specs/tla/decree/DecreeTrace.tla`.
 #[must_use]
 pub fn trace<'a>(phase1: Phase1Rule, events: impl IntoIterator<Item = &'a DecreeEvent>) -> Trace {
     let events: Vec<DecreeEvent> = events.into_iter().copied().collect();
@@ -675,6 +688,7 @@ pub fn trace<'a>(phase1: Phase1Rule, events: impl IntoIterator<Item = &'a Decree
     let mut trace = Trace::new();
     for event in events {
         match event {
+            DecreeEvent::Planted => {}
             DecreeEvent::Prepare { ballot } => trace.event("prepare", [("bal", ranks.of(ballot))]),
             DecreeEvent::Promise {
                 acceptor,

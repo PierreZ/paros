@@ -27,9 +27,9 @@ rule at the heart of Paxos safety.
 
 The repository holds the consensus core (Matchmaker Paxos and Compartmentalized Paxos, built
 as their papers give them), the journal controller, a journal built on the core (on moonpool
-for its network and storage), the [`paros`](crates/lib/paros) facade, the TLA+ models and
-proofs of [`specs/tla/`](specs/tla), the simulations of the core and of the journal, and the
-Paxos pages of the site.
+for its network and storage), the [`paros`](crates/lib/paros) facade, the simulations of the core and of the journal, and
+the Paxos pages of the site. [Specular](https://github.com/specular-org/Specular) checks the
+protocol rules in TLA+ on demand ([docs/specular.md](docs/specular.md)).
 
 The journal service that came before (`parosd`, `parosctl`, `paros-bench` and the `paros-sim`
 simulation) is at the git tag
@@ -48,11 +48,10 @@ simulation) is at the git tag
 | [`crates/lib/paros-journal-port`](crates/lib/paros-journal-port) | the four calls of a journal as one trait, and a journal in memory |
 | [`crates/lib/paros-replicated-state-machine`](crates/lib/paros-replicated-state-machine) | a state kept on a journal (parked) |
 | [`crates/lib/paros`](crates/lib/paros) | the facade a program depends on |
-| [`crates/sim/consensus-sim`](crates/sim/consensus-sim) | the random walks, trace checks and coverage gate of the core |
+| [`crates/sim/consensus-sim`](crates/sim/consensus-sim) | the random walks, the Specular trace harness and the coverage gate of the core |
 | [`crates/sim/journal-sim`](crates/sim/journal-sim) | the journal under deterministic simulation, with its judges |
 | [`crates/support/paros-wasm`](crates/support/paros-wasm) | the engine of the step-through diagrams of the site's Paxos pages |
 | [`crates/support/paros-authz-biscuit`](crates/support/paros-authz-biscuit) | Biscuit tokens: root keys, offline mint and derive, the verifier of a request |
-| [`specs/tla`](specs/tla) | TLA+ models of the protocol rules, checked with TLC |
 | [`website`](website) | the site |
 | [`docs`](docs) | the design, the Paxos knowledge base, design notes and paper references |
 
@@ -101,7 +100,7 @@ Enter the Nix dev shell (`nix develop`, or rely on direnv), then:
 cargo build
 cargo nextest run                  # or: cargo test
 cargo fmt && cargo clippy --all-targets -- -D warnings
-nix develop .#tla --command scripts/check-tla.sh   # TLC on the TLA+ models
+nix run .#specular                 # Specular on the protocol rules (on demand, hours)
 ```
 
 ## License

@@ -88,8 +88,8 @@ impl NodeSite {
     /// The node crashes: its memory is gone. The disk keeps every step an
     /// fsync covers and the first `keep` steps after them (`None`: all of
     /// them). The writes apply in order, so a crash keeps a prefix. A
-    /// mutant may damage the disk more.
-    pub(super) fn crash(&mut self, mutant: Option<Mutant>, keep: Option<usize>) {
+    /// mutant may damage the disk more: returns whether it did.
+    pub(super) fn crash(&mut self, mutant: Option<Mutant>, keep: Option<usize>) -> bool {
         self.live = None;
         let learned_before = self.learned_slots();
         if let Some(keep) = keep {
@@ -110,14 +110,18 @@ impl NodeSite {
                 self.rebuild();
             }
         }
-        match mutant {
-            Some(Mutant::LoseChosenIndex) => self.lose_chosen_index(),
+        let planted = match mutant {
+            Some(Mutant::LoseChosenIndex) => {
+                self.lose_chosen_index();
+                true
+            }
             Some(Mutant::ForgetVotes) => self.forget_votes(),
-            _ => {}
-        }
+            _ => false,
+        };
         let learned_after = self.learned_slots();
         self.lost_learned
             .extend(learned_before.difference(&learned_after));
+        planted
     }
 
     /// Whether the learned record at `slot` survives any crash: the disk
@@ -177,8 +181,9 @@ impl NodeSite {
     }
 
     /// [`Mutant::ForgetVotes`]: the disk keeps its promise and its chosen
-    /// prefix, and loses every vote above that prefix.
-    fn forget_votes(&mut self) {
+    /// prefix, and loses every vote above that prefix. Returns whether it
+    /// lost a vote.
+    fn forget_votes(&mut self) -> bool {
         let chosen = self.disk.hard_state().chosen_index;
         let kept: Vec<DiskStep> = self
             .history
@@ -191,9 +196,11 @@ impl NodeSite {
             })
             .cloned()
             .collect();
+        let forgot = kept.len() < self.history.len();
         self.history = kept;
         self.synced = self.history.len();
         self.rebuild();
+        forgot
     }
 
     /// The disk again, from its history.

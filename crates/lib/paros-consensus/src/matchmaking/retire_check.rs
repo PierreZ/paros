@@ -22,7 +22,7 @@
 //! matchmaker), `ColocatedNode::queue_check_requests`).
 //!
 //! A retirement is final: a removed node id is never booked again, so no
-//! later reconfiguration names it (`specs/tla/retire-fence`,
+//! later reconfiguration names it (`301b57d:specs/tla/retire-fence`,
 //! `Rebook = FALSE`).
 
 use std::collections::BTreeSet;

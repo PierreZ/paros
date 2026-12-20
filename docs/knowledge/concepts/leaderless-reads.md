@@ -95,11 +95,11 @@ A **sequential** read asks a replica for at least the highest index its client s
 - **A replica on a newer basis** refuses a linearizable read whose basis is older than its own
   (`ReadRefused`, with its basis). The reader learns the basis and reads again. This is how a
   reader catches up, not a safety rule: a read on an old basis is safe
-  (`specs/tla/read-replica/`, `client_stale` passes with the reader on any won basis).
+  ([`specs/tla/read-replica/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/read-replica/), `client_stale` passes with the reader on any won basis).
 - **A rebooted acceptor** answers a `PreRead` at once, before it has heard what configuration is
   in force, as every acceptor does in [SRSM §3.4]. Its answer carries its durable promise as the
   fence, so a round on a basis below a campaign that it promised before the crash ends
-  (`specs/tla/reads/`, `reboot_promise_open`, #1671 (every acceptor answers PreRead)). Under the
+  ([`specs/tla/reads/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/reads/), `reboot_promise_open`, #1671 (every acceptor answers PreRead)). Under the
   old belief fence the same answer gives a stale read (`reboot_belief_open`).
 - **A floor ahead of the fold.** A replica that jumped to a trim point but has not applied the
   `Truncate` answers unserved, never `Truncated` (02 §2.5).
@@ -121,11 +121,11 @@ with its fence: everything an earlier configuration chose sits at or below the f
 
 A `PreReadAck` carries the read fence of the acceptor: the higher of its durable promise and its
 belief ballot (`wire_read_fence`). An answer above the basis ends the round. The promise is the
-fence that the reads model checks (`specs/tla/reads/`, `Fence = "promise"`): an acceptor that
+fence that the reads model checks ([`specs/tla/reads/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/reads/), `Fence = "promise"`): an acceptor that
 promised a later campaign may have helped it win, whether or not it adopted that campaign's
 configuration. The reader is a client: it holds no promise and counts no answer of its own, so
 nothing of its own gates its read, and any won basis is safe, old or new: the fences of the
-answers end a round that a later leadership passed (`specs/tla/read-replica/`, `client_stale`;
+answers end a round that a later leadership passed ([`specs/tla/read-replica/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/read-replica/), `client_stale`;
 the control `client_no_fence` reads stale with no fence).
 
 **Across a reshape of the segmented journal** (design A of #1213, the segment table in the
@@ -147,7 +147,7 @@ and does not read the segment table at a matchmaker quorum on each read (decided
   an earlier ballot outside the new leader's promise quorum (an orphan) is reported by no
   promise, and on an idle log no client writes its slot again: a settled leader proposes a `Noop`
   into each slot up to the vote watermarks it hears (`fill_to_watermark`): D12 of
-  [`paper-departures.md`](../../design/paper-departures.md), checked by `specs/tla/reads-live/`
+  [`paper-departures.md`](../../design/paper-departures.md), checked by [`specs/tla/reads-live/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/reads-live/)
   (#1673 (reads/ checks for the fill and the expiry)).
 - The read window is fixed (`READ_TTL_TICKS` = 20 ticks); a driver answers the client inside
   it. The sim floors the driver's `read_retry_ticks` at two round trips of the slowest link it keeps,
@@ -182,8 +182,8 @@ and does not read the segment table at a matchmaker quorum on each read (decided
 - `READ_SEES_WRITES`, "a read sees every write that completed before it started"
   (`consensus-sim/src/oracle/reads.rs`); its control is `Mutant::LocalRead`.
   `Mutant::BeliefFence` and `Mutant::HideWatermark` pass the oracle on most seeds and are refused
-  by the trace check (`specs/tla/node/ReadsTrace.tla`).
-- The models `specs/tla/reads/` and `specs/tla/read-replica/` (the client readers), and the
+  by the trace check ([`specs/tla/node/ReadsTrace.tla` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/node/ReadsTrace.tla)).
+- The models [`specs/tla/reads/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/reads/) and [`specs/tla/read-replica/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/read-replica/) (the client readers), and the
   flavors `Flavor::compartments` and `Flavor::lagging_reads`, with a client reader beside each
   node and replica, and the walk sites "cluster: a node answered a leaderless read", "cluster: a
   replica answered a leaderless read" and "cluster: a reader saw an answer above its basis and
@@ -217,12 +217,12 @@ and does not read the segment table at a matchmaker quorum on each read (decided
   carried only `acceptors_since`. An acceptor whose pool lagged promised a campaign with a new
   configuration, ignored that configuration, and answered with its old belief ballot, so a read
   completed below a write that the new leadership chose. Fixed by PR #1074 (fence a leaderless
-  read on the promise); the TLA+ control is `specs/tla/reads/fence_belief_lag.cfg`.
+  read on the promise); the TLA+ control is [`specs/tla/reads/fence_belief_lag.cfg` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/reads/fence_belief_lag.cfg).
 - **A reader gated on its belief ballot (#1228 (stale read by a lagging reader)).** When a node
   ran the pre-read for its client, it counted its own watermark with no fence. A reader whose
   pool lagged promised a newer campaign and served a read below a write that campaign chose. The
   client reader of #1790 counts no own answer, so every watermark it counts comes with a fence;
-  the TLA+ control of a gate on the belief is `specs/tla/reads/reads_lag_reader_belief.cfg`.
+  the TLA+ control of a gate on the belief is [`specs/tla/reads/reads_lag_reader_belief.cfg` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/reads/reads_lag_reader_belief.cfg).
 - **A read over a campaign's configuration (#260).** A leader under `{0,1,3}` with `q2 = 1` chose a
   `SetLeader` with its own vote, campaigned with `{0,2,3}` and died; an acceptor that promised the
   campaign served reads from a majority of the new configuration and missed the slot for a second

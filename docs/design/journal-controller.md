@@ -36,7 +36,7 @@ reconfiguration above the floor names, and name no retired node") then does not 
 party gives both orders.
 
 **Decided (2026-11-26, step 0): this costs a refused campaign, never safety.** The model
-`specs/tla/retire-fence/` checks it with `OperatorRule = FALSE`, the constant that turns the
+[`specs/tla/retire-fence/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/retire-fence/) checks it with `OperatorRule = FALSE`, the constant that turns the
 operator's half off:
 
 - `two_controllers` (pass): `Electable` holds. No retirement leaves a matchmaker quorum that
@@ -68,7 +68,7 @@ matchmakers hold no registration that names `n`, so they agree and hold `n` reti
 one names the reconfiguration, so the check fails and `n` never retires. The first matchmaker
 still holds the reconfiguration, every campaign on it is refused `Retired`, and no leader is
 elected again. The checks
-`takeover_reach` and `takeover_none_live` of `specs/tla/retire-takeover/` (three matchmakers) find
+`takeover_reach` and `takeover_none_live` of [`specs/tla/retire-takeover/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/retire-takeover/) (three matchmakers) find
 it with `Takeover`: some live node can still open a campaign that a matchmaker quorum takes.
 
 The rule today (#1779 (remove the membership probe)): a node records from each `Retired`
@@ -80,7 +80,7 @@ configuration names no retired node; once the refusals heard leave no quorum for
 configuration, the node stores that registration's configuration for its next campaign, if no
 quorum refuses it either and it lies in the pool. A leader refuses a reconfiguration onto a dead
 configuration (`ReconfigureRefusal::Retired`). The registration stays in the history, and Phase
-1 covers it. `specs/tla/retire-takeover/` and `specs/tla/retire-fence/` hold the earlier rules
+1 covers it. [`specs/tla/retire-takeover/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/retire-takeover/) and [`specs/tla/retire-fence/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/retire-fence/) hold the earlier rules
 (`Fix = "skip"`, `"report"`), which a membership probe carried.
 
 ## Zones: none in version 1
@@ -169,7 +169,7 @@ Steps 1 to 6 of #1564 (journal controller, version 1) built version 1. Each item
   each of its columns (rule 13).
 - **No proof of the leadership in the core.** `ColocatedNode::reconfigure` takes a move as MMP
   §4.3 gives it: it asks no proof that the configurations in force still answer the leader
-  (`specs/tla/reconfig-guards/`, `paper`). The controller proves its side: rules 3 and 4 need
+  ([`specs/tla/reconfig-guards/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/reconfig-guards/), `paper`). The controller proves its side: rules 3 and 4 need
   fresh feedback from a Phase-1 quorum of the configuration in force, and a `Configure` leaves
   only once a Phase-1 quorum of its target answered an ask sent after the booking. A move that
   stalls anyway ends the leadership at the move timer (`tick_move`).
@@ -201,7 +201,7 @@ Steps 1 to 6 of #1564 (journal controller, version 1) built version 1. Each item
   quorum takes, because it names a node that the matchmakers hold retired, while the leader
   leads on the configuration below. Or it promised the `Prepare` of a candidate whose
   configuration leaves it outside, and that campaign ended. Its promise is above the leader, so
-  it refuses what the leader sends and never learns that configuration. `specs/tla/stranded/`
+  it refuses what the leader sends and never learns that configuration. [`specs/tla/stranded/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/stranded/)
   checks the rule, with the control `outside` that also asks the node to be outside the
   leader's configuration. When each fresh node and proxy above the leader is stranded, rule 2
   orders `StepDown` of the leader in place of the hold `LeadershipMoves`. A later election opens
@@ -220,7 +220,7 @@ Steps 1 to 6 of #1564 (journal controller, version 1) built version 1. Each item
   2026-12-14).** The journal controller owns the life of the matchmaker set, as the
   `Reconfigurer` role of frankenpaxos: it runs each handover itself, with a
   `MatchmakerReconfigurer` that keeps nothing on disk, and each run of the controller draws a new
-  run id for its decree ballots (`specs/tla/decree-restart/`). A node never starts, finishes or
+  run id for its decree ballots ([`specs/tla/decree-restart/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/decree-restart/)). A node never starts, finishes or
   publishes a handover: a GC `Frozen` answer only waits. The operator's handover is a call to a
   controller (`Handle::hand_over_matchmakers`), which takes it when its fresh feedback shows the
   generation of the call in force. One rule with three items replaces rules 3a, 3b and 15 of
@@ -231,7 +231,7 @@ Steps 1 to 6 of #1564 (journal controller, version 1) built version 1. Each item
     rule 1, and needs no leader and no node: it runs the handover of that set toward the
     controller's own target (a member that holds the set stays, a stuck one gives its place to
     a spare, or stays when no spare answers; with no spare, the target is the set itself). The
-    decree chooses one set whatever each owner proposes (P2c; `specs/tla/handover/`, two owners,
+    decree chooses one set whatever each owner proposes (P2c; [`specs/tla/handover/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/handover/), two owners,
     and the owner tests of `paros-journal`, `task/controller/owners.rs`: two controllers at
     once, a controller that stops after each step, its next run).
   - **M1b, a chosen set that no majority serves** (#1841 (a later owner cannot bootstrap a
@@ -244,7 +244,7 @@ Steps 1 to 6 of #1564 (journal controller, version 1) built version 1. Each item
     `Policy::install_ticks` ticks. A refusal of a member that names the chosen set turns the run
     to that set, the reconstruction of the frozen majority is its bootstrap (any frozen majority
     gives a valid one), and the run publishes the set until every member serves it.
-    `specs/tla/handover-rebuild/` checks it: `knower` passes when the engine keeps a frozen majority
+    [`specs/tla/handover-rebuild/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/handover-rebuild/) checks it: `knower` passes when the engine keeps a frozen majority
     of the set before, and the control `norebuild` leaves the set unserved.
   - **M2, a stuck member** (#1736 (no component replaces a matchmaker that stays Inactive in
     the set in force)). A member of a chosen set serves it only once it activates the bootstrap
@@ -257,7 +257,7 @@ Steps 1 to 6 of #1564 (journal controller, version 1) built version 1. Each item
     `Chosen`. It runs a handover to the same set with the first spare that answers in place of
     the lowest stuck member. With no spare and a stuck member that answers, it hands the set
     over to itself: the first write closes at a majority, so the handover ends, and the member
-    takes the bootstrap of the new generation (`specs/tla/handover-heal/`, the control
+    takes the bootstrap of the new generation ([`specs/tla/handover-heal/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/handover-heal/), the control
     `noself`). With no spare and every stuck member silent, the hold is `NoSpareMatchmaker`; the
     simulations never reach it, since the fault engine never takes more matchmakers than the
     spares can replace (Pierre, 2026-12-13). M2 keeps the place of rule 3b: after rules 7 to 14,
@@ -288,14 +288,14 @@ Steps 1 to 6 of #1564 (journal controller, version 1) built version 1. Each item
     the activation is durable, and boots again with the bootstrap only, while the owner that
     chose the set stopped. The members of the set before recorded the successor, so they report
     no stopped set (M1 does not fire), and no member of the new set reports it active.
-    `specs/tla/handover-heal/` checks it: `forget` passes, and the control `nosucc` (M3 reads
+    [`specs/tla/handover-heal/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/handover-heal/) checks it: `forget` passes, and the control `nosucc` (M3 reads
     only active members) leaves the set with no member that serves. The turns of M3 count the
     ticks since the set was first reported, active or as a successor (`View::known_for`).
   - **The shards.** Each matchmaker set has a shard of its own, under its generation, which keeps
     a quorum of the set. The owner declares it once its decree chose a set: the members of the
     new set that hold the bootstrap, with the old set beside them until a quorum of the new set
     serves (before that, only the votes of the decree in the old set know the choice, and the
-    owner keeps nothing on disk: the durable knower of `specs/tla/handover-heal/`), then every
+    owner keeps nothing on disk: the durable knower of [`specs/tla/handover-heal/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/handover-heal/)), then every
     member. From its first request on, the owner books a quorum of each target and a quorum of
     it among the members that took its bootstrap, so that the state of a chosen set survives
     when the owner goes down before it declares the set (#1841 (a later owner cannot bootstrap a
@@ -331,11 +331,11 @@ Steps 1 to 6 of #1564 (journal controller, version 1) built version 1. Each item
   never retires a spare that the controller offers, so it retires a node that left only when it
   does not offer it (its machine holds a member, a matchmaker holds it retired, or a check marked
   it); an operator may retire a node that left (journal-sim does it as an edge
-  at the levels where no store is lost). `specs/tla/retire-spare/` checks the rule: each
+  at the levels where no store is lost). [`specs/tla/retire-spare/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/retire-spare/) checks the rule: each
   campaign stays electable and no reconfiguration that opens names a node that a matchmaker holds
   retired (`spare_unvoted_small`; the model has no votes, so it books any removed node that runs);
   `spare_unvoted_reach` shows that the rule books a removed node whose fence is above 0, and the
-  rule without the matchmaker leg breaks it (`retire-fence/spare_again_no_tomb`). A node that the
+  rule without the matchmaker leg breaks it (`spare_again_no_tomb` of `retire-fence`). A node that the
   matchmakers checked retires on its own once `may_retire` holds on the floor of its check: rule
   6 orders no more `Retire` after the check.
 
@@ -383,7 +383,7 @@ the stored configuration)).
   that restarts, or a second controller, orders from the same feedback (#1778).
 - A node whose retirement was checked never campaigns. The retirement guard stays: a check at
   every matchmaker of the set in force, and the matchmakers refuse each later registration that
-  names the node (`specs/tla/owner-config/`, #1776 (TLA+ owner-chosen configurations): the
+  names the node ([`specs/tla/owner-config/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/owner-config/), #1776 (TLA+ owner-chosen configurations): the
   paper's GC alone lets a campaign on a configuration with retired members win).
 - A stored configuration that every GC floor passed is refused (decided by Pierre on
   2026-12-15, a departure from the paper). A configuration a node heard is bound to the ballot
@@ -395,7 +395,7 @@ the stored configuration)).
   `Assign` of the model binds an order to its own ballot. Without the rule, a node that missed a move registers
   its old configuration above the floor, every later `H_b` must then cover it, and a wipe of
   its members (which nothing keeps once the floor passed it) leaves no leader for good
-  (`specs/tla/owner-config/`, `stale` passes and the control `stale_none` breaks
+  ([`specs/tla/owner-config/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/owner-config/), `stale` passes and the control `stale_none` breaks
   `Electable`; witness: journal-sim top 1770631419742841741 on 7c5f3ab).
 - The matchmakers report no configuration in force: a node campaigns with the configuration it
   stores, and a matchmaker feedback reports to the controller the newest reconfiguration

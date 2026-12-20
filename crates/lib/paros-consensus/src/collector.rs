@@ -359,7 +359,7 @@ impl Collector {
     /// `ballot`: the refuser serves a later generation, and its floor says
     /// nothing of the other members of that generation. A majority of the
     /// later generation can still hold a lower floor, so a future campaign
-    /// would see the old configurations again (`specs/tla/handover-gc/`,
+    /// would see the old configurations again (`301b57d:specs/tla/handover-gc/`,
     /// `collector_watermark` breaks `FloorCarried`; `collector_applied`
     /// holds). The wiring learns the later set from the refusal and asks
     /// it again (`node/gc.rs`).
