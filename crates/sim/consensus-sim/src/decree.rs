@@ -1,7 +1,7 @@
 //! Single-decree Paxos under the walk: the [`Decree`] proposer of
 //! `paros-consensus` and its [`Acceptor`]s at [`DECREE_SLOT`], the flavor
 //! that the matchmaker handover and `cluster init` run (TLA+ model
-//! `specs/tla/decree/`).
+//! `hand-tla-final:specs/tla/decree/`).
 //!
 //! Two proposers compete for one value over three acceptors. A proposer
 //! keeps only its round counter on disk; a decree in flight dies with it.
@@ -20,9 +20,9 @@
 //! The liveness claim: once the faults stop, one proposer gets a value
 //! chosen.
 //!
-//! The walk records each step of the model `specs/tla/decree/Decree.tla`
-//! as a [`DecreeEvent`], and [`trace`] writes them for TLC
-//! (`DecreeTrace.tla`, #1198 (trace checking)).
+//! The walk records each step of the model `hand-tla-final:specs/tla/decree/Decree.tla`
+//! as a [`DecreeEvent`], and [`trace`] writes them as a trace for
+//! Specular (`crate::specular`).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -117,7 +117,8 @@ pub enum DecreeMutant {
     /// never synced. The oracle [`ONE_VALUE`] catches it on a rare seed.
     ForgetPromise,
     /// The driver drops the vote from the promise it sends: the proposer
-    /// does not see a prior vote. TLC refuses the first such promise.
+    /// does not see a prior vote. A model checked against the trace refuses
+    /// the first such promise.
     HideVote,
 }
 
@@ -663,7 +664,7 @@ fn value(pick: Pick) -> moonpool_tla::Value {
 }
 
 /// The events of one walk under `phase1` as a trace of
-/// `specs/tla/decree/DecreeTrace.tla`.
+/// `hand-tla-final:specs/tla/decree/DecreeTrace.tla`.
 #[must_use]
 pub fn trace<'a>(phase1: Phase1Rule, events: impl IntoIterator<Item = &'a DecreeEvent>) -> Trace {
     let events: Vec<DecreeEvent> = events.into_iter().copied().collect();

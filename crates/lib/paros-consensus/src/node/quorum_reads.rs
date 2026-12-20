@@ -34,7 +34,7 @@ impl ColocatedNode {
     /// A rebooted node answers too, before it hears a leadership: the fence of its answer is its durable promise when that is
     /// above its belief (`wire_read_fence`), so the answer ends every read
     /// on a basis below a campaign it promised before the crash
-    /// (`specs/tla/reads/`, `reboot_promise_open`).
+    /// (`hand-tla-final:specs/tla/reads/`, `reboot_promise_open`).
     #[cfg_attr(feature = "tracing", tracing::instrument(level = "trace", skip_all, fields(node = self.config.id.0, from = reply_to.0, ctx)))]
     pub(super) fn on_pre_read(&mut self, reply_to: ReaderId, ctx: u64) {
         // A leader's own vote may be the orphan the reader waits on: the
@@ -147,7 +147,7 @@ impl ColocatedNode {
     /// vote blocks reads): the reader itself may be the only node that
     /// counts it, and its own count never leaves it), a `PreReadAck` of a
     /// read at the leader reports it, and the leader's own acceptor holds it.
-    /// `specs/tla/reads-live/` checks the rule: `live` passes with the fill
+    /// `hand-tla-final:specs/tla/reads-live/` checks the rule: `live` passes with the fill
     /// fed by the beat acks, and its control `live_no_fill` finds the read
     /// that waits for ever on an orphan vote of an earlier ballot.
     ///

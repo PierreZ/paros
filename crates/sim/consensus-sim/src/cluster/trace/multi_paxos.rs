@@ -1,4 +1,4 @@
-//! The events of a cluster walk that `specs/tla/node/MultiPaxosTrace.tla`
+//! The events of a cluster walk that `hand-tla-final:specs/tla/node/MultiPaxosTrace.tla`
 //! keeps: the log of every flavor without matchmakers.
 
 use super::ClusterEvent;

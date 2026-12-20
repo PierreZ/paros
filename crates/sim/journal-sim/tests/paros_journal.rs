@@ -453,7 +453,7 @@ const WRITER_SEEDS: usize = 40;
 
 /// The planted break of a re-send under a new id: the handle's network
 /// sends each copy of a request after the first under a new client of the
-/// table, so the journal runs it again (`specs/tla/many-writers/`, control
+/// table, so the journal runs it again (`hand-tla-final:specs/tla/many-writers/`, control
 /// `retry_new`). The message level makes the handle send copies. The judge
 /// of the writers turns red. The break also costs liveness: a batcher moves
 /// on from a node that does not answer only when a client sends the same
@@ -505,7 +505,7 @@ fn a_write_sent_again_under_a_new_id_turns_red() {
 /// The planted break of two requests in flight: the handle's network
 /// speaks for all its pseudonyms as one client of the table, so the table
 /// drops a request that a later one overtook, and nobody answers it
-/// (`specs/tla/many-writers/`, control `live_pipeline`). The judge of the
+/// (`hand-tla-final:specs/tla/many-writers/`, control `live_pipeline`). The judge of the
 /// writers sees two requests of one client in flight, and every red seed
 /// names that rule.
 #[test]

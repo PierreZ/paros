@@ -23,8 +23,8 @@
 //! force, or tells a node the set (`ColocatedNode::learn_matchmakers`).
 //!
 //! Two controllers at the same time are safe; they only waste work
-//! (`specs/tla/retire-fence/`, the `two_controllers` checks; two owners of
-//! the matchmaker set run one decree, `specs/tla/handover/`). The
+//! (`hand-tla-final:specs/tla/retire-fence/`, the `two_controllers` checks; two owners of
+//! the matchmaker set run one decree, `hand-tla-final:specs/tla/handover/`). The
 //! controller persists nothing: a controller that restarts has an empty
 //! view, and rule 1 holds until feedback arrives.
 //!
@@ -76,7 +76,7 @@ pub struct Policy {
     /// `Chosen` reaches it, so this bound leaves item 3 a few beats to send
     /// it the `Chosen` again:
     /// a member stuck too early costs one handover, never safety
-    /// (`specs/tla/handover-heal/`, the control `eager`). Floor: at least
+    /// (`hand-tla-final:specs/tla/handover-heal/`, the control `eager`). Floor: at least
     /// [`Policy::max_age`], so a member is silent only once its feedback is
     /// not fresh.
     pub install_ticks: u64,
@@ -169,7 +169,7 @@ pub enum Order {
     /// no target, so each owner brings its own (rule 5). The size never
     /// changes. A controller that runs a handover already drops the order;
     /// two controllers that run one at a time run one decree, and choose
-    /// one successor (`specs/tla/handover/`).
+    /// one successor (`hand-tla-final:specs/tla/handover/`).
     RunHandover {
         /// The set to stop, or that a stop froze.
         set: MatchmakerSet,

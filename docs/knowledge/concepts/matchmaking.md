@@ -118,12 +118,12 @@ Two facts paros asserts make this hold:
 | The registry | `paros-consensus/src/matchmaker.rs`, `matchmaker/state.rs`: `Matchmaker`, `MatchmakerHardState` |
 | The driver | `paros-roles/src/matchmaker.rs`: `run_matchmaker` |
 | The analysis | `docs/analysis/consensus/matchmaker-interaction-verification.md` |
-| The TLA+ model | `specs/tla/matchmaker/` (#1200): the phase, `H_b` above the maximum watermark, Phase 1 over every configuration, each rule with a control |
+| The TLA+ model | [`specs/tla/matchmaker/` at hand-tla-final](https://github.com/PierreZ/paros/tree/hand-tla-final/specs/tla/matchmaker/) (#1200): the phase, `H_b` above the maximum watermark, Phase 1 over every configuration, each rule with a control |
 
 **Judges today:**
 
-- The model `specs/tla/matchmaker/` and the trace specs `MatchmakerTrace.tla` and
-  `MatchmakerGridTrace.tla` (`specs/tla/node/`).
+- The model [`specs/tla/matchmaker/` at hand-tla-final](https://github.com/PierreZ/paros/tree/hand-tla-final/specs/tla/matchmaker/) and the trace specs `MatchmakerTrace.tla` and
+  `MatchmakerGridTrace.tla` ([`specs/tla/node/` at hand-tla-final](https://github.com/PierreZ/paros/tree/hand-tla-final/specs/tla/node/)).
 - `consensus-sim`'s flavor `Flavor::matchmakers`; `ONE_VALUE` binds each ballot to the
   configuration the matchmakers registered for it (`oracle/ledger.rs`, `Ledger`).
 - The many core probes of `node/matchmaking.rs` and `matchmaker.rs`, all reached in CI, among
@@ -140,10 +140,10 @@ Two facts paros asserts make this hold:
   matchmaker refused for which node (`RetiredHeard`). The refusal also names the newest
   registration the matchmaker keeps that names no node it holds retired; once no matchmaker
   quorum can take the node's campaign configuration, the node stores that configuration for
-  its next campaign, since its own can never register again (a choice of configuration that MMP leaves free: `Belief` of `specs/tla/owner-config`). Sim gate:
+  its next campaign, since its own can never register again (a choice of configuration that MMP leaves free: `Belief` of [`specs/tla/owner-config` at hand-tla-final](https://github.com/PierreZ/paros/tree/hand-tla-final/specs/tla/owner-config)). Sim gate:
   `"matchmaking: a refusal naming a retired node stores the configuration a matchmaker keeps"`.
   The rule only changes which configuration a node takes for its own ballot: the dead
-  registration stays in `H_b`, so Phase 1 still asks a quorum of it. The model is `specs/tla/retire-takeover/`
+  registration stays in `H_b`, so Phase 1 still asks a quorum of it. The model is [`specs/tla/retire-takeover/` at hand-tla-final](https://github.com/PierreZ/paros/tree/hand-tla-final/specs/tla/retire-takeover/)
   ([Configuration GC and retirement](configuration-gc.md)).
 - One matchmaker serves one journal (#1430 (tenant catalog in the cell), 2026-11-26): its state
   is one registry, and no matchmaking message names a journal. A host that serves many journals

@@ -304,7 +304,7 @@ pub enum Message {
         /// sender now promised a higher ballot, and a node wins only at its
         /// own promise. Such a ballot sent no `Accept` and holds no vote, so a
         /// candidate need not cover a configuration that only such ballots
-        /// registered (`specs/tla/abandoned-ballot/`, `Skip = "phase2"`).
+        /// registered (`hand-tla-final:specs/tla/abandoned-ballot/`, `Skip = "phase2"`).
         /// `None` on plain Multi-Paxos.
         #[cfg_attr(feature = "serde", serde(default))]
         won: Option<Ballot>,
@@ -392,7 +392,7 @@ pub enum Message {
         /// slot is chosen, and the learners serve it (catch-up or
         /// `TrimmedTo`): a fact at any ballot. The receiver raises its own
         /// acceptor floor to it, so a refused candidate asks its next Phase 1
-        /// from a higher point (`specs/tla/replica-watermark/`, `AskAgain`).
+        /// from a higher point (`hand-tla-final:specs/tla/replica-watermark/`, `AskAgain`).
         /// Slot 0 teaches nothing. The wire formats are not frozen: peers
         /// run the same version (postcard is positional, so `serde(default)`
         /// serves only a self-describing format).
@@ -510,7 +510,7 @@ pub enum Message {
         /// lowest watermark of the `f + 1` replicas that reported highest.
         /// Every slot below it is chosen and held by one of them, so an
         /// acceptor raises its floor to it and drops its votes below
-        /// (`specs/tla/replica-watermark/`, `RaiseFloor`). `Slot(0)` until
+        /// (`hand-tla-final:specs/tla/replica-watermark/`, `RaiseFloor`). `Slot(0)` until
         /// `f + 1` replicas reported.
         #[cfg_attr(feature = "serde", serde(default))]
         floor: Slot,
@@ -652,7 +652,7 @@ pub enum Message {
     /// its gap fill proposes a `Noop` where nothing was voted, so the hole
     /// closes with no `Accept` re-send. The leader ignores a `Recover`
     /// below its own first unchosen slot: the learner pulls that range
-    /// from a peer instead (`specs/tla/grid-recover/`, rule 2).
+    /// from a peer instead (`hand-tla-final:specs/tla/grid-recover/`, rule 2).
     Recover {
         /// Sender: the stalled learner.
         from: NodeId,

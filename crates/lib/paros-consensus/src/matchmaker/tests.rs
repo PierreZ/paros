@@ -1612,7 +1612,7 @@ fn floor_at_three() -> Matchmaker {
     mm
 }
 
-/// The rule of `specs/tla/owner-config/` (`Stale = "refuse"`, control
+/// The rule of `hand-tla-final:specs/tla/owner-config/` (`Stale = "refuse"`, control
 /// `stale_none`): a belief bound below the GC floor, whose configuration no
 /// kept registration repeats, is refused, and the refusal names the
 /// highest kept registration. Nothing is written.

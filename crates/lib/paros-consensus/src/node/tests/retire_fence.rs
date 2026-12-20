@@ -419,7 +419,7 @@ fn retire_node_2(
 }
 
 /// A retirement is final: a removed node id is never booked again
-/// (`specs/tla/retire-fence`, `Rebook = FALSE`). Node 2 retired, and its
+/// (`hand-tla-final:specs/tla/retire-fence`, `Rebook = FALSE`). Node 2 retired, and its
 /// process restarts from the kept store before the driver shuts it down.
 /// The boot reads the checked mark and keeps it: nothing asks the
 /// matchmakers to take the node back, and every matchmaker still refuses a

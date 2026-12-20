@@ -58,7 +58,7 @@ pub const JOURNAL_FOLD: &str = "a party folds a slot to the outcome the journal 
 /// the journal once, whatever copies of it the log chose. The walk's
 /// writers give each write records of their own (the bytes name the writer
 /// and its operation), so a record that the journal accepts twice is a
-/// write that ran twice (`specs/tla/many-writers/`, `OnceInJournal`).
+/// write that ran twice (`hand-tla-final:specs/tla/many-writers/`, `OnceInJournal`).
 pub const ONCE_IN_JOURNAL: &str = "a multi-writer write lands in the journal once";
 
 /// The journal as the contract defines it, folded in slot order.

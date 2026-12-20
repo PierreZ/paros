@@ -37,7 +37,7 @@ paros is a learning project. It is not for production. Releases go to crates.io 
    - `Decision::Hold(reason)` or `Decision::Steady`: do nothing.
 
 Each order is a call that the consensus core judges again, so a late or wrong view costs work,
-never safety. Two controllers at the same time are safe (`specs/tla/retire-fence/`).
+never safety. Two controllers at the same time are safe ([`specs/tla/retire-fence/` at hand-tla-final](https://github.com/PierreZ/paros/tree/hand-tla-final/specs/tla/retire-fence/)).
 
 `examples/heal.rs` walks through five rules: `cargo run -p paros-controller --example heal`.
 The rules are one ordered table, in the doc of `src/rules.rs`. The design is

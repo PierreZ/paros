@@ -17,7 +17,7 @@
 //! retired node is down for good, and its id is
 //! never named again: once the operator asks the matchmakers to check a
 //! node, no later configuration it asks for names that node
-//! (`specs/tla/retire-fence`, `Rebook = FALSE`).
+//! (`hand-tla-final:specs/tla/retire-fence`, `Rebook = FALSE`).
 
 use moonpool_walk::{Cx, sometimes};
 use paros_consensus::membership::MatchmakerId;

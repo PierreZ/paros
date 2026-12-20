@@ -502,7 +502,7 @@ fn a_beat_below_the_promise_still_teaches_its_basis() {
 /// Every acceptor answers a `PreRead` (Compartmentalized Paxos §3.4), a
 /// rebooted one whose belief is still the bootstrap default too. Its answer
 /// carries its durable promise as the read fence, so a round on a basis
-/// below that promise ends (`specs/tla/reads/`, `reboot_promise_open`; the
+/// below that promise ends (`hand-tla-final:specs/tla/reads/`, `reboot_promise_open`; the
 /// control `reboot_belief_open` fences on the belief alone and finds a
 /// stale read).
 #[test]
@@ -565,7 +565,7 @@ fn settle_under_c_old(nodes: &mut [ColocatedNode], mms: &mut [Matchmaker]) -> Ba
 
 /// Finding 1 of the paros-consensus review of 2026-11-16: a `PreReadAck`
 /// fences a round with the promise, not the belief ballot
-/// (`specs/tla/reads/Reads.tla`, `Fence`; the control `fence_belief_lag`).
+/// (`hand-tla-final:specs/tla/reads/Reads.tla`, `Fence`; the control `fence_belief_lag`).
 ///
 /// - `C_old = {0, 1, 2}`, led by node 0 at `b_old`; the reader at node 2's
 ///   address reads on `(C_old, b_old)`.
@@ -644,7 +644,7 @@ fn deployed_grid_node(id: u64) -> ColocatedNode {
 }
 
 /// Decision 31 (#1209): a Phase 1 seals each row of each full grid of
-/// `H_b` other than `C_b`. The trace of `specs/tla/reads/`, check
+/// `H_b` other than `C_b`. The trace of `hand-tla-final:specs/tla/reads/`, check
 /// `grid_full`, on real nodes:
 ///
 /// - Node 2 leads `b1` under the full `2 × 2` grid `G`; one write is chosen

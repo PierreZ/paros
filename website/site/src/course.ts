@@ -28,7 +28,8 @@ export interface Lesson {
    * `crates/support/paros-wasm/src/paxos/lab.rs`. The page that holds the lesson draws them under
    * `## Your turn`. */
   labs?: string[];
-  /** One TLC run of a model of `specs/tla/` that checks the idea of the
+  /** One TLC run of a hand model (`specs/tla/` at the git tag
+   * `hand-tla-final`) that checks the idea of the
    * lesson. The figure is copied from TLC's output of that run, never
    * estimated: run it again with the command in `website/site/AGENTS.md`
    * and change `states` and `TLC_RUN` together. */
@@ -36,7 +37,7 @@ export interface Lesson {
 }
 
 export interface Tlc {
-  /** The folder in `specs/tla/`. */
+  /** The folder in `specs/tla/` at the git tag `hand-tla-final`. */
   model: string;
   /** The `.cfg` file of the folder, without `.cfg`. */
   config: string;

@@ -1,0 +1,50 @@
+---
+layout: ../../layouts/Doc.astro
+kicker: Engineering
+section: engineering/
+title: Specular
+description: Agents read the code of paros, model each protocol rule in TLA+, check the model against the walks of the simulation, and try to reproduce each counterexample as a failing test.
+---
+
+## The problem
+
+A test finds only the message orders that it runs. A TLA+ model searches every order of a
+small instance, but a hand model drifts from the code, and dozens of them cost more than the
+code.
+
+## The technique
+
+[Specular](https://github.com/specular-org/Specular)'s agents read the code, write a TLA+ model
+of what it does, and validate the model against traces of real runs. TLC searches the model,
+and each counterexample goes back to the code as a test that must fail.
+
+**No rule merges before its check.** A change to a protocol rule needs a Specular verdict: a
+check that passes with the rule, a control that fails without it, and no reproduced
+counterexample.
+
+## The traces come from the walks
+
+The seeded [walks](../simulation/) of `consensus-sim` are the trace harness: each walk writes
+its steps in Specular's format. Each view must meet its rules (a promise that reports a vote, a
+restart), so the traces show every step the rules name. Planted driver bugs that the oracles
+miss are the controls that a model must refuse.
+
+```text
+nix run .#specular                    # a run: Specular writes its own models
+nix run .#specular -- --byom          # a run that starts from the hand models
+nix run .#specular -- --assets-only   # only write the traces
+```
+
+## Before Specular
+
+The hand TLA+ models, trace specs and TLAPS proofs stay at the git tag
+[`hand-tla-final`](https://github.com/PierreZ/paros/tree/hand-tla-final/specs/tla), and a run can
+start from them.
+
+<aside class="callout" data-tag="What it does not do">
+<ul>
+<li>Specular runs on demand, not on each pull request: a run takes hours and costs agent tokens.</li>
+<li>TLC checks a small instance of each model. No invariant is proved at every size.</li>
+<li>A model checks what the agents understood of the code, and the walks run the core alone.</li>
+</ul>
+</aside>

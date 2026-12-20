@@ -116,7 +116,7 @@ impl ColocatedNode {
         // leadership is over, as a higher `Prepare` ends it in
         // `on_prepare`. A learn writes no vote and raises no promise, so a
         // leader that went on would allocate inside the chosen prefix
-        // (`specs/tla/node/`, `LeaderFrontier`).
+        // (`hand-tla-final:specs/tla/node/`, `LeaderFrontier`).
         let active = self.role != NodeRole::Follower || self.matchmaking.is_some();
         if active && ballot > self.ballot {
             probe!(

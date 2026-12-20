@@ -127,12 +127,12 @@ replica waits until its prefix covers the maximum vote watermark of a row, and s
 |---|---|
 | The replica's state machine | `paros-consensus/src/replica_node.rs`: `ReplicaNode`, `step` (a `Read` is held until the prefix covers it), `tick`, `read_log`, `ready` |
 | The prefix and the fold (shared with nodes) | `paros-consensus/src/replica.rs`: `Replica`, `Replica::from_boot` |
-| The TLA+ model | `specs/tla/compartments/` (#1190 (rework 6.10)): the walk in slot order (`walk_skip`), the refold at boot (`boot_keep`), the leaderless read of a replica that never votes (`read_local`, `read_replicas`) |
-| Acceptors that only vote (#1791 (acceptors only vote), parts 1 and 2: the learned log of a node, the reports and the floor point) | `paros-consensus/src/replica/learned.rs`: `LearnedLog`; `node/watermark.rs`, `replica/report.rs`; the model `specs/tla/replica-watermark/`: replicas report a chosen watermark, the acceptor floor follows the watermark of `f + 1` replicas, a replica heals from peer replicas |
+| The TLA+ model | [`specs/tla/compartments/` at hand-tla-final](https://github.com/PierreZ/paros/tree/hand-tla-final/specs/tla/compartments/) (#1190 (rework 6.10)): the walk in slot order (`walk_skip`), the refold at boot (`boot_keep`), the leaderless read of a replica that never votes (`read_local`, `read_replicas`) |
+| Acceptors that only vote (#1791 (acceptors only vote), parts 1 and 2: the learned log of a node, the reports and the floor point) | `paros-consensus/src/replica/learned.rs`: `LearnedLog`; `node/watermark.rs`, `replica/report.rs`; the model [`specs/tla/replica-watermark/` at hand-tla-final](https://github.com/PierreZ/paros/tree/hand-tla-final/specs/tla/replica-watermark/): replicas report a chosen watermark, the acceptor floor follows the watermark of `f + 1` replicas, a replica heals from peer replicas |
 
 **Judges today:**
 
-- The model `specs/tla/compartments/` and the trace spec `specs/tla/node/CompartmentsTrace.tla`.
+- The model [`specs/tla/compartments/` at hand-tla-final](https://github.com/PierreZ/paros/tree/hand-tla-final/specs/tla/compartments/) and the trace spec [`specs/tla/node/CompartmentsTrace.tla` at hand-tla-final](https://github.com/PierreZ/paros/tree/hand-tla-final/specs/tla/node/CompartmentsTrace.tla).
 - `consensus-sim`'s flavors `Flavor::compartments`, `Flavor::reconfigured_compartments` and
   `Flavor::compartments_compacting`, with the walk sites "cluster: a replica applied a slot" and
   "cluster: a replica answered a leaderless read"; `LEARNED_CHOSEN` judges what a replica learns
@@ -162,7 +162,7 @@ replica waits until its prefix covers the maximum vote watermark of a row, and s
   batch reported, then the next page is released (#550, commit `f2d71f5`).
 - **Votes dropped too early.** A leader that took its floor point from fewer than `f + 1` reports
   would let an acceptor drop the last vote of a slot that only `f` learners held. The count is
-  `AcceptorConfig::floor_point`; `FloorPoint` of `specs/tla/node/Node.tla` judges each raise of a
+  `AcceptorConfig::floor_point`; `FloorPoint` of [`specs/tla/node/Node.tla` at hand-tla-final](https://github.com/PierreZ/paros/tree/hand-tla-final/specs/tla/node/Node.tla) judges each raise of a
   trace against it.
 - **A no-op fill below the acceptor floor.** A new leader that started its gap fill at its own
   chosen prefix, below its acceptor floor, would propose no-ops into chosen slots whose votes are

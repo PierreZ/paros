@@ -485,7 +485,7 @@ pub struct Cluster {
     /// operator asked for left out, and the nodes that the operator or a
     /// controller asked the matchmakers to check for retirement. On a walk where a node may retire
     /// ([`Flavor::retires`]), a removed node id is never named again
-    /// (`specs/tla/retire-fence`, `Rebook = FALSE`), since a retirement is
+    /// (`hand-tla-final:specs/tla/retire-fence`, `Rebook = FALSE`), since a retirement is
     /// final.
     removed: BTreeSet<NodeId>,
     /// The node a [`Steer::Retiring`] or [`Steer::HeldCheck`] operator asked

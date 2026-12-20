@@ -6,14 +6,14 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23 and L28 ar
 
 ## The consensus core
 
-- **L2. TLC traces are not replayed on the core as a conformance run.** The check goes the
-  other way: each walk of `consensus-sim` is checked against its TLA+ model with TLC
-  (`tests/traces.rs`), and each trace that TLC finds in a model becomes a red unit test before
+- **L2. Model traces are not replayed on the core as a conformance run.** The check goes the
+  other way: Specular checks its model against the walks of `consensus-sim`
+  (`docs/specular.md`), and each counterexample it reproduces becomes a red unit test before
   the fix.
 - **L17. The size rules of a matchmaker set are rules of the caller, with no check.** "Only a
   resize record changes the size" and "a resize waits for the handover" (`consensus-overview.md`) need a control journal that records the size. The core proposes the
   target that the caller names and does not check a size. The TLA+ check of the resize rule
-  (`resize_during` of `specs/tla/handover/`, at commit `6f74c3e` of main) left the tree with
+  (`resize_during` of [`specs/tla/handover/` at hand-tla-final](https://github.com/PierreZ/paros/tree/hand-tla-final/specs/tla/handover/), at commit `6f74c3e` of main) left the tree with
   the register and the size of that model (#1669 (models judge the code)). It comes back with
   the caller that records the size.
 - **L32. The pair rule does not avoid a pair it knows is dead.** The paper draws the proxy of
@@ -23,7 +23,7 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23 and L28 ar
   "shift by round", 2026-12-15). With one acceptor or one proxy down for good, within `f`,
   about one slot in `cols` (or in `p`) of each round lands on it. Each such slot heals only by
   a new round: a learner's `Recover`, or the leader's own clock, one election timeout later
-  (`node/recover.rs`). Every slot ends (`specs/tla/grid-recover/`), but the leader campaigns
+  (`node/recover.rs`). Every slot ends ([`specs/tla/grid-recover/` at hand-tla-final](https://github.com/PierreZ/paros/tree/hand-tla-final/specs/tla/grid-recover/)), but the leader campaigns
   again often and refuses writes during each campaign. Each campaign also starts the GC tally
   again (`node/gc.rs`), so a floor becomes effective, and a node retires, later. The pairs walk one step per round only
   while one leader campaigns again; a round that jumps (a refusal raises the round floor) can

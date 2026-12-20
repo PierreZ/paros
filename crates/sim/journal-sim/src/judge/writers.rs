@@ -4,7 +4,7 @@
 //!
 //! A many-writer journal does not deduplicate in its log: a write names no
 //! position, and only the client table runs a request once
-//! (`specs/tla/many-writers/`, check `OnceInJournal`). Each block carries a
+//! (`hand-tla-final:specs/tla/many-writers/`, check `OnceInJournal`). Each block carries a
 //! nonce that names its writer and its write, so the judge finds every
 //! block of a write wherever the journal shows it: in the answer to the
 //! write, and in every page that a read returns. It turns red when:
@@ -287,7 +287,7 @@ type Key = (u64, u64);
 /// the handle, or until its pseudonym sends its next id: the handle gave
 /// it up at its call timeout, and a late copy may still run
 /// (`Speaking` in `handle.rs` of paros-journal; known limit L33). The
-/// model `specs/tla/many-writers/` has no give-up: there a writer waits
+/// model `hand-tla-final:specs/tla/many-writers/` has no give-up: there a writer waits
 /// for its answer. Two requests of one client of the table in flight at
 /// once break a writer rule: when the later one runs first, the table
 /// drops the earlier one as stale, and nobody answers it (control

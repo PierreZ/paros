@@ -66,9 +66,9 @@
 //! the seal end a read whose basis a newer leadership passed. The replica's
 //! refusal of a read on an older basis than its own
 //! ([`crate::Message::ReadRefused`]) is the channel that hands the reader a
-//! newer basis, not a safety rule. The model is `specs/tla/reads/` (client
+//! newer basis, not a safety rule. The model is `hand-tla-final:specs/tla/reads/` (client
 //! readers: checks `client_stale`, `client_grid` of
-//! `specs/tla/read-replica/`; the control `client_no_fence` finds the stale
+//! `hand-tla-final:specs/tla/read-replica/`; the control `client_no_fence` finds the stale
 //! read without the answers' fence, and `grid_full` finds it without the
 //! seal).
 //!

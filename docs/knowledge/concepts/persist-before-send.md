@@ -164,7 +164,7 @@ etcd-raft's.
   `PREFIX_SHRINKS` as the oracle and `Mutant::LoseChosenIndex` as its control.
 - The journal state
   model treats the acceptor's state as memory, a queue of writes and a disk
-  ([`specs/tla/journal-state/` at 1c225fd](https://github.com/PierreZ/paros/tree/1c225fd1f3b5ac57846a92bba8f8a375225fb071/specs/tla/journal-state), #1309 (the state is the disk)).
+  ([`hand-tla-final:specs/tla/journal-state/` at 1c225fd](https://github.com/PierreZ/paros/tree/1c225fd1f3b5ac57846a92bba8f8a375225fb071/specs/tla/journal-state), #1309 (the state is the disk)).
 
 **Divergences from the sources:**
 

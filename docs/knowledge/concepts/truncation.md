@@ -134,11 +134,11 @@ and a GC request waits for a Phase-2 quorum of `C_b` whose acceptor floor is abo
 
 **Judges today:**
 
-- The models `specs/tla/truncation/` and `specs/tla/truncation-reconfig/`, and the trace spec `specs/tla/node/TruncationTrace.tla`.
-- `specs/tla/replica-watermark/`, the acceptor floor on the watermark of `f + 1` learners when
+- The models [`specs/tla/truncation/` at hand-tla-final](https://github.com/PierreZ/paros/tree/hand-tla-final/specs/tla/truncation/) and [`specs/tla/truncation-reconfig/` at hand-tla-final](https://github.com/PierreZ/paros/tree/hand-tla-final/specs/tla/truncation-reconfig/), and the trace spec [`specs/tla/node/TruncationTrace.tla` at hand-tla-final](https://github.com/PierreZ/paros/tree/hand-tla-final/specs/tla/node/TruncationTrace.tla).
+- [`specs/tla/replica-watermark/` at hand-tla-final](https://github.com/PierreZ/paros/tree/hand-tla-final/specs/tla/replica-watermark/), the acceptor floor on the watermark of `f + 1` learners when
   acceptors only vote (#1791): the acceptor floor is its own op, `WriteOp::AcceptorFloor`; it
   follows the floor point that a leader's beat carries, the learned floor at a compaction or a
-  jump, and the acceptor floor that a peer's `Nack` carries. `specs/tla/node/` traces it
+  jump, and the acceptor floor that a peer's `Nack` carries. [`specs/tla/node/` at hand-tla-final](https://github.com/PierreZ/paros/tree/hand-tla-final/specs/tla/node/) traces it
   (`RaiseFloor`, `TaughtFloor`, `Report`).
 - `consensus-sim`'s flavors `Flavor::compaction` and `Flavor::compartments_compacting`, with the
   sites "cluster: a node's disk dropped a truncated prefix", "cluster: a node jumped to a trim

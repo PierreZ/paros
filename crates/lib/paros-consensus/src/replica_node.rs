@@ -73,7 +73,7 @@
 //! catch-up is served from it (`serve_catchup`, `node/catch_up.rs`), so a
 //! node serves what its replica learned, as a `ReplicaNode` does. The
 //! acceptor floor follows the **floor point** (`node/watermark.rs`,
-//! `specs/tla/replica-watermark/`): each learner reports the watermark of
+//! `hand-tla-final:specs/tla/replica-watermark/`): each learner reports the watermark of
 //! its learned log, durable, on a beat answer; the leader takes the
 //! (f+1)-th highest report (over the replica tier when the configuration
 //! in force has one, else over its members) and carries it on its beats,

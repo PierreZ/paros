@@ -146,8 +146,8 @@ and in the comments of `on_heartbeat`.
   lower commit", "catch-up: a replay stops at the server's own faulty chosen record".
 - `LEARNED_CHOSEN` ("a learned value is the chosen value") and the liveness judge
   (`Cluster::converged`: every node that is not retired learned its log once the faults stop).
-- The model `specs/tla/multi-paxos/` (commit and catch-up) and the trim-point jump of
-  `specs/tla/truncation/`.
+- The model [`specs/tla/multi-paxos/` at hand-tla-final](https://github.com/PierreZ/paros/tree/hand-tla-final/specs/tla/multi-paxos/) (commit and catch-up) and the trim-point jump of
+  [`specs/tla/truncation/` at hand-tla-final](https://github.com/PierreZ/paros/tree/hand-tla-final/specs/tla/truncation/).
 
 **Divergences from the sources:**
 

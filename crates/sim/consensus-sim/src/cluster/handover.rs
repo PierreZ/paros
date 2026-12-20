@@ -4,9 +4,9 @@
 //! [`OWNERS`] owners, each a `MatchmakerReconfigurer` with no disk, so two
 //! owners can run at once and an owner can crash at any phase; a restarted
 //! owner draws a new run id, which keeps its decree ballots apart from
-//! those of every earlier run (`specs/tla/decree-restart/`, `Bind = "run"`).
+//! those of every earlier run (`hand-tla-final:specs/tla/decree-restart/`, `Bind = "run"`).
 //!
-//! An owner follows the rules of `specs/tla/handover-heal/` at each beat:
+//! An owner follows the rules of `hand-tla-final:specs/tla/handover-heal/` at each beat:
 //!
 //! - it finishes a set that a stop froze with no successor toward its own
 //!   target: the stopped set, with a spare for each member that no longer
@@ -188,7 +188,7 @@ impl Cluster {
     /// The owner's own target for `set`: each member that holds it stays,
     /// each other member gives its place to the next spare that runs
     /// outside the set, or stays when no spare runs (`stopped_set` of
-    /// `paros-controller`, `specs/tla/handover-heal/`).
+    /// `paros-controller`, `hand-tla-final:specs/tla/handover-heal/`).
     fn own_target(&self, set: &MatchmakerSet) -> Vec<MatchmakerId> {
         self.target_keeping(set, |id| self.holds(id, set))
     }
@@ -197,7 +197,7 @@ impl Cluster {
     /// wiped stays, since a handover of the set to itself hands it the
     /// bootstrap it lacks; a member that is down or wiped gives its place to
     /// the next spare that runs, or stays when no spare runs
-    /// (`specs/tla/handover-heal/`, the control `noself`).
+    /// (`hand-tla-final:specs/tla/handover-heal/`, the control `noself`).
     fn heal_target(&self, set: &MatchmakerSet) -> Vec<MatchmakerId> {
         self.target_keeping(set, |id| {
             self.matchmaker(id).live.is_some() && !self.wiped.contains(&id)

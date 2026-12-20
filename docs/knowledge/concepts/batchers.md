@@ -92,7 +92,7 @@ sequenceDiagram
 A batch is one value of one slot, so Paxos chooses it whole or not at all. Each request is
 judged alone at apply, exactly as it would be in a slot of its own at that place in the log.
 The client table makes a request that is chosen more than once run once. The model
-`specs/tla/batcher/` checks the batcher's lanes, the client table (rule `Table = "client"`;
+[`specs/tla/batcher/` at hand-tla-final](https://github.com/PierreZ/paros/tree/hand-tla-final/specs/tla/batcher/) checks the batcher's lanes, the client table (rule `Table = "client"`;
 control `table_none`, a replica without the table runs a write two times) and the scatter.
 
 ## 7. Liveness
@@ -117,7 +117,7 @@ control `table_none`, a replica without the table runs a write two times) and th
 | The value of a slot | `paros-consensus/src/journal/command.rs`: `Command`, `Request`, `Op` |
 | The client table | `paros-consensus/src/journal/state.rs`: `JournalState::apply` |
 | The reply | `paros-consensus/src/contract/reply.rs`: `Reply`, `ResultBatch`; `replica.rs`: `replies_of` |
-| The TLA+ models | `specs/tla/batcher/` (traced by `BatcherTrace.tla`) and `specs/tla/compartments/` |
+| The TLA+ models | [`specs/tla/batcher/` at hand-tla-final](https://github.com/PierreZ/paros/tree/hand-tla-final/specs/tla/batcher/) (traced by `BatcherTrace.tla`) and [`specs/tla/compartments/` at hand-tla-final](https://github.com/PierreZ/paros/tree/hand-tla-final/specs/tla/compartments/) |
 | The journal tasks | `paros-journal/src/task/batcher.rs` (`run_batcher`), `task/unbatcher.rs` (`run_unbatcher`); the handle's pseudonyms and re-sends in `handle.rs` |
 
 **Judges today:**

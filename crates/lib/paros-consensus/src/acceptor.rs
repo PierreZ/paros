@@ -384,7 +384,7 @@ impl<V: Clone + PartialEq + Weigh> Acceptor<V> {
     /// cast is retained, faulty, or below the floor.
     /// Monotone across [`Acceptor::record_accepted`] and
     /// `Acceptor::raise_floor` (asserted at both). The TLA+ model
-    /// `specs/tla/truncation/` checks this as `WatermarkCovers`: with the
+    /// `hand-tla-final:specs/tla/truncation/` checks this as `WatermarkCovers`: with the
     /// floor left out, a compacted acceptor reports a watermark below a
     /// slot that it voted.
     ///

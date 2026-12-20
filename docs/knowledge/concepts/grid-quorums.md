@@ -94,7 +94,7 @@ A `3 × 2` grid: six acceptors, two columns of three.
 ## 6. Why it is safe
 
 The FPaxos argument ([FPaxos §3]) needs only Phase-1 ∩ Phase-2 ≠ ∅. In a grid that intersection
-is one acceptor, true for any `rows` and `cols`: a row holds one acceptor of every column. `CrossIntersect` of `specs/tla/grid/GridCheck.tla` checks it on every layout up to nine members.
+is one acceptor, true for any `rows` and `cols`: a row holds one acceptor of every column. `CrossIntersect` of [`specs/tla/grid/GridCheck.tla` at hand-tla-final](https://github.com/PierreZ/paros/tree/hand-tla-final/specs/tla/grid/GridCheck.tla) checks it on every layout up to nine members.
 
 A new round on another column is safe for the same reason: it is an ordinary ballot, and its
 Phase 1 (a row) meets the column that may have chosen the slot, so it finds the value or proves it
@@ -111,12 +111,12 @@ stops at its first fault, and an `n × 1` grid is a write-all.
   a new round moves the slot to the next column.
 - An election needs one whole live row. One dead acceptor in each row stops elections, and so
   stops every later reconfiguration: that is past the fault bound of the paper
-  (`specs/tla/reconfig-guards/`, `no_proven`).
+  ([`specs/tla/reconfig-guards/` at hand-tla-final](https://github.com/PierreZ/paros/tree/hand-tla-final/specs/tla/reconfig-guards/), `no_proven`).
 - During a change of members, an election also needs one live acceptor in each row of every
   old grid in its history (the seal, #1209).
 - Which acceptors fail matters, not only how many ([WPaxos §3.1]: `Fmin` and `Fmax`).
 - `min(rows, cols) - 1` failures anywhere leave a live row and a live column
-  (`tolerated_failures`, `specs/tla/grid/GridCheck.tla`). One acceptor down in **every** column
+  (`tolerated_failures`, [`specs/tla/grid/GridCheck.tla` at hand-tla-final](https://github.com/PierreZ/paros/tree/hand-tla-final/specs/tla/grid/GridCheck.tla)). One acceptor down in **every** column
   leaves no Phase-2 quorum (`NoColumnSurvivesOneDownEach`). A Phase 2 that waits for a whole
   column is the paper's write-all inside a column.
 
@@ -138,11 +138,11 @@ stops at its first fault, and an `n × 1` grid is a write-all.
 | Moving a stuck slot | `paros-consensus/src/node/recover.rs`: a new round on a stalled log; `membership/acceptor_config.rs`: `column_of(slot, round)` |
 | The column choice | `ColocatedNode::propose_in`: a driver may name the column (D1 of [`paper-departures.md`](../../design/paper-departures.md)); only consensus-sim and paros-wasm use it |
 | The sim's draw | `paros-sim/src/shape/quorum.rs`: `QuorumPolicy::Grid`, `grid_layouts` (at the tag `v0.2.0-alpha.1`) |
-| The TLA+ models | `specs/tla/grid/Grid.tla`: the quorums as sets, shared by `reads/`, `multi-paxos/` and the other models of the core; `grid/GridCheck.tla`: `CrossIntersect` and `tolerated_failures` on every layout up to nine members (#1102 (rework 1.13)); `grid-recover/`: every slot meets a live column by new rounds |
+| The TLA+ models | [`specs/tla/grid/Grid.tla` at hand-tla-final](https://github.com/PierreZ/paros/tree/hand-tla-final/specs/tla/grid/Grid.tla): the quorums as sets, shared by `reads/`, `multi-paxos/` and the other models of the core; `grid/GridCheck.tla`: `CrossIntersect` and `tolerated_failures` on every layout up to nine members (#1102 (rework 1.13)); `grid-recover/`: every slot meets a live column by new rounds |
 
 **Judges today:**
 
-- The model `specs/tla/grid/`, run by most other folders of `specs/tla/`.
+- The model [`specs/tla/grid/` at hand-tla-final](https://github.com/PierreZ/paros/tree/hand-tla-final/specs/tla/grid/), run by most other folders of [`specs/tla/` at hand-tla-final](https://github.com/PierreZ/paros/tree/hand-tla-final/specs/tla/).
 - `consensus-sim`'s grid flavors (`Flavor::grid`, a 2 × 3 grid with no proxy, and
   `Flavor::compartments` with proxy leaders on a grid).
   The Phase-2 rule of the oracles is written again from the papers (`oracle/quorum.rs`,
@@ -172,7 +172,7 @@ stops at its first fault, and an `n × 1` grid is a write-all.
 - **A row read across a change of members.** On a full-column grid two rows never meet, so a
   Phase 1 of a new configuration can take one row of the old grid and leave another row unaware
   of it. A reader whose basis is still the old grid asks that other row, and its read misses a
-  write the new configuration chose and acked (`specs/tla/reads/`, check `grid_full`). Under a
+  write the new configuration chose and acked ([`specs/tla/reads/` at hand-tla-final](https://github.com/PierreZ/paros/tree/hand-tla-final/specs/tla/reads/), check `grid_full`). Under a
   majority two Phase-1 quorums meet, and the `PreReadAck` ballot catches the read. A static full grid and a Phase 1 that reaches every row of the old grid both pass;
   paros takes the second (decision 31, 2026-11-19, #1102 (rework 1.13)): a full grid keeps its
   change of members. The code seals each row of each configuration of `H_b` other than `C_b`

@@ -570,7 +570,7 @@ impl Matchmaker {
         // member's own (#1002 (retire fence gaps)): a completed retirement
         // is in every frozen report, so the reconstruction holds it, and a
         // record of a check that did not complete stays behind
-        // (`specs/tla/handover-scalars/`, `named_keep`).
+        // (`hand-tla-final:specs/tla/handover-scalars/`, `named_keep`).
         held.retired.clone_from(&reconstructed.retired);
         // The member's own records are dropped: the registry is replaced
         // whole by the reconstructed history at or above the higher floor.

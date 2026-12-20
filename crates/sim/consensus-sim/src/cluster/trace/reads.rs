@@ -1,6 +1,6 @@
 //! The leaderless read events of a cluster walk, for
-//! `specs/tla/node/ReadsTrace.tla`: the events of `MatchmakerTrace` and
-//! the client reads of `specs/tla/node/Node.tla` (#1231 (traced walks
+//! `hand-tla-final:specs/tla/node/ReadsTrace.tla`: the events of `MatchmakerTrace` and
+//! the client reads of `hand-tla-final:specs/tla/node/Node.tla` (#1231 (traced walks
 //! reach the rules)).
 //!
 //! A node learned a read basis (`Basis`, after a batch, from

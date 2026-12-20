@@ -3,11 +3,12 @@
 paros builds each protocol as its paper gives it (the root `AGENTS.md`, "Follow the papers").
 This page lists the rules of the code on `main` that Compartmentalized Paxos or Matchmaker Paxos
 does not give: a rule that replaces a rule of the paper, or a rule where the paper says nothing.
-Each entry gives the paper's text, the paros rule, the reason, and the TLA+ check that decides it
-(a check that passes with the rule and a control that fails without it, `specs/tla/README.md`),
-or says that it has no control, and why.
+Each entry gives the paper's text, the paros rule, the reason, and the check that decides it (a
+check that passes with the rule and a control that fails without it), or says that it has no
+control, and why. A check named `specs/tla/<folder>/` is a hand TLA+ model at the git tag
+`hand-tla-final`; a new entry's check comes from a Specular run (`docs/specular.md`).
 
-A PR that adds a departure adds its entry here, with its model. A PR that removes one removes
+A PR that adds a departure adds its entry here, with its Specular verdict. A PR that removes one removes
 its entry. A knowledge card (`docs/knowledge/concepts/`) points to
 the entry and does not repeat it. Numbers are never used again.
 
@@ -23,12 +24,12 @@ paros for a change of members, a disk fault or a compaction is paper-silent.
 - **D1. The pair of a round follows the slot and the round.** SRSM §3.1: the leader "sends the
   Phase2a to a randomly selected proxy leader". frankenpaxos counts the proxy round robin, one
   step for each `Phase2a` (our reading of `getProxyLeader` in `Leader.scala`, which
-  `specs/tla/grid-recover/` models), and its proxy draws the column at random
+  [`specs/tla/grid-recover/` at hand-tla-final](https://github.com/PierreZ/paros/tree/hand-tla-final/specs/tla/grid-recover/) models), and its proxy draws the column at random
   (`randomWriteQuorum`). paros: at a ballot of round n, a leader sends slot s to pair k = s + n,
   proxy `k % proxies` and column `(k / proxies) % cols` (`AcceptorConfig::column_of`,
   `proxy_of`). A driver may name another proxy, no proxy (`Delegation`, D10) or another column
   (`ColocatedNode::propose_in`). Why: the core has no random source, and each new round moves a
-  stalled slot to the next pair, so the slot meets every pair. Check: `specs/tla/grid-recover/`
+  stalled slot to the next pair, so the slot meets every pair. Check: [`specs/tla/grid-recover/` at hand-tla-final](https://github.com/PierreZ/paros/tree/hand-tla-final/specs/tla/grid-recover/)
   (`live`, `live_three`, `live_wide` pass; the controls `live_counter`, a counter that moves one
   step for each `Phase2a`, `live_lockstep` and `live_fixed` fail). Decided in #1787
   (Compartmentalized C1). The rule does not avoid a pair it knows is dead: `known-limits.md`
@@ -40,7 +41,7 @@ paros for a change of members, a disk fault or a compaction is paper-silent.
   another replica (`node/recover.rs`, `node/replication.rs`, `replica/catch_up.rs`). Why: no
   round decides that slot again, so a replica that missed it has no other source, and a
   `Recover` below the watermark asks for a round that cannot help. Check:
-  `specs/tla/grid-recover/` (`live` passes; the control `live_nopeer`, with no learn from a
+  [`specs/tla/grid-recover/` at hand-tla-final](https://github.com/PierreZ/paros/tree/hand-tla-final/specs/tla/grid-recover/) (`live` passes; the control `live_nopeer`, with no learn from a
   peer, fails). No control turns off the rule on `Recover` alone: it only saves a round.
 - **D3. A proxy leader forgets rounds.** Paper-silent; frankenpaxos keeps a done round for ever.
   paros: a proxy forgets the rounds below the leader's chosen watermark, which each delegation
@@ -51,7 +52,7 @@ paros for a change of members, a disk fault or a compaction is paper-silent.
   `Accept` below its floor, and nobody sends an `Accept` again, so no round waits on it. Why:
   the memory of a proxy stays bounded. Forgetting only drops state, as a crash does, so the
   trace spec keeps the rounds and the code never decides them (`Fanout` of
-  `specs/tla/node/Node.tla`). Check: `specs/tla/proxy-leader/` (`code`, `code_any`, `live_beat`
+  [`specs/tla/node/Node.tla` at hand-tla-final](https://github.com/PierreZ/paros/tree/hand-tla-final/specs/tla/node/Node.tla)). Check: [`specs/tla/proxy-leader/` at hand-tla-final](https://github.com/PierreZ/paros/tree/hand-tla-final/specs/tla/proxy-leader/) (`code`, `code_any`, `live_beat`
   pass; the controls `reopen_nogate`, a forgotten round opened again, and `live_stale`, a late
   beat that forgets a round of a later ballot, fail; `reach_forget` and `reach_beat` show that
   the rule runs).
@@ -59,7 +60,7 @@ paros for a change of members, a disk fault or a compaction is paper-silent.
   paros: on a Matchmaker Paxos deployment, the `Accept` that delegates a round carries `C_b`,
   and the proxy counts its quorum over that configuration, with no belief of its own. Why: a
   proxy that judged over a configuration it believes could count a quorum of the wrong
-  configuration and send a false `Commit`. Check: `specs/tla/proxy-leader/` (`code` passes; the
+  configuration and send a false `Commit`. Check: [`specs/tla/proxy-leader/` at hand-tla-final](https://github.com/PierreZ/paros/tree/hand-tla-final/specs/tla/proxy-leader/) (`code` passes; the
   control `code_belief`, a proxy that keeps the configuration of its first delegation, fails).
 - **D5. A read has a basis, a fence and a seal.** Paper-silent: SRSM §3.4 has one configuration.
   paros: a reader reads on the basis of a won leadership (its configuration and ballot). An
@@ -70,14 +71,14 @@ paros for a change of members, a disk fault or a compaction is paper-silent.
   `AcceptorConfig::has_phase1_seal`). Why: a read on an old configuration can miss a write of a
   new one. A replica refuses a `Read` on a basis older than its own (`ReadRefused`) and names
   its basis: that is how a reader learns a newer basis, not a safety rule. Check:
-  `specs/tla/reads/` (`grid_full_seal`, `grid_full_seal_others` pass; the control `grid_full`,
-  with no seal, fails) and `specs/tla/read-replica/` (`client_stale`, `client_grid` pass; the
+  [`specs/tla/reads/` at hand-tla-final](https://github.com/PierreZ/paros/tree/hand-tla-final/specs/tla/reads/) (`grid_full_seal`, `grid_full_seal_others` pass; the control `grid_full`,
+  with no seal, fails) and [`specs/tla/read-replica/` at hand-tla-final](https://github.com/PierreZ/paros/tree/hand-tla-final/specs/tla/read-replica/) (`client_stale`, `client_grid` pass; the
   control `client_no_fence`, with no fence on the answers, fails).
 - **D6. The vote watermark counts faulty votes and the floor.** SRSM §3.4: `w_i` "is the largest
   log entry it has voted in". paros: the watermark is the highest of the last vote, the last
   faulty vote (CTRL) and the slot below the compaction floor (`Acceptor::vote_watermark`). Why:
   a disk fault and a compaction are outside the paper; a faulty vote is a vote the acceptor
-  cannot read, and the floor stands for the votes it dropped. Check: `specs/tla/truncation/`
+  cannot read, and the floor stands for the votes it dropped. Check: [`specs/tla/truncation/` at hand-tla-final](https://github.com/PierreZ/paros/tree/hand-tla-final/specs/tla/truncation/)
   (the invariant `WatermarkCovers`; the control `watermark_votes`, a watermark of the votes
   alone, fails). The model always counts the faulty votes, so no control leaves them out.
 - **D7. The acceptor floor follows the replicas.** Paper-silent: SRSM has no compaction (the
@@ -88,7 +89,7 @@ paros for a change of members, a disk fault or a compaction is paper-silent.
   Phase 1 from the acceptor floor, and a replica below the point heals from a peer replica or
   jumps to a peer's floor (`TrimmedTo`) (`node/watermark.rs`, `replica/report.rs`,
   `replica/catch_up/serve.rs`). Below its floor, an acceptor refuses a campaign, where
-  frankenpaxos answers "already chosen". Check: `specs/tla/replica-watermark/`,
+  frankenpaxos answers "already chosen". Check: [`specs/tla/replica-watermark/` at hand-tla-final](https://github.com/PierreZ/paros/tree/hand-tla-final/specs/tla/replica-watermark/),
   `replica-watermark-ballots/` and `replica-watermark-live/` (the controls `live_top`, a
   campaign from the highest single report, and `report_before`, a report before the log is on
   disk, fail). The rule holds while at most f of the f + 1 learners that report a slot fail.
@@ -112,7 +113,7 @@ paros for a change of members, a disk fault or a compaction is paper-silent.
   and one copy to every node reaches the leader whatever number of nodes are down. A batch can then
   land twice; the client table runs each request once, and answers a copy of the client's last
   request with the outcome of its first run. A copy to every node goes alone in its batch, so
-  during a change of leader each client resend costs one slot. Check: `specs/tla/batcher/`
+  during a change of leader each client resend costs one slot. Check: [`specs/tla/batcher/` at hand-tla-final](https://github.com/PierreZ/paros/tree/hand-tla-final/specs/tla/batcher/)
   (`batch` passes; the control `table_none`, with no client table, fails), the judge `once` of
   journal-sim, and its judge `answered`: a write sent while the journal is settled in one
   leadership gets its answer within the call timeout of its handle.
@@ -121,8 +122,8 @@ paros for a change of members, a disk fault or a compaction is paper-silent.
   cases (`ColocatedNode::proxy_for`):
   - A round under the open fence of a move. This is a safety rule: the leader holds each
     decision until the fence is covered, and a proxy would decide on its own tally and pass the
-    hold. Check: `specs/tla/zero-stall/` checks the hold (the control `read_carry_nohold`, with
-    no hold, fails), and `specs/tla/node/` never delegates under an open fence (the guard
+    hold. Check: [`specs/tla/zero-stall/` at hand-tla-final](https://github.com/PierreZ/paros/tree/hand-tla-final/specs/tla/zero-stall/) checks the hold (the control `read_carry_nohold`, with
+    no hold, fails), and [`specs/tla/node/` at hand-tla-final](https://github.com/PierreZ/paros/tree/hand-tla-final/specs/tla/node/) never delegates under an open fence (the guard
     `phase[b] # "fence"` of `Delegate`). No control of `node/` removes that guard: the rule it
     protects is the hold, which `zero-stall/` checks with its control.
   - A round below the leader's first unchosen slot (a CTRL repair). This is a rule of liveness:
@@ -132,12 +133,12 @@ paros for a change of members, a disk fault or a compaction is paper-silent.
     the coverage gate of consensus-sim.
 
   A driver may also run a round colocated or name its proxy (`Delegation::Colocated`,
-  `Delegation::To`); `specs/tla/node/` lets a leader run each round either way.
+  `Delegation::To`); [`specs/tla/node/` at hand-tla-final](https://github.com/PierreZ/paros/tree/hand-tla-final/specs/tla/node/) lets a leader run each round either way.
 - **D11. A replica sends its result batches to the unbatchers in turn.** SRSM §4.2: "the replica
   sends a result batch to a random unbatcher". paros: each result batch goes to the next
   unbatcher (`UnbatcherTurn`, `replica.rs`). Why: the core has no random source, and a turn
   spreads the load the same way. No control: which unbatcher answers does not change what it
-  answers; `specs/tla/batcher/` checks the scatter (the control `scatter_lane`, an unbatcher
+  answers; [`specs/tla/batcher/` at hand-tla-final](https://github.com/PierreZ/paros/tree/hand-tla-final/specs/tla/batcher/) checks the scatter (the control `scatter_lane`, an unbatcher
   that reads the lane at once, fails).
 - **D12. A leader fills the slots up to the vote watermarks it hears.** SRSM §3.4 says only that
   the replica waits until it executed the entry. A vote of an earlier ballot outside the new
@@ -149,7 +150,7 @@ paros for a change of members, a disk fault or a compaction is paper-silent.
   acceptor's watermark when it answers a `PreRead`, the index of a linearizable read it holds,
   and on each tick the highest index of a held linearizable read (`fill_to_watermark`,
   `node/quorum_reads.rs`, `node/replication.rs`; #1709 (orphan vote blocks reads)). Check:
-  `specs/tla/reads-live/` (`live` passes; the control `live_no_fill` fails); the model feeds the
+  [`specs/tla/reads-live/` at hand-tla-final](https://github.com/PierreZ/paros/tree/hand-tla-final/specs/tla/reads-live/) (`live` passes; the control `live_no_fill` fails); the model feeds the
   fill only from the beat acks. A held read (`HeldReads`, `quorum_read.rs`) and a reader's read
   (`reader.rs`) also expire after `READ_TTL_TICKS` ticks, where the paper's replica waits: a
   memory bound like D3, with no control, since the driver owns the client's timeout and asks
@@ -164,10 +165,10 @@ paros for a change of members, a disk fault or a compaction is paper-silent.
   (the module doc of `proposer.rs`, `proposer/probe.rs`), and a faulty record of a chosen slot is
   repaired from a learned copy, never from a peer's vote. D6 covers only the faulty votes of the
   vote watermark. Why: a faulty report counted as no vote lets a new leader fill a chosen slot
-  with a `Noop`. Check: `specs/tla/ctrl-grid/` (`two_one`, `drop_first_two` and `drop_first_lead`
+  with a `Noop`. Check: [`specs/tla/ctrl-grid/` at hand-tla-final](https://github.com/PierreZ/paros/tree/hand-tla-final/specs/tla/ctrl-grid/) (`two_one`, `drop_first_two` and `drop_first_lead`
   pass; the controls `grid_majority`, `plus_one`, `tally_none`, `two_current`, `damage_drop`,
-  `repair_peer` and `drop_first` fail), `specs/tla/ctrl-grid-majority/` (`majority`) and
-  `specs/tla/ctrl-grid-restart/` (`grid4_restart`).
+  `repair_peer` and `drop_first` fail), [`specs/tla/ctrl-grid-majority/` at hand-tla-final](https://github.com/PierreZ/paros/tree/hand-tla-final/specs/tla/ctrl-grid-majority/) (`majority`) and
+  [`specs/tla/ctrl-grid-restart/` at hand-tla-final](https://github.com/PierreZ/paros/tree/hand-tla-final/specs/tla/ctrl-grid-restart/) (`grid4_restart`).
 
 ## Matchmaker Paxos
 
@@ -177,7 +178,7 @@ The source is "Matchmaker Paxos: A Reconfigurable Consensus Protocol" (Whittaker
 and no compaction beyond its GC, and it does not say how an acceptor that a reconfiguration removed
 learns that it may stop. paros follows the paper for the matchmaking phase (f + 1 `MatchB`, a
 refusal counts as no answer), Phase 1 over every configuration of `H_b`, GC with f + 1 applied
-`GarbageB` (`specs/tla/handover-gc/`), GC scenario 2 for Region 3 and scenario 3 for Region 1
+`GarbageB` ([`specs/tla/handover-gc/` at hand-tla-final](https://github.com/PierreZ/paros/tree/hand-tla-final/specs/tla/handover-gc/)), GC scenario 2 for Region 3 and scenario 3 for Region 1
 (a Phase-2 quorum of `C_b` whose acceptor floor is above the election fence: the floor is how the
 leader informs that quorum, MMP §3.5 and §4.5, #1781 (GC scenario 3)), and a configuration chosen
 from outside (§4.2: the journal controller is the owner, `consensus-rules.md`, "The stored
@@ -193,8 +194,8 @@ configuration"). A node also takes a configuration from a matchmaker's refusal: 
   (`MatchRefusal::Retired`). The node's registration fence (`last_member_ballot`) is durable. Why: a
   campaign with a stale configuration can register above an effective floor and name the node; every
   later Phase 1 then needs its promise. A quorum of answers is not enough, since a slow registration
-  can reach a matchmaker after it answered. Check: `specs/tla/owner-config/` (`all` passes; `paper`,
-  `all_notomb`, `quorum` and `read_paper` break `Electable`) and `specs/tla/retire-fence/`
+  can reach a matchmaker after it answered. Check: [`specs/tla/owner-config/` at hand-tla-final](https://github.com/PierreZ/paros/tree/hand-tla-final/specs/tla/owner-config/) (`all` passes; `paper`,
+  `all_notomb`, `quorum` and `read_paper` break `Electable`) and [`specs/tla/retire-fence/` at hand-tla-final](https://github.com/PierreZ/paros/tree/hand-tla-final/specs/tla/retire-fence/)
   (`ask_all_tomb` passes; `fence_none`, `fence_volatile`, `fence_durable`, `ask_quorum` and
   `ask_quorum_tomb` fail). The node counts only an answer that echoes the floor of its own check
   (#1686 (stale probe answer as a retirement agreement)): no control, because every answer that
@@ -205,7 +206,7 @@ configuration"). A node also takes a configuration from a matchmaker's refusal: 
   Why: a check that did not complete leaves a record at some matchmakers, while a configuration in
   force can still name the node; a union would carry that record, and the successor would refuse
   every candidate (PR #1820 (handover carries only completed retirements)). Check:
-  `specs/tla/handover-scalars/` (`named` passes; `named_union`, `named_keep` and `named_merge`
+  [`specs/tla/handover-scalars/` at hand-tla-final](https://github.com/PierreZ/paros/tree/hand-tla-final/specs/tla/handover-scalars/) (`named` passes; `named_union`, `named_keep` and `named_merge`
   fail).
 - **M3. A node that left and never voted is a spare again.** Paper-silent. A retirement is
   final: a removed node id is never booked again. The one exception (#1711 (a spare again), widened
@@ -215,8 +216,8 @@ configuration"). A node also takes a configuration from a matchmaker's refusal: 
   that lost named stays a spare. Why: a node that did not retire still answers each Phase 1 that
   needs it, so a new configuration that names it takes nothing away; only a matchmaker that holds
   it retired refuses a registration that names it, and the tomb leg keeps it out. Check:
-  `specs/tla/retire-fence/` (`spare_again` passes; the control `spare_again_no_tomb` fails) and
-  `specs/tla/retire-spare/` (`spare_unvoted_small` passes; `spare_unvoted_reach` shows that a
+  [`specs/tla/retire-fence/` at hand-tla-final](https://github.com/PierreZ/paros/tree/hand-tla-final/specs/tla/retire-fence/) (`spare_again` passes; the control `spare_again_no_tomb` fails) and
+  [`specs/tla/retire-spare/` at hand-tla-final](https://github.com/PierreZ/paros/tree/hand-tla-final/specs/tla/retire-spare/) (`spare_unvoted_small` passes; `spare_unvoted_reach` shows that a
   node whose fence is above 0 is
   booked again).
 - **M4. A matchmaker refuses a stored configuration that every GC floor passed.** MMP §4.2 lets any
@@ -224,7 +225,7 @@ configuration"). A node also takes a configuration from a matchmaker's refusal: 
   configuration it keeps no registration of (`MatchRefusal::Released`), and the refusal names the
   configuration in force, which the node stores (#1808 (refuse a stale stored configuration)). Why:
   the faults may have taken the members of that old configuration for good, and its registration
-  above the floor would leave every later Phase 1 short. Check: `specs/tla/owner-config/` (`stale`
+  above the floor would leave every later Phase 1 short. Check: [`specs/tla/owner-config/` at hand-tla-final](https://github.com/PierreZ/paros/tree/hand-tla-final/specs/tla/owner-config/) (`stale`
   passes; the control `stale_none` breaks `Electable`).
 - **M5. A candidate drops a configuration that only abandoned ballots registered.** Paper-silent:
   MMP §3.2 needs a Phase-1 quorum of every configuration of `H_b`. paros: a candidate drops a
@@ -235,18 +236,18 @@ configuration"). A node also takes a configuration from a matchmaker's refusal: 
   owners too. A history page keeps each owner's lowest registration of each configuration, so the
   candidate sees every owner (PR #1064 (gone-node gap)). Why: a ballot that never won holds no vote,
   and a stale campaign whose members are gone for good would stall every election. Check:
-  `specs/tla/abandoned-ballot/` (`phase2_two` and `phase2` pass; the controls `phase2_noguard`, with
+  [`specs/tla/abandoned-ballot/` at hand-tla-final](https://github.com/PierreZ/paros/tree/hand-tla-final/specs/tla/abandoned-ballot/) (`phase2_two` and `phase2` pass; the controls `phase2_noguard`, with
   no promise guard on the win, and `page_owners`, a page that misses an owner, fail) and
-  `specs/tla/node/` (`mm` passes with `Gone = "won"`; the control `mm_gone_any` fails).
+  [`specs/tla/node/` at hand-tla-final](https://github.com/PierreZ/paros/tree/hand-tla-final/specs/tla/node/) (`mm` passes with `Gone = "won"`; the control `mm_gone_any` fails).
 - **M6. Phase 1 bypassing seals the old configurations.** MMP §3.6, §4.4: a leader at `(r, id, s)`
   moves to `(r, id, s + 1)` with `C_new` and runs Phase 2 at once. paros sends a fence `Prepare` of
   the step to each prior configuration, decides nothing at the step until a Phase-1 quorum of each
   promised, and GC and a second move wait for the fence (`node/reconfigure.rs`,
   `ColocatedNode::proxy_for`, D10). Why: with the leaderless reads of Compartmentalized Paxos (SRSM
-  §3.4), a read on `C_old` misses a value the step chose on `C_new`. Check: `specs/tla/zero-stall/`
+  §3.4), a read on `C_old` misses a value the step chose on `C_new`. Check: [`specs/tla/zero-stall/` at hand-tla-final](https://github.com/PierreZ/paros/tree/hand-tla-final/specs/tla/zero-stall/)
   (`read_carry_hold` and `chain_gc_reads_carry` pass; `read_carry_nohold`, `read_carry_no_read_hold`
   and `gc_nofence_hold` fail; `read_carry_hold` is a long check that CI does not run) and
-  `specs/tla/node-move/` (`mm_move` passes in CI; the control `mm_move_nohold` fails).
+  [`specs/tla/node-move/` at hand-tla-final](https://github.com/PierreZ/paros/tree/hand-tla-final/specs/tla/node-move/) (`mm_move` passes in CI; the control `mm_move_nohold` fails).
 - **M7. One owner runs a matchmaker handover, and its first write closes at a majority.** MMP §5
   stops `M_old`, sends its state to `M_new` as the initial state, chooses `M_new` by Paxos over
   `M_old`, and lets the stale matchmakers point to their successors, with the successor kept in a
@@ -262,10 +263,10 @@ configuration"). A node also takes a configuration from a matchmaker's refusal: 
   that set's bootstrap (#1841 (a later owner cannot bootstrap a chosen set again)). Why: with the
   write to every member, a stopped set whose target lost a member never finishes; a store that
   boots empty can take a bootstrap again and lose a registration; with the first write at a
-  majority, a chosen set can lose holders after its owner stops. Check: `specs/tla/handover/`
+  majority, a chosen set can lose holders after its owner stops. Check: [`specs/tla/handover/` at hand-tla-final](https://github.com/PierreZ/paros/tree/hand-tla-final/specs/tla/handover/)
   (`handover` and `live` pass; `live_every`, `live_one`, `lost_reboot` and `frozen_serves` fail),
-  `specs/tla/decree-restart/` (the run id) and `specs/tla/handover-heal/` (the owner's heal rules,
-  each with its control) and `specs/tla/handover-rebuild/` (`rebuild*` and `knower` pass,
+  [`specs/tla/decree-restart/` at hand-tla-final](https://github.com/PierreZ/paros/tree/hand-tla-final/specs/tla/decree-restart/) (the run id) and [`specs/tla/handover-heal/` at hand-tla-final](https://github.com/PierreZ/paros/tree/hand-tla-final/specs/tla/handover-heal/) (the owner's heal rules,
+  each with its control) and [`specs/tla/handover-rebuild/` at hand-tla-final](https://github.com/PierreZ/paros/tree/hand-tla-final/specs/tla/handover-rebuild/) (`rebuild*` and `knower` pass,
   `norebuild`, `knower_two` and `noholders_two` fail).
 - **M8. A leadership ends on a timer or on an order.** Neither paper ends a leadership on a
   timer: a leader stops when a higher ballot preempts it. five rules of paros end one on a timer or an
@@ -274,7 +275,7 @@ configuration"). A node also takes a configuration from a matchmaker's refusal: 
     one election timeout that closes with no Phase-2 quorum of acks resigns. Why: an idle leader
     that is cut off from its quorum sends no `Accept` whose `Nack` could depose it, so it stays
     leader for the whole partition and admits proposals that cannot be chosen. The controller
-    reads the missed acks of the window. Check: `specs/tla/check-quorum/` (`safety` passes; the
+    reads the missed acks of the window. Check: [`specs/tla/check-quorum/` at hand-tla-final](https://github.com/PierreZ/paros/tree/hand-tla-final/specs/tla/check-quorum/) (`safety` passes; the
     controls `never`, `never_missed` and `double` fail).
   - The repair timeout (CTRL §4.2, `REPAIR_TIMEOUT_ELECTIONS` in `node.rs`): a repair probe that
     stays blocked for three election timeouts resigns, so another node can try (D13).
@@ -285,7 +286,7 @@ configuration"). A node also takes a configuration from a matchmaker's refusal: 
     (#122 (removed leader), `ColocatedNode::tick`, `recover_by_new_round` in `node/recover.rs`),
     so that a member leads the new configuration.
   - The controller orders a leader to step down past a stranded node (`ColocatedNode::step_down`,
-    rule 2 of `paros-controller`). Check: `specs/tla/stranded/` (`belief` passes; the control
+    rule 2 of `paros-controller`). Check: [`specs/tla/stranded/` at hand-tla-final](https://github.com/PierreZ/paros/tree/hand-tla-final/specs/tla/stranded/) (`belief` passes; the control
     `outside` fails).
 
   The repair timeout, the move timeout and the resignation of a removed leader have no control:
@@ -298,7 +299,7 @@ configuration"). A node also takes a configuration from a matchmaker's refusal: 
   `collector.rs`, the module doc of `node/gc.rs`). Why: one rule covers both regions, and a learn
   writes no vote at an acceptor (#1817 (a learned log apart from the votes)), so only the floor makes a Phase-2 quorum of `C_b` refuse
   a `Prepare` below it. It is stricter than the paper: GC waits until the learners persist and
-  report the slots of Region 2. Check: `specs/tla/node/` (`mm` passes with `Gc = "floor"`; the
+  report the slots of Region 2. Check: [`specs/tla/node/` at hand-tla-final](https://github.com/PierreZ/paros/tree/hand-tla-final/specs/tla/node/) (`mm` passes with `Gc = "floor"`; the
   control `mm_gc_learned`, which asks a Phase-2 quorum of `C_b` to have learned each slot below
   the frontier, and `mm_gc_early` fail).
 - **M10. A matchmaker answer and a promise come in pages.** MMP §3.2: a matchmaker computes
@@ -312,7 +313,7 @@ configuration"). A node also takes a configuration from a matchmaker's refusal: 
   that registers one ballot for each failed campaign does not make every later matchmaking cost
   one round trip for each earlier campaign. Phase 1 asks a quorum of each
   configuration, so a repeated configuration adds no constraint, and the fold of `H_b` is the
-  same. Check: `specs/tla/abandoned-ballot/` (`page` passes, a long check that CI does not run;
+  same. Check: [`specs/tla/abandoned-ballot/` at hand-tla-final](https://github.com/PierreZ/paros/tree/hand-tla-final/specs/tla/abandoned-ballot/) (`page` passes, a long check that CI does not run;
   the controls `page_owners`, a page that misses an owner, and `page_newest`, a page that keeps
   only the newest record of a configuration, fail).
 - **M11. A node replaces a configuration that the matchmakers hold dead for a retired node.**
@@ -330,10 +331,10 @@ configuration"). A node also takes a configuration from a matchmaker's refusal: 
   matchmakers agree and hold the node retired. In paros the owner orders only through a leader,
   and a node with a stale belief takes that reconfiguration from a `Released` refusal. With no
   node-side rule, every live node can then campaign on a configuration that no matchmaker quorum
-  takes, and no leader is elected again. Check: `specs/tla/retire-takeover/` shows the problem
+  takes, and no leader is elected again. Check: [`specs/tla/retire-takeover/` at hand-tla-final](https://github.com/PierreZ/paros/tree/hand-tla-final/specs/tla/retire-takeover/) shows the problem
   (`takeover_reach`, with no rule, violates `Takeover`). `takeover_skip` passes an older form of
   the rule, in which a membership probe gave the fallback; no model checks the fallback to the
-  configuration that the refusal names. `specs/tla/owner-config/` shows that an owner that may
+  configuration that the refusal names. [`specs/tla/owner-config/` at hand-tla-final](https://github.com/PierreZ/paros/tree/hand-tla-final/specs/tla/owner-config/) shows that an owner that may
   order at any time always has a configuration that wins (`Orderable`), but no model checks an
   owner that orders only through a leader. A removal of this rule needs that check first (a
   liveness check of `owner-config/` with per-node stored configurations, beats and `Released`

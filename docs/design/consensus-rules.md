@@ -2,8 +2,9 @@
 
 The protocol rules of `paros-consensus` that span many modules: matchmaking, reconfiguration,
 GC, retirement and the matchmaker set generations, then the invariants of the journal that the
-log carries. Each rule describes the code on `main`. The module docs hold the detail, and the
-TLA+ models in `specs/tla/` check the rules (`specs/tla/README.md`). A PR that changes one of
+log carries. Each rule describes the code on `main`. The module docs hold the detail. Specular checks the rules on
+demand (`docs/specular.md`); a model named `specs/tla/<folder>/` is a hand model at the git tag
+`hand-tla-final`. A PR that changes one of
 these rules updates this page.
 
 ## Matchmaking, reconfiguration, GC, generations
@@ -52,7 +53,7 @@ these rules updates this page.
   to a ballot and never edited. A settled leader moves to the next step of its ballot with
   `C_new` and runs no Phase 1 on it (MMP §3.6, §4.4); it seals each old configuration with a
   fence `Prepare` and decides nothing at the step before the fence holds, so that a quorum read
-  on an old configuration sees the move (`specs/tla/zero-stall/`). A leader that may not move
+  on an old configuration sees the move ([`specs/tla/zero-stall/` at hand-tla-final](https://github.com/PierreZ/paros/tree/hand-tla-final/specs/tla/zero-stall/)). A leader that may not move
   re-campaigns with `C_new`. **Removed is not shut
   down**: a removed node keeps answering Phase 1 for ballots it took part in (acceptor guards are
   pool-based, never configuration-based).
@@ -60,7 +61,7 @@ these rules updates this page.
   floor is **effective only once a matchmaker quorum acked it durably** (`GcStep::Effective`);
   only then are acceptors retirable. Only an applied ack counts (MMP §3.4, f + 1 `GarbageB`): a
   refusal counts for nothing, whatever floor it reports, because a majority of the refuser's
-  later generation can still hold a lower floor (`specs/tla/handover-gc/`, #1666 (count only
+  later generation can still hold a lower floor ([`specs/tla/handover-gc/` at hand-tla-final](https://github.com/PierreZ/paros/tree/hand-tla-final/specs/tla/handover-gc/), #1666 (count only
   applied acks)). A refusal that names a later set teaches it, and the tally starts over there.
   The GC request waits for a Phase-2 quorum of `C_b` whose acceptor floor is above the election
   fence `F` (MMP §3.5 scenario 3, #1781): below an acceptor floor `f + 1` learners hold every
@@ -78,7 +79,7 @@ these rules updates this page.
   that floor to the journal controller while the matchmakers have not checked it
   (`NodeFeedback::retirement_unchecked`), and rule 6 of `paros-controller` orders its `Retire`
   on it. The heard floor is a floor that a leader made effective, so the retirement on it is
-  the `Shutdown` step of `specs/tla/node/`, which needs an effective floor (#1667 (the lingering
+  the `Shutdown` step of [`specs/tla/node/` at hand-tla-final](https://github.com/PierreZ/paros/tree/hand-tla-final/specs/tla/node/), which needs an effective floor (#1667 (the lingering
   released node)). The fence is durable and covers registrations of other nodes too (#1002 (retire fence gaps)): the registration fence is a node scalar
   (`WriteOp::RegistrationFence`, read back at boot), and a sixth leg needs every matchmaker
   of the set in force to have agreed, under the node's belief, that no registration at or above
@@ -89,13 +90,13 @@ these rules updates this page.
   retired, durably, before it answers, and refuses every later registration naming it
   (`MatchRefusal::Retired`); a handover carries the records that every frozen member of its
   stop quorum holds, so a completed retirement crosses it and the record of a check that did
-  not complete stays behind (`specs/tla/handover-scalars/`, `named`).
+  not complete stays behind ([`specs/tla/handover-scalars/` at hand-tla-final](https://github.com/PierreZ/paros/tree/hand-tla-final/specs/tla/handover-scalars/), `named`).
   A candidate drops from `H_b` a configuration that only abandoned ballots registered
   (PR #1064 (gone-node gap)): every registration naming it lies strictly
   between the watermark and the ballot, and each ballot's owner promised the candidate with an
   owner testimony (`Promise::won`, the highest ballot it won Phase 1 at, durable as
   `WriteOp::Phase2Opened` before its first `Accept`) below it: a ballot that never won holds no
-  vote, a stale campaign that prepared and lost included (`specs/tla/abandoned-ballot/`). The
+  vote, a stale campaign that prepared and lost included ([`specs/tla/abandoned-ballot/` at hand-tla-final](https://github.com/PierreZ/paros/tree/hand-tla-final/specs/tla/abandoned-ballot/)). The
   candidate sends its `Prepare` to each such owner too, since an owner is often outside every
   configuration of `H_b`, and a promise that only testifies can complete the win.
   A history page keeps each owner's lowest registration of each configuration, so the
@@ -106,11 +107,11 @@ these rules updates this page.
   matchmaker holds retired (`MatchmakerFeedback::retired`) is a spare again, as a fresh machine
   is; a party that knows the node voted or that a leader named it never books it (the quiet tail
   of journal-sim books it to prove that it is a usable spare, as a party that does not know
-  would; `specs/tla/retire-fence/` checks the exception, `Spare = "rule"` and
+  would; [`specs/tla/retire-fence/` at hand-tla-final](https://github.com/PierreZ/paros/tree/hand-tla-final/specs/tla/retire-fence/) checks the exception, `Spare = "rule"` and
   `Spare = "unvoted"`, with the control `spare_again_no_tomb`)
   (`journal-controller.md`, "What a controller and a node remember"). A check writes a durable `RetireMark { checked }`, and a boot that
   reads it stays checked and asks no matchmaker to take it back; a checked node never
-  campaigns (#1777 (campaign with the stored configuration)). `specs/tla/retire-fence/` with
+  campaigns (#1777 (campaign with the stored configuration)). [`specs/tla/retire-fence/` at hand-tla-final](https://github.com/PierreZ/paros/tree/hand-tla-final/specs/tla/retire-fence/) with
   `Rebook = FALSE` checks that no reconfiguration then names a node that a matchmaker holds
   retired (`NoTombNamed`), and `rebook_refused` is the control. A stale belief can still name
   a retired node; each matchmaker's `Retired` refusal counts as no answer (#1677), and the
@@ -134,8 +135,8 @@ these rules updates this page.
   no longer in force, so a re-ask the read left stale never starts a second handover);
   matchmaker quorums are **majorities only**; the handover's decree is the shared `Proposer` +
   `Acceptor` over a one-slot log (no second Paxos kernel). **One owner runs each handover**
-  (#1766 (matchmaker owner design), `specs/tla/handover/`,
-  `specs/tla/handover-heal/`): the journal controller, as the `Reconfigurer` role of
+  (#1766 (matchmaker owner design), [`specs/tla/handover/` at hand-tla-final](https://github.com/PierreZ/paros/tree/hand-tla-final/specs/tla/handover/),
+  [`specs/tla/handover-heal/` at hand-tla-final](https://github.com/PierreZ/paros/tree/hand-tla-final/specs/tla/handover-heal/)): the journal controller, as the `Reconfigurer` role of
   frankenpaxos; a node never starts or finishes a handover by itself, and a GC `Frozen` answer
   only waits. The owner keeps nothing on disk: each run of a `MatchmakerReconfigurer` draws a new
   run id, and its decree ballots carry it (`Ballot { round, node: NodeId(run), step: 0 }`), so a
@@ -185,6 +186,6 @@ Depth: module docs of `matchmaking.rs`, `node/matchmaking.rs`, `node/reconfigure
   highest report (`AcceptorConfig::floor_point`) and carries it on its beats, and an acceptor drops
   its votes below it. Phase 1 asks from the acceptor floor; the learners serve the slots below it.
   A `Nack` carries the sender's acceptor floor, and the receiver raises its own to it: a candidate
-  whose floor lags asks again from a higher point (`AskAgain` of `specs/tla/replica-watermark/`).
+  whose floor lags asks again from a higher point (`AskAgain` of [`specs/tla/replica-watermark/` at hand-tla-final](https://github.com/PierreZ/paros/tree/hand-tla-final/specs/tla/replica-watermark/)).
 - **The allocator frontier is durable by construction**: a leader records every round it opens
   (`record_own_round`).
