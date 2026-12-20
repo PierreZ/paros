@@ -215,7 +215,8 @@ pub(crate) struct Ledger {
 ///
 /// The pool never counts more spares than can heal: a spare starts to
 /// count only when every controller offers it, and stops only when it is
-/// gone (lost, retired, or held retired) or a member; a target counts only
+/// gone (lost, held retired, checked, or in a retirement check from its
+/// start) or a member; a target counts only
 /// the hosts that are members or spares now, and two nodes on one machine
 /// are one copy.
 #[derive(Debug, Default)]
@@ -231,10 +232,16 @@ struct Pool {
     /// The hosts of the spares that each journal controller offers, by the
     /// address of the controller.
     spares: BTreeMap<Address, BTreeSet<String>>,
-    /// Every host that a journal controller ever reported gone: its store
-    /// is lost, it retired, or a matchmaker holds it retired. Such a host
-    /// never comes back, so a controller that restarts and does not know
-    /// it yet adds no copy.
+    /// Every host that was ever reported gone: a journal controller
+    /// reported its node lost, held retired by a matchmaker, or checked
+    /// for a retirement, or the node started a retirement check or retired
+    /// ([`retiring`]). Such a node never comes back, so a controller that
+    /// restarts and does not know it yet adds no copy. The pool keeps it by
+    /// host: another node on that machine is no copy either, which counts
+    /// fewer copies, never more. A node that a reconfiguration refused as
+    /// retired is not reported here, since the refusal names every node
+    /// that the order adds: its tomb comes from a check, which the node
+    /// already reported.
     gone: BTreeSet<String>,
     /// The hosts that every journal controller offered at one time and
     /// that are no member and not gone since. A spare that counted keeps
@@ -549,8 +556,9 @@ impl Ledger {
         self.pool.count();
     }
 
-    /// The node on the host `host` retired: it is gone.
-    fn retired(&mut self, host: &str) {
+    /// The node on the host `host` starts a retirement check or retires:
+    /// it is gone.
+    fn retiring(&mut self, host: &str) {
         self.pool.gone.insert(host.to_owned());
         self.pool.count();
     }
@@ -627,10 +635,10 @@ fn declare_node_pool(config: &JournalConfig) {
     }
 }
 
-/// The node of `config` on the host `host` retires: the node pool never
-/// counts it again ([`Pool`]).
-pub(crate) fn retired(config: &JournalConfig, host: &str) {
-    if with_ledger(config.journal, |ledger| ledger.retired(host)).is_some() {
+/// The node of `config` on the host `host` starts a retirement check or
+/// retires: the node pool never counts it again ([`Pool`]).
+pub(crate) fn retiring(config: &JournalConfig, host: &str) {
+    if with_ledger(config.journal, |ledger| ledger.retiring(host)).is_some() {
         declare_node_pool(config);
     }
 }
@@ -1676,7 +1684,7 @@ mod tests {
             ledger.pool_change(),
             Some((names(&["a", "b", "c", "d"]), None, 3))
         );
-        ledger.retired("d");
+        ledger.retiring("d");
         assert_eq!(
             ledger.pool_change(),
             Some((names(&["a", "b", "c"]), None, 3))

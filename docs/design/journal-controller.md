@@ -324,10 +324,13 @@ Steps 1 to 6 of #1564 (journal controller, version 1) built version 1. Each item
   hears a newer one, so that belief does not keep it out. The one memory it keeps is the nodes that a matchmaker reported it holds retired
   (`MatchmakerFeedback::retired`): such a node is no spare, whatever it remembers, because the
   matchmaker refuses each registration that names it, so the controller never offers it and
-  rule 6 finishes its retirement. A follower's belief and a node's registration fence do not
-  count: a campaign that lost registers its target and leaves it in its candidate's belief. A
-  controller that restarts learns the same spares from the feedback; until the spares answer it
-  offers none to the node pool of a simulation, which remembers the nodes that are gone. Rule 6
+  rule 6 finishes its retirement. A belief below the ballot of a fresh leader and a node's
+  registration fence do not count: a campaign that lost registers its target and leaves it in its
+  candidate's belief. A controller that restarts learns the same spares from the feedback; until
+  the spares answer it offers none to the node pool of a simulation. That pool counts a spare
+  once every controller offered it and until the node is gone (lost, held retired, checked, or
+  in a retirement check from its start) or a member, so a late feedback does not take the copy
+  out after a fault struck a member on its account. Rule 6
   never retires a spare that the controller offers, so it retires a node that left only when it
   does not offer it (its machine holds a member, a matchmaker holds it retired, or a check marked
   it); an operator may retire a node that left (journal-sim does it as an edge

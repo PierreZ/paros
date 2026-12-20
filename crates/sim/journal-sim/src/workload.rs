@@ -1232,15 +1232,11 @@ impl Operator<'_> {
             system,
             seen: BTreeSet::new(),
             belief: inputs::OperatorBelief::default(),
-            // A careful operator takes a spare out only while no store can
-            // be lost: a lost member needs the spare to heal onto.
+            // A careful operator takes a spare out only at a level where
+            // the fault engine takes no store (no wipe, no disk damage): a
+            // lost member needs the spare to heal onto.
             retiring: BTreeSet::new(),
-            edges: ChangeEdges::draw(
-                ctx.random(),
-                moves,
-                !wipes_on(level) && !level.damages_disks(),
-                hand_over,
-            ),
+            edges: ChangeEdges::draw(ctx.random(), moves, level < Level::Wipe, hand_over),
             taken: BTreeSet::new(),
         })
     }
@@ -1910,7 +1906,7 @@ async fn settle(
             .spares_again()
             .into_iter()
             .filter_map(|node| u16::try_from(node.0).ok().map(TaskId))
-            .filter(|node| !proven.contains(node) && !tail.refused.contains(node))
+            .filter(|node| !proven.contains(node))
             .collect();
         if open.is_empty() && unproven.is_empty() && judge.steady() {
             settled_marks(ctx, system, &events, &judge);
@@ -1998,9 +1994,6 @@ async fn book_again(
             members: chosen,
         };
         let answer = journal.change(&change, CALL_TIMEOUT).await;
-        if answer == ChangeAnswer::Refused("retired member") {
-            tail.refused.insert(spare);
-        }
         if matches!(answer, ChangeAnswer::Started(_)) {
             assert_sometimes!(true, "journal-sim: a node that left is booked again");
         }
@@ -2013,8 +2006,6 @@ async fn book_again(
 struct Tail {
     /// The nodes that it booked again.
     booked: BTreeSet<TaskId>,
-    /// The nodes whose booking a matchmaker refused as retired.
-    refused: BTreeSet<TaskId>,
     /// The nodes that it did not book: a decided wipe leaves the target
     /// with no majority.
     declined: BTreeSet<TaskId>,

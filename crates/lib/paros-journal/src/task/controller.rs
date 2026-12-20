@@ -60,9 +60,11 @@ use crate::wire::{ChangeRefusal, ClientAnswer, ClientCall, Feedback, Packet};
 /// (departure M3 of `docs/design/paper-departures.md`). So the rules retire
 /// no node that left while its machine is free: rule 6 of
 /// `paros_controller::rules` never retires a spare that the controller
-/// offers. A follower's belief and a node's registration fence do not keep
-/// a node out: a campaign that lost can register a target and leave it in
-/// the belief of its candidate (#1718 (a spare stays a spare)). Only a
+/// offers. A belief below the ballot of a fresh leader and a node's
+/// registration fence do not keep a node out for good: a campaign that lost
+/// can register a target and leave it in the belief of its candidate, and
+/// the node is a spare again once a leader above that campaign reports
+/// (#1718 (a spare stays a spare)). Only a
 /// matchmaker that holds a node retired keeps it out for good, since it
 /// refuses each registration that names it: the controller remembers that
 /// node, and rule 6 finishes its retirement. When the matchmakers hold a
@@ -788,9 +790,20 @@ impl<'a, N: Network> Controller<'a, N> {
         if !self.book(since, &members) {
             return;
         }
+        // The nodes that the move adds: the members of the target outside
+        // the configuration that the leader reports in force (with no
+        // feedback of the leader, those outside the first configuration).
+        let current = self
+            .view
+            .nodes()
+            .get(&leader)
+            .map(|aged| aged.feedback.acceptors.clone());
         let adds = members
             .iter()
-            .filter(|id| self.config.spares().contains(id))
+            .filter(|id| match &current {
+                Some(config) => !config.contains(**id),
+                None => self.config.spares().contains(id),
+            })
             .copied()
             .collect();
         self.last_order = Some((id, adds));
@@ -1490,6 +1503,24 @@ mod tests {
         // The matchmakers hold node 4 retired: the rules get node 5 next.
         take(&mut controller, refusal(id, ChangeRefusal::Retired));
         assert_eq!(controller.spare_nodes(), [NodeId(5)]);
+    }
+
+    #[test]
+    fn a_reconfiguration_refused_as_retired_drops_a_node_of_the_first_configuration() {
+        let config = journal();
+        let mut controller = controller(&config);
+        // Node 3 of the first configuration left: it is a spare again.
+        take(&mut controller, node_packet(leader(&config, 1, [1, 2, 4])));
+        assert_eq!(controller.spare_nodes(), [NodeId(3), NodeId(5)]);
+        let id = order_proven(&mut controller, [1, 2, 3]);
+        take(
+            &mut controller,
+            Packet::Answer {
+                id,
+                answer: ClientAnswer::ChangeRefused(ChangeRefusal::Retired),
+            },
+        );
+        assert!(!controller.spare_nodes().contains(&NodeId(3)));
     }
 
     #[test]

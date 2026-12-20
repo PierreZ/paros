@@ -149,12 +149,13 @@ data; both do nothing outside a simulation. With the `assertions` feature
   a `Reconfigure` (booked first, sent only once a Phase-1 quorum of the
   target answered an ask numbered after the booking: an old feedback can
   hide a wiped node, which never runs again) or a `StepDown` to the leader, a `Retire` to the node, a
-  `Publish` to a node or a matchmaker, or a handover that it runs itself. Its spares are `JournalConfig::spares` minus every
-  node that a feedback showed in a configuration (a never-member spare
-  hears the floor like a node that left, so only that memory keeps rule 6
-  from retiring it), minus checked retirements, minus the spares of a
-  reconfiguration refused as `Retired` (else it sends that order at every
-  beat). Each run draws the id of its first call (`first_call`, from the
+  `Publish` to a node or a matchmaker, or a handover that it runs itself. Its spares are the nodes of the journal that no
+  configuration in force names (a leader's configuration and priors, and
+  the belief of a node at or above the leader's ballot: a node that left
+  names itself in the configuration it left), minus the nodes a matchmaker
+  holds retired, minus checked retirements and lost stores, minus the nodes
+  that a reconfiguration refused as `Retired` added (else it sends that
+  order at every beat). A node that left is a spare again (departure M3). Each run draws the id of its first call (`first_call`, from the
   `Random` it takes): a late answer to an order of an earlier run at the
   same address must not match an order of this run. `task/controller/handover.rs`
   → the owner of the matchmaker set (#1766): the `MatchmakerReconfigurer`

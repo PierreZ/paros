@@ -35,8 +35,9 @@
 //!    the journal controller replaces it with a spare: a live node outside
 //!    the configuration that no matchmaker holds retired. A node that left
 //!    is a spare again, whether it voted or not (departure M3: its store
-//!    keeps its promises and votes), and a registration or a follower's
-//!    belief does not count (#1718 (a spare stays a spare)). The fault
+//!    keeps its promises and votes), and a registration or a belief below
+//!    the ballot of the leader does not count (#1718 (a spare stays a
+//!    spare)). The fault
 //!    engine keeps such a spare until the heal ends (the node pool of `paros_journal::shard`), so a
 //!    wiped member at the end is a heal that did not end, whether a spare
 //!    is left or not.
