@@ -113,12 +113,26 @@
 //! from), and keeps it from a fault that would ruin it.
 //! A node store counts for every shard of its journal's nodes that holds
 //! no record ([`node_families`]): the older prior configurations, the
-//! registrations and the bookings. A damage of its bytes that hold no
-//! record, which can make the store refuse its whole disk, costs each one.
+//! registrations, the bookings and the node pool. A damage of its bytes
+//! that hold no record, which can make the store refuse its whole disk,
+//! costs each one.
+//!
+//! The node pool ([`node_pool`]) keeps a spare for each lost member: the
+//! members of the configuration of a leader and the spares that a journal
+//! controller offers keep at least as many clean copies as that
+//! configuration has members. So a member that loses its store always has
+//! a spare to heal onto, and a journal never ends with a lost member
+//! (#1746 (stricter journal-sim judges), item 4). The `Ledger` declares it
+//! again when the highest leader declares its nodes, when a journal
+//! controller offers other spares or suspects other members, and when a
+//! booking of a move starts or ends: a move takes its spare from the pool
+//! from its booking on, before its call leaves, and a member that a
+//! controller may replace (one witness of silence) gives up its copy
+//! before the rules replace it (`Pool`).
 //!
 //! The program declares the first configuration, the first matchmaker
-//! set and the matchmaker pool once with [`declare_first`], before it
-//! starts a task. Outside a
+//! set, the matchmaker pool and the node pool once with
+//! [`declare_first`], before it starts a task. Outside a
 //! simulation, every declaration is inert: nothing is evaluated and
 //! nothing is recorded.
 //!
@@ -173,8 +187,86 @@ pub(crate) struct Ledger {
     /// configuration, with the highest ballot that registered it.
     registered: BTreeMap<(NodeId, Vec<NodeId>), Ballot>,
     /// Each booking whose shard stands: the caller, the fence and the
-    /// target.
-    booked: BTreeSet<(Address, Ballot, Vec<NodeId>)>,
+    /// target, with the hosts of the target.
+    booked: BTreeMap<Booked, Vec<String>>,
+    /// What the node pool stands on ([`node_pool`]).
+    pool: Pool,
+}
+
+/// What the shard of the node pool ([`node_pool`]) stands on, in hosts:
+/// the configuration that the highest leader declared, the spares that a
+/// journal controller offers last, and every host that a leader named.
+///
+/// The pool keeps a spare for each member that loses its store. Before a
+/// move, the pool is the members and the spares, and it keeps as many
+/// clean copies as the configuration has members. A move takes a spare
+/// and retires each member that leaves: a node that left never comes back.
+/// So each target of a move, booked or declared, gives the pool a second
+/// list, `next`, with the hosts that leave removed, and both lists keep
+/// the copies. The second list stands from the booking of the call, before
+/// it leaves: a spare that the move takes is no slack from then on. A
+/// member that a journal controller may replace next (a suspect) leaves
+/// the second list too: the controller can give the last spare to a
+/// member that only restarts, and a retired node never comes back.
+#[derive(Debug, Default)]
+struct Pool {
+    /// The hosts of the configuration that the highest leader declared.
+    members: Vec<String>,
+    /// The hosts of the target of the move that the highest leader
+    /// declared, if it moves.
+    next: Option<Vec<String>>,
+    /// The hosts of the spares that a journal controller offers last.
+    spares: BTreeSet<String>,
+    /// The hosts of the members that each journal controller may replace
+    /// next, by the address of the controller.
+    suspects: BTreeMap<Address, BTreeSet<String>>,
+    /// Every host that a leader declared in a configuration or a target:
+    /// a node that left a configuration is no spare.
+    named: BTreeSet<String>,
+    /// The shard that the pool declared last.
+    declared: Option<PoolShard>,
+}
+
+/// A declaration of the node pool: the hosts of the pool, the hosts that
+/// stay after every move that may start, and how many clean copies each
+/// list keeps.
+type PoolShard = (Vec<String>, Option<Vec<String>>, usize);
+
+impl Pool {
+    /// The shard that the pool needs now ([`Pool`]).
+    fn shard(&self, booked: &BTreeMap<Booked, Vec<String>>) -> PoolShard {
+        let members: BTreeSet<&String> = self.members.iter().collect();
+        let targets: Vec<&Vec<String>> = self.next.iter().chain(booked.values()).collect();
+        let free = self
+            .spares
+            .iter()
+            .filter(|host| !self.named.contains(*host) && !members.contains(host));
+        // A target that a leader declared holds its new members.
+        let moving = self.next.iter().flatten();
+        let before: BTreeSet<&String> = members.iter().copied().chain(moving).chain(free).collect();
+        let mut after = before.clone();
+        for target in &targets {
+            after.extend(target.iter());
+            for member in &members {
+                if !target.contains(member) {
+                    after.remove(member);
+                }
+            }
+        }
+        // A member that a controller may replace takes a spare and leaves:
+        // it is no copy of the pool once a move retires it.
+        for suspect in self.suspects.values().flatten() {
+            if members.contains(suspect) {
+                after.remove(suspect);
+            }
+        }
+        let need = targets
+            .iter()
+            .map(|target| target.len())
+            .fold(members.len(), usize::max);
+        let next = (after != before).then(|| after.into_iter().cloned().collect());
+        (before.into_iter().cloned().collect(), next, need)
+    }
 }
 
 /// A booking of the [`Ledger`]: the caller, the fence and the target.
@@ -232,21 +324,30 @@ impl Ledger {
     }
 
     /// The call of `by` fenced by `since` to `members` has a shard.
-    pub(crate) fn book(&mut self, by: &Address, since: Ballot, members: &[NodeId]) {
-        self.booked.insert((by.clone(), since, members.to_vec()));
+    pub(crate) fn book(
+        &mut self,
+        by: &Address,
+        since: Ballot,
+        members: &[NodeId],
+        hosts: &[String],
+    ) {
+        self.booked
+            .insert((by.clone(), since, members.to_vec()), hosts.to_vec());
     }
 
     /// Whether the booking of `by` fenced by `since` to `members` stood:
     /// it ends.
     pub(crate) fn end(&mut self, by: &Address, since: Ballot, members: &[NodeId]) -> bool {
-        self.booked.remove(&(by.clone(), since, members.to_vec()))
+        self.booked
+            .remove(&(by.clone(), since, members.to_vec()))
+            .is_some()
     }
 
     /// Returns each booking of `by` fenced below `since`, to end.
     pub(crate) fn end_below(&mut self, by: &Address, since: Ballot) -> Vec<Booked> {
         let below: Vec<Booked> = self
             .booked
-            .iter()
+            .keys()
             .filter(|(caller, fence, _)| caller == by && *fence < since)
             .cloned()
             .collect();
@@ -254,6 +355,39 @@ impl Ledger {
             self.booked.remove(booked);
         }
         below
+    }
+
+    /// The highest leader declared the configuration `members` (hosts),
+    /// and `next` during a move.
+    fn lead(&mut self, members: &[String], next: Option<&[String]>) {
+        self.pool.named.extend(members.iter().cloned());
+        self.pool.named.extend(next.into_iter().flatten().cloned());
+        self.pool.members = members.to_vec();
+        self.pool.next = next.map(<[String]>::to_vec);
+    }
+
+    /// A journal controller offers the spares `spares` (hosts).
+    fn offer(&mut self, spares: &[String]) {
+        self.pool.spares = spares.iter().cloned().collect();
+    }
+
+    /// The journal controller at `by` may replace the members `suspects`
+    /// (hosts) next.
+    fn suspect(&mut self, by: &Address, suspects: &[String]) {
+        self.pool
+            .suspects
+            .insert(by.clone(), suspects.iter().cloned().collect());
+    }
+
+    /// The shard of the node pool, when it changed since the last
+    /// declaration ([`Pool`]).
+    fn pool_change(&mut self) -> Option<PoolShard> {
+        let shard = self.pool.shard(&self.booked);
+        if self.pool.declared.as_ref() == Some(&shard) {
+            return None;
+        }
+        self.pool.declared = Some(shard.clone());
+        Some(shard)
     }
 }
 
@@ -274,6 +408,47 @@ fn with_ledger<T>(journal: JournalId, f: impl FnOnce(&mut Ledger) -> T) -> Optio
 fn end_bookings(config: &JournalConfig, bookings: &[Booked]) {
     for (by, since, members) in bookings {
         shard!(booking(config.journal, by, *since, members), gone);
+    }
+    if !bookings.is_empty() {
+        declare_node_pool(config);
+    }
+}
+
+/// Declares the node pool of the journal of `config` ([`node_pool`]), when
+/// it changed since its last declaration ([`Pool`]).
+fn declare_node_pool(config: &JournalConfig) {
+    let Some((members, next, need)) = with_ledger(config.journal, Ledger::pool_change).flatten()
+    else {
+        return;
+    };
+    let name = node_pool(config.journal);
+    match next {
+        None => shard!(name, keep = Keep::AtLeast(need), members = members),
+        Some(next) => shard!(
+            name,
+            keep = Keep::AtLeast(need),
+            members = members,
+            next = next
+        ),
+    }
+}
+
+/// The journal controller at `by` of the journal of `config` offers the
+/// spares of the hosts `spares`, and may replace the members of the hosts
+/// `suspects` next: the node pool counts the spares, and keeps a spare for
+/// each suspect ([`node_pool`]).
+pub(crate) fn offer_pool(
+    config: &JournalConfig,
+    by: &Address,
+    spares: &[String],
+    suspects: &[String],
+) {
+    let offered = with_ledger(config.journal, |ledger| {
+        ledger.offer(spares);
+        ledger.suspect(by, suspects);
+    });
+    if offered.is_some() {
+        declare_node_pool(config);
     }
 }
 
@@ -407,7 +582,10 @@ impl Bookings {
     ) -> bool {
         if !self.reads(since)
             || self.unchanged(since, members)
-            || with_ledger(config.journal, |ledger| ledger.book(by, since, members)).is_none()
+            || with_ledger(config.journal, |ledger| {
+                ledger.book(by, since, members, hosts);
+            })
+            .is_none()
         {
             return false;
         }
@@ -416,6 +594,7 @@ impl Bookings {
             keep = Keep::Majority,
             members = hosts
         );
+        declare_node_pool(config);
         true
     }
 
@@ -442,6 +621,7 @@ impl Bookings {
     pub(crate) fn end(config: &JournalConfig, by: &Address, since: Ballot, members: &[NodeId]) {
         if with_ledger(config.journal, |ledger| ledger.end(by, since, members)) == Some(true) {
             shard!(booking(config.journal, by, since, members), gone);
+            declare_node_pool(config);
         }
     }
 
@@ -541,12 +721,16 @@ pub(crate) fn pass_floor(config: &JournalConfig, floor: Ballot) -> usize {
 }
 
 /// Declares the nodes of the journal of `config`: the hosts `members`, and
-/// `next` during a move. Each set must keep a majority.
+/// `next` during a move. Each set must keep a majority. The node pool
+/// follows ([`node_pool`]).
 pub(crate) fn declare_nodes(config: &JournalConfig, members: &[String], next: Option<&[String]>) {
     let name = nodes(config.journal);
     match next {
         None => shard!(name, keep = Keep::Majority, members = members),
         Some(next) => shard!(name, keep = Keep::Majority, members = members, next = next),
+    }
+    if with_ledger(config.journal, |ledger| ledger.lead(members, next)).is_some() {
+        declare_node_pool(config);
     }
 }
 
@@ -838,10 +1022,11 @@ pub(crate) fn end_matchmaker_owner_booking(
 
 /// The prefixes of the names of the shards of `journal` that hold no
 /// record and that a node store counts for: the older prior
-/// configurations ([`older`]), the registrations ([`registration`]) and
-/// the bookings of moves ([`booking`]). Each keeps a majority of the hosts
-/// of a configuration of nodes, and a node store refuses its whole disk on
-/// damage that it cannot repair, so such damage costs its copy of each
+/// configurations ([`older`]), the registrations ([`registration`]), the
+/// bookings of moves ([`booking`]) and the node pool ([`node_pool`]). Each
+/// but the pool keeps a majority of the hosts of a configuration of nodes,
+/// and a node store refuses its whole disk on damage that it cannot
+/// repair, so such damage costs its copy of each
 /// (#1839 (damage in a node store does not cost its registration shards)).
 /// None of them matches the shard of the nodes ([`nodes`]), whose records
 /// the store names.
@@ -851,7 +1036,16 @@ pub fn node_families(journal: JournalId) -> Vec<String> {
         format!("journal {} nodes older ", journal.0),
         format!("journal {} registration of node ", journal.0),
         format!("journal {} booking by ", journal.0),
+        node_pool(journal),
     ]
+}
+
+/// The name of the shard of the node pool of `journal`: the members of the
+/// configuration of a leader and the spares that a journal controller
+/// offers.
+#[must_use]
+pub fn node_pool(journal: JournalId) -> String {
+    format!("journal {} node pool", journal.0)
 }
 
 /// The prefix of the name of every shard of the matchmakers of `journal`:
@@ -999,8 +1193,9 @@ pub(crate) fn matchmaker_hosts(
 }
 
 /// Declares the first configuration of the journal of `config`, its
-/// first matchmaker set and its matchmaker pool. `host` names the process of an address, as
-/// [`crate::ports::Network::host`] does. A program calls it once, before it
+/// first matchmaker set, its matchmaker pool and its node pool. `host`
+/// names the process of an address, as [`crate::ports::Network::host`]
+/// does. A program calls it once, before it
 /// starts a task: a later call could replace the declaration of a leader.
 /// It also clears the `Ledger` of the journal, so that a run does not
 /// keep the leaders and the shards of the run before it.
@@ -1009,6 +1204,8 @@ pub fn declare_first(config: &JournalConfig, host: impl Fn(&Address) -> String) 
         LEDGER.with(|ledger| ledger.borrow_mut().remove(&config.journal));
     }
     let members = hosts(config, &config.members, &host);
+    let spares = hosts(config, &config.spares(), &host);
+    with_ledger(config.journal, |ledger| ledger.offer(&spares));
     declare_nodes(config, &members, None);
     declare_older(config, &[]);
     let first = MatchmakerSet::new(
@@ -1135,9 +1332,9 @@ mod tests {
         let handle = Address("handle".to_owned());
         let other = Address("other".to_owned());
         let mut ledger = Ledger::default();
-        ledger.book(&handle, ballot(1, 0), &[NodeId(1), NodeId(2)]);
-        ledger.book(&handle, ballot(2, 1), &[NodeId(2), NodeId(3)]);
-        ledger.book(&other, ballot(1, 0), &[NodeId(1), NodeId(3)]);
+        ledger.book(&handle, ballot(1, 0), &[NodeId(1), NodeId(2)], &[]);
+        ledger.book(&handle, ballot(2, 1), &[NodeId(2), NodeId(3)], &[]);
+        ledger.book(&other, ballot(1, 0), &[NodeId(1), NodeId(3)], &[]);
         // A booking of an earlier run at the same address ends too: the
         // ledger keys the bookings by the address alone.
         assert_eq!(
@@ -1149,6 +1346,98 @@ mod tests {
         assert!(
             !ledger.end(&handle, ballot(2, 1), &[NodeId(2), NodeId(3)]),
             "an end of a booking that does not stand changes nothing"
+        );
+    }
+
+    fn names(hosts: &[&str]) -> Vec<String> {
+        hosts.iter().map(|host| (*host).to_string()).collect()
+    }
+
+    #[test]
+    fn a_move_takes_its_spare_from_the_pool_from_its_booking_on() {
+        let mut ledger = Ledger::default();
+        ledger.offer(&names(&["d"]));
+        ledger.lead(&names(&["a", "b", "c"]), None);
+        assert_eq!(
+            ledger.pool_change(),
+            Some((names(&["a", "b", "c", "d"]), None, 3))
+        );
+        assert_eq!(ledger.pool_change(), None, "an unchanged pool");
+        // The booking of a move from b onto d: b leaves, so the pool after
+        // the move holds no spare. Each list keeps three copies.
+        let handle = Address::from("handle");
+        let target = [NodeId(1), NodeId(3), NodeId(4)];
+        ledger.book(&handle, ballot(1, 0), &target, &names(&["a", "c", "d"]));
+        assert_eq!(
+            ledger.pool_change(),
+            Some((
+                names(&["a", "b", "c", "d"]),
+                Some(names(&["a", "c", "d"])),
+                3
+            ))
+        );
+        // The leader declares the move, then the booking ends: the pool
+        // stays the same.
+        ledger.lead(&names(&["a", "b", "c"]), Some(&names(&["a", "c", "d"])));
+        assert!(ledger.end(&handle, ballot(1, 0), &target));
+        assert_eq!(ledger.pool_change(), None);
+        // Once the move is done, b left for good: a controller that still
+        // offers it adds no slack.
+        ledger.lead(&names(&["a", "c", "d"]), None);
+        ledger.offer(&names(&["b"]));
+        assert_eq!(
+            ledger.pool_change(),
+            Some((names(&["a", "c", "d"]), None, 3))
+        );
+    }
+
+    #[test]
+    fn a_member_that_a_controller_may_replace_is_no_copy_of_the_pool() {
+        let mut ledger = Ledger::default();
+        ledger.offer(&names(&["d"]));
+        ledger.lead(&names(&["a", "b", "c"]), None);
+        assert!(ledger.pool_change().is_some());
+        // A controller may replace b: once a move retires it, the pool
+        // after the move holds a, c and d.
+        let first = Address::from("controller 1");
+        ledger.suspect(&first, &names(&["b"]));
+        assert_eq!(
+            ledger.pool_change(),
+            Some((
+                names(&["a", "b", "c", "d"]),
+                Some(names(&["a", "c", "d"])),
+                3
+            ))
+        );
+        // Another controller with an older view suspects nothing: the
+        // suspect of the first one stands until the first one clears it.
+        ledger.suspect(&Address::from("controller 2"), &[]);
+        assert_eq!(ledger.pool_change(), None);
+        ledger.suspect(&first, &[]);
+        assert_eq!(
+            ledger.pool_change(),
+            Some((names(&["a", "b", "c", "d"]), None, 3))
+        );
+        // A suspect that is no member changes nothing.
+        ledger.suspect(&first, &names(&["d"]));
+        assert_eq!(ledger.pool_change(), None);
+    }
+
+    #[test]
+    fn a_growing_move_needs_the_copies_of_its_target() {
+        let mut ledger = Ledger::default();
+        ledger.offer(&names(&["d", "e"]));
+        ledger.lead(&names(&["a", "b", "c"]), None);
+        let target = [NodeId(1), NodeId(2), NodeId(3), NodeId(4), NodeId(5)];
+        ledger.book(
+            &Address::from("handle"),
+            ballot(1, 0),
+            &target,
+            &names(&["a", "b", "c", "d", "e"]),
+        );
+        assert_eq!(
+            ledger.pool_change(),
+            Some((names(&["a", "b", "c", "d", "e"]), None, 5))
         );
     }
 

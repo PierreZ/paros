@@ -70,7 +70,9 @@ use crate::wire::{ChangeRefusal, ClientAnswer, ClientCall, Feedback, Packet};
 /// refuses the order as retired, and the controller offers the next spare.
 /// That costs a lost order at most, never safety (the module doc of
 /// `paros_controller::rules`). The rules take a spare only once it answers,
-/// so a node that never answers is never a spare. A node whose store is
+/// so a node that never answers is never a spare. The controller offers
+/// its spares to the node pool of a simulation ([`shard::node_pool`]), so
+/// that a lost member always has a spare to heal onto. A node whose store is
 /// lost never runs under its id again ([`super::run_node`]): it answers that
 /// it is lost ([`super::run_lost_node`]), the controller never offers it,
 /// and the rules replace it before any member that may only restart.
@@ -407,6 +409,12 @@ impl<'a, N: Network> Controller<'a, N> {
             let _ = self.network.send(address, ask.clone()).await;
         }
         let spares = self.spares();
+        if moonpool_buggify::shard::is_active() {
+            let host = |address: &Address| self.network.host(address);
+            let suspects = shard::hosts(self.config, &self.suspects(), &host);
+            let spares = shard::hosts(self.config, &spares.nodes, &host);
+            shard::offer_pool(self.config, &self.me, &spares, &suspects);
+        }
         let decision = evaluate(&self.view, &spares, &self.policy);
         mark_decision(&decision);
         self.pass_leader_fence();
@@ -436,6 +444,42 @@ impl<'a, N: Network> Controller<'a, N> {
             nodes: self.spare_nodes(),
             matchmakers,
         }
+    }
+
+    /// The members that this controller may replace next, for the node
+    /// pool of a simulation ([`shard::node_pool`]): each member of the
+    /// configuration of the freshest leader that shows one witness of
+    /// silence, where rule 7 waits for both (`paros_controller::rules`). It
+    /// sent no fresh feedback, the leader missed it for a window, or its
+    /// store is lost. So the pool keeps a spare for a member before the
+    /// rules can replace it.
+    fn suspects(&self) -> Vec<NodeId> {
+        let max_age = self.policy.max_age;
+        let nodes = self.view.nodes();
+        let Some(leader) = nodes
+            .values()
+            .filter(|aged| aged.age <= max_age && aged.feedback.leading.is_some())
+            .max_by_key(|aged| aged.feedback.ballot)
+        else {
+            return Vec::new();
+        };
+        let missed = leader
+            .feedback
+            .leading
+            .as_ref()
+            .map_or(&[][..], |leading| leading.missed.as_slice());
+        leader
+            .feedback
+            .acceptors
+            .members()
+            .iter()
+            .copied()
+            .filter(|id| {
+                nodes.get(id).is_none_or(|aged| aged.age > max_age)
+                    || missed.iter().any(|(member, _)| member == id)
+                    || self.view.lost().get(id).is_some_and(|age| *age <= max_age)
+            })
+            .collect()
     }
 
     /// The nodes that the controller offers to replace a silent member:

@@ -31,16 +31,15 @@
 //!    ([`SILENT_WINDOWS`]). One missed window is a beat that a leader change
 //!    or a slow packet cut short, and the next window heals it; two are the
 //!    silence that the journal controller acts on.
-//! 5. No wiped node is a member while a fresh spare is free: a live node
-//!    outside the configuration that no leader ever named in a
+//! 5. No wiped node is a member. A wiped or damaged node answers that it
+//!    is lost, and the journal controller replaces it with a fresh spare:
+//!    a live node outside the configuration that no leader ever named in a
 //!    configuration in force, that never voted, and that no matchmaker
-//!    holds retired. A registration or a follower's belief does not count:
-//!    a campaign that lost names a spare only there, and that spare stays a
-//!    spare (#1718 (a spare stays a spare)). A
-//!    wiped node answers that it is lost, and the journal controller
-//!    replaces it with such a spare, so a wiped member with a fresh spare
-//!    free is a heal that did not end. With no fresh spare left, the
-//!    journal cannot heal, and that is the contract of the controller.
+//!    holds retired (a registration or a follower's belief does not count,
+//!    #1718 (a spare stays a spare)). The fault engine keeps such a spare
+//!    until the heal ends (the node pool of `paros_journal::shard`), so a
+//!    wiped member at the end is a heal that did not end, whether a spare
+//!    is left or not.
 //! 6. No matchmaker of the set in force (the highest generation that a
 //!    matchmaker reports) reports it stopped with no known successor: a
 //!    handover of it was left half done. Every matchmaker of the set in
@@ -411,17 +410,17 @@ impl Settle {
             .collect()
     }
 
-    /// Rule 5: no wiped member while a fresh spare is free.
+    /// Rule 5: no wiped member.
     fn judge_heal(&self, members: &[AcceptorId], why: &mut Vec<String>) {
         let wiped: Vec<u64> = members
             .iter()
             .filter(|node| self.wiped.contains(node))
             .map(|node| node.0)
             .collect();
-        let fresh = self.fresh_spares(members);
-        if !wiped.is_empty() && !fresh.is_empty() {
+        if !wiped.is_empty() {
             why.push(format!(
-                "the journal did not heal: wiped nodes {wiped:?} are members, and spares {fresh:?} are free"
+                "the journal did not heal: wiped nodes {wiped:?} are members, and spares {:?} are free",
+                self.fresh_spares(members)
             ));
         }
     }

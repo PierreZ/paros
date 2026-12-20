@@ -47,9 +47,10 @@ rule.
   beats as the polls of the quiet tail see it: a journal that keeps
   electing leaders is not a stable state, and neither is one whose
   matchmaker set in force changes. A wiped node that is still a member at
-  the end is red while a fresh spare is free: a wiped node answers that it
-  is lost, so the controller heals it first. Red on every wiped member is
-  still open (#1746 (stricter journal-sim judges), item 4). Each member of
+  the end is red: a wiped node answers that it is lost, so the controller
+  heals it first, and the fault engine keeps a spare for it (the node pool
+  of `paros_journal::shard`, #1746 (stricter journal-sim judges), item 4).
+  Each member of
   the matchmaker set in force is in the pool of matchmakers that the
   topology drew. A matchmaker of the set before the set in force that
   froze must know its successor (L26, closed): item M3 of

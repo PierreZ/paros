@@ -2926,7 +2926,7 @@ fn a_task_that_reports_nothing_after_the_faults_is_red() {
 }
 
 #[test]
-fn a_wiped_member_with_a_fresh_spare_free_is_red() {
+fn a_wiped_member_is_red() {
     let wiped = |h: &mut History| {
         h.push(Event::Wiped {
             acceptor: AcceptorId(3),
@@ -2936,15 +2936,16 @@ fn a_wiped_member_with_a_fresh_spare_free_is_red() {
     after.nodes.retain(|(id, _)| *id != 3);
     let h = quiet(&Journal::new(), &after, wiped);
     h.assert_unsettled("wiped nodes [3] are members, and spares [4] are free");
-    // A spare that a matchmaker holds retired is no spare: the controller
-    // never offers it, and the journal cannot heal.
+    // With no fresh spare left (a matchmaker holds spare 4 retired), a
+    // wiped member is still a heal that did not end: the fault engine keeps
+    // a spare for each lost member (the node pool).
     let held = MatchmakerReport {
         retired: nodes(&[4]),
         ..serves()
     };
     let held = after.matchmaker(10, held);
     let h = quiet(&Journal::new(), &held, wiped);
-    assert_eq!(h.verdict("settle"), Verdict::Green);
+    h.assert_unsettled("wiped nodes [3] are members, and spares [] are free");
 }
 
 /// A quiet tail where the matchmakers report `set(round)` before each poll.

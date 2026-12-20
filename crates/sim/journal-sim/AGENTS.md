@@ -190,10 +190,15 @@ journal plan: <https://claude.ai/artifact/MwHhXTvf22h5sRTFfnHhZS>, tab
   seeds too: it names no lost node (`System::may_book`, which reads the
   wipes of the fault timeline, so a wipe that did not reach its next boot
   counts): the fault engine takes a machine that a declaration adds as a
-  whole copy. The judge of the quiet tail turns red on a wiped member
-  while a fresh spare is free; red on any wiped member is still open (#1746
-  (stricter journal-sim judges), item 4): a member that only restarts can
-  take the spare that a wiped member needs. A node whose store a wipe deleted
+  whole copy. The judge of the quiet tail turns red on any wiped member
+  (#1746 (stricter journal-sim judges), item 4): the fault engine keeps a
+  spare for each lost member (the node pool), and a copy on a process that
+  is down does not count for the next fault (moonpool #669). A member that
+  a controller may replace (it shows one witness of silence) and each
+  member that a booked or declared move retires give up their copies of
+  the pool first, so a member that only restarts does not take the spare
+  that a wiped member needs. A
+  node whose store a wipe deleted
   (`Disks::wiped`: a wipe of its process, from the timeline, after its
   format) gets a blank disk, records `Event::Wiped` once, runs `run_node`
   on its blank disk, which must refuse it (`TaskError::Blank`, else the
