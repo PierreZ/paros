@@ -650,6 +650,50 @@ fn a_member_that_missed_its_chosen_does_not_block_the_next_stop() {
 }
 
 #[test]
+fn a_member_whose_chosen_is_lost_learns_the_set_at_the_next_resend() {
+    thread_local! {
+        static LOST: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+    fn chosen_to_3(to: &Address, packet: &Packet) -> bool {
+        to.0 == "mm-3"
+            && matches!(
+                packet,
+                Packet::ToMatchmaker(ToMatchmaker::Reconfigure(ReconfigureRequest {
+                    purpose: ReconfigurePurpose::Chosen { .. },
+                    ..
+                }))
+            )
+    }
+    let config = journal();
+    let mut world = World::recorded(&config);
+    // The handover to {0, 1, 3} chooses its set, but every `Chosen` to 3
+    // is lost: 3 holds the bootstrap and stays inactive.
+    world.lose = chosen_to_3;
+    world.boot(100, 1);
+    world.run(100, &first_set(), [0, 1, 3]);
+    while world.deliver(false) {}
+    world.stop(100);
+    let next = MatchmakerSet::new(
+        MatchmakerGeneration(1),
+        [0, 1, 3].map(MatchmakerId).to_vec(),
+    );
+    // Matchmaker 1 is down, so the stop of {0, 1, 3} by the next owner
+    // waits for 3. The first `Chosen` that this owner sends to 3 is lost
+    // too: the owner tells 3 again at its next re-send, and the stop
+    // closes before the owner gives the handover up.
+    world.lose = |to, packet| chosen_to_3(to, packet) && !LOST.with(|lost| lost.replace(true));
+    world.down.push(MatchmakerId(1));
+    world.boot(101, 1_000);
+    world.run(101, &next, [0, 3, 4]);
+    world.settle(0);
+    assert!(
+        LOST.with(std::cell::Cell::get),
+        "the first `Chosen` was lost"
+    );
+    assert_eq!(world.chosen_at(2).members(), [0, 3, 4].map(MatchmakerId));
+}
+
+#[test]
 fn a_member_with_no_bootstrap_does_not_trade_chosen_and_refusal_for_ever() {
     let config = journal();
     let mut world = World::recorded(&config);
