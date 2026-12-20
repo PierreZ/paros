@@ -612,10 +612,11 @@ impl<N: Network, C: Clock> Handle<N, C> {
         if moonpool_buggify::shard::is_active()
             && let Some(address) = inner.config.nodes.get(&node)
         {
-            // The caller never names the node again, so it is no spare from
-            // the call on. The pool drops it before the first await of the
+            // A spare that the caller asks to retire is no slack from the
+            // call on. The pool drops it before the first await of the
             // call: a fault may not spend the slack of a spare that the
-            // node's own check takes away later ([`shard::retiring`]).
+            // node's own check takes away later ([`shard::retiring`]). A
+            // member refuses and stays in the pool.
             shard::retiring(&inner.config, &inner.network.host(address));
         }
         match inner.ask_at(node, ClientCall::Retire).await? {

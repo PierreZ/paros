@@ -205,9 +205,9 @@ pub(crate) struct Ledger {
 ///
 /// The pool keeps a spare for each member that loses its store. Before a
 /// move, the pool is the members and the spares, and it keeps as many
-/// clean copies as the configuration has members. A move takes a spare
-/// and each member that leaves is no copy until a controller offers it
-/// again (a node that left is a spare again, departure M3). So each target
+/// clean copies as the configuration has members. A move takes a spare,
+/// and each member that leaves is a spare again once the move ends
+/// (departure M3), but no copy while the move runs. So each target
 /// of a move, booked or declared, gives the pool a second list, `next`,
 /// with the hosts that leave removed, and both lists keep the copies. The
 /// second list stands from the booking of the call, before it leaves: a
@@ -235,14 +235,15 @@ struct Pool {
     spares: BTreeMap<Address, BTreeSet<String>>,
     /// Every host that was ever reported gone: a journal controller
     /// reported its node lost, held retired by a matchmaker, or checked
-    /// for a retirement, or a caller asked the node to retire
+    /// for a retirement, a caller asked the node to retire while it was no
+    /// member, or the node started a retirement check or retired
     /// ([`retiring`]). Such a node never comes back, so a controller that
     /// restarts and does not know it yet adds no copy. The pool keeps it by
     /// host: another node on that machine is no copy either, which counts
     /// fewer copies, never more. A node that a reconfiguration refused as
     /// retired is not reported here, since the refusal names every node
-    /// that the order adds: its tomb comes from a check, which the node
-    /// already reported.
+    /// that the order adds: its tomb comes from a check, which is gone
+    /// already.
     gone: BTreeSet<String>,
     /// The hosts that every journal controller offered at one time, or
     /// that left the configuration of the highest leader, and that are no
@@ -569,8 +570,14 @@ impl Ledger {
         self.pool.count();
     }
 
-    /// A caller asks the node on the host `host` to retire: it is gone.
+    /// A caller asks the node on the host `host` to retire, or the node
+    /// starts a retirement check or retires: it is gone. A member of the
+    /// configuration in force refuses the call and is no tomb: once it
+    /// leaves, it is a spare again.
     fn retiring(&mut self, host: &str) {
+        if self.pool.members.iter().any(|member| member == host) {
+            return;
+        }
         self.pool.gone.insert(host.to_owned());
         self.pool.count();
     }
@@ -647,9 +654,10 @@ fn declare_node_pool(config: &JournalConfig) {
     }
 }
 
-/// A caller asks the node of `config` on the host `host` to retire: the
-/// caller never names it again, so the node pool never counts it again
-/// ([`Pool`]). A member stays in the pool while it is a member.
+/// A caller asks the node of `config` on the host `host` to retire, or
+/// the node starts a retirement check or retires: the node pool never
+/// counts it again, unless it is a member of the configuration in force,
+/// which refuses ([`Pool`]).
 pub(crate) fn retiring(config: &JournalConfig, host: &str) {
     if with_ledger(config.journal, |ledger| ledger.retiring(host)).is_some() {
         declare_node_pool(config);
@@ -1714,6 +1722,19 @@ mod tests {
         assert_eq!(
             ledger.pool_change(),
             Some((names(&["a", "b", "c"]), None, 3))
+        );
+    }
+
+    #[test]
+    fn a_member_asked_to_retire_is_a_spare_once_it_leaves() {
+        let mut ledger = Ledger::default();
+        ledger.lead(&names(&["a", "b", "c"]), None);
+        ledger.offer(&Address::from("controller 1"), &names(&["d"]), &[]);
+        ledger.retiring("c");
+        ledger.lead(&names(&["a", "b", "d"]), None);
+        assert_eq!(
+            ledger.pool_change(),
+            Some((names(&["a", "b", "c", "d"]), None, 3))
         );
     }
 

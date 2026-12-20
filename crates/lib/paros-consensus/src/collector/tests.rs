@@ -227,6 +227,11 @@ fn a_late_ack_completes_the_tally_only_when_it_applied_the_floor_in_force() {
     }
     assert_eq!(gc.fold_ack(&other, &set(1), b, &c), GcStep::Ignored);
     assert!(!gc.complete(&set(0)), "an ack of generation 1 counted");
+    assert_eq!(gc.fold_ack(&other, &set(0), b, &c), GcStep::Ignored);
+    assert!(
+        !gc.complete(&set(0)),
+        "an ack of generation 1 counted for 0"
+    );
     assert_eq!(gc.fold_ack(&ack(2, 0, b), &set(0), b, &c), GcStep::Ignored);
     assert!(gc.complete(&set(0)), "every matchmaker took the floor");
     assert!(!gc.complete(&set(1)), "a later generation is not complete");
