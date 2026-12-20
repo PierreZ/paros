@@ -160,7 +160,7 @@ pub const MUST_REACH: &[Must] = &[
         "a node that does not lead gives a batch back to its sender, with a hint",
     ),
     mark(
-        "paros-journal: a node takes a packet that waits before it persists",
+        "paros-journal: a node persists the packets that wait at once",
         "a node steps the packets that wait behind its input, and persists them once (group commit)",
     ),
     mark(

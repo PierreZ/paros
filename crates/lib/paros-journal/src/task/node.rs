@@ -333,7 +333,7 @@ where
             if matches!(packet, Packet::Peer { .. } | Packet::Propose { .. }) {
                 probe!(
                     reachable,
-                    "paros-journal: a node takes a packet that waits before it persists"
+                    "paros-journal: a node persists the packets that wait at once"
                 );
             } else {
                 self.drain().await?;
