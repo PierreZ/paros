@@ -1930,6 +1930,10 @@ async fn settle(
             open.push(format!("processes {down:?} are down"));
         }
         if open.is_empty() {
+            // The journal settled: what it healed from counts now, also
+            // when the tail then moves it onto a node that left (the move
+            // of the heal is then no longer the configuration in force).
+            settled_marks(ctx, system, &events, &judge);
             tail.proven.extend(
                 judge
                     .members()
