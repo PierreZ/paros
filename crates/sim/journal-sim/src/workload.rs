@@ -1815,11 +1815,22 @@ impl Workload for JournalWorkload {
 
 /// The coverage marks of a journal that settled: what it healed from.
 fn settled_marks(ctx: &SimContext, system: &dyn System, events: &[Stamped], judge: &Settle) {
+    // The place in the stream of the last wipe of a node or a
+    // matchmaker: the number of events up to the strike that came
+    // before its boot, so that a run that started at or past it started
+    // after the wipe.
     let last_wipe = events
         .iter()
         .filter(|event| matches!(event.event, Event::Wiped { .. }))
-        .map(|event| event.seq)
-        .max();
+        .map(|event| event.time_ms)
+        .max()
+        .map(|booted| {
+            let struck = crate::under_test::disks::last_wipe_ms(ctx, booted).unwrap_or(booted);
+            events
+                .iter()
+                .filter(|event| event.time_ms <= struck)
+                .count() as u64
+        });
     if events
         .iter()
         .any(|event| matches!(event.event, Event::Damaged { .. }))
@@ -1838,8 +1849,8 @@ fn settled_marks(ctx: &SimContext, system: &dyn System, events: &[Stamped], judg
             assert_sometimes!(true, "journal-sim: no spare is left after a wipe");
         }
         // The configuration in force came from a run of a
-        // controller that started after the last wipe: a restart
-        // that remembered nothing of the journal before it.
+        // controller that started after the last wipe struck: a
+        // restart that remembered nothing of the journal before it.
         let members: Vec<TaskId> = judge
             .members()
             .into_iter()
@@ -1847,7 +1858,7 @@ fn settled_marks(ctx: &SimContext, system: &dyn System, events: &[Stamped], judg
             .collect();
         if system
             .controllers(ctx)
-            .moved_by_a_run_after(&members, last_wipe)
+            .moved_by_a_run_after(&members, last_wipe.saturating_sub(1))
         {
             assert_sometimes!(
                 true,

@@ -100,6 +100,23 @@ pub fn wipes(ctx: &SimContext, ip: &str) -> usize {
     wipes_in(ctx.observability(), ip)
 }
 
+/// The simulated time, in milliseconds, of the last wipe of any process
+/// at or before `until_ms`, from the faults of the timeline; `None` when
+/// none struck by then.
+#[must_use]
+pub fn last_wipe_ms(ctx: &SimContext, until_ms: u64) -> Option<u64> {
+    ctx.observability()
+        .snapshot(SIM_FAULT_EVENT_NAME)
+        .iter()
+        .filter(|event| {
+            event.str("kind") == Some("process_force_kill")
+                && event.str("cause") == Some("crash_and_wipe")
+        })
+        .map(|event| event.time_ms)
+        .filter(|at| *at <= until_ms)
+        .max()
+}
+
 /// How many wipes of the process at `ip` the timeline of `obs` holds.
 fn wipes_in(obs: &SimulationLayerHandle, ip: &str) -> usize {
     obs.snapshot(SIM_FAULT_EVENT_NAME)
