@@ -122,6 +122,7 @@ mod tests {
         Event::NodeReport {
             acceptor: AcceptorId(members[0]),
             report: NodeReport {
+                whole: true,
                 ballot: Ballot {
                     round: 1,
                     node: 1,

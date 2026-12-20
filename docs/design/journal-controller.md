@@ -319,8 +319,9 @@ Steps 1 to 6 of #1564 (journal controller, version 1) built version 1. Each item
   the configuration that a fresh node believes at a ballot above that leader's, or at that
   ballot and bound no lower than the leader's configuration), that no
   matchmaker holds
-  retired or checked, whose store is not lost, and that no reconfiguration refused as retired
-  added. A node below the leader's ballot believes a configuration that no campaign of its
+  retired or checked, whose store is not lost, whose last feedback says that its store is whole
+  (a scrub read all of it, departure M12; Pierre's option C on 2026-12-20), and that no
+  reconfiguration refused as retired added. A node below the leader's ballot believes a configuration that no campaign of its
   ballot can put in force; a node that left names itself in the configuration it left until it
   hears a newer one, so that belief does not keep it out. The one memory it keeps is the nodes that a matchmaker reported it holds retired
   (`MatchmakerFeedback::retired`): such a node is no spare, whatever it remembers, because the

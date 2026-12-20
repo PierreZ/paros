@@ -1586,7 +1586,8 @@ impl Operator<'_> {
     /// The nodes of `pool` that a move may name: every node that did not
     /// retire, that it did not ask to retire, that no matchmaker reported
     /// it holds retired, whose disk was
-    /// not wiped and whose store did not refuse on damage. A node that left
+    /// not wiped, whose store did not refuse on damage and whose last report
+    /// says that its store is whole. A node that left
     /// is a spare again (departure M3). A wiped node never runs again under
     /// its id, and an operator knows that its machine lost its disk. A node
     /// that one matchmaker holds retired is no spare (#1711): a move that
@@ -1597,8 +1598,10 @@ impl Operator<'_> {
         let mut retired = self.system.retired(self.ctx);
         retired.extend(self.held_retired());
         let lost = self.lost_nodes();
+        let whole = self.whole_nodes();
         pool.iter()
             .filter(|id| !retired.contains(id) && !lost.contains(id))
+            .filter(|id| whole.contains(id))
             .filter(|id| !self.retiring.contains(id))
             .copied()
             .collect()
@@ -1628,6 +1631,24 @@ impl Operator<'_> {
             })
             .flatten()
             .filter_map(|acceptor| u16::try_from(acceptor.0).ok().map(TaskId))
+            .collect()
+    }
+
+    /// The nodes whose last report says that their store is whole: a scrub
+    /// read all of it, and the node repaired each record that its store
+    /// handed over as faulty. A move names only such a node (departure
+    /// M12): rot that struck a node out of every configuration stays unread
+    /// until its scrub ends a pass.
+    fn whole_nodes(&self) -> BTreeSet<TaskId> {
+        let mut last = BTreeMap::new();
+        for event in self.registry.since(0) {
+            if let Event::NodeReport { acceptor, report } = &event.event {
+                last.insert(*acceptor, report.whole);
+            }
+        }
+        last.into_iter()
+            .filter(|(_, whole)| *whole)
+            .filter_map(|(acceptor, _)| u16::try_from(acceptor.0).ok().map(TaskId))
             .collect()
     }
 
@@ -1993,7 +2014,11 @@ async fn settle(
                 registry.record(now_ms(ctx), Event::Change { change, answer });
             }
         }
-        if let Some(&spare) = unproven.first()
+        // A move names a spare only once it reports a whole store
+        // (departure M12); rule 5 waits for each spare to report one.
+        if let Some(&spare) = unproven
+            .iter()
+            .find(|node| judge.whole(AcceptorId(u64::from(node.0))))
             && let Some(replaced) = book_again(ctx, registry, system, journal, spare, tail).await
         {
             tail.proven.insert(replaced);

@@ -110,6 +110,10 @@ order.
   (moonpool-journal's `verify_records`). A damaged one is found while its entry stands, and the
   next append of the slot writes both again (#992 (scrub of records)). Without it, a second fault
   on the entry before the next open would be a double fault.
+- **A rotted spare.** Rot can strike a node while it is out of every configuration, and nothing
+  reads its store then. A node is a spare only once a scrub read its whole store and it holds
+  again each record that the store handed over as faulty (departure M12 in
+  `docs/design/paper-departures.md`; `Feedback::Node::whole` in `paros-journal`).
 - **A double fault, a lost batch, a damaged file.** The journal refuses to open: a crash verdict.
 - **A storage error at run time.** It quarantines its journal, not the process, and the journal
   re-opens after `DriverTunables::quarantine_ticks`. A full disk (`StorageError::Full`, #360)

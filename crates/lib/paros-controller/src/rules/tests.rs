@@ -21,6 +21,7 @@ const POLICY: Policy = Policy {
 fn nodes(spares: &[NodeId]) -> Spares {
     Spares {
         nodes: spares.to_vec(),
+        waiting: Vec::new(),
         matchmakers: Vec::new(),
     }
 }
@@ -502,6 +503,7 @@ fn beats(
 fn offer(nodes: &[u64], matchmakers: &[u64]) -> Spares {
     Spares {
         nodes: ids(nodes),
+        waiting: Vec::new(),
         matchmakers: matchmakers.iter().copied().map(MatchmakerId).collect(),
     }
 }
@@ -896,6 +898,7 @@ fn item_m1_orders_the_finish_of_a_stopped_set_toward_its_own_target() {
     });
     let spares = Spares {
         nodes: Vec::new(),
+        waiting: Vec::new(),
         matchmakers: vec![MatchmakerId(4)],
     };
     assert_eq!(
@@ -1642,6 +1645,16 @@ fn rule_6_never_retires_a_spare_of_the_caller() {
         evaluate(&view, &nodes(&[spare(4)]), &POLICY),
         Decision::Steady,
         "a spare that the caller offers stays"
+    );
+    let waiting = Spares {
+        nodes: Vec::new(),
+        waiting: vec![spare(4)],
+        matchmakers: Vec::new(),
+    };
+    assert_eq!(
+        evaluate(&view, &waiting, &POLICY),
+        Decision::Steady,
+        "a spare that waits for its scrub stays too"
     );
 }
 

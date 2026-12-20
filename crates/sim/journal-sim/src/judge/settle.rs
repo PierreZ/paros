@@ -37,7 +37,9 @@
 //!    is a spare again, whether it voted or not (departure M3: its store
 //!    keeps its promises and votes), and a registration or a belief below
 //!    the ballot of the leader does not count (#1718 (a spare stays a
-//!    spare)). The fault
+//!    spare)). Each spare reports a whole store: a scrub read all of it
+//!    and the node repaired each record that its store handed over as
+//!    faulty (departure M12), so a move may name it. The fault
 //!    engine keeps such a spare until the heal ends (the node pool of `paros_journal::shard`), so a
 //!    wiped member at the end is a heal that did not end, whether a spare
 //!    is left or not.
@@ -312,6 +314,7 @@ impl Settle {
             }
         };
         self.judge_heal(&members, &mut why);
+        self.judge_whole(&members, &mut why);
         self.judge_matchmakers(&mut why);
         let down: Vec<u16> = self
             .write_path
@@ -411,6 +414,24 @@ impl Settle {
             .filter(|node| self.live(**node) && !members.contains(node) && !held.contains(node))
             .map(|node| node.0)
             .collect()
+    }
+
+    /// Rule 5, second half: each spare reports a whole store.
+    fn judge_whole(&self, members: &[AcceptorId], why: &mut Vec<String>) {
+        let damaged: Vec<u64> = self
+            .spares(members)
+            .into_iter()
+            .filter(|node| {
+                self.nodes
+                    .get(&AcceptorId(*node))
+                    .is_some_and(|(_, report)| !report.whole)
+            })
+            .collect();
+        if !damaged.is_empty() {
+            why.push(format!(
+                "spares {damaged:?} do not report a whole store: a scrub did not read all of it, or a record it handed over as faulty is not repaired"
+            ));
+        }
     }
 
     /// Rule 5: no wiped member.
@@ -516,6 +537,16 @@ impl Settle {
             .filter(|node| self.live(**node) && !members.contains(node))
             .copied()
             .collect()
+    }
+
+    /// Does the last report of `node` say that its store is whole? A move
+    /// names a node outside the configuration in force only then
+    /// (departure M12).
+    #[must_use]
+    pub fn whole(&self, node: AcceptorId) -> bool {
+        self.nodes
+            .get(&node)
+            .is_some_and(|(_, report)| report.whole)
     }
 
     /// The nodes that left: live, named once by a leader, not a member of

@@ -1886,7 +1886,7 @@ impl<N> Declared<N> {
 impl<N: paros_journal::ports::Network> paros_journal::ports::Network for Declared<N> {
     async fn send(&self, to: &Address, packet: paros_journal::wire::Packet) -> io::Result<()> {
         if let paros_journal::wire::Packet::Feedback {
-            feedback: paros_journal::wire::Feedback::Node(feedback),
+            feedback: paros_journal::wire::Feedback::Node { node: feedback, .. },
             ..
         } = &packet
         {

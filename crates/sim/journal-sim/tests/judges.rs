@@ -2548,6 +2548,7 @@ fn matchmakers(ids: &[u64]) -> Vec<MatchmakerRef> {
 /// `members`, bound to [`SINCE`].
 fn follows(members: &[u64]) -> NodeReport {
     NodeReport {
+        whole: true,
         ballot: LEADS,
         since: SINCE,
         members: nodes(members),

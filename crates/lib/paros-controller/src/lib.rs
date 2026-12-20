@@ -90,6 +90,11 @@ pub struct Spares {
     /// The nodes that may replace a silent member of the configuration
     /// (rules 10 to 14), in the caller's order.
     pub nodes: Vec<NodeId>,
+    /// The other spares of the caller: nodes that may not replace a member
+    /// yet, for example a node whose store a scrub has not read whole
+    /// (departure M12). Rule 6 never retires them, as it never retires a
+    /// node of `nodes`.
+    pub waiting: Vec<NodeId>,
     /// The matchmakers that may replace a stuck member of the matchmaker
     /// set in force (the matchmaker rule), in the caller's order. The rule takes the
     /// first one outside the set that answers. A matchmaker that left an

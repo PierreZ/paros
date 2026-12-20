@@ -149,6 +149,7 @@ fn main() {
     view.observe_node(node(4, &first));
     let spares = Spares {
         nodes: vec![NodeId(4)],
+        waiting: Vec::new(),
         matchmakers: Vec::new(),
     };
     let Decision::Order(Order::Configure {

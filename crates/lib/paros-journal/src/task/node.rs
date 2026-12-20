@@ -120,6 +120,9 @@ struct Node<'a, S, N> {
     /// holds on one of them: the controller orders no more `Retire` once
     /// the matchmakers checked the node, so the node decides.
     retiring: BTreeSet<Ballot>,
+    /// A scrub of the storage ended a pass over the whole store since the
+    /// load, with no damage found ([`Storage::scrub`]).
+    scrubbed: bool,
 }
 
 /// What the loop does after an input.
@@ -226,6 +229,7 @@ where
         moving: Vec::new(),
         declared: None,
         retiring: BTreeSet::new(),
+        scrubbed: false,
     };
     let tick = config.tunables.tick;
     let mut next_beat = clock.now() + tick;
@@ -243,7 +247,7 @@ where
         // resends, election timeouts, the expiry of calls).
         if wait.is_zero() {
             node.beat();
-            node.storage.scrub().await.map_err(TaskError::Storage)?;
+            node.scrub().await?;
             next_beat = next_beat_after(next_beat, tick, clock.now());
             if node.retires_on_its_own().await {
                 return Ok(());
@@ -262,7 +266,7 @@ where
             }
             First::Right(()) => {
                 node.beat();
-                node.storage.scrub().await.map_err(TaskError::Storage)?;
+                node.scrub().await?;
                 next_beat = next_beat_after(next_beat, tick, clock.now());
                 if node.retires_on_its_own().await {
                     return Ok(());
@@ -371,7 +375,10 @@ where
                 self.declare();
                 let feedback = Packet::Feedback {
                     ask,
-                    feedback: Feedback::Node(self.core.feedback()),
+                    feedback: Feedback::Node {
+                        node: self.core.feedback(),
+                        whole: self.whole(),
+                    },
                 };
                 let _ = self.network.send(&reply_to, feedback).await;
             }
@@ -386,6 +393,27 @@ where
             | Packet::Reply(_) => {}
         }
         Ok(Flow::Go)
+    }
+
+    /// Scrubs a part of the store at a beat ([`Storage::scrub`]), and
+    /// remembers when a pass over the whole store ended.
+    async fn scrub(&mut self) -> Result<(), TaskError> {
+        if self.storage.scrub().await.map_err(TaskError::Storage)? {
+            self.scrubbed = true;
+        }
+        Ok(())
+    }
+
+    /// The store of this node is whole: a scrub read all of it since the
+    /// load with no damage found, and the node holds again every record
+    /// that the load handed over as faulty (an accepted record, and a
+    /// chosen record under its chosen prefix). A controller offers only a
+    /// node with a whole store as a spare, so a move never makes a node a
+    /// member while damage that it never read sits in its store.
+    fn whole(&self) -> bool {
+        self.scrubbed
+            && self.core.acceptor().faulty().is_empty()
+            && self.core.replica().fold_hole().is_none()
     }
 
     /// Declares to a simulation the configurations in force, when this
@@ -1288,8 +1316,8 @@ mod tests {
         fn persist(&mut self, _writes: &[WriteOp]) -> impl Future<Output = io::Result<()>> {
             std::future::ready(Err(io::Error::other("this test boots only")))
         }
-        fn scrub(&mut self) -> impl Future<Output = io::Result<()>> {
-            std::future::ready(Ok(()))
+        fn scrub(&mut self) -> impl Future<Output = io::Result<bool>> {
+            std::future::ready(Ok(true))
         }
     }
 
@@ -1364,8 +1392,8 @@ mod tests {
             std::future::ready(Ok(()))
         }
 
-        fn scrub(&mut self) -> impl Future<Output = io::Result<()>> {
-            std::future::ready(Ok(()))
+        fn scrub(&mut self) -> impl Future<Output = io::Result<bool>> {
+            std::future::ready(Ok(true))
         }
     }
 

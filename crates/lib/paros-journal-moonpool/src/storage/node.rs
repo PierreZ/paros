@@ -465,13 +465,13 @@ impl<P: LocalStorageProvider> Storage for NodeStore<P> {
         }
     }
 
-    async fn scrub(&mut self) -> io::Result<()> {
+    async fn scrub(&mut self) -> io::Result<bool> {
         self.beats += 1;
         if !self.beats.is_multiple_of(SCRUB_EVERY) {
-            return Ok(());
+            return Ok(false);
         }
         let Some((journal, meta)) = &mut self.open else {
-            return Ok(());
+            return Ok(false);
         };
         // The learned keys below the durable floor are dead before the scrub
         // reads the journal: a load never reads them, so their damage is
@@ -498,11 +498,11 @@ impl<P: LocalStorageProvider> Storage for NodeStore<P> {
         // A merge removes the damage that the scrub cannot repair.
         let scrubbed = match cleared {
             Ok(()) => scrub(journal).await,
-            failed => failed,
+            Err(failed) => Err(failed),
         };
         let scrubbed = match scrubbed {
-            Ok(()) => merge(journal).await,
-            failed => failed,
+            Ok(pass_done) => merge(journal).await.map(|()| pass_done),
+            Err(failed) => Err(failed),
         };
         if scrubbed.is_err() {
             // The journal can be poisoned: the next load opens it again.

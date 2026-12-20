@@ -132,7 +132,7 @@ where
         Ok(())
     }
 
-    async fn scrub(&mut self) -> io::Result<()> {
+    async fn scrub(&mut self) -> io::Result<bool> {
         self.store.lock().await.scrub().await
     }
 }

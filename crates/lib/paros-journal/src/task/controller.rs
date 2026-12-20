@@ -164,6 +164,9 @@ struct Controller<'a, N> {
     /// The spares of a reconfiguration that the leader refused because the
     /// matchmakers hold one of them retired.
     refused: BTreeSet<NodeId>,
+    /// The nodes whose last feedback said that their store is whole
+    /// ([`Feedback::Node`]): only such a node is a spare.
+    whole: BTreeSet<NodeId>,
     /// The id of the last reconfiguration call and the spares that it adds.
     /// An answer to an older call is late: the rules sent a newer order.
     last_order: Option<(u64, Vec<NodeId>)>,
@@ -271,6 +274,7 @@ impl<'a, N: Network> Controller<'a, N> {
             view: View::new(),
             held_retired: BTreeSet::new(),
             refused: BTreeSet::new(),
+            whole: BTreeSet::new(),
             last_order: None,
             bookings: shard::Bookings::default(),
             next_call: first_call(random),
@@ -351,9 +355,18 @@ impl<'a, N: Network> Controller<'a, N> {
             }
             Packet::Feedback {
                 ask,
-                feedback: Feedback::Node(feedback),
+                feedback:
+                    Feedback::Node {
+                        node: feedback,
+                        whole,
+                    },
             } if self.config.nodes.contains_key(&feedback.id) => {
                 let node = feedback.id;
+                if whole {
+                    self.whole.insert(node);
+                } else {
+                    self.whole.remove(&node);
+                }
                 self.view.observe_node(feedback);
                 self.note_answer(ask, node).await;
             }
@@ -414,8 +427,9 @@ impl<'a, N: Network> Controller<'a, N> {
         }
     }
 
-    /// What the controller offers: the spare nodes of [`Self::spare_nodes`],
-    /// and every matchmaker of the journal, the spare matchmakers
+    /// What the controller offers: the spare nodes of [`Self::spare_nodes`]
+    /// whose last feedback said that their store is whole, the other spares
+    /// as spares that wait (departure M12), and every matchmaker of the journal, the spare matchmakers
     /// ([`JournalConfig::spare_matchmakers`]) first. The rules take the
     /// first one outside the set in force that answers (item M2 of
     /// `paros_controller::rules`). A matchmaker that left an earlier set, or
@@ -430,8 +444,13 @@ impl<'a, N: Network> Controller<'a, N> {
             .copied()
             .filter(|id| !spare_matchmakers.contains(id));
         let matchmakers = spare_matchmakers.iter().copied().chain(others).collect();
+        let (nodes, waiting) = self
+            .spare_nodes()
+            .into_iter()
+            .partition(|id| self.whole.contains(id));
         Spares {
-            nodes: self.spare_nodes(),
+            nodes,
+            waiting,
             matchmakers,
         }
     }
@@ -476,7 +495,9 @@ impl<'a, N: Network> Controller<'a, N> {
     /// lost answer only while it is fresh), that no refused
     /// reconfiguration added, and whose machine holds no member of a
     /// configuration in force that a fresh node reports
-    /// ([`Self::member_hosts`]): a node that left is a spare again.
+    /// ([`Self::member_hosts`]): a node that left is a spare again. Only
+    /// a spare whose last feedback said that its store is whole may
+    /// replace a member ([`Self::spares`]).
     fn spare_nodes(&self) -> Vec<NodeId> {
         let checked = |id: &NodeId| {
             self.view
@@ -979,7 +1000,17 @@ mod tests {
         install_ticks: 8,
     };
 
+    /// A controller of `config` that heard every node report a whole
+    /// store, so that a test of another rule of the spares sees them all.
     fn controller(config: &JournalConfig) -> Controller<'_, Recording> {
+        Controller {
+            whole: config.nodes.keys().copied().collect(),
+            ..fresh_controller(config)
+        }
+    }
+
+    /// A controller of `config` that heard nothing yet.
+    fn fresh_controller(config: &JournalConfig) -> Controller<'_, Recording> {
         Controller {
             next_call: 0,
             ..Controller::new(
@@ -1018,7 +1049,10 @@ mod tests {
     fn node_packet(feedback: NodeFeedback) -> Packet {
         Packet::Feedback {
             ask: 0,
-            feedback: Feedback::Node(feedback),
+            feedback: Feedback::Node {
+                node: feedback,
+                whole: true,
+            },
         }
     }
 
@@ -1053,6 +1087,36 @@ mod tests {
         // A node that reports as a node again is no longer lost.
         take(&mut controller, node_packet(feedback(&config, 4)));
         assert_eq!(controller.spare_nodes(), [NodeId(4), NodeId(5)]);
+    }
+
+    #[test]
+    fn a_spare_replaces_a_member_only_while_it_reports_a_whole_store() {
+        let config = journal();
+        let mut controller = fresh_controller(&config);
+        let offer = |controller: &Controller<'_, Recording>| {
+            let spares = controller.spares();
+            (spares.nodes, spares.waiting)
+        };
+        // No node reported a whole store yet: every spare waits, and rule 6
+        // retires none of them.
+        assert_eq!(offer(&controller), (vec![], vec![NodeId(4), NodeId(5)]));
+        take(&mut controller, node_packet(feedback(&config, 4)));
+        assert_eq!(offer(&controller), (vec![NodeId(4)], vec![NodeId(5)]));
+        // Its scrub found damage: the store opened again, and no pass
+        // ended since.
+        take(
+            &mut controller,
+            Packet::Feedback {
+                ask: 0,
+                feedback: Feedback::Node {
+                    node: feedback(&config, 4),
+                    whole: false,
+                },
+            },
+        );
+        assert_eq!(offer(&controller), (vec![], vec![NodeId(4), NodeId(5)]));
+        take(&mut controller, node_packet(feedback(&config, 4)));
+        assert_eq!(offer(&controller), (vec![NodeId(4)], vec![NodeId(5)]));
     }
 
     #[test]
@@ -1355,7 +1419,10 @@ mod tests {
             controller,
             Packet::Feedback {
                 ask,
-                feedback: Feedback::Node(feedback(config, id)),
+                feedback: Feedback::Node {
+                    node: feedback(config, id),
+                    whole: true,
+                },
             },
         );
     }

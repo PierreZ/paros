@@ -343,3 +343,18 @@ configuration"). A node also takes a configuration from a matchmaker's refusal: 
   owner that orders only through a leader. A removal of this rule needs that check first (a
   liveness check of `owner-config/` with per-node stored configurations, beats and `Released`
   refusals).
+- **M12. A node is a spare only once a scrub read its whole store.** Neither paper says anything
+  on it: both take stable storage that keeps what it wrote. MMP reuses a node that left (M3).
+  paros: a node reports in its feedback that its store is whole (`Feedback::Node::whole`) once a
+  scrub ended a pass over all of it since the store opened, with no damage found
+  (`Storage::scrub`), and it holds again each record that the store handed over as faulty (no
+  faulty accepted record, no hole under its chosen prefix). The journal controller offers only
+  such a node as a spare (`spare_nodes` in `task/controller.rs`), and the operator of journal-sim
+  names only such a node in a move. Why: rot can strike the store of a node while it is out of
+  every configuration, and nothing reads that store until a move names it again. The move then
+  counts the damaged record as a copy: in journal-sim (top 12407184622061182353) a move onto
+  such a spare left a learned record with 1 clean copy of 3. A member's scrub finds rot while
+  its peers still hold the record; a spare's scrub must end before a move counts on it. Check:
+  no model (the models take stable storage). journal-sim is the control: settle rule 5 asks every
+  spare to report a whole store, and the fault engine's shard rule fails on that seed without the
+  rule.

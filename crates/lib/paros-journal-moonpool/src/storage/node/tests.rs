@@ -531,6 +531,29 @@ fn the_beats_repair_a_store_that_takes_no_write() {
     });
 }
 
+/// A scrub reports the end of a pass over the whole store: never before
+/// the scrub of its beat, and at that beat on a small store.
+#[test]
+fn a_scrub_reports_a_pass_over_the_whole_store() {
+    let dir = Dir::new("node-scrub-pass");
+    run(async {
+        let mut store = formatted(&dir, JournalConfig::small()).await;
+        store.load().await.expect("load");
+        let promise = WriteOp::Acceptor(AcceptorWrite::SetPromise(ballot(1, 2)));
+        store.persist(&[promise]).await.expect("persist");
+        for _ in 1..crate::storage::SCRUB_EVERY {
+            assert!(
+                !store.scrub().await.expect("a beat"),
+                "no scrub before its beat"
+            );
+        }
+        assert!(
+            store.scrub().await.expect("a beat"),
+            "the scrub of the beat reads all of a small store"
+        );
+    });
+}
+
 /// A damaged vote and a damaged learned record that the load handed to the
 /// core as faulty are no news to a scrub: the scrubs of the beats after the
 /// load pass, so a node with known damage stays up and votes until its

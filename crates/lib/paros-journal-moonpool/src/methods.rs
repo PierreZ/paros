@@ -407,18 +407,6 @@ mod tests {
                 reply_to: Address::from("10.0.0.1:6000/controller"),
                 ask: 4,
             },
-            Packet::Feedback {
-                ask: 4,
-                feedback: paros_journal::wire::Feedback::Node(node_feedback()),
-            },
-            Packet::Feedback {
-                ask: 5,
-                feedback: paros_journal::wire::Feedback::Matchmaker(matchmaker_feedback()),
-            },
-            Packet::Feedback {
-                ask: 6,
-                feedback: paros_journal::wire::Feedback::Lost(paros_consensus::NodeId(4)),
-            },
             Packet::Answer {
                 id: 11,
                 answer: ClientAnswer::Records {
@@ -429,7 +417,25 @@ mod tests {
             },
         ]
         .into_iter()
+        .chain(feedbacks())
         .chain(reads())
+        .collect()
+    }
+
+    /// A feedback of each kind of task.
+    fn feedbacks() -> Vec<Packet> {
+        use paros_journal::wire::Feedback;
+        [
+            Feedback::Node {
+                node: node_feedback(),
+                whole: true,
+            },
+            Feedback::Matchmaker(matchmaker_feedback()),
+            Feedback::Lost(paros_consensus::NodeId(4)),
+        ]
+        .into_iter()
+        .zip(4..)
+        .map(|(feedback, ask)| Packet::Feedback { ask, feedback })
         .collect()
     }
 

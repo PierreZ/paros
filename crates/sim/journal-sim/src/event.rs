@@ -87,6 +87,10 @@ pub struct MatchmakerRef(pub u64);
 /// of the quiet tail ([`crate::judge::settle`]) reads.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct NodeReport {
+    /// Its store is whole: a scrub read all of it since it opened, with no
+    /// damage found, and the node holds again each record that the store
+    /// handed over as faulty. Only such a node is a spare.
+    pub whole: bool,
     /// Its ballot: its own while it leads or campaigns, else the highest it
     /// follows.
     pub ballot: Ballot,
