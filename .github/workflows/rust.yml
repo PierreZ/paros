@@ -137,6 +137,8 @@ jobs:
       # calls on a storage, a network and an executor in memory (`crates/lib/paros-journal/examples/`).
       - name: Run journal
         run: nix develop --command cargo run -p paros-journal --example journal
+      - name: Run the journal example many_writers
+        run: nix develop --command cargo run -p paros-journal --example many_writers
       # One journal on moonpool-rpc under moonpool-sim: three machines, each one runtime with
       # a node and a matchmaker, and a program that makes the four calls
       # (`crates/lib/paros-journal-moonpool/examples/`).

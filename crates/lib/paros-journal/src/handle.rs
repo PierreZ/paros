@@ -316,21 +316,45 @@ impl<N: Network, C: Clock> Handle<N, C> {
     ///
     /// [`CallError::TooLarge`]: nothing was sent.
     pub fn append_ticket(&self, records: Vec<Value>) -> Result<Ticket<N, C>, CallError> {
+        self.write_ticket(LeaderUuid::UNSET, Seq(0), records)
+    }
+
+    /// The ticket of a write of `records` at `seq` under `leader`: the same
+    /// write as [`Handle::write`], that the caller can wait for again after
+    /// [`CallError::Unknown`], as [`Handle::append_ticket`] gives for an
+    /// append. A many-writer journal takes a write under the unset uuid at
+    /// its next position, whatever position it names: so a caller that
+    /// sends such a write again needs its ticket too.
+    ///
+    /// # Errors
+    ///
+    /// [`CallError::TooLarge`]: nothing was sent.
+    pub fn write_ticket(
+        &self,
+        leader: LeaderUuid,
+        seq: Seq,
+        records: Vec<Value>,
+    ) -> Result<Ticket<N, C>, CallError> {
         if !self.inner.config.tunables.fits(&records) {
             return Err(CallError::TooLarge);
         }
         let speaking = Speaking::new(&self.inner);
         let request = speaking.request(
             Op::Write(Entry {
-                leader: LeaderUuid::UNSET,
-                seq: Seq(0),
+                leader,
+                seq,
                 records,
             }),
             &self.inner.me,
         );
         Ok(Ticket {
             handle: self.clone(),
-            held: Arc::new(Held { speaking, request }),
+            held: Arc::new(Held {
+                speaking,
+                request,
+                leader,
+                seq,
+            }),
         })
     }
 
@@ -1149,26 +1173,29 @@ impl<N, C> Clone for Ticket<N, C> {
     }
 }
 
-/// The pseudonym and the request of a ticket.
+/// The pseudonym and the request of a ticket, with the writer and the
+/// position that the write names.
 struct Held<N, C> {
     speaking: Speaking<N, C>,
     request: Request,
+    leader: LeaderUuid,
+    seq: Seq,
 }
 
 impl<N: Network, C: Clock> Ticket<N, C> {
     /// Sends the request of the ticket, under its client and id, and waits
-    /// for its outcome as [`Handle::append`] does.
+    /// for its outcome as [`Handle::write`] and [`Handle::append`] do.
     ///
     /// # Errors
     ///
-    /// As [`Handle::append`]. After [`CallError::Unknown`], wait again.
+    /// As [`Handle::write`]. After [`CallError::Unknown`], wait again.
     pub async fn wait(&self) -> Result<Written, CallError> {
         let held = &self.held;
         let outcome = self
             .handle
             .send_until_reply(&held.request, &held.speaking.mailbox)
             .await?;
-        written(outcome, LeaderUuid::UNSET, Seq(0))
+        written(outcome, held.leader, held.seq)
     }
 }
 

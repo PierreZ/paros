@@ -1564,8 +1564,8 @@ struct ParosClient {
     shards: Shards,
     /// The host of each node, as the journal declares it.
     hosts: std::collections::BTreeMap<NodeId, String>,
-    /// The ticket of each many-writer append that ended unknown, by its
-    /// records: the workload sends the same write again under it, so the
+    /// The ticket of each write under the unset uuid that ended unknown, by
+    /// its records: the workload sends the same write again under it, so the
     /// journal runs it once. A ticket stays until its write has an outcome.
     tickets: std::sync::Mutex<
         std::collections::BTreeMap<Vec<Value>, Ticket<WorkloadNetwork, WorkloadClock>>,
@@ -1621,8 +1621,8 @@ impl ParosClient {
                     .iter()
                     .map(|block| Value::from(block.to_bytes()))
                     .collect();
-                let result = if leader.0 == 0 && seq.0 == 0 {
-                    self.append(records).await
+                let result = if leader.0 == 0 {
+                    self.unfenced(CoreSeq(seq.0), records).await
                 } else {
                     handle
                         .write(LeaderUuid(leader.0), CoreSeq(seq.0), records)
@@ -1683,11 +1683,13 @@ impl ParosClient {
 }
 
 impl ParosClient {
-    /// A many-writer append of `records`: under the ticket of the same
-    /// write that ended unknown, or a new one. A wait that the call timeout
-    /// of the workload drops keeps the ticket.
-    async fn append(
+    /// A write of `records` at `seq` under the unset uuid (a many-writer
+    /// journal takes it at its next position, whatever `seq` names): under
+    /// the ticket of the same write that ended unknown, or a new one. A
+    /// wait that the call timeout of the workload drops keeps the ticket.
+    async fn unfenced(
         &self,
+        seq: CoreSeq,
         records: Vec<Value>,
     ) -> Result<paros_journal::handle::Written, CallError> {
         let held = self
@@ -1703,7 +1705,9 @@ impl ParosClient {
             );
             ticket
         } else {
-            let ticket = self.handle.append_ticket(records.clone())?;
+            let ticket = self
+                .handle
+                .write_ticket(LeaderUuid::UNSET, seq, records.clone())?;
             self.tickets
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
