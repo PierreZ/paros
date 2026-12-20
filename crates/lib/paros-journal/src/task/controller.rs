@@ -510,8 +510,9 @@ impl<'a, N: Network> Controller<'a, N> {
     /// The machines ([`Network::host`]) of the members of every
     /// configuration in force that a fresh node may report: the
     /// configuration of each fresh leader and its prior configurations, and
-    /// the configuration of each fresh node whose ballot is not below the
-    /// ballot of a fresh leader. A journal keeps one copy on each machine: a
+    /// the configuration of each fresh node whose ballot is above the
+    /// ballot of the highest fresh leader, or equal to it and bound no
+    /// lower than the leader's configuration. A journal keeps one copy on each machine: a
     /// spare on the machine of a member would be a second copy that one
     /// fault of that machine takes with the first, so the journal could
     /// lose more copies than its configuration survives.
@@ -523,6 +524,13 @@ impl<'a, N: Network> Controller<'a, N> {
     /// it hears a newer one, and names itself in it; without this rule it
     /// would never be a spare again. A node that campaigns again does so at
     /// a ballot above the leader, and its belief counts again.
+    ///
+    /// At the leader's own ballot, the configurations are bound in order
+    /// (`since`). One bound below the leader's configuration is a prior
+    /// configuration of that leader: the leader reports it while it is in
+    /// force, so the belief adds nothing, and a node that left by a move of
+    /// that leader is a spare again. One bound above it is a move that the
+    /// leader started after its feedback, so it counts.
     fn member_hosts(&self) -> BTreeSet<String> {
         let fresh = || {
             self.view
@@ -533,13 +541,13 @@ impl<'a, N: Network> Controller<'a, N> {
         };
         let led = fresh()
             .filter(|node| node.leading.is_some())
-            .map(|node| node.ballot)
+            .map(|node| (node.ballot, node.since))
             .max();
         fresh()
             .flat_map(|node| {
                 let prior = node.leading.iter().flat_map(|leading| leading.prior.iter());
                 let believed = led
-                    .is_none_or(|ballot| node.ballot >= ballot)
+                    .is_none_or(|led| (node.ballot, node.since) >= led)
                     .then_some(&node.acceptors);
                 believed.into_iter().chain(prior)
             })
@@ -1134,6 +1142,33 @@ mod tests {
             round: 3,
             ..left.ballot
         };
+        take(&mut controller, node_packet(left));
+        assert_eq!(controller.spare_nodes(), [NodeId(5)]);
+    }
+
+    #[test]
+    fn a_node_that_a_move_of_the_leader_took_out_is_a_spare_again() {
+        let config = journal();
+        let mut controller = controller(&config);
+        let mut led = leader(&config, 1, [1, 2, 3]);
+        led.since = Ballot {
+            step: 2,
+            ..led.ballot
+        };
+        let ballot = led.ballot;
+        let since = led.since;
+        take(&mut controller, node_packet(led));
+        // Node 4 left by a move of the same leader: it follows the
+        // leader's ballot and believes the configuration bound before.
+        let mut left = feedback(&config, 4);
+        left.ballot = ballot;
+        left.acceptors = majority([1, 2, 4]);
+        left.since = Ballot { step: 1, ..since };
+        take(&mut controller, node_packet(left.clone()));
+        assert_eq!(controller.spare_nodes(), [NodeId(4), NodeId(5)]);
+        // A belief bound above the leader's configuration is a move that
+        // the leader started after its feedback: node 4 is a member.
+        left.since = Ballot { step: 3, ..since };
         take(&mut controller, node_packet(left));
         assert_eq!(controller.spare_nodes(), [NodeId(5)]);
     }
