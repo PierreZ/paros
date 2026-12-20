@@ -200,6 +200,7 @@ impl Cluster {
     fn spares(&self) -> Spares {
         Spares {
             nodes: self.spare_nodes(),
+            waiting: Vec::new(),
             matchmakers: self.matchmaker_ids(),
         }
     }

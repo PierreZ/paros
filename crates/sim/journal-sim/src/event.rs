@@ -87,6 +87,10 @@ pub struct MatchmakerRef(pub u64);
 /// of the quiet tail ([`crate::judge::settle`]) reads.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct NodeReport {
+    /// Its store is whole: a scrub read all of it since it opened, with no
+    /// damage found, and the node holds again each record that the store
+    /// handed over as faulty. Only such a node is a spare.
+    pub whole: bool,
     /// Its ballot: its own while it leads or campaigns, else the highest it
     /// follows.
     pub ballot: Ballot,
@@ -94,10 +98,6 @@ pub struct NodeReport {
     pub since: Ballot,
     /// The nodes of that configuration.
     pub members: Vec<AcceptorId>,
-    /// Its disk holds the mark of a vote that counts. A node that a leader
-    /// named and that never voted is a spare again once it leaves, as a
-    /// fresh machine is (#1711, #1718 (a spare stays a spare)).
-    pub voted: bool,
     /// What only a leader reports: `Some` exactly when the node leads.
     pub leading: Option<LeadReport>,
 }
@@ -303,6 +303,12 @@ pub enum Event {
         /// The acceptor of the node.
         acceptor: AcceptorId,
     },
+    /// The operator asked a node that left to retire: it takes the machine
+    /// out of the journal, and asks again until the node retires.
+    Decommissioned {
+        /// The acceptor of the node.
+        acceptor: AcceptorId,
+    },
     /// The faults stopped and the workload makes its last reads. From here
     /// on, the judges also decide what was left open.
     Quiet,
@@ -430,6 +436,7 @@ impl Event {
             Event::Call { .. }
             | Event::Answer { .. }
             | Event::AppendBlock { .. }
+            | Event::Decommissioned { .. }
             | Event::Quiet
             | Event::Limits(_)
             | Event::Pool(_)

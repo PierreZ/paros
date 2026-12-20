@@ -7,11 +7,12 @@
 
 use moonpool_buggify::hint;
 use paros_consensus::Matchmaker;
-use paros_consensus::matchmaker::{MatchmakerWriteOp, RegistryStorage};
+use paros_consensus::matchmaker::{MatchmakerPhase, MatchmakerWriteOp, RegistryStorage};
 use paros_consensus::membership::MatchmakerId;
 
-use crate::config::{JournalConfig, Role};
+use crate::config::{Address, JournalConfig, Role};
 use crate::ports::{Clock, Network, Storage};
+use crate::shard;
 use crate::task::TaskError;
 use crate::task::limited::Limited;
 use crate::wire::{Feedback, Packet};
@@ -58,6 +59,7 @@ where
     let mut matchmaker =
         Matchmaker::new(&config.matchmaker_config(id), &image, config.core_limits());
     drop(image);
+    report(config, &matchmaker, &network);
     loop {
         let packet = network.receive().await.map_err(TaskError::Network)?;
         // A request of a node, or a controller that asks for the feedback,
@@ -85,11 +87,41 @@ where
         }
         let replies = ready.replies();
         ready.advance();
+        report(config, &matchmaker, &network);
         for (to, reply) in replies {
             if let Some(address) = config.sender(to) {
                 let _ = network.send(address, Packet::FromMatchmaker(reply)).await;
             }
         }
+    }
+}
+
+/// Reports the durable state of `matchmaker` to a simulation
+/// ([`shard::report_matchmaker`]): its set, whether it serves it, its
+/// floor and the configurations it keeps. It reports before it sends the
+/// answers of the batch, so a registration that lands has a shard before
+/// any campaign counts it.
+fn report<N: Network>(config: &JournalConfig, matchmaker: &Matchmaker, network: &N) {
+    if !moonpool_buggify::shard::is_active() {
+        return;
+    }
+    let set = matchmaker.set();
+    let reported = shard::Reported {
+        set: (set.generation.0, set.members().to_vec()),
+        active: matchmaker.phase() == MatchmakerPhase::Active,
+        watermark: matchmaker.gc_watermark(),
+        kept: matchmaker
+            .registry()
+            .iter()
+            .map(|(ballot, registration)| (*ballot, registration.config.members().to_vec()))
+            .collect(),
+    };
+    let host = |address: &Address| network.host(address);
+    if shard::report_matchmaker(config, matchmaker.id(), reported, &host) > 0 {
+        probe!(
+            reachable,
+            "paros-journal: a floor at every matchmaker ends a registration"
+        );
     }
 }
 
@@ -126,7 +158,7 @@ mod tests {
             std::future::pending()
         }
 
-        fn scrub(&mut self) -> impl Future<Output = io::Result<()>> {
+        fn scrub(&mut self, _spare: bool) -> impl Future<Output = io::Result<bool>> {
             std::future::pending()
         }
     }

@@ -70,7 +70,8 @@
 //! again, which never happens under its id. The node store claims its
 //! meta file in the same way for every shard of its journal's nodes that
 //! holds no record (`paros_journal::shard::node_families`): the older
-//! prior configurations, the registrations and the bookings. Every
+//! prior configurations, the registrations, the bookings and the node
+//! pool. Every
 //! provider but a simulator
 //! ignores both.
 //!
@@ -109,8 +110,10 @@ pub const MERGE_ABOVE: usize = 4;
 /// The bytes that one merge call may copy.
 pub const MERGE_BUDGET: u64 = 64 << 10;
 
-/// The node store scrubs its journal once every this many beats of its
-/// node.
+/// The node store of a member scrubs its journal once every this many
+/// beats of its node. The store of a spare scrubs at every beat, this many
+/// times [`SCRUB_BUDGET`]: it serves no traffic, and a move may name it
+/// only once a pass read its whole store.
 pub const SCRUB_EVERY: u64 = 8;
 
 /// The bytes that one scrub call reads, about: each call checks at least

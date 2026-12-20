@@ -803,7 +803,13 @@ fn rules_3_to_14(
     if let Some(order @ Decision::Order(_)) = stuck {
         return order;
     }
-    match retirable(view, policy, config, leading, &spares.nodes) {
+    let kept: Vec<NodeId> = spares
+        .nodes
+        .iter()
+        .chain(&spares.waiting)
+        .copied()
+        .collect();
+    match retirable(view, policy, config, leading, &kept) {
         Some(order) => Decision::Order(order),
         // A hold of rules 7 to 13 names a node, and it stays first: the
         // hold of item M2 only names a matchmaker.

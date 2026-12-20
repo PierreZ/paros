@@ -72,8 +72,8 @@ impl<S: Storage, C: Clock> Storage for Limited<'_, S, C> {
         Self::within(self.clock, self.limit, self.inner.persist(writes)).await
     }
 
-    async fn scrub(&mut self) -> io::Result<()> {
-        Self::within(self.clock, self.limit, self.inner.scrub()).await
+    async fn scrub(&mut self, spare: bool) -> io::Result<bool> {
+        Self::within(self.clock, self.limit, self.inner.scrub(spare)).await
     }
 }
 
@@ -129,8 +129,8 @@ mod tests {
             self.answer().await
         }
 
-        async fn scrub(&mut self) -> io::Result<()> {
-            self.answer().await
+        async fn scrub(&mut self, _spare: bool) -> io::Result<bool> {
+            self.answer().await.map(|()| true)
         }
     }
 
@@ -156,7 +156,7 @@ mod tests {
         for result in [
             now(storage.load()),
             now(storage.persist(&[()])),
-            now(storage.scrub()),
+            now(storage.scrub(false)).map(|_| ()),
         ] {
             let error = result.expect_err("a hung disk fails at the limit");
             assert_eq!(error.kind(), io::ErrorKind::TimedOut, "a device failure");
@@ -174,7 +174,7 @@ mod tests {
         let mut storage = Limited::new(disk, &clock, Duration::from_secs(30));
         now(storage.load()).expect("the disk answered");
         now(storage.persist(&[()])).expect("the disk answered");
-        now(storage.scrub()).expect("the disk answered");
+        now(storage.scrub(false)).expect("the disk answered");
     }
 
     #[test]

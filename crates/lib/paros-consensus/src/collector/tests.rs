@@ -197,3 +197,42 @@ fn an_open_fence_is_covered_by_any_quorum() {
     let gc = Collector::new(MatchmakerGeneration(0), None, &[]);
     assert!(gc.covered(&c, None));
 }
+
+/// Once the floor is effective, a late ack counts toward the tally that
+/// asks every matchmaker (frankenpaxos) only when it applied the floor in
+/// force, for the generation of the tally: each leg alone is not enough
+/// (#1853 (stale registration shards)).
+#[test]
+fn a_late_ack_completes_the_tally_only_when_it_applied_the_floor_in_force() {
+    let mut gc = Collector::new(MatchmakerGeneration(0), None, &[config(&[0, 1, 2])]);
+    gc.request();
+    let b = ballot(3);
+    let c = config(&[0, 1]);
+    gc.fold_ack(&ack(0, 0, b), &set(0), b, &c);
+    assert!(matches!(
+        gc.fold_ack(&ack(1, 0, b), &set(0), b, &c),
+        GcStep::Effective { .. }
+    ));
+    assert!(gc.follows(&set(0)) && !gc.follows(&set(1)));
+    assert!(!gc.complete(&set(0)), "matchmaker 2 did not take the floor");
+    let refused = GcAck {
+        applied: false,
+        ..ack(2, 0, b)
+    };
+    let below = ack(2, 0, ballot(2));
+    let other = ack(2, 1, b);
+    for late in [refused, below] {
+        assert_eq!(gc.fold_ack(&late, &set(0), b, &c), GcStep::Ignored);
+        assert!(!gc.complete(&set(0)), "{late:?} counted");
+    }
+    assert_eq!(gc.fold_ack(&other, &set(1), b, &c), GcStep::Ignored);
+    assert!(!gc.complete(&set(0)), "an ack of generation 1 counted");
+    assert_eq!(gc.fold_ack(&other, &set(0), b, &c), GcStep::Ignored);
+    assert!(
+        !gc.complete(&set(0)),
+        "an ack of generation 1 counted for 0"
+    );
+    assert_eq!(gc.fold_ack(&ack(2, 0, b), &set(0), b, &c), GcStep::Ignored);
+    assert!(gc.complete(&set(0)), "every matchmaker took the floor");
+    assert!(!gc.complete(&set(1)), "a later generation is not complete");
+}

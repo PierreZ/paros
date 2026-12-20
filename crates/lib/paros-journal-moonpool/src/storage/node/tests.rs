@@ -104,7 +104,6 @@ fn same_as(image: &NodeImage, reference: &MemStorage) {
     assert_eq!(image.registration_fence(), reference.registration_fence());
     assert_eq!(image.phase2_opened(), reference.phase2_opened());
     assert_eq!(image.retire_mark(), reference.retire_mark());
-    assert_eq!(image.voted(), reference.voted());
     if let Some(last) = reference.last_slot() {
         for slot in 0..=last.0 + 1 {
             assert_eq!(
@@ -227,7 +226,7 @@ fn every_write_reads_back_as_the_reference_store_holds_it() {
             },
         ],
         vec![WriteOp::AcceptorFloor(Slot(3))],
-        // A jump below a trim point, then the retire mark and the vote mark.
+        // A jump below a trim point, then the retire mark.
         vec![
             WriteOp::TrimmedTo {
                 point: Slot(5),
@@ -236,7 +235,6 @@ fn every_write_reads_back_as_the_reference_store_holds_it() {
             WriteOp::AcceptorFloor(Slot(5)),
         ],
         vec![WriteOp::RetireMark(RetireMark { checked: true })],
-        vec![WriteOp::Voted],
     ];
     run(async {
         let mut store = formatted(&dir, JournalConfig::small()).await;
@@ -525,11 +523,39 @@ fn the_beats_repair_a_store_that_takes_no_write() {
         std::fs::write(&meta, &bytes).expect("write back");
         let gap = || std::fs::read(&meta).expect("the metainfo file")[at];
         for _ in 1..crate::storage::SCRUB_EVERY {
-            store.scrub().await.expect("a beat");
+            store.scrub(false).await.expect("a beat");
         }
         assert_eq!(gap(), 0xa5, "no scrub before its beat");
-        store.scrub().await.expect("a beat");
+        store.scrub(false).await.expect("a beat");
         assert_eq!(gap(), 0, "the scrub of the beat repairs the gap");
+    });
+}
+
+/// A scrub reports the end of a pass over the whole store: never before
+/// the scrub of its beat, and at that beat on a small store.
+#[test]
+fn a_scrub_reports_a_pass_over_the_whole_store() {
+    let dir = Dir::new("node-scrub-pass");
+    run(async {
+        let mut store = formatted(&dir, JournalConfig::small()).await;
+        store.load().await.expect("load");
+        let promise = WriteOp::Acceptor(AcceptorWrite::SetPromise(ballot(1, 2)));
+        store.persist(&[promise]).await.expect("persist");
+        for _ in 1..crate::storage::SCRUB_EVERY {
+            assert!(
+                !store.scrub(false).await.expect("a beat"),
+                "no scrub before its beat"
+            );
+        }
+        assert!(
+            store.scrub(false).await.expect("a beat"),
+            "the scrub of the beat reads all of a small store"
+        );
+        // The store of a spare scrubs at every beat.
+        assert!(
+            store.scrub(true).await.expect("a beat"),
+            "a spare scrubs at once"
+        );
     });
 }
 
@@ -568,13 +594,16 @@ fn a_scrub_does_not_report_again_the_damage_that_the_load_handed_over() {
         assert_eq!(image.faulty_entries(), vec![(Slot(0), ballot(1, 2))]);
         assert_eq!(image.learned_faulty(), vec![Slot(0)]);
         for _ in 0..4 * crate::storage::SCRUB_EVERY {
-            store.scrub().await.expect("known damage stops no task");
+            store
+                .scrub(false)
+                .await
+                .expect("known damage stops no task");
         }
         // New damage is news.
         damage(&dir, b"later-rotten-vote");
         let mut found = None;
         for _ in 0..4 * crate::storage::SCRUB_EVERY {
-            if let Err(error) = store.scrub().await {
+            if let Err(error) = store.scrub(false).await {
                 found = Some(error);
                 break;
             }
@@ -620,7 +649,7 @@ fn learned_keys_below_a_durable_floor_are_cleared_before_a_scrub() {
         damage(&dir, b"rotten-below-the-floor");
         for _ in 0..crate::storage::SCRUB_EVERY {
             store
-                .scrub()
+                .scrub(false)
                 .await
                 .expect("a beat clears the keys below the floor");
         }

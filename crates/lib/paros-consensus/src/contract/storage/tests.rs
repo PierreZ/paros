@@ -71,14 +71,12 @@ fn a_plain_store_boots_on_the_defaults() {
     let store = TenMethods::plain();
     assert_eq!(store.registration_fence(), Ballot::zero());
     assert_eq!(store.retire_mark(), RetireMark::default());
-    assert!(!store.voted());
     assert_eq!(store.stored_config(), None);
     assert_eq!(store.phase2_opened(), Ballot::zero());
     let node = ColocatedNode::new(&store, Limits::DEFAULT);
     assert_eq!(node.stored_config(), None);
     assert_eq!(node.registration_fence(), Ballot::zero());
     assert_eq!(node.retire_mark(), RetireMark::default());
-    assert!(!node.voted());
 }
 
 #[test]
@@ -91,12 +89,6 @@ fn a_matchmaker_store_without_its_fence_stops_the_boot() {
 #[should_panic(expected = "implements Storage::retire_mark")]
 fn a_matchmaker_store_without_its_retire_mark_is_refused() {
     let _ = TenMethods::with_matchmakers().retire_mark();
-}
-
-#[test]
-#[should_panic(expected = "implements Storage::voted")]
-fn a_matchmaker_store_without_its_vote_mark_is_refused() {
-    let _ = TenMethods::with_matchmakers().voted();
 }
 
 #[test]

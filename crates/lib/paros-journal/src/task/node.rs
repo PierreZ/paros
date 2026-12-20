@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use moonpool_buggify::{buggify_with_prob, hint};
 use paros_consensus::contract::limits::{READ_BATCH, READ_TTL_TICKS};
 use paros_consensus::contract::reply::ResultBatch;
+use paros_consensus::contract::write::Bound;
 use paros_consensus::journal::{Command, Op, Request};
 use paros_consensus::membership::{AcceptorConfig, QuorumSystem, ReaderId};
 use paros_consensus::node::{OrderResult, ProposeResult, ReconfigureRefusal};
@@ -120,6 +121,14 @@ struct Node<'a, S, N> {
     /// holds on one of them: the controller orders no more `Retire` once
     /// the matchmakers checked the node, so the node decides.
     retiring: BTreeSet<Ballot>,
+    /// The passes of the scrub over the whole store that must still end
+    /// ([`Storage::scrub`]) before the node reports its store whole: one
+    /// after the load, whose first pass starts at the open; two after the
+    /// node left or joined its configuration, since the pass under way then
+    /// began before.
+    passes: u8,
+    /// The node was out of its configuration at its last scrub.
+    spare: bool,
 }
 
 /// What the loop does after an input.
@@ -216,6 +225,7 @@ where
     let core = ColocatedNode::new(&image, config.core_limits())
         .with_unbatcher_count(config.unbatchers.len());
     drop(image);
+    let spare = !core.is_acceptor();
     let mut node = Node {
         id,
         config,
@@ -229,6 +239,8 @@ where
         moving: Vec::new(),
         declared: None,
         retiring: BTreeSet::new(),
+        passes: 1,
+        spare,
     };
     let tick = config.tunables.tick;
     let mut next_beat = clock.now() + tick;
@@ -246,7 +258,7 @@ where
         // resends, election timeouts, the expiry of calls).
         if wait.is_zero() {
             node.beat();
-            node.storage.scrub().await.map_err(TaskError::Storage)?;
+            node.scrub().await?;
             next_beat = next_beat_after(next_beat, tick, clock.now());
             if node.retires_on_its_own().await {
                 return Ok(());
@@ -265,7 +277,7 @@ where
             }
             First::Right(()) => {
                 node.beat();
-                node.storage.scrub().await.map_err(TaskError::Storage)?;
+                node.scrub().await?;
                 next_beat = next_beat_after(next_beat, tick, clock.now());
                 if node.retires_on_its_own().await {
                     return Ok(());
@@ -374,7 +386,10 @@ where
                 self.declare();
                 let feedback = Packet::Feedback {
                     ask,
-                    feedback: Feedback::Node(self.core.feedback()),
+                    feedback: Feedback::Node {
+                        node: self.core.feedback(),
+                        whole: self.whole(),
+                    },
                 };
                 let _ = self.network.send(&reply_to, feedback).await;
             }
@@ -389,6 +404,42 @@ where
             | Packet::Reply(_) => {}
         }
         Ok(Flow::Go)
+    }
+
+    /// Scrubs a part of the store at a beat ([`Storage::scrub`]), and
+    /// remembers when a pass over the whole store ended. A node that leaves
+    /// its configuration needs a new pass: rot that strikes it while it is
+    /// out stays unread until a pass reads it.
+    async fn scrub(&mut self) -> Result<(), TaskError> {
+        let spare = !self.core.is_acceptor();
+        if spare != self.spare {
+            self.spare = spare;
+            self.passes = 2;
+        }
+        if self
+            .storage
+            .scrub(spare)
+            .await
+            .map_err(TaskError::Storage)?
+        {
+            self.passes = self.passes.saturating_sub(1);
+        }
+        Ok(())
+    }
+
+    /// The store of this node is whole: a scrub read all of it since the
+    /// load with no damage found, and the node holds again every record
+    /// that the load handed over as faulty (an accepted record, and a
+    /// chosen record under its chosen prefix). A controller offers only a
+    /// node with a whole store as a spare, so a move never makes a node a
+    /// member while damage that it never read sits in its store.
+    fn whole(&self) -> bool {
+        // A node that left or joined since its last scrub starts a new
+        // pass at its next beat: until then its count is a member's.
+        self.passes == 0
+            && self.spare != self.core.is_acceptor()
+            && self.core.acceptor().faulty().is_empty()
+            && self.core.replica().fold_hole().is_none()
     }
 
     /// Declares to a simulation the configurations in force, when this
@@ -418,6 +469,11 @@ where
         let Some(leading) = self.core.feedback().leading else {
             return;
         };
+        // This node promised the round of each earlier ballot of its own
+        // durably at its campaign, and every later leadership is above it.
+        // A leader's configuration is bound to its own ballot, so a call
+        // fenced at an earlier ballot of this node never starts a move.
+        shard::Bookings::end_passed_by_owner(self.config, self.core.ballot());
         let host = |address: &Address| self.network.host(address);
         // The last prior configuration goes with the one in force; each
         // older one has a shard of its own ([`crate::shard`]).
@@ -493,7 +549,7 @@ where
             let hosts = shard::hosts(self.config, target, &host);
             shard::declare_nodes(self.config, &from, Some(&hosts));
         }
-        self.declare_registration(ballot, target);
+        self.declare_registration(ballot, None, target);
         self.declared = None;
     }
 
@@ -509,7 +565,11 @@ where
             return;
         };
         let (ballot, members) = (campaign.ballot(), campaign.config().members().to_vec());
-        self.declare_registration(ballot, &members);
+        let bound = match campaign.bound() {
+            Bound::Order => None,
+            Bound::Heard(bound) => Some(bound),
+        };
+        self.declare_registration(ballot, bound, &members);
     }
 
     /// Declares the configuration `members` that this node registers at
@@ -523,10 +583,10 @@ where
     /// configuration) can register an old configuration above the floor of
     /// the leader, so a configuration is needed again after the leader
     /// dropped it.
-    fn declare_registration(&self, ballot: Ballot, members: &[NodeId]) {
+    fn declare_registration(&self, ballot: Ballot, bound: Option<Ballot>, members: &[NodeId]) {
         let host = |address: &Address| self.network.host(address);
         let hosts = shard::hosts(self.config, members, &host);
-        if shard::declare_registration(self.config, self.id, ballot, members, &hosts) {
+        if shard::declare_registration(self.config, self.id, ballot, bound, members, &hosts) {
             probe!(
                 reachable,
                 "paros-journal: a node declares the shard of its registration"
@@ -568,6 +628,7 @@ where
     async fn retire(&mut self, reply_to: &Address, id: u64) -> Flow {
         if self.core.may_retire_heard() || self.may_retire_checked() {
             hint!("paros-journal: a node retires").await;
+            self.declare_retiring();
             self.answer(reply_to, id, ClientAnswer::Retired).await;
             return Flow::Retired;
         }
@@ -578,6 +639,7 @@ where
             RetireWait::Member
         } else if self.core.check_retirement_heard() {
             self.retiring.extend(floor);
+            self.declare_retiring();
             RetireWait::Checking
         } else {
             RetireWait::NoFloor
@@ -607,7 +669,23 @@ where
             "a node retires only once the matchmakers checked it"
         );
         hint!("paros-journal: a node retires on its own").await;
+        self.declare_retiring();
         true
+    }
+
+    /// This node asks the matchmakers to check it, or retires: in a
+    /// simulation, the node pool never counts its machine again
+    /// ([`shard::retiring`]). Each matchmaker that agrees with the check
+    /// refuses every later registration that names this node, so from the
+    /// start of the check it may heal no wiped member. The core proved
+    /// the node outside every configuration in force, so the declaration
+    /// skips no member. A caller that asks through
+    /// [`crate::Handle::retire`] declares it before; the controller's rule
+    /// 6 sends its call straight to the node.
+    fn declare_retiring(&self) {
+        if let Some(address) = self.config.nodes.get(&self.id) {
+            shard::retiring(self.config, &self.network.host(address));
+        }
     }
 
     /// The configuration in force, if this node leads.
@@ -1264,8 +1342,8 @@ mod tests {
         fn persist(&mut self, _writes: &[WriteOp]) -> impl Future<Output = io::Result<()>> {
             std::future::ready(Err(io::Error::other("this test boots only")))
         }
-        fn scrub(&mut self) -> impl Future<Output = io::Result<()>> {
-            std::future::ready(Ok(()))
+        fn scrub(&mut self, _spare: bool) -> impl Future<Output = io::Result<bool>> {
+            std::future::ready(Ok(true))
         }
     }
 
@@ -1335,7 +1413,7 @@ mod tests {
             std::future::pending()
         }
 
-        fn scrub(&mut self) -> impl Future<Output = io::Result<()>> {
+        fn scrub(&mut self, _spare: bool) -> impl Future<Output = io::Result<bool>> {
             std::future::pending()
         }
     }
@@ -1391,8 +1469,8 @@ mod tests {
             std::future::ready(Ok(()))
         }
 
-        fn scrub(&mut self) -> impl Future<Output = io::Result<()>> {
-            std::future::ready(Ok(()))
+        fn scrub(&mut self, _spare: bool) -> impl Future<Output = io::Result<bool>> {
+            std::future::ready(Ok(true))
         }
     }
 

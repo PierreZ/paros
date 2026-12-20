@@ -55,10 +55,10 @@ journal plan: <https://claude.ai/artifact/MwHhXTvf22h5sRTFfnHhZS>, tab
   campaign counts the seeds that drew each one, so the test at the
   message level asks for every class in `CLASSES`. `OUTSIDE_THE_CONTRACT`
   lists the classes that the contract leaves to the caller (a uuid that
-  led before, a move that names a node that left, a retire of a node
-  outside the configuration or outside the pool): the workload never
-  draws them. The journal controller retires the nodes that left; the
-  operator only asks a retire of a member or of a retired node, as edges.
+  led before, a move that names a retired or lost node, a retire of a node
+  outside the pool): the workload never draws them. A node that left is a
+  spare again (departure M3); the operator retires a spare as an edge, only
+  while no member is lost and another spare stays.
 - `src/edges.rs`: the calls that a careful client never makes (the
   unset or a foreign leader, an empty write, a write past the end or at a
   taken position, a record above the byte limit, reads below the first or
@@ -91,9 +91,10 @@ journal plan: <https://claude.ai/artifact/MwHhXTvf22h5sRTFfnHhZS>, tab
   `min(max, next_seq - from, page)` blocks. Swarm testing of the
   kinds of call. The `Operator` moves the journal onto a new majority of the
   pool and hands the matchmaker set over to 3 or 5 matchmakers of the
-  matchmaker pool, when the swarm turns it on (swarm ids 4 and 6). It books no node that it saw as a member or that voted. It never
-  retires a node: every seed runs one or two journal controllers, and they
-  retire the nodes that left (Pierre, 2026-12-12). Swarm id 7 turns wipes on
+  matchmaker pool, when the swarm turns it on (swarm ids 4 and 6). A node that left is a spare again (departure M3), so it may name
+  one; it names no node that retired, that a matchmaker holds retired or that
+  it asked to retire. It retires a spare as an edge while no member is lost
+  and another spare stays, and asks again until the node retires. Swarm id 7 turns wipes on
   from the wipe level; such a seed only hands the matchmakers over. Steer:
   every seed of the reboot level moves (the attrition
   aims at moves), and a seed that truncates also writes. Swarm
@@ -109,8 +110,10 @@ journal plan: <https://claude.ai/artifact/MwHhXTvf22h5sRTFfnHhZS>, tab
   `STEADY_WINDOWS` windows of beats, and the leader's view names no next or
   older configuration (`System::stale_shards`).
   A member is silent at two windows of beats in a row, as the journal
-  controller counts it; one missed window heals. A node that left and
-  never voted is a spare again: the tail books it, and the move must end.
+  controller counts it; one missed window heals. A node that left is
+  a spare again, voted or not: the tail ends only once each such node
+  served as a member of a settled configuration since the faults stopped,
+  and books it until then; the move must end.
 - `src/level.rs`: the fault levels, from no fault family to every family
   (the `buggify!` points of the system under test fire at every level). No
   process is lost for good at any level. Near the limit (Pierre, 2026-12-12):
@@ -191,10 +194,13 @@ journal plan: <https://claude.ai/artifact/MwHhXTvf22h5sRTFfnHhZS>, tab
   seeds too: it names no lost node (`System::may_book`, which reads the
   wipes of the fault timeline, so a wipe that did not reach its next boot
   counts): the fault engine takes a machine that a declaration adds as a
-  whole copy. The judge of the quiet tail turns red on a wiped member
-  while a fresh spare is free; red on any wiped member is still open (#1746
-  (stricter journal-sim judges), item 4): a member that only restarts can
-  take the spare that a wiped member needs. A node whose store a wipe deleted
+  whole copy. The judge of the quiet tail turns red on any wiped member
+  (#1746 (stricter journal-sim judges), item 4): the fault engine keeps a
+  spare for each lost member (the node pool), and a copy on a process that
+  is down does not count for the next fault (moonpool #669). Each member that
+  a booked or declared move takes out gives up its copy of the pool first;
+  a node that left counts again once every controller offers it. A
+  node whose store a wipe deleted
   (`Disks::wiped`: a wipe of its process, from the timeline, after its
   format) gets a blank disk, records `Event::Wiped` once, runs `run_node`
   on its blank disk, which must refuse it (`TaskError::Blank`, else the

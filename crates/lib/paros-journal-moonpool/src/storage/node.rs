@@ -13,9 +13,9 @@ use paros_consensus::{Ballot, Config, HardState, NodeId, Slot, Storage as CoreSt
 use paros_journal::ports::Storage;
 use serde::{Deserialize, Serialize};
 
-use super::SCRUB_EVERY;
 use super::files;
 use super::files::{clear, commit_failed, failed, merge, open_failed, read_failed, refused, scrub};
+use super::{SCRUB_BUDGET, SCRUB_EVERY};
 
 /// The metainfo of a node store: its identity mark and its scalars.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -37,8 +37,6 @@ struct NodeMeta {
     won: Ballot,
     /// The retire mark.
     retire: RetireMark,
-    /// The vote mark.
-    voted: bool,
     /// The stored configuration.
     stored: Option<StoredConfig>,
 }
@@ -55,7 +53,6 @@ impl NodeMeta {
             fence: Ballot::zero(),
             won: Ballot::zero(),
             retire: RetireMark::default(),
-            voted: false,
             stored: None,
         }
     }
@@ -225,10 +222,6 @@ impl CoreStorage for NodeImage {
 
     fn retire_mark(&self) -> RetireMark {
         self.meta.retire
-    }
-
-    fn voted(&self) -> bool {
-        self.meta.voted
     }
 
     fn stored_config(&self) -> Option<StoredConfig> {
@@ -425,7 +418,6 @@ impl<P: LocalStorageProvider> Storage for NodeStore<P> {
                 WriteOp::RegistrationFence(ballot) => next.fence = *ballot,
                 WriteOp::Phase2Opened(ballot) => next.won = *ballot,
                 WriteOp::RetireMark(mark) => next.retire = *mark,
-                WriteOp::Voted => next.voted = true,
                 WriteOp::StoredConfig(stored) => next.stored = Some(stored.clone()),
             }
         }
@@ -482,13 +474,18 @@ impl<P: LocalStorageProvider> Storage for NodeStore<P> {
         }
     }
 
-    async fn scrub(&mut self) -> io::Result<()> {
+    async fn scrub(&mut self, spare: bool) -> io::Result<bool> {
         self.beats += 1;
-        if !self.beats.is_multiple_of(SCRUB_EVERY) {
-            return Ok(());
+        if !spare && !self.beats.is_multiple_of(SCRUB_EVERY) {
+            return Ok(false);
         }
+        let budget = if spare {
+            SCRUB_BUDGET * SCRUB_EVERY
+        } else {
+            SCRUB_BUDGET
+        };
         let Some((journal, meta)) = &mut self.open else {
-            return Ok(());
+            return Ok(false);
         };
         // The learned keys below the durable floor are dead before the scrub
         // reads the journal: a load never reads them, so their damage is
@@ -514,12 +511,12 @@ impl<P: LocalStorageProvider> Storage for NodeStore<P> {
         }
         // A merge removes the damage that the scrub cannot repair.
         let scrubbed = match cleared {
-            Ok(()) => scrub(journal).await,
-            failed => failed,
+            Ok(()) => scrub(journal, budget).await,
+            Err(failed) => Err(failed),
         };
         let scrubbed = match scrubbed {
-            Ok(()) => merge(journal).await,
-            failed => failed,
+            Ok(pass_done) => merge(journal).await.map(|()| pass_done),
+            Err(failed) => Err(failed),
         };
         if scrubbed.is_err() {
             // The journal can be poisoned: the next load opens it again.

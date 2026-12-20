@@ -295,11 +295,6 @@ impl ColocatedNode {
         if !held {
             self.record_accepted(slot, ballot, command.clone());
         }
-        // A leader outside its configuration records a stray copy, not a
-        // vote: only a member's record marks the node used.
-        if self.is_acceptor() {
-            self.mark_voted();
-        }
         // The allocator's durable trace: the promise covers the round exactly
         // and the record carries its command.
         assert!(

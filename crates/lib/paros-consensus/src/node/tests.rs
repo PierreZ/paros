@@ -343,6 +343,5 @@ mod replication;
 mod retire_fence;
 mod silent;
 mod stored_config;
-mod vote_mark;
 mod watermark;
 mod wire_hygiene;

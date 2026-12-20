@@ -40,12 +40,6 @@ pub struct NodeFeedback {
     pub pool: Vec<NodeId>,
     /// Its durable retire mark.
     pub retire_mark: RetireMark,
-    /// Its durable vote mark: whether it ever cast a vote that counts, as an
-    /// acceptor of a leader's round or as a leader that is a member of its
-    /// own configuration. `false` on a deployment without matchmakers. A
-    /// spare that only a campaign that lost named never voted (#1718 (a
-    /// spare stays a spare)).
-    pub voted: bool,
     /// The floor that the node heard in a leader's beat, when it may retire
     /// at that floor on its local conditions and the matchmakers have not
     /// checked its registrations there yet (`check_retirement`). `None`

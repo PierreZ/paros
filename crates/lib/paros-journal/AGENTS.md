@@ -86,7 +86,10 @@ data; both do nothing outside a simulation. With the `assertions` feature
   fence passes it (the next `members()` read of the handle that finds a
   later configuration in force, a leader bound to a later configuration
   in the controller's view), also a booking of an earlier run at the same
-  address. A caller books only a call fenced by the latest fence it read,
+  address, or once the node of the fence leads at a later ballot of its
+  own (`Bookings::end_passed_by_owner`): only a leader bound to the
+  fence, that node at that ballot, starts the move. The `Ledger` orders
+  the calls of the caller and of the node on a booking shard. A caller books only a call fenced by the latest fence it read,
   and the controller sends no call fenced below a fence it read. Each matchmaker set has a shard of its own,
   under its generation, which keeps a quorum of the set. The owner of the
   matchmaker set (a journal controller) declares it once its decree chose
@@ -101,7 +104,8 @@ data; both do nothing outside a simulation. With the `assertions` feature
   members that took its bootstrap (`shard::book_owner`). The owner also declares the matchmaker pool, as
   many clean copies as the set has members, so a lost member has a spare.
   A handle books the pool for a handover that it asks
-  (`shard::HandOverBookings`).
+  (`shard::HandOverBookings`), and drops from the pool a node that it asks
+  to retire, before the call leaves (`shard::asked_to_retire`), unless the leader names it.
 - `src/task.rs` + `src/task/` → `run_node`, `run_matchmaker`,
   `run_controller`, `run_batcher` and `run_unbatcher`: one plain loop each.
   A node proposes each `Propose` batch as one slot (a batch above the
@@ -154,12 +158,14 @@ data; both do nothing outside a simulation. With the `assertions` feature
   a `Reconfigure` (booked first, sent only once a Phase-1 quorum of the
   target answered an ask numbered after the booking: an old feedback can
   hide a wiped node, which never runs again) or a `StepDown` to the leader, a `Retire` to the node, a
-  `Publish` to a node or a matchmaker, or a handover that it runs itself. Its spares are `JournalConfig::spares` minus every
-  node that a feedback showed in a configuration (a never-member spare
-  hears the floor like a node that left, so only that memory keeps rule 6
-  from retiring it), minus checked retirements, minus the spares of a
-  reconfiguration refused as `Retired` (else it sends that order at every
-  beat). Each run draws the id of its first call (`first_call`, from the
+  `Publish` to a node or a matchmaker, or a handover that it runs itself. Its spares are the nodes of the journal that no
+  configuration in force names (a leader's configuration and priors, and
+  the belief of a node above the leader's ballot, or at it and bound no
+  lower than the leader's configuration: a node that left names itself in
+  the configuration it left), minus the nodes a matchmaker
+  holds retired, minus checked retirements and lost stores, minus the nodes
+  that a reconfiguration refused as `Retired` added (else it sends that
+  order at every beat). A node that left is a spare again (departure M3). Each run draws the id of its first call (`first_call`, from the
   `Random` it takes): a late answer to an order of an earlier run at the
   same address must not match an order of this run. `task/controller/handover.rs`
   → the owner of the matchmaker set (#1766): the `MatchmakerReconfigurer`

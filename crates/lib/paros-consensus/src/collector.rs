@@ -25,7 +25,9 @@ use crate::types::{Ballot, NodeId, Slot};
 /// What one GC ack did, returned in a [`MatchmakerStep::Gc`](crate::node::MatchmakerStep::Gc) by [`crate::ColocatedNode::step_matchmaker`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum GcStep {
-    /// Not for the open campaign: nothing changed.
+    /// Nothing changed for the tally of the open campaign: not for it, or a
+    /// late ack after the floor is effective, which only records its
+    /// matchmaker.
     Ignored,
     /// One more matchmaker holds the floor; `remaining` more before the
     /// quorum.
@@ -199,6 +201,25 @@ impl Collector {
         effective
     }
 
+    /// Whether every member of `matchmakers` took the effective floor: the
+    /// floor is effective, the tally follows the generation of
+    /// `matchmakers`, and each member acked it. Frankenpaxos asks every
+    /// matchmaker to collect, not only a quorum: a matchmaker outside the
+    /// quorum would still register a late copy of a stale belief that
+    /// every other matchmaker refuses (#1853 (stale registration shards)).
+    #[must_use]
+    pub(crate) fn complete(&self, matchmakers: &MatchmakerSet) -> bool {
+        self.effective.is_some()
+            && self.generation == matchmakers.generation
+            && matchmakers.unanswered(&self.acked_by).next().is_none()
+    }
+
+    /// Whether the tally counts acks of the generation of `matchmakers`.
+    #[must_use]
+    pub(crate) fn follows(&self, matchmakers: &MatchmakerSet) -> bool {
+        self.generation == matchmakers.generation
+    }
+
     /// The members of `matchmakers` that have not acked the floor — whom a
     /// re-send addresses.
     pub(crate) fn unacked<'a>(
@@ -356,8 +377,20 @@ impl Collector {
         config: &AcceptorConfig,
     ) -> GcStep {
         let generation = matchmakers.generation;
+        if let Some((floor, _)) = &self.effective {
+            // A late ack of the floor in force: the tally keeps it, so the
+            // wiring re-sends to every matchmaker until each one took the
+            // floor ([`Self::complete`]). It changes nothing else.
+            if ack.applied
+                && ack.generation == generation
+                && self.generation == generation
+                && ack.watermark >= *floor
+            {
+                self.acked_by.insert(ack.matchmaker);
+            }
+            return GcStep::Ignored;
+        }
         if !self.requested
-            || self.effective.is_some()
             || !ack.applied
             || ack.generation != generation
             || self.generation != generation

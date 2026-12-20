@@ -451,6 +451,14 @@ pub const MUST_REACH: &[Must] = &[
         "each registered configuration keeps a majority, whoever leads next",
     ),
     mark(
+        "paros-journal: a floor at every matchmaker ends a registration",
+        "a stale campaign's registration ends once every matchmaker holds a floor above its bound",
+    ),
+    mark(
+        "paros-journal: the node pool keeps a booked move's spare",
+        "a move takes its spare from the node pool from its booking on, before its call leaves",
+    ),
+    mark(
         "paros-journal: a moving leader declares its target",
         "a leader's move keeps its target a majority if the move times out",
     ),
@@ -593,16 +601,20 @@ pub const MUST_REACH: &[Must] = &[
         "the controller heals a wiped member onto a spare",
     ),
     mark(
-        "journal-sim: no fresh spare is left after a wipe",
+        "journal-sim: no spare is left after a wipe",
         "a wiped seed uses its last spare, and the journal still serves",
     ),
     mark(
-        "journal-sim: every node that left retired",
-        "every node that left retires",
+        "journal-sim: the operator retires a spare",
+        "an operator takes a spare out of the journal, while no member is lost and another spare stays",
     ),
     mark(
-        "journal-sim: a node that left and never voted is booked again",
-        "a node that left and never voted is a spare again (#1711, #1718)",
+        "journal-sim: a node retired",
+        "a node that the operator retires stops for good",
+    ),
+    mark(
+        "journal-sim: a node that left is booked again",
+        "a node that left is a spare again, voted or not (departure M3)",
     ),
     mark(
         "paros-journal: a node refuses a blank storage",

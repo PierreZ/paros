@@ -371,7 +371,8 @@ test("/paxos/single-decree/: Watch this flavor plays the chapter in place, and S
   const story = page.locator(".panel.story");
   const watchBtn = story.locator(".tour-watch");
   await expect(watchBtn).toHaveText(/^▶ Watch this flavor \(\d+ min\)$/);
-  const before = new URL(page.url()).hash;
+  // The address as the reader opened it: no exercise named.
+  const before = "";
   await watchBtn.click();
   await expect(watchBtn).toBeHidden();
   await expect(story.locator(".tour-bar")).toBeVisible();
@@ -385,6 +386,9 @@ test("/paxos/single-decree/: Watch this flavor plays the chapter in place, and S
   // The lesson comes back: its questions, and the address of the reader's
   // own place (the first screen, untouched: the address as it was).
   await expect(story.locator(".story-mark.ask")).not.toHaveCount(0);
+  // The exercises mount once the engine loads, after the page: their first
+  // mount keeps the address too.
+  await expect(page.locator("#your-turn-lab .lab-tab").first()).toBeVisible();
   expect(new URL(page.url()).hash).toBe(before);
   // Go deeper on a flavor page opens the lesson in place.
   await watchBtn.click();

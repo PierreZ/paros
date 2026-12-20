@@ -81,14 +81,6 @@ impl ColocatedNode {
         &self.matchmaker_pool
     }
 
-    /// The durable vote mark (#1718 (a spare stays a spare)): whether this
-    /// node ever cast a vote that counts. Always `false` on plain
-    /// Multi-Paxos.
-    #[must_use]
-    pub fn voted(&self) -> bool {
-        self.voted
-    }
-
     /// The acceptor configuration in force for the highest ballot this node
     /// has seen registered: on a leader, the one its Phase 2 quorums are
     /// counted over; on a follower, its belief about the latest one. The

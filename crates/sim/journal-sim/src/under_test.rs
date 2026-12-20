@@ -27,7 +27,7 @@
 //!
 //! **Controllers.** Every seed draws two or three journal controllers
 //! (`run_controller`), as a journal runs: they replace a silent member,
-//! retire each node that left, depose a leader that a stranded node keeps
+//! finish the retirement of a node that a matchmaker holds retired, depose a leader that a stranded node keeps
 //! from retiring, and own the matchmaker set (they run each handover). A
 //! controller is a task of its own, on a machine of its own in the group
 //! of the controllers: a crash of its process restarts it with no memory. A
@@ -844,18 +844,27 @@ fn task_stopped(error: TaskError) -> Stop {
 
 /// The nodes lost for good in this run: wiped (also before the wipe
 /// reaches their next boot), blank, with a store that refused on damage,
-/// or ruined by the record rot (also before the node reads the damage).
-/// Empty before the topology is drawn.
+/// ruined by the record rot (also before the node reads the damage), or
+/// whose copy of the node pool moonpool's fault engine counts as lost
+/// (damage that the node reads only at its next load). Empty before the
+/// topology is drawn.
 fn lost_nodes(ctx: &SimContext) -> BTreeSet<TaskId> {
     let Some(topology) = Topology::drawn(ctx.state()) else {
         return BTreeSet::new();
     };
     let disks = Disks::of(ctx.state());
+    let damaged = ctx.shards().lost(&paros_journal::shard::node_pool(JOURNAL));
     topology
         .tasks
         .iter()
         .filter(|task| task.role == NODE || task.role == SPARE)
-        .filter(|task| disks.gone(ctx, task.id, &topology.processes[task.process]))
+        .filter(|task| {
+            let ip = &topology.processes[task.process];
+            disks.gone(ctx, task.id, ip)
+                || ip
+                    .parse::<std::net::IpAddr>()
+                    .is_ok_and(|ip| damaged.contains(&ip))
+        })
         .map(|task| task.id)
         .collect()
 }
@@ -1354,7 +1363,31 @@ impl System for ParosJournal {
         let mut stale: Vec<String> = older
             .filter(|name| shards.get(name).is_some_and(|s| !s.members.is_empty()))
             .collect();
-        if shards.get(&nodes).is_some_and(|s| s.next.is_some()) {
+        let in_force = shards.get(&nodes);
+        // A registration that names another configuration than the one in
+        // force: a later floor or a floor that every matchmaker took ends
+        // each one (#1853 (stale registration shards)).
+        let registrations = format!("journal {} registration of node ", JOURNAL.0);
+        for name in shards.names() {
+            if !name.starts_with(&registrations) {
+                continue;
+            }
+            let standing = shards.get(&name).filter(|s| !s.members.is_empty());
+            let named = standing.map(|s| {
+                let mut members = s.members.clone();
+                members.sort();
+                members
+            });
+            let force = in_force.as_ref().map(|s| {
+                let mut members = s.members.clone();
+                members.sort();
+                members
+            });
+            if named.is_some() && named != force {
+                stale.push(name);
+            }
+        }
+        if in_force.is_some_and(|s| s.next.is_some()) {
             stale.push(nodes);
         }
         stale
@@ -1873,7 +1906,7 @@ impl<N> Declared<N> {
 impl<N: paros_journal::ports::Network> paros_journal::ports::Network for Declared<N> {
     async fn send(&self, to: &Address, packet: paros_journal::wire::Packet) -> io::Result<()> {
         if let paros_journal::wire::Packet::Feedback {
-            feedback: paros_journal::wire::Feedback::Node(feedback),
+            feedback: paros_journal::wire::Feedback::Node { node: feedback, .. },
             ..
         } = &packet
         {

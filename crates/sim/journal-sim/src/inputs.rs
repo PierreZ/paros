@@ -249,10 +249,10 @@ pub struct OperatorBelief {
     /// members: a members read does not show a handover, since the
     /// controller runs it, not the leader.
     pub handing_over: bool,
-    /// The nodes of the pool that left: named by a configuration that it
-    /// read, or that sent a vote, and not members now. The journal never
-    /// books them again.
-    pub left: BTreeSet<TaskId>,
+    /// The nodes of the pool that are gone: they retired, a matchmaker
+    /// holds them retired, or their store is lost. The journal never books
+    /// them again.
+    pub gone: BTreeSet<TaskId>,
     /// The nodes that retired.
     pub retired: BTreeSet<TaskId>,
 }
@@ -275,10 +275,10 @@ pub fn of_change(change: &Change, belief: &OperatorBelief) -> Vec<&'static str> 
                 &belief.pool,
                 belief.moving,
             ),
-            if members.iter().any(|id| belief.left.contains(id)) {
-                "move: names a node that left"
+            if members.iter().any(|id| belief.gone.contains(id)) {
+                "move: names a retired or lost node"
             } else {
-                "move: names no node that left"
+                "move: names no retired or lost node"
             },
         ],
         Change::Retire(node) => vec![if belief.retired.contains(node) {
@@ -437,8 +437,9 @@ pub const CLASSES: &[&str] = &[
     "move: one member",
     "move: an even set",
     "move: an odd set",
-    "move: names no node that left",
+    "move: names no retired or lost node",
     "retire: a member",
+    "retire: a node outside the configuration",
     "retire: a node that retired",
     "handover: generation read",
     "handover: generation stale",
@@ -461,20 +462,14 @@ pub const CLASSES: &[&str] = &[
 ///   clients to draw fresh uuids, and such a uuid wins again
 ///   (`docs/knowledge/concepts/writer-fence.md`). A retry of a call sends
 ///   the same uuid again, under the same call: it is "a call sent again".
-/// - A move that names a node that left: the journal never books such an
-///   id again, and the journal controller may retire it at any time; a
-///   matchmaker that holds it retired refuses the move, but a deposed
-///   leader can still take it (`Handle::retire`).
-/// - A retirement of a node outside the configuration: the journal
-///   controller retires each node that left, and a second actor that
-///   retires nodes would break the rules of an operator (it never names a
-///   node that may retire). The operator asks only members (which wait)
-///   and nodes that retired (which never answer).
+/// - A move that names a node that retired, that a matchmaker holds
+///   retired or whose store is lost: the journal never books such an id
+///   again; a matchmaker that holds it retired refuses the move, but a
+///   deposed leader can still take it (`Handle::retire`).
 /// - A retirement of a node outside the pool: `Handle::retire` panics, a
 ///   programmer error.
 pub const OUTSIDE_THE_CONTRACT: &[&str] = &[
     "set leader: new led before",
-    "move: names a node that left",
-    "retire: a node outside the configuration",
+    "move: names a retired or lost node",
     "retire: outside the pool",
 ];

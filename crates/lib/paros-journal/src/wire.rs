@@ -146,7 +146,8 @@ pub enum Packet {
 }
 
 /// What a task reports to a journal controller: the feedback of its role,
-/// as paros-consensus gives it. It is not durable and has no order with the
+/// as paros-consensus gives it, and for a node whether its store is whole.
+/// It is not durable and has no order with the
 /// other packets: a controller keeps the last one it received of each
 /// sender, which reordering can make an older one. The node fences each
 /// order on the configuration in force, so an order from old feedback is
@@ -155,7 +156,15 @@ pub enum Packet {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Feedback {
     /// The feedback of a node.
-    Node(NodeFeedback),
+    Node {
+        /// The feedback of its core.
+        node: NodeFeedback,
+        /// Its store is whole: a scrub read all of it since the store
+        /// opened with no damage found, and the node holds again each
+        /// record that the store handed over as faulty. A controller
+        /// offers only a node with a whole store as a spare.
+        whole: bool,
+    },
     /// The feedback of a matchmaker.
     Matchmaker(MatchmakerFeedback),
     /// The answer of a node whose store is lost: it holds no identity mark

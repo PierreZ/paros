@@ -143,8 +143,8 @@ where
         Ok(())
     }
 
-    async fn scrub(&mut self) -> io::Result<()> {
-        let scrubbed = self.inner.scrub().await;
+    async fn scrub(&mut self, spare: bool) -> io::Result<bool> {
+        let scrubbed = self.inner.scrub(spare).await;
         self.agreement.judge(scrubbed)
     }
 }
@@ -249,8 +249,8 @@ where
         Ok(())
     }
 
-    async fn scrub(&mut self) -> io::Result<()> {
-        let scrubbed = self.inner.scrub().await;
+    async fn scrub(&mut self, spare: bool) -> io::Result<bool> {
+        let scrubbed = self.inner.scrub(spare).await;
         self.agreement.judge(scrubbed)
     }
 }
@@ -337,13 +337,14 @@ fn matchmakers(ids: &[MatchmakerId]) -> Vec<MatchmakerRef> {
         .collect()
 }
 
-/// The report of the event stream for the feedback of a node.
-fn node_report(feedback: &NodeFeedback) -> NodeReport {
+/// The report of the event stream for the feedback of a node, and whether
+/// its store is whole.
+fn node_report(feedback: &NodeFeedback, whole: bool) -> NodeReport {
     NodeReport {
+        whole,
         ballot: ballot(feedback.ballot),
         since: ballot(feedback.since),
         members: acceptors(feedback.acceptors.members()),
-        voted: feedback.voted,
         leading: feedback.leading.as_ref().map(|leading| LeadReport {
             settled: leading.settled,
             prior: leading
@@ -394,10 +395,10 @@ impl<N: Network> Network for RecordedNetwork<N> {
                 _ => {}
             },
             Packet::Feedback {
-                feedback: Feedback::Node(feedback),
+                feedback: Feedback::Node { node, whole },
                 ..
             } => {
-                self.report(Report::Node(node_report(feedback)));
+                self.report(Report::Node(node_report(node, *whole)));
             }
             Packet::Reply(reply) => self.replies(std::slice::from_ref(reply)),
             Packet::Results(results) => self.replies(&results.replies),

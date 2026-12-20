@@ -122,6 +122,7 @@ mod tests {
         Event::NodeReport {
             acceptor: AcceptorId(members[0]),
             report: NodeReport {
+                whole: true,
                 ballot: Ballot {
                     round: 1,
                     node: 1,
@@ -133,7 +134,6 @@ mod tests {
                     step: 0,
                 },
                 members: members.iter().copied().map(AcceptorId).collect(),
-                voted: true,
                 leading: Some(LeadReport::default()),
             },
         }

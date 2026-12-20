@@ -195,7 +195,7 @@ is a doc test), then `examples/grow.rs`. Keep the three in step with the API.
   (a named struct, never a tuple); a node talks to the matchmakers through one bucket
   (`Ready::to_matchmakers`) and one entry point (`ColocatedNode::step_matchmaker`); `Storage`
   requires ten methods (the acceptor's votes and the learned log each have their own); the
-  five methods of a deployment with matchmakers (`registration_fence`, `retire_mark`, `voted`,
+  four methods of a deployment with matchmakers (`registration_fence`, `retire_mark`,
   `stored_config`, `phase2_opened`) have defaults for a plain deployment, and the default
   stops the boot of a deployment with matchmakers; a node
   with no election timeout counts its ticks in `NodeCounters::ticks_without_election_timeout`;

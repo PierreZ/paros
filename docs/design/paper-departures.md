@@ -208,18 +208,22 @@ configuration"). A node also takes a configuration from a matchmaker's refusal: 
   every candidate (PR #1820 (handover carries only completed retirements)). Check:
   [`specs/tla/handover-scalars/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/handover-scalars/) (`named` passes; `named_union`, `named_keep` and `named_merge`
   fail).
-- **M3. A node that left and never voted is a spare again.** Paper-silent. A retirement is
-  final: a removed node id is never booked again. The one exception (#1711 (a spare again), widened
-  by #1718 (a spare stays a spare)): a node that runs, that never voted (`NodeFeedback::voted`, a
-  durable mark) and that no matchmaker holds retired can be booked again, as a fresh machine
-  (`journal-controller.md`, "What a controller and a node remember"). A spare that only a campaign
-  that lost named stays a spare. Why: a node that did not retire still answers each Phase 1 that
-  needs it, so a new configuration that names it takes nothing away; only a matchmaker that holds
-  it retired refuses a registration that names it, and the tomb leg keeps it out. Check:
-  [`specs/tla/retire-fence/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/retire-fence/) (`spare_again` passes; the control `spare_again_no_tomb` fails) and
-  [`specs/tla/retire-spare/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/retire-spare/) (`spare_unvoted_small` passes; `spare_unvoted_reach` shows that a
-  node whose fence is above 0 is
-  booked again).
+- **M3. A node that left is a spare again, unless a matchmaker holds it retired.** MMP reuses
+  an acceptor across configurations ("Configs may be reused across rounds"), and so does
+  frankenpaxos. paros adds one leg, from M1: a node that retired, or that any matchmaker holds
+  retired (`MatchmakerFeedback::retired`), is never booked again, since the matchmaker refuses
+  each registration that names it. Any other node that left, voted or not, can be booked again
+  (#1711 (a spare again), #1718 (a spare stays a spare), then strict settle rule 5, #1746:
+  `journal-controller.md`, "What a controller and a node remember"). So the journal controller
+  retires a node that left only when it does not offer it (its machine holds a member, a
+  matchmaker holds it retired, or a check marked it); an operator may retire one.
+  Why: a node that did not retire keeps its promises and its votes and answers each Phase 1 that
+  needs it, so a new configuration that names it takes nothing away; only the tomb leg keeps a
+  retired node out. Check: [`specs/tla/retire-spare/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/retire-spare/) (`Spare = "unvoted"`: the model has no
+  votes, so it books any removed node that runs; `spare_unvoted_small` passes,
+  `spare_unvoted_reach` shows that a node whose fence is above 0 is booked again) and
+  [`specs/tla/retire-fence/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/retire-fence/) (`spare_again` passes; the control `spare_again_no_tomb`, with no
+  tomb leg, fails).
 - **M4. A matchmaker refuses a stored configuration that every GC floor passed.** MMP §4.2 lets any
   configuration campaign. paros: a matchmaker refuses a belief bound below its GC floor whose
   configuration it keeps no registration of (`MatchRefusal::Released`), and the refusal names the
@@ -339,3 +343,20 @@ configuration"). A node also takes a configuration from a matchmaker's refusal: 
   owner that orders only through a leader. A removal of this rule needs that check first (a
   liveness check of `owner-config/` with per-node stored configurations, beats and `Released`
   refusals).
+- **M12. A node is a spare only once a scrub read its whole store.** Neither paper says anything
+  on it: both take stable storage that keeps what it wrote. MMP reuses a node that left (M3).
+  paros: a node reports in its feedback that its store is whole (`Feedback::Node::whole`) once a
+  scrub read all of it, with no damage found, in a pass that began after the store opened and
+  after the node last left its configuration (`Storage::scrub`), and it holds again each record that the store handed over as faulty (no
+  faulty accepted record, no hole under its chosen prefix). The journal controller offers only
+  such a node as a spare (`spare_nodes` in `task/controller.rs`), and the operator of journal-sim
+  names only such a node in a move. Why: rot can strike the store of a node while it is out of
+  every configuration, and nothing reads that store until a move names it again. The move then
+  counts the damaged record as a copy: in journal-sim (top 12407184622061182353) a move onto
+  such a spare left a learned record with 1 clean copy of 3. A member's scrub finds rot while
+  its peers still hold the record; a spare's scrub must end before a move counts on it. Check:
+  no model (the models take stable storage). journal-sim is the control: settle rule 5 asks every
+  spare to report a whole store, and the fault engine's shard rule fails on that seed without the
+  rule. A spare scrubs at every beat with a larger budget (`SCRUB_EVERY` in
+  `paros-journal-moonpool`), since it serves no traffic: at the pace of a member, a pass over a
+  busy store took longer than the quiet tail of journal-sim.

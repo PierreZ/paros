@@ -285,9 +285,10 @@ impl<P: LocalStorageProvider> Storage for MatchmakerStore<P> {
         }
     }
     /// A matchmaker store checks nothing while it runs: any damage loses
-    /// the whole store, and the next load refuses on it.
-    fn scrub(&mut self) -> impl Future<Output = io::Result<()>> {
-        std::future::ready(Ok(()))
+    /// the whole store, and the next load refuses on it. Each call so ends
+    /// a pass.
+    fn scrub(&mut self, _spare: bool) -> impl Future<Output = io::Result<bool>> {
+        std::future::ready(Ok(true))
     }
 }
 

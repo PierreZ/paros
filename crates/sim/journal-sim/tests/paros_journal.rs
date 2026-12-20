@@ -433,10 +433,10 @@ fn a_move_that_never_ends_turns_red() {
 
 /// The planted break of a retirement that answers "checking" for ever: the
 /// check of the registrations never reaches a matchmaker, so a node that
-/// left never retires.
+/// the operator asked to retire never retires.
 #[test]
 fn a_retirement_that_never_ends_turns_red() {
-    a_change_that_never_ends_turns_red(Break::EndlessCheck, "left and did not retire");
+    a_change_that_never_ends_turns_red(Break::EndlessCheck, "asked to retire, and did not retire");
 }
 
 /// The planted break of a handover left half done: the decree of the

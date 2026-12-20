@@ -88,11 +88,23 @@ pub trait Storage {
     /// has no default on purpose: a wrapper around a storage must forward
     /// it, or the scrub of the storage it wraps never runs.
     ///
+    /// `spare` says that the node serves in no configuration that it
+    /// knows: it serves no traffic, so the storage may check more at each
+    /// call, and the pass that makes it a spare that a move may name ends
+    /// soon.
+    ///
+    /// Returns `true` when this call ended a pass over everything the
+    /// storage holds, with no damage found since the last
+    /// [`Storage::load`]: a node reports that its store is whole once a
+    /// pass ended and it repaired what the load handed over as faulty
+    /// ([`crate::wire::Feedback::Node`]), and a controller offers only such
+    /// a node as a spare. A storage that checks nothing returns `true`.
+    ///
     /// # Errors
     ///
     /// The kinds of the errors are those of [`Storage::load`]. The task
     /// stops, as after a failed [`Storage::persist`].
-    async fn scrub(&mut self) -> io::Result<()>;
+    async fn scrub(&mut self, spare: bool) -> io::Result<bool>;
 }
 
 /// The network of one task or one handle: packets to an address, and the

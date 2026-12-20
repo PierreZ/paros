@@ -63,6 +63,8 @@ these rules updates this page.
   refusal counts for nothing, whatever floor it reports, because a majority of the refuser's
   later generation can still hold a lower floor ([`specs/tla/handover-gc/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/handover-gc/), #1666 (count only
   applied acks)). A refusal that names a later set teaches it, and the tally starts over there.
+  The leader keeps sending the request after the floor is effective, until every matchmaker of
+  the set in force acked it (frankenpaxos; #1853 (stale registrations)).
   The GC request waits for a Phase-2 quorum of `C_b` whose acceptor floor is above the election
   fence `F` (MMP §3.5 scenario 3, #1781): below an acceptor floor `f + 1` learners hold every
   slot. A learn writes no vote and raises no promise; a slot learned chosen above a campaign's or
@@ -101,14 +103,13 @@ these rules updates this page.
   configuration of `H_b`, and a promise that only testifies can complete the win.
   A history page keeps each owner's lowest registration of each configuration, so the
   candidate sees every owner.
-  **A retirement is final**: a removed node id is never booked again, so placement gives a machine
-  that comes back a new id. One exception (#1711, widened by #1718 (a spare stays a spare)): a
-  node that never voted (`NodeFeedback::voted`, the durable mark `WriteOp::Voted`) and that no
-  matchmaker holds retired (`MatchmakerFeedback::retired`) is a spare again, as a fresh machine
-  is; a party that knows the node voted or that a leader named it never books it (the quiet tail
-  of journal-sim books it to prove that it is a usable spare, as a party that does not know
-  would; [`specs/tla/retire-fence/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/retire-fence/) checks the exception, `Spare = "rule"` and
-  `Spare = "unvoted"`, with the control `spare_again_no_tomb`)
+  **A retirement is final**: a node that retired, or that a matchmaker holds retired
+  (`MatchmakerFeedback::retired`), is never booked again, so placement gives a machine that
+  comes back a new id. A node that left and did not retire is a spare again, whether it voted or
+  not: its store keeps its promises and its votes, and the papers reuse an acceptor across
+  configurations (departure M3; the quiet tail of journal-sim books each such node to prove that
+  it is a usable spare; [`specs/tla/retire-spare/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/retire-spare/) checks the rule, `Spare = "unvoted"`, which has
+  no votes, with the control `spare_again_no_tomb` of `retire-fence`)
   (`journal-controller.md`, "What a controller and a node remember"). A check writes a durable `RetireMark { checked }`, and a boot that
   reads it stays checked and asks no matchmaker to take it back; a checked node never
   campaigns (#1777 (campaign with the stored configuration)). [`specs/tla/retire-fence/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/retire-fence/) with

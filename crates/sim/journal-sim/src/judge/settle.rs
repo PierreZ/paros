@@ -31,16 +31,18 @@
 //!    ([`SILENT_WINDOWS`]). One missed window is a beat that a leader change
 //!    or a slow packet cut short, and the next window heals it; two are the
 //!    silence that the journal controller acts on.
-//! 5. No wiped node is a member while a fresh spare is free: a live node
-//!    outside the configuration that no leader ever named in a
-//!    configuration in force, that never voted, and that no matchmaker
-//!    holds retired. A registration or a follower's belief does not count:
-//!    a campaign that lost names a spare only there, and that spare stays a
-//!    spare (#1718 (a spare stays a spare)). A
-//!    wiped node answers that it is lost, and the journal controller
-//!    replaces it with such a spare, so a wiped member with a fresh spare
-//!    free is a heal that did not end. With no fresh spare left, the
-//!    journal cannot heal, and that is the contract of the controller.
+//! 5. No wiped node is a member. A wiped node answers that it is lost, and
+//!    the journal controller replaces it with a spare: a live node outside
+//!    the configuration that no matchmaker holds retired. A node that left
+//!    is a spare again, whether it voted or not (departure M3: its store
+//!    keeps its promises and votes), and a registration or a belief below
+//!    the ballot of the leader does not count (#1718 (a spare stays a
+//!    spare)). Each spare reports a whole store: a scrub read all of it
+//!    and the node repaired each record that its store handed over as
+//!    faulty (departure M12), so a move may name it. The fault
+//!    engine keeps such a spare until the heal ends (the node pool of `paros_journal::shard`), so a
+//!    wiped member at the end is a heal that did not end, whether a spare
+//!    is left or not.
 //! 6. No matchmaker of the set in force (the highest generation that a
 //!    matchmaker reports) reports it stopped with no known successor: a
 //!    handover of it was left half done. Every matchmaker of the set in
@@ -53,16 +55,17 @@
 //!    closed). Each member of the set in force is in the pool of
 //!    matchmakers that the topology drew ([`Event::MatchmakerPool`]), not
 //!    only in the system's own reports.
-//! 7. Each node that left is retired: a node that a leader named in a
-//!    configuration in force, or that voted, and that is not a member now
-//!    and not wiped. A node that left and never voted (it reports no vote
-//!    mark, and no matchmaker holds it retired) is a spare again, since a
-//!    journal controller that restarts knows it as a spare
-//!    ([`Settle::spares_again`]); the quiet tail books it, so it ends as a
-//!    member, or it left again and retires. A node that sent a vote
-//!    reports its vote mark until a wipe or damage of its disk: the mark
-//!    rides the batch of the vote, so a report with no mark is red at once. So a retirement that
-//!    waits for the matchmakers' check for ever is unsettled.
+//! 7. Each node that a matchmaker holds retired, or that the operator
+//!    asked to retire ([`Event::Decommissioned`]), and that is not a member
+//!    and not wiped is retired: the matchmaker refuses each registration
+//!    that names it, so it is no spare, and the journal controller
+//!    finishes its retirement; the operator and the quiet tail ask a node
+//!    again until it retires. A node that left and that no matchmaker
+//!    holds retired is a spare again ([`Settle::spares_again`]); the quiet
+//!    tail ends only once each such node served as a member of a settled
+//!    configuration since the faults stopped, and books it until then. So
+//!    a retirement that waits for the
+//!    matchmakers' check for ever is unsettled.
 //! 8. Each task of the write path (each batcher and each unbatcher,
 //!    [`Event::WritePath`]) runs: its last event is [`Event::Serves`], not
 //!    [`Event::Stops`]. A client sends each write through one batcher and
@@ -129,12 +132,12 @@ pub struct Settle {
     wiped: BTreeSet<AcceptorId>,
     /// The nodes that retired.
     retired: BTreeSet<AcceptorId>,
+    /// The nodes that the operator asked to retire
+    /// ([`Event::Decommissioned`]).
+    decommissioned: BTreeSet<AcceptorId>,
     /// The nodes that a leader named in a configuration in force, or that
-    /// voted.
+    /// sent a vote.
     used: BTreeSet<AcceptorId>,
-    /// The nodes that sent a vote since their disk was last wiped or
-    /// damaged: each reports its vote mark from then on.
-    voters: BTreeSet<AcceptorId>,
     calls: Calls,
     /// A write first sent after the faults stopped was acknowledged.
     written: bool,
@@ -282,11 +285,11 @@ impl Settle {
         })
     }
 
-    /// Did a wipe leave the journal with no fresh spare: a node was wiped,
-    /// and no live node outside the configuration in force is fresh?
+    /// Did a wipe leave the journal with no spare: a node was wiped, and no
+    /// live node outside the configuration in force is a spare?
     #[must_use]
     pub fn no_spare_left(&self) -> bool {
-        !self.wiped.is_empty() && self.fresh_spares(&self.members()).is_empty()
+        !self.wiped.is_empty() && self.spares(&self.members()).is_empty()
     }
 
     /// Did a node retire?
@@ -311,6 +314,7 @@ impl Settle {
             }
         };
         self.judge_heal(&members, &mut why);
+        self.judge_whole(&members, &mut why);
         self.judge_matchmakers(&mut why);
         let down: Vec<u16> = self
             .write_path
@@ -322,14 +326,20 @@ impl Settle {
             why.push(format!("tasks {down:?} of the write path do not run"));
         }
         if !members.is_empty() {
-            let left: Vec<u64> = self
-                .used
+            let held = self.held_retired();
+            let left: Vec<u64> = held
                 .iter()
+                .chain(&self.decommissioned)
                 .filter(|node| self.live(**node) && !members.contains(node))
                 .map(|node| node.0)
+                .collect::<BTreeSet<u64>>()
+                .into_iter()
                 .collect();
             if !left.is_empty() {
-                why.push(format!("nodes {left:?} left and did not retire"));
+                why.push(format!(
+                    "nodes {left:?} are held retired by a matchmaker or asked to retire, and \
+                     did not retire"
+                ));
             }
         }
         why
@@ -395,33 +405,46 @@ impl Settle {
         }
     }
 
-    /// The fresh spares: live nodes outside `members` that no leader ever
-    /// named, that never voted, and that no matchmaker holds retired.
-    fn fresh_spares(&self, members: &[AcceptorId]) -> Vec<u64> {
+    /// The spares: live nodes outside `members` that no matchmaker holds
+    /// retired.
+    fn spares(&self, members: &[AcceptorId]) -> Vec<u64> {
         let held = self.held_retired();
         self.nodes
             .keys()
-            .filter(|node| {
-                self.live(**node)
-                    && !members.contains(node)
-                    && !self.used.contains(node)
-                    && !held.contains(node)
-            })
+            .filter(|node| self.live(**node) && !members.contains(node) && !held.contains(node))
             .map(|node| node.0)
             .collect()
     }
 
-    /// Rule 5: no wiped member while a fresh spare is free.
+    /// Rule 5, second half: each spare reports a whole store.
+    fn judge_whole(&self, members: &[AcceptorId], why: &mut Vec<String>) {
+        let damaged: Vec<u64> = self
+            .spares(members)
+            .into_iter()
+            .filter(|node| {
+                self.nodes
+                    .get(&AcceptorId(*node))
+                    .is_some_and(|(_, report)| !report.whole)
+            })
+            .collect();
+        if !damaged.is_empty() {
+            why.push(format!(
+                "spares {damaged:?} do not report a whole store: a scrub did not read all of it, or a record it handed over as faulty is not repaired"
+            ));
+        }
+    }
+
+    /// Rule 5: no wiped member.
     fn judge_heal(&self, members: &[AcceptorId], why: &mut Vec<String>) {
         let wiped: Vec<u64> = members
             .iter()
             .filter(|node| self.wiped.contains(node))
             .map(|node| node.0)
             .collect();
-        let fresh = self.fresh_spares(members);
-        if !wiped.is_empty() && !fresh.is_empty() {
+        if !wiped.is_empty() {
             why.push(format!(
-                "the journal did not heal: wiped nodes {wiped:?} are members, and spares {fresh:?} are free"
+                "the journal did not heal: wiped nodes {wiped:?} are members, and spares {:?} are free",
+                self.spares(members)
             ));
         }
     }
@@ -503,19 +526,34 @@ impl Settle {
         }
     }
 
-    /// Whether the last report of `node` shows its vote mark.
+    /// The nodes that the operator asked to retire and that did not retire
+    /// yet: live and not a member of the configuration in force. The quiet
+    /// tail asks each one again.
     #[must_use]
-    pub fn voted(&self, node: AcceptorId) -> bool {
-        self.nodes
-            .get(&node)
-            .is_some_and(|(_, report)| report.voted)
+    pub fn to_retire(&self) -> Vec<AcceptorId> {
+        let members = self.members();
+        self.decommissioned
+            .iter()
+            .filter(|node| self.live(**node) && !members.contains(node))
+            .copied()
+            .collect()
     }
 
-    /// The nodes that left and never voted: live, named once by a leader,
-    /// not a member of the configuration in force, reporting no vote mark,
-    /// and held retired by no matchmaker. Each is a spare again, as a fresh
-    /// machine is (#1711, #1718 (a spare stays a spare)), and the quiet tail
-    /// books it to prove it usable.
+    /// Does the last report of `node` say that its store is whole? A move
+    /// names a node outside the configuration in force only then
+    /// (departure M12).
+    #[must_use]
+    pub fn whole(&self, node: AcceptorId) -> bool {
+        self.nodes
+            .get(&node)
+            .is_some_and(|(_, report)| report.whole)
+    }
+
+    /// The nodes that left: live, named once by a leader, not a member of
+    /// the configuration in force, held retired by no matchmaker, and not
+    /// asked to retire by the operator. Each
+    /// is a spare again, whether it voted or not (departure M3), and the
+    /// quiet tail books it once to prove it usable.
     #[must_use]
     pub fn spares_again(&self) -> Vec<AcceptorId> {
         let Ok((_, _, leader)) = self.leader() else {
@@ -525,12 +563,7 @@ impl Settle {
         self.used
             .iter()
             .filter(|node| self.live(**node) && !leader.members.contains(node))
-            .filter(|node| !held.contains(node))
-            .filter(|node| {
-                self.nodes
-                    .get(node)
-                    .is_some_and(|(_, report)| !report.voted)
-            })
+            .filter(|node| !held.contains(node) && !self.decommissioned.contains(node))
             .copied()
             .collect()
     }
@@ -562,17 +595,6 @@ impl Judge for Settle {
                 };
             }
             Event::NodeReport { acceptor, report } => {
-                // A vote leaves only after its batch, the mark included, is
-                // durable: a node that sent one and reports no mark lost it.
-                if !report.voted && self.voters.contains(acceptor) {
-                    return red(
-                        event.seq,
-                        format!("node {} sent a vote and reports no vote mark", acceptor.0),
-                    );
-                }
-                if report.voted {
-                    self.used.insert(*acceptor);
-                }
                 // Only a leader names a configuration that a campaign won
                 // (#1718 (a spare stays a spare)).
                 if let Some(lead) = &report.leading {
@@ -596,14 +618,15 @@ impl Judge for Settle {
             }
             Event::Wiped { acceptor } | Event::Damaged { acceptor } => {
                 self.wiped.insert(*acceptor);
-                self.voters.remove(acceptor);
+            }
+            Event::Decommissioned { acceptor } => {
+                self.decommissioned.insert(*acceptor);
             }
             Event::Retired { acceptor } => {
                 self.retired.insert(*acceptor);
             }
             Event::VoteSent { acceptor, .. } => {
                 self.used.insert(*acceptor);
-                self.voters.insert(*acceptor);
             }
             Event::WritePath(tasks) => self.write_path.extend(tasks.iter().copied()),
             Event::Serves { task } => {

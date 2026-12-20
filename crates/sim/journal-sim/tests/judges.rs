@@ -2548,10 +2548,10 @@ fn matchmakers(ids: &[u64]) -> Vec<MatchmakerRef> {
 /// `members`, bound to [`SINCE`].
 fn follows(members: &[u64]) -> NodeReport {
     NodeReport {
+        whole: true,
         ballot: LEADS,
         since: SINCE,
         members: nodes(members),
-        voted: true,
         leading: None,
     }
 }
@@ -2564,14 +2564,6 @@ fn leads(members: &[u64]) -> NodeReport {
             prior: Vec::new(),
             missed: Vec::new(),
         }),
-        ..follows(members)
-    }
-}
-
-/// A spare that never voted: it believes `members`.
-fn spare_of(members: &[u64]) -> NodeReport {
-    NodeReport {
-        voted: false,
         ..follows(members)
     }
 }
@@ -2601,7 +2593,7 @@ impl Journal {
                 (1, leads(&[1, 2, 3])),
                 (2, follows(&[1, 2, 3])),
                 (3, follows(&[1, 2, 3])),
-                (4, spare_of(&[1, 2, 3])),
+                (4, follows(&[1, 2, 3])),
             ],
             matchmakers: (10..13).map(|id| (id, serves())).collect(),
         }
@@ -2745,35 +2737,21 @@ fn a_leadership_that_never_settles_is_red() {
 
 #[test]
 fn a_retirement_that_waits_for_its_check_for_ever_is_red() {
-    // Node 5 voted, then a move left it outside: it waits for the check of
-    // the matchmakers, and never retires.
-    let left = follows(&[1, 2, 3]);
-    let after = Journal::new().node(5, left);
-    let h = quiet(&after, &after, |h| {
-        h.push(Event::VoteSent {
-            acceptor: AcceptorId(5),
-            slot: 0,
-            ballot: Ballot {
-                round: 1,
-                node: 1,
-                step: 0,
-            },
-            value: 7,
-        });
-    });
-    h.assert_unsettled("nodes [5] left and did not retire");
+    // A matchmaker holds node 5 retired, and a move left it outside: it
+    // waits for the check of the other matchmakers, and never retires.
+    let held = Journal::new().node(5, follows(&[1, 2, 3])).matchmaker(
+        10,
+        MatchmakerReport {
+            retired: nodes(&[5]),
+            ..serves()
+        },
+    );
+    let h = quiet(&held, &held, |_| {});
+    h.assert_unsettled(
+        "nodes [5] are held retired by a matchmaker or asked to retire, and did not retire",
+    );
     // The same node, retired.
-    let h = quiet(&after, &after, |h| {
-        h.push(Event::VoteSent {
-            acceptor: AcceptorId(5),
-            slot: 0,
-            ballot: Ballot {
-                round: 1,
-                node: 1,
-                step: 0,
-            },
-            value: 7,
-        });
+    let h = quiet(&held, &held, |h| {
         h.push(Event::Retired {
             acceptor: AcceptorId(5),
         });
@@ -2926,7 +2904,7 @@ fn a_task_that_reports_nothing_after_the_faults_is_red() {
 }
 
 #[test]
-fn a_wiped_member_with_a_fresh_spare_free_is_red() {
+fn a_wiped_member_is_red() {
     let wiped = |h: &mut History| {
         h.push(Event::Wiped {
             acceptor: AcceptorId(3),
@@ -2936,15 +2914,16 @@ fn a_wiped_member_with_a_fresh_spare_free_is_red() {
     after.nodes.retain(|(id, _)| *id != 3);
     let h = quiet(&Journal::new(), &after, wiped);
     h.assert_unsettled("wiped nodes [3] are members, and spares [4] are free");
-    // A spare that a matchmaker holds retired is no spare: the controller
-    // never offers it, and the journal cannot heal.
+    // With no spare left (a matchmaker holds spare 4 retired), a
+    // wiped member is still a heal that did not end: the fault engine keeps
+    // a spare for each lost member (the node pool).
     let held = MatchmakerReport {
         retired: nodes(&[4]),
         ..serves()
     };
     let held = after.matchmaker(10, held);
     let h = quiet(&Journal::new(), &held, wiped);
-    assert_eq!(h.verdict("settle"), Verdict::Green);
+    h.assert_unsettled("wiped nodes [3] are members, and spares [] are free");
 }
 
 /// A quiet tail where the matchmakers report `set(round)` before each poll.
@@ -3098,17 +3077,17 @@ fn no_write_after_the_faults_is_red() {
 }
 
 #[test]
-fn a_node_that_left_and_never_voted_is_a_spare_again() {
-    // A leader named node 5, and node 5 left before it voted: a controller
-    // that restarts knows it as a spare, so the tail books it. A matchmaker
-    // that holds it retired makes it no spare.
+fn a_node_that_left_is_a_spare_again() {
+    // A leader named node 5, and node 5 left: the controller offers it, so
+    // the tail books it, and the journal is settled while it waits. A
+    // matchmaker that holds it retired makes it no spare.
     let before = Journal::new()
         .node(1, leads(&[1, 2, 5]))
-        .node(5, spare_of(&[1, 2, 5]));
-    let after = Journal::new().node(5, spare_of(&[1, 2, 3]));
+        .node(5, follows(&[1, 2, 5]));
+    let after = Journal::new().node(5, follows(&[1, 2, 3]));
     let h = quiet(&before, &after, |_| {});
     assert_eq!(Settle::of(&h.events).spares_again(), nodes(&[5]));
-    h.assert_unsettled("nodes [5] left and did not retire");
+    assert_eq!(h.verdict("settle"), Verdict::Green);
     let held = after.matchmaker(
         10,
         MatchmakerReport {
@@ -3118,12 +3097,61 @@ fn a_node_that_left_and_never_voted_is_a_spare_again() {
     );
     let h = quiet(&before, &held, |_| {});
     assert_eq!(Settle::of(&h.events).spares_again(), Vec::new());
+    h.assert_unsettled(
+        "nodes [5] are held retired by a matchmaker or asked to retire, and did not retire",
+    );
 }
 
 #[test]
-fn a_node_that_left_after_it_voted_must_retire() {
-    // Node 5 voted, left and restarted: its vote mark is durable, so it is
-    // no spare again, and only its retirement settles the journal.
+fn a_spare_that_does_not_report_a_whole_store_is_unsettled() {
+    // Node 5 left, and its last report says that its scrub has not read
+    // all its store: a move may not name it yet (departure M12).
+    let before = Journal::new()
+        .node(1, leads(&[1, 2, 5]))
+        .node(5, follows(&[1, 2, 5]));
+    let scrubbing = Journal::new().node(
+        5,
+        NodeReport {
+            whole: false,
+            ..follows(&[1, 2, 3])
+        },
+    );
+    let h = quiet(&before, &scrubbing, |_| {});
+    h.assert_unsettled("spares [5] do not report a whole store");
+    let whole = Journal::new().node(5, follows(&[1, 2, 3]));
+    let h = quiet(&before, &whole, |_| {});
+    assert_eq!(h.verdict("settle"), Verdict::Green);
+}
+
+#[test]
+fn a_node_that_the_operator_asked_to_retire_must_retire() {
+    // The operator asked node 5, which left, to retire: it is no spare
+    // again, and only its retirement settles the journal.
+    let left = Journal::new().node(5, follows(&[1, 2, 3]));
+    let asked = |h: &mut History| {
+        h.push(Event::Decommissioned {
+            acceptor: AcceptorId(5),
+        });
+    };
+    let h = quiet(&left, &left, asked);
+    assert_eq!(Settle::of(&h.events).spares_again(), Vec::new());
+    assert_eq!(Settle::of(&h.events).to_retire(), nodes(&[5]));
+    h.assert_unsettled(
+        "nodes [5] are held retired by a matchmaker or asked to retire, and did not retire",
+    );
+    let h = quiet(&left, &left, |h| {
+        asked(h);
+        h.push(Event::Retired {
+            acceptor: AcceptorId(5),
+        });
+    });
+    assert_eq!(h.verdict("settle"), Verdict::Green);
+}
+
+#[test]
+fn a_node_that_left_after_it_voted_is_a_spare_again() {
+    // Node 5 voted, left and restarted: its store keeps its vote, and it is
+    // a spare again all the same (departure M3).
     let voted = Journal::new().node(5, follows(&[1, 2, 3]));
     let h = quiet(&voted, &voted, |h| {
         h.push(Event::VoteSent {
@@ -3137,53 +3165,15 @@ fn a_node_that_left_after_it_voted_must_retire() {
             value: 7,
         });
     });
-    assert_eq!(Settle::of(&h.events).spares_again(), Vec::new());
-    h.assert_unsettled("nodes [5] left and did not retire");
-}
-
-#[test]
-fn a_vote_with_no_mark_is_red() {
-    // Node 5 sent a vote, and a later report shows no vote mark: the mark
-    // rides the batch of the vote, so the store lost it. A wipe between
-    // the two forgets the vote.
-    let vote = Event::VoteSent {
-        acceptor: AcceptorId(5),
-        slot: 0,
-        ballot: Ballot {
-            round: 1,
-            node: 1,
-            step: 0,
-        },
-        value: 7,
-    };
-    let forgot = NodeReport {
-        voted: false,
-        ..follows(&[1, 2, 3])
-    };
-    let mut h = History::default();
-    h.push(vote.clone());
-    let at = h.push(Event::NodeReport {
-        acceptor: AcceptorId(5),
-        report: forgot.clone(),
-    });
-    h.assert_red("settle", at, "node 5 sent a vote and reports no vote mark");
-    let mut h = History::default();
-    h.push(vote);
-    h.push(Event::Wiped {
-        acceptor: AcceptorId(5),
-    });
-    h.push(Event::NodeReport {
-        acceptor: AcceptorId(5),
-        report: forgot,
-    });
+    assert_eq!(Settle::of(&h.events).spares_again(), nodes(&[5]));
     assert_eq!(h.verdict("settle"), Verdict::Green);
 }
 
 #[test]
 fn a_spare_that_only_a_campaign_that_lost_named_stays_a_spare() {
     // Node 2 believes a target that a campaign that lost registered, which
-    // names spare 4; no leader named 4 and 4 never voted (#1718 (a spare
-    // stays a spare)). It is no node that left, and it is a fresh spare.
+    // names spare 4; no leader named 4 (#1718 (a spare stays a spare)). It
+    // is no node that left, and it is a spare.
     let lost = Journal::new().node(2, follows(&[1, 2, 4]));
     let h = quiet(&lost, &lost, |_| {});
     assert_eq!(Settle::of(&h.events).spares_again(), Vec::new());
