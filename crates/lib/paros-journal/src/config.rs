@@ -172,9 +172,13 @@ pub struct Tunables {
     pub resend: Duration,
     /// The time limit of one call of a node or a matchmaker to its
     /// storage (a load, a batch, a scrub). A call past it fails as a
-    /// failure of the device, the task stops, and the program restarts it:
-    /// a hung disk never holds a task for ever. Keep it above the slowest
-    /// call of a slow but healthy disk. Floor: above zero.
+    /// failure of the device, and the task stops: a hung disk never holds
+    /// a task for ever. The dropped call may still land, so the program
+    /// restarts the whole process, not the task alone ([`Storage`]). Keep
+    /// it above the slowest call of a slow but healthy disk. Floor: above
+    /// zero.
+    ///
+    /// [`Storage`]: crate::ports::Storage
     pub storage_timeout: Duration,
 }
 

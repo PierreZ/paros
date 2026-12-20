@@ -9,8 +9,10 @@
 //! any other failed call. `FoundationDB` bounds a storage commit the same way
 //! (`ioTimeoutError`, `MAX_STORAGE_COMMIT_TIME`).
 //!
-//! A call that the limit drops may still land: the task stops, and the next
-//! load reads what the device holds ([`Storage::persist`]).
+//! The limit drops the future of the call. A call that the limit drops may
+//! still land, since the device does not stop a call it took: the program
+//! must restart the whole process (or wait until the device ends its calls)
+//! before the next load, never the task alone ([`Storage`]).
 //!
 //! [`Tunables::storage_timeout`]: crate::config::Tunables::storage_timeout
 
@@ -44,10 +46,16 @@ impl<'a, S, C: Clock> Limited<'a, S, C> {
     ) -> io::Result<T> {
         match first(call, clock.sleep(limit)).await {
             First::Left(result) => result,
-            First::Right(()) => Err(io::Error::new(
-                io::ErrorKind::TimedOut,
-                format!("a storage call took more than {limit:?}"),
-            )),
+            First::Right(()) => {
+                probe!(
+                    reachable,
+                    "paros-journal: a storage call passes its time limit"
+                );
+                Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    format!("a storage call took more than {limit:?}"),
+                ))
+            }
         }
     }
 }

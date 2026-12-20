@@ -29,7 +29,8 @@ data; both do nothing outside a simulation. With the `assertions` feature
   first configuration `members`, the `Tunables`, with the write limits
   `write_records` and `write_bytes` and `Tunables::fits`, the batch
   limit `batch_requests` and `Tunables::fits_batch`, the re-send delay
-  `resend`, the storage time limit `storage_timeout`), `batchers` and `unbatchers` (either may be empty), `Role`,
+  `resend`, the storage time limit `storage_timeout`), `batchers` and
+  `unbatchers` (either may be empty), `Role`,
   `Address` (`to_client`/`from_client`: the bytes that a request carries
   for its reply); `writer_mode` (`WriterMode` of the core, fixed when the
   journal is created, `Single` by default; `node_config` gives it to the

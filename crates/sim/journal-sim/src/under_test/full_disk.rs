@@ -23,6 +23,24 @@ use moonpool_sim::{DiskCapacity, FaultContext, FaultInjector, RandomProvider, Si
 use super::{MATCHMAKER, NODE, SPARE, SPARE_MATCHMAKER};
 use crate::topology::Topology;
 
+/// How many seeds have a full disk: one in two (swarm).
+const ODDS: f64 = 0.5;
+
+/// How many episodes a seed with a full disk has.
+const EPISODES: std::ops::Range<usize> = 1..4;
+
+/// The wait before each episode, in milliseconds.
+const WAIT_MS: std::ops::Range<u64> = 1_000..15_000;
+
+/// How long the disk stays full, in milliseconds: long enough that the
+/// process crashes on it more than once, short enough that the journal
+/// goes on with the other copies.
+const HOLD_MS: std::ops::Range<u64> = 500..10_000;
+
+/// The room left on the disk when it fills, in sectors of 4 KiB: none, or
+/// a few writes.
+const ROOM_SECTORS: std::ops::Range<u64> = 0..8;
+
 /// The nemesis ([module docs](self)).
 pub struct FullDisk;
 
@@ -33,13 +51,12 @@ impl FaultInjector for FullDisk {
     }
 
     async fn inject(&mut self, ctx: &FaultContext) -> SimulationResult<()> {
-        // Swarm: half of the seeds have no full disk.
-        if !ctx.random().random_bool(0.5) {
+        if !ctx.random().random_bool(ODDS) {
             return Ok(());
         }
-        let episodes = ctx.random().random_range(1..4usize);
+        let episodes = ctx.random().random_range(EPISODES);
         for _ in 0..episodes {
-            let wait = ctx.random().random_range(1_000..15_000u64);
+            let wait = ctx.random().random_range(WAIT_MS);
             ctx.sleep(Duration::from_millis(wait)).await?;
             if ctx.chaos_shutdown().is_cancelled() {
                 return Ok(());
@@ -48,7 +65,7 @@ impl FaultInjector for FullDisk {
                 continue;
             };
             fill(ctx, &ip)?;
-            let hold = ctx.random().random_range(500..10_000u64);
+            let hold = ctx.random().random_range(HOLD_MS);
             ctx.sleep(Duration::from_millis(hold)).await?;
             ctx.set_disk_capacity(&ip, None)?;
         }
@@ -83,6 +100,6 @@ fn fill(ctx: &FaultContext, ip: &str) -> SimulationResult<()> {
     let used = ctx
         .disk_space(ip)?
         .map_or(0, |space| space.total_bytes - space.free_bytes);
-    let room = ctx.random().random_range(0..8u64) * 4_096;
+    let room = ctx.random().random_range(ROOM_SECTORS) * 4_096;
     ctx.set_disk_capacity(ip, Some(DiskCapacity::new(used + room)))
 }

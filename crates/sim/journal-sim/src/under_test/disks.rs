@@ -30,7 +30,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use moonpool_sim::{
     SIM_FAULT_EVENT_NAME, SimContext, SimStorageProvider, SimulationLayerHandle, StateHandle,
-    TraceEvent, TraceQuery,
+    TraceQuery,
 };
 use paros_consensus::Config;
 use paros_journal_moonpool::storage::{JournalConfig, StoreKind, journal_id};
@@ -109,34 +109,6 @@ fn wipes_in(obs: &SimulationLayerHandle, ip: &str) -> usize {
                 && event.str("ip") == Some(ip)
                 && event.str("cause") == Some("crash_and_wipe")
         })
-        .count()
-}
-
-/// How many times the disk of the process at `ip` failed so far: each
-/// failure parks every later call of the process until it reboots onto a
-/// replacement disk, from the faults of the timeline.
-#[must_use]
-pub fn failures(ctx: &SimContext, ip: &str) -> usize {
-    faults_of(ctx, ip, |event| {
-        event.str("kind") == Some("storage_disk_failure")
-    })
-}
-
-/// How many writes of the process at `ip` found its disk full so far
-/// (`ENOSPC`), from the faults of the timeline.
-#[must_use]
-pub fn full_writes(ctx: &SimContext, ip: &str) -> usize {
-    faults_of(ctx, ip, |event| {
-        event.str("kind") == Some("storage_write_fault") && event.str("write_kind") == Some("full")
-    })
-}
-
-/// How many faults of the timeline on the process at `ip` match `kind`.
-fn faults_of(ctx: &SimContext, ip: &str, kind: impl Fn(&TraceEvent) -> bool) -> usize {
-    ctx.observability()
-        .snapshot(SIM_FAULT_EVENT_NAME)
-        .iter()
-        .filter(|event| event.str("ip") == Some(ip) && kind(event))
         .count()
 }
 

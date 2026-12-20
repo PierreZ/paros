@@ -806,14 +806,17 @@ fn stopped(error: impl std::fmt::Display) -> SimulationError {
 }
 
 /// The stop of a task whose store failed with `error`: an operating
-/// failure of the disk restarts the process, and a refusal of the store
-/// fails the seed. A node's refusal on evidence of damage never gets here:
+/// failure of the disk restarts the process, a storage call past its time
+/// limit is a hung disk ([`Stop::Hung`]), and a refusal of the store fails
+/// the seed. A node's refusal on evidence of damage never gets here:
 /// the task lost its state ([`damaged`]). A refusal while a store formats
 /// (the program's first boot of the task) or on a broken rule of the store
 /// is a finding.
 fn disk(error: io::Error) -> Stop {
     if storage::refuses(&error) {
         Stop::Broken(stopped(error))
+    } else if error.kind() == io::ErrorKind::TimedOut {
+        Stop::Hung(error.to_string())
     } else {
         Stop::Disk(error.to_string())
     }

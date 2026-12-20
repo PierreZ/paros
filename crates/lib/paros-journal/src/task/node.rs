@@ -1320,6 +1320,57 @@ mod tests {
         }
     }
 
+    /// A storage that never answers: a disk that hangs.
+    struct Hung;
+
+    impl Storage for Hung {
+        type Image = Option<MemStorage>;
+        type Write = WriteOp;
+
+        fn load(&mut self) -> impl Future<Output = io::Result<Option<MemStorage>>> {
+            std::future::pending()
+        }
+
+        fn persist(&mut self, _writes: &[WriteOp]) -> impl Future<Output = io::Result<()>> {
+            std::future::pending()
+        }
+
+        fn scrub(&mut self) -> impl Future<Output = io::Result<()>> {
+            std::future::pending()
+        }
+    }
+
+    /// A clock whose every wait is over at once.
+    struct Elapsed;
+
+    impl Clock for Elapsed {
+        fn now(&self) -> Duration {
+            Duration::ZERO
+        }
+
+        fn sleep(&self, _duration: Duration) -> impl Future<Output = ()> {
+            std::future::ready(())
+        }
+    }
+
+    #[test]
+    fn a_node_on_a_hung_disk_stops_at_the_time_limit() {
+        let config = journal(1);
+        let run = run_node(&config, NodeId(1), Hung, Unused, Elapsed, Unused);
+        let Poll::Ready(result) = pin!(run)
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()))
+        else {
+            panic!("node 1 waits for a hung disk");
+        };
+        match result {
+            Err(TaskError::Storage(error)) => {
+                assert_eq!(error.kind(), io::ErrorKind::TimedOut, "a device failure");
+            }
+            other => panic!("node 1 stopped with {other:?}, not a timed-out load"),
+        }
+    }
+
     /// A node storage that keeps nothing, never fails, and counts its
     /// persists.
     struct Sink<'a> {

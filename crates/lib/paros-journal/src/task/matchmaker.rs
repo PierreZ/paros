@@ -92,3 +92,90 @@ where
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::future::Future;
+    use std::io;
+    use std::pin::pin;
+    use std::task::{Context, Poll, Waker};
+    use std::time::Duration;
+
+    use paros_consensus::NodeId;
+    use paros_consensus::journal::JournalId;
+    use paros_consensus::matchmaker::MemRegistry;
+
+    use super::*;
+    use crate::config::Address;
+
+    /// A matchmaker storage that never answers: a disk that hangs.
+    struct Hung;
+
+    impl Storage for Hung {
+        type Image = MemRegistry;
+        type Write = MatchmakerWriteOp;
+
+        fn load(&mut self) -> impl Future<Output = io::Result<MemRegistry>> {
+            std::future::pending()
+        }
+
+        fn persist(
+            &mut self,
+            _writes: &[MatchmakerWriteOp],
+        ) -> impl Future<Output = io::Result<()>> {
+            std::future::pending()
+        }
+
+        fn scrub(&mut self) -> impl Future<Output = io::Result<()>> {
+            std::future::pending()
+        }
+    }
+
+    /// A network that a matchmaker on a hung disk never reaches, and a
+    /// clock whose every wait is over at once.
+    struct Idle;
+
+    impl Network for Idle {
+        fn send(&self, _to: &Address, _packet: Packet) -> impl Future<Output = io::Result<()>> {
+            std::future::ready(Ok(()))
+        }
+
+        fn receive(&self) -> impl Future<Output = io::Result<Packet>> {
+            std::future::pending()
+        }
+
+        fn host(&self, address: &Address) -> String {
+            address.0.clone()
+        }
+    }
+
+    impl Clock for Idle {
+        fn now(&self) -> Duration {
+            Duration::ZERO
+        }
+
+        fn sleep(&self, _duration: Duration) -> impl Future<Output = ()> {
+            std::future::ready(())
+        }
+    }
+
+    #[test]
+    fn a_matchmaker_on_a_hung_disk_stops_at_the_time_limit() {
+        let nodes = [1, 2, 3].map(|n| (NodeId(n), Address(format!("node-{n}"))));
+        let matchmakers = [0, 1, 2].map(|m| (MatchmakerId(m), Address(format!("mm-{m}"))));
+        let config = JournalConfig::new(JournalId(1), nodes, matchmakers);
+        let run = run_matchmaker(&config, MatchmakerId(0), Hung, Idle, Idle);
+        let Poll::Ready(result) = pin!(run)
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()))
+        else {
+            panic!("matchmaker 0 waits for a hung disk");
+        };
+        match result {
+            Err(TaskError::Storage(error)) => {
+                assert_eq!(error.kind(), io::ErrorKind::TimedOut, "a device failure");
+            }
+            other => panic!("matchmaker 0 stopped with {other:?}, not a timed-out load"),
+        }
+    }
+}

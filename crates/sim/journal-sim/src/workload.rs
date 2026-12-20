@@ -301,7 +301,6 @@ struct DiskLosses {
 }
 
 fn disk_losses_with_tasks(ctx: &SimContext) -> DiskLosses {
-    use crate::under_test::disks;
     let mut losses = DiskLosses {
         wiped: 0,
         failed: 0,
@@ -314,9 +313,9 @@ fn disk_losses_with_tasks(ctx: &SimContext) -> DiskLosses {
         (0..topology.processes.len()).filter(|process| topology.tasks_in(*process).next().is_some())
     {
         let ip = &topology.processes[process];
-        losses.wiped += usize::from(disks::wipes(ctx, ip) > 0);
-        losses.failed += disks::failures(ctx, ip);
-        losses.full += disks::full_writes(ctx, ip);
+        losses.wiped += usize::from(crate::under_test::disks::wipes(ctx, ip) > 0);
+        losses.failed += crate::runner::disk_failures(ctx, ip);
+        losses.full += crate::runner::full_disk_writes(ctx, ip);
     }
     losses
 }
