@@ -1753,11 +1753,16 @@ impl Workload for JournalWorkload {
         // that misses a window after a cut heals) must settle again, so the
         // run ends in a state that stays.
         let quiet = async {
+            // One tail for both waits: a node that served as a member after
+            // the faults stopped stays proven, so the second wait books it
+            // no more.
+            let mut tail = Tail::default();
             let settled = match settle(
                 ctx,
                 &registry,
                 self.system.as_ref(),
                 connection.client.as_ref(),
+                &mut tail,
                 end,
             )
             .await
@@ -1778,6 +1783,7 @@ impl Workload for JournalWorkload {
                 &registry,
                 self.system.as_ref(),
                 connection.client.as_ref(),
+                &mut tail,
                 end,
             )
             .await
@@ -1903,12 +1909,9 @@ async fn settle(
     registry: &Registry,
     system: &dyn System,
     journal: &dyn JournalClient,
+    tail: &mut Tail,
     end: u64,
 ) -> SimulationResult<()> {
-    let mut tail = Tail::default();
-    // The nodes that served as members of a settled configuration since
-    // the faults stopped: each one is a usable spare once it leaves.
-    let mut proven: BTreeSet<TaskId> = BTreeSet::new();
     loop {
         registry.record(now_ms(ctx), Event::Poll);
         let events = registry.since(0);
@@ -1927,7 +1930,7 @@ async fn settle(
             open.push(format!("processes {down:?} are down"));
         }
         if open.is_empty() {
-            proven.extend(
+            tail.proven.extend(
                 judge
                     .members()
                     .into_iter()
@@ -1941,7 +1944,7 @@ async fn settle(
             .spares_again()
             .into_iter()
             .filter_map(|node| u16::try_from(node.0).ok().map(TaskId))
-            .filter(|node| !proven.contains(node) && system.may_book(ctx, &[*node]))
+            .filter(|node| !tail.proven.contains(node) && system.may_book(ctx, &[*node]))
             .collect();
         if open.is_empty() && unproven.is_empty() && judge.steady() {
             settled_marks(ctx, system, &events, &judge);
@@ -1976,10 +1979,9 @@ async fn settle(
             }
         }
         if let Some(&spare) = unproven.first()
-            && let Some(replaced) =
-                book_again(ctx, registry, system, journal, spare, &mut tail).await
+            && let Some(replaced) = book_again(ctx, registry, system, journal, spare, tail).await
         {
-            proven.insert(replaced);
+            tail.proven.insert(replaced);
         }
         let _ = ctx.time().sleep(PAUSE).await;
     }
@@ -2045,6 +2047,9 @@ async fn book_again(
 /// What the quiet tail booked ([`settle`]).
 #[derive(Default)]
 struct Tail {
+    /// The nodes that served as members of a settled configuration since
+    /// the faults stopped: each one is a usable spare once it leaves.
+    proven: BTreeSet<TaskId>,
     /// The nodes that it booked again.
     booked: BTreeSet<TaskId>,
     /// The nodes that it did not book: a decided wipe leaves the target
