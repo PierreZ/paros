@@ -165,7 +165,8 @@ pub struct Tunables {
     /// worth of records and bytes together. Floor: above zero.
     pub batch_requests: usize,
     /// How long a handle waits for the reply to a request before it sends
-    /// the same request again, to another batcher or node. The client
+    /// the same request again: to another batcher, or, with no batcher, to
+    /// every node of the journal. The client
     /// table runs a request once, however many copies reach the leader.
     /// Floor: above zero.
     pub resend: Duration,

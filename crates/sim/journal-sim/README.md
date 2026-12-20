@@ -166,6 +166,7 @@ every node, and only majorities).
 | mark | `paros-journal: a client ignores a stale refusal` | a client follows only the refusal of the node it sent its last copy to |
 | mark | `paros-journal: an unbatcher scatters the results of a slot` | an unbatcher sends each result of a slot to its client (§4.2) |
 | mark | `paros-journal: a client sends a request again` | a client with no reply sends the same request again, to another batcher or node |
+| mark | `paros-journal: a client asks every node on a resend` | a client with no batcher and no reply sends the request again to every node |
 | mark | `paros-journal: a client reads again at the next node` | a client with no page within a read window reads at the next node |
 | mark | `journal: a client's last request is answered from the table` | a copy of a request that ran is answered from the client table, and runs no second time |
 | mark | `batcher: a held batch goes to a new leader` | a batch that a node gave back goes to the next leader |

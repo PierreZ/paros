@@ -107,11 +107,9 @@ struct Lane<'a> {
     /// The node that the batcher believes leads.
     leader: NodeId,
     /// Each request that the batcher holds, or sent within the last call
-    /// timeout.
-    requests: BTreeMap<(ClientId, RequestId), Place>,
-    /// The highest number of a copy of each request of `requests` that the
-    /// batcher took.
-    copies: BTreeMap<(ClientId, RequestId), u32>,
+    /// timeout: where it is, and the highest number of a copy of it that
+    /// the batcher took.
+    requests: BTreeMap<(ClientId, RequestId), (Place, u32)>,
     /// Whether the batcher sent a copy to every node since its belief last
     /// moved: it follows the first hint of a refusal of such a copy.
     asking: bool,
@@ -166,7 +164,6 @@ impl<'a> Lane<'a> {
             leader: config.members[0],
             nodes,
             requests: BTreeMap::new(),
-            copies: BTreeMap::new(),
             asking: false,
         }
     }
@@ -184,16 +181,15 @@ impl<'a> Lane<'a> {
                 {
                     return;
                 }
-                let route = self.copy_goes(&request, copy);
-                let highest = self.copies.entry((request.client, request.id)).or_default();
-                *highest = (*highest).max(copy);
-                match route {
+                match self.copy_goes(&request, copy) {
                     Route::Drop => return,
-                    Route::Ask => return self.ask_every_node(network, request, now).await,
+                    Route::Ask => return self.ask_every_node(network, request, copy, now).await,
                     Route::Lane => {}
                 }
-                self.requests
-                    .insert((request.client, request.id), Place::Held { since: now });
+                self.requests.insert(
+                    (request.client, request.id),
+                    (Place::Held { since: now }, copy),
+                );
                 let batches = self.batcher.push(self.config.journal, request);
                 self.send(network, batches, now).await;
             }
@@ -215,36 +211,41 @@ impl<'a> Lane<'a> {
     /// A higher number means that the handle heard no reply: the node that
     /// the batcher believes leads may be down or slow, so the copy asks
     /// every node.
-    fn copy_goes(&self, request: &Request, copy: u32) -> Route {
-        let key = (request.client, request.id);
-        match self.requests.get(&key) {
+    fn copy_goes(&mut self, request: &Request, copy: u32) -> Route {
+        match self.requests.get_mut(&(request.client, request.id)) {
             None => Route::Lane,
-            Some(Place::Held { .. }) => {
+            Some((Place::Sent { .. }, seen)) if copy > *seen => Route::Ask,
+            Some((_, seen)) => {
                 probe!(reachable, "paros-journal: a batcher drops a repeated copy");
+                *seen = (*seen).max(copy);
                 Route::Drop
             }
-            Some(Place::Sent { .. }) if self.copies.get(&key).is_some_and(|&seen| copy <= seen) => {
-                probe!(reachable, "paros-journal: a batcher drops a repeated copy");
-                Route::Drop
-            }
-            Some(Place::Sent { .. }) => Route::Ask,
         }
     }
 
     /// Sends a copy that a handle sent again to every node of the journal,
     /// alone in its batch: the node that leads takes it, and each other
     /// node gives it back with its hint.
-    async fn ask_every_node<N: Network>(&mut self, network: &N, request: Request, now: Duration) {
+    async fn ask_every_node<N: Network>(
+        &mut self,
+        network: &N,
+        request: Request,
+        copy: u32,
+        now: Duration,
+    ) {
         probe!(
             reachable,
             "paros-journal: a batcher asks every node on a client resend"
         );
         self.requests.insert(
             (request.client, request.id),
-            Place::Sent {
-                to: To::Every,
-                at: now,
-            },
+            (
+                Place::Sent {
+                    to: To::Every,
+                    at: now,
+                },
+                copy,
+            ),
         );
         self.asking = true;
         let packet = Packet::Propose {
@@ -272,7 +273,7 @@ impl<'a> Lane<'a> {
         now: Duration,
     ) {
         let sent_to = |request: &Request| match self.requests.get(&(request.client, request.id)) {
-            Some(Place::Sent { to, .. }) => Some(*to),
+            Some((Place::Sent { to, .. }, _)) => Some(*to),
             _ => None,
         };
         let asked = requests
@@ -304,8 +305,7 @@ impl<'a> Lane<'a> {
             return;
         }
         for request in &requests {
-            self.requests
-                .insert((request.client, request.id), Place::Held { since: now });
+            self.move_to((request.client, request.id), Place::Held { since: now });
         }
         self.batcher.not_leader(Batch {
             journal: self.config.journal,
@@ -331,21 +331,26 @@ impl<'a> Lane<'a> {
     /// node that the batcher now believes leads.
     async fn beat<N: Network>(&mut self, network: &N, now: Duration) {
         let keep = self.config.tunables.call_timeout;
-        self.requests.retain(|_, place| match place {
+        self.requests.retain(|_, (place, _)| match place {
             Place::Held { .. } => true,
             Place::Sent { at, .. } => now.saturating_sub(*at) <= keep,
         });
-        let requests = &self.requests;
-        self.copies.retain(|key, _| requests.contains_key(key));
         let mut batches = self.batcher.tick();
         batches.extend(self.batcher.leader_changed());
         self.send(network, batches, now).await;
         assert!(
             self.requests
                 .values()
-                .all(|place| matches!(place, Place::Sent { .. })),
+                .all(|(place, _)| matches!(place, Place::Sent { .. })),
             "a beat sends every request that the batcher holds"
         );
+    }
+
+    /// Moves a request that the batcher took to `place`, and keeps the
+    /// highest number of a copy of it.
+    fn move_to(&mut self, key: (ClientId, RequestId), place: Place) {
+        let entry = self.requests.entry(key).or_insert((place, 0));
+        entry.0 = place;
     }
 
     async fn send<N: Network>(&mut self, network: &N, batches: Vec<Batch>, now: Duration) {
@@ -359,10 +364,10 @@ impl<'a> Lane<'a> {
             for request in &batch.requests {
                 let key = (request.client, request.id);
                 let at = match self.requests.get(&key) {
-                    Some(Place::Held { since }) => *since,
+                    Some((Place::Held { since }, _)) => *since,
                     _ => now,
                 };
-                self.requests.insert(
+                self.move_to(
                     key,
                     Place::Sent {
                         to: To::Node(self.leader),

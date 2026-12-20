@@ -109,13 +109,16 @@ data; both do nothing outside a simulation. With the `assertions` feature
   that its colocated replica answers to an unbatcher, or each `Reply` to
   its client. `task/batcher.rs` holds one lane of the core `Batcher`,
   flushes it at `batch_requests` or at its beat, follows hints, holds a
-  refused batch until its next beat, and moves to the next node when a
-  client sends again a request that it sent to the node it believes
-  leads. The network may repeat a packet, so the batcher keeps where each
-  request is: it drops a copy that it holds or sent less than `resend`
-  ago, and a refusal (`NotLeader` names its node) counts only for the
-  requests it sent to that node and still waits for. A handle likewise
-  follows only the refusal of the node it sent its last copy to.
+  refused batch until its next beat, and sends a copy to every node when
+  a client sends again a request that it already sent (D9 of
+  `docs/design/paper-departures.md`). A handle numbers the copies of a
+  request from 1 (`Packet::Submit`), and the network may repeat a packet,
+  so the batcher keeps where each request is and the highest copy number
+  it took: it drops a copy that it holds or whose number is not above the
+  highest, and a refusal (`NotLeader` names its node) counts only for the
+  requests it sent to that node and still waits for. A handle with no
+  batcher sends a resend to every node, and otherwise follows only the
+  refusal of the node it sent its last copy to.
   `task/unbatcher.rs` scatters. Neither keeps anything on disk. A node storage loads as
   `Option<Image>`: `None` (no identity mark: wiped, or never formatted)
   and a mark of another node or journal are `TaskError::Blank` and

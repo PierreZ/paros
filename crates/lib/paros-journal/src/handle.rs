@@ -9,7 +9,9 @@
 //! a hint. The result comes from the leader or an unbatcher (§4.2). With no
 //! result within [`Tunables::resend`](crate::config::Tunables::resend), the
 //! handle sends the same request again (the same client and id) to another
-//! batcher or the next node: the client table runs it once, and answers
+//! batcher, or, with no batcher, to every node of the journal at once, as a
+//! frankenpaxos client sends to every leader on a timeout: the client table
+//! runs it once, and answers
 //! each copy with the outcome of the first run. With no result within
 //! [`Tunables::call_timeout`](crate::config::Tunables::call_timeout), the
 //! request is [`CallError::Unknown`]: it may be applied later, or never.
@@ -756,7 +758,7 @@ impl<N: Network, C: Clock> Handle<N, C> {
             let heard = loop {
                 let wait = until.saturating_sub(inner.clock.now());
                 match first(mailbox.take(), inner.clock.sleep(wait)).await {
-                    // A refusal of a copy that went to every node: the node
+                    // A refusal of a copy that went to every node: a node
                     // that leads took that copy, so the handle waits for
                     // its reply, and the next call asks the node of the
                     // first hint first.
@@ -766,7 +768,6 @@ impl<N: Network, C: Clock> Handle<N, C> {
                             && inner.config.nodes.contains_key(&hint)
                         {
                             hinted = true;
-                            target = hint;
                             inner.move_first(hint);
                         }
                     }
@@ -808,8 +809,15 @@ impl<N: Network, C: Clock> Handle<N, C> {
                 // copy goes to a batcher drawn again.
                 First::Right(()) if !inner.config.batchers.is_empty() => {}
                 // No reply: the node may be down or gone, or the leader
-                // slow. The next copy goes to every node.
-                First::Right(()) => every = true,
+                // slow. The next copy goes to every node, and the next
+                // call asks the node after the silent one first, unless a
+                // hint names a node before then.
+                First::Right(()) => {
+                    if !every {
+                        inner.move_first(after(&nodes, target));
+                    }
+                    every = true;
+                }
             }
         }
     }
@@ -1930,6 +1938,8 @@ mod tests {
             Duration::from_millis(500),
             "one resend period, then the leader answers"
         );
+        // The silent node is no longer first: the next call asks node 2.
+        assert_eq!(handle.inner.first(), Some(NodeId(2)));
         close(&handle);
     }
 
