@@ -415,6 +415,10 @@ where
         let Some(leading) = self.core.feedback().leading else {
             return;
         };
+        // The loop declares after the persist: this node holds its ballot
+        // durably, so a call fenced at an earlier ballot of its own never
+        // starts a move.
+        shard::Bookings::end_passed_by_owner(self.config, self.core.ballot());
         let host = |address: &Address| self.network.host(address);
         // The last prior configuration goes with the one in force; each
         // older one has a shard of its own ([`crate::shard`]).

@@ -552,6 +552,24 @@ impl Ledger {
         below
     }
 
+    /// Returns each booking fenced below `ballot` at the node of `ballot`,
+    /// to end. Only a leader bound to the fence starts a booked move, and
+    /// a leader is bound to its own ballot: the node of the fence. That
+    /// node holds `ballot` durably, so it never leads at the fence again,
+    /// and no copy of the call starts the move anywhere.
+    pub(crate) fn passed_by_owner(&mut self, ballot: Ballot) -> Vec<Booked> {
+        let passed: Vec<Booked> = self
+            .booked
+            .keys()
+            .filter(|(_, fence, _)| fence.node == ballot.node && *fence < ballot)
+            .cloned()
+            .collect();
+        for booked in &passed {
+            self.booked.remove(booked);
+        }
+        passed
+    }
+
     /// The highest leader declared the configuration `members` (hosts),
     /// and `next` during a move.
     fn lead(&mut self, members: &[String], next: Option<&[String]>) {
@@ -874,6 +892,14 @@ impl Bookings {
     pub(crate) fn end_below(config: &JournalConfig, by: &Address, since: Ballot) {
         let below = with_ledger(config.journal, |ledger| ledger.end_below(by, since));
         end_bookings(config, &below.unwrap_or_default());
+    }
+
+    /// Ends the shard of every call, of any caller, fenced below `ballot`
+    /// at the node of `ballot`, which leads at `ballot` and holds it
+    /// durably ([`Ledger::passed_by_owner`]).
+    pub(crate) fn end_passed_by_owner(config: &JournalConfig, ballot: Ballot) {
+        let passed = with_ledger(config.journal, |ledger| ledger.passed_by_owner(ballot));
+        end_bookings(config, &passed.unwrap_or_default());
     }
 }
 
@@ -1619,6 +1645,32 @@ mod tests {
             !ledger.end(&handle, ballot(2, 1), &[NodeId(2), NodeId(3)]),
             "an end of a booking that does not stand changes nothing"
         );
+    }
+
+    #[test]
+    fn the_node_of_a_fence_that_holds_a_later_ballot_ends_its_bookings() {
+        let handle = Address("handle".to_owned());
+        let other = Address("other".to_owned());
+        let mut ledger = Ledger::default();
+        let fence = ballot(2, 1);
+        let next_step = Ballot { step: 1, ..fence };
+        ledger.book(&handle, fence, &[NodeId(1), NodeId(2)], &[]);
+        ledger.book(&other, fence, &[NodeId(1), NodeId(3)], &[]);
+        ledger.book(&other, ballot(2, 2), &[NodeId(2), NodeId(3)], &[]);
+        // A later round of another node does not end them: node 1 may still
+        // lead at the fence, deposed, and take a call in transit.
+        assert_eq!(ledger.passed_by_owner(ballot(3, 3)), Vec::new());
+        assert_eq!(ledger.passed_by_owner(fence), Vec::new());
+        // Node 1 holds a later step of its ballot: it never leads at the
+        // fence again, so no call fenced there starts a move.
+        assert_eq!(
+            ledger.passed_by_owner(next_step),
+            vec![
+                (handle.clone(), fence, vec![NodeId(1), NodeId(2)]),
+                (other.clone(), fence, vec![NodeId(1), NodeId(3)]),
+            ]
+        );
+        assert!(ledger.end(&other, ballot(2, 2), &[NodeId(2), NodeId(3)]));
     }
 
     fn names(hosts: &[&str]) -> Vec<String> {
