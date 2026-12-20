@@ -71,7 +71,9 @@ fn answer(mms: &mut [Matchmaker], requests: &[(MatchmakerId, GcRequest)]) -> Vec
 
 /// The floor is the leader's ballot, every matchmaker of the set is asked,
 /// one ack is not enough, and the second makes the floor effective and
-/// retires the removed acceptor. Later acks change nothing.
+/// retires the removed acceptor. The requests go on to the matchmaker that
+/// did not ack, as frankenpaxos asks every matchmaker, and stop once it
+/// acks; its ack changes nothing else.
 #[test]
 fn a_matchmaker_quorum_makes_the_floor_effective_and_retires_the_removed_acceptor() {
     let (mut nodes, mut mms) = shrunk_cluster();
@@ -113,13 +115,23 @@ fn a_matchmaker_quorum_makes_the_floor_effective_and_retires_the_removed_accepto
         "no prior configuration is in force"
     );
     assert!(
-        !nodes[0].gc_pending(),
-        "an effective floor needs no request"
+        nodes[0].gc_pending(),
+        "an effective floor asks the matchmaker that did not take it"
+    );
+    let again = gc_requests(&mut nodes[0]);
+    assert_eq!(
+        again.iter().map(|(m, _)| *m).collect::<Vec<_>>(),
+        vec![MatchmakerId(2)],
+        "a re-send asks only the matchmaker that did not ack"
     );
     assert_eq!(nodes[0].on_gc_ack(&acks[2]), GcStep::Ignored);
     assert!(
+        !nodes[0].gc_pending(),
+        "a floor that every matchmaker took needs no request"
+    );
+    assert!(
         gc_requests(&mut nodes[0]).is_empty(),
-        "nothing is re-sent once effective"
+        "nothing is re-sent once every matchmaker took the floor"
     );
 }
 

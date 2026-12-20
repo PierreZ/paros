@@ -59,8 +59,9 @@
 //! Once covered, the leader asks every matchmaker of the current generation
 //! to raise the watermark to `b` (`GcRequest`, re-sent on the driver's
 //! cadence — [`ColocatedNode::resend_gc`] — because a lost request or ack only
-//! stalls it) and treats the floor as **effective only once a quorum acked
-//! it**: every future matchmaking quorum intersects that set, and the
+//! stalls it, and on until every matchmaker of the generation took the floor,
+//! as frankenpaxos asks every matchmaker) and treats the floor as **effective
+//! only once a quorum acked it**: every future matchmaking quorum intersects that set, and the
 //! **maximum** reported watermark filters `H` (#120's invariant 3), so every
 //! future `H` excludes what was collected. Only then does it name the
 //! **retirable acceptors** — the members of `H_b` outside `C_b` — through
@@ -172,11 +173,12 @@ impl ColocatedNode {
             gc.requested(),
             "requests are queued only once the campaign asked"
         );
-        assert!(
-            gc.effective().is_none(),
-            "an effective floor needs no request"
-        );
         let matchmakers = self.deployment_matchmakers();
+        assert!(
+            gc.effective().is_none() || (gc.follows(matchmakers) && !gc.complete(matchmakers)),
+            "an effective floor needs a request only while a matchmaker of its generation \
+             did not take it"
+        );
         let request = GcRequest {
             from: self.config.id,
             generation: matchmakers.generation,
@@ -220,15 +222,22 @@ impl ColocatedNode {
         self.assert_invariants();
     }
 
-    /// Whether a GC request is out and not yet acked by a quorum — the
-    /// driver's cue to pace [`ColocatedNode::resend_gc`].
+    /// Whether a GC request is out and some matchmaker of the current
+    /// generation has not acked it — the driver's cue to pace
+    /// [`ColocatedNode::resend_gc`]. The floor is effective at a quorum,
+    /// and the requests go on until every matchmaker took it, as
+    /// frankenpaxos asks every matchmaker; a floor of a generation that a
+    /// handover replaced asks no more.
     #[must_use]
     pub fn gc_pending(&self) -> bool {
+        // A GC campaign lives only on a matchmaker deployment.
         self.role == NodeRole::Leader
-            && self
-                .gc
-                .as_ref()
-                .is_some_and(|gc| gc.requested() && gc.effective().is_none())
+            && self.gc.as_ref().is_some_and(|gc| {
+                let matchmakers = self.deployment_matchmakers();
+                gc.requested()
+                    && (gc.effective().is_none()
+                        || (gc.follows(matchmakers) && !gc.complete(matchmakers)))
+            })
     }
 
     /// Whether this node may honor an operator [`Retire`](crate::Message)

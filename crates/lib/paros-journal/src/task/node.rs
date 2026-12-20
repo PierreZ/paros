@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use moonpool_buggify::{buggify_with_prob, hint};
 use paros_consensus::contract::limits::{READ_BATCH, READ_TTL_TICKS};
 use paros_consensus::contract::reply::ResultBatch;
+use paros_consensus::contract::write::Bound;
 use paros_consensus::journal::{Command, Op, Request};
 use paros_consensus::membership::{AcceptorConfig, QuorumSystem, ReaderId};
 use paros_consensus::node::{OrderResult, ProposeResult, ReconfigureRefusal};
@@ -489,7 +490,7 @@ where
             let hosts = shard::hosts(self.config, target, &host);
             shard::declare_nodes(self.config, &from, Some(&hosts));
         }
-        self.declare_registration(ballot, target);
+        self.declare_registration(ballot, None, target);
         self.declared = None;
     }
 
@@ -505,7 +506,11 @@ where
             return;
         };
         let (ballot, members) = (campaign.ballot(), campaign.config().members().to_vec());
-        self.declare_registration(ballot, &members);
+        let bound = match campaign.bound() {
+            Bound::Order => None,
+            Bound::Heard(bound) => Some(bound),
+        };
+        self.declare_registration(ballot, bound, &members);
     }
 
     /// Declares the configuration `members` that this node registers at
@@ -519,10 +524,10 @@ where
     /// configuration) can register an old configuration above the floor of
     /// the leader, so a configuration is needed again after the leader
     /// dropped it.
-    fn declare_registration(&self, ballot: Ballot, members: &[NodeId]) {
+    fn declare_registration(&self, ballot: Ballot, bound: Option<Ballot>, members: &[NodeId]) {
         let host = |address: &Address| self.network.host(address);
         let hosts = shard::hosts(self.config, members, &host);
-        if shard::declare_registration(self.config, self.id, ballot, members, &hosts) {
+        if shard::declare_registration(self.config, self.id, ballot, bound, members, &hosts) {
             probe!(
                 reachable,
                 "paros-journal: a node declares the shard of its registration"

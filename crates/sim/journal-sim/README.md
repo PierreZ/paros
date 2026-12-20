@@ -253,6 +253,7 @@ every node, and only majorities).
 | mark | `journal-sim: a matchmaker set hands over to itself` | a set hands over to its own members, under a new generation |
 | mark | `reconfigurer: a member takes the bootstrap after the first write closed` | a member of the chosen set that missed the bootstrap takes it later and serves |
 | mark | `paros-journal: a node declares the shard of its registration` | each registered configuration keeps a majority, whoever leads next |
+| mark | `paros-journal: a floor at every matchmaker ends a registration` | a stale campaign's registration ends once every matchmaker holds a floor above its bound |
 | mark | `paros-journal: the node pool keeps a booked move's spare` | a move takes its spare from the node pool from its booking on, before its call leaves |
 | mark | `paros-journal: the node pool keeps a spare for a suspect` | a member that a controller may replace gives up its copy of the node pool first |
 | mark | `paros-journal: a moving leader declares its target` | a leader's move keeps its target a majority if the move times out |

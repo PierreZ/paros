@@ -451,6 +451,10 @@ pub const MUST_REACH: &[Must] = &[
         "each registered configuration keeps a majority, whoever leads next",
     ),
     mark(
+        "paros-journal: a floor at every matchmaker ends a registration",
+        "a stale campaign's registration ends once every matchmaker holds a floor above its bound",
+    ),
+    mark(
         "paros-journal: the node pool keeps a booked move's spare",
         "a move takes its spare from the node pool from its booking on, before its call leaves",
     ),

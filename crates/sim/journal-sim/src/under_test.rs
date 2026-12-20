@@ -1330,7 +1330,31 @@ impl System for ParosJournal {
         let mut stale: Vec<String> = older
             .filter(|name| shards.get(name).is_some_and(|s| !s.members.is_empty()))
             .collect();
-        if shards.get(&nodes).is_some_and(|s| s.next.is_some()) {
+        let in_force = shards.get(&nodes);
+        // A registration that names another configuration than the one in
+        // force: a later floor or a floor that every matchmaker took ends
+        // each one (#1853 (stale registration shards)).
+        let registrations = format!("journal {} registration of node ", JOURNAL.0);
+        for name in shards.names() {
+            if !name.starts_with(&registrations) {
+                continue;
+            }
+            let standing = shards.get(&name).filter(|s| !s.members.is_empty());
+            let named = standing.map(|s| {
+                let mut members = s.members.clone();
+                members.sort();
+                members
+            });
+            let force = in_force.as_ref().map(|s| {
+                let mut members = s.members.clone();
+                members.sort();
+                members
+            });
+            if named.is_some() && named != force {
+                stale.push(name);
+            }
+        }
+        if in_force.is_some_and(|s| s.next.is_some()) {
             stale.push(nodes);
         }
         stale
