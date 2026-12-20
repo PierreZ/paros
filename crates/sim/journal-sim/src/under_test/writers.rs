@@ -168,7 +168,10 @@ impl<N> Writers<N> {
 impl<N: Network> Network for Writers<N> {
     async fn send(&self, to: &Address, packet: Packet) -> io::Result<()> {
         let packet = match packet {
-            Packet::Submit(request) => Packet::Submit(self.out(request)),
+            Packet::Submit { request, copy } => Packet::Submit {
+                request: self.out(request),
+                copy,
+            },
             Packet::Propose { reply_to, requests } => Packet::Propose {
                 reply_to,
                 requests: requests

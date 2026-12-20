@@ -19,8 +19,13 @@
 //! it, and it never leaves a slow leader that every other node still names.
 //!
 //! The network may repeat a packet or bring it late, so the batcher keeps
-//! where each request is. A copy of a request that it holds, or sent less
-//! than one resend period ago, goes nothing further. A refusal counts only
+//! where each request is, and the highest number of a copy of it that it
+//! took (a handle numbers the copies of a request from 1). A copy of a
+//! request that it holds goes nothing further, and so does a copy whose
+//! number is not above the highest: the network repeated it or brought it
+//! late. A copy with a higher number is a copy that the handle sent again
+//! because it heard no reply, however late the network brought the copy
+//! before it. A refusal counts only
 //! for the requests that the batcher sent to the refusing node and still
 //! waits for: without this rule, each repeated refusal would send its
 //! batch one more time, and the copies would grow at each hop.
@@ -104,6 +109,9 @@ struct Lane<'a> {
     /// Each request that the batcher holds, or sent within the last call
     /// timeout.
     requests: BTreeMap<(ClientId, RequestId), Place>,
+    /// The highest number of a copy of each request of `requests` that the
+    /// batcher took.
+    copies: BTreeMap<(ClientId, RequestId), u32>,
     /// Whether the batcher sent a copy to every node since its belief last
     /// moved: it follows the first hint of a refusal of such a copy.
     asking: bool,
@@ -117,9 +125,8 @@ enum Place {
     /// latest.
     Held { since: Duration },
     /// Sent to `to`. `at` is when the batcher took the request (or the
-    /// refusal that sent it again), not when the lane went out: a handle
-    /// counts its resend period from its own send, so the next copy of a
-    /// handle that heard nothing is one resend period after `at`.
+    /// refusal that sent it again), not when the lane went out: the
+    /// batcher forgets the request one call timeout after `at`.
     Sent { to: To, at: Duration },
 }
 
@@ -159,13 +166,14 @@ impl<'a> Lane<'a> {
             leader: config.members[0],
             nodes,
             requests: BTreeMap::new(),
+            copies: BTreeMap::new(),
             asking: false,
         }
     }
 
     async fn take<N: Network>(&mut self, network: &N, packet: Packet, now: Duration) {
         match packet {
-            Packet::Submit(request) => {
+            Packet::Submit { request, copy } => {
                 // A request that no node takes would sink the batch it
                 // rides in: it goes no further, and its client hears
                 // nothing. A handle never sends one.
@@ -176,7 +184,10 @@ impl<'a> Lane<'a> {
                 {
                     return;
                 }
-                match self.copy_goes(&request, now) {
+                let route = self.copy_goes(&request, copy);
+                let highest = self.copies.entry((request.client, request.id)).or_default();
+                *highest = (*highest).max(copy);
+                match route {
                     Route::Drop => return,
                     Route::Ask => return self.ask_every_node(network, request, now).await,
                     Route::Lane => {}
@@ -197,21 +208,22 @@ impl<'a> Lane<'a> {
         }
     }
 
-    /// Where a request that a handle submitted goes. A copy of a request
-    /// that the batcher holds, or sent less than one resend period ago,
-    /// goes nowhere: the network repeated it, or brought it late. An older
-    /// copy means that the handle heard no reply: the node that the batcher
-    /// believes leads may be down or slow, so the copy asks every node.
-    fn copy_goes(&self, request: &Request, now: Duration) -> Route {
-        match self.requests.get(&(request.client, request.id)) {
+    /// Where copy `copy` of a request that a handle submitted goes. A copy
+    /// of a request that the batcher holds goes nowhere (it goes out at the
+    /// next beat), and so does a copy whose number is not above the highest
+    /// that the batcher took: the network repeated it, or brought it late.
+    /// A higher number means that the handle heard no reply: the node that
+    /// the batcher believes leads may be down or slow, so the copy asks
+    /// every node.
+    fn copy_goes(&self, request: &Request, copy: u32) -> Route {
+        let key = (request.client, request.id);
+        match self.requests.get(&key) {
             None => Route::Lane,
             Some(Place::Held { .. }) => {
                 probe!(reachable, "paros-journal: a batcher drops a repeated copy");
                 Route::Drop
             }
-            Some(Place::Sent { at, .. })
-                if now.saturating_sub(*at) < self.config.tunables.resend =>
-            {
+            Some(Place::Sent { .. }) if self.copies.get(&key).is_some_and(|&seen| copy <= seen) => {
                 probe!(reachable, "paros-journal: a batcher drops a repeated copy");
                 Route::Drop
             }
@@ -323,6 +335,8 @@ impl<'a> Lane<'a> {
             Place::Held { .. } => true,
             Place::Sent { at, .. } => now.saturating_sub(*at) <= keep,
         });
+        let requests = &self.requests;
+        self.copies.retain(|key, _| requests.contains_key(key));
         let mut batches = self.batcher.tick();
         batches.extend(self.batcher.leader_changed());
         self.send(network, batches, now).await;
@@ -438,6 +452,14 @@ mod tests {
         }
     }
 
+    /// Copy `copy` of the request of `client`.
+    fn submit(client: u64, copy: u32) -> Packet {
+        Packet::Submit {
+            request: request(client),
+            copy,
+        }
+    }
+
     const BEAT: Duration = Duration::from_millis(50);
 
     #[test]
@@ -445,7 +467,7 @@ mod tests {
         let config = config();
         let network = Sent::default();
         let mut lane = Lane::new(&config, Address::from("batcher-0"));
-        now(lane.take(&network, Packet::Submit(request(1)), Duration::ZERO));
+        now(lane.take(&network, submit(1, 1), Duration::ZERO));
         now(lane.beat(&network, BEAT));
         assert_eq!(network.take(), [("node-1".to_owned(), 1)]);
         let refusal = Packet::NotLeader {
@@ -469,7 +491,7 @@ mod tests {
         let config = config();
         let network = Sent::default();
         let mut lane = Lane::new(&config, Address::from("batcher-0"));
-        now(lane.take(&network, Packet::Submit(request(1)), Duration::ZERO));
+        now(lane.take(&network, submit(1, 1), Duration::ZERO));
         now(lane.beat(&network, BEAT));
         network.take();
         // Node 3 got no batch of this batcher: its refusal is late noise.
@@ -485,27 +507,30 @@ mod tests {
     }
 
     #[test]
-    fn a_copy_goes_again_only_after_a_resend_period() {
+    fn a_copy_goes_again_only_when_the_handle_sent_it_again() {
         let config = config();
         let resend = config.tunables.resend;
         let network = Sent::default();
         let mut lane = Lane::new(&config, Address::from("batcher-0"));
-        now(lane.take(&network, Packet::Submit(request(1)), Duration::ZERO));
+        now(lane.take(&network, submit(1, 1), Duration::ZERO));
         // A copy that the network repeated while the batcher holds it.
-        now(lane.take(&network, Packet::Submit(request(1)), Duration::ZERO));
+        now(lane.take(&network, submit(1, 1), Duration::ZERO));
         now(lane.beat(&network, BEAT));
         assert_eq!(network.take(), [("node-1".to_owned(), 1)]);
-        // A copy that comes soon after the send.
-        now(lane.take(&network, Packet::Submit(request(1)), BEAT * 2));
-        now(lane.beat(&network, BEAT * 2));
+        // The same copy, repeated late: even after a resend period it goes
+        // nowhere.
+        now(lane.take(&network, submit(1, 1), resend * 2));
+        now(lane.beat(&network, resend * 2));
         assert_eq!(network.take(), []);
         assert_eq!(lane.leader, NodeId(1));
-        // The handle heard nothing for a resend period after its own send:
-        // node 1 may be down or slow. The lane went out one beat after the
-        // request came, and the copy still goes, to every node at once.
-        now(lane.take(&network, Packet::Submit(request(1)), resend));
+        // The handle heard nothing and sent copy 2. The network brought
+        // copy 1 late and copy 2 fast, so copy 2 comes soon after copy 1:
+        // it still goes, to every node at once.
+        now(lane.take(&network, submit(1, 2), resend * 2 + BEAT));
         assert_eq!(network.take(), every_node());
-        now(lane.beat(&network, BEAT + resend));
+        // Copy 2 again, repeated by the network: nothing.
+        now(lane.take(&network, submit(1, 2), resend * 2 + BEAT));
+        now(lane.beat(&network, resend * 3));
         assert_eq!(network.take(), []);
     }
 
@@ -520,11 +545,11 @@ mod tests {
         let resend = config.tunables.resend;
         let network = Sent::default();
         let mut lane = Lane::new(&config, Address::from("batcher-0"));
-        now(lane.take(&network, Packet::Submit(request(1)), Duration::ZERO));
+        now(lane.take(&network, submit(1, 1), Duration::ZERO));
         now(lane.beat(&network, BEAT));
         assert_eq!(network.take(), [("node-1".to_owned(), 1)]);
         // Node 1 is down. The handle sends again: the copy asks every node.
-        now(lane.take(&network, Packet::Submit(request(1)), resend));
+        now(lane.take(&network, submit(1, 2), resend));
         assert_eq!(network.take(), every_node());
         // Node 2 leads and takes the copy; node 3 gives it back and names
         // node 2. The refusal holds nothing: node 2 took the copy.
@@ -542,7 +567,7 @@ mod tests {
         now(lane.take(&network, refusal(1, 3), resend + BEAT * 2));
         assert_eq!(lane.leader, NodeId(2));
         // The next request goes to node 2 alone.
-        now(lane.take(&network, Packet::Submit(request(2)), resend + BEAT * 3));
+        now(lane.take(&network, submit(2, 1), resend + BEAT * 3));
         now(lane.beat(&network, resend + BEAT * 4));
         assert_eq!(network.take(), [("node-2".to_owned(), 1)]);
     }
@@ -553,12 +578,12 @@ mod tests {
         let resend = config.tunables.resend;
         let network = Sent::default();
         let mut lane = Lane::new(&config, Address::from("batcher-0"));
-        now(lane.take(&network, Packet::Submit(request(1)), Duration::ZERO));
+        now(lane.take(&network, submit(1, 1), Duration::ZERO));
         now(lane.beat(&network, BEAT));
         network.take();
         // Node 1 leads but answers late: the copy asks every node, and the
         // other nodes name node 1.
-        now(lane.take(&network, Packet::Submit(request(1)), resend));
+        now(lane.take(&network, submit(1, 2), resend));
         network.take();
         let refusal = Packet::NotLeader {
             from: NodeId(2),

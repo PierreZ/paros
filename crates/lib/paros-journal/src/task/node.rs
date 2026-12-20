@@ -337,7 +337,7 @@ where
             Packet::ToMatchmaker(_)
             | Packet::Answer { .. }
             | Packet::Feedback { .. }
-            | Packet::Submit(_)
+            | Packet::Submit { .. }
             | Packet::NotLeader { .. }
             | Packet::Results(_)
             | Packet::Reply(_) => {}
