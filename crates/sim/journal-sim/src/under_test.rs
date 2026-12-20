@@ -126,7 +126,7 @@ use crate::operation::{
 use crate::runner::{self, Recorder, Stop, Tasks};
 use crate::system::{Connection, Controllers, JournalClient, System};
 use crate::topology::{Group, Shape, Task, TaskId, Topology};
-use crate::workload::{controller_restarts_on, wipes_on};
+use crate::workload::{controller_restarts_on, moves_on, wipes_on};
 use crate::writes::WriteLimits;
 use agreement::Agreement;
 use disks::Disks;
@@ -1011,9 +1011,11 @@ impl Tasks for ParosJournal {
         let wipes = wipes_on(self.level);
         // Each node and each matchmaker has a process of its own, so the
         // processes of a group bound its tasks. A seed that wipes disks has
-        // a spare to heal onto.
+        // a spare to heal onto, and a seed whose operator moves the journal
+        // has a spare to move onto: with none, every move it draws names
+        // the members in force.
         let node_processes = Topology::processes_in(ctx, "nodes");
-        let least_spares = usize::from(wipes);
+        let least_spares = usize::from(wipes || moves_on(self.level));
         // Swarm: a seed in `SINGLE_ODDS` runs a single journal
         // (`Replication::Single`): one node, which no move ever leaves.
         // The fault engine takes no copy that the shard needs, so the one
