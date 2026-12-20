@@ -827,18 +827,29 @@ fn task_stopped(error: TaskError) -> Stop {
 
 /// The nodes lost for good in this run: wiped (also before the wipe
 /// reaches their next boot), blank, with a store that refused on damage,
-/// or ruined by the record rot (also before the node reads the damage).
-/// Empty before the topology is drawn.
+/// ruined by the record rot (also before the node reads the damage), or
+/// whose copy of the node pool moonpool's fault engine counts as lost
+/// (damage that the node reads only at its next load). Empty before the
+/// topology is drawn.
 fn lost_nodes(ctx: &SimContext) -> BTreeSet<TaskId> {
     let Some(topology) = Topology::drawn(ctx.state()) else {
         return BTreeSet::new();
     };
     let disks = Disks::of(ctx.state());
+    let damaged = ctx
+        .shards()
+        .lost(&paros_journal::shard::node_pool(JOURNAL));
     topology
         .tasks
         .iter()
         .filter(|task| task.role == NODE || task.role == SPARE)
-        .filter(|task| disks.gone(ctx, task.id, &topology.processes[task.process]))
+        .filter(|task| {
+            let ip = &topology.processes[task.process];
+            disks.gone(ctx, task.id, ip)
+                || ip
+                    .parse::<std::net::IpAddr>()
+                    .is_ok_and(|ip| damaged.contains(&ip))
+        })
         .map(|task| task.id)
         .collect()
 }

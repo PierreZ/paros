@@ -1939,15 +1939,20 @@ async fn settle(
                 registry.record(now_ms(ctx), Event::Change { change, answer });
             }
         }
-        if let Some(&spare) = unproven.first() {
-            book_again(ctx, registry, system, journal, spare, &mut tail).await;
+        if let Some(&spare) = unproven.first()
+            && let Some(replaced) =
+                book_again(ctx, registry, system, journal, spare, &mut tail).await
+        {
+            proven.insert(replaced);
         }
         let _ = ctx.time().sleep(PAUSE).await;
     }
 }
 
 /// Moves the journal onto the configuration in force with its lowest
-/// member replaced by `spare`, once no move runs ([`settle`]).
+/// member replaced by `spare`, once no move runs ([`settle`]). Returns the
+/// replaced member when the move started: it served as a member of the
+/// configuration in force, so it is proven.
 async fn book_again(
     ctx: &SimContext,
     registry: &Registry,
@@ -1955,7 +1960,7 @@ async fn book_again(
     journal: &dyn JournalClient,
     spare: TaskId,
     tail: &mut Tail,
-) {
+) -> Option<TaskId> {
     let answer = journal.change(&Change::Members, CALL_TIMEOUT).await;
     registry.record(
         now_ms(ctx),
@@ -1983,7 +1988,7 @@ async fn book_again(
         // majority. No spare is kept in reserve: no wipe comes now.
         if !system.keeps_majority(ctx, &chosen) {
             tail.declined.insert(spare);
-            return;
+            return None;
         }
         tail.booked.insert(spare);
         let change = Change::Reconfigure {
@@ -1991,11 +1996,14 @@ async fn book_again(
             members: chosen,
         };
         let answer = journal.change(&change, CALL_TIMEOUT).await;
-        if matches!(answer, ChangeAnswer::Started(_)) {
+        let started = matches!(answer, ChangeAnswer::Started(_));
+        if started {
             assert_sometimes!(true, "journal-sim: a node that left is booked again");
         }
         registry.record(now_ms(ctx), Event::Change { change, answer });
+        return started.then_some(replaced);
     }
+    None
 }
 
 /// What the quiet tail booked ([`settle`]).
