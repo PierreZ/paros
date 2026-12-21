@@ -275,8 +275,13 @@ pub fn of_change(change: &Change, belief: &OperatorBelief) -> Vec<&'static str> 
                 &belief.pool,
                 belief.moving,
             ),
-            if members.iter().any(|id| belief.gone.contains(id)) {
-                "move: names a retired or lost node"
+            if members
+                .iter()
+                .any(|id| belief.gone.contains(id) && !belief.retired.contains(id))
+            {
+                "move: names a lost or retiring node"
+            } else if members.iter().any(|id| belief.retired.contains(id)) {
+                "move: names a retired node"
             } else {
                 "move: names no retired or lost node"
             },
@@ -438,6 +443,7 @@ pub const CLASSES: &[&str] = &[
     "move: an even set",
     "move: an odd set",
     "move: names no retired or lost node",
+    "move: names a retired node",
     "retire: a member",
     "retire: a node outside the configuration",
     "retire: a node that retired",
@@ -463,11 +469,14 @@ pub const CLASSES: &[&str] = &[
 ///   clients to draw fresh uuids, and such a uuid wins again
 ///   (`docs/knowledge/concepts/writer-fence.md`). A retry of a call sends
 ///   the same uuid again, under the same call: it is "a call sent again".
-/// - A move that names a node that retired, that a matchmaker holds
-///   retired or whose store is lost: the journal never books such an id
-///   again; a matchmaker that holds it retired refuses the move, but a
-///   deposed leader can still take it (`Handle::retire`).
+/// - A move that names a node whose store is lost, or a node that a
+///   matchmaker holds retired or that the operator asked to retire but
+///   that did not answer that it retired: the handle books its host as a
+///   whole copy (`shard::booking`), which moonpool's fault engine counts
+///   as one, so a later fault could take the real majority of the target.
+///   A node that answered that it retired is in the contract: "move:
+///   names a retired node".
 pub const OUTSIDE_THE_CONTRACT: &[&str] = &[
     "set leader: new led before",
-    "move: names a retired or lost node",
+    "move: names a lost or retiring node",
 ];

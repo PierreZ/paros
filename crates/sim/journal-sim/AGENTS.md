@@ -55,8 +55,9 @@ journal plan: <https://claude.ai/artifact/MwHhXTvf22h5sRTFfnHhZS>, tab
   campaign counts the seeds that drew each one, so the test at the
   message level asks for every class in `CLASSES`. `OUTSIDE_THE_CONTRACT`
   lists the classes that the contract leaves to the caller (a uuid that
-  led before, a move that names a retired or lost node): the workload
-  never draws them. A node that left is a
+  led before, a move that names a lost or retiring node): the workload
+  never draws them. A move that names a node that answered that it
+  retired is drawn (an edge of the operator): it never takes effect. A node that left is a
   spare again (departure M3); the operator retires a spare as an edge, only
   while no member is lost and another spare stays.
 - `src/edges.rs`: the calls that a careful client never makes (the

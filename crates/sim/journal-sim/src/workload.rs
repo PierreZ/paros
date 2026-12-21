@@ -1156,6 +1156,10 @@ enum ChangeEdge {
     /// A retirement of a node outside the pool: the handle refuses it
     /// "unknown member" before it leaves.
     RetireOutside,
+    /// A move that names a node that answered that it retired: a leader
+    /// that heard the retirement refuses it, and every matchmaker refuses
+    /// its campaign, so it never takes effect.
+    NamesRetired,
     /// A retirement of a spare (a node outside the configuration in force,
     /// one that left or one that never served): an operator takes its
     /// machine out of the journal. A node that left is a spare again
@@ -1199,6 +1203,9 @@ impl ChangeEdges {
             ChangeEdge::RetireOutside,
             ChangeEdge::RetireSpare,
         ]);
+        if moves {
+            all.push(ChangeEdge::NamesRetired);
+        }
         if hand_over {
             all.extend((0..9).map(ChangeEdge::HandOver));
         }
@@ -1230,7 +1237,7 @@ impl ChangeEdges {
             .iter()
             .copied()
             .filter(|edge| match edge {
-                ChangeEdge::RetireAgain => retired,
+                ChangeEdge::RetireAgain | ChangeEdge::NamesRetired => retired,
                 ChangeEdge::HandOver(0) => handed_over,
                 _ => true,
             })
@@ -1246,6 +1253,11 @@ impl ChangeEdges {
             // operator retires a spare only while another stays.
             if spare_fits && new.contains(&ChangeEdge::RetireSpare) {
                 return Some(ChangeEdge::RetireSpare);
+            }
+            // A move that names a retired node comes next: a node retires
+            // late in a run, and few edges stay after its answer.
+            if new.contains(&ChangeEdge::NamesRetired) {
+                return Some(ChangeEdge::NamesRetired);
             }
             return Some(new[random.random_range(0..new.len())]);
         }
@@ -1479,15 +1491,21 @@ impl Operator<'_> {
             }
             ChangeEdge::RetireAgain => {
                 // A node that retired never runs again: no answer comes.
-                let retired: Vec<TaskId> = self.belief.retired.iter().copied().collect();
-                if retired.is_empty() {
+                let Some(node) = self.a_retired() else {
                     return false;
-                }
-                let node = retired[random.random_range(0..retired.len())];
+                };
                 self.send(Change::Retire(node)).await;
             }
             ChangeEdge::RetireOutside => {
                 self.send(Change::Retire(outside(read.pool))).await;
+            }
+            ChangeEdge::NamesRetired => {
+                let Some(node) = self.a_retired() else {
+                    return false;
+                };
+                let mut members = self.draw(&joinable, &[2, 4]);
+                members.push(node);
+                return self.start_move(read.since, members).await.is_some();
             }
             ChangeEdge::RetireSpare => {
                 // The node waits for the matchmakers' check, then retires;
@@ -1609,6 +1627,15 @@ impl Operator<'_> {
     /// books nothing, since it never runs.
     async fn refused_move(&mut self, since: ConfigTag, members: Vec<TaskId>) {
         self.send(Change::Reconfigure { since, members }).await;
+    }
+
+    /// A node that answered that it retired, drawn at random, if any.
+    fn a_retired(&self) -> Option<TaskId> {
+        let retired: Vec<TaskId> = self.belief.retired.iter().copied().collect();
+        if retired.is_empty() {
+            return None;
+        }
+        Some(retired[self.ctx.random().random_range(0..retired.len())])
     }
 
     /// The spares that a careful operator may retire now: none while a

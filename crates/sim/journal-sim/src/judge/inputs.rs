@@ -39,6 +39,8 @@
 //!   tag read during a move may belong to a move that never takes effect.)
 //! - A node that answered that it retired answers a later retire with
 //!   `Retired` again, or not at all: it never runs again.
+//! - No configuration in force (a `Members` answer) names a node that
+//!   answered that it retired: a move that names it never takes effect.
 //! - A retirement of a node outside the pool is refused "unknown member",
 //!   never unanswered: the handle refuses it before it leaves.
 //! - With many writers ([`Event::Writers`]) the unset uuid is the careful
@@ -247,6 +249,9 @@ impl Inputs {
         {
             if self.first.is_none() {
                 self.single |= members.len() == 1;
+            }
+            if members.iter().any(|id| self.retired.contains(id)) {
+                return Some("a configuration in force never names a node that retired");
             }
             self.generation = self.generation.max(Some(*generation));
             let answered: BTreeSet<TaskId> = pool.iter().copied().collect();
