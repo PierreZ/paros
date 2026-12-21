@@ -26,7 +26,7 @@ use crate::types::{NodeId, Slot};
 /// tally *silently miscount*, which is the one failure mode a consensus
 /// membership must not have. Only `new` normalizes, so only `new` may
 /// construct.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(
     feature = "serde",
@@ -74,6 +74,24 @@ pub struct AcceptorConfig<Id = NodeId> {
     /// decides on an endpoint: it stores, compares and carries it. Empty on
     /// plain Multi-Paxos and in a deployment that resolves ids itself.
     endpoints: Vec<Endpoint>,
+}
+
+/// The derived shape, with `endpoints` only when the configuration names
+/// them: a configuration with no endpoint prints as it did before they
+/// existed, so a trace or a digest of one does not change.
+impl<Id: std::fmt::Debug> std::fmt::Debug for AcceptorConfig<Id> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut out = f.debug_struct("AcceptorConfig");
+        out.field("members", &self.members)
+            .field("quorum_system", &self.quorum_system)
+            .field("proxies", &self.proxies)
+            .field("replicas", &self.replicas)
+            .field("failures", &self.failures);
+        if !self.endpoints.is_empty() {
+            out.field("endpoints", &self.endpoints);
+        }
+        out.finish()
+    }
 }
 
 /// The wire shape [`AcceptorConfig`] deserialises through, so a serialized

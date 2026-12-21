@@ -157,8 +157,8 @@ pub const MUST_REACH: &[Must] = &[
     ),
     mark(
         "paros-journal: a node announces itself to the controllers",
-        "a node that no controller asked for feedback for two controller beats tells each \
-         controller where it is",
+        "a node tells each controller that did not ask it for feedback for two controller beats \
+         where it is",
     ),
     mark(
         "paros-journal: a node gives a batch back",
