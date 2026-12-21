@@ -57,6 +57,11 @@ moonpool line of the workspace, until moonpool publishes it.
   store scrubs part of its files every `SCRUB_EVERY` beats of its node (`Storage::scrub`); damage that
   the scrub finds stops the task, the process restarts, and the load hands
   the faulty entries to the core (CTRL), which a leader repairs.
+- `src/storage/bounded.rs` → `Bounded`: a storage provider whose every
+  I/O (a read, a write, a sync, a call on a directory) ends within a
+  limit (`Tunables::storage_timeout`), or fails with `TimedOut` (a hung
+  device). The program wraps the provider of each store in it; the limit
+  is per I/O, never per load (a load scans the whole store).
 - `src/address.rs` → `address(socket, task)` and `parse`: `ip:port/task`.
 - `src/time.rs` → `MoonpoolClock` (`now` is moonpool's drifting `timer`)
   and `MoonpoolRandom`.

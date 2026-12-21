@@ -136,10 +136,11 @@ data; both do nothing outside a simulation. With the `assertions` feature
   repeat a packet. A later copy changes no record (a truncate names the
   end its caller saw, `seen`), but it can apply after a refusal of the
   first one (L25 of `docs/design/known-limits.md`).
-  Each storage call of a node or a matchmaker (load, persist, scrub) has
-  the time limit `Tunables::storage_timeout` (`task/limited.rs`): past it
-  the call fails with `TimedOut`, a failure of the device, so a hung disk
-  stops the task. `run_matchmaker` takes a `Clock` for it.
+  Each I/O of the storage of a node or a matchmaker has the time limit
+  `Tunables::storage_timeout`, which the storage applies (the `Storage`
+  port; paros-journal-moonpool's `Bounded`): past it the I/O fails with
+  `TimedOut`, a failure of the device, so a hung disk stops the task. The
+  limit is per I/O, never per call: a load scans the whole store.
   The node and matchmaker loops: take one input, step, persist the batch,
   `hint!`, send, answer, advance. Inputs wait while a batch is in flight.
   A node also takes the packets that already wait behind its input, up

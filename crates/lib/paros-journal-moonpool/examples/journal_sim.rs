@@ -36,7 +36,8 @@ use paros_journal::handle::{CallError, Handle};
 use paros_journal::task::{run_matchmaker, run_node};
 use paros_journal_moonpool::storage::{JournalConfig as StoreConfig, StoreKind, journal_id};
 use paros_journal_moonpool::{
-    JournalRpc, MatchmakerStore, MoonpoolClock, MoonpoolRandom, NodeStore, address, rpc_config,
+    Bounded, JournalRpc, MatchmakerStore, MoonpoolClock, MoonpoolRandom, NodeStore, address,
+    rpc_config,
 };
 
 /// The id of the journal.
@@ -125,7 +126,13 @@ impl Process for Machine {
         // The machine boots once, so it formats its stores here. A program
         // that restarts formats a store only at the first boot of its task:
         // a format clears what the store holds.
-        let provider = ctx.storage().clone();
+        // Each I/O of a store ends within the time limit of the journal: a
+        // hung disk stops the task, and its program restarts it.
+        let provider = Bounded::new(
+            ctx.storage().clone(),
+            ctx.time().clone(),
+            config.tunables.storage_timeout,
+        );
         let at = |kind| journal_id(JOURNAL, kind, n);
         let (node_dir, matchmaker_dir) = (
             format!("journal/node-{n}"),
@@ -162,13 +169,7 @@ impl Process for Machine {
                 MoonpoolClock(ctx.time().clone()),
                 MoonpoolRandom(ctx.random().clone()),
             ),
-            run_matchmaker(
-                &config,
-                matchmaker,
-                matchmaker_disk,
-                matchmaker_network,
-                MoonpoolClock(ctx.time().clone()),
-            ),
+            run_matchmaker(&config, matchmaker, matchmaker_disk, matchmaker_network),
         );
         let stopped = std::pin::pin!(ctx.shutdown().cancelled());
         match beside(driver, future::select(stopped, std::pin::pin!(tasks))).await? {

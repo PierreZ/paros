@@ -817,7 +817,7 @@ fn stopped(error: impl std::fmt::Display) -> SimulationError {
 }
 
 /// The stop of a task whose store failed with `error`: an operating
-/// failure of the disk restarts the process, a storage call past its time
+/// failure of the disk restarts the process, a storage I/O past its time
 /// limit is a hung disk ([`Stop::Hung`]), and a refusal of the store fails
 /// the seed. A node's refusal on evidence of damage never gets here:
 /// the task lost its state ([`damaged`]). A refusal while a store formats
@@ -1048,9 +1048,15 @@ impl Tasks for ParosJournal {
                 .random_range(1..most_failures(node_processes - least_spares) + 1);
             2 * f + 1
         };
-        let spares = ctx
-            .random()
-            .random_range(least_spares..(node_processes - nodes).min(3) + 1);
+        // Half of the seeds take every spare that the processes hold: an
+        // operator retires a spare only while another stays, so a seed
+        // with one spare never retires a node.
+        let most_spares = (node_processes - nodes).min(3);
+        let spares = if ctx.random().random_bool(0.5) {
+            most_spares
+        } else {
+            ctx.random().random_range(least_spares..most_spares + 1)
+        };
         let matchmaker_processes = Topology::processes_in(ctx, "matchmakers");
         let m = ctx
             .random()
@@ -1127,7 +1133,7 @@ impl Tasks for ParosJournal {
             let network = RecordedNetwork::new(network, recorder.clone(), Arc::new(|| {}));
             // A large future: it lives on the heap.
             let id = matchmaker_id(task.id);
-            let matchmaker = Box::pin(run_matchmaker(&config, id, storage, network, clock));
+            let matchmaker = Box::pin(run_matchmaker(&config, id, storage, network));
             let ran = beside(driver, matchmaker).await;
             if lost {
                 // A matchmaker must refuse its blank disk, and nothing else:

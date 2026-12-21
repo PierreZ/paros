@@ -170,13 +170,13 @@ pub struct Tunables {
     /// table runs a request once, however many copies reach the leader.
     /// Floor: above zero.
     pub resend: Duration,
-    /// The time limit of one call of a node or a matchmaker to its
-    /// storage (a load, a batch, a scrub). A call past it fails as a
-    /// failure of the device, and the task stops: a hung disk never holds
-    /// a task for ever. The dropped call may still land, so the program
-    /// restarts the whole process, not the task alone ([`Storage`]). Keep
-    /// it above the slowest call of a slow but healthy disk. Floor: above
-    /// zero.
+    /// The time limit of one I/O of the storage of a node or a matchmaker
+    /// (one read, one write, one sync), which the storage applies
+    /// ([`Storage`]). An I/O past it fails as a failure of the device, and
+    /// the task stops: a hung disk never holds a task for ever. The limit
+    /// is on one I/O, never on a whole call: a load scans the whole store.
+    /// Keep it above the slowest I/O of a slow but healthy disk. Floor:
+    /// above zero.
     ///
     /// [`Storage`]: crate::ports::Storage
     pub storage_timeout: Duration,
@@ -272,7 +272,7 @@ impl Tunables {
         assert!(self.write_bytes > 0, "a write carries a byte");
         assert!(
             !self.storage_timeout.is_zero(),
-            "a storage call has time to answer"
+            "a storage I/O has time to answer"
         );
         assert!(self.batch_requests > 0, "a batch carries a request");
         assert!(!self.resend.is_zero(), "a re-send waits above zero");
@@ -705,7 +705,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "a storage call has time to answer")]
+    #[should_panic(expected = "a storage I/O has time to answer")]
     fn a_storage_timeout_is_above_zero() {
         Tunables {
             storage_timeout: Duration::ZERO,
