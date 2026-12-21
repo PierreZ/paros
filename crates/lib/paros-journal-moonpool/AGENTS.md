@@ -65,7 +65,10 @@ moonpool line of the workspace, until moonpool publishes it.
 - `src/address.rs` → `address(socket, task)` and `parse`: `ip:port/task`.
 - `src/time.rs` → `MoonpoolClock` (`now` is moonpool's drifting `timer`)
   and `MoonpoolRandom`.
-- `examples/journal_sim.rs` → the one example, run by the `checks` job.
+- `examples/journal_sim.rs` → the journal under moonpool-sim;
+  `examples/journal_tokio.rs` → the same program on the tokio providers
+  (real sockets on `127.0.0.1`, a temporary directory). The `checks` job
+  runs both.
 
 Rules: the root `AGENTS.md`. If moonpool-rpc lacks something, fix it in
 its own moonpool pull request.

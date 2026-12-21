@@ -144,6 +144,10 @@ jobs:
       # (`crates/lib/paros-journal-moonpool/examples/`).
       - name: Run journal_sim
         run: nix develop --command cargo run -p paros-journal-moonpool --example journal_sim
+      # The same program on the tokio providers: real sockets on 127.0.0.1 and a temporary
+      # directory, so the adapter needs nothing of the simulation.
+      - name: Run journal_tokio
+        run: nix develop --command cargo run -p paros-journal-moonpool --example journal_tokio
       # The four calls of a journal through the trait of the libraries above a journal, on the
       # journal in memory (`crates/lib/paros-journal-port/examples/`).
       - name: Run calls

@@ -30,14 +30,15 @@ prost = "0.14"
 postcard = { version = "1", default-features = false, features = ["alloc"] }
 serde = { version = "1", features = ["derive"] }
 
-# The example runs a journal under moonpool-sim: simulation only, for now.
+# The examples run a journal under moonpool-sim and on the tokio providers.
 [dev-dependencies]
 moonpool-sim = "0.9.0"
 async-trait = "0.1"
 futures = "0.3"
-# The tests of the stores run them on the real filesystem.
+# The tests of the stores and the example journal_tokio run on the real
+# filesystem and real sockets.
 moonpool-core = { version = "0.9.0", features = ["tokio-providers"] }
-tokio = { version = "1", features = ["macros", "rt"] }
+tokio = { version = "1", features = ["macros", "rt", "time"] }
 
 [lints]
 workspace = true
