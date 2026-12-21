@@ -2,7 +2,7 @@
 # The gate that a change passes before its author says it is done: the fast checks of
 # the `checks` job of rust.yml and of the docs workflow, and the unit tests of the pure
 # crates. The Stop hook (.claude/hooks/on-stop.sh) runs it in a cloud session, and the
-# `checks` job of rust.yml runs it on every pull request, so that it cannot rot.
+# `checks` job of rust.yml runs it on every pull request that changes Rust.
 #
 # It runs from a fresh clone on Ubuntu. It runs every check, prints the list of the
 # checks that failed, and exits 1 if one failed. It leaves to CI what takes minutes:

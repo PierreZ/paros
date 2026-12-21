@@ -20,21 +20,23 @@ themselves: no step needs a secret, a screen or a network host other than the fl
 | `paros-consensus` | `cargo run -p paros-consensus --example single_decree` and `--example grow`; then the walks: `cargo nextest run --release -p consensus-sim` (more seeds: `MOONPOOL_WALK_SEEDS=1500`) |
 | a protocol rule | the above, then a Specular run (`docs/specular.md`, `scripts/specular.sh`) |
 | `paros-controller` | `cargo run -p paros-controller --example heal` |
-| `paros-journal`, `-port`, `-moonpool` | `cargo run -p paros-journal --example journal` and `--example many_writers`; `cargo run -p paros-journal-moonpool --example journal_sim` |
+| `paros-journal`, `-port`, `-moonpool` | `cargo run -p paros-journal --example journal` and `--example many_writers`; `cargo run -p paros-journal-moonpool --example journal_sim` and `--example journal_tokio`; `cargo run -p paros-journal-port --example calls` |
+| `paros-replicated-state-machine` | `cargo run -p paros-replicated-state-machine --example kv` |
 | `journal-sim`, or the journal under faults | one level (seconds per seed): `cargo build --profile campaigns -p journal-sim --bin nightly`, then `target/campaigns/nightly run <level> 50 /tmp/<level>.hits` (levels: calm, reboot, messages, cuts, longdown, wipe, tornwrite, rot, top). The campaigns of CI: `cargo nextest run --cargo-profile campaigns -p journal-sim -E 'binary(paros_journal)'` (about 25 minutes on four cores; leave it to CI unless the change needs it) |
 | the facade `paros` | `cargo run -p paros --example consensus` |
 | `website/` or `paros-wasm` | the `update-the-site` skill: `scripts/build-wasm.sh`, then `npm ci && npm run build` in `website/site` (`nix develop .#site`), and the 390 px and 1280 px check |
 
 A run prints what it checked: the example's assertions, the walk's seeds and oracles, the
-level's judges and must-reach marks. Read that output; a green exit alone shows only that
+level's red and stalled seeds (the must-reach marks go to the hits file, and `nightly judge`
+reads them over all levels). Read that output; a green exit alone shows only that
 nothing panicked.
 
 ## 2. Try something that must fail
 
 A check that cannot fail proves nothing. Pick the one that fits:
 
-- A fix: revert the fix in the working tree, run the test that the PR names as red first,
-  see it fail, then restore the fix (`git stash` / `git stash pop`, never a reset).
+- A fix: take the fix out of the working tree with an edit and keep the test, run the test
+  that the PR names as red first, see it fail, then put the fix back.
 - A new judge, oracle or probe: break the rule it judges in one line, run, see the judge
   name the break, then restore.
 - A refusal (a fence, a ballot check, a bad input): run an example or a unit test that

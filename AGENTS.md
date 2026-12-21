@@ -85,8 +85,8 @@ description, because the reader did not watch you work.
 
 ## Build and test
 
-Use the Nix dev shell for every tool (`nix develop --command ...`), because CI builds with the
-flake's toolchain and the preinstalled `cargo` is another version. Never use a package
+Use the Nix dev shell for every tool (`nix develop --command ...`), because CI uses
+the flake, which pins the toolchain, nextest and every other tool. Never use a package
 manager; a missing tool goes in `flake.nix`. On Claude Code on the web, set Nix up first:
 `docs/dev-setup.md` (`scripts/check.sh` also does it).
 

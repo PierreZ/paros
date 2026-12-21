@@ -105,7 +105,7 @@ jobs:
       # shows, so running them is a test of the public API's shape as much as of the protocol. The example of the
       # facade `paros` drives three nodes through `paros::` paths alone (`consensus`). Every composing
       # crate has examples (`scripts/check-examples.sh`). They are linted under the
-      # same pedantic clippy as the crate by the clippy step's `--all-targets` above.
+      # same pedantic clippy as the crate by the `--all-targets` clippy of `scripts/check.sh`.
       - name: Run single_decree
         run: nix develop --command cargo run -p paros-consensus --example single_decree
       - name: Run grow

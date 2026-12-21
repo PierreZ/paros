@@ -18,8 +18,9 @@ judge that passes a broken run. Such a finding is always Important.
   in Markdown, lockfiles and generated files.
 - Style and naming are a Nit. Report five Nits at most: each one costs a commit and another
   round of review.
-- A second review reads only what changed since the first one. After two rounds, list what
-  is left in the PR description instead of a third round.
+- A second review reads only what changed since the first one. After two rounds, list the
+  Nits that are left in the PR description. An Important finding that is still open blocks the
+  merge: take it to Pierre.
 
 ## On every pull request
 
