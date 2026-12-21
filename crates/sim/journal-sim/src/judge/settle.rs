@@ -418,20 +418,36 @@ impl Settle {
 
     /// Rule 5, second half: each spare reports a whole store.
     fn judge_whole(&self, members: &[AcceptorId], why: &mut Vec<String>) {
-        let damaged: Vec<u64> = self
-            .spares(members)
+        let damaged = self.not_whole(members);
+        if !damaged.is_empty() {
+            why.push(format!(
+                "spares {damaged:?} do not report a whole store: a scrub did not read all of it, or a record it handed over as faulty is not repaired"
+            ));
+        }
+    }
+
+    /// The spares of the configuration of the leader that do not report a
+    /// whole store now (rule 5). A spare can hold a vote that its store
+    /// handed over as faulty, of a slot past the end of the log: only an
+    /// acceptor floor above the slot drops it, and the floor moves only
+    /// when the journal chooses more slots. So the quiet tail writes while
+    /// this list is not empty, as a client does.
+    #[must_use]
+    pub fn spares_not_whole(&self) -> Vec<u64> {
+        self.leader()
+            .map_or_default(|(_, _, report)| self.not_whole(&report.members))
+    }
+
+    /// The spares, next to `members`, whose last report is not whole.
+    fn not_whole(&self, members: &[AcceptorId]) -> Vec<u64> {
+        self.spares(members)
             .into_iter()
             .filter(|node| {
                 self.nodes
                     .get(&AcceptorId(*node))
                     .is_some_and(|(_, report)| !report.whole)
             })
-            .collect();
-        if !damaged.is_empty() {
-            why.push(format!(
-                "spares {damaged:?} do not report a whole store: a scrub did not read all of it, or a record it handed over as faulty is not repaired"
-            ));
-        }
+            .collect()
     }
 
     /// Rule 5: no wiped member.

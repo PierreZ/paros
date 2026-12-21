@@ -1917,6 +1917,7 @@ impl Workload for JournalWorkload {
                 &registry,
                 self.system.as_ref(),
                 connection.client.as_ref(),
+                &mut reader,
                 &mut tail,
                 end,
             )
@@ -1931,17 +1932,26 @@ impl Workload for JournalWorkload {
                 },
                 Err(error) => Err(error),
             };
+            // The second settle can write too (a spare that is not whole
+            // again), so the last reads come after it: they read every
+            // block that the tail wrote.
+            let settled = match settled {
+                Ok(()) => {
+                    settle(
+                        ctx,
+                        &registry,
+                        self.system.as_ref(),
+                        connection.client.as_ref(),
+                        &mut reader,
+                        &mut tail,
+                        end,
+                    )
+                    .await
+                }
+                failed => failed,
+            };
             let read = reader.read_all(end).await;
-            settled.and(read)?;
-            settle(
-                ctx,
-                &registry,
-                self.system.as_ref(),
-                connection.client.as_ref(),
-                &mut tail,
-                end,
-            )
-            .await
+            settled.and(read)
         };
         let liveness = moonpool_sim::select! {
             () = connection.driver => Err(SimulationError::IoError(
@@ -2051,9 +2061,10 @@ fn down_processes(ctx: &SimContext) -> Vec<String> {
 
 /// Waits until the journal settled, with nobody watching, until `end`: the
 /// judge of the quiet tail ([`Settle`]) reads the event stream at each poll
-/// and says what is still open. The tail only waits; the judge decides.
+/// and says what is still open. The judge decides; the tail waits, and
+/// acts only as an operator or a client of the journal does.
 ///
-/// One thing the tail does: a node that left is a spare again, whether it
+/// The tail books spares: a node that left is a spare again, whether it
 /// voted or not (departure M3): the journal controller offers it. A spare
 /// is settled only if the journal can use it, so the tail waits until each
 /// such node served as a member of a settled configuration since the
@@ -2066,6 +2077,8 @@ fn down_processes(ctx: &SimContext) -> Vec<String> {
 /// settles only by its retirement (the controller reads the retired nodes
 /// from the matchmakers and finishes it, rule 6). A node that the operator
 /// asked to retire is no spare: the tail asks it again until it retires.
+/// While a spare is not whole, the tail also tries one write per poll, as a
+/// client does ([`Settle::spares_not_whole`] says why).
 /// The tail waits until every process that moonpool took down is up again
 /// ([`down_processes`]) and every failed disk is replaced
 /// ([`failed_disks`](crate::runner::failed_disks)): the faults stopped
@@ -2079,6 +2092,7 @@ async fn settle(
     registry: &Registry,
     system: &dyn System,
     journal: &dyn JournalClient,
+    reader: &mut Client<'_>,
     tail: &mut Tail,
     end: u64,
 ) -> SimulationResult<()> {
@@ -2164,6 +2178,15 @@ async fn settle(
             && let Some(replaced) = book_again(ctx, registry, system, journal, spare, tail).await
         {
             tail.proven.insert(replaced);
+        }
+        // A spare that is not whole may wait for the journal to choose
+        // more slots ([`Settle::spares_not_whole`]): the tail tries one
+        // write, within one call time. A write that gets no answer fails
+        // nothing here: the next poll names what is still open, and the
+        // write after the settle must be acknowledged.
+        if !judge.spares_not_whole().is_empty() {
+            let call = u64::try_from(CALL_TIMEOUT.as_millis()).unwrap_or(u64::MAX);
+            let _ = reader.write_once(end.min(now_ms(ctx) + call)).await;
         }
         let _ = ctx.time().sleep(PAUSE).await;
     }
