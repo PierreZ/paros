@@ -28,10 +28,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use moonpool_sim::{
-    SIM_FAULT_EVENT_NAME, SimContext, SimStorageProvider, SimTimeProvider, SimulationLayerHandle,
-    StateHandle, TraceQuery,
-};
+use moonpool_sim::{SimContext, SimStorageProvider, SimTimeProvider, StateHandle};
 use paros_consensus::Config;
 use paros_journal_moonpool::storage::{JournalConfig, StoreKind, journal_id};
 use paros_journal_moonpool::{Bounded, MatchmakerStore, NodeStore};
@@ -92,41 +89,19 @@ fn matchmaker_dir(task: TaskId) -> String {
 /// The first part of the name of the directory of a matchmaker store.
 const MATCHMAKER_PREFIX: &str = "matchmaker-";
 
-/// How many times moonpool wiped the disk of the process at `ip` so far:
-/// its crashes that deleted every file of the process, from the faults of
-/// the timeline.
+/// How many times moonpool wiped the disk of the process at `ip` so far
+/// (every file of the process deleted), from moonpool's fault history.
 #[must_use]
 pub fn wipes(ctx: &SimContext, ip: &str) -> usize {
-    wipes_in(ctx.observability(), ip)
+    ip.parse().map_or(0, |ip| ctx.faults().wipes(ip))
 }
 
 /// The simulated time, in milliseconds, of the last wipe of any process
-/// at or before `until_ms`, from the faults of the timeline; `None` when
+/// at or before `until_ms`, from moonpool's fault history; `None` when
 /// none struck by then.
 #[must_use]
 pub fn last_wipe_ms(ctx: &SimContext, until_ms: u64) -> Option<u64> {
-    ctx.observability()
-        .snapshot(SIM_FAULT_EVENT_NAME)
-        .iter()
-        .filter(|event| {
-            event.str("kind") == Some("process_force_kill")
-                && event.str("cause") == Some("crash_and_wipe")
-        })
-        .map(|event| event.time_ms)
-        .filter(|at| *at <= until_ms)
-        .max()
-}
-
-/// How many wipes of the process at `ip` the timeline of `obs` holds.
-fn wipes_in(obs: &SimulationLayerHandle, ip: &str) -> usize {
-    obs.snapshot(SIM_FAULT_EVENT_NAME)
-        .iter()
-        .filter(|event| {
-            event.str("kind") == Some("process_force_kill")
-                && event.str("ip") == Some(ip)
-                && event.str("cause") == Some("crash_and_wipe")
-        })
-        .count()
+    ctx.faults().last_wipe_ms(until_ms)
 }
 
 /// The provider of the stores of the process of `ctx`: each I/O ends
@@ -332,29 +307,8 @@ impl Disks {
 
 #[cfg(test)]
 mod tests {
-    use moonpool_sim::{ProcessKillKind, SimFaultEvent, SimulationLayer};
-
-    use super::{Disk, Disks, wipes_in};
+    use super::{Disk, Disks};
     use crate::topology::TaskId;
-
-    /// The wipes are read from the faults that moonpool records, in the
-    /// words moonpool writes them: a crash is no wipe, and a wipe of
-    /// another process is not this one's.
-    #[test]
-    fn a_wipe_is_read_from_the_timeline() {
-        let (obs, _guard) = SimulationLayer::new().install();
-        let kill = |ip: &str, cause| SimFaultEvent::ProcessForceKill {
-            ip: ip.to_owned(),
-            cause,
-        };
-        obs.record_sim_fault(1, &kill("10.0.1.1", ProcessKillKind::Crash));
-        assert_eq!(wipes_in(&obs, "10.0.1.1"), 0, "a crash is no wipe");
-        obs.record_sim_fault(2, &kill("10.0.1.1", ProcessKillKind::CrashAndWipe));
-        obs.record_sim_fault(3, &kill("10.0.1.2", ProcessKillKind::CrashAndWipe));
-        obs.record_sim_fault(4, &kill("10.0.1.1", ProcessKillKind::CrashAndWipe));
-        assert_eq!(wipes_in(&obs, "10.0.1.1"), 2);
-        assert_eq!(wipes_in(&obs, "10.0.1.2"), 1);
-    }
 
     #[test]
     fn a_wipe_counts_once() {

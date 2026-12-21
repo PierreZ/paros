@@ -297,6 +297,10 @@ pub(crate) mod tests {
             Duration::ZERO
         }
 
+        fn wall_clock(&self) -> Duration {
+            Duration::ZERO
+        }
+
         async fn timeout<F, R>(&self, _duration: Duration, future: F) -> Result<R, TimeError>
         where
             F: Future<Output = R> + Send,

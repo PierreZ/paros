@@ -60,6 +60,9 @@ jobs:
             xargs -P 4 -I{} sh -c \
               'target/campaigns/nightly run "$LEVEL" "$SEEDS" "target/nightly/$LEVEL-{}.hits" > "target/nightly/$LEVEL-{}.log" 2>&1' \
             || status=1
+          # The determinism canary: a share of seeds runs twice and must
+          # draw the same both times.
+          target/campaigns/nightly canary "$LEVEL" 20 > target/nightly/$LEVEL-canary.log 2>&1 || status=1
           cat target/nightly/*.log
           exit "$status"
       - name: Keep what the level reached

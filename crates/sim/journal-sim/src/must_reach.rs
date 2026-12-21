@@ -10,8 +10,8 @@
 //! - a **mark** ([`Seen::Mark`]): the message of a coverage mark that
 //!   moonpool counts, a `probe!` of paros-journal or of paros-consensus, or
 //!   an `assert_sometimes!` of journal-sim. The marks share one table, and
-//!   moonpool names a mark by its message, cut to 63 bytes with "…" when it
-//!   is longer ([`mark_name`]);
+//!   the campaign asks moonpool's report for each listed mark by its whole
+//!   message (`SimulationReport::reached`);
 //! - a **count** ([`Seen::Count`]): a kind of answer, of event or of input
 //!   that the workload counts ([`crate::campaign::Report::answers`]): an
 //!   answer that a client or the operator got, an event that the system
@@ -738,29 +738,11 @@ pub fn hits(report: &Report) -> BTreeSet<String> {
     marks.chain(counts).collect()
 }
 
-/// The bytes of a mark's message that a slot of moonpool keeps.
-pub const SLOT_KEEPS: usize = 63;
-
-/// The name that moonpool gives the mark `message` in its results: the
-/// message whole when a slot keeps all of it, else its first
-/// [`SLOT_KEEPS`] bytes (at a character boundary) and "…".
-#[must_use]
-pub fn mark_name(message: &str) -> String {
-    if message.len() <= SLOT_KEEPS {
-        return message.to_owned();
-    }
-    let mut end = SLOT_KEEPS;
-    while !message.is_char_boundary(end) {
-        end -= 1;
-    }
-    format!("{}…", &message[..end])
-}
-
 /// The line of `seen` in the hits of [`hits`].
 #[must_use]
 pub fn line(seen: Seen) -> String {
     match seen {
-        Seen::Mark(message) => format!("mark {}", mark_name(message)),
+        Seen::Mark(message) => format!("mark {message}"),
         Seen::Count(kind) => format!("count {kind}"),
     }
 }

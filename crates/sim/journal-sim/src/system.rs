@@ -40,6 +40,14 @@ pub trait System: Send + Sync + 'static {
         let _ = level;
     }
 
+    /// The names of the groups of processes of the system, as
+    /// [`System::processes`] registers them: the groups that lose power
+    /// together in an outage ([`Level::apply_to`]). A system that gives
+    /// none has no outage.
+    fn groups(&self) -> Vec<&'static str> {
+        Vec::new()
+    }
+
     /// Adds the processes of the system to `builder`: its groups, each
     /// with the faults that its group and the level of [`System::at_level`]
     /// allow.

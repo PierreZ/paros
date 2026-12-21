@@ -31,6 +31,7 @@ pub struct Campaign {
     level: Level,
     seeds: usize,
     replay: Option<u64>,
+    canary: bool,
 }
 
 impl Campaign {
@@ -43,6 +44,7 @@ impl Campaign {
             level,
             seeds: 20,
             replay: None,
+            canary: false,
         }
     }
 
@@ -50,6 +52,17 @@ impl Campaign {
     #[must_use]
     pub fn seeds(mut self, seeds: usize) -> Self {
         self.seeds = seeds;
+        self
+    }
+
+    /// Runs each seed twice and turns it red when the two runs draw
+    /// differently (moonpool's determinism canary,
+    /// `SimulationBuilder::check_determinism`): a state that outlives a
+    /// run, a map iterated in random order or a wall clock read breaks the
+    /// replay of a seed.
+    #[must_use]
+    pub fn check_determinism(mut self) -> Self {
+        self.canary = true;
         self
     }
 
@@ -85,6 +98,11 @@ impl Campaign {
             .swarm_operations()
             .chaos_duration(RUN_FOR + Duration::from_secs(10))
             .chaos_until_run_ends();
+        let builder = if self.canary {
+            builder.check_determinism()
+        } else {
+            builder
+        };
         let builder = match self.replay {
             Some(seed) => builder.set_debug_seeds(vec![seed]).set_iterations(1),
             None => builder.set_iterations(self.seeds),
@@ -109,14 +127,29 @@ impl Campaign {
             red,
             stalled: report.seeds_stalled.clone(),
             answers: answers.counts(),
-            reached: report
-                .assertion_results
-                .iter()
-                .filter(|(_, stats)| stats.successes > 0)
-                .map(|(message, _)| message.clone())
-                .collect(),
+            reached: reached(&report),
         }
     }
+}
+
+/// The marks that `report` reached: each mark of the must-reach list that
+/// moonpool reached, found by its whole message, and the name of every
+/// other slot that held.
+fn reached(report: &moonpool_sim::SimulationReport) -> BTreeSet<String> {
+    let listed = crate::must_reach::MUST_REACH
+        .iter()
+        .filter_map(|must| match must.seen {
+            crate::must_reach::Seen::Mark(message) => Some(message),
+            crate::must_reach::Seen::Count(_) => None,
+        })
+        .filter(|message| report.reached(message))
+        .map(str::to_owned);
+    let others = report
+        .assertion_results
+        .iter()
+        .filter(|(_, stats)| stats.successes > 0)
+        .map(|(message, _)| message.clone());
+    listed.chain(others).collect()
 }
 
 /// What a campaign found.
@@ -137,7 +170,9 @@ pub struct Report {
     pub answers: BTreeMap<&'static str, u64>,
     /// The message of each coverage mark that held at least once across the
     /// seeds: the `assert_sometimes!` of journal-sim and the `probe!` of
-    /// paros-consensus, which share moonpool's table.
+    /// paros-journal and paros-consensus, which share moonpool's table. A
+    /// mark of the must-reach list is here by its whole message; another
+    /// mark by the name of its slot in the table.
     pub reached: BTreeSet<String>,
 }
 
@@ -196,8 +231,7 @@ impl Report {
     /// Did the coverage mark `message` hold on at least one seed?
     #[must_use]
     pub fn reached(&self, message: &str) -> bool {
-        self.reached
-            .contains(&crate::must_reach::mark_name(message))
+        self.reached.contains(message)
     }
 
     /// Did `judge` turn red on at least one seed?
