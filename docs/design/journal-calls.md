@@ -173,7 +173,10 @@ or done: read `members()`.
 **`retire(node)`** asks `node` itself to stop for good. It retires once no configuration in
 force names it, it heard a garbage-collection floor above every configuration that named it,
 and every matchmaker of the set in force agreed that no later registration names it. A
-matchmaker that agrees refuses every later configuration that names the node.
+matchmaker that agrees refuses every later configuration that names the node: once the node
+answered that it retired, a move that names it never takes effect (it is refused `Retired` or
+gets no answer). The caller never names a node that it asked to retire and that did not answer
+so.
 
 | Answer | What it means |
 |---|---|

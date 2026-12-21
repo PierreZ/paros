@@ -631,8 +631,10 @@ impl<N: Network, C: Clock> Handle<N, C> {
     /// floor above every configuration that named it, and every matchmaker
     /// agreed that no later registration names it (the retirement check of
     /// Matchmaker Paxos §4.4). A matchmaker that agrees refuses every later
-    /// configuration that names the node, so the caller never names a node
-    /// it asked to retire again.
+    /// configuration that names the node: once the node answered that it
+    /// retired, a move that names it never takes effect (it is refused
+    /// [`ChangeRefusal::Retired`] or gets no answer). The caller never names
+    /// a node that it asked to retire and that did not answer so.
     ///
     /// The first call asks the matchmakers and answers
     /// [`RetireWait::Checking`]. Once every matchmaker of the set in force

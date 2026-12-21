@@ -4060,3 +4060,29 @@ fn a_write_sent_again_while_the_journal_is_settled_with_no_answer_is_red() {
     let at = h.answer(WRITER, call, fifth_write(), Answer::Unknown);
     h.assert_red("answered", at, "got no answer within the call timeout");
 }
+
+#[test]
+fn a_move_that_names_a_retired_node_that_starts_is_red() {
+    let (mut h, _) = change_answered(Change::Retire(TaskId(3)), ChangeAnswer::Retired);
+    let at = h.push(Event::Change {
+        change: Change::Reconfigure {
+            since: ConfigTag(1, 1, 0),
+            members: vec![TaskId(0), TaskId(1), TaskId(3)],
+        },
+        answer: ChangeAnswer::Started(ConfigTag(1, 2, 0)),
+    });
+    h.assert_red("inputs", at, "names a node that retired never starts");
+}
+
+#[test]
+fn a_move_that_names_a_retired_node_that_is_refused_is_green() {
+    let (mut h, _) = change_answered(Change::Retire(TaskId(3)), ChangeAnswer::Retired);
+    h.push(Event::Change {
+        change: Change::Reconfigure {
+            since: ConfigTag(1, 1, 0),
+            members: vec![TaskId(0), TaskId(1), TaskId(3)],
+        },
+        answer: ChangeAnswer::Refused("retired member"),
+    });
+    assert_eq!(h.verdict("inputs"), Verdict::Green);
+}
