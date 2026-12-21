@@ -1400,6 +1400,8 @@ impl Operator<'_> {
     /// node that left ([`Self::free`]). False when the read gives the edge
     /// no fit change (for example, no two spares to retire one of): the
     /// edge stays not taken, and the seed tries it again on a later round.
+    /// An edge of two changes (a second move or handover while the first
+    /// runs) is true only when its second change leaves.
     async fn odd(&mut self, edge: ChangeEdge, read: &Read<'_>) -> bool {
         let random = self.ctx.random();
         let free = self.free(read.pool);
@@ -1512,7 +1514,7 @@ impl Operator<'_> {
     /// forged generation, the set in force, a set with a matchmaker outside
     /// the pool, an empty set, a repeated id, a second handover at once, or
     /// a set of an odd or even size. False when the read gives the case no
-    /// fit handover.
+    /// fit handover; case 6 is true only when its second handover leaves.
     async fn odd_hand_over(&mut self, case: u8, read: &Read<'_>) -> bool {
         let pool = read.matchmaker_pool;
         let free = self.free_matchmakers(pool);

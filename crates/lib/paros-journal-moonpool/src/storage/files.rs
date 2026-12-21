@@ -321,6 +321,35 @@ mod tests {
     }
 
     #[test]
+    fn a_device_call_past_its_limit_stays_timed_out() {
+        let late = || io::Error::new(io::ErrorKind::TimedOut, "late");
+        let errors = [
+            open_failed("open", OpenError::Io(late())),
+            commit_failed(
+                "commit",
+                CommitError::Io {
+                    error: late(),
+                    durable: moonpool_journal::Durable::Unknown,
+                },
+            ),
+            read_failed("read", ReadError::Io(late())),
+            device_failed("replay", &late(), "late"),
+        ];
+        for error in errors {
+            assert_eq!(error.kind(), io::ErrorKind::TimedOut, "{error}");
+            assert!(!refuses(&error), "{error}");
+        }
+    }
+
+    #[test]
+    fn invalid_data_from_the_provider_does_not_refuse() {
+        let invalid = io::Error::new(io::ErrorKind::InvalidData, "provider");
+        let error = device_failed("replay", &invalid, "provider");
+        assert_eq!(error.kind(), io::ErrorKind::Other);
+        assert!(!refuses(&error));
+    }
+
+    #[test]
     fn a_failed_device_call_does_not_refuse() {
         assert!(!refuses(&open_failed("open", OpenError::Io(eio()))));
         assert!(!refuses(&commit_failed(
