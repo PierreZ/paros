@@ -390,13 +390,6 @@ pub struct RpcNetwork<P: RpcProviders> {
     shared: Arc<Shared>,
 }
 
-/// A packet ready to leave: its socket, its envelope and its kind.
-struct Outgoing {
-    socket: SocketAddr,
-    envelope: Envelope,
-    kind: Kind,
-}
-
 /// The error of [`Network::send`] for a packet larger than one frame of
 /// the runtime: the packet does not leave. [`frame_bytes`] bounds every
 /// packet of the data path (writes, reads, pages of the core), so only a
@@ -427,14 +420,15 @@ impl std::fmt::Display for PacketTooLarge {
 impl std::error::Error for PacketTooLarge {}
 
 impl<P: RpcProviders> RpcNetwork<P> {
-    /// The envelope of `packet` for `to`.
+    /// Sends `packet` to `to` as a one-way request.
     ///
     /// # Errors
     ///
     /// [`io::ErrorKind::InvalidInput`] for an address of another crate, and
     /// [`io::ErrorKind::InvalidData`] with a [`PacketTooLarge`] for a packet
-    /// larger than a frame of the runtime.
-    fn outgoing(&self, to: &Address, packet: &Packet) -> io::Result<Outgoing> {
+    /// larger than a frame of the runtime; the error of moonpool-rpc for a
+    /// request it does not queue.
+    fn send_packet(&self, to: &Address, packet: &Packet) -> io::Result<()> {
         let (socket, task) = address::parse(to)?;
         let kind = Kind::of(packet);
         let envelope = Envelope {
@@ -453,17 +447,8 @@ impl<P: RpcProviders> RpcNetwork<P> {
                 },
             ));
         }
-        Ok(Outgoing {
-            socket,
-            envelope,
-            kind,
-        })
-    }
-
-    /// Sends `out` as a one-way request.
-    fn send_once(&self, out: &Outgoing) -> io::Result<()> {
-        let (socket, envelope) = (out.socket, &out.envelope);
-        let sent = match out.kind {
+        let envelope = &envelope;
+        let sent = match kind {
             kind @ Kind::Peer => self.send_as::<PeerMethod>(kind, socket, envelope),
             kind @ Kind::Match => self.send_as::<MatchMethod>(kind, socket, envelope),
             kind @ Kind::CleanUp => self.send_as::<CleanUpMethod>(kind, socket, envelope),
@@ -505,7 +490,7 @@ impl<P: RpcProviders> RpcNetwork<P> {
 impl<P: RpcProviders> Network for RpcNetwork<P> {
     fn send(&self, to: &Address, packet: Packet) -> impl Future<Output = io::Result<()>> {
         // moonpool-rpc queues a one-way request at once: nothing to wait for.
-        std::future::ready(self.send_now(to, &packet))
+        std::future::ready(self.send_packet(to, &packet))
     }
 
     /// The socket of `address`: the process that serves it, as moonpool
@@ -515,19 +500,6 @@ impl<P: RpcProviders> Network for RpcNetwork<P> {
     }
 
     async fn receive(&self) -> io::Result<Packet> {
-        self.receive_now().await
-    }
-}
-
-impl<P: RpcProviders> RpcNetwork<P> {
-    /// [`Network::send`]: a packet that cannot leave is refused.
-    fn send_now(&self, to: &Address, packet: &Packet) -> io::Result<()> {
-        let out = self.outgoing(to, packet)?;
-        self.send_once(&out)
-    }
-
-    /// [`Network::receive`].
-    async fn receive_now(&self) -> io::Result<Packet> {
         std::future::poll_fn(|cx| self.shared.poll_receive(&self.key, self.owner, cx)).await
     }
 }
