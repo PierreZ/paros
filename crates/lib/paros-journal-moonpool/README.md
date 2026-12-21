@@ -9,7 +9,9 @@ moonpool:
   of a task (`NodeStore`, `MatchmakerStore`);
 - the clock and the random values, on the moonpool providers.
 
-This version runs in the simulation only (stage 1 of the journal plan).
+journal-sim judges this version under moonpool-sim only (stage 1 of the
+journal plan); the example `journal_tokio` runs it once on real sockets
+and a real disk, with no fault.
 moonpool comes from one git commit until it publishes, so the crate does
 not publish yet.
 
