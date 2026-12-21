@@ -55,7 +55,11 @@
 //! and names the registration (`above`): the node campaigns at once above
 //! it ([`Order::StepDown`]), as a frankenpaxos leader campaigns above the
 //! round of a `MatchmakerNack`. A campaign whose node feedback is late is
-//! taken as stopped too; that costs at most the one election.
+//! taken as stopped too; that costs at most the one election. The order
+//! waits for a fresh Phase 1 quorum of the leader's configuration and of
+//! each reconfiguration registered above the leader, which the campaign
+//! must cover: while one has none, the campaign cannot win, so the leader
+//! stays and the journal goes on writing.
 //!
 //! **The matchmaker rule** (items M1, M1b, M2 and M3) makes the controller the one
 //! owner of the matchmaker set (#1766 (matchmaker failure: one owner), rule
@@ -270,13 +274,26 @@ fn leadership_moves(view: &View, policy: &Policy, leader: &NodeFeedback) -> Opti
     let own_move =
         |ballot: Ballot| ballot.round == leader.ballot.round && ballot.node == leader.ballot.node;
     // Only the set in force collects a registration with a GC floor, and
-    // only its members refuse a campaign below one.
+    // only its members refuse a campaign below one. A campaign above the
+    // registration covers the configuration of the leader and each
+    // reconfiguration registered above the leader, so the registration
+    // counts only while the fresh nodes hold a Phase 1 quorum of each:
+    // else the order would end a leadership that works for a campaign that
+    // cannot win, and the leader stays (rules 3 to 14).
     let registered_above = set_in_force(view, policy).and_then(|(_, voters)| {
-        voters
+        let above = voters
             .iter()
             .filter_map(|feedback| feedback.registered)
             .filter(|ballot| *ballot > leader.ballot && !own_move(*ballot))
-            .max()
+            .max()?;
+        let fresh = fresh_nodes(view, policy);
+        let can_win = leader.acceptors.has_phase1_quorum(&fresh)
+            && voters
+                .iter()
+                .filter_map(|feedback| feedback.reconfigured.as_ref())
+                .filter(|(ballot, _)| *ballot > leader.ballot)
+                .all(|(_, config)| config.has_phase1_quorum(&fresh));
+        can_win.then_some(above)
     });
     if nodes_above.is_empty() && !proxy_above && registered_above.is_none() {
         return None;

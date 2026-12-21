@@ -266,6 +266,36 @@ fn rule_2_orders_the_leader_down_when_a_registration_above_it_has_no_live_node()
 }
 
 #[test]
+fn rule_2_keeps_the_leader_while_a_campaign_above_a_registration_cannot_win() {
+    let config = majority(&[1, 2, 3]);
+    // A reconfiguration onto {2, 3, 4} registered above the leader, then
+    // nodes 3 and 4 went silent: a campaign must cover {2, 3, 4} and finds
+    // no Phase 1 quorum of it.
+    let target = majority(&[2, 3, 4]);
+    let mut view = view_of(&config, &[], &[1, 2]);
+    view.observe_matchmaker(MatchmakerFeedback {
+        reconfigured: Some((ballot(7, 3), target.clone())),
+        ..registers(2, &config, ballot(7, 3))
+    });
+    assert!(
+        !matches!(decide(&view), Decision::Order(Order::StepDown { .. })),
+        "the leader that works stays"
+    );
+    // Node 4 reports again: {2, 4} is a quorum of the target, and the
+    // leader's {1, 2} a quorum of its own configuration.
+    view.observe_node(follower(4, &target));
+    assert_eq!(
+        decide(&view),
+        Decision::Order(Order::StepDown {
+            leader: NodeId(1),
+            ballot: LEADS,
+            above: Some(ballot(7, 3)),
+        }),
+        "the campaign above the registration can win"
+    );
+}
+
+#[test]
 fn rule_2_passes_a_registration_of_the_leaders_own_move() {
     let config = majority(&[1, 2, 3]);
     let mut view = view_of(&config, &[], &[1, 2, 3]);
