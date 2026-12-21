@@ -5,8 +5,8 @@
 # A path that needs several rare faults in one seed shows up once in
 # thousands of seeds: the 20 to 150 seeds of each campaign in the
 # `journal-sim` job of rust.yml see it only by luck. The runner draws new
-# seeds each night. One job runs each level, four runs at a time on the four
-# cores of the runner. A job fails on a red or stalled seed: its log line
+# seeds each night. One job runs each level; the run spreads its seeds over
+# the four cores of the runner (`Campaign::run`). A job fails on a red or stalled seed: its log line
 # names the level and the seed, to replay with `Campaign::replay`. The last
 # job fails on an entry of the must-reach list
 # (`crates/sim/journal-sim/src/must_reach.rs`) that no seed of any level
@@ -14,7 +14,7 @@
 # itself.
 #
 # A seed takes about 0.6 to 2 seconds on one core (reboot is the slowest:
-# 100 seeds in 199 s), so 4 runs of 300 seeds take at most about 10
+# 100 seeds in 199 s), so 1200 seeds on four cores take at most about 10
 # minutes of runs, with the build, inside the 30 minutes of a job.
 name: journal-sim nightly
 
@@ -24,8 +24,8 @@ on:
   workflow_dispatch:
     inputs:
       seeds:
-        description: Seeds of each of the four runs of a level
-        default: '300'
+        description: Seeds of each level
+        default: '1200'
 
 permissions:
   contents: read
@@ -52,14 +52,11 @@ jobs:
       - name: Run the level
         env:
           LEVEL: ${{ matrix.level }}
-          SEEDS: ${{ inputs.seeds || '300' }}
+          SEEDS: ${{ inputs.seeds || '1200' }}
         run: |
           mkdir -p target/nightly
           status=0
-          printf '%s\n' 1 2 3 4 |
-            xargs -P 4 -I{} sh -c \
-              'target/campaigns/nightly run "$LEVEL" "$SEEDS" "target/nightly/$LEVEL-{}.hits" > "target/nightly/$LEVEL-{}.log" 2>&1' \
-            || status=1
+          target/campaigns/nightly run "$LEVEL" "$SEEDS" "target/nightly/$LEVEL.hits" > "target/nightly/$LEVEL.log" 2>&1 || status=1
           # The determinism canary: a share of seeds runs twice and must
           # draw the same both times.
           target/campaigns/nightly canary "$LEVEL" 20 > target/nightly/$LEVEL-canary.log 2>&1 || status=1
@@ -99,12 +96,10 @@ jobs:
         run: |
           status=0
           for level in calm reboot messages cuts longdown wipe tornwrite rot top; do
-            for run in 1 2 3 4; do
-              if [ ! -f "target/nightly/$level-$run.hits" ]; then
-                echo "MISSING hits of $level run $run: the run did not finish"
-                status=1
-              fi
-            done
+            if [ ! -f "target/nightly/$level.hits" ]; then
+              echo "MISSING hits of $level: the run did not finish"
+              status=1
+            fi
           done
           target/campaigns/nightly judge target/nightly/*.hits || status=1
           exit "$status"

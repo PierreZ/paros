@@ -75,16 +75,69 @@ impl Campaign {
 
     /// Runs every seed and returns what the judges said.
     ///
+    /// The seeds run on one thread for each core, each thread with a
+    /// simulation of its own and its share of the seeds: moonpool keeps the
+    /// state of a simulation in its thread. The report holds every seed of
+    /// every thread.
+    ///
     /// # Panics
     ///
     /// When moonpool refuses the configuration of the simulation: a bug of
     /// this crate.
     #[must_use]
     pub fn run(self) -> Report {
+        let tally = Tally::default();
+        let parts = match self.replay {
+            Some(_) => 1,
+            None => std::thread::available_parallelism()
+                .map_or(1, std::num::NonZero::get)
+                .clamp(1, self.seeds.max(1)),
+        };
+        let shares: Vec<usize> = (0..parts)
+            .map(|part| self.seeds / parts + usize::from(part < self.seeds % parts))
+            .collect();
+        let runs: Vec<Part> = std::thread::scope(|scope| {
+            let handles: Vec<_> = shares
+                .iter()
+                .map(|&seeds| {
+                    let tally = tally.clone();
+                    let campaign = &self;
+                    scope.spawn(move || campaign.run_part(seeds, tally))
+                })
+                .collect();
+            handles
+                .into_iter()
+                .map(|handle| {
+                    handle
+                        .join()
+                        .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+                })
+                .collect()
+        });
+        let mut report = Report {
+            system: self.system.name(),
+            level: self.level,
+            seeds: 0,
+            red: Vec::new(),
+            stalled: Vec::new(),
+            answers: BTreeMap::new(),
+            reached: BTreeSet::new(),
+        };
+        for part in runs {
+            report.seeds += part.seeds;
+            report.red.extend(part.red);
+            report.stalled.extend(part.stalled);
+            report.reached.extend(part.reached);
+        }
+        report.answers = tally.counts();
+        report
+    }
+
+    /// Runs `seeds` seeds in one simulation (the replayed seed alone when
+    /// [`Campaign::replay`] names one), counting the answers in `tally`.
+    fn run_part(&self, seeds: usize, tally: Tally) -> Part {
         let system = Arc::clone(&self.system);
         let level = self.level;
-        let tally = Tally::default();
-        let answers = tally.clone();
         let builder = self.system.processes(SimulationBuilder::new());
         let builder = level
             .apply(self.system.as_ref(), builder)
@@ -105,7 +158,7 @@ impl Campaign {
         };
         let builder = match self.replay {
             Some(seed) => builder.set_debug_seeds(vec![seed]).set_iterations(1),
-            None => builder.set_iterations(self.seeds),
+            None => builder.set_iterations(seeds),
         };
         let report = builder.run().expect("the simulation is configured");
         let red = report
@@ -120,16 +173,21 @@ impl Campaign {
                     .unwrap_or_else(|| "no cause reported".into()),
             })
             .collect();
-        Report {
-            system: self.system.name(),
-            level,
+        Part {
             seeds: report.iterations,
             red,
             stalled: report.seeds_stalled.clone(),
-            answers: answers.counts(),
             reached: reached(&report),
         }
     }
+}
+
+/// What the seeds of one thread of a campaign found.
+struct Part {
+    seeds: usize,
+    red: Vec<RedSeed>,
+    stalled: Vec<u64>,
+    reached: BTreeSet<String>,
 }
 
 /// The marks that `report` reached: each mark of the must-reach list that
