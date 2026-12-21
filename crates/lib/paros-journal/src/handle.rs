@@ -488,8 +488,8 @@ impl<N: Network, C: Clock> Handle<N, C> {
 
     /// Lets every record below `up_to` go, under the writer `leader`, but
     /// none at or above `seen`: the `next_seq` of the latest view the caller
-    /// saw (an answer to a write, a read or an earlier call). The network
-    /// may deliver the call two times, and the journal clamps each copy to
+    /// saw (an answer to a write, a read or an earlier call). A handle
+    /// that hears no answer sends the call again, and the journal clamps each copy to
     /// `seen`, so a copy that comes after more writes trims none of them.
     /// A `seen` past the true end gives that up: a copy may then trim up to
     /// it.

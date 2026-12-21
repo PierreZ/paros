@@ -107,7 +107,7 @@ paros for a change of members, a disk fault or a compaction is paper-silent.
   the copy names (`paros-journal/src/task/batcher.rs`). This is frankenpaxos's question to every
   leader, asked with the copy itself. The handle numbers the copies of a request from 1
   (`Packet::Submit`), so the batcher tells a copy that the handle sent again (a higher number)
-  from a copy that the network repeated or brought late, whatever the delays of the network. A
+  from an older copy that the network brought late, whatever the delays of the network. A
   handle with no batcher sends its resend to every node itself, as a frankenpaxos client sends
   to every leader on a timeout (`paros-journal/src/handle.rs`). Why: a hint costs no round trip, a down leader gives no hint,
   and one copy to every node reaches the leader whatever number of nodes are down. A batch can then

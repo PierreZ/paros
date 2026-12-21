@@ -22,8 +22,9 @@
 //! so the batcher keeps where each request is, and the highest number of a copy of it that it
 //! took (a handle numbers the copies of a request from 1). A copy of a
 //! request that it holds goes nothing further, and so does a copy whose
-//! number is not above the highest: it is a copy that came twice, or that
-//! the network brought late. A copy with a higher number is a copy that the handle sent again
+//! number is not above the highest: an older copy that the network
+//! brought late (an equal number does not come; the check is defence in
+//! depth). A copy with a higher number is a copy that the handle sent again
 //! because it heard no reply, however late the network brought the copy
 //! before it. A refusal counts only
 //! for the requests that the batcher sent to the refusing node and still
@@ -133,7 +134,7 @@ enum Place {
 enum Route {
     /// Into the lane: the batcher holds no copy of the request.
     Lane,
-    /// Nowhere: the copy came twice, or the network brought it late.
+    /// Nowhere: an older copy that the network brought late.
     Drop,
     /// To every node: the handle sent it again.
     Ask,
@@ -207,7 +208,7 @@ impl<'a> Lane<'a> {
     /// Where copy `copy` of a request that a handle submitted goes. A copy
     /// of a request that the batcher holds goes nowhere (it goes out at the
     /// next beat), and so does a copy whose number is not above the highest
-    /// that the batcher took: it came twice, or the network brought it late.
+    /// that the batcher took: the network brought it late.
     /// A higher number means that the handle heard no reply: the node that
     /// the batcher believes leads may be down or slow, so the copy asks
     /// every node.
@@ -480,7 +481,7 @@ mod tests {
             hint: Some(NodeId(2)),
             requests: vec![request(1)],
         };
-        // The network brings the refusal two times.
+        // The refusal comes two times.
         now(lane.take(&network, refusal.clone(), BEAT));
         now(lane.take(&network, refusal.clone(), BEAT));
         now(lane.beat(&network, BEAT * 2));

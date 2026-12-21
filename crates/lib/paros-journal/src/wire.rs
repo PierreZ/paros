@@ -113,7 +113,7 @@ pub enum Packet {
         request: Request,
         /// The number of this copy of the request at its handle, from 1:
         /// the batcher tells a copy that the handle sent again from one
-        /// that came twice or that the network brought late.
+        /// that the network brought late.
         copy: u32,
     },
     /// A batch of requests to the node believed to lead, from a batcher or

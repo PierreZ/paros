@@ -41,9 +41,10 @@ later, or never, and only the program knows if a second copy is safe. The handle
 `CallError::Unexpected` is an answer that does not fit the call. A correct journal never sends
 one.
 
-## A packet that comes two times
+## A call that comes two times
 
-The network may deliver one packet two times. A node takes only the first copy of a call (by
+The network delivers a packet at most once, like a TCP connection, and a handle never sends a
+call again under the same id. As defence in depth, a node takes only the first copy of a call (by
 the address of the sender and the id of the call), and remembers it for `Tunables::pending_ticks`
 beats (200 beats, 10 s by default). A restart forgets it. A copy that comes later still changes
 no record: a write names its position, a set leader is a compare-and-set, and a truncate never

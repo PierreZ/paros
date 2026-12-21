@@ -63,8 +63,9 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23 and L28 ar
   second value chosen: a later leader meets the majority that chose, and its higher vote. The
   judge reads only what the acceptor writes and sends; it does not ask the node why it wrote.
 - **L25. A node takes each operator call once only while it remembers it** (#1731 (a repeated
-  Truncate trims an acknowledged block)). A handle sends a call again, so a node takes only
-  the first copy of an operator call (by sender and call id) and drops the others. The
+  Truncate trims an acknowledged block)). The network delivers a packet at most once and a
+  handle never reuses a call id; as defence in depth, a node takes only the first copy of an
+  operator call (by sender and call id) and drops the others. The
   `PreRead`s and `Read`s of a handle's reader are not deduplicated: a repeated one asks again,
   and a served read whose page was already answered finds no page to answer. It
   remembers a call for `pending_ticks`, as long as it keeps a call that waits, and a restart
@@ -176,7 +177,7 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23 and L28 ar
     force, or a leader bound to a later configuration in the controller's view, also for a
     booking of an earlier run at the same address. A refusal
     leaves it declared until then: it tells the state of one node, and a copy of the
-    call that the handle sent again (L25) or that an earlier hop left at another node can still
+    call (L25) or one that an earlier hop left at another node can still
     start the move. A `Replication` or `Unchanged` refusal is the exception, and it ends the
     booking: every node that passes the `Stale` fence gives the same answer. A caller books no
     target that no node starts a move onto: one with no member, fewer than three nodes, or the
