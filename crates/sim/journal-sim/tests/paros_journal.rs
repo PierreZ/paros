@@ -145,9 +145,9 @@ fn the_journal_is_green_across_reboots() {
 }
 
 /// Slow, lost and delayed messages, failed connects, flipped bits, and the
-/// workload sends a call again. The repeated and reordered packets of the
-/// fault points of paros-journal-moonpool fire at every level, this one
-/// included: moonpool-sim turns `buggify!` on for each iteration.
+/// workload sends a call again. The repeated and reordered datagrams of
+/// moonpool-rpc, which carry the packets of paros-journal-moonpool, fire at
+/// every level, this one included.
 ///
 /// Every input class is drawn, the edges and the inputs that a careful
 /// client never sends among them, and the journal gives each refusal that
