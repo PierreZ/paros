@@ -642,18 +642,17 @@ impl<N: Network, C: Clock> Handle<N, C> {
     ///
     /// # Errors
     ///
-    /// [`CallError::RetireWaits`] with the reason, or
-    /// [`CallError::Unknown`] when no answer came in time: the node may have
-    /// retired.
-    ///
-    /// # Panics
-    ///
-    /// When `node` is not a node of the pool of the journal.
+    /// [`CallError::RetireWaits`] with the reason,
+    /// [`CallError::ChangeRefused`] with [`ChangeRefusal::UnknownMember`]
+    /// when `node` is not a node of the pool of the journal (the call does
+    /// not leave), or [`CallError::Unknown`] when no answer came in time:
+    /// the node may have retired.
     pub async fn retire(&self, node: NodeId) -> Result<(), CallError> {
         let inner = &self.inner;
-        if moonpool_buggify::shard::is_active()
-            && let Some(address) = inner.config.nodes.get(&node)
-        {
+        let Some(address) = inner.config.nodes.get(&node) else {
+            return Err(CallError::ChangeRefused(ChangeRefusal::UnknownMember));
+        };
+        if moonpool_buggify::shard::is_active() {
             // A spare that the caller asks to retire is no slack from the
             // call on. The pool drops it before the first await of the
             // call: a fault may not spend the slack of a spare that the
@@ -661,7 +660,7 @@ impl<N: Network, C: Clock> Handle<N, C> {
             // in the pool ([`shard::asked_to_retire`]).
             shard::asked_to_retire(&inner.config, &inner.network.host(address));
         }
-        match inner.ask_at(node, ClientCall::Retire).await? {
+        match inner.ask_address(address, ClientCall::Retire).await? {
             ClientAnswer::Retired => Ok(()),
             ClientAnswer::RetireWaits(wait) => Err(CallError::RetireWaits(wait)),
             answer => Err(CallError::Unexpected(answer)),
@@ -1331,17 +1330,6 @@ impl<N: Network, C: Clock> Inner<N, C> {
         if now.saturating_sub(reader.1) >= tick {
             reader.1 = now;
         }
-    }
-
-    /// Sends `call` to `node` alone, and waits for its answer until the
-    /// call timeout.
-    async fn ask_at(&self, node: NodeId, call: ClientCall) -> Result<ClientAnswer, CallError> {
-        let address = self
-            .config
-            .nodes
-            .get(&node)
-            .unwrap_or_else(|| panic!("node {node:?} is not a node of the journal"));
-        self.ask_address(address, call).await
     }
 
     /// Sends `call` to the task at `address` alone, and waits for its
@@ -2271,6 +2259,19 @@ mod tests {
         ));
         let sent = trail(&handle);
         close(&handle);
+        assert_eq!(sent.len(), 0);
+    }
+
+    #[test]
+    fn a_retirement_outside_the_pool_is_refused_before_it_leaves() {
+        let handle = path(0, Box::new(|_, _| None));
+        let answer = poll_once(handle.retire(NodeId(u64::MAX)));
+        let sent = trail(&handle);
+        close(&handle);
+        assert_eq!(
+            answer,
+            Poll::Ready(Err(CallError::ChangeRefused(ChangeRefusal::UnknownMember)))
+        );
         assert_eq!(sent.len(), 0);
     }
 

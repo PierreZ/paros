@@ -2264,6 +2264,12 @@ fn a_move_outside_the_pool_refused_for_another_reason_is_red() {
 }
 
 #[test]
+fn a_retirement_outside_the_pool_that_waits_is_red() {
+    let (h, at) = change_answered(Change::Retire(TaskId(9)), ChangeAnswer::Waits("checking"));
+    h.assert_red("inputs", at, "outside the pool is refused");
+}
+
+#[test]
 fn a_handover_outside_the_pool_that_starts_is_red() {
     let (h, at) = change_answered(
         Change::HandOver {
