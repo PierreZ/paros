@@ -159,7 +159,7 @@ writes during a handover. Both calls are refused with a `ChangeRefusal`; nothing
 |---|---|---|
 | `Stale` | both | The configuration in force is not bound to `since`, or the set that the controller sees in force is not of `generation`. Read `members()` again. |
 | `Unchanged` | move | The new configuration is the one in force. |
-| `UnknownMember` | both | The list names a member outside its pool, or is longer than the pool: the handle refuses it before it sends. A node refuses an empty list, and a configuration that the core cannot build. |
+| `UnknownMember` | both | The list names a member outside its pool, or is longer than the pool: the handle refuses it before it sends (as it refuses `retire` of a node outside the pool). A node refuses an empty list, and a configuration that the core cannot build. |
 | `Moving` | move | The last move is not done. One move runs at a time. |
 | `Retired` | move | The matchmakers hold a node of the new configuration retired. |
 | `Unproven` | handover | The controller has no fresh feedback that shows the set in force (it just started). Ask again after a beat. |
@@ -182,6 +182,7 @@ matchmaker that agrees refuses every later configuration that names the node.
 | `RetireWaits(Leader)` | The node leads. |
 | `RetireWaits(NoFloor)` | The node heard no floor at which it may retire yet. |
 | `RetireWaits(Checking)` | The node asked the matchmakers. Once every matchmaker of the set in force agreed, the node retires by itself at its next beat, with no further call. A matchmaker that is down delays the retirement until a handover replaces it (item M2 of `paros-controller`, or an operator). |
+| `ChangeRefused(UnknownMember)` | `node` is not a node of the pool. The handle refuses the call before it leaves. |
 | `Unknown` | The node may have retired. A retired node runs no more, so it answers nothing, and each later call is `Unknown` too. This is the usual end after `Checking`. |
 
 The journal controller (`task::run_controller`) sends the same changes, and two calls that the

@@ -441,6 +441,7 @@ pub const CLASSES: &[&str] = &[
     "retire: a member",
     "retire: a node outside the configuration",
     "retire: a node that retired",
+    "retire: outside the pool",
     "handover: generation read",
     "handover: generation stale",
     "handover: generation never read",
@@ -466,10 +467,7 @@ pub const CLASSES: &[&str] = &[
 ///   retired or whose store is lost: the journal never books such an id
 ///   again; a matchmaker that holds it retired refuses the move, but a
 ///   deposed leader can still take it (`Handle::retire`).
-/// - A retirement of a node outside the pool: `Handle::retire` panics, a
-///   programmer error.
 pub const OUTSIDE_THE_CONTRACT: &[&str] = &[
     "set leader: new led before",
     "move: names a retired or lost node",
-    "retire: outside the pool",
 ];

@@ -36,7 +36,8 @@
 //! a stale or forged tag or generation, the set in force, an empty set, a
 //! node outside the pool, a repeated id, a second change at once, the
 //! retirement of a member or of a node that retired (both refused, or
-//! unanswered), and the retirement of a spare while no member is lost and
+//! unanswered), the retirement of a node outside the pool (refused before
+//! it leaves), and the retirement of a spare while no member is lost and
 //! another spare stays. Every change runs
 //! while the faults run, and the clients keep writing across it: the chain
 //! must stay unbroken across every change.
@@ -1152,6 +1153,9 @@ enum ChangeEdge {
     RetireMember,
     /// A retirement of a node that retired.
     RetireAgain,
+    /// A retirement of a node outside the pool: the handle refuses it
+    /// "unknown member" before it leaves.
+    RetireOutside,
     /// A retirement of a spare (a node outside the configuration in force,
     /// one that left or one that never served): an operator takes its
     /// machine out of the journal. A node that left is a spare again
@@ -1192,6 +1196,7 @@ impl ChangeEdges {
         all.extend([
             ChangeEdge::RetireMember,
             ChangeEdge::RetireAgain,
+            ChangeEdge::RetireOutside,
             ChangeEdge::RetireSpare,
         ]);
         if hand_over {
@@ -1480,6 +1485,9 @@ impl Operator<'_> {
                 }
                 let node = retired[random.random_range(0..retired.len())];
                 self.send(Change::Retire(node)).await;
+            }
+            ChangeEdge::RetireOutside => {
+                self.send(Change::Retire(outside(read.pool))).await;
             }
             ChangeEdge::RetireSpare => {
                 // The node waits for the matchmakers' check, then retires;
