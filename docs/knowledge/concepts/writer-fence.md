@@ -102,8 +102,9 @@ sequenceDiagram
 - A claim needs one slot. A writer that keeps losing the compare-and-set is an election problem,
   outside the journal.
 - A writer that reinstates a uuid it led with before wins again. Only its own in-flight writes
-  under that uuid are at stake, and the sim proves the guarantees hold through it
-  (`reinstate_pct`).
+  under that uuid are at stake. The reference fold of consensus-sim reinstates a uuid
+  (`set_leader_is_a_compare_and_set`). In journal-sim the edge `OddSetLeader` names a uuid that led
+  before, and the judges `fence`, `fresh reads` and `inputs` count each lead of a uuid.
 
 ## 8. Costs
 

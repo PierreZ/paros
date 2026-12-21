@@ -3,10 +3,12 @@
 //! A `SetLeader { new, old }` replaced `old` once the stream proves that
 //! it applied: its answer is `Leader`, or a view names `new` as the leader
 //! ([`Leaders`]). With message faults many `SetLeader` calls are answered
-//! `Unknown`, and the view is then the only proof. From that event on, a
-//! `Write` or a `Truncate` under `old` that was sent after it is never
-//! accepted (`Written`, `Trimmed`). A call sent before that event may
-//! still land under `old`: it may have been applied first.
+//! `Unknown`, and the view is then the only proof. A uuid that led before
+//! may lead again, so `old` is replaced for good once the stream proves
+//! that as many of its leads ended as calls named it as `new`. From that
+//! event on, a `Write` or a `Truncate` under `old` that was sent after it
+//! is never accepted (`Written`, `Trimmed`). A call sent before that event
+//! may still land under `old`: it may have been applied first.
 //!
 //! The judge also turns red on a write or a truncate accepted under a
 //! leader that nobody made the leader: no `SetLeader` that may have
@@ -87,8 +89,8 @@ impl Fence {
                         ),
                     ));
                 }
-                let deposed = self.leaders.deposed(*leader);
-                deposed.filter(|by| sent > *by).map(|by| {
+                let replaced = self.leaders.replaced(*leader);
+                replaced.filter(|by| sent > *by).map(|by| {
                     red(
                         at,
                         format!(
