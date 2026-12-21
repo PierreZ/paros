@@ -158,3 +158,28 @@ fn assert_valid_refuses_matchmakers_outside_their_pool() {
     config.matchmaker_pool = vec![MatchmakerId(1), MatchmakerId(2)];
     config.assert_valid();
 }
+
+/// The bootstrap configuration carries the endpoints of `Config`, and a
+/// `Config` whose endpoints do not name exactly its peers is invalid.
+#[test]
+fn the_bootstrap_configuration_carries_the_endpoints() {
+    use std::collections::BTreeMap;
+
+    use crate::membership::Endpoint;
+
+    let mut config =
+        Config::new(NodeId(1), JournalId::UNSET).with_peers([NodeId(1), NodeId(2), NodeId(3)]);
+    assert_eq!(config.bootstrap().endpoints().count(), 0);
+    config.endpoints = (1..=3)
+        .map(|n| (NodeId(n), Endpoint::from("host")))
+        .collect();
+    config.assert_valid();
+    assert_eq!(
+        config.bootstrap().endpoint(NodeId(2)),
+        Some(&Endpoint::from("host"))
+    );
+    assert_eq!(config.recorded().endpoints, config.endpoints);
+    config.endpoints = BTreeMap::from([(NodeId(1), Endpoint::from("host"))]);
+    let invalid = std::panic::catch_unwind(|| config.assert_valid());
+    assert!(invalid.is_err(), "endpoints of only some peers are invalid");
+}

@@ -29,6 +29,11 @@ configuration does a node that rebooted campaign with?
 - A node's belief (`acceptors`, `last_member_ballot`) is volatile, but the last configuration it
   heard or was ordered is durable (`WriteOp::StoredConfig`); a node that stores none starts from
   the bootstrap configuration.
+- A configuration may name the **endpoint** of each member (`AcceptorConfig::endpoint`): opaque
+  bytes that the deployment above the core reads as an address. The matchmakers store them with
+  the configuration, so a node that learns a configuration learns how to reach its members, and a
+  machine that joins under a new id needs no fixed pool (#1869 (pool refills)). The core never
+  decides on an endpoint; two configurations that differ only in an endpoint differ.
 
 ## 3. Roles and state
 

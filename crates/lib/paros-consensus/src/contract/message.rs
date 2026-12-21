@@ -703,6 +703,43 @@ impl Message {
         }
     }
 
+    /// The acceptor configuration that this message carries, if any: the
+    /// `C_b` of a `Prepare`, the configuration of a delegated `Accept` and
+    /// of a `Heartbeat` on a matchmaker deployment, and the basis of a
+    /// `ReadRefused`. A driver reads the endpoints of its members here
+    /// ([`AcceptorConfig::endpoints`]) to learn where they are, and admits
+    /// them to the pool before it steps the message (#1869 (pool refills)).
+    ///
+    /// ```
+    /// use paros_consensus::membership::ReaderId;
+    /// use paros_consensus::Message;
+    ///
+    /// let message = Message::PreRead { reply_to: ReaderId(1), ctx: 7 };
+    /// assert_eq!(message.config(), None);
+    /// ```
+    #[must_use]
+    pub fn config(&self) -> Option<&AcceptorConfig> {
+        match self {
+            Message::Prepare { config, .. }
+            | Message::Accept { config, .. }
+            | Message::Heartbeat { config, .. } => config.as_ref(),
+            Message::ReadRefused { config, .. } => Some(config),
+            Message::Promise { .. }
+            | Message::Accepted { .. }
+            | Message::Nack { .. }
+            | Message::Commit { .. }
+            | Message::Recover { .. }
+            | Message::CatchUpRequest { .. }
+            | Message::CatchUpResponse { .. }
+            | Message::TrimmedTo { .. }
+            | Message::PreRead { .. }
+            | Message::PreReadAck { .. }
+            | Message::Read { .. }
+            | Message::HeartbeatAck { .. }
+            | Message::ChosenWatermark { .. } => None,
+        }
+    }
+
     /// The name of the variant, for a trace, a log line or a metric label:
     /// `"Prepare"`, `"Accept"`, `"Commit"`, and so on. One name for each
     /// variant, and the name never changes with the fields.

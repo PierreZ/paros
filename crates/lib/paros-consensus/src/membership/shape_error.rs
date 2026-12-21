@@ -34,6 +34,8 @@ pub enum ShapeError {
     /// The quorum system does not survive `f` failures: a grid needs
     /// `rows, cols >= f + 1` (§3.2), a majority `2f + 1` members.
     FailuresNotTolerated,
+    /// A configuration names endpoints, but not exactly one for each member.
+    EndpointsNotOnePerMember,
 }
 
 impl ShapeError {
@@ -49,6 +51,9 @@ impl ShapeError {
                 "a proxy or replica tier has zero or f + 1 members or more"
             }
             Self::FailuresNotTolerated => "an acceptor configuration survives its f failures",
+            Self::EndpointsNotOnePerMember => {
+                "a configuration names one endpoint for each member, or none"
+            }
         }
     }
 }
@@ -75,6 +80,7 @@ mod tests {
             ShapeError::RoleCountOfOne,
             ShapeError::RoleCountBelowFailures,
             ShapeError::FailuresNotTolerated,
+            ShapeError::EndpointsNotOnePerMember,
         ];
         for (i, a) in all.iter().enumerate() {
             assert_eq!(a.to_string(), a.rule());
