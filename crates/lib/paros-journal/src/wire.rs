@@ -296,6 +296,11 @@ pub struct Members {
     pub moving: bool,
     /// The matchmaker set that the leader believes in force.
     pub matchmakers: MatchmakerSet,
+    /// The address of each node of the pool that the leader knows, so that
+    /// a caller can name a node that joined after its `JournalConfig` in a
+    /// move.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub addresses: BTreeMap<NodeId, Address>,
 }
 
 /// Why a node refused a reconfiguration, or a journal controller a handover
@@ -378,7 +383,7 @@ pub enum ClientAnswer {
     /// it asks for: nothing happened. Read again at another node.
     NotServed,
     /// The configuration in force.
-    Members(Members),
+    Members(Box<Members>),
     /// The reconfiguration started at this ballot. It is done when the
     /// leader reports the new configuration bound to this ballot or a later
     /// one, and no move.

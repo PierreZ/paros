@@ -395,7 +395,7 @@ mod tests {
             },
             Packet::Answer {
                 id: 13,
-                answer: ClientAnswer::Members(paros_journal::wire::Members {
+                answer: ClientAnswer::Members(Box::new(paros_journal::wire::Members {
                     since: paros_consensus::Ballot::zero(),
                     members: vec![NodeId(1), NodeId(2), NodeId(3)],
                     pool: vec![NodeId(1), NodeId(2), NodeId(3), NodeId(4)],
@@ -404,7 +404,8 @@ mod tests {
                         MatchmakerGeneration(1),
                         vec![MatchmakerId(1), MatchmakerId(2), MatchmakerId(3)],
                     ),
-                }),
+                    addresses: [(NodeId(4), Address("10.0.0.4:4500/node".into()))].into(),
+                })),
             },
             Packet::Answer {
                 id: 14,

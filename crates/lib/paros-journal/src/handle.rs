@@ -531,6 +531,9 @@ impl<N: Network, C: Clock> Handle<N, C> {
     pub async fn members(&self) -> Result<Members, CallError> {
         match self.ask(ClientCall::Members).await? {
             ClientAnswer::Members(members) => {
+                for (node, at) in &members.addresses {
+                    self.admit(*node, at.clone());
+                }
                 if moonpool_buggify::shard::is_active() {
                     // The leader believes this set in force, so it was
                     // chosen, and its owner declared the pool for it
@@ -555,7 +558,7 @@ impl<N: Network, C: Clock> Handle<N, C> {
                         .read_members(members.since, &members.members);
                     shard::Bookings::end_below(&inner.config, &inner.me, members.since);
                 }
-                Ok(members)
+                Ok(*members)
             }
             answer => Err(CallError::Unexpected(answer)),
         }

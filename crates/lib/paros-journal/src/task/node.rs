@@ -132,9 +132,29 @@ struct Node<'a, S, N> {
     passes: u8,
     /// The node was out of its configuration at its last scrub.
     spare: bool,
-    /// The tick of the last ask for feedback, or of the last announcement
-    /// ([`Node::announce`]).
-    asked_at: u64,
+    /// For each controller, by its address, the tick of its last ask for
+    /// feedback, or of the last announcement to it ([`Node::announce`]).
+    asked: BTreeMap<Address, u64>,
+}
+
+/// The controllers, of `controllers`, that a node announces itself to at
+/// tick `now`: each that did not ask it for feedback, and that it did not
+/// announce itself to, for `every` ticks (`asked`).
+fn announce_to<'a>(
+    controllers: impl IntoIterator<Item = &'a Address>,
+    asked: &BTreeMap<Address, u64>,
+    now: u64,
+    every: u64,
+) -> Vec<Address> {
+    controllers
+        .into_iter()
+        .filter(|address| {
+            asked
+                .get(*address)
+                .is_none_or(|asked| now.saturating_sub(*asked) >= every)
+        })
+        .cloned()
+        .collect()
 }
 
 /// What the loop does after an input.
@@ -247,7 +267,7 @@ where
         retiring: BTreeSet::new(),
         passes: 1,
         spare,
-        asked_at: 0,
+        asked: BTreeMap::new(),
     };
     // The configurations that the node stores name the nodes that joined
     // after the journal started: the pool of the core admits them again at
@@ -380,7 +400,7 @@ where
         match packet {
             Packet::Peer { message, .. } => {
                 if let Some(config) = message.config() {
-                    self.learn_addresses(&config.clone());
+                    self.learn_addresses(config);
                 }
                 self.core.step(message);
             }
@@ -401,7 +421,7 @@ where
             }
             Packet::Propose { reply_to, requests } => self.propose(reply_to, requests).await,
             Packet::AskFeedback { reply_to, ask } => {
-                self.asked_at = self.core.ticks();
+                self.asked.insert(reply_to.clone(), self.core.ticks());
                 // The declaration follows the feedback it answers with.
                 self.declare();
                 let feedback = Packet::Feedback {
@@ -715,7 +735,7 @@ where
     /// [`crate::Handle::retire`] declares it before; the controller's rule
     /// 6 sends its call straight to the node.
     fn declare_retiring(&self) {
-        if let Some(address) = self.config.nodes.get(&self.id) {
+        if let Some(address) = self.book.get(self.id) {
             shard::retiring(self.config, &self.network.host(address));
         }
     }
@@ -765,12 +785,19 @@ where
             .matchmaker_set()
             .expect("every journal has matchmakers")
             .clone();
+        let addresses = self
+            .core
+            .pool()
+            .iter()
+            .filter_map(|node| self.book.get(*node).map(|at| (*node, at.clone())))
+            .collect();
         Ok(Members {
             since: self.core.acceptors_since(),
             members: self.core.acceptors().members().to_vec(),
             pool: self.core.pool().to_vec(),
             moving,
             matchmakers,
+            addresses,
         })
     }
 
@@ -899,22 +926,29 @@ where
         self.declare();
     }
 
-    /// Tells each controller where this node is, when no controller asked
-    /// it for feedback for
-    /// [`Tunables::announce_ticks`](crate::config::Tunables::announce_ticks) ticks: a node that joined the
-    /// journal after the `JournalConfig` of a controller is not one that it
-    /// asks (#1869 (pool refills)). A controller that a node knows asks it
-    /// at each beat, so a node of the first `JournalConfig` announces only
-    /// while every controller is down.
+    /// Tells each controller that did not ask this node for feedback for
+    /// [`Tunables::announce_ticks`](crate::config::Tunables::announce_ticks)
+    /// ticks where this node is: a node that joined the journal after the
+    /// `JournalConfig` of a controller is not one that it asks (#1869 (pool
+    /// refills)). A controller that knows a node asks it at each beat, so a
+    /// node announces itself to a controller only while that controller is
+    /// down or does not know it.
     async fn announce(&mut self) {
         let now = self.core.ticks();
-        if now.saturating_sub(self.asked_at) < self.config.tunables.announce_ticks() {
+        let due = announce_to(
+            self.config.controllers.values(),
+            &self.asked,
+            now,
+            self.config.tunables.announce_ticks(),
+        );
+        if due.is_empty() {
             return;
         }
-        self.asked_at = now;
-        let Some(at) = self.book.get(self.id).cloned() else {
-            return;
-        };
+        let at = self
+            .book
+            .get(self.id)
+            .cloned()
+            .expect("a node knows its own address: run_node refuses an id outside the journal");
         probe!(
             reachable,
             "paros-journal: a node announces itself to the controllers"
@@ -923,8 +957,9 @@ where
             ask: 0,
             feedback: Feedback::Announce { node: self.id, at },
         };
-        for address in self.config.controllers.values() {
-            let _ = self.network.send(address, packet.clone()).await;
+        for address in due {
+            self.asked.insert(address.clone(), now);
+            let _ = self.network.send(&address, packet.clone()).await;
         }
     }
 
@@ -959,9 +994,10 @@ where
         call: ClientCall,
     ) -> Result<Result<ClientAnswer, ClientCall>, TaskError> {
         let answer = match call {
-            ClientCall::Members => self
-                .members()
-                .map_or_else(|refused| refused, ClientAnswer::Members),
+            ClientCall::Members => self.members().map_or_else(
+                |refused| refused,
+                |members| ClientAnswer::Members(Box::new(members)),
+            ),
             ClientCall::Reconfigure {
                 since,
                 members,
@@ -1730,6 +1766,30 @@ mod tests {
     /// A node learns a node of no `JournalConfig` of its own from a
     /// configuration that names it with its address: it admits it to the
     /// pool of its core and answers it there (#1869 (pool refills)).
+    #[test]
+    fn a_node_announces_itself_to_each_controller_that_did_not_ask_it() {
+        let controllers = [Address::from("ctrl-0"), Address::from("ctrl-1")];
+        let mut asked = BTreeMap::new();
+        // No controller asked yet: both get the announcement.
+        assert_eq!(
+            announce_to(&controllers, &asked, 0, 4),
+            controllers.to_vec()
+        );
+        // Controller 0 asks at each beat; controller 1 restarted and does
+        // not know the node.
+        asked.insert(controllers[0].clone(), 9);
+        asked.insert(controllers[1].clone(), 6);
+        assert_eq!(
+            announce_to(&controllers, &asked, 9, 4),
+            Vec::<Address>::new()
+        );
+        assert_eq!(
+            announce_to(&controllers, &asked, 10, 4),
+            vec![controllers[1].clone()],
+            "the controller that did not ask gets it, the other does not"
+        );
+    }
+
     #[test]
     fn a_node_learns_a_new_node_from_a_configuration() {
         let config = journal(1);

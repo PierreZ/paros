@@ -322,7 +322,10 @@ pub struct JournalConfig {
     /// The id of the journal.
     pub journal: JournalId,
     /// The address of each node of the pool: the members of the first
-    /// configuration and the spares.
+    /// configuration and the spares. Every program of the journal spells
+    /// each address the same way: a configuration carries the address of
+    /// each member, and two spellings of one address make two different
+    /// configurations.
     pub nodes: BTreeMap<NodeId, Address>,
     /// The nodes of the first configuration, sorted. Every other node of
     /// [`JournalConfig::nodes`] is a spare.

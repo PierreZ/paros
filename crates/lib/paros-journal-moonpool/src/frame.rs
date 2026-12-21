@@ -132,8 +132,11 @@ pub fn body_bytes(config: &JournalConfig) -> usize {
     let tunables = &config.tunables;
     let limits = config.core_limits();
     let pool = config.nodes.len() + config.matchmakers.len();
-    // A configuration names at most the whole pool.
-    let configuration = CONFIG_FIXED + pool * VARINT;
+    // A configuration names at most the whole pool, and the endpoint of
+    // each node in it: a configuration never grows, so it names at most as
+    // many nodes as the journal starts with.
+    let configuration =
+        CONFIG_FIXED + pool * VARINT + config.nodes.len() * (VARINT + ADDRESS_BYTES);
     // One command is a batch: the fixed fields of each of its requests
     // and the length of each of its records (at most one write's worth
     // in the whole batch); its record bytes are counted once for the whole
@@ -220,13 +223,15 @@ mod tests {
 
     #[test]
     fn the_frame_of_a_default_journal_is_one_write_and_a_little_more() {
-        for (nodes, matchmakers) in [(3, 3), (100, 100)] {
+        // The fixed fields of a page of batches cost less than an eighth of
+        // a write. With 100 nodes, a page of registrations names the
+        // endpoint of each node in each configuration: less than a quarter
+        // of a write in all.
+        for (nodes, matchmakers, eighths) in [(3, 3, 9), (100, 100, 10)] {
             let config = journal(nodes, matchmakers);
             let frame = frame_bytes(&config) as usize;
             assert!(frame > config.tunables.write_bytes);
-            // The fixed fields of a page of batches cost less than an eighth
-            // of a write.
-            assert!(frame < config.tunables.write_bytes / 8 * 9, "{frame}");
+            assert!(frame < config.tunables.write_bytes / 8 * eighths, "{frame}");
         }
     }
 
@@ -482,13 +487,14 @@ mod tests {
             })),
             Packet::Answer {
                 id: u64::MAX,
-                answer: ClientAnswer::Members(Members {
+                answer: ClientAnswer::Members(Box::new(Members {
                     since: ballot(),
                     members: pool.clone(),
                     pool: pool.clone(),
                     moving: true,
                     matchmakers: set,
-                }),
+                    addresses: pool.iter().map(|node| (*node, longest_address())).collect(),
+                })),
             },
             Packet::Call {
                 reply_to: longest_address(),

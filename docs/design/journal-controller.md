@@ -98,8 +98,9 @@ they are; the controller only keeps the shape (the size, the quorum system and t
 
 **A new machine joins as a spare (Pierre, 2026-12-21, #1869 (pool refills): configurations carry
 addresses).** The program of a new machine runs a node under a new id, with the `JournalConfig`
-of the journal plus its own id and address. A node that no controller asked for feedback for two
-controller beats tells each controller where it is (`Feedback::Announce` of `paros-journal`), so
+of the journal plus its own id and address: every program spells each address of the
+`JournalConfig` the same way, since a configuration carries it. A node tells each controller that did not ask it for feedback
+for two controller beats where it is (`Feedback::Announce` of `paros-journal`), so
 the controller asks it from then on and offers it as a spare once it reports a whole store. A
 move names the address of each member (`ClientCall::Reconfigure::addresses`), and each
 configuration carries the address of each member as an endpoint (`AcceptorConfig::endpoints`):
