@@ -266,10 +266,12 @@ pub(super) async fn clear<P: LocalStorageProvider>(provider: &P, dir: &str) -> i
 /// # Errors
 ///
 /// - The merge found a damaged live entry that no load or scrub found
-///   before: an operating failure ([`failed`]). The load hands the entry
-///   to the core as a faulty entry, which the node repairs from its peers.
-///   A merge reports a known damaged entry at each call until the node
-///   writes it again, and that is no news.
+///   before: an operating failure ([`failed`]). The task stops and its
+///   process restarts. The load of a node hands the entry to the core as a
+///   faulty entry, which the node repairs from its peers; the load of a
+///   matchmaker refuses, as any damage loses its store. A merge reports a
+///   known damaged entry at each call until the node writes it again, and
+///   that is no news.
 /// - The merge failed after a write: the journal is poisoned.
 pub(super) async fn merge<P: LocalStorageProvider>(journal: &mut Journal<P>) -> io::Result<()> {
     if journal.pairs().len() <= MERGE_ABOVE && !journal.holds_stale_damage() {

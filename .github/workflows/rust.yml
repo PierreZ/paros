@@ -211,8 +211,9 @@ jobs:
   # minutes of the `test` job. Its inputs are those of `test` (every crate
   # the journal builds on, the consensus core included), so it runs when
   # `test` runs. A campaign runs its seeds on every core, and the campaigns
-  # split over two shards (`--partition count`): on one runner they took
-  # the whole 30 minutes.
+  # split over two shards (`--partition count`): their sum fills four cores
+  # for about 25 minutes. A runner so holds up to cores x cores
+  # simulations at once (about 260 MB for one campaign).
   journal-sim:
     needs: scope
     if: ${{ needs.scope.outputs.rust == 'true' }}

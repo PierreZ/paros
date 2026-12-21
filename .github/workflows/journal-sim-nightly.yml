@@ -6,8 +6,9 @@
 # thousands of seeds: the 20 to 150 seeds of each campaign in the
 # `journal-sim` job of rust.yml see it only by luck. The runner draws new
 # seeds each night. One job runs each level; the run spreads its seeds over
-# the four cores of the runner (`Campaign::run`). A job fails on a red or stalled seed: its log line
-# names the level and the seed, to replay with `Campaign::replay`. The last
+# the four cores of the runner (`Campaign::run`). A job fails on a red or
+# stalled seed: its log line names the level and the seed, to replay with
+# `Campaign::replay`. The last
 # job fails on an entry of the must-reach list
 # (`crates/sim/journal-sim/src/must_reach.rs`) that no seed of any level
 # reached. The night records only what failed; nothing starts a fix by
