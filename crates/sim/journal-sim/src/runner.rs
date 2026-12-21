@@ -33,6 +33,7 @@
 //! reports about itself in its feedback, which the judge of the quiet tail
 //! ([`crate::judge::settle`]) reads.
 
+use std::collections::BTreeMap;
 use std::net::IpAddr;
 use std::ops::RangeInclusive;
 use std::sync::Arc;
@@ -65,6 +66,18 @@ pub fn disk_failures(ctx: &SimContext, ip: &str) -> usize {
     ip_of(ip).map_or(0, |ip| ctx.faults().disk_failures(ip))
 }
 
+/// The processes whose disk is failed now ([`disk_failed`]). A failed
+/// disk parks the I/O that met it; the process meets the failure when
+/// that I/O passes its time limit, and crashes itself onto a replacement
+/// disk.
+#[must_use]
+pub fn failed_disks(ctx: &SimContext) -> Vec<String> {
+    disk_states(ctx)
+        .into_iter()
+        .filter_map(|(ip, failed)| failed.then_some(ip))
+        .collect()
+}
+
 /// Is the disk of the process at `ip` failed now: its last disk failure
 /// came after its last crash and its last wipe, from moonpool's fault
 /// history. A crash or a wipe reboots the process onto a replacement
@@ -72,20 +85,26 @@ pub fn disk_failures(ctx: &SimContext, ip: &str) -> usize {
 /// restart) keeps the failed disk, so the next boot finds it failed too.
 #[must_use]
 pub fn disk_failed(ctx: &SimContext, ip: &str) -> bool {
-    ctx.faults()
-        .records()
-        .iter()
-        .filter_map(|record| match &record.event {
-            SimFaultEvent::StorageDiskFailure { ip: at } if at == ip => Some(true),
-            SimFaultEvent::StorageCrash { ip: at } | SimFaultEvent::StorageWipe { ip: at }
-                if at == ip =>
-            {
-                Some(false)
+    disk_states(ctx).get(ip).copied().unwrap_or(false)
+}
+
+/// Whether the disk of each process that the fault history names is
+/// failed now: the last disk failure, crash or wipe of the process wins
+/// ([`disk_failed`]).
+fn disk_states(ctx: &SimContext) -> BTreeMap<String, bool> {
+    let mut states = BTreeMap::new();
+    for record in ctx.faults().records() {
+        match record.event {
+            SimFaultEvent::StorageDiskFailure { ip } => {
+                states.insert(ip, true);
             }
-            _ => None,
-        })
-        .next_back()
-        .unwrap_or(false)
+            SimFaultEvent::StorageCrash { ip } | SimFaultEvent::StorageWipe { ip } => {
+                states.insert(ip, false);
+            }
+            _ => {}
+        }
+    }
+    states
 }
 
 /// How many writes of the process at `ip` found its disk full so far

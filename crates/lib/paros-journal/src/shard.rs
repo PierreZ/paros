@@ -294,8 +294,15 @@ impl Pool {
         let free = offered
             .into_iter()
             .filter(|host| !members.contains(host) && !self.gone.contains(*host));
-        // A target that a leader declared holds its new members.
-        let moving: BTreeSet<&String> = self.next.iter().flatten().collect();
+        // A target that a leader declared holds its new members, but no
+        // gone host: a move can name a node that retired, and the leader
+        // refuses it (#1885 (a move that names a retired node)).
+        let moving: BTreeSet<&String> = self
+            .next
+            .iter()
+            .flatten()
+            .filter(|host| !self.gone.contains(*host))
+            .collect();
         let before: BTreeSet<&String> =
             members.iter().chain(&moving).copied().chain(free).collect();
         let mut after = before.clone();
@@ -1791,6 +1798,27 @@ mod tests {
         assert_eq!(
             ledger.pool_change(),
             Some((names(&["a", "b", "c"]), None, 3))
+        );
+    }
+
+    /// A move can name a node that retired; the leader declares its target
+    /// and then refuses it. The retired node adds no copy to the pool, in
+    /// either list.
+    #[test]
+    fn a_target_that_names_a_retired_node_adds_no_copy() {
+        let mut ledger = Ledger::default();
+        ledger.lead(&[names(&["a", "b", "c"])]);
+        ledger.offer(&Address::from("controller 1"), &names(&["d"]), &[]);
+        assert!(ledger.pool_change().is_some());
+        ledger.retiring("d");
+        assert_eq!(
+            ledger.pool_change(),
+            Some((names(&["a", "b", "c"]), None, 3))
+        );
+        ledger.lead(&[names(&["a", "b", "c"]), names(&["a", "b", "d"])]);
+        assert_eq!(
+            ledger.pool_change(),
+            Some((names(&["a", "b", "c"]), Some(names(&["a", "b"])), 3))
         );
     }
 
