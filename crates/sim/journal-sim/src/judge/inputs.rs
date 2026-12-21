@@ -18,9 +18,10 @@
 //!   whose `old` no `SetLeader` sent before it named as `new`, is refused.
 //! - A `SetLeader` with no `old`, sent after an answer showed a leader, is
 //!   refused: a journal never goes back to no leader.
-//! - A `SetLeader` whose `old` a `Leader` answer replaced before it was
-//!   sent is refused: the workload never names a uuid as `new` twice, so a
-//!   replaced leader never leads again.
+//! - A `SetLeader` sent after the stream proved that every lead of its
+//!   `old` ended ([`Leaders`]) is refused: a uuid leads again only through
+//!   a call that names it as `new`, and the judge counts every such call
+//!   sent before the answer.
 //! - A write with no block is refused, or truncated.
 //! - A write at position `u64::MAX` is refused: no journal reaches it.
 //! - No view names a `first_seq` above its `next_seq`.
@@ -64,7 +65,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::event::{Event, Stamped};
-use crate::judge::{Calls, Judge, Verdict, red};
+use crate::judge::{Calls, Judge, Leaders, Verdict, red};
 use crate::operation::{Answer, Change, ChangeAnswer, LeaderUuid, Operation, Writers};
 use crate::topology::TaskId;
 
@@ -85,9 +86,8 @@ pub struct Inputs {
     named: BTreeMap<LeaderUuid, u64>,
     /// The place of the first answer whose view showed a leader.
     led: Option<u64>,
-    /// Each leader uuid that a `Leader` answer replaced, with the place of
-    /// that answer.
-    replaced: BTreeMap<LeaderUuid, u64>,
+    /// What the stream proves about the leader uuids.
+    leaders: Leaders,
     /// The highest matchmaker generation that a `Members` answer named.
     generation: Option<u64>,
     /// Is the journal single, as the first configuration that the topology
@@ -105,6 +105,13 @@ pub struct Inputs {
 impl Inputs {
     fn judge(&mut self, event: &Stamped) -> Option<Verdict> {
         self.calls.observe(event);
+        // The event is judged before it teaches anything.
+        let verdict = self.judge_event(event);
+        self.leaders.observe(event, &self.calls);
+        verdict
+    }
+
+    fn judge_event(&mut self, event: &Stamped) -> Option<Verdict> {
         let at = event.seq;
         if let Event::Call {
             op: Operation::SetLeader { new, .. },
@@ -152,7 +159,7 @@ impl Inputs {
                         )
                     });
                 }
-                if let Some(rule) = self.set_leader_rule(&op, sent, answer, at) {
+                if let Some(rule) = self.set_leader_rule(&op, sent, answer) {
                     return Some(red(
                         at,
                         format!(
@@ -202,34 +209,26 @@ impl Inputs {
         }
     }
 
-    /// The rule that `answer` to the `SetLeader` `op`, sent at `sent` and
-    /// answered at `at`, breaks, if any. Notes the leader it replaced.
-    fn set_leader_rule(
-        &mut self,
-        op: &Operation,
-        sent: u64,
-        answer: &Answer,
-        at: u64,
-    ) -> Option<&'static str> {
+    /// The rule that `answer` to the `SetLeader` `op`, sent at `sent`,
+    /// breaks, if any.
+    fn set_leader_rule(&self, op: &Operation, sent: u64, answer: &Answer) -> Option<&'static str> {
         let Operation::SetLeader { new, old } = op else {
             return None;
         };
         let refused = matches!(answer, Answer::LeaderRefused(_) | Answer::Unknown);
-        let rule = match old {
+        match old {
             None if self.led.is_some_and(|led| led < sent) && !refused => {
                 Some("a set leader with no old leader, after a leader was shown, is refused")
             }
-            Some(old) if self.replaced.get(old).is_some_and(|by| *by < sent) && !refused => {
+            Some(old)
+                if old != new
+                    && self.leaders.replaced(*old).is_some_and(|by| by < sent)
+                    && !refused =>
+            {
                 Some("a set leader whose old leader was replaced before it was sent is refused")
             }
             _ => None,
-        };
-        if let (Answer::Leader(_), Some(old)) = (answer, old)
-            && old != new
-        {
-            self.replaced.entry(*old).or_insert(at);
         }
-        rule
     }
 
     /// The pool of nodes: the one that the topology drew, else the one of

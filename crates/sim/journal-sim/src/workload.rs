@@ -872,11 +872,11 @@ impl Client<'_> {
 
     /// A `SetLeader` on an edge.
     ///
-    /// A leader that led before is never drawn again as `new`: the journal
-    /// trusts its clients to draw fresh uuids, and a uuid that leads again
-    /// wins again (`docs/knowledge/concepts/writer-fence.md`).
+    /// The last case names as `new` a uuid that led before: it wins again
+    /// (`docs/knowledge/concepts/writer-fence.md`), and a client that still
+    /// writes under it is accepted again.
     fn odd_set_leader(&mut self) -> Option<Operation> {
-        Some(match self.turn(Edge::OddSetLeader, 3) {
+        Some(match self.turn(Edge::OddSetLeader, 4) {
             0 => Operation::SetLeader {
                 new: self.view.leader?,
                 old: self.view.leader,
@@ -885,13 +885,22 @@ impl Client<'_> {
                 new: self.fresh_leader(),
                 old: None,
             },
-            _ => {
+            2 => {
                 let replaced = self.replaced(false);
                 let old =
                     *replaced.get(self.ctx.random().random_range(0..replaced.len().max(1)))?;
                 Operation::SetLeader {
                     new: self.fresh_leader(),
                     old: Some(old),
+                }
+            }
+            _ => {
+                let replaced = self.replaced(false);
+                let new =
+                    *replaced.get(self.ctx.random().random_range(0..replaced.len().max(1)))?;
+                Operation::SetLeader {
+                    new,
+                    old: self.view.leader,
                 }
             }
         })

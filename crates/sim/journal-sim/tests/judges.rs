@@ -4086,3 +4086,111 @@ fn a_move_that_names_a_retired_node_that_is_refused_is_green() {
     });
     assert_eq!(h.verdict("inputs"), Verdict::Green);
 }
+
+/// [`start`], then L2 replaces L1 and L1 leads again: both answered
+/// `Leader`, or the second with no answer (`relead`).
+fn led_again(relead: Answer) -> (History, Block) {
+    let (mut h, [_, _, b3]) = start();
+    h.call(
+        OTHER,
+        Operation::SetLeader {
+            new: L2,
+            old: Some(L1),
+        },
+        Answer::Leader(view(L2, 3, 0)),
+    );
+    h.call(
+        WRITER,
+        Operation::SetLeader {
+            new: L1,
+            old: Some(L2),
+        },
+        relead,
+    );
+    (h, b3)
+}
+
+/// A write of the fourth block under L1, accepted.
+fn write_under_l1(h: &mut History, b3: Block) -> u64 {
+    h.call(
+        WRITER,
+        Operation::Write {
+            leader: L1,
+            seq: Seq(3),
+            blocks: vec![fourth(b3)],
+        },
+        Answer::Written {
+            seq: Seq(3),
+            count: 1,
+        },
+    )
+}
+
+#[test]
+fn a_uuid_that_leads_again_writes_again() {
+    let (mut h, b3) = led_again(Answer::Leader(view(L1, 3, 0)));
+    write_under_l1(&mut h, b3);
+    h.call(
+        OTHER,
+        Operation::Read {
+            from: Seq(3),
+            max: 1,
+        },
+        Answer::Records {
+            from: Seq(3),
+            blocks: vec![fourth(b3)],
+            view: view(L1, 4, 0),
+        },
+    );
+    for judge in ["fence", "fresh reads", "inputs"] {
+        assert_eq!(h.verdict(judge), Verdict::Green, "judge {judge}");
+    }
+}
+
+#[test]
+fn a_uuid_that_may_lead_again_may_write_again() {
+    let (mut h, b3) = led_again(Answer::Unknown);
+    write_under_l1(&mut h, b3);
+    for judge in ["fence", "fresh reads", "inputs"] {
+        assert_eq!(h.verdict(judge), Verdict::Green, "judge {judge}");
+    }
+}
+
+#[test]
+fn a_write_under_a_uuid_replaced_after_it_led_again_is_red() {
+    let (mut h, b3) = led_again(Answer::Leader(view(L1, 3, 0)));
+    let third = LeaderUuid(33);
+    h.call(
+        OTHER,
+        Operation::SetLeader {
+            new: third,
+            old: Some(L1),
+        },
+        Answer::Leader(view(third, 3, 0)),
+    );
+    let at = write_under_l1(&mut h, b3);
+    h.assert_red("fence", at, "was replaced");
+}
+
+#[test]
+fn a_set_leader_from_a_uuid_replaced_after_it_led_again_that_wins_is_red() {
+    let (mut h, _) = led_again(Answer::Leader(view(L1, 3, 0)));
+    let third = LeaderUuid(33);
+    h.call(
+        OTHER,
+        Operation::SetLeader {
+            new: third,
+            old: Some(L1),
+        },
+        Answer::Leader(view(third, 3, 0)),
+    );
+    let at = h.call(
+        OTHER,
+        Operation::SetLeader {
+            new: LeaderUuid(44),
+            old: Some(L1),
+        },
+        Answer::Leader(view(LeaderUuid(44), 3, 0)),
+    );
+    h.assert_red("inputs", at, "was replaced before it was sent");
+}

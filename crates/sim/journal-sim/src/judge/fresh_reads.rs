@@ -10,10 +10,9 @@
 //! see either side.
 //!
 //! The same holds for the leader: a read sent after the stream proved that
-//! a leader was replaced ([`Leaders`]: a `Leader` answer, or a view that
-//! names the uuid that replaced it) never sees that leader in its view.
-//! The workload never names a uuid as `new` twice, so a replaced leader
-//! never leads again.
+//! every lead of a leader ended ([`Leaders`]: `Leader` answers, or views
+//! that name the uuids that replaced it, as many as the calls that named it
+//! as `new`) never sees that leader in its view.
 //!
 //! This is the real-time order of a linearizable journal, judged on the
 //! reads.
@@ -74,7 +73,7 @@ impl FreshReads {
                 ));
             }
             if let Some(leader) = view.leader
-                && let Some(by) = self.leaders.deposed(leader).filter(|by| *by < sent)
+                && let Some(by) = self.leaders.replaced(leader).filter(|by| *by < sent)
             {
                 return Some(red(
                     at,

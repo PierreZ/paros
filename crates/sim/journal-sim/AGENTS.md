@@ -54,9 +54,9 @@ journal plan: <https://claude.ai/artifact/MwHhXTvf22h5sRTFfnHhZS>, tab
   The workload records the classes of each call (`Event::Input`) and a
   campaign counts the seeds that drew each one, so the test at the
   message level asks for every class in `CLASSES`. `OUTSIDE_THE_CONTRACT`
-  lists the classes that the contract leaves to the caller (a uuid that
-  led before, a move that names a lost or retiring node): the workload
-  never draws them. The operator draws a move that names a node that
+  lists the classes that the contract leaves to the caller (a move that
+  names a lost or retiring node): the workload never draws them. A
+  `SetLeader` to a uuid that led before is drawn: the uuid wins again. The operator draws a move that names a node that
   answered that it retired as an edge: it never takes effect. A node that
   left is a spare again (departure M3); the operator retires a spare as an edge, only
   while no member is lost and another spare stays.

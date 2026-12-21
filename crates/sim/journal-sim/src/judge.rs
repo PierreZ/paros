@@ -181,24 +181,37 @@ impl Floor {
     }
 }
 
-/// What the stream proves about the leader uuids, as the fence and the
-/// fresh reads need it: which uuids led, and when each replaced uuid was
-/// replaced.
+/// What the stream proves about the leader uuids, as the fence, the fresh
+/// reads and the inputs need it: which uuids may lead, and when every lead
+/// of a uuid had ended.
 ///
-/// A `SetLeader { new, old }` is a compare-and-set, and the workload never
-/// names a uuid as `new` twice (a fresh uuid each time). So the stream
-/// proves that the call applied in two ways: its answer is `Leader`, or
-/// any view names `new` as the leader. Either one proves that `old` was
-/// replaced at or before that event. A uuid that two calls with other
-/// `old` uuids named as `new` (an odd input) proves nothing by a view: it
-/// is not known which one applied.
+/// A `SetLeader { new, old }` is a compare-and-set. Each one that applies
+/// starts one lead of `new` and ends the lead of `old` that is current, so
+/// two calls with the same `old` that both apply end two leads of `old`.
+/// A uuid that led before may lead again: each call that names it as `new`
+/// may start one more lead.
+///
+/// The stream proves that a call applied in two ways: its answer is
+/// `Leader`, or a view names `new` as the leader while every call sent
+/// before it that named `new` has the same `old` (then at least one of
+/// them applied). Every lead of `old` ended once the leads that the stream
+/// proves ended are as many as the calls that named `old` as `new`: each
+/// such call starts at most one lead. A judge counts the calls at the
+/// event that it judges, so a call that may lead again later counts.
 #[derive(Debug, Default)]
 pub(crate) struct Leaders {
     /// For each uuid that a `SetLeader` named as `new`, with `new` not its
     /// `old`: the `old` of each such call.
     olds: BTreeMap<LeaderUuid, BTreeSet<Option<LeaderUuid>>>,
-    /// Each replaced uuid, and the place of the event that proves it.
-    deposed: BTreeMap<LeaderUuid, u64>,
+    /// For each uuid: the calls that named it as `new`, with `new` not
+    /// their `old`. Each starts at most one lead.
+    leads: BTreeMap<LeaderUuid, BTreeSet<CallId>>,
+    /// For each pair (`new`, `old`): the calls answered `Leader`, and
+    /// whether a view proved that one of the calls applied.
+    applied: BTreeMap<(LeaderUuid, LeaderUuid), (BTreeSet<CallId>, bool)>,
+    /// For each uuid: the place of the event at which the stream proved
+    /// that one, two, ... of its leads ended.
+    ended: BTreeMap<LeaderUuid, Vec<u64>>,
     /// Each uuid that may lead: named as `new` by a `SetLeader` answered
     /// `Leader` or with no answer (`Unknown`), or shown by a view.
     named: BTreeSet<LeaderUuid>,
@@ -210,10 +223,12 @@ impl Leaders {
         let at = event.seq;
         match &event.event {
             Event::Call {
+                call,
                 op: Operation::SetLeader { new, old },
                 ..
             } if Some(*new) != *old => {
                 self.olds.entry(*new).or_default().insert(*old);
+                self.leads.entry(*new).or_default().insert(*call);
             }
             Event::Answer { call, answer, .. } => {
                 if let Some((Operation::SetLeader { new, old }, _)) = calls.get(*call) {
@@ -221,7 +236,9 @@ impl Leaders {
                         Answer::Leader(_) => {
                             self.named.insert(*new);
                             if let Some(old) = old.filter(|old| old != new) {
-                                self.deposed.entry(old).or_insert(at);
+                                let entry = self.applied.entry((*new, old)).or_default();
+                                entry.0.insert(*call);
+                                self.count(old, at);
                             }
                         }
                         Answer::Unknown => {
@@ -235,7 +252,9 @@ impl Leaders {
                     if let Some(olds) = self.olds.get(&leader)
                         && let [Some(old)] = olds.iter().collect::<Vec<_>>().as_slice()
                     {
-                        self.deposed.entry(*old).or_insert(at);
+                        let old = *old;
+                        self.applied.entry((leader, old)).or_default().1 = true;
+                        self.count(old, at);
                     }
                 }
             }
@@ -243,9 +262,26 @@ impl Leaders {
         }
     }
 
-    /// The place of the event that proves `leader` was replaced, if any.
-    pub(crate) fn deposed(&self, leader: LeaderUuid) -> Option<u64> {
-        self.deposed.get(&leader).copied()
+    /// Notes, at the event `at`, every lead of `old` that the stream now
+    /// proves ended.
+    fn count(&mut self, old: LeaderUuid, at: u64) {
+        let proved: usize = self
+            .applied
+            .iter()
+            .filter(|((_, of), _)| *of == old)
+            .map(|(_, (answered, viewed))| answered.len().max(usize::from(*viewed)))
+            .sum();
+        let ended = self.ended.entry(old).or_default();
+        while ended.len() < proved {
+            ended.push(at);
+        }
+    }
+
+    /// The place of the event that proves that every lead of `leader` had
+    /// ended, as the calls that the stream holds now count them, if any.
+    pub(crate) fn replaced(&self, leader: LeaderUuid) -> Option<u64> {
+        let leads = self.leads.get(&leader).map_or(0, BTreeSet::len).max(1);
+        self.ended.get(&leader)?.get(leads - 1).copied()
     }
 
     /// May `leader` lead: did a `SetLeader` that may have applied, or a

@@ -416,6 +416,7 @@ pub const CLASSES: &[&str] = &[
     "set leader: new unset",
     "set leader: new is the current leader",
     "set leader: new fresh",
+    "set leader: new led before",
     "set leader: old none, no leader",
     "set leader: old none, a leader",
     "set leader: old current",
@@ -465,10 +466,6 @@ pub const CLASSES: &[&str] = &[
 /// The classes that the contract of the journal leaves to its caller: the
 /// workload never draws them, and a class above never needs them.
 ///
-/// - A `SetLeader` to a uuid that led before: the journal trusts its
-///   clients to draw fresh uuids, and such a uuid wins again
-///   (`docs/knowledge/concepts/writer-fence.md`). A retry of a call sends
-///   the same uuid again, under the same call: it is "a call sent again".
 /// - A move that names a node whose store is lost, or a node that a
 ///   matchmaker holds retired or that the operator asked to retire but
 ///   that did not answer that it retired: the handle books its host as a
@@ -476,7 +473,4 @@ pub const CLASSES: &[&str] = &[
 ///   as one, so a later fault could take the real majority of the target.
 ///   A node that answered that it retired is in the contract: "move:
 ///   names a retired node".
-pub const OUTSIDE_THE_CONTRACT: &[&str] = &[
-    "set leader: new led before",
-    "move: names a lost or retiring node",
-];
+pub const OUTSIDE_THE_CONTRACT: &[&str] = &["move: names a lost or retiring node"];
