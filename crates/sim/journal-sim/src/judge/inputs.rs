@@ -39,7 +39,8 @@
 //!   tag read during a move may belong to a move that never takes effect.)
 //! - A node that answered that it retired answers a later retire with
 //!   `Retired` again, or not at all: it never runs again.
-//! - A retirement of a node outside the pool is refused "unknown member".
+//! - A retirement of a node outside the pool is refused "unknown member",
+//!   never unanswered: the handle refuses it before it leaves.
 //! - With many writers ([`Event::Writers`]) the unset uuid is the careful
 //!   input: a write or a truncate under any other uuid, and every
 //!   `SetLeader`, is refused as the wrong mode, and no other call is; a
@@ -315,7 +316,10 @@ impl Inputs {
                 None
             }
             Change::Retire(node) => {
-                if self.node_pool().is_some_and(|pool| !pool.contains(node)) && !refused_unknown {
+                // The call never leaves the handle: it has an answer.
+                if self.node_pool().is_some_and(|pool| !pool.contains(node))
+                    && *answer != ChangeAnswer::Refused("unknown member")
+                {
                     return Some(
                         "a retirement of a node outside the pool is refused \"unknown member\"",
                     );

@@ -55,8 +55,8 @@ journal plan: <https://claude.ai/artifact/MwHhXTvf22h5sRTFfnHhZS>, tab
   campaign counts the seeds that drew each one, so the test at the
   message level asks for every class in `CLASSES`. `OUTSIDE_THE_CONTRACT`
   lists the classes that the contract leaves to the caller (a uuid that
-  led before, a move that names a retired or lost node, a retire of a node
-  outside the pool): the workload never draws them. A node that left is a
+  led before, a move that names a retired or lost node): the workload
+  never draws them. A node that left is a
   spare again (departure M3); the operator retires a spare as an edge, only
   while no member is lost and another spare stays.
 - `src/edges.rs`: the calls that a careful client never makes (the
@@ -69,7 +69,8 @@ journal plan: <https://claude.ai/artifact/MwHhXTvf22h5sRTFfnHhZS>, tab
   early, then at the rate. The operator has its own edges (moves from a
   stale or forged tag, onto the members in force, outside the pool, onto
   no member, with a repeated node, onto one, two or four nodes, while a
-  move runs; retires of a member and of a node that retired; the same
+  move runs; retires of a member, of a node that retired and of a node
+  outside the pool; the same
   shapes for a handover). An odd write links to H at its position (from
   the log of the run when the position may be the end), so the chain stays
   whole when the journal takes it rightly, and breaks when it takes it

@@ -36,7 +36,8 @@
 //! a stale or forged tag or generation, the set in force, an empty set, a
 //! node outside the pool, a repeated id, a second change at once, the
 //! retirement of a member or of a node that retired (both refused, or
-//! unanswered), and the retirement of a spare while no member is lost and
+//! unanswered), the retirement of a node outside the pool (refused before
+//! it leaves), and the retirement of a spare while no member is lost and
 //! another spare stays. Every change runs
 //! while the faults run, and the clients keep writing across it: the chain
 //! must stay unbroken across every change.
