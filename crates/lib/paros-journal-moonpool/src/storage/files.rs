@@ -1,12 +1,14 @@
 //! What the three stores share: the id of each moonpool journal, the
 //! format of a directory, and the errors.
 
+use std::collections::BTreeSet;
 use std::fmt::Display;
 use std::io;
 
 use moonpool_core::LocalStorageProvider;
 use moonpool_journal::{
     CommitError, Journal, JournalConfig, JournalId, OpenError, ReadError, Recovery, ScrubError,
+    State,
 };
 use paros_consensus::journal::JournalId as ParosJournal;
 
@@ -257,15 +259,45 @@ pub(super) async fn clear<P: LocalStorageProvider>(provider: &P, dir: &str) -> i
 /// [`Journal::holds_stale_damage`]). A copy that changed in memory refuses the merge
 /// with nothing written; the next commit tries again.
 ///
+/// A merge reads every live entry that it copies, so it finds rot as a
+/// scrub does, and it marks the entry corrupt: no later scrub reports it.
+/// It reports the damage as a scrub does (see [`scrub`]).
+///
 /// # Errors
 ///
-/// The merge failed after a write: the journal is poisoned.
+/// - The merge found a damaged live entry that no load or scrub found
+///   before: an operating failure ([`failed`]). The load hands the entry
+///   to the core as a faulty entry, which the node repairs from its peers.
+///   A merge reports a known damaged entry at each call until the node
+///   writes it again, and that is no news.
+/// - The merge failed after a write: the journal is poisoned.
 pub(super) async fn merge<P: LocalStorageProvider>(journal: &mut Journal<P>) -> io::Result<()> {
     if journal.pairs().len() <= MERGE_ABOVE && !journal.holds_stale_damage() {
         return Ok(());
     }
+    let known: BTreeSet<u64> = journal
+        .keys()
+        .filter(|(_, state)| matches!(state, State::Corrupt { .. }))
+        .map(|(key, _)| *key)
+        .collect();
     match journal.merge(MERGE_BUDGET).await {
-        Ok(_) | Err(CommitError::CopyChanged { .. }) => Ok(()),
+        Ok(merge) => {
+            let positions: Vec<u64> = merge
+                .damaged
+                .iter()
+                .map(|(position, _)| *position)
+                .filter(|position| !known.contains(position))
+                .collect();
+            if positions.is_empty() {
+                Ok(())
+            } else {
+                Err(failed(
+                    "a merge found damaged records",
+                    format!("positions {positions:?}"),
+                ))
+            }
+        }
+        Err(CommitError::CopyChanged { .. }) => Ok(()),
         Err(failed) => Err(commit_failed("a merge failed", failed)),
     }
 }
@@ -281,9 +313,9 @@ pub(super) async fn merge<P: LocalStorageProvider>(journal: &mut Journal<P>) -> 
 /// - The scrub found a damaged entry: an operating failure ([`failed`]).
 ///   The task stops, its process restarts, and the load hands the entry
 ///   to the core as a faulty entry, which the node repairs from its peers.
-///   The load's read marks the entry corrupt, so no later scrub reports
-///   it again before a write of the key ends the damage: a node with known
-///   damage stays up and votes while its peers repair it.
+///   The load's read marks the entry corrupt, so no later scrub or merge
+///   reports it again before a write of the key ends the damage: a node
+///   with known damage stays up and votes while its peers repair it.
 /// - A hint record and its entry are both damaged: a refusal on evidence
 ///   of damage ([`damaged`]), as the next open would give.
 /// - The provider failed, or an earlier failure poisoned the journal

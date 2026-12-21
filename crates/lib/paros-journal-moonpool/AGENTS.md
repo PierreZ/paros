@@ -55,8 +55,8 @@ moonpool line of the workspace, until moonpool publishes it.
   pool: `paros_journal::shard::node_families`), so
   damage that makes it refuse its disk costs those copies too. A node
   store scrubs part of its files every `SCRUB_EVERY` beats of its node (`Storage::scrub`); damage that
-  the scrub finds stops the task, the process restarts, and the load hands
-  the faulty entries to the core (CTRL), which a leader repairs.
+  the scrub or a merge finds first stops the task, the process restarts, and the load hands
+  the faulty entries to the core (CTRL), which a leader repairs (`files::merge`, `files::scrub`).
 - `src/storage/bounded.rs` → `Bounded`: a storage provider whose every
   I/O (a read, a write, a sync, a call on a directory) ends within a
   limit (`Tunables::storage_timeout`), or fails with `TimedOut` (a hung

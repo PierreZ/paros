@@ -493,6 +493,70 @@ fn a_busy_store_merges_its_old_files() {
     });
 }
 
+/// A merge reads each live entry that it copies, so it can find a rot
+/// first. It reports the rot as a scrub does: the task stops, and the load
+/// hands the record to the core as faulty. Later merges that meet the known
+/// damage stop no task, and a learn makes the record whole.
+#[test]
+fn a_merge_reports_the_damage_that_it_finds_first() {
+    let dir = Dir::new("node-merge-damage");
+    run(async {
+        let mut store = formatted(&dir, JournalConfig::small()).await;
+        store.load().await.expect("load");
+        let first = vec![
+            WriteOp::Acceptor(AcceptorWrite::SetPromise(ballot(1, 1))),
+            accept(0, ballot(1, 1), write(0, b"the vote")),
+            learn(0, ballot(1, 1), write(0, b"rotten-before-a-merge")),
+            WriteOp::SetChosenIndex(Slot(0)),
+        ];
+        store.persist(&first).await.expect("persist");
+        let mut reference = MemStorage::new(config());
+        reference.apply(&first);
+        // The rot comes after the load: only a scrub or a merge can find it.
+        damage(&dir, b"rotten-before-a-merge");
+        let big = vec![7_u8; 2_000];
+        let mut round = 1;
+        let mut busy = async |store: &mut NodeStore<TokioStorageProvider>,
+                              reference: &mut MemStorage,
+                              batches: u64| {
+            for _ in 0..batches {
+                round += 1;
+                // Other slots again and again: their entries die, and the
+                // merges copy the learned record.
+                let batch = [
+                    WriteOp::Acceptor(AcceptorWrite::SetPromise(ballot(round, 1))),
+                    accept(1 + round % 8, ballot(round, 1), write(round, &big)),
+                ];
+                reference.apply(&batch);
+                store.persist(&batch).await?;
+            }
+            Ok::<(), std::io::Error>(())
+        };
+        let error = busy(&mut store, &mut reference, 400)
+            .await
+            .expect_err("a merge finds the rot");
+        let learned = learned_key(Slot(0));
+        assert!(
+            error
+                .to_string()
+                .contains(&format!("positions [{learned}]")),
+            "{error}"
+        );
+        let image = store.load().await.expect("load").expect("a mark");
+        assert_eq!(image.learned_faulty(), vec![Slot(0)]);
+        busy(&mut store, &mut reference, 400)
+            .await
+            .expect("known damage stops no task");
+        let repair = vec![learn(0, ballot(1, 1), write(0, b"whole again"))];
+        store.persist(&repair).await.expect("persist");
+        reference.apply(&repair);
+        same_as(
+            &store.load().await.expect("load").expect("a mark"),
+            &reference,
+        );
+    });
+}
+
 #[test]
 fn the_stores_of_a_task_have_distinct_ids() {
     let journal = ParosJournal(9);
