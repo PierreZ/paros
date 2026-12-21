@@ -51,8 +51,9 @@ use crate::level::Level;
 use crate::topology::{Group, PROCESSES, Shape, Task, TaskId, Topology};
 
 /// How many times the disk of the process at `ip` failed so far: each
-/// failure parks every later call of the process until it reboots onto a
-/// replacement disk, from the faults of the timeline.
+/// failure parks every later call of the process until a crash or a wipe
+/// reboots it onto a replacement disk ([`disk_failed`]), from the faults of
+/// the timeline.
 #[must_use]
 pub fn disk_failures(ctx: &SimContext, ip: &str) -> usize {
     sim_faults(ctx, ip, |event| {
