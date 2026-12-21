@@ -145,9 +145,7 @@ fn the_journal_is_green_across_reboots() {
 }
 
 /// Slow, lost and delayed messages, failed connects, flipped bits, and the
-/// workload sends a call again. The repeated and reordered datagrams of
-/// moonpool-rpc, which carry the packets of paros-journal-moonpool, fire at
-/// every level, this one included.
+/// workload sends a call again.
 ///
 /// Every input class is drawn, the edges and the inputs that a careful
 /// client never sends among them, and the journal gives each refusal that

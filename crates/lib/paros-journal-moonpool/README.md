@@ -42,11 +42,13 @@ the freeze of the formats.
 
 ## Faults
 
-The journal must survive a network that repeats and reorders its packets,
-so `RpcNetwork` sends each packet as a moonpool-rpc datagram
-(`ServiceClient::send_datagram`). In a simulation, moonpool sends some of
-them two times and holds some back for up to 100 ms, so that a later
-packet overtakes them.
+`RpcNetwork` sends each packet as a one-way moonpool-rpc request, with the
+contract of FoundationDB's `RequestStream::send`: delivered zero or one
+time, in order on its connection. moonpool loses packets, cuts and
+replaces connections, and order breaks across a new connection and across
+packet kinds. The journal resends on its own timeouts, so it also sees its
+own repeats. No fault point adds a repeat or a reorder that TCP cannot
+make.
 
 A packet of the journal always fits one frame of moonpool-rpc. The
 journal limits each write (`Tunables::write_records`, `write_bytes`:

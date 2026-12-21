@@ -11,9 +11,7 @@
 //! Each task keeps its state in its own moonpool journal on the simulated
 //! disk of its machine: the node in a [`NodeStore`], the matchmaker in a
 //! [`MatchmakerStore`]. The program formats each store once, before the
-//! task first runs. No fault of moonpool-sim is on. The packets of the
-//! adapter are moonpool-rpc datagrams, which moonpool repeats and holds
-//! back in every simulation until its chaos window ends. The fault levels are in `crates/sim/journal-sim`.
+//! task first runs. No fault of moonpool-sim is on. The fault levels are in `crates/sim/journal-sim`.
 //!
 //! Run it with `cargo run -p paros-journal-moonpool --example journal_sim`.
 

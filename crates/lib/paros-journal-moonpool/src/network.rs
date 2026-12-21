@@ -13,10 +13,12 @@
 //! task restarts at the same address. The endpoints are public: stage 1 has
 //! one journal, no tenant and no token.
 //!
-//! The journal survives a network that loses, repeats and reorders its
-//! packets, so each packet leaves as a moonpool-rpc datagram
-//! (`ServiceClient::send_datagram`): in a simulation, moonpool sends some
-//! of them two times and holds some back behind a later one.
+//! Each packet leaves as a one-way moonpool-rpc request, which keeps the
+//! contract of the `RequestStream::send` of `FoundationDB`: delivered zero or one
+//! time, in order on its connection. Order breaks across a new connection,
+//! and across packet kinds: `Router::pump` empties the endpoint of each
+//! kind in turn. The journal resends on its own timeouts, so it sees its
+//! own repeats.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::future::Future;
@@ -458,7 +460,7 @@ impl<P: RpcProviders> RpcNetwork<P> {
         })
     }
 
-    /// Sends `out` as a datagram.
+    /// Sends `out` as a one-way request.
     fn send_once(&self, out: &Outgoing) -> io::Result<()> {
         let (socket, envelope) = (out.socket, &out.envelope);
         let sent = match out.kind {
@@ -496,9 +498,7 @@ impl<P: RpcProviders> RpcNetwork<P> {
             kind.well_known(),
             AccessClass::Public,
         );
-        self.rpc
-            .client(&endpoint.at(socket))
-            .send_datagram(envelope)
+        self.rpc.client(&endpoint.at(socket)).send(envelope)
     }
 }
 

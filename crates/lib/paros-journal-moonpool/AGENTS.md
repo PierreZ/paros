@@ -14,9 +14,9 @@ moonpool line of the workspace, until moonpool publishes it.
   waits for its own task to poll. A mailbox holds at most
   `MAILBOX_PACKETS` packets and `MAILBOX_FRAMES` frames of bytes (L27 of
   `docs/design/known-limits.md`); a packet beyond them, for no task, or that does not decode is
-  lost, like a lost one. Each packet leaves as a moonpool-rpc datagram
-  (`send_datagram`), which a simulation repeats or holds back behind a
-  later one. A replaced network gets an error and never takes the waker of
+  lost, like a lost one. Each packet leaves as a one-way moonpool-rpc
+  `send`, FoundationDB's at-most-once contract: no fault point of its own
+  repeats or holds back a packet. A replaced network gets an error and never takes the waker of
   the new one. `network` refuses a journal whose largest packet does
   not fit the frame of the runtime, and `send` refuses a packet larger
   than the frame with `PacketTooLarge` (only the two packets of L21 can
