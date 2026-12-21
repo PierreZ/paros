@@ -42,10 +42,11 @@ the freeze of the formats.
 
 ## Faults
 
-The simulated network of moonpool keeps the order on a connection and
-never repeats a message. The journal must survive both, so `RpcNetwork`
-has two fault points (`buggify!`), which fire only in a simulation: a
-packet sent two times, and a packet held back and sent after the next one.
+The journal must survive a network that repeats and reorders its packets,
+so `RpcNetwork` sends each packet as a moonpool-rpc datagram
+(`ServiceClient::send_datagram`). In a simulation, moonpool sends some of
+them two times and holds some back for up to 100 ms, so that a later
+packet overtakes them.
 
 A packet of the journal always fits one frame of moonpool-rpc. The
 journal limits each write (`Tunables::write_records`, `write_bytes`:
