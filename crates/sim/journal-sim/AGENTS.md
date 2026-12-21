@@ -152,7 +152,8 @@ journal plan: <https://claude.ai/artifact/MwHhXTvf22h5sRTFfnHhZS>, tab
   `assert_sometimes!` of journal-sim) and counts of the workload, plus
   every class of `CLASSES`. `README.md` shows the same list as a table.
   `src/bin/nightly.rs`: the nightly run (`run <level> <seeds> <hits>`, then
-  `judge <hits>...`), started by `.github/workflows/journal-sim-nightly.yml`
+  `judge <hits>...`; `canary <level> <seeds>` runs each seed twice under the
+  determinism canary), started by `.github/workflows/journal-sim-nightly.yml`
   at every green level. A red seed or an unreached entry fails the night;
   nothing starts a fix by itself.
 - `src/system.rs`, `src/campaign.rs`: what a system under test gives, and
@@ -295,10 +296,9 @@ journal plan: <https://claude.ai/artifact/MwHhXTvf22h5sRTFfnHhZS>, tab
   assertions and overflow checks on); the `test` job leaves them out.
 - `tests/must_reach.rs`: the list names real marks (each message is in a
   source, each count is a kind of journal-sim), every probe of
-  paros-journal is on it, `README.md` holds the same list, and each
-  listed mark has a name of its own among every mark of the sources
-  (moonpool names a mark longer than 63 bytes by its first 63 bytes and
-  "…").
+  paros-journal is on it, `README.md` holds the same list, and no mark is
+  listed twice (the campaign asks moonpool for each listed mark by its
+  whole message).
 - `tests/judges.rs`: each judge on hand-written histories: the correct one
   is green, and each planted break is red at its event.
 - `tests/runner.rs`: the runner on its own small stand-in: acceptors of single-decree Paxos on the simulated disk

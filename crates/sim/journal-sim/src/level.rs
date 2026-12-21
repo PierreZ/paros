@@ -16,7 +16,7 @@
 //! | [`Level::Reboot`] | a clean reboot or a crash of a process | a process loads again from its disk, and the client sends again |
 //! | [`Level::Messages`] | slow, lost, cut and delayed connections, flipped bits, the retry of a call | no acknowledged write is lost, and the order holds |
 //! | [`Level::Cuts`] | cuts of the network, clocks that drift | the same, and the journal serves again when the cut ends |
-//! | [`Level::LongDown`] | a process down for a long time, then back with its data | the journal serves while a minority is down, and a process that returns catches up |
+//! | [`Level::LongDown`] | a process down for a long time, then back with its data; a process that freezes (up to two at once, some for longer than a call timeout) and wakes up with a stale view; every group losing power at one instant (`Chaos::Outage`, on half of the seeds) | the journal serves while a minority is down, a process that returns catches up, and the journal comes back from its disks alone after a power loss |
 //! | [`Level::Wipe`] | the disk of a process is wiped; the system decides which processes may lose their disk | the journal heals with nobody watching, and a wiped node never comes back under its id |
 //! | [`Level::TornWrite`] | a torn write at a crash, failed syncs, short transfers, writeback errors and writes that fail with `EIO`, a slow disk | a torn batch keeps all or nothing, and a task whose disk fails crashes its process, which restarts and heals |
 //! | [`Level::Rot`] | a rotted, misdirected or phantom write, a read that fails with `EIO` | a rotted record is seen at boot: a faulty entry is healed from the promise quorum, and a store that refuses on damage loses its task, which never runs again under its id (as a wipe), and the journal heals around it |
@@ -50,7 +50,7 @@ use std::ops::Range;
 use moonpool_sim::engine::Kind;
 use moonpool_sim::{
     Attrition, AttritionScope, Chaos, ChaosMode, GrayFailure, NetworkFault, NetworkFaultMask,
-    SimulationBuilder, StorageFault, StorageFaultMask,
+    Outage, Pause, SimulationBuilder, StorageFault, StorageFaultMask,
 };
 
 use crate::system::System;
@@ -71,7 +71,8 @@ pub enum Level {
     /// Cuts of the network, and clocks that drift.
     Cuts,
     /// A process that stays down for a long time, then restarts with its
-    /// data.
+    /// data; a process that freezes and wakes up late; and, with the
+    /// groups of [`Level::apply_to`], every group losing power at once.
     LongDown,
     /// The disk of a process is wiped, when the system survives it.
     Wipe,
@@ -228,6 +229,7 @@ impl Level {
             prob_wipe: 0.0,
             recovery_delay_ms: Some(self.recovery()),
             grace_period_ms: None,
+            interval_ms: None,
             scope: AttritionScope::PerProcess,
         }
     }
@@ -235,21 +237,46 @@ impl Level {
     /// Turns on the faults of this level for `system` in `builder`.
     #[must_use]
     pub fn apply(self, system: &dyn System, builder: SimulationBuilder) -> SimulationBuilder {
-        self.apply_to(system.survives_rot(), builder)
+        self.apply_to(system.survives_rot(), &system.groups(), builder)
     }
 
     /// Turns on the faults of this level in `builder`: the levels with
     /// reboots reboot the processes that moonpool's fault engine allows
     /// (each group takes the kinds of [`Level::kinds`]). A system that does
-    /// not survive a rotted record never gets one.
+    /// not survive a rotted record never gets one. From [`Level::LongDown`]
+    /// on, every group of `groups` loses power at one instant on half of
+    /// the seeds (`Chaos::Outage`): what survives is what the disks hold.
     #[must_use]
-    pub fn apply_to(self, survives_rot: bool, builder: SimulationBuilder) -> SimulationBuilder {
+    pub fn apply_to(
+        self,
+        survives_rot: bool,
+        groups: &[&'static str],
+        builder: SimulationBuilder,
+    ) -> SimulationBuilder {
         let mut chaos = Vec::new();
         if self >= Self::Reboot {
             chaos.push(Chaos::Attrition {
                 config: self.reboots(),
                 mode: ChaosMode::Swarm,
             });
+        }
+        if self >= Self::LongDown {
+            // A frozen process keeps its memory and its disk, and wakes up
+            // with a stale view: a leader that still thinks it leads, a
+            // call answered after its caller gave up. A pause costs no
+            // copy, so the fault engine does not judge it: two at once can
+            // freeze a quorum for a while,
+            // and the journal must serve again when they wake.
+            chaos.push(Chaos::Pause {
+                config: Pause::new(2),
+                mode: ChaosMode::Swarm,
+            });
+            if !groups.is_empty() {
+                chaos.push(Chaos::Outage {
+                    config: Outage::groups(groups.iter().copied()),
+                    mode: ChaosMode::Swarm,
+                });
+            }
         }
         if self >= Self::Wipe {
             // A regime of wipes alone, so a seed at this level always has
@@ -262,6 +289,7 @@ impl Level {
                     prob_wipe: 1.0,
                     recovery_delay_ms: Some(self.recovery()),
                     grace_period_ms: None,
+                    interval_ms: None,
                     scope: AttritionScope::PerProcess,
                 },
                 mode: ChaosMode::Random,

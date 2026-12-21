@@ -11,14 +11,12 @@
 //!
 //! - its nodes ([`nodes`]): the leader declares them, because only the
 //!   leader knows which configurations are in force: the one it leads
-//!   with, and, while the garbage collection of a move is not effective,
-//!   the one before it (`next`: the simulation holds on both). A `shard!`
-//!   names at most two sets, so each older prior configuration in force
-//!   has a shard of its own ([`older`], [`OLDER`] of them, empty when the
-//!   leader has no such prior): Phase 1 needs a quorum of every
-//!   configuration in force, so each one keeps a majority. A node that
-//!   starts a move declares it at once, `members` the configuration it
-//!   leaves and `next` the target, before the registration of the target
+//!   with, and each prior configuration whose garbage collection is not
+//!   effective, one set each (`sets`: the simulation holds on every one).
+//!   Phase 1 needs a quorum of every configuration in force, so each one
+//!   keeps a majority. A node that starts a move declares it at once,
+//!   the configurations in force and last the target, before the
+//!   registration of the target
 //!   leaves: once the registration reaches a matchmaker quorum, every
 //!   later Phase 1 needs the target, while the node is still a candidate.
 //!   Each node also declares each configuration that it registers at the
@@ -44,10 +42,10 @@
 //!
 //!   Leaders follow each other, and a deposed leader that does not know it
 //!   yet still runs: its late call would replace the view of the leader
-//!   that deposed it. So each call of the nodes shard carries a ballot
-//!   that won its Phase 1 (the one its node leads at, also for the call of
-//!   a move: never the fresh round of a campaign), and a call of a ballot
-//!   below the highest one that declared is dropped (`admit_leader`). A
+//!   that deposed it. So each call of the nodes shard carries as its
+//!   `epoch` a ballot that won its Phase 1 (the one its node leads at, also
+//!   for the call of a move: never the fresh round of a campaign), and the
+//!   simulation drops a call below the highest epoch of the shard. A
 //!   leader that won a Phase 1 after another one did has the higher ballot
 //!   (each matchmaker answers ballots in order and refuses a lower one
 //!   after a higher one), and its view holds every configuration in force,
@@ -112,8 +110,8 @@
 //! lost only once the disk shows it ruined (nothing left to read it
 //! from), and keeps it from a fault that would ruin it.
 //! A node store counts for every shard of its journal's nodes that holds
-//! no record ([`node_families`]): the older prior configurations, the
-//! registrations, the bookings and the node pool. A damage of its bytes
+//! no record ([`node_families`]): the registrations, the bookings and the
+//! node pool. A damage of its bytes
 //! that hold no record, which can make the store refuse its whole disk,
 //! costs each one.
 //!
@@ -145,7 +143,6 @@
 //! booking of a caller that never calls again stays until the end of the
 //! run, an entry of `docs/design/known-limits.md` (L30).
 
-use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use moonpool_buggify::shard;
@@ -161,7 +158,7 @@ use crate::config::{Address, JournalConfig, Replication};
 use crate::wire::{ChangeRefusal, ClientAnswer};
 
 /// What the shards of one journal stand on in a run of a simulation: the
-/// highest leader that declared its nodes ([`admit_leader`]), the highest
+/// highest leader that declared its nodes ([`declare_nodes`]), the highest
 /// garbage-collection floor that a node knows is effective, and each
 /// registration and booking whose shard stands.
 ///
@@ -173,14 +170,12 @@ use crate::wire::{ChangeRefusal, ClientAnswer};
 /// caller ends the bookings of each earlier run at its address
 /// ([`Bookings::end_below`]).
 ///
-/// The ledger lives beside the shard book of the simulation: a run of a
-/// simulation is one thread, and [`declare_first`] clears the entry of its
-/// journal at the start of each run. Outside a simulation nothing reads or
-/// writes it.
+/// The ledger lives for one run of a simulation (`moonpool_buggify::run`),
+/// like the shard book. Outside a simulation nothing reads or writes it.
 #[derive(Debug, Default)]
 pub(crate) struct Ledger {
     /// The round and the node of the ballot of the highest leader that
-    /// declared.
+    /// declared the nodes.
     leader: Option<(u64, NodeId)>,
     /// The highest garbage-collection floor that a node knows is effective.
     floor: Option<Ballot>,
@@ -235,8 +230,8 @@ struct Pool {
     spares: BTreeMap<Address, BTreeSet<String>>,
     /// Every host that was ever reported gone: a journal controller
     /// reported its node lost, held retired by a matchmaker, or checked
-    /// for a retirement, a caller asked the node to retire while the
-    /// highest leader named it nowhere, or the node started a retirement
+    /// for a retirement, a caller asked the node to retire, or the node
+    /// started a retirement
     /// check or retired
     /// ([`retiring`]). Such a node never comes back, so a controller that
     /// restarts and does not know it yet adds no copy. The pool keeps it by
@@ -365,11 +360,13 @@ pub(crate) struct Reported {
 }
 
 impl Ledger {
-    /// Whether the leader at `ballot` may declare the nodes: no leader of a
-    /// higher ballot declared them. The step of the ballot does not count:
-    /// the steps of one round and node are the moves of one leader, which
-    /// declares them in order, and a move that times out leaves its leader
-    /// at the step before. An admitted ballot is the new fence.
+    /// Whether the node pool follows the view of the leader at `ballot`: no
+    /// leader of a higher ballot declared the nodes. The simulation drops
+    /// the call of the nodes shard by the same rule ([`leader_epoch`]). The
+    /// step of the ballot does not count: the steps of one round and node
+    /// are the moves of one leader, which declares them in order, and a
+    /// move that times out leaves its leader at the step before. An
+    /// admitted ballot is the new fence.
     pub(crate) fn admit(&mut self, ballot: Ballot) -> bool {
         let leader = (ballot.round, ballot.node);
         if self.leader.is_some_and(|highest| leader < highest) {
@@ -572,9 +569,17 @@ impl Ledger {
         passed
     }
 
-    /// The highest leader declared the configuration `members` (hosts),
-    /// and `next` during a move.
-    fn lead(&mut self, members: &[String], next: Option<&[String]>) {
+    /// The highest leader declared the configurations `sets` (hosts, oldest
+    /// first, as [`declare_nodes`] takes them).
+    fn lead(&mut self, sets: &[Vec<String>]) {
+        // The pool stands on the last two sets: the last prior configuration
+        // and the one in force while the prior is not collected, or the one
+        // in force and the target of a move.
+        let (members, next) = match sets {
+            [] => (&[][..], None),
+            [only] => (only.as_slice(), None),
+            [.., members, next] => (members.as_slice(), Some(next.as_slice())),
+        };
         // A member that leaves keeps its store: it is a spare again
         // (departure M3), and a fault may not take it before the
         // controllers offer it, since a configuration can go back to it.
@@ -599,20 +604,14 @@ impl Ledger {
     }
 
     /// A caller asks the node on the host `host` to retire: it is gone,
-    /// unless the highest leader names it in its configuration or in the
-    /// target of its move. Such a node refuses the call, or may: it is no
-    /// tomb, and once it leaves it is a spare again. Its own check declares
-    /// it later ([`Ledger::retiring`]).
+    /// also when the highest leader names it. A member refuses the call
+    /// when the call reaches it as a member, but the call can reach it only
+    /// after it left the configuration (a pause, a slow link), and the node
+    /// then checks and retires. Its slack as a spare is unsafe from the
+    /// call on, so the pool never counts it as a spare. A member that stays
+    /// a member keeps its copy: `gone` filters only the spares.
     fn asked_to_retire(&mut self, host: &str) {
-        let named = self
-            .pool
-            .members
-            .iter()
-            .chain(self.pool.next.iter().flatten())
-            .any(|member| member == host);
-        if !named {
-            self.retiring(host);
-        }
+        self.retiring(host);
     }
 
     /// The journal has the spares `spares` (hosts) before any journal
@@ -645,17 +644,19 @@ impl Ledger {
     }
 }
 
-thread_local! {
-    static LEDGER: RefCell<BTreeMap<JournalId, Ledger>> = const { RefCell::new(BTreeMap::new()) };
-}
+/// The [`Ledger`] of each journal of a run.
+#[derive(Debug, Default)]
+struct Ledgers(BTreeMap<JournalId, Ledger>);
 
 /// Runs `f` on the [`Ledger`] of `journal`, in a simulation only: outside
-/// one it returns `None`.
+/// one it returns `None`. The ledger lives for one run
+/// (`moonpool_buggify::run`): the next run starts from an empty one, so a
+/// seed replays alone.
 fn with_ledger<T>(journal: JournalId, f: impl FnOnce(&mut Ledger) -> T) -> Option<T> {
-    if !moonpool_buggify::shard::is_active() {
+    if !shard::is_active() {
         return None;
     }
-    Some(LEDGER.with(|ledger| f(ledger.borrow_mut().entry(journal).or_default())))
+    moonpool_buggify::run::with(|ledgers: &mut Ledgers| f(ledgers.0.entry(journal).or_default()))
 }
 
 /// Ends the shard of each booking of `bookings`.
@@ -696,7 +697,7 @@ pub(crate) fn retiring(config: &JournalConfig, host: &str) {
 }
 
 /// A caller asks the node of `config` on the host `host` to retire: the
-/// node pool never counts it again, unless the highest leader names it
+/// node pool never counts it as a spare again
 /// ([`Ledger::asked_to_retire`]).
 pub(crate) fn asked_to_retire(config: &JournalConfig, host: &str) {
     if with_ledger(config.journal, |ledger| ledger.asked_to_retire(host)).is_some() {
@@ -714,35 +715,18 @@ pub(crate) fn offer_pool(config: &JournalConfig, by: &Address, spares: &[String]
     }
 }
 
-/// Whether the leader at `ballot` may declare the nodes of the journal of
-/// `config` ([`Ledger::admit`]). A leader of a lower ballot is deposed: the
-/// leader of the higher ballot won its Phase 1 later and declared a view
-/// that holds every configuration in force. `ballot` must have won its
-/// Phase 1: a round that never wins would hide the leader that wins
-/// instead. A call that runs before [`declare_first`] in a run reads the
-/// ledger of the run before it; a dropped leader calls again at its next
-/// declaration.
-pub(crate) fn admit_leader(config: &JournalConfig, ballot: Ballot) -> bool {
-    with_ledger(config.journal, |ledger| ledger.admit(ballot)) == Some(true)
+/// The epoch of the call of the leader at `ballot` in the shard of the
+/// nodes: its round, then its node. The step does not count: the steps of
+/// one round and node are the moves of one leader, which declares them in
+/// order ([`Ledger::admit`]).
+fn leader_epoch(ballot: Ballot) -> u128 {
+    (u128::from(ballot.round) << 64) | u128::from(ballot.node.0)
 }
 
 /// The name of the shard of the nodes of `journal`.
 #[must_use]
 pub fn nodes(journal: JournalId) -> String {
     format!("journal {} nodes", journal.0)
-}
-
-/// How many older prior configurations a leader declares, each in a shard
-/// of its own ([`older`]). A leader with more prior configurations than
-/// `OLDER + 1` leaves the oldest undeclared, and the declared check of
-/// journal-sim turns the seed red.
-pub const OLDER: usize = 3;
-
-/// The name of the shard of the `index`-th older prior configuration of
-/// `journal`, counted from the one before the last prior configuration.
-#[must_use]
-pub fn older(journal: JournalId, index: usize) -> String {
-    format!("journal {} nodes older {index}", journal.0)
 }
 
 /// The start of the name of the shard of each matchmaker set of `journal`
@@ -1020,33 +1004,44 @@ pub(crate) fn report_matchmaker(
     released.len()
 }
 
-/// Declares the nodes of the journal of `config`: the hosts `members`, and
-/// `next` during a move. Each set must keep a majority. The node pool
-/// follows ([`node_pool`]).
-pub(crate) fn declare_nodes(config: &JournalConfig, members: &[String], next: Option<&[String]>) {
+/// Declares the nodes of the journal of `config`: `sets`, the hosts of each
+/// configuration in force, oldest first, and last the one the leader leads
+/// with or the target of its move. Each set keeps a majority: Phase 1 needs
+/// a quorum of every configuration in force.
+///
+/// `ballot` is the ballot of the leader, which must have won its Phase 1,
+/// or `None` for the first declaration of a run ([`declare_first`]). The
+/// call carries it as its epoch ([`leader_epoch`]), so the simulation drops
+/// the call of a leader that a leader of a higher ballot deposed. The node
+/// pool follows the leaders that the [`Ledger`] admits by the same rule
+/// ([`node_pool`]). Returns false when the ledger knows the leader is
+/// deposed.
+pub(crate) fn declare_nodes(
+    config: &JournalConfig,
+    sets: &[Vec<String>],
+    ballot: Option<Ballot>,
+) -> bool {
     let name = nodes(config.journal);
-    match next {
-        None => shard!(name, keep = Keep::Majority, members = members),
-        Some(next) => shard!(name, keep = Keep::Majority, members = members, next = next),
+    match ballot {
+        None => shard!(name, keep = Keep::Majority, sets = sets),
+        Some(ballot) => shard!(
+            name,
+            keep = Keep::Majority,
+            sets = sets,
+            epoch = leader_epoch(ballot)
+        ),
     }
-    if with_ledger(config.journal, |ledger| ledger.lead(members, next)).is_some() {
+    let admitted = with_ledger(config.journal, |ledger| {
+        if ballot.is_some_and(|ballot| !ledger.admit(ballot)) {
+            return false;
+        }
+        ledger.lead(sets);
+        true
+    });
+    if admitted == Some(true) {
         declare_node_pool(config);
     }
-}
-
-/// Declares the older prior configurations `older` of the journal of
-/// `config` (the hosts of each, oldest first), one shard each, and empties
-/// the shards of [`OLDER`] that no prior fills: an empty set keeps nothing.
-pub(crate) fn declare_older(config: &JournalConfig, older: &[Vec<String>]) {
-    let none: Vec<String> = Vec::new();
-    for index in 0..OLDER {
-        let members = older.get(index).unwrap_or(&none);
-        shard!(
-            self::older(config.journal, index),
-            keep = Keep::Majority,
-            members = members
-        );
-    }
+    admitted != Some(false)
 }
 
 /// Declares the shard of the matchmaker set `set` of the journal of
@@ -1321,9 +1316,8 @@ pub(crate) fn end_matchmaker_owner_booking(
 }
 
 /// The prefixes of the names of the shards of `journal` that hold no
-/// record and that a node store counts for: the older prior
-/// configurations ([`older`]), the registrations ([`registration`]), the
-/// bookings of moves ([`booking`]) and the node pool ([`node_pool`]). Each
+/// record and that a node store counts for: the registrations
+/// ([`registration`]), the bookings of moves ([`booking`]) and the node pool ([`node_pool`]). Each
 /// but the pool keeps a majority of the hosts of a configuration of nodes,
 /// and a node store refuses its whole disk on damage that it cannot
 /// repair, so such damage costs its copy of each
@@ -1333,7 +1327,6 @@ pub(crate) fn end_matchmaker_owner_booking(
 #[must_use]
 pub fn node_families(journal: JournalId) -> Vec<String> {
     vec![
-        format!("journal {} nodes older ", journal.0),
         format!("journal {} registration of node ", journal.0),
         format!("journal {} booking by ", journal.0),
         node_pool(journal),
@@ -1497,17 +1490,11 @@ pub(crate) fn matchmaker_hosts(
 /// names the process of an address, as [`crate::ports::Network::host`]
 /// does. A program calls it once, before it
 /// starts a task: a later call could replace the declaration of a leader.
-/// It also clears the `Ledger` of the journal, so that a run does not
-/// keep the leaders and the shards of the run before it.
 pub fn declare_first(config: &JournalConfig, host: impl Fn(&Address) -> String) {
-    if moonpool_buggify::shard::is_active() {
-        LEDGER.with(|ledger| ledger.borrow_mut().remove(&config.journal));
-    }
     let members = hosts(config, &config.members, &host);
     let spares = hosts(config, &config.spares(), &host);
     with_ledger(config.journal, |ledger| ledger.first_spares(&spares));
-    declare_nodes(config, &members, None);
-    declare_older(config, &[]);
+    declare_nodes(config, &[members], None);
     let first = MatchmakerSet::new(
         MatchmakerGeneration::default(),
         config.matchmaker_members.clone(),
@@ -1606,25 +1593,30 @@ mod tests {
     }
 
     #[test]
-    fn each_journal_has_its_own_ledger_and_a_run_starts_from_none() {
+    fn the_epoch_of_a_leader_orders_like_its_admission() {
+        // A later round wins over any node; a node breaks a tie of rounds;
+        // the step does not count.
+        assert!(leader_epoch(ballot(2, 1)) > leader_epoch(ballot(1, 9)));
+        assert!(leader_epoch(ballot(2, 2)) > leader_epoch(ballot(2, 1)));
+        let moved = Ballot {
+            step: 3,
+            ..ballot(2, 1)
+        };
+        assert_eq!(leader_epoch(moved), leader_epoch(ballot(2, 1)));
+        assert!(leader_epoch(ballot(u64::MAX, 0)) > leader_epoch(ballot(u64::MAX - 1, u64::MAX)));
+    }
+
+    #[test]
+    fn outside_a_simulation_the_ledger_is_inert() {
         let nodes = [1, 2, 3].map(|n| (NodeId(n), Address(format!("node-{n}"))));
         let matchmakers = [0, 1, 2].map(|m| (MatchmakerId(m), Address(format!("mm-{m}"))));
-        let first = JournalConfig::new(JournalId(1), nodes.clone(), matchmakers.clone());
-        let other = JournalConfig::new(JournalId(2), nodes, matchmakers);
-        // Outside a simulation the ledger is inert: nothing is admitted.
-        assert!(!admit_leader(&first, ballot(1, 1)));
+        let first = JournalConfig::new(JournalId(1), nodes, matchmakers);
         assert_eq!(with_ledger(first.journal, |_| ()), None);
-        LEDGER.with(|ledger| {
-            let mut ledger = ledger.borrow_mut();
-            assert!(ledger.entry(first.journal).or_default().admit(ballot(3, 1)));
-            assert!(ledger.entry(other.journal).or_default().admit(ballot(1, 1)));
-            assert!(!ledger.entry(first.journal).or_default().admit(ballot(2, 1)));
-            // `declare_first` removes the entry of its journal: a new run
-            // starts from no leader.
-            ledger.remove(&first.journal);
-            assert!(ledger.entry(first.journal).or_default().admit(ballot(1, 1)));
-            ledger.clear();
-        });
+        assert!(declare_nodes(
+            &first,
+            &[vec!["node-1".to_owned()]],
+            Some(ballot(1, 1))
+        ));
     }
 
     #[test]
@@ -1686,7 +1678,7 @@ mod tests {
     fn a_move_takes_its_spare_from_the_pool_from_its_booking_on() {
         let mut ledger = Ledger::default();
         ledger.first_spares(&names(&["d"]));
-        ledger.lead(&names(&["a", "b", "c"]), None);
+        ledger.lead(&[names(&["a", "b", "c"])]);
         assert_eq!(
             ledger.pool_change(),
             Some((names(&["a", "b", "c", "d"]), None, 3))
@@ -1707,12 +1699,12 @@ mod tests {
         );
         // The leader declares the move, then the booking ends: the pool
         // stays the same.
-        ledger.lead(&names(&["a", "b", "c"]), Some(&names(&["a", "c", "d"])));
+        ledger.lead(&[names(&["a", "b", "c"]), names(&["a", "c", "d"])]);
         assert!(ledger.end(&handle, ballot(1, 0), &target));
         assert_eq!(ledger.pool_change(), None);
         // Once the move is done, b left with its store: it is a spare
         // again at once (departure M3), whatever the controller offers.
-        ledger.lead(&names(&["a", "c", "d"]), None);
+        ledger.lead(&[names(&["a", "c", "d"])]);
         ledger.offer(&Address::from("controller"), &[], &[]);
         assert_eq!(
             ledger.pool_change(),
@@ -1724,7 +1716,7 @@ mod tests {
     fn a_gone_host_adds_no_copy_again() {
         let mut ledger = Ledger::default();
         ledger.first_spares(&names(&["d", "e"]));
-        ledger.lead(&names(&["a", "b", "c"]), None);
+        ledger.lead(&[names(&["a", "b", "c"])]);
         assert!(ledger.pool_change().is_some());
         // The controller reports d lost: d leaves the pool.
         let controller = Address::from("controller");
@@ -1743,7 +1735,7 @@ mod tests {
     fn a_spare_counts_once_every_controller_offers_it_and_until_it_is_gone() {
         let mut ledger = Ledger::default();
         ledger.first_spares(&names(&["d"]));
-        ledger.lead(&names(&["a", "b", "c"]), None);
+        ledger.lead(&[names(&["a", "b", "c"])]);
         assert!(ledger.pool_change().is_some());
         let (one, two) = (Address::from("controller 1"), Address::from("controller 2"));
         ledger.offer(&one, &[], &[]);
@@ -1770,7 +1762,7 @@ mod tests {
     #[test]
     fn a_member_that_leaves_counts_as_a_spare_at_once() {
         let mut ledger = Ledger::default();
-        ledger.lead(&names(&["a", "b", "c"]), None);
+        ledger.lead(&[names(&["a", "b", "c"])]);
         ledger.offer(&Address::from("controller 1"), &[], &[]);
         assert_eq!(
             ledger.pool_change(),
@@ -1778,7 +1770,7 @@ mod tests {
         );
         // The leader moves onto d in place of a: a keeps its store, and a
         // configuration can go back to it before any controller offers it.
-        ledger.lead(&names(&["b", "c", "d"]), None);
+        ledger.lead(&[names(&["b", "c", "d"])]);
         assert_eq!(
             ledger.pool_change(),
             Some((names(&["a", "b", "c", "d"]), None, 3))
@@ -1788,7 +1780,7 @@ mod tests {
     #[test]
     fn a_spare_that_retires_leaves_the_pool() {
         let mut ledger = Ledger::default();
-        ledger.lead(&names(&["a", "b", "c"]), None);
+        ledger.lead(&[names(&["a", "b", "c"])]);
         let spare = names(&["d"]);
         ledger.offer(&Address::from("controller 1"), &spare, &[]);
         assert_eq!(
@@ -1802,16 +1794,25 @@ mod tests {
         );
     }
 
+    /// A retire call can reach a member only after it left (a pause, a
+    /// slow link), and the node then retires: a member asked to retire is
+    /// never slack as a spare, also once it leaves.
     #[test]
-    fn a_member_asked_to_retire_is_a_spare_once_it_leaves() {
+    fn a_member_asked_to_retire_is_no_spare_once_it_leaves() {
         let mut ledger = Ledger::default();
-        ledger.lead(&names(&["a", "b", "c"]), None);
+        ledger.lead(&[names(&["a", "b", "c"])]);
         ledger.offer(&Address::from("controller 1"), &names(&["d"]), &[]);
         ledger.asked_to_retire("c");
-        ledger.lead(&names(&["a", "b", "d"]), None);
         assert_eq!(
             ledger.pool_change(),
-            Some((names(&["a", "b", "c", "d"]), None, 3))
+            Some((names(&["a", "b", "c", "d"]), None, 3)),
+            "a member keeps its copy"
+        );
+        ledger.lead(&[names(&["a", "b", "d"])]);
+        assert_eq!(
+            ledger.pool_change(),
+            Some((names(&["a", "b", "d"]), None, 3)),
+            "once it leaves, it is no spare"
         );
     }
 
@@ -1884,7 +1885,7 @@ mod tests {
     fn a_growing_move_needs_the_copies_of_its_target() {
         let mut ledger = Ledger::default();
         ledger.first_spares(&names(&["d", "e"]));
-        ledger.lead(&names(&["a", "b", "c"]), None);
+        ledger.lead(&[names(&["a", "b", "c"])]);
         let target = [NodeId(1), NodeId(2), NodeId(3), NodeId(4), NodeId(5)];
         ledger.book(
             &Address::from("handle"),
@@ -2050,11 +2051,11 @@ mod tests {
     type Declared = Vec<(String, Option<bool>)>;
 
     /// A shard sink that records each declaration into [`Declared`].
-    struct Repairs(std::rc::Rc<RefCell<Declared>>);
+    struct Repairs(std::rc::Rc<std::cell::RefCell<Declared>>);
 
     impl shard::Sink for Repairs {
         fn declare(&self, declaration: shard::Declaration) {
-            if declaration.members.is_some() {
+            if declaration.sets.is_some() {
                 self.0
                     .borrow_mut()
                     .push((declaration.name, declaration.repairs));
@@ -2062,20 +2063,91 @@ mod tests {
         }
     }
 
-    /// Clears the shard sink of the test thread when the test ends.
+    /// A simulated run on the test thread, as a simulation starts one: the
+    /// shard sink, and the buggify state that keeps the run-scoped
+    /// [`Ledger`] (with no fault: the activation probability is zero).
+    /// Clears both when the test ends.
     struct ClearSink;
+
+    impl ClearSink {
+        fn install(sink: Box<dyn shard::Sink>) -> Self {
+            shard::set_sink(sink);
+            moonpool_buggify::set_random_source(|| 0.5);
+            moonpool_buggify::buggify_init(0.0);
+            Self
+        }
+    }
 
     impl Drop for ClearSink {
         fn drop(&mut self) {
             shard::clear_sink();
+            moonpool_buggify::buggify_reset();
+            moonpool_buggify::clear_random_source();
+        }
+    }
+
+    /// A shard sink that records the name, the sets and the epoch of each
+    /// declaration.
+    struct Epochs(std::rc::Rc<std::cell::RefCell<Vec<Call>>>);
+
+    /// The name of a shard, its number of sets and its epoch.
+    type Call = (String, usize, Option<u128>);
+
+    impl shard::Sink for Epochs {
+        fn declare(&self, declaration: shard::Declaration) {
+            let sets = declaration.sets.as_ref().map_or(0, Vec::len);
+            self.0
+                .borrow_mut()
+                .push((declaration.name, sets, declaration.epoch));
         }
     }
 
     #[test]
+    fn a_leader_declares_every_configuration_with_its_epoch_and_each_journal_fences_alone() {
+        let calls = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let _clear = ClearSink::install(Box::new(Epochs(std::rc::Rc::clone(&calls))));
+        let ids = [1, 2, 3].map(|n| (NodeId(n), Address(format!("node-{n}"))));
+        let matchmakers = [0, 1, 2].map(|m| (MatchmakerId(m), Address(format!("mm-{m}"))));
+        let first = JournalConfig::new(JournalId(1), ids.clone(), matchmakers.clone());
+        let other = JournalConfig::new(JournalId(2), ids, matchmakers);
+        let sets = [
+            names(&["a", "b", "c"]),
+            names(&["b", "c", "d"]),
+            names(&["c", "d", "e"]),
+        ];
+
+        assert!(declare_nodes(&first, &sets, Some(ballot(2, 1))));
+        // A deposed leader: the ledger knows it, and the call carries its
+        // lower epoch, which the simulation drops.
+        assert!(!declare_nodes(&first, &sets[..1], Some(ballot(1, 5))));
+        // Another journal has its own fence.
+        assert!(declare_nodes(&other, &sets[..1], Some(ballot(1, 5))));
+
+        let calls = calls.borrow();
+        let of = |journal: JournalId| -> Vec<(usize, Option<u128>)> {
+            calls
+                .iter()
+                .filter(|(name, ..)| *name == nodes(journal))
+                .map(|(_, sets, epoch)| (*sets, *epoch))
+                .collect()
+        };
+        assert_eq!(
+            of(first.journal),
+            vec![
+                (3, Some(leader_epoch(ballot(2, 1)))),
+                (1, Some(leader_epoch(ballot(1, 5)))),
+            ]
+        );
+        assert_eq!(
+            of(other.journal),
+            vec![(1, Some(leader_epoch(ballot(1, 5))))]
+        );
+    }
+
+    #[test]
     fn every_matchmaker_shard_repairs_nothing_and_every_node_shard_repairs() {
-        let declared = std::rc::Rc::new(RefCell::new(Vec::new()));
-        shard::set_sink(Box::new(Repairs(std::rc::Rc::clone(&declared))));
-        let _clear = ClearSink;
+        let declared = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let _clear = ClearSink::install(Box::new(Repairs(std::rc::Rc::clone(&declared))));
         let nodes = [1, 2, 3].map(|n| (NodeId(n), Address(format!("node-{n}"))));
         let matchmakers = [0, 1, 2, 3].map(|m| (MatchmakerId(m), Address(format!("mm-{m}"))));
         let config = JournalConfig::new(JournalId(1), nodes, matchmakers)

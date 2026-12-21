@@ -80,7 +80,7 @@ struct Recording(Rc<RefCell<Ledger>>);
 impl moonpool_buggify::shard::Sink for Recording {
     fn declare(&self, declaration: Declaration) {
         let mut ledger = self.0.borrow_mut();
-        let Some(members) = declaration.members else {
+        let Some(declared) = declaration.sets else {
             ledger.0.remove(&declaration.name);
             return;
         };
@@ -94,8 +94,7 @@ impl moonpool_buggify::shard::Sink for Recording {
                 .map(|replica| replica.address().to_owned())
                 .collect()
         };
-        let mut sets = vec![hosts(members)];
-        sets.extend(declaration.next.map(hosts));
+        let sets = declared.into_iter().map(hosts).collect();
         ledger.0.insert(declaration.name, (keep, sets));
     }
 }

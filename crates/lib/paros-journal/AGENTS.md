@@ -57,20 +57,17 @@ data; both do nothing outside a simulation. With the `assertions` feature
   and for the operator `Members` (with the matchmaker set in force),
   `ChangeRefusal`, `RetireWait`.
 - `src/shard.rs` → the shards of a journal, each with the rule
-  `Keep::Majority` of each set: its nodes, the `OLDER` shards of its older
-  prior configurations, its matchmakers; and `declare_first`. A `shard!`
-  call is the whole truth: the last call wins, so each shard has one
-  caller. The leader declares the nodes after each batch when its view
-  changed: `members` the last prior
-  configuration and `next` the one it leads with while that prior's
-  garbage collection is not effective, else `members` alone; each older
-  prior configuration in force in a shard of its own (`older`), the
-  others empty. A node that starts a move declares `members` the
-  configuration it leaves and `next` the target, before the registration
-  leaves. The simulation drops a call of the nodes whose ballot (the one
-  its node won a Phase 1 at, never a campaign's fresh round) is below the
-  highest one that declared them (`admit_leader`): a deposed leader that
-  does not know it yet. Each node declares each configuration that it registers (a
+  `Keep::Majority` of each set: its nodes, its matchmakers; and
+  `declare_first`. A `shard!` call is the whole truth: the last call
+  wins, so each shard has one caller. The leader declares the nodes after
+  each batch when its view changed: one set for each configuration in
+  force (`sets`), oldest first, the one it leads with last. A node that
+  starts a move declares the same sets and the target last, before the
+  registration leaves. Each call of the nodes carries as its `epoch` the
+  ballot its node won a Phase 1 at (never a campaign's fresh round), so
+  the simulation drops the call of a deposed leader that does not know it
+  yet (`declare_nodes`). The `Ledger` lives for one run
+  (`moonpool_buggify::run`). Each node declares each configuration that it registers (a
   campaign, a move) in a shard of its own (`registration`, one for each
   node and configuration), which ends once a garbage-collection floor
   above the highest ballot that registered it is effective: a floor that
@@ -105,7 +102,8 @@ data; both do nothing outside a simulation. With the `assertions` feature
   many clean copies as the set has members, so a lost member has a spare.
   A handle books the pool for a handover that it asks
   (`shard::HandOverBookings`), and drops from the pool a node that it asks
-  to retire, before the call leaves (`shard::asked_to_retire`), unless the leader names it.
+  to retire, before the call leaves (`shard::asked_to_retire`): the call can
+  reach the node after it left the configuration, and the node then retires.
 - `src/task.rs` + `src/task/` → `run_node`, `run_matchmaker`,
   `run_controller`, `run_batcher` and `run_unbatcher`: one plain loop each.
   A node proposes each `Propose` batch as one slot (a batch above the

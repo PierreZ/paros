@@ -88,14 +88,17 @@ ran. So the workflow `.github/workflows/journal-sim-nightly.yml` runs the
 binary `nightly` every night: many new seeds at each level (calm, reboot,
 messages, cuts, long down, wipe, torn write, rot, top). The night fails when a seed is red
 or stalled, and when an entry of the list below held on no seed of any
-level. It records only what failed: each red seed is named in the log, to
-replay with `Campaign::replay`. Nothing starts a fix by itself.
+level. Each level also runs 20 seeds twice under moonpool's determinism
+canary (`nightly canary`): a seed that draws differently the second time
+fails the night. It records only what failed: each red seed is named in the
+log, to replay with `Campaign::replay`. Nothing starts a fix by itself.
 
 To run it locally:
 
 ```sh
 cargo build --profile campaigns -p journal-sim --bin nightly
 target/campaigns/nightly run calm 100 calm.hits
+target/campaigns/nightly canary calm 20
 target/campaigns/nightly judge *.hits
 ```
 

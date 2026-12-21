@@ -26,10 +26,10 @@ use crate::wire::{
     ChangeRefusal, ClientAnswer, ClientCall, Feedback, Members, Packet, PageAsk, RetireWait,
 };
 
-/// What a leader declared ([`Node::declare`]): the hosts of its older prior
-/// configurations (oldest first), of its last prior configuration, and of
-/// the configuration it leads with.
-type Declared = (Vec<Vec<String>>, Option<Vec<String>>, Vec<String>);
+/// What a leader declared ([`Node::declare`]): the hosts of each
+/// configuration in force, oldest first, and last the configuration it
+/// leads with or the target of its move.
+type Declared = Vec<Vec<String>>;
 
 /// A batch that this node proposed, until its slot is chosen or for
 /// [`Tunables::pending_ticks`](crate::config::Tunables::pending_ticks).
@@ -112,8 +112,7 @@ struct Node<'a, S, N> {
     /// The moves whose answer waits on their registration.
     moving: Vec<Moving>,
     /// The configurations that this node last declared to a simulation as
-    /// the leader: the hosts of the older prior configurations, of the
-    /// last one before the move, and of the configuration it leads with.
+    /// the leader ([`Declared`]).
     declared: Option<Declared>,
     /// The floors at which an operator's retirement asked the matchmakers
     /// to check this node. The node retires on its own once `may_retire`
@@ -454,7 +453,7 @@ where
 
     /// Declares the view of this leader when it changed. The simulation
     /// drops the view of a leader that a leader of a higher ballot deposed
-    /// ([`shard::admit_leader`]): this node then keeps trying, and stops
+    /// ([`shard::declare_nodes`]): this node then keeps trying, and stops
     /// once it hears that it does not lead.
     fn declare_view(&mut self) {
         if !moonpool_buggify::shard::is_active() {
@@ -473,46 +472,41 @@ where
         // fenced at an earlier ballot of this node never starts a move.
         shard::Bookings::end_passed_by_owner(self.config, self.core.ballot());
         let host = |address: &Address| self.network.host(address);
-        // The last prior configuration goes with the one in force; each
-        // older one has a shard of its own ([`crate::shard`]).
-        let mut priors: Vec<Vec<String>> = leading
+        // Every configuration in force is a set of the shard of the nodes,
+        // oldest first ([`crate::shard`]).
+        let mut view: Declared = leading
             .prior
             .iter()
             .map(|config| shard::hosts(self.config, config.members(), &host))
             .collect();
-        let mut prior = priors.pop();
-        let mut now = shard::hosts(self.config, self.core.acceptors().members(), &host);
+        view.push(shard::hosts(
+            self.config,
+            self.core.acceptors().members(),
+            &host,
+        ));
         if let Some(moving) = self.core.matchmaking_role() {
             // A leader that moves to the next step of its ballot (MMP §4.4)
             // leads on the configuration in force while it registers its
             // target: the target is the next configuration, as for a
             // campaign that reconfigures ([`Self::declare_reconfiguration`]).
-            priors.extend(prior.take());
-            prior = Some(now);
-            now = shard::hosts(self.config, moving.config().members(), &host);
+            view.push(shard::hosts(self.config, moving.config().members(), &host));
             probe!(
                 reachable,
                 "paros-journal: a moving leader declares its target"
             );
         }
-        let view = (priors, prior, now);
         // A simulation sometimes declares an unchanged view again, so that a
         // deposed leader that does not know it yet calls late more often.
         if self.declared.as_ref() == Some(&view) && !buggify_with_prob!(0.05) {
             return;
         }
-        if !shard::admit_leader(self.config, self.core.ballot()) {
+        if !shard::declare_nodes(self.config, &view, Some(self.core.ballot())) {
             probe!(
                 reachable,
                 "paros-journal: a deposed leader's view is dropped"
             );
             return;
         }
-        match &view.1 {
-            None => shard::declare_nodes(self.config, &view.2, None),
-            Some(prior) => shard::declare_nodes(self.config, prior, Some(&view.2)),
-        }
-        shard::declare_older(self.config, &view.0);
         self.declared = Some(view);
     }
 
@@ -523,9 +517,12 @@ where
     /// this node is a candidate and declares no view. It forgets what it
     /// declared as the leader, so that it declares again when it leads.
     ///
-    /// The simulation drops the call when a leader of a ballot above `led`,
+    /// The call keeps every configuration in force (the view this node
+    /// declared last as the leader, and the prior configurations of its
+    /// core), then `from`, then `target`. The
+    /// simulation drops the call when a leader of a ballot above `led`,
     /// the ballot that this node led at when it took the call, declared
-    /// ([`shard::admit_leader`]). The fence takes `led`, never `ballot`:
+    /// ([`shard::declare_nodes`]). The fence takes `led`, never `ballot`:
     /// `ballot` is a later step of `led` (a Phase 1 bypass) or a fresh
     /// round that no Phase 1 won yet (a campaign), and a round that never
     /// wins must not hide the view of the leader that wins instead. The
@@ -541,14 +538,28 @@ where
         if !moonpool_buggify::shard::is_active() {
             return;
         }
-        if shard::admit_leader(self.config, led) {
-            let host = |address: &Address| self.network.host(address);
-            let from = shard::hosts(self.config, from, &host);
-            let hosts = shard::hosts(self.config, target, &host);
-            shard::declare_nodes(self.config, &from, Some(&hosts));
+        let host = |address: &Address| self.network.host(address);
+        let from = shard::hosts(self.config, from, &host);
+        let hosts = shard::hosts(self.config, target, &host);
+        // Every configuration in force stays: the view this node declared
+        // last as the leader, and each prior configuration that its core
+        // still holds in force (the view can be missing or older).
+        let mut sets = self.declared.take().unwrap_or_default();
+        if let Some(leading) = self.core.feedback().leading {
+            for prior in &leading.prior {
+                let prior = shard::hosts(self.config, prior.members(), &host);
+                if !sets.contains(&prior) {
+                    sets.push(prior);
+                }
+            }
         }
+        // Then `from`, the configuration it leaves, and last the target: the
+        // node pool stands on the last two sets.
+        sets.retain(|set| *set != from);
+        sets.push(from);
+        sets.push(hosts);
+        shard::declare_nodes(self.config, &sets, Some(led));
         self.declare_registration(ballot, None, target);
-        self.declared = None;
     }
 
     /// Declares the configuration of the campaign of this node, if it has

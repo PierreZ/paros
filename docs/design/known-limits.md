@@ -161,7 +161,7 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23 and L28 ar
     hears leaves its shard until the next floor, which a steady leader never makes: a matchmaker
     outside the quorum that took the floor would register a late copy of the request (#1853
     (stale registration and booking shards)).
-  - A registration, an older prior configuration and a booking have no records. Each node
+  - A registration and a booking have no records. Each node
     store claims them (`paros_journal::shard::node_families`), so a host whose node store a
     wipe erased counts as no copy, also when a later call names it, and a damage of the store's
     bytes that hold no record costs each copy, since the store then refuses its whole disk
@@ -192,17 +192,15 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23 and L28 ar
     the first copy of a handle's call fenced below the latest fence that it read (no booking); it
     declares the target in the shard of its registration before it registers it, but a host
     wiped between the end of the booking (or the read) and that copy has no shard.
-  - The last call of a shard wins, so the nodes shard takes only the calls of the highest leader
-    ballot that declared it (`admit_leader` in `paros_journal::shard`): a deposed leader that
-    does not know it yet declares nothing there. The fence takes only a ballot that won its
-    Phase 1, never the fresh round of a campaign. The fence is in the `Ledger`, a value of the
-    simulation thread beside its shard book, which `declare_first` clears at the start of a run.
+  - The last call of a shard wins, so each call of the nodes shard carries the leader's ballot
+    as its `epoch` (`declare_nodes` in `paros_journal::shard`), and the simulation drops a call
+    below the highest epoch: a deposed leader that does not know it yet declares nothing there.
+    The epoch takes only a ballot that won its Phase 1, never the fresh round of a campaign. The
+    node pool follows the leaders by the same rule in the `Ledger`, which lives for one run
+    (`moonpool_buggify::run`).
   - A campaign that reconfigures declares its move in the nodes shard. When the campaign never
-    wins, that call (the configuration that its leader left, and the target) stands until the
-    next leader declares its view.
-  - A leader declares at most `OLDER` older prior configurations, each in a shard of its own. A
-    leader with more prior configurations leaves the oldest undeclared, and the declared check
-    of journal-sim turns the seed red: no seed found one.
+    wins, that call (every configuration in force at its leader, and last the target) stands
+    until the next leader declares its view.
 - **L31. The client table never forgets a client** (#1792 (batchers, unbatchers and replies in
   paros-journal)). Writes, set leaders and truncates are requests of the client table
   (Compartmentalized Paxos §3.3): the journal state keeps the last request and its outcome for

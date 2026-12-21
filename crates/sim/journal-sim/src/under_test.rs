@@ -1322,6 +1322,10 @@ impl System for ParosJournal {
         true
     }
 
+    fn groups(&self) -> Vec<&'static str> {
+        Tasks::groups(self).iter().map(|group| group.name).collect()
+    }
+
     fn at_level(&mut self, level: Level) {
         self.level = level;
     }
@@ -1364,11 +1368,7 @@ impl System for ParosJournal {
     fn stale_shards(&self, ctx: &SimContext) -> Vec<String> {
         let shards = ctx.shards();
         let nodes = paros_journal::shard::nodes(JOURNAL);
-        let older =
-            (0..paros_journal::shard::OLDER).map(|i| paros_journal::shard::older(JOURNAL, i));
-        let mut stale: Vec<String> = older
-            .filter(|name| shards.get(name).is_some_and(|s| !s.members.is_empty()))
-            .collect();
+        let mut stale: Vec<String> = Vec::new();
         let in_force = shards.get(&nodes);
         // A registration that names another configuration than the one in
         // force: a later floor or a floor that every matchmaker took ends
@@ -1378,14 +1378,14 @@ impl System for ParosJournal {
             if !name.starts_with(&registrations) {
                 continue;
             }
-            let standing = shards.get(&name).filter(|s| !s.members.is_empty());
+            let standing = shards.get(&name).filter(|s| !s.members().is_empty());
             let named = standing.map(|s| {
-                let mut members = s.members.clone();
+                let mut members = s.members().to_vec();
                 members.sort();
                 members
             });
             let force = in_force.as_ref().map(|s| {
-                let mut members = s.members.clone();
+                let mut members = s.members().to_vec();
                 members.sort();
                 members
             });
@@ -1393,7 +1393,7 @@ impl System for ParosJournal {
                 stale.push(name);
             }
         }
-        if in_force.is_some_and(|s| s.next.is_some()) {
+        if in_force.is_some_and(|s| s.is_moving()) {
             stale.push(nodes);
         }
         stale
@@ -1787,10 +1787,12 @@ impl ParosClient {
 
     /// Asserts that the journal declared the move to `members` that it
     /// answered as started: some declaration made after the call left
-    /// (event `from` of the run on) names `members` as current or next. A
-    /// later declaration may replace it before the answer arrives (a later
-    /// move of the leader, or a later leader), so the judge reads the
-    /// history of the declarations, not only the last one.
+    /// (event `from` of the run on) and that the simulation did not drop
+    /// names `members` as its last set: the target of a move, or the
+    /// configuration in force once the move is done. A later declaration
+    /// may replace it before the answer arrives (a later move of the
+    /// leader, or a later leader), so the judge reads the history of the
+    /// declarations, not only the last one.
     ///
     /// # Panics
     ///
@@ -1813,16 +1815,16 @@ impl ParosClient {
             .any(|event| {
                 // The target is the set the declaration names next, or its
                 // members once the move is done.
-                let Some(members) = &event.members else {
+                let Some(sets) = &event.sets else {
                     return false;
                 };
-                let mut set: Vec<&str> = event
-                    .next
-                    .as_ref()
-                    .unwrap_or(members)
-                    .iter()
-                    .map(Replica::address)
-                    .collect();
+                if event.stale {
+                    return false;
+                }
+                let Some(last) = sets.last() else {
+                    return false;
+                };
+                let mut set: Vec<&str> = last.iter().map(Replica::address).collect();
                 set.sort_unstable();
                 set.dedup();
                 set == target
@@ -1838,9 +1840,8 @@ impl ParosClient {
 /// The network of a node, checked: each configuration that the node, as
 /// the leader, reports in force is declared to the simulation now
 /// (`shard!`), with the rule "keep a majority": the one it leads with and
-/// its last prior configuration (garbage collection not effective) as the
-/// members or the next members of the shard of the nodes, and each older
-/// prior configuration in its own shard (`paros_journal::shard::older`).
+/// each prior configuration whose garbage collection is not effective, each
+/// a set of the shard of the nodes.
 /// The fault engine of moonpool protects only what the journal declares,
 /// so a configuration in force that no shard names would lose its
 /// protection: a move whose declaration a later one replaced, and that
@@ -1870,9 +1871,7 @@ struct Declared<N> {
 
 impl<N> Declared<N> {
     /// Asserts that each configuration in force in `feedback` of a leader is
-    /// declared: the one it leads with and its last prior configuration in
-    /// the shard of the nodes, and each older prior configuration in its
-    /// own shard, each with the rule "keep a majority".
+    /// a set of the shard of the nodes, with the rule "keep a majority".
     ///
     /// # Panics
     ///
@@ -1911,7 +1910,7 @@ impl<N> Declared<N> {
             let state = self.shards.get(shard);
             let sets: Vec<Vec<String>> = state
                 .iter()
-                .flat_map(|state| std::iter::once(&state.members).chain(state.next.iter()))
+                .flat_map(|state| state.sets.iter())
                 .map(|replicas| {
                     let mut hosts: Vec<String> =
                         replicas.iter().map(|r| r.address().to_owned()).collect();
@@ -1937,30 +1936,21 @@ impl<N> Declared<N> {
              declares {declared:?}",
             feedback.id
         );
-        let Some((last, older)) = leading.prior.split_last() else {
-            return;
-        };
-        let prior = hosts(last.members());
-        assert!(
-            declared.contains(&prior),
-            "the leader {:?} reports the prior configuration {prior:?} in force, and the \
-             journal declares {declared:?}",
-            feedback.id
-        );
-        assert_sometimes!(true, "journal-sim: a leader declares a prior configuration");
-        for (index, config) in older.iter().enumerate() {
-            let config = hosts(config.members());
-            let (sets, majority) = sets(&paros_journal::shard::older(JOURNAL, index));
+        for (index, prior) in leading.prior.iter().rev().enumerate() {
+            let prior = hosts(prior.members());
             assert!(
-                majority && sets.first() == Some(&config) && sets.len() == 1,
-                "the leader {:?} reports the older prior configuration {config:?} in force, and \
-                 the journal declares {sets:?} (a majority: {majority}) as its older prior {index}",
+                declared.contains(&prior),
+                "the leader {:?} reports the prior configuration {prior:?} in force, and the \
+                 journal declares {declared:?}",
                 feedback.id
             );
-            assert_sometimes!(
-                true,
-                "journal-sim: a leader declares an older prior configuration"
-            );
+            assert_sometimes!(true, "journal-sim: a leader declares a prior configuration");
+            if index > 0 {
+                assert_sometimes!(
+                    true,
+                    "journal-sim: a leader declares an older prior configuration"
+                );
+            }
         }
     }
 }

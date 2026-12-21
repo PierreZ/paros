@@ -33,14 +33,15 @@
 //! reports about itself in its feedback, which the judge of the quiet tail
 //! ([`crate::judge::settle`]) reads.
 
+use std::net::IpAddr;
 use std::ops::RangeInclusive;
 use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
 use moonpool_sim::{
-    Keep, Process, RandomProvider, RebootKind, SIM_FAULT_EVENT_NAME, SimContext, SimulationBuilder,
-    SimulationError, SimulationResult, TimeProvider, TraceEvent, TraceQuery, shard,
+    Keep, Process, RandomProvider, RebootKind, SimContext, SimFaultEvent, SimulationBuilder,
+    SimulationError, SimulationResult, TimeProvider, shard,
 };
 
 use crate::event::{
@@ -50,31 +51,37 @@ use crate::event::{
 use crate::level::Level;
 use crate::topology::{Group, PROCESSES, Shape, Task, TaskId, Topology};
 
+/// The process address `ip`, or `None` when it names no IP.
+fn ip_of(ip: &str) -> Option<IpAddr> {
+    ip.parse().ok()
+}
+
 /// How many times the disk of the process at `ip` failed so far: each
 /// failure parks every later call of the process until a crash or a wipe
-/// reboots it onto a replacement disk ([`disk_failed`]), from the faults of
-/// the timeline.
+/// reboots it onto a replacement disk ([`disk_failed`]), from moonpool's
+/// fault history.
 #[must_use]
 pub fn disk_failures(ctx: &SimContext, ip: &str) -> usize {
-    sim_faults(ctx, ip, |event| {
-        event.str("kind") == Some("storage_disk_failure")
-    })
+    ip_of(ip).map_or(0, |ip| ctx.faults().disk_failures(ip))
 }
 
 /// Is the disk of the process at `ip` failed now: its last disk failure
-/// came after its last crash and its last wipe, from the faults of the
-/// timeline. A crash or a wipe reboots the process onto a replacement
+/// came after its last crash and its last wipe, from moonpool's fault
+/// history. A crash or a wipe reboots the process onto a replacement
 /// disk; an exit in place (a graceful reboot whose grace ran out, a
 /// restart) keeps the failed disk, so the next boot finds it failed too.
 #[must_use]
 pub fn disk_failed(ctx: &SimContext, ip: &str) -> bool {
-    ctx.observability()
-        .snapshot(SIM_FAULT_EVENT_NAME)
+    ctx.faults()
+        .records()
         .iter()
-        .filter(|event| event.str("ip") == Some(ip))
-        .filter_map(|event| match event.str("kind") {
-            Some("storage_disk_failure") => Some(true),
-            Some("storage_crash" | "storage_wipe") => Some(false),
+        .filter_map(|record| match &record.event {
+            SimFaultEvent::StorageDiskFailure { ip: at } if at == ip => Some(true),
+            SimFaultEvent::StorageCrash { ip: at } | SimFaultEvent::StorageWipe { ip: at }
+                if at == ip =>
+            {
+                Some(false)
+            }
             _ => None,
         })
         .next_back()
@@ -82,21 +89,10 @@ pub fn disk_failed(ctx: &SimContext, ip: &str) -> bool {
 }
 
 /// How many writes of the process at `ip` found its disk full so far
-/// (`ENOSPC`), from the faults of the timeline.
+/// (`ENOSPC`), from moonpool's fault history.
 #[must_use]
 pub fn full_disk_writes(ctx: &SimContext, ip: &str) -> usize {
-    sim_faults(ctx, ip, |event| {
-        event.str("kind") == Some("storage_write_fault") && event.str("write_kind") == Some("full")
-    })
-}
-
-/// How many faults of the timeline on the process at `ip` match `kind`.
-fn sim_faults(ctx: &SimContext, ip: &str, kind: impl Fn(&TraceEvent) -> bool) -> usize {
-    ctx.observability()
-        .snapshot(SIM_FAULT_EVENT_NAME)
-        .iter()
-        .filter(|event| event.str("ip") == Some(ip) && kind(event))
-        .count()
+    ip_of(ip).map_or(0, |ip| ctx.faults().full_disk_writes(ip))
 }
 
 /// How long a process that crashed itself on a failed disk stays down, in

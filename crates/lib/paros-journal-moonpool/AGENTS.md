@@ -51,8 +51,8 @@ moonpool line of the workspace, until moonpool publishes it.
   set, the pool, the bookings of a handover), so any damage costs each
   copy, and a wiped matchmaker is no copy even when a
   later `shard!` call names it again. A node store also claims every shard
-  of the nodes with no record (the older prior configurations, the
-  registrations, the bookings: `paros_journal::shard::node_families`), so
+  of the nodes with no record (the registrations, the bookings, the node
+  pool: `paros_journal::shard::node_families`), so
   damage that makes it refuse its disk costs those copies too. A node
   store scrubs part of its files every `SCRUB_EVERY` beats of its node (`Storage::scrub`); damage that
   the scrub finds stops the task, the process restarts, and the load hands

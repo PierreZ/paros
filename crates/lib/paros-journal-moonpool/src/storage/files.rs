@@ -182,8 +182,8 @@ pub(super) fn shard_of(id: JournalId) -> Option<String> {
 /// names it again does not count it as a copy. A damage of any byte of the
 /// store costs every copy. The store of a node is a copy of every shard
 /// of the nodes of its journal that holds no record
-/// ([`paros_journal::shard::node_families`]: the older prior
-/// configurations, the registrations, the bookings and the node pool): a
+/// ([`paros_journal::shard::node_families`]: the registrations, the
+/// bookings and the node pool): a
 /// damage of its
 /// bytes that hold no record can make it refuse its whole disk, and then
 /// it lost its copy of each of them too. An id that names no store claims
@@ -453,7 +453,6 @@ mod tests {
         let by = paros_journal::config::Address("c".to_owned());
         let members = [NodeId(1), NodeId(2), NodeId(3)];
         for shard in [
-            paros_journal::shard::older(journal, 0),
             paros_journal::shard::registration(journal, NodeId(2), &members),
             paros_journal::shard::booking(journal, &by, Ballot::default(), &members),
         ] {

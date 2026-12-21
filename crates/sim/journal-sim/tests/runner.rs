@@ -632,7 +632,8 @@ fn campaign(tasks: StandIn, level: Level, seeds: usize) -> (Vec<String>, Seen) {
     let seen = Seen::default();
     let builder = runner::processes(SimulationBuilder::new(), &tasks, level);
     let workload_seen = seen.clone();
-    let mut builder = level.apply_to(false, builder);
+    let groups: Vec<&'static str> = tasks.groups().iter().map(|group| group.name).collect();
+    let mut builder = level.apply_to(false, &groups, builder);
     // The level draws its reboots in swarm mode, so a seed may have none,
     // and a run of a few seeds may have none at all. A second regime of the
     // same reboots, in random mode, is on in every seed, so a seed almost
