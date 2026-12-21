@@ -1917,6 +1917,7 @@ impl Workload for JournalWorkload {
                 &registry,
                 self.system.as_ref(),
                 connection.client.as_ref(),
+                &mut reader,
                 &mut tail,
                 end,
             )
@@ -1938,6 +1939,7 @@ impl Workload for JournalWorkload {
                 &registry,
                 self.system.as_ref(),
                 connection.client.as_ref(),
+                &mut reader,
                 &mut tail,
                 end,
             )
@@ -2066,6 +2068,12 @@ fn down_processes(ctx: &SimContext) -> Vec<String> {
 /// settles only by its retirement (the controller reads the retired nodes
 /// from the matchmakers and finishes it, rule 6). A node that the operator
 /// asked to retire is no spare: the tail asks it again until it retires.
+/// A spare can hold a vote that its store handed over as faulty, of a slot
+/// past the end of the log (a vote of a deposed leader that no quorum
+/// took): it reports a whole store only once the acceptor floor passes the
+/// slot, and the floor moves only when the journal chooses more slots. So
+/// while a spare is not whole, the tail writes once per poll, as a client
+/// does ([`Settle::spares_not_whole`]).
 /// The tail waits until every process that moonpool took down is up again
 /// ([`down_processes`]) and every failed disk is replaced
 /// ([`failed_disks`](crate::runner::failed_disks)): the faults stopped
@@ -2079,6 +2087,7 @@ async fn settle(
     registry: &Registry,
     system: &dyn System,
     journal: &dyn JournalClient,
+    reader: &mut Client<'_>,
     tail: &mut Tail,
     end: u64,
 ) -> SimulationResult<()> {
@@ -2164,6 +2173,12 @@ async fn settle(
             && let Some(replaced) = book_again(ctx, registry, system, journal, spare, tail).await
         {
             tail.proven.insert(replaced);
+        }
+        // A spare that holds a faulty vote past the end of the log is whole
+        // only once the journal chooses past it: the tail writes, as a
+        // client does ([`Settle::spares_not_whole`]).
+        if !judge.spares_not_whole().is_empty() {
+            reader.write_once(end).await?;
         }
         let _ = ctx.time().sleep(PAUSE).await;
     }
