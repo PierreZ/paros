@@ -18,7 +18,8 @@
 //!   `max_frame_bytes` at or above it ([`rpc_config`]), and every packet
 //!   fits it.
 //!
-//! This version is for the simulation only.
+//! journal-sim judges this version under moonpool-sim only; the example
+//! `journal_tokio` runs it once on the tokio providers, with no fault.
 
 pub mod address;
 pub mod frame;

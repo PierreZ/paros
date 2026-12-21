@@ -471,7 +471,7 @@ impl<P: LocalStorageProvider> Storage for NodeStore<P> {
                 Ok(())
             }
             Err(failed) => {
-                // The journal is poisoned: the next load opens it again.
+                // The journal can be poisoned: the next load opens it again.
                 self.open = None;
                 Err(failed)
             }

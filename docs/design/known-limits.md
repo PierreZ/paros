@@ -130,10 +130,12 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23 and L28 ar
     paros-journal-moonpool keep the layout of today. Nothing reads an older format: a change
     of a type of the core changes the bytes on the wire and on the disk. The formats freeze
     with parosd.
-  - **The simulation only.** paros-journal-moonpool runs only under moonpool-sim, and
-    journal-sim judges the two crates there; the example of paros-journal runs in one process
-    on its own executor. moonpool comes from one git commit until it publishes, so neither
-    crate publishes, and stage 1 ends with no release (Pierre, 2026-12-12). The endpoints of
+  - **Judged in the simulation only.** journal-sim judges paros-journal-moonpool only under
+    moonpool-sim; the example of paros-journal runs in one process on its own executor. The
+    example `journal_tokio` of paros-journal-moonpool runs the same program once on the tokio
+    providers (real sockets on one host, a temporary directory), with no fault: it shows that
+    the adapter needs nothing of the simulation, and judges nothing more. moonpool comes from
+    one git commit until it publishes, so neither crate publishes, and stage 1 ends with no release (Pierre, 2026-12-12). The endpoints of
     the network are public: there is no tenant and no token.
 - **L30. What the journal declares to the simulation** (#1764 (adopt the fault engine); Pierre
   chose on 2026-12-14 that the leader alone declares the nodes). The fault engine of moonpool

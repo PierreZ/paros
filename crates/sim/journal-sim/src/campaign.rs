@@ -75,16 +75,82 @@ impl Campaign {
 
     /// Runs every seed and returns what the judges said.
     ///
+    /// The seeds run on one thread for each core, each thread with a
+    /// simulation of its own and its share of the seeds: moonpool keeps the
+    /// state of a simulation in its thread. Each thread derives its seeds
+    /// from a base seed of its own, a bijection of one base drawn from the
+    /// clock and of the thread's index, so no two threads run the same
+    /// sequence. The report holds every seed of every thread.
+    ///
     /// # Panics
     ///
     /// When moonpool refuses the configuration of the simulation: a bug of
     /// this crate.
     #[must_use]
     pub fn run(self) -> Report {
+        let tally = Tally::default();
+        let parts = match self.replay {
+            Some(_) => 1,
+            None => std::thread::available_parallelism()
+                .map_or(1, std::num::NonZero::get)
+                .clamp(1, self.seeds.max(1)),
+        };
+        let shares: Vec<usize> = (0..parts)
+            .map(|part| self.seeds / parts + usize::from(part < self.seeds % parts))
+            .collect();
+        let base = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| {
+                u64::try_from(since.as_nanos() & u128::from(u64::MAX)).unwrap_or(0)
+            });
+        let runs: Vec<Part> = std::thread::scope(|scope| {
+            let handles: Vec<_> = shares
+                .iter()
+                .zip(0_u64..)
+                .map(|(&seeds, part)| {
+                    let tally = tally.clone();
+                    let campaign = &self;
+                    let base = mix(base.wrapping_add(part));
+                    std::thread::Builder::new()
+                        .stack_size(STACK)
+                        .spawn_scoped(scope, move || campaign.run_part(seeds, base, tally))
+                        .expect("a thread of the campaign starts")
+                })
+                .collect();
+            handles
+                .into_iter()
+                .map(|handle| {
+                    handle
+                        .join()
+                        .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+                })
+                .collect()
+        });
+        let mut report = Report {
+            system: self.system.name(),
+            level: self.level,
+            seeds: 0,
+            red: Vec::new(),
+            stalled: Vec::new(),
+            answers: BTreeMap::new(),
+            reached: BTreeSet::new(),
+        };
+        for part in runs {
+            report.seeds += part.seeds;
+            report.red.extend(part.red);
+            report.stalled.extend(part.stalled);
+            report.reached.extend(part.reached);
+        }
+        report.answers = tally.counts();
+        report
+    }
+
+    /// Runs `seeds` seeds drawn from `base` in one simulation (the replayed
+    /// seed alone when [`Campaign::replay`] names one), counting the answers
+    /// in `tally`.
+    fn run_part(&self, seeds: usize, base: u64, tally: Tally) -> Part {
         let system = Arc::clone(&self.system);
         let level = self.level;
-        let tally = Tally::default();
-        let answers = tally.clone();
         let builder = self.system.processes(SimulationBuilder::new());
         let builder = level
             .apply(self.system.as_ref(), builder)
@@ -105,7 +171,7 @@ impl Campaign {
         };
         let builder = match self.replay {
             Some(seed) => builder.set_debug_seeds(vec![seed]).set_iterations(1),
-            None => builder.set_iterations(self.seeds),
+            None => builder.base_seed(base).set_iterations(seeds),
         };
         let report = builder.run().expect("the simulation is configured");
         let red = report
@@ -120,16 +186,34 @@ impl Campaign {
                     .unwrap_or_else(|| "no cause reported".into()),
             })
             .collect();
-        Report {
-            system: self.system.name(),
-            level,
+        Part {
             seeds: report.iterations,
             red,
             stalled: report.seeds_stalled.clone(),
-            answers: answers.counts(),
             reached: reached(&report),
         }
     }
+}
+
+/// The stack of a thread of a campaign: the size of the main thread's
+/// stack on Linux.
+const STACK: usize = 8 << 20;
+
+/// The finalizer of `SplitMix64`: a bijection of `u64`, so distinct inputs
+/// give distinct base seeds.
+fn mix(mut z: u64) -> u64 {
+    z = z.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^ (z >> 31)
+}
+
+/// What the seeds of one thread of a campaign found.
+struct Part {
+    seeds: usize,
+    red: Vec<RedSeed>,
+    stalled: Vec<u64>,
+    reached: BTreeSet<String>,
 }
 
 /// The marks that `report` reached: each mark of the must-reach list that
