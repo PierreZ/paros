@@ -114,8 +114,15 @@ pub trait Storage {
 /// The network of one task or one handle: packets to an address, and the
 /// packets that reach this one.
 ///
-/// A packet may be lost, late, repeated or reordered. The journal is safe
-/// with each of those; it is live once the network delivers again.
+/// The contract of a TCP connection, as `FoundationDB`'s
+/// `RequestStream::send` gives it: a packet may be lost or late, and it
+/// reaches its address at most once. Packets from one sender to one address
+/// keep their order, except across a new connection, where an older packet
+/// can come after a newer one; packets of two kinds may cross. The network
+/// never repeats a packet: a second copy is one that the journal itself
+/// sent again (a handle that resends, a batcher that asks every node). The
+/// journal is safe with each of those; it is live once the network delivers
+/// again.
 pub trait Network {
     /// Sends `packet` to `to`. It returns once the packet left, or was
     /// lost: no answer is waited for.

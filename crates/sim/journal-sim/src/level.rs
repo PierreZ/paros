@@ -5,10 +5,9 @@
 //! fault family is on for the whole run. Each level holds every fault of the
 //! levels below it. A level never goes back down, and no judge is made less
 //! strict to pass a level. The `buggify!` points of the system under test
-//! (the repeated and held-back packets of paros-journal-moonpool) fire at
-//! every level, [`Level::Calm`] included: moonpool-sim turns `buggify!` on
-//! for each iteration, and the table names only the fault families of the
-//! simulation.
+//! fire at every level, [`Level::Calm`] included: moonpool-sim turns
+//! `buggify!` on for each iteration, and the table names only the fault
+//! families of the simulation.
 //!
 //! | Level | Faults that are on | Green means |
 //! |---|---|---|

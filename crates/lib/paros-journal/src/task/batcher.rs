@@ -18,12 +18,13 @@
 //! down, the batcher learns the leader from the first live node that knows
 //! it, and it never leaves a slow leader that every other node still names.
 //!
-//! The network may repeat a packet or bring it late, so the batcher keeps
-//! where each request is, and the highest number of a copy of it that it
+//! A handle sends a request again, and the network may bring a copy late,
+//! so the batcher keeps where each request is, and the highest number of a copy of it that it
 //! took (a handle numbers the copies of a request from 1). A copy of a
 //! request that it holds goes nothing further, and so does a copy whose
-//! number is not above the highest: the network repeated it or brought it
-//! late. A copy with a higher number is a copy that the handle sent again
+//! number is not above the highest: an older copy that the network
+//! brought late (an equal number does not come; the check is defence in
+//! depth). A copy with a higher number is a copy that the handle sent again
 //! because it heard no reply, however late the network brought the copy
 //! before it. A refusal counts only
 //! for the requests that the batcher sent to the refusing node and still
@@ -133,7 +134,7 @@ enum Place {
 enum Route {
     /// Into the lane: the batcher holds no copy of the request.
     Lane,
-    /// Nowhere: the network repeated it, or brought it late.
+    /// Nowhere: an older copy that the network brought late.
     Drop,
     /// To every node: the handle sent it again.
     Ask,
@@ -207,7 +208,7 @@ impl<'a> Lane<'a> {
     /// Where copy `copy` of a request that a handle submitted goes. A copy
     /// of a request that the batcher holds goes nowhere (it goes out at the
     /// next beat), and so does a copy whose number is not above the highest
-    /// that the batcher took: the network repeated it, or brought it late.
+    /// that the batcher took: the network brought it late.
     /// A higher number means that the handle heard no reply: the node that
     /// the batcher believes leads may be down or slow, so the copy asks
     /// every node.
@@ -258,8 +259,8 @@ impl<'a> Lane<'a> {
     }
 
     /// Node `from` gave a batch back. The batcher holds the requests that
-    /// it sent to that node alone and still waits for: a refusal that the
-    /// network repeated, or that answers a copy the batcher already sent
+    /// it sent to that node alone and still waits for: a refusal that came
+    /// late, or that answers a copy the batcher already sent
     /// elsewhere, holds nothing. When `from` is the node the batcher
     /// believes leads, it moves to the node of the hint, or to the next
     /// node. A refusal of a copy sent to every node holds nothing (the node
@@ -480,7 +481,7 @@ mod tests {
             hint: Some(NodeId(2)),
             requests: vec![request(1)],
         };
-        // The network brings the refusal two times.
+        // The refusal comes two times.
         now(lane.take(&network, refusal.clone(), BEAT));
         now(lane.take(&network, refusal.clone(), BEAT));
         now(lane.beat(&network, BEAT * 2));
@@ -518,11 +519,11 @@ mod tests {
         let network = Sent::default();
         let mut lane = Lane::new(&config, Address::from("batcher-0"));
         now(lane.take(&network, submit(1, 1), Duration::ZERO));
-        // A copy that the network repeated while the batcher holds it.
+        // A copy that comes twice while the batcher holds it.
         now(lane.take(&network, submit(1, 1), Duration::ZERO));
         now(lane.beat(&network, BEAT));
         assert_eq!(network.take(), [("node-1".to_owned(), 1)]);
-        // The same copy, repeated late: even after a resend period it goes
+        // The same copy, late: even after a resend period it goes
         // nowhere.
         now(lane.take(&network, submit(1, 1), resend * 2));
         now(lane.beat(&network, resend * 2));
@@ -533,7 +534,7 @@ mod tests {
         // it still goes, to every node at once.
         now(lane.take(&network, submit(1, 2), resend * 2 + BEAT));
         assert_eq!(network.take(), every_node());
-        // Copy 2 again, repeated by the network: nothing.
+        // Copy 2 again, late: nothing.
         now(lane.take(&network, submit(1, 2), resend * 2 + BEAT));
         now(lane.beat(&network, resend * 3));
         assert_eq!(network.take(), []);

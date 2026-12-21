@@ -2496,8 +2496,8 @@ fn a_refused_truncate_to_the_end_allows_no_first_seq() {
     h.assert_red("chain", at, "no truncate up to it");
 }
 
-/// A truncate never trims past the end its caller saw: the network may
-/// deliver the call two times (#1731 (repeated client call)), and a copy
+/// A truncate never trims past the end its caller saw: a handle sends
+/// the call again (#1731 (repeated client call)), and a copy
 /// that applies after more writes must not trim them.
 #[test]
 fn a_first_seq_past_the_end_the_truncate_saw_is_red() {

@@ -44,10 +44,13 @@ the freeze of the formats.
 
 ## Faults
 
-The simulated network of moonpool keeps the order on a connection and
-never repeats a message. The journal must survive both, so `RpcNetwork`
-has two fault points (`buggify!`), which fire only in a simulation: a
-packet sent two times, and a packet held back and sent after the next one.
+`RpcNetwork` sends each packet as a one-way moonpool-rpc request, with the
+contract of FoundationDB's `RequestStream::send`: delivered zero or one
+time, in order on its connection. moonpool loses packets, cuts and
+replaces connections, and order breaks across a new connection and across
+packet kinds. The journal resends on its own timeouts, so it also sees its
+own repeats. No fault point adds a repeat or a reorder that TCP cannot
+make.
 
 A packet of the journal always fits one frame of moonpool-rpc. The
 journal limits each write (`Tunables::write_records`, `write_bytes`:

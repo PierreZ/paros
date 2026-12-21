@@ -901,7 +901,7 @@ fn a_handover_of_the_set_in_force_is_answered_once_it_proposes() {
 }
 
 /// A promise that holds a vote but belongs to an earlier generation (the
-/// network repeats a packet of a past handover) is ignored by the decree,
+/// network brings a packet of a past handover late) is ignored by the decree,
 /// so it does not turn the answer into `Stale`.
 #[test]
 fn a_stale_promise_with_a_vote_does_not_refuse_the_call() {
