@@ -403,7 +403,7 @@ impl<'a> World<'a> {
         if matchmaker.is_some_and(|id| self.down.contains(&id)) {
             return true;
         }
-        if let (Some(id), Packet::ToMatchmaker(request)) = (matchmaker, &packet) {
+        if let (Some(id), Packet::ToMatchmaker { request, reply_to }) = (matchmaker, &packet) {
             let core = self
                 .matchmakers
                 .get_mut(&id)
@@ -412,11 +412,11 @@ impl<'a> World<'a> {
             let ready = core.ready();
             let replies = ready.replies();
             ready.advance();
-            for (to, reply) in replies {
-                if let Some(address) = self.config.sender(to) {
-                    let packet = Packet::FromMatchmaker(reply);
-                    self.queue.borrow_mut().push_back((address.clone(), packet));
-                }
+            for (_, reply) in replies {
+                let packet = Packet::FromMatchmaker(reply);
+                self.queue
+                    .borrow_mut()
+                    .push_back((reply_to.clone(), packet));
             }
             return true;
         }
@@ -620,10 +620,13 @@ fn a_member_that_missed_its_chosen_does_not_block_the_next_stop() {
         to.0 == "mm-3"
             && matches!(
                 packet,
-                Packet::ToMatchmaker(ToMatchmaker::Reconfigure(ReconfigureRequest {
-                    purpose: ReconfigurePurpose::Chosen { .. },
+                Packet::ToMatchmaker {
+                    request: ToMatchmaker::Reconfigure(ReconfigureRequest {
+                        purpose: ReconfigurePurpose::Chosen { .. },
+                        ..
+                    }),
                     ..
-                }))
+                }
             )
     };
     world.boot(100, 1);
@@ -657,10 +660,13 @@ fn a_member_whose_chosen_is_lost_learns_the_set_at_the_next_resend() {
         to.0 == "mm-3"
             && matches!(
                 packet,
-                Packet::ToMatchmaker(ToMatchmaker::Reconfigure(ReconfigureRequest {
-                    purpose: ReconfigurePurpose::Chosen { .. },
+                Packet::ToMatchmaker {
+                    request: ToMatchmaker::Reconfigure(ReconfigureRequest {
+                        purpose: ReconfigurePurpose::Chosen { .. },
+                        ..
+                    }),
                     ..
-                }))
+                }
             )
     }
     let config = journal();
@@ -730,10 +736,13 @@ fn an_owner_that_meets_a_chosen_set_tells_its_members() {
         ["mm-2", "mm-3", "mm-4"].contains(&to.0.as_str())
             && matches!(
                 packet,
-                Packet::ToMatchmaker(ToMatchmaker::Reconfigure(ReconfigureRequest {
-                    purpose: ReconfigurePurpose::Chosen { .. },
+                Packet::ToMatchmaker {
+                    request: ToMatchmaker::Reconfigure(ReconfigureRequest {
+                        purpose: ReconfigurePurpose::Chosen { .. },
+                        ..
+                    }),
                     ..
-                }))
+                }
             )
     };
     world.boot(100, 1);
@@ -770,10 +779,13 @@ fn an_owner_tells_a_chosen_set_again_when_its_publish_is_lost() {
         ["mm-2", "mm-3", "mm-4"].contains(&to.0.as_str())
             && matches!(
                 packet,
-                Packet::ToMatchmaker(ToMatchmaker::Reconfigure(ReconfigureRequest {
-                    purpose: ReconfigurePurpose::Chosen { .. },
+                Packet::ToMatchmaker {
+                    request: ToMatchmaker::Reconfigure(ReconfigureRequest {
+                        purpose: ReconfigurePurpose::Chosen { .. },
+                        ..
+                    }),
                     ..
-                }))
+                }
             )
     };
     world.boot(100, 1);
@@ -966,10 +978,13 @@ fn a_handover_whose_target_was_already_chosen_is_answered_stale() {
         to.0 != "mm-3"
             && matches!(
                 packet,
-                Packet::ToMatchmaker(ToMatchmaker::Reconfigure(ReconfigureRequest {
-                    purpose: ReconfigurePurpose::Chosen { .. },
+                Packet::ToMatchmaker {
+                    request: ToMatchmaker::Reconfigure(ReconfigureRequest {
+                        purpose: ReconfigurePurpose::Chosen { .. },
+                        ..
+                    }),
                     ..
-                }))
+                }
             )
     };
     world.boot(100, 1);

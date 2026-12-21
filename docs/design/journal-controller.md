@@ -96,6 +96,18 @@ parosd needs them.
 The controller stays out of placement: the caller chooses which machines are spares and where
 they are; the controller only keeps the shape (the size, the quorum system and the counts).
 
+**A new machine joins as a spare (Pierre, 2026-12-21, #1869 (pool refills): configurations carry
+addresses).** The program of a new machine runs a node under a new id, with the `JournalConfig`
+of the journal plus its own id and address. A node that no controller asked for feedback for two
+controller beats tells each controller where it is (`Feedback::Announce` of `paros-journal`), so
+the controller asks it from then on and offers it as a spare once it reports a whole store. A
+move names the address of each member (`ClientCall::Reconfigure::addresses`), and each
+configuration carries the address of each member as an endpoint (`AcceptorConfig::endpoints`):
+the matchmakers record it with the configuration, a node learns a new member from the
+configuration of a message before the core steps it, and a hint names the address of the leader.
+The controller keeps no durable state for it: a controller that restarts learns the new node from
+its next announcement, or from the configurations in the feedback of the nodes.
+
 **One copy on each machine (Pierre, 2026-12-14, #1764 (adopt the fault engine)).** The nodes of
 a journal are spread: each runs on a machine of its own, so a machine holds at most one copy of
 the journal, and a fault of one machine costs one copy. The controller keeps it: it never

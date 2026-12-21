@@ -97,7 +97,11 @@ impl Owners {
 
     /// Run `run` sends `packet`; `registry` is the event stream.
     pub fn send(&mut self, run: Run, packet: &Packet, registry: &Registry) {
-        let Packet::ToMatchmaker(ToMatchmaker::Reconfigure(request)) = packet else {
+        let Packet::ToMatchmaker {
+            request: ToMatchmaker::Reconfigure(request),
+            ..
+        } = packet
+        else {
             return;
         };
         let (generation, step) = match &request.purpose {

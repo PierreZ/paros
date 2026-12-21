@@ -16,7 +16,7 @@ use paros_consensus::node::{OrderResult, ProposeResult, ReconfigureRefusal};
 use paros_consensus::replica::LogRead;
 use paros_consensus::{Ballot, ColocatedNode, Message, NodeId, Slot, WriteOp};
 
-use crate::config::{Address, JournalConfig, Replication, Role};
+use crate::config::{Address, AddressBook, JournalConfig, Replication, Role};
 use crate::ports::{Clock, Network, Random, Storage};
 use crate::race::{First, first};
 use crate::shard;
@@ -94,6 +94,11 @@ fn move_state(ballot: Ballot, leads: bool, moving: Ballot) -> MoveState {
 struct Node<'a, S, N> {
     id: NodeId,
     config: &'a JournalConfig,
+    /// Where each node is: the nodes of `config`, and each node that a
+    /// configuration this node saw names with its address (#1869 (pool
+    /// refills)). Each node that the book learns joins the pool of the
+    /// core.
+    book: AddressBook,
     core: ColocatedNode,
     storage: S,
     network: N,
@@ -127,6 +132,9 @@ struct Node<'a, S, N> {
     passes: u8,
     /// The node was out of its configuration at its last scrub.
     spare: bool,
+    /// The tick of the last ask for feedback, or of the last announcement
+    /// ([`Node::announce`]).
+    asked_at: u64,
 }
 
 /// What the loop does after an input.
@@ -226,6 +234,7 @@ where
     let mut node = Node {
         id,
         config,
+        book: AddressBook::new(config),
         core,
         storage,
         network,
@@ -238,7 +247,13 @@ where
         retiring: BTreeSet::new(),
         passes: 1,
         spare,
+        asked_at: 0,
     };
+    // The configurations that the node stores name the nodes that joined
+    // after the journal started: the pool of the core admits them again at
+    // each boot (`ColocatedNode::restore_stored`), and the book learns
+    // where they are.
+    node.learn_from_core();
     let tick = config.tunables.tick;
     let mut next_beat = clock.now() + tick;
     loop {
@@ -255,6 +270,7 @@ where
         // resends, election timeouts, the expiry of calls).
         if wait.is_zero() {
             node.beat();
+            node.announce().await;
             node.scrub().await?;
             next_beat = next_beat_after(next_beat, tick, clock.now());
             if node.retires_on_its_own().await {
@@ -274,6 +290,7 @@ where
             }
             First::Right(()) => {
                 node.beat();
+                node.announce().await;
                 node.scrub().await?;
                 next_beat = next_beat_after(next_beat, tick, clock.now());
                 if node.retires_on_its_own().await {
@@ -361,7 +378,12 @@ where
     /// Steps one packet into the node.
     async fn take(&mut self, packet: Packet) -> Result<Flow, TaskError> {
         match packet {
-            Packet::Peer { message, .. } => self.core.step(message),
+            Packet::Peer { message, .. } => {
+                if let Some(config) = message.config() {
+                    self.learn_addresses(&config.clone());
+                }
+                self.core.step(message);
+            }
             Packet::Read {
                 reply_to,
                 message,
@@ -379,6 +401,7 @@ where
             }
             Packet::Propose { reply_to, requests } => self.propose(reply_to, requests).await,
             Packet::AskFeedback { reply_to, ask } => {
+                self.asked_at = self.core.ticks();
                 // The declaration follows the feedback it answers with.
                 self.declare();
                 let feedback = Packet::Feedback {
@@ -392,7 +415,7 @@ where
             }
             // A matchmaker request, an answer to a handle or a feedback has
             // no business at a node: a correct peer does not send it here.
-            Packet::ToMatchmaker(_)
+            Packet::ToMatchmaker { .. }
             | Packet::Answer { .. }
             | Packet::Feedback { .. }
             | Packet::Submit { .. }
@@ -477,10 +500,10 @@ where
         let mut view: Declared = leading
             .prior
             .iter()
-            .map(|config| shard::hosts(self.config, config.members(), &host))
+            .map(|config| shard::hosts(&self.book, config.members(), &host))
             .collect();
         view.push(shard::hosts(
-            self.config,
+            &self.book,
             self.core.acceptors().members(),
             &host,
         ));
@@ -489,7 +512,7 @@ where
             // leads on the configuration in force while it registers its
             // target: the target is the next configuration, as for a
             // campaign that reconfigures ([`Self::declare_reconfiguration`]).
-            view.push(shard::hosts(self.config, moving.config().members(), &host));
+            view.push(shard::hosts(&self.book, moving.config().members(), &host));
             probe!(
                 reachable,
                 "paros-journal: a moving leader declares its target"
@@ -539,15 +562,15 @@ where
             return;
         }
         let host = |address: &Address| self.network.host(address);
-        let from = shard::hosts(self.config, from, &host);
-        let hosts = shard::hosts(self.config, target, &host);
+        let from = shard::hosts(&self.book, from, &host);
+        let hosts = shard::hosts(&self.book, target, &host);
         // Every configuration in force stays: the view this node declared
         // last as the leader, and each prior configuration that its core
         // still holds in force (the view can be missing or older).
         let mut sets = self.declared.take().unwrap_or_default();
         if let Some(leading) = self.core.feedback().leading {
             for prior in &leading.prior {
-                let prior = shard::hosts(self.config, prior.members(), &host);
+                let prior = shard::hosts(&self.book, prior.members(), &host);
                 if !sets.contains(&prior) {
                     sets.push(prior);
                 }
@@ -594,7 +617,7 @@ where
     /// dropped it.
     fn declare_registration(&self, ballot: Ballot, bound: Option<Ballot>, members: &[NodeId]) {
         let host = |address: &Address| self.network.host(address);
-        let hosts = shard::hosts(self.config, members, &host);
+        let hosts = shard::hosts(&self.book, members, &host);
         if shard::declare_registration(self.config, self.id, ballot, bound, members, &hosts) {
             probe!(
                 reachable,
@@ -697,10 +720,40 @@ where
         }
     }
 
+    /// The address of the node that this node believes leads, if it knows
+    /// both.
+    fn leader_address(&self) -> Option<Address> {
+        self.book.get(self.core.leader()?).cloned()
+    }
+
+    /// Learns where the members of `config` are, and admits each node that
+    /// the book did not know to the pool of the core (#1869 (pool
+    /// refills)), before the core steps a message that carries `config`.
+    pub(super) fn learn_addresses(&mut self, config: &AcceptorConfig) {
+        let joined = self.book.learn(config);
+        if !joined.is_empty() {
+            self.core.extend_pool(&joined);
+        }
+    }
+
+    /// Learns where the members of each configuration that the core holds
+    /// are: the configuration it believes in force, and the one it stores.
+    fn learn_from_core(&mut self) {
+        let believed = self.core.acceptors().clone();
+        self.learn_addresses(&believed);
+        if let Some(stored) = self.core.stored_config() {
+            let stored = stored.config.clone();
+            self.learn_addresses(&stored);
+        }
+    }
+
     /// The configuration in force, if this node leads.
     fn members(&self) -> Result<Members, ClientAnswer> {
         if !self.core.is_leader() {
-            return Err(ClientAnswer::NotLeader(self.core.leader()));
+            return Err(ClientAnswer::NotLeader(
+                self.core.leader(),
+                self.leader_address(),
+            ));
         }
         let moving = self
             .core
@@ -729,7 +782,12 @@ where
     /// (`ColocatedNode::order_configuration`), so a leader that restarts in
     /// the middle of the move campaigns with it; a refused order stores
     /// nothing, so the refusal still means that nothing changed.
-    fn reconfigure(&mut self, since: Ballot, members: Vec<NodeId>) -> ClientAnswer {
+    fn reconfigure(
+        &mut self,
+        since: Ballot,
+        members: Vec<NodeId>,
+        addresses: BTreeMap<NodeId, Address>,
+    ) -> ClientAnswer {
         let now = match self.members() {
             Ok(now) => now,
             Err(answer) => return answer,
@@ -741,6 +799,20 @@ where
             return ClientAnswer::ChangeRefused(ChangeRefusal::Moving);
         }
         let Ok(config) = AcceptorConfig::try_new(members, QuorumSystem::Majority) else {
+            return ClientAnswer::ChangeRefused(ChangeRefusal::UnknownMember);
+        };
+        // The call names where each member is. A member that this node did
+        // not know joins its pool, and the new configuration carries the
+        // address of each member (#1869 (pool refills)).
+        let joined: Vec<NodeId> = addresses
+            .into_iter()
+            .filter(|(node, _)| config.contains(*node))
+            .filter_map(|(node, address)| self.book.admit(node, address).then_some(node))
+            .collect();
+        if !joined.is_empty() {
+            self.core.extend_pool(&joined);
+        }
+        let Some(config) = self.book.endpoints_of(config) else {
             return ClientAnswer::ChangeRefused(ChangeRefusal::UnknownMember);
         };
         match replication_refusal(self.config.replication(), &now.members, config.members()) {
@@ -786,7 +858,7 @@ where
     /// sends nothing: the core keeps every durable promise and record.
     fn step_down(&mut self, ballot: Ballot, above: Option<Ballot>) -> ClientAnswer {
         if !self.core.is_leader() {
-            return ClientAnswer::NotLeader(self.core.leader());
+            return ClientAnswer::NotLeader(self.core.leader(), self.leader_address());
         }
         if self.core.ballot() != ballot {
             return ClientAnswer::ChangeRefused(ChangeRefusal::Stale);
@@ -827,6 +899,35 @@ where
         self.declare();
     }
 
+    /// Tells each controller where this node is, when no controller asked
+    /// it for feedback for
+    /// [`Tunables::announce_ticks`](crate::config::Tunables::announce_ticks) ticks: a node that joined the
+    /// journal after the `JournalConfig` of a controller is not one that it
+    /// asks (#1869 (pool refills)). A controller that a node knows asks it
+    /// at each beat, so a node of the first `JournalConfig` announces only
+    /// while every controller is down.
+    async fn announce(&mut self) {
+        let now = self.core.ticks();
+        if now.saturating_sub(self.asked_at) < self.config.tunables.announce_ticks() {
+            return;
+        }
+        self.asked_at = now;
+        let Some(at) = self.book.get(self.id).cloned() else {
+            return;
+        };
+        probe!(
+            reachable,
+            "paros-journal: a node announces itself to the controllers"
+        );
+        let packet = Packet::Feedback {
+            ask: 0,
+            feedback: Feedback::Announce { node: self.id, at },
+        };
+        for address in self.config.controllers.values() {
+            let _ = self.network.send(address, packet.clone()).await;
+        }
+    }
+
     /// Does the node take the call `id` of `reply_to`? Only its first copy.
     /// The network delivers a packet at most once (the contract of
     /// [`Network`]) and a handle never sends a call again under the same id,
@@ -861,8 +962,12 @@ where
             ClientCall::Members => self
                 .members()
                 .map_or_else(|refused| refused, ClientAnswer::Members),
-            ClientCall::Reconfigure { since, members } => {
-                let answer = self.reconfigure(since, members);
+            ClientCall::Reconfigure {
+                since,
+                members,
+                addresses,
+            } => {
+                let answer = self.reconfigure(since, members, addresses);
                 if matches!(answer, ClientAnswer::Reconfiguring(_)) {
                     // The round of the move is durable before the operator
                     // hears that it started.
@@ -977,6 +1082,7 @@ where
                 let packet = Packet::NotLeader {
                     from: self.id,
                     hint,
+                    at: hint.and_then(|hint| self.book.get(hint).cloned()),
                     requests,
                 };
                 let _ = self.network.send(&reply_to, packet).await;
@@ -1039,7 +1145,7 @@ where
                     continue;
                 }
                 for to in audience.resolve(&pool, self.id) {
-                    if let Some(address) = self.config.nodes.get(&to) {
+                    if let Some(address) = self.book.get(to) {
                         let packet = Packet::Peer {
                             from: self.id,
                             message: message.clone(),
@@ -1048,9 +1154,13 @@ where
                     }
                 }
             }
+            let me = self.book.get(self.id).cloned();
             for (to, request) in to_matchmakers {
-                if let Some(address) = self.config.matchmakers.get(&to) {
-                    let packet = Packet::ToMatchmaker(request);
+                if let (Some(address), Some(me)) = (self.config.matchmakers.get(&to), &me) {
+                    let packet = Packet::ToMatchmaker {
+                        request,
+                        reply_to: me.clone(),
+                    };
                     let _ = self.network.send(address, packet).await;
                 }
             }
@@ -1180,7 +1290,7 @@ fn mark_answer(answer: &ClientAnswer) {
         ClientAnswer::Truncated(_) => {
             probe!(reachable, "paros-journal: a node answers a read truncated");
         }
-        ClientAnswer::NotLeader(_) => {
+        ClientAnswer::NotLeader(..) => {
             probe!(reachable, "paros-journal: a node answers not leader");
         }
         // A node serves a read only once its fold reaches the read's index.
@@ -1339,7 +1449,7 @@ mod tests {
     use paros_consensus::membership::{MatchmakerGeneration, MatchmakerId, MatchmakerSet};
 
     use super::*;
-    use crate::config::REPLY_ADDRESS_BYTES;
+    use crate::config::{REPLY_ADDRESS_BYTES, endpoint_of};
 
     /// A node storage: its writes are the writes of the core.
     struct NodeDisk(Option<MemStorage>);
@@ -1615,6 +1725,49 @@ mod tests {
             .map(|(_, _, done)| *done)
             .collect();
         assert_eq!(promises, [1, 1, 1]);
+    }
+
+    /// A node learns a node of no `JournalConfig` of its own from a
+    /// configuration that names it with its address: it admits it to the
+    /// pool of its core and answers it there (#1869 (pool refills)).
+    #[test]
+    fn a_node_learns_a_new_node_from_a_configuration() {
+        let config = journal(1);
+        let ballot = Ballot {
+            round: 1,
+            node: NodeId(9),
+            step: 0,
+        };
+        let named = AcceptorConfig::new(nodes(&[1, 2, 9]), QuorumSystem::Majority).with_endpoints(
+            [1, 2, 9]
+                .map(|n| (NodeId(n), endpoint_of(&Address(format!("node-{n}")))))
+                .into(),
+        );
+        let prepare = |config| Packet::Peer {
+            from: NodeId(9),
+            message: Message::Prepare {
+                reply_to: NodeId(9),
+                ballot,
+                from_slot: Slot(1),
+                config: Some(config),
+            },
+        };
+        let promised = |sent: &[(Address, Packet, usize)]| {
+            sent.iter().any(|(to, packet, _)| {
+                to.0 == "node-9"
+                    && matches!(
+                        packet,
+                        Packet::Peer {
+                            message: Message::Promise { .. },
+                            ..
+                        }
+                    )
+            })
+        };
+        // With no endpoint, node 9 is a stranger: no promise leaves.
+        let bare = AcceptorConfig::new(nodes(&[1, 2, 9]), QuorumSystem::Majority);
+        assert!(!promised(&run_on(&config, vec![prepare(bare)]).1));
+        assert!(promised(&run_on(&config, vec![prepare(named)]).1));
     }
 
     #[test]

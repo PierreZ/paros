@@ -188,8 +188,8 @@ mod tests {
         UnbatcherId,
     };
     use paros_consensus::{Ballot, Message, NodeId, Slot, Value};
-    use paros_journal::config::{Address, Tunables};
-    use paros_journal::wire::{ClientAnswer, Members, Packet, PageAsk};
+    use paros_journal::config::{Address, Tunables, endpoint_of};
+    use paros_journal::wire::{ClientAnswer, ClientCall, Members, Packet, PageAsk};
     use prost::Message as _;
 
     use super::*;
@@ -323,12 +323,8 @@ mod tests {
                 })
                 .collect()
         };
-        let pool: Vec<NodeId> = config.nodes.keys().copied().collect();
-        let whole = AcceptorConfig::new(pool.clone(), QuorumSystem::Majority);
-        let reply_to = Address(format!(
-            "[ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff%4294967295]:65535/{}",
-            "t".repeat(TASK_NAME_BYTES)
-        ));
+        let reply_to = longest_address();
+        let whole = whole(config);
         let reply_to_read = reply_to.clone();
         let view = JournalView {
             leader: Some(LeaderUuid(u128::MAX)),
@@ -367,12 +363,13 @@ mod tests {
                 copy: u32::MAX,
             },
             Packet::Propose {
-                reply_to,
+                reply_to: reply_to.clone(),
                 requests: batch(tunables, write.clone()),
             },
             Packet::NotLeader {
                 from: NodeId(u64::MAX),
                 hint: Some(NodeId(u64::MAX)),
+                at: Some(reply_to.clone()),
                 requests: batch(tunables, write.clone()),
             },
             Packet::Results(results(tunables)),
@@ -431,9 +428,27 @@ mod tests {
 
     /// The largest control packets of the journal of `config`: a full
     /// registry page of the matchmakers and the members of the journal.
+    /// The longest address of a task: the longest IPv6 socket address and
+    /// the longest task name.
+    fn longest_address() -> Address {
+        Address(format!(
+            "[ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff%4294967295]:65535/{}",
+            "t".repeat(TASK_NAME_BYTES)
+        ))
+    }
+
+    /// The configuration of every node of `config`, with the longest
+    /// address as the endpoint of each (#1869 (pool refills)).
+    fn whole(config: &JournalConfig) -> AcceptorConfig {
+        let pool: Vec<NodeId> = config.nodes.keys().copied().collect();
+        let endpoint = endpoint_of(&longest_address());
+        AcceptorConfig::new(pool.clone(), QuorumSystem::Majority)
+            .with_endpoints(pool.into_iter().map(|id| (id, endpoint.clone())).collect())
+    }
+
     fn control(config: &JournalConfig) -> Vec<Packet> {
         let pool: Vec<NodeId> = config.nodes.keys().copied().collect();
-        let whole = AcceptorConfig::new(pool.clone(), QuorumSystem::Majority);
+        let whole = whole(config);
         let set = MatchmakerSet::new(
             MatchmakerGeneration(u64::MAX),
             config.matchmakers.keys().copied().collect(),
@@ -470,10 +485,19 @@ mod tests {
                 answer: ClientAnswer::Members(Members {
                     since: ballot(),
                     members: pool.clone(),
-                    pool,
+                    pool: pool.clone(),
                     moving: true,
                     matchmakers: set,
                 }),
+            },
+            Packet::Call {
+                reply_to: longest_address(),
+                id: u64::MAX,
+                call: ClientCall::Reconfigure {
+                    since: ballot(),
+                    members: pool.clone(),
+                    addresses: pool.iter().map(|id| (*id, longest_address())).collect(),
+                },
             },
         ]
     }

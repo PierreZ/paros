@@ -40,7 +40,7 @@ use paros_consensus::NodeId;
 use paros_consensus::batcher::{Batch, BatchLimits, Batcher};
 use paros_consensus::journal::{ClientId, Request, RequestId};
 
-use crate::config::{Address, JournalConfig, Role};
+use crate::config::{Address, AddressBook, JournalConfig, Role};
 use crate::ports::{Clock, Network};
 use crate::race::{First, first};
 use crate::task::{TaskError, after, next_beat_after};
@@ -104,7 +104,9 @@ struct Lane<'a> {
     config: &'a JournalConfig,
     me: Address,
     batcher: Batcher,
-    nodes: Vec<NodeId>,
+    /// Where each node is: the nodes of `config`, and each node that a
+    /// hint named with its address (#1869 (pool refills)).
+    book: AddressBook,
     /// The node that the batcher believes leads.
     leader: NodeId,
     /// Each request that the batcher holds, or sent within the last call
@@ -157,13 +159,12 @@ impl<'a> Lane<'a> {
             max_bytes: tunables.write_bytes,
             flush_requests: tunables.batch_requests,
         });
-        let nodes: Vec<NodeId> = config.nodes.keys().copied().collect();
         Self {
             config,
             me,
             batcher,
             leader: config.members[0],
-            nodes,
+            book: AddressBook::new(config),
             requests: BTreeMap::new(),
             asking: false,
         }
@@ -197,8 +198,14 @@ impl<'a> Lane<'a> {
             Packet::NotLeader {
                 from,
                 hint,
+                at,
                 requests,
-            } => self.given_back(from, hint, requests, now),
+            } => {
+                if let (Some(hint), Some(at)) = (hint, at) {
+                    self.book.admit(hint, at);
+                }
+                self.given_back(from, hint, requests, now);
+            }
             // Only requests and refused batches come to a batcher; anything
             // else is not for it.
             _ => {}
@@ -253,7 +260,7 @@ impl<'a> Lane<'a> {
             reply_to: self.me.clone(),
             requests: vec![request],
         };
-        for address in self.config.nodes.values() {
+        for address in self.book.nodes().values() {
             let _ = network.send(address, packet.clone()).await;
         }
     }
@@ -284,7 +291,7 @@ impl<'a> Lane<'a> {
             .into_iter()
             .filter(|request| sent_to(request) == Some(To::Node(from)))
             .collect();
-        let valid = hint.filter(|hint| self.nodes.contains(hint));
+        let valid = hint.filter(|hint| self.book.knows(*hint));
         if asked
             && self.asking
             && let Some(hint) = valid
@@ -323,7 +330,10 @@ impl<'a> Lane<'a> {
                 );
                 self.leader = hint;
             }
-            _ => self.leader = after(&self.nodes, self.leader),
+            _ => {
+                let nodes: Vec<NodeId> = self.book.nodes().keys().copied().collect();
+                self.leader = after(&nodes, self.leader);
+            }
         }
         self.asking = false;
     }
@@ -356,10 +366,10 @@ impl<'a> Lane<'a> {
 
     async fn send<N: Network>(&mut self, network: &N, batches: Vec<Batch>, now: Duration) {
         let address = self
-            .config
-            .nodes
-            .get(&self.leader)
-            .expect("the batcher believes in a node of the journal");
+            .book
+            .get(self.leader)
+            .expect("the batcher believes in a node it knows")
+            .clone();
         for batch in batches {
             probe!(reachable, "paros-journal: a batcher sends a batch");
             for request in &batch.requests {
@@ -380,7 +390,7 @@ impl<'a> Lane<'a> {
                 reply_to: self.me.clone(),
                 requests: batch.requests,
             };
-            let _ = network.send(address, packet).await;
+            let _ = network.send(&address, packet).await;
         }
     }
 }
@@ -479,6 +489,7 @@ mod tests {
         let refusal = Packet::NotLeader {
             from: NodeId(1),
             hint: Some(NodeId(2)),
+            at: None,
             requests: vec![request(1)],
         };
         // The refusal comes two times.
@@ -504,6 +515,7 @@ mod tests {
         let noise = Packet::NotLeader {
             from: NodeId(3),
             hint: Some(NodeId(2)),
+            at: None,
             requests: vec![request(1)],
         };
         now(lane.take(&network, noise, BEAT));
@@ -562,6 +574,7 @@ mod tests {
         let refusal = |from: u64, hint: u64| Packet::NotLeader {
             from: NodeId(from),
             hint: Some(NodeId(hint)),
+            at: None,
             requests: vec![request(1)],
         };
         now(lane.take(&network, refusal(3, 2), resend + BEAT));
@@ -594,6 +607,7 @@ mod tests {
         let refusal = Packet::NotLeader {
             from: NodeId(2),
             hint: Some(NodeId(1)),
+            at: None,
             requests: vec![request(1)],
         };
         now(lane.take(&network, refusal, resend + BEAT));

@@ -100,9 +100,18 @@ impl Kind {
     pub fn of(packet: &Packet) -> Self {
         match packet {
             Packet::Peer { .. } => Self::Peer,
-            Packet::ToMatchmaker(ToMatchmaker::Match(_)) => Self::Match,
-            Packet::ToMatchmaker(ToMatchmaker::Gc(_)) => Self::CleanUp,
-            Packet::ToMatchmaker(ToMatchmaker::Reconfigure(_)) => Self::Reconfigure,
+            Packet::ToMatchmaker {
+                request: ToMatchmaker::Match(_),
+                ..
+            } => Self::Match,
+            Packet::ToMatchmaker {
+                request: ToMatchmaker::Gc(_),
+                ..
+            } => Self::CleanUp,
+            Packet::ToMatchmaker {
+                request: ToMatchmaker::Reconfigure(_),
+                ..
+            } => Self::Reconfigure,
             Packet::FromMatchmaker(
                 FromMatchmaker::Match(_) | FromMatchmaker::Gc(_) | FromMatchmaker::Reconfigure(_),
             ) => Self::MatchmakerAnswer,
@@ -349,6 +358,7 @@ mod tests {
             Packet::NotLeader {
                 from: NodeId(1),
                 hint: Some(NodeId(2)),
+                at: Some(Address::from("10.0.0.2:6000/node-2")),
                 requests: vec![request()],
             },
             Packet::Results(ResultBatch {
@@ -366,6 +376,9 @@ mod tests {
                 call: ClientCall::Reconfigure {
                     since: paros_consensus::Ballot::zero(),
                     members: vec![NodeId(1), NodeId(4), NodeId(5)],
+                    addresses: [1, 4, 5]
+                        .map(|n| (NodeId(n), Address(format!("10.0.0.{n}:6000/node-{n}"))))
+                        .into(),
                 },
             },
             Packet::Answer {
