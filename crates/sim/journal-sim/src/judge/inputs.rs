@@ -39,8 +39,11 @@
 //!   tag read during a move may belong to a move that never takes effect.)
 //! - A node that answered that it retired answers a later retire with
 //!   `Retired` again, or not at all: it never runs again.
-//! - No configuration in force (a `Members` answer) names a node that
-//!   answered that it retired: a move that names it never takes effect.
+//! - A move that names a node that answered that it retired never answers
+//!   `Started`: every matchmaker holds the node retired and refuses the
+//!   registration of the move. (A `Members` answer is not judged for it: a
+//!   deposed leader that did not hear of it answers with its old
+//!   configuration.)
 //! - A retirement of a node outside the pool is refused "unknown member",
 //!   never unanswered: the handle refuses it before it leaves.
 //! - With many writers ([`Event::Writers`]) the unset uuid is the careful
@@ -250,9 +253,6 @@ impl Inputs {
             if self.first.is_none() {
                 self.single |= members.len() == 1;
             }
-            if members.iter().any(|id| self.retired.contains(id)) {
-                return Some("a configuration in force never names a node that retired");
-            }
             self.generation = self.generation.max(Some(*generation));
             let answered: BTreeSet<TaskId> = pool.iter().copied().collect();
             if self.drawn.as_ref().is_some_and(|drawn| *drawn != answered) {
@@ -281,6 +281,9 @@ impl Inputs {
                     );
                 }
                 let started = matches!(answer, ChangeAnswer::Started(_));
+                if started && members.iter().any(|id| self.retired.contains(id)) {
+                    return Some("a move that names a node that retired never starts");
+                }
                 if started && members.is_empty() {
                     return Some("a move with no member never starts");
                 }

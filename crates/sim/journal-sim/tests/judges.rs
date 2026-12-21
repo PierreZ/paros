@@ -4062,19 +4062,27 @@ fn a_write_sent_again_while_the_journal_is_settled_with_no_answer_is_red() {
 }
 
 #[test]
-fn a_configuration_in_force_that_names_a_retired_node_is_red() {
+fn a_move_that_names_a_retired_node_that_starts_is_red() {
     let (mut h, _) = change_answered(Change::Retire(TaskId(3)), ChangeAnswer::Retired);
     let at = h.push(Event::Change {
-        change: Change::Members,
-        answer: ChangeAnswer::Members {
-            since: ConfigTag(1, 2, 0),
+        change: Change::Reconfigure {
+            since: ConfigTag(1, 1, 0),
             members: vec![TaskId(0), TaskId(1), TaskId(3)],
-            pool: vec![TaskId(0), TaskId(1), TaskId(2), TaskId(3)],
-            moving: false,
-            generation: 0,
-            matchmakers: vec![TaskId(4), TaskId(5), TaskId(6)],
-            matchmaker_pool: vec![TaskId(4), TaskId(5), TaskId(6)],
         },
+        answer: ChangeAnswer::Started(ConfigTag(1, 2, 0)),
     });
-    h.assert_red("inputs", at, "never names a node that retired");
+    h.assert_red("inputs", at, "names a node that retired never starts");
+}
+
+#[test]
+fn a_move_that_names_a_retired_node_that_is_refused_is_green() {
+    let (mut h, _) = change_answered(Change::Retire(TaskId(3)), ChangeAnswer::Retired);
+    h.push(Event::Change {
+        change: Change::Reconfigure {
+            since: ConfigTag(1, 1, 0),
+            members: vec![TaskId(0), TaskId(1), TaskId(3)],
+        },
+        answer: ChangeAnswer::Refused("retired member"),
+    });
+    assert_eq!(h.verdict("inputs"), Verdict::Green);
 }

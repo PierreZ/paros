@@ -1500,11 +1500,9 @@ impl Operator<'_> {
                 self.send(Change::Retire(outside(read.pool))).await;
             }
             ChangeEdge::NamesRetired => {
-                let Some(node) = self.a_retired() else {
+                let Some(members) = self.names_retired(&joinable) else {
                     return false;
                 };
-                let mut members = self.draw(&joinable, &[2, 4]);
-                members.push(node);
                 return self.start_move(read.since, members).await.is_some();
             }
             ChangeEdge::RetireSpare => {
@@ -1627,6 +1625,19 @@ impl Operator<'_> {
     /// books nothing, since it never runs.
     async fn refused_move(&mut self, since: ConfigTag, members: Vec<TaskId>) {
         self.send(Change::Reconfigure { since, members }).await;
+    }
+
+    /// Two or four of `joinable` and one node that answered that it
+    /// retired, if the operator knows such a node and enough joinable
+    /// nodes.
+    fn names_retired(&self, joinable: &[TaskId]) -> Option<Vec<TaskId>> {
+        let node = self.a_retired()?;
+        let mut members = self.draw(joinable, &[2, 4]);
+        if members.is_empty() {
+            return None;
+        }
+        members.push(node);
+        Some(members)
     }
 
     /// A node that answered that it retired, drawn at random, if any.
