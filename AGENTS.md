@@ -67,17 +67,32 @@ If you think that a case needs an exception, stop and ask Pierre. Do not add the
   `version` on its workspace dependency line and a `[[package]]` entry in the `paros` group of
   `release-plz.toml`, in the PR that creates it.
 
+## Done means checked
+
+A change is done when `scripts/check.sh` passes and the `verify` skill has run the part that
+changed, with one case that must fail. Put the output of both in the report or the PR
+description, because the reader did not watch you work.
+
+- `scripts/check.sh` runs cargo fmt, clippy, the `scripts/check-*` checks, the doc checks and
+  the unit tests of the pure crates, in under a minute once built. The `checks` job of CI
+  runs the same script.
+- In a cloud session the Stop hook (`.claude/hooks/on-stop.sh`) runs `scripts/check.sh` and
+  sends you back while it fails, three times at most.
+- `.claude/settings.json` denies the commands that cannot be undone (a hard reset, a clean,
+  a remote branch delete, `cargo publish`) and edits of the hook and of the settings, because
+  they decide what passes. A project thread does not load that file: there, CI and the review
+  are the gate.
+
 ## Build and test
 
-Use the Nix dev shell for every tool (`nix develop --command ...`); never the preinstalled
-`cargo` or a package manager. On Claude Code on the web, set Nix up first:
-`docs/dev-setup.md`.
+Use the Nix dev shell for every tool (`nix develop --command ...`), because CI uses
+the flake, which pins the toolchain, nextest and every other tool. Never use a package
+manager; a missing tool goes in `flake.nix`. On Claude Code on the web, set Nix up first:
+`docs/dev-setup.md` (`scripts/check.sh` also does it).
 
-- `cargo build`
-- `cargo nextest run`
-- `cargo fmt --all -- --check`
-- `cargo clippy --all-targets -- -D warnings` (pedantic is on for the workspace; never
-  `#[allow]`; a wrong lint on one item gets `#[expect(clippy::<lint>, reason = "..")]`)
+- `cargo nextest run` (the whole suite; `scripts/check.sh` runs only the pure crates' units)
+- `cargo clippy --all-targets -- -D warnings`: pedantic is on for the workspace. Never
+  `#[allow]`; a wrong lint on one item gets `#[expect(clippy::<lint>, reason = "..")]`.
 - `scripts/specular.sh` (Specular, on demand: `docs/specular.md`)
 
 CI runs more (examples, doc tests, wasm, layers, coverage gate, the Specular trace harness,
@@ -112,33 +127,20 @@ Each line points to the file that owns the detail.
 - **Composing crates have examples** that a user would write, that assert what they show and
   that CI runs (`scripts/check-examples.sh`). A PR that reshapes the public API of such a
   crate updates its examples.
-- **One module style.** `foo.rs` beside `foo/`, never `foo/mod.rs` or `#[path]`
-  (`scripts/check-module-style.sh`). A module holds one concern.
+- **A module holds one concern.** The file layout (`foo.rs` beside `foo/`) is checked by
+  `scripts/check-module-style.sh`.
 - **Keep the knowledge base in step.** A PR that adds or changes a Paxos concept updates its
   card in `docs/knowledge/concepts/` and the index `docs/knowledge/concepts.md`.
 
-## Map
+## Where to look
 
-Each crate's `AGENTS.md` is its map.
+Each crate has its own `AGENTS.md`; read it before you change the crate. What the code does
+not show:
 
-- `crates/lib/paros-consensus`: the sans-IO Paxos roles and deployments.
-- `crates/lib/paros-controller`: the journal controller rules, a pure function over feedback.
-- `crates/lib/paros-journal`: the journal as a library (tasks, handle, traits).
-- `crates/lib/paros-journal-moonpool`: the journal's network, clock and storage on moonpool.
-- `crates/lib/paros-journal-port`: the four journal calls as one trait, and `MemJournal`.
-- `crates/lib/paros-replicated-state-machine`: a state kept on a journal (parked).
-- `crates/lib/paros`: the facade, one module per layer.
-- `crates/sim/consensus-sim`: random walks, the Specular trace harness and the coverage gate
-  of the core.
-- `crates/sim/journal-sim`: the journal under moonpool-sim, with its judges.
-- `crates/support/paros-wasm`: the website's wasm engine.
-- `crates/support/paros-authz-biscuit`: Biscuit tokens, standalone.
-- `docs/specular.md`: how Specular checks the protocol rules, and the guidance of a run. The
-  hand TLA+ models before Specular are at commit `301b57d`; a name
+- The hand TLA+ models before Specular are at commit `301b57d`; a name
   `301b57d:specs/tla/<folder>/` cites one.
-- `docs/`: design, knowledge base, analysis and references (`docs/README.md`).
-- `website/site/`: the website (`website/site/AGENTS.md`).
-- `REVIEW.md`: what a reviewer checks. `.claude/skills/` and `.claude/agents/`: helpers.
+- `docs/README.md` is the index of the design notes, the knowledge base and the references.
+- `REVIEW.md` is what a reviewer checks.
 
 moonpool questions: read <https://pierrez.github.io/moonpool/llms.html> before its source. A
 problem in moonpool is fixed in moonpool, never worked around here (`upstream-to-moonpool`

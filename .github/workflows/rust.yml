@@ -91,31 +91,13 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/nix
-      - name: Run cargo fmt
-        run: nix develop --command cargo fmt --all -- --check
-      # #722 (three products): foo.rs + foo/, no mod.rs, no #[path] includes.
-      - name: Check the module style
-        run: scripts/check-module-style.sh
-      # #730 (paros-consensus rework): foundations <- roles <- deployments.
-      - name: Check the paros-consensus layers
-        run: scripts/check-core-layers.sh && scripts/check-core-layers.sh --self-test
-      # docs/design/layers.md: no runtime, I/O or storage dependency in the pure crates.
-      - name: Check the pure crates' dependencies
-        run: nix develop --command scripts/check-core-deps.sh
-      # docs/design/layers.md: the layer table (scripts/layers.sh), no dependency
-      # up or sideways, no name of a higher crate, no fault switch in a pure crate. `cargo metadata --no-deps`, no build.
-      - name: Check the layers of the crates
-        run: nix develop --command scripts/check-layers.sh
-      # AGENTS.md, "Composing crates have examples": every composing crate has examples, and the examples steps of the `checks` job run each one.
-      - name: Check the examples of the composing crates
-        run: scripts/check-examples.sh
-      # rust-version follows rust-toolchain.toml and the published crates inherit it; the core's
-      # rustdoc names no paros:: path that the facade lacks; no example or README names a method
-      # that left the public API.
-      - name: Check what a user of the published crates meets first
-        run: scripts/check-public-crates.sh
-      - name: Run cargo clippy
-        run: nix develop --command cargo clippy --all-targets -- --deny warnings
+      # scripts/check.sh: cargo fmt, the module style, the paros-consensus layers, the pure
+      # crates' dependencies, the crate layers, the examples of the composing crates, what a
+      # user of the published crates meets first, the dead paths and limit numbers of the
+      # docs, cargo clippy and the unit tests of the pure crates. The Stop hook of a cloud
+      # session runs the same script (.claude/hooks/on-stop.sh), so both judge alike.
+      - name: Run scripts/check.sh
+        run: scripts/check.sh
       - name: Check the rustdoc links of the core, the controller and the journal
         run: RUSTDOCFLAGS="-D warnings" nix develop --command cargo doc -p paros-consensus -p paros-controller -p paros-journal -p paros-journal-moonpool --no-deps
       # The examples (`crates/lib/paros-consensus/examples/`) drive the deployments as a
@@ -123,7 +105,7 @@ jobs:
       # shows, so running them is a test of the public API's shape as much as of the protocol. The example of the
       # facade `paros` drives three nodes through `paros::` paths alone (`consensus`). Every composing
       # crate has examples (`scripts/check-examples.sh`). They are linted under the
-      # same pedantic clippy as the crate by the clippy step's `--all-targets` above.
+      # same pedantic clippy as the crate by the `--all-targets` clippy of `scripts/check.sh`.
       - name: Run single_decree
         run: nix develop --command cargo run -p paros-consensus --example single_decree
       - name: Run grow
