@@ -10,7 +10,7 @@
 //! | M1 | A fresh matchmaker of the latest generation that the fresh matchmakers report, a member of its set, reports its set stopped with no successor; read first | Order: [`Order::RunHandover`] of that set toward the controller's own target (below) |
 //! | M1b | `S` is the chosen set of item M3 (below), no majority of its members sends a fresh feedback that it serves `S`, `S` was first reported at least [`Policy::install_ticks`] ticks ago ([`View::known_for`]), and a fresh member of the set before `S` reports that set stopped; read after item M1 | Order: [`Order::RunHandover`] of the set before `S` toward `S` |
 //! | 1 | No fresh feedback of a leader | Hold: [`HoldReason::NoLeader`] |
-//! | 2 | A fresh node or proxy reports a ballot above the ballot of `L` | Order: [`Order::StepDown`] of `L` when each such report is a node **stranded** above `L`; else hold: [`HoldReason::LeadershipMoves`] |
+//! | 2 | A fresh node or proxy reports a ballot above the ballot of `L`, or a fresh matchmaker keeps a registration above it ([`MatchmakerFeedback::registered`]) | Order: [`Order::StepDown`] of `L` when each such node is **stranded** above `L` and no such proxy reports (a registration alone counts as stranded: its proposer stopped); else hold: [`HoldReason::LeadershipMoves`] |
 //! | 3 | No set of the latest generation that the fresh, active matchmakers report has a majority of its own members that report it, or one of them reports a configuration in force above the one `L` believes | Hold: [`HoldReason::Matchmakers`] |
 //! | M2 | A member of the set in force `S` of rule 3 sends a fresh feedback that it does not serve `S`, or sent no feedback for more than [`Policy::install_ticks`] ticks (silent), and `S` served for at least [`Policy::install_ticks`] ticks ([`View::serving_for`]); read after rules 7 to 14, before rule 6 | Order: [`Order::RunHandover`] of `S` to `S` with the first spare matchmaker outside `S` that answers in place of the lowest such member; else, when a member that does not serve `S` sends a fresh feedback and its store is not lost ([`MatchmakerFeedback::lost`]), [`Order::RunHandover`] of `S` to `S` itself; else the order of rule 6, if any; else the hold of rules 7 to 13, if any; else hold: [`HoldReason::NoSpareMatchmaker`] |
 //! | 4 | The fresh members of `C` are not a Phase-1 quorum of `C` | Hold: [`HoldReason::Phase1Lost`] |
@@ -44,6 +44,17 @@
 //! campaign registered at no matchmaker; rule 2 then orders again) (#1711 (a retire stuck after a
 //! matchmaker handover)). A step-down changes no promise and no
 //! record, so it is safe at any time; it costs one election.
+//!
+//! A registration above `L` that no live node campaigns for is stranded
+//! too (#1880 (registration above the leader)). A node registered its
+//! configuration at a ballot above `L` and then stopped: it lost its
+//! store, retired, or its Phase 1 failed and it gave up. Under Matchmaker
+//! Paxos the registration is live: a later campaign above it reads its
+//! configuration. Only a GC floor above it collects it, and only a
+//! leadership above it makes one effective, so rule 2 orders `L` to step
+//! down. The next campaign below the registration gets a `Stale`
+//! refusal that names it, and campaigns again above it, as a frankenpaxos
+//! leader does on a `MatchmakerNack`.
 //!
 //! **The matchmaker rule** (items M1, M1b, M2 and M3) makes the controller the one
 //! owner of the matchmaker set (#1766 (matchmaker failure: one owner), rule
@@ -169,9 +180,9 @@
 
 use std::collections::BTreeSet;
 
-use paros_consensus::NodeId;
 use paros_consensus::contract::feedback::{LeaderFeedback, MatchmakerFeedback, NodeFeedback};
 use paros_consensus::membership::{AcceptorConfig, MatchmakerId, MatchmakerSet};
+use paros_consensus::{Ballot, NodeId};
 
 use super::{Decision, HoldReason, Learner, Order, Policy, Spares, View};
 
@@ -225,11 +236,14 @@ fn fresh_nodes(view: &View, policy: &Policy) -> BTreeSet<NodeId> {
     fresh
 }
 
-/// Rule 2: what the fresh nodes and proxies that work for a ballot above
-/// the leader's say. `None` when none does. `Some(true)` when each of them
-/// is a node stranded above the leader (the table of this module), and
-/// `Some(false)` when one of them is a proxy, a leader, or a node whose own
-/// belief names it, which may still campaign.
+/// Rule 2: what the fresh nodes, proxies and matchmakers that work for a
+/// ballot above the leader's say. `None` when none does. `Some(true)` when
+/// each such node is a node stranded above the leader (the table of this
+/// module) and no proxy works above it: a registration above the leader
+/// that a fresh matchmaker keeps then needs no live node either, since its
+/// proposer stopped (it lost its store, retired, or abandoned its
+/// campaign). `Some(false)` when one of them is a proxy, a leader, or a
+/// node whose own belief names it, which may still campaign.
 fn leadership_moves(view: &View, policy: &Policy, leader: &NodeFeedback) -> Option<bool> {
     assert!(
         leader.leading.is_some(),
@@ -245,7 +259,18 @@ fn leadership_moves(view: &View, policy: &Policy, leader: &NodeFeedback) -> Opti
         .proxies()
         .values()
         .any(|aged| aged.age <= policy.max_age && aged.feedback.ballot > leader.ballot);
-    if nodes_above.is_empty() && !proxy_above {
+    // A later step of the leader's own round is its own move (a Phase 1
+    // bypass, MMP §3.6): it registers before the leader reports the step.
+    let own_move =
+        |ballot: Ballot| ballot.round == leader.ballot.round && ballot.node == leader.ballot.node;
+    let registered_above = view.matchmakers().values().any(|aged| {
+        aged.age <= policy.max_age
+            && aged
+                .feedback
+                .registered
+                .is_some_and(|ballot| ballot > leader.ballot && !own_move(ballot))
+    });
+    if nodes_above.is_empty() && !proxy_above && !registered_above {
         return None;
     }
     let stranded =

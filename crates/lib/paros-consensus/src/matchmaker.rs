@@ -482,6 +482,7 @@ impl Matchmaker {
             successor: self.successor().cloned(),
             lost: !self.hard_state.formatted,
             reconfigured: self.newest_reconfiguration(),
+            registered: self.registry().keys().next_back().copied(),
             retired: self.hard_state.journal.retired.iter().copied().collect(),
         };
         if feedback.active {

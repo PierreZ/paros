@@ -1336,6 +1336,7 @@ mod tests {
                         stopped: false,
                         lost: false,
                         reconfigured: None,
+                        registered: None,
                         retired: vec![NodeId(4)],
                         successor: None,
                     },

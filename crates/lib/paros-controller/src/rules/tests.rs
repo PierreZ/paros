@@ -102,6 +102,7 @@ fn matchmaker(id: u64, config: &AcceptorConfig) -> MatchmakerFeedback {
         lost: false,
         retired: Vec::new(),
         reconfigured: Some((SINCE, config.clone())),
+        registered: Some(SINCE),
     }
 }
 
@@ -230,6 +231,59 @@ fn rule_2_orders_the_leader_down_when_only_stranded_nodes_are_above_it() {
     );
 }
 
+/// Matchmaker `id`, keeping a registration at `registered` as well.
+fn registers(id: u64, config: &AcceptorConfig, registered: Ballot) -> MatchmakerFeedback {
+    MatchmakerFeedback {
+        registered: Some(registered),
+        ..matchmaker(id, config)
+    }
+}
+
+#[test]
+fn rule_2_orders_the_leader_down_when_a_registration_above_it_has_no_live_node() {
+    let config = majority(&[1, 2, 3]);
+    // Node 5 registered at round 7 and lost its store: no node reports a
+    // ballot above the leader, one matchmaker keeps the registration.
+    let mut view = view_of(&config, &[], &[1, 2, 3]);
+    view.observe_matchmaker(registers(2, &config, ballot(7, 5)));
+    assert_eq!(
+        decide(&view),
+        Decision::Order(Order::StepDown {
+            leader: NodeId(1),
+            ballot: LEADS,
+        })
+    );
+    // While node 5 still campaigns, it reports its ballot: rule 2 holds.
+    view.observe_node(NodeFeedback {
+        ballot: ballot(7, 5),
+        ..follower(5, &majority(&[1, 2, 5]))
+    });
+    assert_eq!(decide(&view), Decision::Hold(HoldReason::LeadershipMoves));
+}
+
+#[test]
+fn rule_2_passes_a_registration_of_the_leaders_own_move() {
+    let config = majority(&[1, 2, 3]);
+    let mut view = view_of(&config, &[], &[1, 2, 3]);
+    // A Phase 1 bypass of the leader registers its next step first.
+    view.observe_matchmaker(registers(2, &config, Ballot { step: 1, ..LEADS }));
+    assert_eq!(decide(&view), Decision::Steady);
+    // A stale matchmaker report names no live registration.
+    let mut view = view_of(&config, &[], &[1, 2, 3]);
+    view.observe_matchmaker(registers(2, &config, ballot(7, 5)));
+    for _ in 0..=POLICY.max_age {
+        view.tick();
+    }
+    view.observe_node(leader(&config, &[]));
+    for id in [2, 3] {
+        view.observe_node(follower(id, &config));
+    }
+    for id in 0..2 {
+        view.observe_matchmaker(matchmaker(id, &config));
+    }
+    assert_eq!(decide(&view), Decision::Steady);
+}
+
 #[test]
 fn rule_2_holds_when_a_node_above_may_still_campaign() {
     let config = majority(&[1, 2, 3]);
@@ -348,7 +402,10 @@ fn rule_3_holds_when_a_matchmaker_holds_a_later_configuration() {
     let config = majority(&[1, 2, 3]);
     let mut view = view_of(&config, &[], &[1, 2, 3]);
     view.observe_matchmaker(MatchmakerFeedback {
-        reconfigured: Some((ballot(5, 2), majority(&[1, 2, 4]))),
+        // Above the configuration the leader believes, below its ballot:
+        // a registration above the ballot is rule 2's.
+        reconfigured: Some((ballot(4, 2), majority(&[1, 2, 4]))),
+        registered: Some(ballot(4, 2)),
         ..matchmaker(2, &config)
     });
     assert_eq!(decide(&view), Decision::Hold(HoldReason::Matchmakers));
