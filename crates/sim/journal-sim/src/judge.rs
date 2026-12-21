@@ -10,7 +10,7 @@
 //! |---|---|
 //! | [`chain::Chain`] | the blocks of the hash chain have a hole, a swap or two versions at one position, or an acknowledged block is lost |
 //! | [`fresh_reads::FreshReads`] | a read sent after an answer was received sees a journal older than that answer |
-//! | [`fence::Fence`] | a write or a truncate is accepted under a leader after a `SetLeader` that replaced that leader was acknowledged |
+//! | [`fence::Fence`] | a write or a truncate is accepted under a leader after the stream proved that every lead of that leader ended |
 //! | [`inputs::Inputs`] | an input that the journal must refuse (the unset leader uuid, an empty write, a change with no member or outside the pool, and more) gets another answer than its refusal |
 //! | [`votes::Votes`] | an acceptor takes back a promise across a boot, votes below its promise, votes two values at one slot and ballot, or sends a promise or a vote before it is durable |
 //! | [`once::Once`] | two results of one request of the client table name two outcomes: the request ran two times |
@@ -30,7 +30,8 @@
 //! the order in which they happened, so "a call sent after an answer" means
 //! "its first [`Event::Call`] comes after that [`Event::Answer`]". A retry
 //! sends the same call again; a judge always takes the first send, because
-//! the call may have been applied at its first send.
+//! the call may have been applied at its first send. A later send may
+//! apply again.
 //!
 //! A later step adds a judge, and never makes one less strict.
 
@@ -195,17 +196,21 @@ impl Floor {
 /// `Leader`, or a view names `new` as the leader while every call sent
 /// before it that named `new` has the same `old` (then at least one of
 /// them applied). Every lead of `old` ended once the leads that the stream
-/// proves ended are as many as the calls that named `old` as `new`: each
-/// such call starts at most one lead. A judge counts the calls at the
-/// event that it judges, so a call that may lead again later counts.
+/// proves ended are as many as the leads that `old` may have had. A call
+/// sent again may apply again (each send is a new request of the handle),
+/// so a call starts at most one lead per send, and at most one per lead of
+/// its `old` (one for no `old`). A judge counts the calls at the event that
+/// it judges, so a call that may lead again later counts.
 #[derive(Debug, Default)]
 pub(crate) struct Leaders {
     /// For each uuid that a `SetLeader` named as `new`, with `new` not its
     /// `old`: the `old` of each such call.
     olds: BTreeMap<LeaderUuid, BTreeSet<Option<LeaderUuid>>>,
-    /// For each uuid: the calls that named it as `new`, with `new` not
-    /// their `old`. Each starts at most one lead.
-    leads: BTreeMap<LeaderUuid, BTreeSet<CallId>>,
+    /// Each call that named a uuid as `new`, with `new` not its `old`: its
+    /// `new`, its `old` and how many times it was sent.
+    sends: BTreeMap<CallId, (LeaderUuid, Option<LeaderUuid>, usize)>,
+    /// For each uuid: how many leads it may have had, from [`Self::sends`].
+    leads: BTreeMap<LeaderUuid, usize>,
     /// For each pair (`new`, `old`): the calls answered `Leader`, and
     /// whether a view proved that one of the calls applied.
     applied: BTreeMap<(LeaderUuid, LeaderUuid), (BTreeSet<CallId>, bool)>,
@@ -228,7 +233,8 @@ impl Leaders {
                 ..
             } if Some(*new) != *old => {
                 self.olds.entry(*new).or_default().insert(*old);
-                self.leads.entry(*new).or_default().insert(*call);
+                self.sends.entry(*call).or_insert((*new, *old, 0)).2 += 1;
+                self.count_leads();
             }
             Event::Answer { call, answer, .. } => {
                 if let Some((Operation::SetLeader { new, old }, _)) = calls.get(*call) {
@@ -262,6 +268,27 @@ impl Leaders {
         }
     }
 
+    /// How many leads each uuid may have had: the least solution of "the
+    /// leads of `new` are the sum, over the calls that name it, of the
+    /// lesser of the sends of the call and the leads of its `old` (one for
+    /// no `old`)". The real leads, built up in the order of the stream,
+    /// never pass it.
+    fn count_leads(&mut self) {
+        let mut leads: BTreeMap<LeaderUuid, usize> = BTreeMap::new();
+        loop {
+            let mut next: BTreeMap<LeaderUuid, usize> = BTreeMap::new();
+            for (new, old, sends) in self.sends.values() {
+                let of_old = old.map_or(1, |old| leads.get(&old).copied().unwrap_or(0));
+                *next.entry(*new).or_default() += (*sends).min(of_old);
+            }
+            if next == leads {
+                break;
+            }
+            leads = next;
+        }
+        self.leads = leads;
+    }
+
     /// Notes, at the event `at`, every lead of `old` that the stream now
     /// proves ended.
     fn count(&mut self, old: LeaderUuid, at: u64) {
@@ -280,7 +307,7 @@ impl Leaders {
     /// The place of the event that proves that every lead of `leader` had
     /// ended, as the calls that the stream holds now count them, if any.
     pub(crate) fn replaced(&self, leader: LeaderUuid) -> Option<u64> {
-        let leads = self.leads.get(&leader).map_or(0, BTreeSet::len).max(1);
+        let leads = self.leads.get(&leader).copied().unwrap_or(0).max(1);
         self.ended.get(&leader)?.get(leads - 1).copied()
     }
 

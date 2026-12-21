@@ -34,9 +34,11 @@ journal plan: <https://claude.ai/artifact/MwHhXTvf22h5sRTFfnHhZS>, tab
   answer; a move to fewer than three nodes, and any move of a single
   journal (`Event::FirstMembers`), never starts; no change is refused
   "round exhausted", and the pool of nodes is the one that the topology
-  drew (`Event::Pool`), never the system's own answer. `fence` and `fresh reads` share `judge::Leaders`: a leader is
-  replaced once a `Leader` answer or a view that names its successor
-  proves it. `settle` is the judge of
+  drew (`Event::Pool`), never the system's own answer. `fence`,
+  `fresh reads` and `inputs` share `judge::Leaders`: a leader is replaced
+  once `Leader` answers or views that name its successors prove that as
+  many of its leads ended as it may have had (a uuid may lead again).
+  `settle` is the judge of
   the quiet tail (Pierre, 2026-12-12: no excuses, the system always
   converges to a stable state): after the faults stop, every change of
   members that started ends (a move, a retirement, a handover of the
@@ -56,9 +58,10 @@ journal plan: <https://claude.ai/artifact/MwHhXTvf22h5sRTFfnHhZS>, tab
   message level asks for every class in `CLASSES`. `OUTSIDE_THE_CONTRACT`
   lists the classes that the contract leaves to the caller (a move that
   names a lost or retiring node): the workload never draws them. A
-  `SetLeader` to a uuid that led before is drawn: the uuid wins again. The operator draws a move that names a node that
-  answered that it retired as an edge: it never takes effect. A node that
-  left is a spare again (departure M3); the operator retires a spare as an edge, only
+  `SetLeader` to a uuid that led before is drawn: the uuid wins again.
+  The operator draws a move that names a node that answered that it
+  retired as an edge: it never takes effect. A node that left is a spare
+  again (departure M3); the operator retires a spare as an edge, only
   while no member is lost and another spare stays.
 - `src/edges.rs`: the calls that a careful client never makes (the
   unset or a foreign leader, an empty write, a write past the end or at a

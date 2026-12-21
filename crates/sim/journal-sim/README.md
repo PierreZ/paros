@@ -15,11 +15,13 @@ rule.
 - **chain**: the writers write one hash chain. Every acknowledged block is
   in the chain at its position, with no hole, no swap and no lost block.
 - **fresh reads**: a read never sees a journal older than what a client
-  already learned from an earlier answer, and never sees a leader that an
-  earlier answer showed was replaced.
-- **fence**: once the stream proves that a set leader replaced a writer
-  (its answer is `Leader`, or a view names the new leader), no write or
-  truncate of that writer sent after that event is accepted. A write is
+  already learned from an earlier answer, and never sees a leader that
+  earlier answers showed was replaced for good.
+- **fence**: once the stream proves that every lead of a writer ended
+  (each set leader that replaced it answered `Leader`, or a view named
+  the new leader, as many as the leads that the uuid may have had: a uuid
+  may lead again), no write or truncate of that writer sent after that
+  event is accepted. A write is
   accepted only under a leader that a set leader that may have applied
   named, or that a view showed.
 - **inputs**: each input that the journal must refuse (the unset leader

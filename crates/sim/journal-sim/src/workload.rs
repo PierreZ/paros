@@ -872,9 +872,10 @@ impl Client<'_> {
 
     /// A `SetLeader` on an edge.
     ///
-    /// The last case names as `new` a uuid that led before: it wins again
-    /// (`docs/knowledge/concepts/writer-fence.md`), and a client that still
-    /// writes under it is accepted again.
+    /// The last case names as `new` a uuid that this client named or saw
+    /// before, and that does not lead now: a uuid that led before wins
+    /// again (`docs/knowledge/concepts/writer-fence.md`), and a client that
+    /// still writes under it is accepted again.
     fn odd_set_leader(&mut self) -> Option<Operation> {
         Some(match self.turn(Edge::OddSetLeader, 4) {
             0 => Operation::SetLeader {

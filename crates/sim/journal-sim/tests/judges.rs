@@ -4194,3 +4194,69 @@ fn a_set_leader_from_a_uuid_replaced_after_it_led_again_that_wins_is_red() {
     );
     h.assert_red("inputs", at, "was replaced before it was sent");
 }
+
+/// [`start`], then a call that replaces L1 with L2 gets no answer, L1
+/// leads again, and the same call, sent again, wins again.
+fn sent_again_after_a_relead() -> (History, Block) {
+    let (mut h, [_, _, b3]) = start();
+    let replace = Operation::SetLeader {
+        new: L2,
+        old: Some(L1),
+    };
+    let call = h.send(WRITER, replace.clone());
+    h.answer(WRITER, call, replace.clone(), Answer::Unknown);
+    h.call(
+        OTHER,
+        Operation::SetLeader {
+            new: L1,
+            old: Some(L2),
+        },
+        Answer::Leader(view(L1, 3, 0)),
+    );
+    h.push(Event::Call {
+        client: WRITER,
+        call,
+        op: replace.clone(),
+    });
+    h.answer(WRITER, call, replace, Answer::Leader(view(L2, 3, 0)));
+    (h, b3)
+}
+
+/// A write of the fourth block under L2, accepted.
+fn write_under_l2(h: &mut History, b3: Block) -> u64 {
+    h.call(
+        WRITER,
+        Operation::Write {
+            leader: L2,
+            seq: Seq(3),
+            blocks: vec![fourth(b3)],
+        },
+        Answer::Written {
+            seq: Seq(3),
+            count: 1,
+        },
+    )
+}
+
+#[test]
+fn a_call_sent_again_after_a_relead_may_lead_again() {
+    let (mut h, b3) = sent_again_after_a_relead();
+    write_under_l2(&mut h, b3);
+    for judge in ["fence", "fresh reads", "inputs"] {
+        assert_eq!(h.verdict(judge), Verdict::Green, "judge {judge}");
+    }
+}
+
+#[test]
+fn a_write_after_both_leads_of_a_call_sent_again_ended_is_red() {
+    let (mut h, b3) = sent_again_after_a_relead();
+    for new in [LeaderUuid(33), LeaderUuid(44)] {
+        h.call(
+            OTHER,
+            Operation::SetLeader { new, old: Some(L2) },
+            Answer::Leader(view(new, 3, 0)),
+        );
+    }
+    let at = write_under_l2(&mut h, b3);
+    h.assert_red("fence", at, "was replaced");
+}
