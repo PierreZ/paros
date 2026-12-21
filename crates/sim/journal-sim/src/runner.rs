@@ -65,6 +65,26 @@ pub fn disk_failures(ctx: &SimContext, ip: &str) -> usize {
     ip_of(ip).map_or(0, |ip| ctx.faults().disk_failures(ip))
 }
 
+/// The processes whose disk is failed now ([`disk_failed`]): each heals
+/// when the process meets the failure (an I/O that fails, or that passes
+/// its time limit) and crashes itself onto a replacement disk.
+#[must_use]
+pub fn failed_disks(ctx: &SimContext) -> Vec<String> {
+    let struck: std::collections::BTreeSet<String> = ctx
+        .faults()
+        .records()
+        .into_iter()
+        .filter_map(|record| match record.event {
+            SimFaultEvent::StorageDiskFailure { ip } => Some(ip),
+            _ => None,
+        })
+        .collect();
+    struck
+        .into_iter()
+        .filter(|ip| disk_failed(ctx, ip))
+        .collect()
+}
+
 /// Is the disk of the process at `ip` failed now: its last disk failure
 /// came after its last crash and its last wipe, from moonpool's fault
 /// history. A crash or a wipe reboots the process onto a replacement

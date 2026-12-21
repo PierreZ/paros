@@ -2067,7 +2067,11 @@ fn down_processes(ctx: &SimContext) -> Vec<String> {
 /// from the matchmakers and finishes it, rule 6). A node that the operator
 /// asked to retire is no spare: the tail asks it again until it retires.
 /// The tail waits until every process that moonpool took down is up again
-/// ([`down_processes`]): the faults stopped only then. A node that a wipe
+/// ([`down_processes`]) and every failed disk is replaced
+/// ([`failed_disks`](crate::runner::failed_disks)): the faults stopped
+/// only then. A process meets its failed disk at its next I/O, which ends
+/// at the latest at the time limit of one I/O (`Tunables::storage_timeout`),
+/// and crashes itself onto a replacement disk. A node that a wipe
 /// left blank answers that it is lost only once its process runs, and the
 /// journal controllers count it as gone only once they hear that.
 async fn settle(
@@ -2094,6 +2098,10 @@ async fn settle(
         let down = down_processes(ctx);
         if !down.is_empty() {
             open.push(format!("processes {down:?} are down"));
+        }
+        let failed = crate::runner::failed_disks(ctx);
+        if !failed.is_empty() {
+            open.push(format!("processes {failed:?} have a failed disk"));
         }
         if open.is_empty() {
             // The journal settled: what it healed from counts now, also
