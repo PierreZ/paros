@@ -14,7 +14,9 @@ use paros_journal::ports::Storage;
 use serde::{Deserialize, Serialize};
 
 use super::files;
-use super::files::{clear, commit_failed, failed, merge, open_failed, read_failed, refused, scrub};
+use super::files::{
+    clear, commit_failed, device_failed, merge, open_failed, read_failed, refused, scrub,
+};
 use super::{SCRUB_BUDGET, SCRUB_EVERY};
 
 /// The metainfo of a node store: its identity mark and its scalars.
@@ -254,7 +256,9 @@ pub struct NodeStore<P: LocalStorageProvider> {
 
 impl<P: LocalStorageProvider> NodeStore<P> {
     /// The store in `dir`, with the moonpool journal `id`. It reads nothing
-    /// before [`Storage::load`].
+    /// before [`Storage::load`]. The store puts no time limit on an I/O:
+    /// give it a provider in [`Bounded`](crate::Bounded), else a hung device
+    /// hangs the task ([`Storage`]'s time limit).
     #[must_use]
     pub fn new(provider: P, dir: &str, id: JournalId, config: JournalConfig) -> Self {
         Self {
@@ -318,11 +322,11 @@ impl<P: LocalStorageProvider> Storage for NodeStore<P> {
         let votes = journal
             .replay(meta.first.0..LEARNED)
             .await
-            .map_err(|e| failed("the log of a node does not read", e))?;
+            .map_err(|e| device_failed("the log of a node does not read", &e, &e))?;
         let records = journal
             .replay(learned_key(meta.learned_first)..)
             .await
-            .map_err(|e| failed("the learned log of a node does not read", e))?;
+            .map_err(|e| device_failed("the learned log of a node does not read", &e, &e))?;
         for (position, read) in votes.into_iter().chain(records) {
             let record = NodeRecord::of(position);
             match (read, record) {

@@ -17,7 +17,7 @@
 //!   shard again. A system whose holders change declares its own shards;
 //! - when a task stops because its disk failed ([`Stop::Disk`]) or hangs
 //!   past the time limit of one storage I/O ([`Stop::Hung`], only on a disk
-//!   that failed during the boot, else the seed is red), the
+//!   that is failed ([`disk_failed`]), else the seed is red), the
 //!   process crashes itself and restarts, as a supervisor restarts a
 //!   process that exits on an I/O error. A task never goes on after a
 //!   failed write (fsyncgate: the page cache may hold pages that the
@@ -58,6 +58,26 @@ pub fn disk_failures(ctx: &SimContext, ip: &str) -> usize {
     sim_faults(ctx, ip, |event| {
         event.str("kind") == Some("storage_disk_failure")
     })
+}
+
+/// Is the disk of the process at `ip` failed now: its last disk failure
+/// came after its last crash and its last wipe, from the faults of the
+/// timeline. A crash or a wipe reboots the process onto a replacement
+/// disk; an exit in place (a graceful reboot whose grace ran out, a
+/// restart) keeps the failed disk, so the next boot finds it failed too.
+#[must_use]
+pub fn disk_failed(ctx: &SimContext, ip: &str) -> bool {
+    ctx.observability()
+        .snapshot(SIM_FAULT_EVENT_NAME)
+        .iter()
+        .filter(|event| event.str("ip") == Some(ip))
+        .filter_map(|event| match event.str("kind") {
+            Some("storage_disk_failure") => Some(true),
+            Some("storage_crash" | "storage_wipe") => Some(false),
+            _ => None,
+        })
+        .next_back()
+        .unwrap_or(false)
 }
 
 /// How many writes of the process at `ip` found its disk full so far
@@ -229,7 +249,6 @@ impl<T: Tasks> Process for Runner<T> {
                 members = topology.holder_addresses()
             );
         }
-        let failed_before = disk_failures(ctx, ctx.my_ip());
         let registry = Registry::of(ctx.state());
         let tasks = topology.tasks_in(me).map(|task| {
             let recorder = Recorder::new(registry.clone(), task.id, ctx);
@@ -241,7 +260,7 @@ impl<T: Tasks> Process for Runner<T> {
         };
         match stopped {
             Ok(()) => Ok(()),
-            Err(Stop::Hung(error)) if disk_failures(ctx, ctx.my_ip()) == failed_before => panic!(
+            Err(Stop::Hung(error)) if !disk_failed(ctx, ctx.my_ip()) => panic!(
                 "a storage I/O of process {} passed its time limit on a disk that did not fail: {error}",
                 ctx.my_ip()
             ),

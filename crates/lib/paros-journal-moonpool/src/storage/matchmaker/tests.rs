@@ -214,3 +214,29 @@ fn a_double_fault_of_the_last_batch_refuses_as_damage() {
         assert!(crate::storage::is_damage(&refused), "{refused}");
     });
 }
+
+/// An I/O past its time limit ([`Bounded`](crate::Bounded)) leaves the
+/// store as [`std::io::ErrorKind::TimedOut`], from a format and from a
+/// load: the caller sees a hung device, not a failed one.
+#[test]
+fn a_storage_io_past_its_limit_leaves_the_store_as_timed_out() {
+    use crate::storage::bounded::tests::Clock;
+    let dir = Dir::new("mm-timed-out");
+    run(async {
+        let clock = Clock::late();
+        let bounded = crate::Bounded::new(
+            TokioStorageProvider::new(),
+            clock.clone(),
+            std::time::Duration::from_secs(30),
+        );
+        let error =
+            MatchmakerStore::format(bounded.clone(), dir.path(), ID, JournalConfig::small())
+                .await
+                .expect_err("the format passes its limit");
+        assert_eq!(error.kind(), std::io::ErrorKind::TimedOut, "{error}");
+        drop(formatted(&dir).await);
+        let mut store = MatchmakerStore::new(bounded, dir.path(), ID, JournalConfig::small());
+        let error = store.load().await.expect_err("the load passes its limit");
+        assert_eq!(error.kind(), std::io::ErrorKind::TimedOut, "{error}");
+    });
+}

@@ -677,3 +677,31 @@ fn a_record_id_names_its_vote_or_its_learned_record() {
         assert_eq!(NodeRecord::of(id).id(), id, "id is the inverse of of");
     }
 }
+
+/// An I/O past its time limit ([`Bounded`](crate::Bounded)) leaves the
+/// store as [`std::io::ErrorKind::TimedOut`], from a load and from a
+/// persist: the caller sees a hung device, not a failed one.
+#[test]
+fn a_storage_io_past_its_limit_leaves_the_store_as_timed_out() {
+    use crate::storage::bounded::tests::Clock;
+    let dir = Dir::new("node-timed-out");
+    run(async {
+        drop(formatted(&dir, JournalConfig::small()).await);
+        let clock = Clock::default();
+        let bounded = crate::Bounded::new(
+            TokioStorageProvider::new(),
+            clock.clone(),
+            std::time::Duration::from_secs(30),
+        );
+        let mut store = NodeStore::new(bounded, dir.path(), ID, JournalConfig::small());
+        store.load().await.expect("an I/O on time answers");
+        clock.set_late(true);
+        let error = store
+            .persist(&[accept(0, ballot(1, 1), write(0, b"a"))])
+            .await
+            .expect_err("the persist passes its limit");
+        assert_eq!(error.kind(), std::io::ErrorKind::TimedOut, "{error}");
+        let error = store.load().await.expect_err("the load passes its limit");
+        assert_eq!(error.kind(), std::io::ErrorKind::TimedOut, "{error}");
+    });
+}

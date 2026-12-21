@@ -178,7 +178,7 @@ mod tests {
     }
 
     #[test]
-    fn a_matchmaker_whose_storage_io_passes_its_limit_stops() {
+    fn a_matchmaker_whose_storage_times_out_stops() {
         let nodes = [1, 2, 3].map(|n| (NodeId(n), Address(format!("node-{n}"))));
         let matchmakers = [0, 1, 2].map(|m| (MatchmakerId(m), Address(format!("mm-{m}"))));
         let config = JournalConfig::new(JournalId(1), nodes, matchmakers);

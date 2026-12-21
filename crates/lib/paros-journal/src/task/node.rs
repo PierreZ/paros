@@ -1433,7 +1433,7 @@ mod tests {
     }
 
     #[test]
-    fn a_node_whose_storage_io_passes_its_limit_stops() {
+    fn a_node_whose_storage_times_out_stops() {
         let config = journal(1);
         let run = run_node(&config, NodeId(1), Hung, Unused, Elapsed, Unused);
         let Poll::Ready(result) = pin!(run)
