@@ -57,16 +57,18 @@ pub struct BoundedFile<F, T> {
     limit: Duration,
 }
 
-/// Runs `io` within `limit` on `time`, or fails it as a hung device.
+/// Runs `io`, which `what` names, within `limit` on `time`, or fails it as
+/// a hung device.
 async fn within<T: LocalTimeProvider, R>(
     time: &T,
     limit: Duration,
+    what: impl std::fmt::Display,
     io: impl Future<Output = io::Result<R>>,
 ) -> io::Result<R> {
     time.timeout(limit, io).await.unwrap_or_else(|_| {
         Err(io::Error::new(
             io::ErrorKind::TimedOut,
-            format!("a storage I/O took more than {limit:?}"),
+            format!("a storage I/O ({what}) took more than {limit:?}"),
         ))
     })
 }
@@ -75,7 +77,13 @@ impl<P: LocalStorageProvider, T: LocalTimeProvider> LocalStorageProvider for Bou
     type File = BoundedFile<P::File, T>;
 
     async fn open(&self, path: &str, options: OpenOptions) -> io::Result<Self::File> {
-        let inner = within(&self.time, self.limit, self.inner.open(path, options)).await?;
+        let inner = within(
+            &self.time,
+            self.limit,
+            "open",
+            self.inner.open(path, options),
+        )
+        .await?;
         Ok(BoundedFile {
             inner,
             time: self.time.clone(),
@@ -84,37 +92,61 @@ impl<P: LocalStorageProvider, T: LocalTimeProvider> LocalStorageProvider for Bou
     }
 
     async fn exists(&self, path: &str) -> io::Result<bool> {
-        within(&self.time, self.limit, self.inner.exists(path)).await
+        within(&self.time, self.limit, "exists", self.inner.exists(path)).await
     }
 
     async fn delete(&self, path: &str) -> io::Result<()> {
-        within(&self.time, self.limit, self.inner.delete(path)).await
+        within(&self.time, self.limit, "delete", self.inner.delete(path)).await
     }
 
     async fn rename(&self, from: &str, to: &str) -> io::Result<()> {
-        within(&self.time, self.limit, self.inner.rename(from, to)).await
+        within(
+            &self.time,
+            self.limit,
+            "rename",
+            self.inner.rename(from, to),
+        )
+        .await
     }
 
     async fn create_dir_all(&self, path: &str) -> io::Result<()> {
-        within(&self.time, self.limit, self.inner.create_dir_all(path)).await
+        within(
+            &self.time,
+            self.limit,
+            "create_dir_all",
+            self.inner.create_dir_all(path),
+        )
+        .await
     }
 
     async fn list_dir(&self, path: &str) -> io::Result<Vec<String>> {
-        within(&self.time, self.limit, self.inner.list_dir(path)).await
+        within(
+            &self.time,
+            self.limit,
+            "list_dir",
+            self.inner.list_dir(path),
+        )
+        .await
     }
 
     async fn sync_dir(&self, path: &str) -> io::Result<()> {
-        within(&self.time, self.limit, self.inner.sync_dir(path)).await
+        within(
+            &self.time,
+            self.limit,
+            "sync_dir",
+            self.inner.sync_dir(path),
+        )
+        .await
     }
 }
 
 impl<F: LocalStorageFile, T: LocalTimeProvider> LocalStorageFile for BoundedFile<F, T> {
     async fn sync_all(&self) -> io::Result<()> {
-        within(&self.time, self.limit, self.inner.sync_all()).await
+        within(&self.time, self.limit, "sync_all", self.inner.sync_all()).await
     }
 
     async fn sync_data(&self) -> io::Result<()> {
-        within(&self.time, self.limit, self.inner.sync_data()).await
+        within(&self.time, self.limit, "sync_data", self.inner.sync_data()).await
     }
 
     fn constraints(&self) -> IoConstraints {
@@ -126,17 +158,30 @@ impl<F: LocalStorageFile, T: LocalTimeProvider> LocalStorageFile for BoundedFile
     }
 
     async fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<usize> {
-        within(&self.time, self.limit, self.inner.read_at(offset, buf)).await
+        within(
+            &self.time,
+            self.limit,
+            format!("read_at of {} bytes", buf.len()),
+            self.inner.read_at(offset, buf),
+        )
+        .await
     }
 
     async fn write_at(&self, offset: u64, buf: &[u8]) -> io::Result<usize> {
-        within(&self.time, self.limit, self.inner.write_at(offset, buf)).await
+        within(
+            &self.time,
+            self.limit,
+            format!("write_at of {} bytes", buf.len()),
+            self.inner.write_at(offset, buf),
+        )
+        .await
     }
 
     async fn write_at_durable(&self, offset: u64, buf: &[u8]) -> io::Result<usize> {
         within(
             &self.time,
             self.limit,
+            format!("write_at_durable of {} bytes", buf.len()),
             self.inner.write_at_durable(offset, buf),
         )
         .await
@@ -150,6 +195,7 @@ impl<F: LocalStorageFile, T: LocalTimeProvider> LocalStorageFile for BoundedFile
         within(
             &self.time,
             self.limit,
+            format!("read_at_aligned of {} bytes", buf.len()),
             self.inner.read_at_aligned(offset, buf),
         )
         .await
@@ -163,6 +209,7 @@ impl<F: LocalStorageFile, T: LocalTimeProvider> LocalStorageFile for BoundedFile
         within(
             &self.time,
             self.limit,
+            format!("write_at_aligned of {} bytes", buf.len()),
             self.inner.write_at_aligned(offset, buf),
         )
         .await
@@ -176,44 +223,71 @@ impl<F: LocalStorageFile, T: LocalTimeProvider> LocalStorageFile for BoundedFile
         within(
             &self.time,
             self.limit,
+            format!("write_at_durable_aligned of {} bytes", buf.len()),
             self.inner.write_at_durable_aligned(offset, buf),
         )
         .await
     }
 
     async fn size(&self) -> io::Result<u64> {
-        within(&self.time, self.limit, self.inner.size()).await
+        within(&self.time, self.limit, "size", self.inner.size()).await
     }
 
     async fn set_len(&self, size: u64) -> io::Result<()> {
-        within(&self.time, self.limit, self.inner.set_len(size)).await
+        within(&self.time, self.limit, "set_len", self.inner.set_len(size)).await
     }
 
     async fn allocate(&self, len: u64) -> io::Result<()> {
-        within(&self.time, self.limit, self.inner.allocate(len)).await
+        within(&self.time, self.limit, "allocate", self.inner.allocate(len)).await
     }
 
     async fn drop_cache(&self) -> io::Result<()> {
-        within(&self.time, self.limit, self.inner.drop_cache()).await
+        within(
+            &self.time,
+            self.limit,
+            "drop_cache",
+            self.inner.drop_cache(),
+        )
+        .await
     }
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     use moonpool_core::{TimeError, TimeProvider, TokioStorageProvider};
 
-    /// A clock on which every limit has passed (`late`), or none ever does:
-    /// both of its ways to wait agree.
-    #[derive(Clone)]
-    struct Clock {
-        late: bool,
+    /// A clock on which every limit has passed while it is late, and none
+    /// ever does while it is on time: both of its ways to wait agree. Its
+    /// clones share the switch.
+    #[derive(Clone, Default)]
+    pub(crate) struct Clock {
+        late: Arc<AtomicBool>,
+    }
+
+    impl Clock {
+        pub(crate) fn late() -> Self {
+            let clock = Self::default();
+            clock.set_late(true);
+            clock
+        }
+
+        pub(crate) fn set_late(&self, late: bool) {
+            self.late.store(late, Ordering::SeqCst);
+        }
+
+        fn is_late(&self) -> bool {
+            self.late.load(Ordering::SeqCst)
+        }
     }
 
     impl TimeProvider for Clock {
         async fn sleep(&self, _duration: Duration) -> Result<(), TimeError> {
-            if !self.late {
+            if !self.is_late() {
                 std::future::pending::<()>().await;
             }
             Ok(())
@@ -228,7 +302,7 @@ mod tests {
             F: Future<Output = R> + Send,
             R: Send,
         {
-            if self.late {
+            if self.is_late() {
                 Err(TimeError::Elapsed)
             } else {
                 Ok(future.await)
@@ -247,7 +321,7 @@ mod tests {
     async fn an_io_past_its_limit_fails_as_a_hung_device() {
         let bounded = Bounded::new(
             TokioStorageProvider::new(),
-            Clock { late: true },
+            Clock::late(),
             Duration::from_secs(1),
         );
         let error = bounded
@@ -258,7 +332,7 @@ mod tests {
         assert!(
             error
                 .to_string()
-                .contains("a storage I/O took more than 1s")
+                .contains("a storage I/O (create_dir_all) took more than 1s")
         );
     }
 
@@ -267,7 +341,7 @@ mod tests {
         let path = directory("on-time");
         let bounded = Bounded::new(
             TokioStorageProvider::new(),
-            Clock { late: false },
+            Clock::default(),
             Duration::from_secs(30),
         );
         bounded

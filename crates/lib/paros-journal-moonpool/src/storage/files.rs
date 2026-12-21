@@ -49,6 +49,20 @@ pub(super) fn failed(what: &str, error: impl Display) -> io::Error {
     io::Error::other(format!("{what}: {error}"))
 }
 
+/// An operating failure of the provider, which failed with `io`: as
+/// [`failed`], but it keeps the kind of `io`, so that a caller still sees
+/// an I/O past its time limit ([`io::ErrorKind::TimedOut`], from
+/// [`Bounded`](super::bounded::Bounded)) as a hung device. A provider
+/// error of kind [`io::ErrorKind::InvalidData`] becomes
+/// [`io::ErrorKind::Other`]: only the store refuses ([`refuses`]).
+pub(super) fn device_failed(what: &str, io: &io::Error, error: impl Display) -> io::Error {
+    let kind = match io.kind() {
+        io::ErrorKind::InvalidData => io::ErrorKind::Other,
+        kind => kind,
+    };
+    io::Error::new(kind, format!("{what}: {error}"))
+}
+
 /// A refusal that says why: the store holds evidence of damage that it
 /// does not guess about, or a caller broke a rule of the store. Its kind
 /// is [`io::ErrorKind::InvalidData`] ([`refuses`]): on a device whose
@@ -88,7 +102,7 @@ pub(super) fn damaged(what: &str, error: impl Display) -> io::Error {
 /// cause (another journal, another version, a bad configuration).
 pub(super) fn open_failed(what: &str, error: OpenError) -> io::Error {
     match error {
-        OpenError::Io(_) => failed(what, error),
+        OpenError::Io(ref io) => device_failed(what, io, &error),
         _ if error.is_evidence() => damaged(what, error),
         _ => refused(what, error),
     }
@@ -99,9 +113,8 @@ pub(super) fn open_failed(what: &str, error: OpenError) -> io::Error {
 /// when the store asked for a batch that moonpool refuses.
 pub(super) fn commit_failed(what: &str, error: CommitError) -> io::Error {
     match error {
-        CommitError::Io { .. } | CommitError::Poisoned | CommitError::CopyChanged { .. } => {
-            failed(what, error)
-        }
+        CommitError::Io { error: ref io, .. } => device_failed(what, io, &error),
+        CommitError::Poisoned | CommitError::CopyChanged { .. } => failed(what, error),
         CommitError::BelowFloor { .. }
         | CommitError::KeyTooLarge { .. }
         | CommitError::MetaTooLarge { .. }
@@ -114,7 +127,7 @@ pub(super) fn commit_failed(what: &str, error: CommitError) -> io::Error {
 /// it, so the store wrote it).
 pub(super) fn read_failed(what: &str, error: ReadError) -> io::Error {
     match error {
-        ReadError::Io(_) => failed(what, error),
+        ReadError::Io(ref io) => device_failed(what, io, &error),
         ReadError::Damaged { .. } | ReadError::Empty { .. } => damaged(what, error),
     }
 }
@@ -225,7 +238,7 @@ pub(super) async fn create<P: LocalStorageProvider>(
 /// Deletes every file of `dir`, so that a format starts from nothing: a
 /// format that a crash interrupted left a part of a journal there.
 pub(super) async fn clear<P: LocalStorageProvider>(provider: &P, dir: &str) -> io::Result<()> {
-    let device = |e: io::Error| failed("a format does not clear its directory", e);
+    let device = |e: io::Error| device_failed("a format does not clear its directory", &e, &e);
     if provider.exists(dir).await.map_err(device)? {
         for name in provider.list_dir(dir).await.map_err(device)? {
             provider
@@ -293,6 +306,7 @@ pub(super) async fn scrub<P: LocalStorageProvider>(
             ))
         }
         Err(error @ ScrubError::DoubleFault { .. }) => Err(damaged("a scrub", error)),
+        Err(ScrubError::Io(ref io)) => Err(device_failed("a scrub failed", io, io)),
         Err(error) => Err(failed("a scrub failed", error)),
     }
 }

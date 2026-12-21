@@ -1209,13 +1209,15 @@ impl ChangeEdges {
     /// edges that apply to what the operator knows (a node that retired, a
     /// set after a handover). An edge not `taken` yet comes first, on half
     /// of the rounds, so that a seed takes each edge it turns on early. An
-    /// edge is taken only once its change leaves: an edge whose guard the
-    /// faults keep closed (a spare to retire at the top level) stays first.
+    /// edge is taken only once its change leaves, so an edge whose guard
+    /// the faults keep closed stays new. A spare to retire comes first
+    /// among the new edges while one `spare_fits`.
     fn pick(
         &self,
         random: &impl RandomProvider,
         retired: bool,
         handed_over: bool,
+        spare_fits: bool,
         taken: &BTreeSet<ChangeEdge>,
     ) -> Option<ChangeEdge> {
         let fit: Vec<ChangeEdge> = self
@@ -1234,10 +1236,10 @@ impl ChangeEdges {
             .filter(|edge| !taken.contains(edge))
             .collect();
         if !new.is_empty() && random.random_bool(0.5) {
-            // A spare to retire comes first: the faults of the top level
-            // take the spares early in the run, and an operator retires a
-            // spare only while another stays.
-            if new.contains(&ChangeEdge::RetireSpare) {
+            // A spare to retire comes first while one fits: the faults of
+            // the top level take the spares early in the run, and an
+            // operator retires a spare only while another stays.
+            if spare_fits && new.contains(&ChangeEdge::RetireSpare) {
                 return Some(ChangeEdge::RetireSpare);
             }
             return Some(new[random.random_range(0..new.len())]);
@@ -1373,10 +1375,12 @@ impl Operator<'_> {
                 matchmakers: &matchmakers,
                 matchmaker_pool: &matchmaker_pool,
             };
+            let spare_fits = !self.retirable_spares(&read).is_empty();
             if let Some(edge) = self.edges.pick(
                 self.ctx.random(),
                 !self.belief.retired.is_empty(),
                 generation > 0,
+                spare_fits,
                 &self.taken,
             ) {
                 if self.odd(edge, &read).await {
@@ -1437,20 +1441,26 @@ impl Operator<'_> {
                 if let Some(&id) = members.first() {
                     members.push(id);
                 }
-                self.start_move(read.since, members).await;
+                return self.start_move(read.since, members).await.is_some();
             }
             ChangeEdge::OddSize => {
                 let members = self.draw(&joinable, &[1, 2, 4]);
-                self.start_move(read.since, members).await;
+                return self.start_move(read.since, members).await.is_some();
             }
             ChangeEdge::WhileMoving => {
                 // A move, then at once a second one from the same read: the
                 // first one runs, as the operator knows from its answer.
                 let members = self.draw(&joinable, &[3, 5]);
-                if read.moving || self.start_move(read.since, members).await {
-                    let members = self.draw(&joinable, &[3, 5]);
-                    self.start_move(read.since, members).await;
+                if !read.moving
+                    && !matches!(
+                        self.start_move(read.since, members).await,
+                        Some(ChangeAnswer::Started(_))
+                    )
+                {
+                    return false;
                 }
+                let members = self.draw(&joinable, &[3, 5]);
+                return self.start_move(read.since, members).await.is_some();
             }
             ChangeEdge::RetireMember => {
                 // A member answers that it waits: a member never retires.
@@ -1478,17 +1488,8 @@ impl Operator<'_> {
                 // decided wipe counts, [`System::may_book`]). The node
                 // pool of the fault engine drops the spare from the call
                 // on, before the call leaves (`Handle::retire`).
-                if !self.system.may_book(self.ctx, read.members) {
-                    return false;
-                }
-                let spares: Vec<TaskId> = self
-                    .free(read.pool)
-                    .into_iter()
-                    .filter(|id| {
-                        !read.members.contains(id) && self.system.may_book(self.ctx, &[*id])
-                    })
-                    .collect();
-                if spares.len() < 2 {
+                let spares = self.retirable_spares(read);
+                if spares.is_empty() {
                     return false;
                 }
                 let node = spares[random.random_range(0..spares.len())];
@@ -1548,8 +1549,7 @@ impl Operator<'_> {
             7 => (read.generation, self.draw(&free, &[1])),
             _ => (read.generation, self.draw(&free, &[2, 4])),
         };
-        self.send_hand_over(generation, matchmakers).await;
-        true
+        self.send_hand_over(generation, matchmakers).await.is_some()
     }
 
     /// Sends a handover of the set of `generation` to `matchmakers`, if the
@@ -1601,19 +1601,34 @@ impl Operator<'_> {
         self.send(Change::Reconfigure { since, members }).await;
     }
 
+    /// The spares that a careful operator may retire now: none while a
+    /// member is lost or while fewer than two spares stay ([`System::may_book`]
+    /// counts a decided wipe).
+    fn retirable_spares(&self, read: &Read<'_>) -> Vec<TaskId> {
+        if !self.system.may_book(self.ctx, read.members) {
+            return Vec::new();
+        }
+        let spares: Vec<TaskId> = self
+            .free(read.pool)
+            .into_iter()
+            .filter(|id| !read.members.contains(id) && self.system.may_book(self.ctx, &[*id]))
+            .collect();
+        if spares.len() < 2 {
+            return Vec::new();
+        }
+        spares
+    }
+
     /// Sends a move onto `members` from the configuration bound to
     /// `since`, if the system lets the operator book them
-    /// ([`System::may_book`]: no lost node). Returns whether
-    /// it started.
-    async fn start_move(&mut self, since: ConfigTag, members: Vec<TaskId>) -> bool {
+    /// ([`System::may_book`]: no lost node). The answer, or `None` when it
+    /// sent nothing.
+    async fn start_move(&mut self, since: ConfigTag, members: Vec<TaskId>) -> Option<ChangeAnswer> {
         if !self.system.may_book(self.ctx, &members) {
             assert_sometimes!(true, "journal-sim: the operator names no lost node");
-            return false;
+            return None;
         }
-        matches!(
-            self.send(Change::Reconfigure { since, members }).await,
-            ChangeAnswer::Started(_)
-        )
+        Some(self.send(Change::Reconfigure { since, members }).await)
     }
 
     /// Moves the journal onto a new majority drawn from the pool, with no

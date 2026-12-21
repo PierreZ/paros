@@ -12,7 +12,7 @@ use paros_consensus::matchmaker::{
 use paros_journal::ports::Storage;
 
 use super::files;
-use super::files::{clear, commit_failed, failed, merge, open_failed, read_failed, refused};
+use super::files::{clear, commit_failed, device_failed, merge, open_failed, read_failed, refused};
 use super::node::{ballot_id, id_ballot};
 
 /// The position of the scalars of a matchmaker. Each registration takes
@@ -71,7 +71,9 @@ struct Open<P: LocalStorageProvider> {
 
 impl<P: LocalStorageProvider> MatchmakerStore<P> {
     /// The store in `dir`, with the moonpool journal `id`. It reads nothing
-    /// before [`Storage::load`].
+    /// before [`Storage::load`]. The store puts no time limit on an I/O:
+    /// give it a provider in [`Bounded`](crate::Bounded), else a hung device
+    /// hangs the task ([`Storage`]'s time limit).
     #[must_use]
     pub fn new(provider: P, dir: &str, id: JournalId, config: JournalConfig) -> Self {
         Self {
@@ -162,7 +164,7 @@ impl<P: LocalStorageProvider> Storage for MatchmakerStore<P> {
         let replayed = journal
             .replay(..)
             .await
-            .map_err(|e| failed("the store of a matchmaker does not read", e))?;
+            .map_err(|e| device_failed("the store of a matchmaker does not read", &e, &e))?;
         for (position, read) in replayed {
             // A damaged record of a matchmaker loses its state: the store
             // refuses, and never repairs the record in place.

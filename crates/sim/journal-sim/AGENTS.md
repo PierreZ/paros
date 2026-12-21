@@ -226,8 +226,9 @@ journal plan: <https://claude.ai/artifact/MwHhXTvf22h5sRTFfnHhZS>, tab
   the seeds; moonpool's fault engine judges each `ENOSPC` like a failed
   write. From the rot level on, moonpool may fail one disk at a time: its
   calls park until the process reboots onto a replacement disk, and the
-  storage time limit of paros-journal (`Tunables::storage_timeout`, also
-  around a format in `disks.rs`) makes a hung task stop with a disk error.
+  time limit of one storage I/O (`Bounded` of paros-journal-moonpool, with
+  `Tunables::storage_timeout`, around every store in `disks.rs`) makes a
+  hung task stop with a disk error.
   At the rot levels two nemeses aim at the records of the nodes:
   `record_rot.rs` rots every location of one record (a store that refuses
   on damage), and `aimed_rot.rs` rots the entry of a chosen vote or
