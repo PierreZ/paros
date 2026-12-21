@@ -230,6 +230,10 @@ pub enum ClientCall {
         /// compare-and-set, so a call for an earlier leadership changes
         /// nothing.
         ballot: Ballot,
+        /// A registration above `ballot` that no node campaigns for: the
+        /// node campaigns above it once it stepped down
+        /// (`paros_controller::Order::StepDown`).
+        above: Option<Ballot>,
     },
     /// An act of a journal controller (item M3 of
     /// `paros_controller::rules`) to the node that receives it: learn that

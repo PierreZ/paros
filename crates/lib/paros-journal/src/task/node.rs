@@ -784,7 +784,7 @@ where
 
     /// Stop leading, if this node leads at `ballot`. A step-down writes and
     /// sends nothing: the core keeps every durable promise and record.
-    fn step_down(&mut self, ballot: Ballot) -> ClientAnswer {
+    fn step_down(&mut self, ballot: Ballot, above: Option<Ballot>) -> ClientAnswer {
         if !self.core.is_leader() {
             return ClientAnswer::NotLeader(self.core.leader());
         }
@@ -796,6 +796,9 @@ where
             !self.core.is_leader(),
             "a node that stepped down does not lead"
         );
+        if let Some(seen) = above {
+            self.core.campaign_above(seen);
+        }
         ClientAnswer::SteppedDown
     }
 
@@ -868,7 +871,7 @@ where
                 answer
             }
             ClientCall::Publish { set } => self.learn(&set),
-            ClientCall::StepDown { ballot } => self.step_down(ballot),
+            ClientCall::StepDown { ballot, above } => self.step_down(ballot, above),
             call => return Ok(Err(call)),
         };
         Ok(Ok(answer))

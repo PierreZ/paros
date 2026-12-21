@@ -292,11 +292,12 @@ configuration"). A node also takes a configuration from a matchmaker's refusal: 
   - The controller orders a leader to step down past a stranded node (`ColocatedNode::step_down`,
     rule 2 of `paros-controller`). Check: [`specs/tla/stranded/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/stranded/) (`belief` passes; the control
     `outside` fails).
-  - The controller orders a leader to step down past a registration above it that no live node
-    campaigns for (`MatchmakerFeedback::registered`, rule 2 of `paros-controller`; #1880
-    (registration above the leader)). frankenpaxos leaves such a registration until the next
-    round change, where a `MatchmakerNack` makes the leader campaign above it. Check: no model yet
-    (Pierre, 2026-12-21); journal-sim judges that every registration ends after the faults stop.
+  - The controller orders a leader to step down past a registration above it that no node above
+    the leader campaigns for, and the node campaigns above it (`MatchmakerFeedback::registered`,
+    rule 2 of `paros-controller`; #1880 (registration above the leader)). frankenpaxos leaves
+    such a registration until the next round change, where a `MatchmakerNack` makes the leader
+    campaign above it. Check: no model yet (Pierre, 2026-12-21); journal-sim judges that every
+    registration ends after the faults stop.
 
   The repair timeout, the move timeout and the resignation of a removed leader have no control:
   each one only ends a leadership, as a crash does, so safety never rests on it, and the

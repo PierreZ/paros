@@ -116,11 +116,8 @@ pub struct MatchmakerFeedback {
     /// maximum over the answers it holds.
     pub reconfigured: Option<(Ballot, AcceptorConfig)>,
     /// The highest ballot of any registration this matchmaker keeps for
-    /// the journal: a campaign's or a reconfiguration's; `None` once its GC
-    /// floor rose above every one. A registration above the ballot of the
-    /// leader whose proposer no longer campaigns stands until a leadership
-    /// above it collects it (#1880 (registration above the leader)), so the
-    /// journal controller orders the leader to step down (rule 2).
+    /// the journal: a campaign's or a reconfiguration's; `None` before the
+    /// first one. A GC floor keeps the registration at the floor.
     pub registered: Option<Ballot>,
     /// The nodes this matchmaker holds retired: it refuses every
     /// registration that names one. A node that one matchmaker holds

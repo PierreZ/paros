@@ -602,7 +602,11 @@ impl<'a, N: Network> Controller<'a, N> {
                 return;
             }
             Order::Retire { node, .. } => (node, ClientCall::Retire),
-            Order::StepDown { leader, ballot } => (leader, ClientCall::StepDown { ballot }),
+            Order::StepDown {
+                leader,
+                ballot,
+                above,
+            } => (leader, ClientCall::StepDown { ballot, above }),
             Order::RunHandover { set, target } => {
                 if self.run_handover(&set, target).await {
                     probe!(

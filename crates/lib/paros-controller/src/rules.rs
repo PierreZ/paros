@@ -10,7 +10,7 @@
 //! | M1 | A fresh matchmaker of the latest generation that the fresh matchmakers report, a member of its set, reports its set stopped with no successor; read first | Order: [`Order::RunHandover`] of that set toward the controller's own target (below) |
 //! | M1b | `S` is the chosen set of item M3 (below), no majority of its members sends a fresh feedback that it serves `S`, `S` was first reported at least [`Policy::install_ticks`] ticks ago ([`View::known_for`]), and a fresh member of the set before `S` reports that set stopped; read after item M1 | Order: [`Order::RunHandover`] of the set before `S` toward `S` |
 //! | 1 | No fresh feedback of a leader | Hold: [`HoldReason::NoLeader`] |
-//! | 2 | A fresh node or proxy reports a ballot above the ballot of `L`, or a fresh matchmaker keeps a registration above it ([`MatchmakerFeedback::registered`]) | Order: [`Order::StepDown`] of `L` when each such node is **stranded** above `L` and no such proxy reports (a registration alone counts as stranded: its proposer stopped); else hold: [`HoldReason::LeadershipMoves`] |
+//! | 2 | A fresh node or proxy reports a ballot above the ballot of `L`, or a fresh, active member of the matchmaker set in force keeps a registration above it ([`MatchmakerFeedback::registered`]; a later step of the round of `L` is its own move and does not count) | Order: [`Order::StepDown`] of `L` when each such node is **stranded** above `L` and no such proxy reports (the controller takes a registration with no node above `L` as stranded), with the highest such registration as `above`; else hold: [`HoldReason::LeadershipMoves`] |
 //! | 3 | No set of the latest generation that the fresh, active matchmakers report has a majority of its own members that report it, or one of them reports a configuration in force above the one `L` believes | Hold: [`HoldReason::Matchmakers`] |
 //! | M2 | A member of the set in force `S` of rule 3 sends a fresh feedback that it does not serve `S`, or sent no feedback for more than [`Policy::install_ticks`] ticks (silent), and `S` served for at least [`Policy::install_ticks`] ticks ([`View::serving_for`]); read after rules 7 to 14, before rule 6 | Order: [`Order::RunHandover`] of `S` to `S` with the first spare matchmaker outside `S` that answers in place of the lowest such member; else, when a member that does not serve `S` sends a fresh feedback and its store is not lost ([`MatchmakerFeedback::lost`]), [`Order::RunHandover`] of `S` to `S` itself; else the order of rule 6, if any; else the hold of rules 7 to 13, if any; else hold: [`HoldReason::NoSpareMatchmaker`] |
 //! | 4 | The fresh members of `C` are not a Phase-1 quorum of `C` | Hold: [`HoldReason::Phase1Lost`] |
@@ -45,16 +45,17 @@
 //! matchmaker handover)). A step-down changes no promise and no
 //! record, so it is safe at any time; it costs one election.
 //!
-//! A registration above `L` that no live node campaigns for is stranded
-//! too (#1880 (registration above the leader)). A node registered its
-//! configuration at a ballot above `L` and then stopped: it lost its
-//! store, retired, or its Phase 1 failed and it gave up. Under Matchmaker
-//! Paxos the registration is live: a later campaign above it reads its
+//! A registration above `L` with no node above `L` is stranded too
+//! (#1880 (registration above the leader)). A node registered its
+//! configuration at a ballot above `L` and then stopped reporting: it lost
+//! its store, retired, or went silent. Under Matchmaker Paxos the
+//! registration is live: a later campaign above it reads its
 //! configuration. Only a GC floor above it collects it, and only a
-//! leadership above it makes one effective, so rule 2 orders `L` to step
-//! down. The next campaign below the registration gets a `Stale`
-//! refusal that names it, and campaigns again above it, as a frankenpaxos
-//! leader does on a `MatchmakerNack`.
+//! leadership above it makes one effective. Rule 2 orders `L` to step down
+//! and names the registration (`above`): the node campaigns at once above
+//! it ([`Order::StepDown`]), as a frankenpaxos leader campaigns above the
+//! round of a `MatchmakerNack`. A campaign whose node feedback is late is
+//! taken as stopped too; that costs at most the one election.
 //!
 //! **The matchmaker rule** (items M1, M1b, M2 and M3) makes the controller the one
 //! owner of the matchmaker set (#1766 (matchmaker failure: one owner), rule
@@ -237,14 +238,19 @@ fn fresh_nodes(view: &View, policy: &Policy) -> BTreeSet<NodeId> {
 }
 
 /// Rule 2: what the fresh nodes, proxies and matchmakers that work for a
-/// ballot above the leader's say. `None` when none does. `Some(true)` when
-/// each such node is a node stranded above the leader (the table of this
-/// module) and no proxy works above it: a registration above the leader
-/// that a fresh matchmaker keeps then needs no live node either, since its
-/// proposer stopped (it lost its store, retired, or abandoned its
-/// campaign). `Some(false)` when one of them is a proxy, a leader, or a
-/// node whose own belief names it, which may still campaign.
-fn leadership_moves(view: &View, policy: &Policy, leader: &NodeFeedback) -> Option<bool> {
+/// ballot above the leader's say.
+///
+/// - `None` when none does.
+/// - `Some(Moves::Stranded(above))` when each such node is a node stranded
+///   above the leader (the table of this module) and no proxy works above
+///   it. `above` is the highest registration above the leader that a
+///   fresh, active member of the matchmaker set in force keeps, if any: the
+///   controller takes its proposer as stopped (it reports no ballot above
+///   the leader), and the leader that steps down campaigns above it. A
+///   campaign whose node feedback is late costs at most that one election.
+/// - `Some(Moves::Live)` when one of them is a proxy, a leader, or a node
+///   whose own belief names it, which may still campaign.
+fn leadership_moves(view: &View, policy: &Policy, leader: &NodeFeedback) -> Option<Moves> {
     assert!(
         leader.leading.is_some(),
         "the moves are judged against a leader"
@@ -263,19 +269,34 @@ fn leadership_moves(view: &View, policy: &Policy, leader: &NodeFeedback) -> Opti
     // bypass, MMP §3.6): it registers before the leader reports the step.
     let own_move =
         |ballot: Ballot| ballot.round == leader.ballot.round && ballot.node == leader.ballot.node;
-    let registered_above = view.matchmakers().values().any(|aged| {
-        aged.age <= policy.max_age
-            && aged
-                .feedback
-                .registered
-                .is_some_and(|ballot| ballot > leader.ballot && !own_move(ballot))
+    // Only the set in force collects a registration with a GC floor, and
+    // only its members refuse a campaign below one.
+    let registered_above = set_in_force(view, policy).and_then(|(_, voters)| {
+        voters
+            .iter()
+            .filter_map(|feedback| feedback.registered)
+            .filter(|ballot| *ballot > leader.ballot && !own_move(*ballot))
+            .max()
     });
-    if nodes_above.is_empty() && !proxy_above && !registered_above {
+    if nodes_above.is_empty() && !proxy_above && registered_above.is_none() {
         return None;
     }
     let stranded =
         |node: &NodeFeedback| node.leading.is_none() && !node.acceptors.contains(node.id);
-    Some(!proxy_above && nodes_above.iter().all(|node| stranded(node)))
+    if !proxy_above && nodes_above.iter().all(|node| stranded(node)) {
+        Some(Moves::Stranded(registered_above))
+    } else {
+        Some(Moves::Live)
+    }
+}
+
+/// What rule 2 found above the leader ([`leadership_moves`]).
+enum Moves {
+    /// Only stranded nodes and registrations with no live node, and the
+    /// highest such registration.
+    Stranded(Option<Ballot>),
+    /// A node or a proxy that may still campaign.
+    Live,
 }
 
 /// Item M1: a set that a handover stopped and did not finish, as a fresh
@@ -772,13 +793,14 @@ pub fn evaluate(view: &View, spares: &Spares, policy: &Policy) -> Decision {
     // Rule 2.
     match leadership_moves(view, policy, leader) {
         None => {}
-        Some(true) => {
+        Some(Moves::Stranded(above)) => {
             return Decision::Order(Order::StepDown {
                 leader: leader.id,
                 ballot: leader.ballot,
+                above,
             });
         }
-        Some(false) => return Decision::Hold(HoldReason::LeadershipMoves),
+        Some(Moves::Live) => return Decision::Hold(HoldReason::LeadershipMoves),
     }
     // Rules 3 to 14, then item M3: a `Publish` takes the place of a
     // `Steady` or of a hold, never of another order.

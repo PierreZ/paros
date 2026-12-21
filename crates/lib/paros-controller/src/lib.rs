@@ -165,6 +165,12 @@ pub enum Order {
         leader: NodeId,
         /// Its ballot.
         ballot: Ballot,
+        /// The highest registration above `ballot` that a matchmaker of the
+        /// set in force keeps and that no node above `ballot` campaigns
+        /// for. The node campaigns above it at once
+        /// (`ColocatedNode::campaign_above`), so the next leadership is above
+        /// it and its GC floor collects it.
+        above: Option<Ballot>,
     },
     /// The controller runs a handover of the matchmaker set `set` toward
     /// `target` itself (the matchmaker rule, items 1 and 2): it is the one

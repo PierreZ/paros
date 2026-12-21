@@ -306,7 +306,11 @@ impl Cluster {
                     .insert(watermark);
                 self.drain_node(id, cx);
             }
-            Order::StepDown { leader, ballot } => {
+            Order::StepDown {
+                leader,
+                ballot,
+                above,
+            } => {
                 let Some(node) = self.node_mut(leader).live.as_mut() else {
                     return;
                 };
@@ -314,6 +318,9 @@ impl Cluster {
                     return;
                 }
                 node.step_down();
+                if let Some(seen) = above {
+                    node.campaign_above(seen);
+                }
                 self.drain_node(leader, cx);
             }
             // An owner of the set runs it: toward the controller's own
