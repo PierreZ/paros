@@ -115,7 +115,7 @@ data; both do nothing outside a simulation. With the `assertions` feature
   refused batch until its next beat, and sends a copy to every node when
   a client sends again a request that it already sent (D9 of
   `docs/design/paper-departures.md`). A handle numbers the copies of a
-  request from 1 (`Packet::Submit`), and the network may repeat a packet,
+  request from 1 (`Packet::Submit`), and a copy may come twice or late,
   so the batcher keeps where each request is and the highest copy number
   it took: it drops a copy that it holds or whose number is not above the
   highest, and a refusal (`NotLeader` names its node) counts only for the
@@ -130,8 +130,8 @@ data; both do nothing outside a simulation. With the `assertions` feature
   `run_lost_node` answers it with `Feedback::Lost` for a node whose store
   is lost.
   A node takes only the first copy of a client call (by sender and call
-  id, remembered for `pending_ticks`, `Node::take_once`): the network may
-  repeat a packet. A later copy changes no record (a truncate names the
+  id, remembered for `pending_ticks`, `Node::take_once`): a handle sends a
+  call again, and a batcher may send it to every node. A later copy changes no record (a truncate names the
   end its caller saw, `seen`), but it can apply after a refusal of the
   first one (L25 of `docs/design/known-limits.md`).
   Each I/O of the storage of a node or a matchmaker has the time limit

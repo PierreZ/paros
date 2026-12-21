@@ -892,7 +892,7 @@ impl Bookings {
 /// Whether the answer `answer` to a reconfiguration call settles its
 /// booking: the move started, and its leader declared it before the answer
 /// left. A refusal settles nothing: it tells the state of one node, and a
-/// copy of the call that the network repeated or that an earlier hop left
+/// copy of the call that the handle sent again or that an earlier hop left
 /// at another node can still start the move there (L25 of
 /// `docs/design/known-limits.md`), so the booking stands until
 /// a later fence passes it. The exceptions are a refusal for

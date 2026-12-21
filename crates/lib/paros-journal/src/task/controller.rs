@@ -241,7 +241,7 @@ struct Controller<'a, N> {
     /// ([`Self::end_passed_bookings`]).
     reported: BTreeMap<MatchmakerGeneration, bool>,
     /// The operator calls that this run answered, newest last, at most
-    /// [`TAKEN_CALLS`]: the network may repeat a packet, and a repeated
+    /// [`TAKEN_CALLS`]: a handle sends a call again, and a repeated
     /// handover call must not get a second answer (a refusal that reaches
     /// the handle first would say that nothing changed while a handover
     /// runs).
@@ -333,7 +333,7 @@ impl<'a, N: Network> Controller<'a, N> {
                         matchmakers,
                     },
             } => {
-                // A copy that the network repeated: the first copy got the
+                // A copy that the handle sent again: the first copy got the
                 // answer.
                 if !self.take_once(&reply_to, id) {
                     return;

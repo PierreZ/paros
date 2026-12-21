@@ -113,7 +113,7 @@ pub enum Packet {
         request: Request,
         /// The number of this copy of the request at its handle, from 1:
         /// the batcher tells a copy that the handle sent again from one
-        /// that the network repeated or brought late.
+        /// that came twice or that the network brought late.
         copy: u32,
     },
     /// A batch of requests to the node believed to lead, from a batcher or
@@ -131,8 +131,8 @@ pub enum Packet {
     /// believes in.
     NotLeader {
         /// The node that gives the batch back: a sender counts a refusal
-        /// only from the node it sent the batch to, as the network may
-        /// repeat a packet or bring it late.
+        /// only from the node it sent the batch to, as a refusal of
+        /// an earlier copy may come late.
         from: NodeId,
         /// The node it believes leads.
         hint: Option<NodeId>,
