@@ -2069,8 +2069,8 @@ fn down_processes(ctx: &SimContext) -> Vec<String> {
 /// The tail waits until every process that moonpool took down is up again
 /// ([`down_processes`]) and every failed disk is replaced
 /// ([`failed_disks`](crate::runner::failed_disks)): the faults stopped
-/// only then. A process meets its failed disk at its next I/O, which ends
-/// at the latest at the time limit of one I/O (`Tunables::storage_timeout`),
+/// only then. A disk fails on an I/O, which parks; the process meets the
+/// failure when that I/O passes its time limit (`Tunables::storage_timeout`)
 /// and crashes itself onto a replacement disk. A node that a wipe
 /// left blank answers that it is lost only once its process runs, and the
 /// journal controllers count it as gone only once they hear that.

@@ -296,7 +296,7 @@ impl Pool {
             .filter(|host| !members.contains(host) && !self.gone.contains(*host));
         // A target that a leader declared holds its new members, but no
         // gone host: a move can name a node that retired, and the leader
-        // refuses it (#1871 (inputs outside the contract)).
+        // refuses it (#1885 (a move that names a retired node)).
         let moving: BTreeSet<&String> = self
             .next
             .iter()
