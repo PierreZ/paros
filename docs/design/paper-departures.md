@@ -359,4 +359,10 @@ configuration"). A node also takes a configuration from a matchmaker's refusal: 
   spare to report a whole store, and the fault engine's shard rule fails on that seed without the
   rule. A spare scrubs at every beat with a larger budget (`SCRUB_EVERY` in
   `paros-journal-moonpool`), since it serves no traffic: at the pace of a member, a pass over a
-  busy store took longer than the quiet tail of journal-sim.
+  busy store took longer than the quiet tail of journal-sim. Limit: a spare can hold a faulty
+  vote of a slot past the end of the log (a late vote of a deposed leader that no quorum took).
+  Only an accept at the slot or an acceptor floor past it drops that vote. A spare gets no
+  accept, and the floor (a leader's floor point, carried on its beats) moves only when the journal
+  chooses more slots. So such a spare stays not whole while the journal is idle, and a client
+  write heals it. The quiet tail of journal-sim writes while a spare is not whole
+  (`Settle::spares_not_whole`).
