@@ -29,12 +29,12 @@ use std::io;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use moonpool_sim::{
-    SIM_FAULT_EVENT_NAME, SimContext, SimStorageProvider, SimulationLayerHandle, StateHandle,
-    TraceQuery,
+    SIM_FAULT_EVENT_NAME, SimContext, SimStorageProvider, SimTimeProvider, SimulationLayerHandle,
+    StateHandle, TraceQuery,
 };
 use paros_consensus::Config;
 use paros_journal_moonpool::storage::{JournalConfig, StoreKind, journal_id};
-use paros_journal_moonpool::{MatchmakerStore, NodeStore};
+use paros_journal_moonpool::{Bounded, MatchmakerStore, NodeStore};
 
 use crate::topology::TaskId;
 
@@ -70,10 +70,10 @@ pub struct Disks(
 );
 
 /// The store of a node on the simulated disk.
-pub type NodeDisk = NodeStore<SimStorageProvider>;
+pub type NodeDisk = NodeStore<Provider>;
 
 /// The store of a matchmaker on the simulated disk.
-pub type MatchmakerDisk = MatchmakerStore<SimStorageProvider>;
+pub type MatchmakerDisk = MatchmakerStore<Provider>;
 
 /// The configuration of each moonpool journal: files that roll every
 /// 64 KiB, so a run rolls and merges its stores.
@@ -129,24 +129,20 @@ fn wipes_in(obs: &SimulationLayerHandle, ip: &str) -> usize {
         .count()
 }
 
-/// Runs a format of a store within the time limit of a storage call of the
-/// journal (`Tunables::storage_timeout`): a format on a hung disk fails as
-/// a failure of the device, and the process crashes and restarts, as a task
-/// whose storage call takes too long does.
-async fn within(
-    ctx: &SimContext,
-    format: impl Future<Output = io::Result<()>> + Send,
-) -> io::Result<()> {
-    let limit = paros_journal::config::Tunables::DEFAULT.storage_timeout;
-    moonpool_sim::TimeProvider::timeout(ctx.time(), limit, format)
-        .await
-        .unwrap_or_else(|_| {
-            Err(io::Error::new(
-                io::ErrorKind::TimedOut,
-                format!("a format took more than {limit:?}"),
-            ))
-        })
+/// The provider of the stores of the process of `ctx`: each I/O ends
+/// within the time limit of the journal (`Tunables::storage_timeout`), so a
+/// format or a load on a hung disk fails as a failure of the device, and
+/// the process crashes and restarts.
+fn provider(ctx: &SimContext) -> Provider {
+    Bounded::new(
+        ctx.storage().clone(),
+        ctx.time().clone(),
+        paros_journal::config::Tunables::DEFAULT.storage_timeout,
+    )
 }
+
+/// The storage provider of a store on the simulated disk.
+pub type Provider = Bounded<SimStorageProvider, SimTimeProvider>;
 
 impl Disks {
     /// The disks of this iteration.
@@ -187,7 +183,7 @@ impl Disks {
         if !self.formatted(task) && !self.blank(task) && !self.damaged(task) {
             self.format_node(ctx, task, config).await?;
         }
-        let provider = ctx.storage().clone();
+        let provider = provider(ctx);
         let node = journal_id(JOURNAL, StoreKind::Node, u64::from(task.0));
         Ok(NodeStore::new(
             provider,
@@ -198,17 +194,14 @@ impl Disks {
     }
 
     async fn format_node(&self, ctx: &SimContext, task: TaskId, node: Config) -> io::Result<()> {
-        let provider = ctx.storage().clone();
+        let provider = provider(ctx);
         let at = u64::from(task.0);
-        within(
-            ctx,
-            NodeStore::format(
-                provider,
-                &node_dir(task),
-                journal_id(JOURNAL, StoreKind::Node, at),
-                store_config(),
-                node,
-            ),
+        NodeStore::format(
+            provider,
+            &node_dir(task),
+            journal_id(JOURNAL, StoreKind::Node, at),
+            store_config(),
+            node,
         )
         .await?;
         let wipes = wipes(ctx, ctx.my_ip());
@@ -317,23 +310,15 @@ impl Disks {
     ///
     /// The simulated disk failed.
     pub async fn matchmaker(&self, ctx: &SimContext, task: TaskId) -> io::Result<MatchmakerDisk> {
-        let provider = ctx.storage().clone();
+        let provider = provider(ctx);
         let id = journal_id(JOURNAL, StoreKind::Matchmaker, u64::from(task.0));
         // A blank or damaged store is never formatted again: it holds no
         // identity mark, and its matchmaker never serves under its id
         // again (#1766 (matchmaker failure: one owner), rule 1).
         if self.lock().get(&task).is_none() {
             let wipes = wipes(ctx, ctx.my_ip());
-            within(
-                ctx,
-                MatchmakerStore::format(
-                    provider.clone(),
-                    &matchmaker_dir(task),
-                    id,
-                    store_config(),
-                ),
-            )
-            .await?;
+            MatchmakerStore::format(provider.clone(), &matchmaker_dir(task), id, store_config())
+                .await?;
             self.lock().insert(task, Disk::Matchmaker { wipes });
         }
         Ok(MatchmakerStore::new(

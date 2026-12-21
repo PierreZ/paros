@@ -1,9 +1,6 @@
 //! The loop of a matchmaker: a `Matchmaker` of paros-consensus, its storage
 //! and its network. A matchmaker only answers, the requests of the nodes
-//! and the questions of a journal controller: its clock only bounds its
-//! storage calls ([`Tunables::storage_timeout`]).
-//!
-//! [`Tunables::storage_timeout`]: crate::config::Tunables::storage_timeout
+//! and the questions of a journal controller: it has no clock.
 
 use moonpool_buggify::hint;
 use paros_consensus::Matchmaker;
@@ -11,10 +8,9 @@ use paros_consensus::matchmaker::{MatchmakerPhase, MatchmakerWriteOp, RegistrySt
 use paros_consensus::membership::MatchmakerId;
 
 use crate::config::{Address, JournalConfig, Role};
-use crate::ports::{Clock, Network, Storage};
+use crate::ports::{Network, Storage};
 use crate::shard;
 use crate::task::TaskError;
-use crate::task::limited::Limited;
 use crate::wire::{Feedback, Packet};
 
 /// Runs matchmaker `id` of the journal until its storage or its network
@@ -26,9 +22,10 @@ use crate::wire::{Feedback, Packet};
 ///
 /// # Errors
 ///
-/// The storage or the network failed ([`TaskError`]): a storage call
-/// that takes more than [`Tunables::storage_timeout`] fails. Or the journal
-/// has no matchmaker `id`.
+/// The storage or the network failed ([`TaskError`]): a storage I/O that
+/// takes more than [`Tunables::storage_timeout`] fails
+/// ([`Storage`](crate::ports::Storage)). Or the journal has no matchmaker
+/// `id`.
 ///
 /// # Panics
 ///
@@ -37,24 +34,21 @@ use crate::wire::{Feedback, Packet};
 ///
 /// [`Tunables::storage_timeout`]: crate::config::Tunables::storage_timeout
 /// [`Tunables::assert_valid`]: crate::config::Tunables::assert_valid
-pub async fn run_matchmaker<S, N, C>(
+pub async fn run_matchmaker<S, N>(
     config: &JournalConfig,
     id: MatchmakerId,
-    storage: S,
+    mut storage: S,
     network: N,
-    clock: C,
 ) -> Result<(), TaskError>
 where
     S: Storage<Write = MatchmakerWriteOp>,
     S::Image: RegistryStorage,
     N: Network,
-    C: Clock,
 {
     if !config.matchmakers.contains_key(&id) {
         return Err(TaskError::NotInJournal(Role::Matchmaker(id)));
     }
     config.tunables.assert_valid();
-    let mut storage = Limited::new(storage, &clock, config.tunables.storage_timeout);
     let image = storage.load().await.map_err(TaskError::Storage)?;
     let mut matchmaker =
         Matchmaker::new(&config.matchmaker_config(id), &image, config.core_limits());
@@ -131,7 +125,6 @@ mod tests {
     use std::io;
     use std::pin::pin;
     use std::task::{Context, Poll, Waker};
-    use std::time::Duration;
 
     use paros_consensus::NodeId;
     use paros_consensus::journal::JournalId;
@@ -140,7 +133,8 @@ mod tests {
     use super::*;
     use crate::config::Address;
 
-    /// A matchmaker storage that never answers: a disk that hangs.
+    /// A matchmaker storage whose I/O passes its time limit: a disk that
+    /// hangs.
     struct Hung;
 
     impl Storage for Hung {
@@ -148,7 +142,10 @@ mod tests {
         type Write = MatchmakerWriteOp;
 
         fn load(&mut self) -> impl Future<Output = io::Result<MemRegistry>> {
-            std::future::pending()
+            std::future::ready(Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "a storage I/O took more than 30s",
+            )))
         }
 
         fn persist(
@@ -163,8 +160,7 @@ mod tests {
         }
     }
 
-    /// A network that a matchmaker on a hung disk never reaches, and a
-    /// clock whose every wait is over at once.
+    /// A network that a matchmaker on a hung disk never reaches.
     struct Idle;
 
     impl Network for Idle {
@@ -181,22 +177,12 @@ mod tests {
         }
     }
 
-    impl Clock for Idle {
-        fn now(&self) -> Duration {
-            Duration::ZERO
-        }
-
-        fn sleep(&self, _duration: Duration) -> impl Future<Output = ()> {
-            std::future::ready(())
-        }
-    }
-
     #[test]
-    fn a_matchmaker_on_a_hung_disk_stops_at_the_time_limit() {
+    fn a_matchmaker_whose_storage_io_passes_its_limit_stops() {
         let nodes = [1, 2, 3].map(|n| (NodeId(n), Address(format!("node-{n}"))));
         let matchmakers = [0, 1, 2].map(|m| (MatchmakerId(m), Address(format!("mm-{m}"))));
         let config = JournalConfig::new(JournalId(1), nodes, matchmakers);
-        let run = run_matchmaker(&config, MatchmakerId(0), Hung, Idle, Idle);
+        let run = run_matchmaker(&config, MatchmakerId(0), Hung, Idle);
         let Poll::Ready(result) = pin!(run)
             .as_mut()
             .poll(&mut Context::from_waker(Waker::noop()))

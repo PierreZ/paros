@@ -16,7 +16,7 @@
 //!   process. The holders never change, so each boot declares the same
 //!   shard again. A system whose holders change declares its own shards;
 //! - when a task stops because its disk failed ([`Stop::Disk`]) or hangs
-//!   past the time limit of a storage call ([`Stop::Hung`], only on a disk
+//!   past the time limit of one storage I/O ([`Stop::Hung`], only on a disk
 //!   that failed during the boot, else the seed is red), the
 //!   process crashes itself and restarts, as a supervisor restarts a
 //!   process that exits on an I/O error. A task never goes on after a
@@ -89,11 +89,11 @@ pub enum Stop {
     /// and what the disk holds is still true. The process crashes itself
     /// and restarts; the task loads its storage again.
     Disk(String),
-    /// A storage call of the task passed its time limit: the disk hangs.
+    /// A storage I/O of the task passed its time limit: the disk hangs.
     /// The process crashes itself and restarts, as on [`Stop::Disk`], onto
     /// a replacement disk. Only a disk that failed hangs: a limit that a
     /// healthy disk passes fails the seed (the limit is too short for the
-    /// slowest disk of the run).
+    /// slowest I/O of the run).
     Hung(String),
     /// The task broke its contract: the seed is red.
     Broken(SimulationError),
@@ -242,10 +242,14 @@ impl<T: Tasks> Process for Runner<T> {
         match stopped {
             Ok(()) => Ok(()),
             Err(Stop::Hung(error)) if disk_failures(ctx, ctx.my_ip()) == failed_before => panic!(
-                "a storage call of process {} passed its time limit on a disk that did not fail: {error}",
+                "a storage I/O of process {} passed its time limit on a disk that did not fail: {error}",
                 ctx.my_ip()
             ),
-            Err(Stop::Disk(_) | Stop::Hung(_)) => {
+            Err(stop @ (Stop::Disk(_) | Stop::Hung(_))) => {
+                moonpool_sim::assert_sometimes!(
+                    matches!(stop, Stop::Hung(_)),
+                    "journal-sim: a failed disk hangs past the I/O time limit"
+                );
                 // The process exits on the failure and its supervisor starts
                 // it again: a crash, so that the restart reads what the
                 // device holds and not what the page cache kept.

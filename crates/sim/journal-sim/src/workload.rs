@@ -1207,7 +1207,9 @@ impl ChangeEdges {
     /// The odd change of this round, if the draw takes one: among the
     /// edges that apply to what the operator knows (a node that retired, a
     /// set after a handover). An edge not `taken` yet comes first, on half
-    /// of the rounds, so that a seed takes each edge it turns on early.
+    /// of the rounds, so that a seed takes each edge it turns on early. An
+    /// edge is taken only once its change leaves: an edge whose guard the
+    /// faults keep closed (a spare to retire at the top level) stays first.
     fn pick(
         &self,
         random: &impl RandomProvider,
@@ -1231,6 +1233,12 @@ impl ChangeEdges {
             .filter(|edge| !taken.contains(edge))
             .collect();
         if !new.is_empty() && random.random_bool(0.5) {
+            // A spare to retire comes first: the faults of the top level
+            // take the spares early in the run, and an operator retires a
+            // spare only while another stays.
+            if new.contains(&ChangeEdge::RetireSpare) {
+                return Some(ChangeEdge::RetireSpare);
+            }
             return Some(new[random.random_range(0..new.len())]);
         }
         if fit.is_empty() || !random.random_bool(self.rate) {
@@ -1370,8 +1378,9 @@ impl Operator<'_> {
                 generation > 0,
                 &self.taken,
             ) {
-                self.taken.insert(edge);
-                self.odd(edge, &read).await;
+                if self.odd(edge, &read).await {
+                    self.taken.insert(edge);
+                }
             } else if hand_over {
                 self.hand_over(generation, &matchmakers, &matchmaker_pool)
                     .await;
@@ -1383,8 +1392,10 @@ impl Operator<'_> {
 
     /// A change on `edge`: a change that a careful operator never makes,
     /// or makes rarely. It keeps the rules of an operator: it never names a
-    /// node that left ([`Self::free`]).
-    async fn odd(&mut self, edge: ChangeEdge, read: &Read<'_>) {
+    /// node that left ([`Self::free`]). False when the read gives the edge
+    /// no fit change (for example, no two spares to retire one of): the
+    /// edge stays not taken, and the seed tries it again on a later round.
+    async fn odd(&mut self, edge: ChangeEdge, read: &Read<'_>) -> bool {
         let random = self.ctx.random();
         let free = self.free(read.pool);
         let joinable = self.joinable(read.pool, read.members);
@@ -1396,7 +1407,7 @@ impl Operator<'_> {
                 } else if read.since.0 > 0 {
                     ConfigTag(read.since.0 - 1, read.since.1, 0)
                 } else {
-                    return;
+                    return false;
                 };
                 let members = self.draw(&free, &[3, 5]);
                 self.refused_move(since, members).await;
@@ -1408,7 +1419,7 @@ impl Operator<'_> {
                 // in `free`) is never named, so a configuration with one is
                 // not sent.
                 if read.members.iter().any(|id| !free.contains(id)) {
-                    return;
+                    return false;
                 }
                 self.refused_move(read.since, read.members.to_vec()).await;
             }
@@ -1443,7 +1454,7 @@ impl Operator<'_> {
             ChangeEdge::RetireMember => {
                 // A member answers that it waits: a member never retires.
                 if read.members.is_empty() {
-                    return;
+                    return false;
                 }
                 let node = read.members[random.random_range(0..read.members.len())];
                 self.send(Change::Retire(node)).await;
@@ -1452,7 +1463,7 @@ impl Operator<'_> {
                 // A node that retired never runs again: no answer comes.
                 let retired: Vec<TaskId> = self.belief.retired.iter().copied().collect();
                 if retired.is_empty() {
-                    return;
+                    return false;
                 }
                 let node = retired[random.random_range(0..retired.len())];
                 self.send(Change::Retire(node)).await;
@@ -1467,7 +1478,7 @@ impl Operator<'_> {
                 // pool of the fault engine drops the spare from the call
                 // on, before the call leaves (`Handle::retire`).
                 if !self.system.may_book(self.ctx, read.members) {
-                    return;
+                    return false;
                 }
                 let spares: Vec<TaskId> = self
                     .free(read.pool)
@@ -1477,7 +1488,7 @@ impl Operator<'_> {
                     })
                     .collect();
                 if spares.len() < 2 {
-                    return;
+                    return false;
                 }
                 let node = spares[random.random_range(0..spares.len())];
                 assert_sometimes!(true, "journal-sim: the operator retires a spare");
@@ -1490,19 +1501,21 @@ impl Operator<'_> {
                 self.retiring.insert(node);
                 self.send(Change::Retire(node)).await;
             }
-            ChangeEdge::HandOver(case) => self.odd_hand_over(case, read).await,
+            ChangeEdge::HandOver(case) => return self.odd_hand_over(case, read).await,
         }
+        true
     }
 
     /// A handover on case `case` of [`ChangeEdge::HandOver`]: a stale or
     /// forged generation, the set in force, a set with a matchmaker outside
     /// the pool, an empty set, a repeated id, a second handover at once, or
-    /// a set of an odd or even size.
-    async fn odd_hand_over(&mut self, case: u8, read: &Read<'_>) {
+    /// a set of an odd or even size. False when the read gives the case no
+    /// fit handover.
+    async fn odd_hand_over(&mut self, case: u8, read: &Read<'_>) -> bool {
         let pool = read.matchmaker_pool;
         let free = self.free_matchmakers(pool);
         let (generation, matchmakers) = match case {
-            0 if read.generation == 0 => return,
+            0 if read.generation == 0 => return false,
             0 => (read.generation - 1, self.draw(&free, &[3])),
             1 => (u64::MAX, self.draw(&free, &[3])),
             2 => (read.generation, read.matchmakers.to_vec()),
@@ -1520,7 +1533,7 @@ impl Operator<'_> {
                     self.send_hand_over(read.generation, first).await,
                     Some(ChangeAnswer::HandingOver(_))
                 ) {
-                    return;
+                    return false;
                 }
                 (read.generation, self.draw(&free, &[3, 5]))
             }
@@ -1535,6 +1548,7 @@ impl Operator<'_> {
             _ => (read.generation, self.draw(&free, &[2, 4])),
         };
         self.send_hand_over(generation, matchmakers).await;
+        true
     }
 
     /// Sends a handover of the set of `generation` to `matchmakers`, if the

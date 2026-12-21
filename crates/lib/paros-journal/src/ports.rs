@@ -34,14 +34,18 @@ use crate::wire::Packet;
 /// store of a bootstrap matchmaker is formatted
 /// (`MatchmakerHardState::formatted`).
 ///
-/// **Time limit.** A task drops the future of a call that takes more than
-/// [`Tunables::storage_timeout`], and stops with an error of kind
-/// [`io::ErrorKind::TimedOut`]: a hung disk must not hold a task for ever.
-/// A dropped call may still land, since a real device does not stop a call
-/// it took. So after such an error the program restarts the whole process,
-/// or waits until the device ends the calls it holds, before it loads the
-/// storage again: a load that runs beside a late write of the dropped call
-/// may not read the last batch whole or not at all.
+/// **Time limit.** A storage fails each I/O that takes more than
+/// [`Tunables::storage_timeout`] with an error of kind
+/// [`io::ErrorKind::TimedOut`], and the task stops: a hung disk must not
+/// hold a task for ever. The limit is on one I/O (a read, a write, a sync),
+/// never on a whole call: a load scans the whole store, and its length
+/// grows with the store. paros-journal-moonpool's `Bounded` provider does
+/// it for a store on moonpool. A dropped I/O may still land, since a real
+/// device does not stop an I/O it took. So after such an error the program
+/// restarts the whole process, or waits until the device ends the I/O it
+/// holds, before it loads the storage again: a load that runs beside a
+/// late write of the dropped I/O may not read the last batch whole or not
+/// at all.
 ///
 /// [`Tunables::storage_timeout`]: crate::config::Tunables::storage_timeout
 pub trait Storage {

@@ -96,6 +96,7 @@
 //! pairs (overwritten slots, cleared registrations, older scalars) are
 //! dropped.
 
+pub mod bounded;
 mod files;
 mod matchmaker;
 mod node;
