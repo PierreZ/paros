@@ -383,13 +383,19 @@ impl Registered {
         }
     }
 
-    /// A matchmaker reports that it keeps the configuration at `ballot`:
-    /// the part that stands takes the higher ballot, the campaigns of a
-    /// stored configuration first, so their release is unchanged.
+    /// A matchmaker reports that it keeps the configuration at `ballot`.
+    /// A ballot at or below an order the ledger knows changes nothing. A
+    /// higher one comes from a copy of a stale campaign, since a node
+    /// declares each order before it sends it: the campaigns of a stored
+    /// configuration take it when they stand, so their release rule stays,
+    /// and else an order part does.
     fn kept(&mut self, ballot: Ballot) {
+        if self.order.is_some_and(|order| ballot <= order) {
+            return;
+        }
         match &mut self.heard {
-            Some(heard) if self.order.is_none() => heard.ballot = heard.ballot.max(ballot),
-            _ => self.order = self.order.max(Some(ballot)),
+            Some(heard) => heard.ballot = heard.ballot.max(ballot),
+            None => self.order = self.order.max(Some(ballot)),
         }
     }
 
@@ -499,8 +505,9 @@ impl Ledger {
         (landed, self.release())
     }
 
-    /// Returns each registration that no matchmaker can take any more, to
-    /// end. A matchmaker refuses a belief bound below its floor when it
+    /// Ends the stale campaigns of each registration that no matchmaker
+    /// can take any more, and returns each registration with no part left,
+    /// to end. A matchmaker refuses a belief bound below its floor when it
     /// keeps no registration of its configuration
     /// (`MatchRefusal::Released`, departure M4). So once every matchmaker
     /// of the latest set that one of them serves holds a floor above the
@@ -1004,7 +1011,9 @@ pub fn registration(journal: JournalId, node: NodeId, members: &[NodeId]) -> Str
 /// Declares the configuration `members` that `node` registered at
 /// `ballot`: its hosts `hosts` must keep a majority until a
 /// garbage-collection floor above the highest ballot that registered it is
-/// effective ([`pass_floor`]). Returns whether it declared a new shard: a
+/// effective ([`pass_floor`]), or until every matchmaker refuses its stale
+/// campaigns as released and a floor passed each order that registered it
+/// ([`report_matchmaker`]). Returns whether it declared a new shard: a
 /// floor above `ballot` hides the registration already, and a shard that
 /// stands for it takes the higher ballot ([`Ledger::register`]).
 pub(crate) fn declare_registration(
@@ -1947,8 +1956,8 @@ mod tests {
     }
 
     /// One node registers one configuration first by an order, then by a
-    /// stale campaign above the floor of the next leader (tornwrite
-    /// 7178069654735593805): the floor passes the order, every matchmaker
+    /// stale campaign above the floor of the next leader: the floor passes
+    /// the order, every matchmaker
     /// refuses the campaign as released, and the shard ends. Each part
     /// ends on its own rule, and the shard stands while one part does.
     #[test]

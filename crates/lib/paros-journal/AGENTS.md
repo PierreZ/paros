@@ -77,7 +77,9 @@ data; both do nothing outside a simulation. With the `assertions` feature
   (`moonpool_buggify::run`). Each node declares each configuration that it registers (a
   campaign, a move) in a shard of its own (`registration`, one for each
   node and configuration), which ends once a garbage-collection floor
-  above the highest ballot that registered it is effective: a floor that
+  above the highest ballot that registered it is effective, or once every
+  matchmaker refuses its stale campaigns as released and a floor passed
+  each order that registered it (`report_matchmaker`): a floor that
   any node knows ends every registration below it, whoever declared it
   (`pass_floor`, `Ledger`), since a later leader that never heard the
   registration replaces the shard of the nodes. The caller that books a
