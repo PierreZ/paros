@@ -17,6 +17,10 @@ use crate::matchmaking::Matchmaking;
 use crate::membership::AcceptorConfig;
 use crate::proposer::{Campaign, Fence, PromiseFold, RecoveryStep};
 
+/// The slot a keep-alive asks from at a node whose votes the campaign does
+/// not need: no vote lies there, so the answer is an empty page.
+const PAST_EVERY_VOTE: Slot = Slot(u64::MAX);
+
 impl ColocatedNode {
     // ---- election / leadership --------------------------------------------
 
@@ -489,10 +493,13 @@ impl ColocatedNode {
     /// its higher ballot ends this campaign. The next candidate then reads
     /// the whole suffix again, so two such nodes can keep the cell without a
     /// leader for as long as one read takes longer than their election
-    /// clocks. Their `Promise` counts toward no quorum, and their `Nack`
-    /// ends nothing (`ColocatedNode::nack_counts`).
+    /// clocks. Their `Promise` counts toward no quorum, and
+    /// `ColocatedNode::nack_counts` says when their `Nack` ends the campaign.
+    /// The tally never read their suffix, and a removed member can hold a
+    /// long one, so they are asked from `PAST_EVERY_VOTE`: their answer is an
+    /// empty page too, and no acceptor floor refuses it.
     ///
-    /// The keep-alive asks from [`Election::keep_alive_from`], one past
+    /// A member is asked from [`Election::keep_alive_from`], one past
     /// everything the tally merged, never from the campaign's first slot: an
     /// acceptor answers a `Prepare` with its suffix from the asked slot, and
     /// an answered acceptor has nothing there, so the keep-alive costs an
@@ -524,14 +531,14 @@ impl ColocatedNode {
         // The members that answered, and each node of the pool that is no
         // member. Such a node (a spare, a removed member) campaigns too, and
         // it hears nothing of this campaign otherwise.
-        let quiet: Vec<NodeId> = self
+        let (members, others): (Vec<NodeId>, Vec<NodeId>) = self
             .pool
             .iter()
             .copied()
             .filter(|peer| *peer != me)
             .filter(|peer| election.promised().contains(peer) || !election.is_member(*peer))
-            .collect();
-        if quiet.is_empty() {
+            .partition(|peer| election.is_member(*peer));
+        if members.is_empty() && others.is_empty() {
             return;
         }
         // The campaign is this node's own, at the ballot it minted.
@@ -549,12 +556,13 @@ impl ColocatedNode {
         );
         probe!(
             sometimes,
-            quiet.iter().any(|peer| !election.is_member(*peer)),
+            !others.is_empty(),
             "phase1: a paging candidate keeps a node outside its configurations quiet"
         );
         let writes = self.pending_writes.len();
         let config = self.phase1_wire_config();
-        self.send_prepare(quiet, ballot, from_slot, config);
+        self.send_prepare(members, ballot, from_slot, config.clone());
+        self.send_prepare(others, ballot, PAST_EVERY_VOTE, config);
         // Negative space: a keep-alive is a pure re-send. It moves no
         // durable state and leaves the campaign where it was.
         assert!(
@@ -1219,15 +1227,19 @@ impl ColocatedNode {
     /// campaign does not need ([`ColocatedNode::keep_paging_promisers`]). Such
     /// a node may refuse it, and its `Nack` may come after the win, at a slot
     /// where the new leader has a round open. An `Accept` goes only to the
-    /// members of the leader's configuration, and the `Prepare` of a fence
-    /// only to its prior configurations, so a refusal of any other node says
-    /// nothing about a quorum that the work needs.
+    /// members of the leader's configuration, and the `Prepare` of a fence or
+    /// of a repair probe only to its prior configurations, so a refusal of any
+    /// other node says nothing about a quorum that the work needs.
     fn nack_counts(&self, from: NodeId, ballot: Ballot) -> bool {
         match self.proposer.election() {
             Some(election) => election.ballot() != ballot || election.needs(from),
             None => {
                 self.belief.config().contains(from)
                     || self.proposer.fence().is_some_and(|f| f.asks(from))
+                    || self
+                        .proposer
+                        .probe()
+                        .is_some_and(|p| p.prior().iter().any(|c| c.contains(from)))
             }
         }
     }

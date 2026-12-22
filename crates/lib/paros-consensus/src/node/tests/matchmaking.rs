@@ -475,6 +475,73 @@ fn a_paging_campaign_keeps_a_spare_quiet() {
     assert!(!n.is_leader(), "the spare's promise counts for nothing");
 }
 
+/// A removed member can hold votes that the campaign never reads. The
+/// keep-alive draws none of them, and no acceptor floor refuses it.
+#[test]
+fn a_keep_alive_draws_no_vote_of_a_removed_member() {
+    let mut n = paging_with_a_spare();
+    let camp = n.ballot();
+    n.tick();
+    let sent = drain(&mut n);
+    let (_, keep_alive) = sent
+        .iter()
+        .find(|(to, m)| *to == NodeId(3) && matches!(m, Message::Prepare { .. }))
+        .expect("the removed member gets a keep-alive");
+
+    let mut removed = deployed_node(3, &[0, 1, 2, 3], &[0, 1, 2, 3], 1);
+    for slot in 0..20 {
+        removed.step(accept(1, ballot(0, 1), slot, ucmd(9, slot, 1)));
+    }
+    let _ = drain(&mut removed);
+    removed.step(keep_alive.clone());
+    let answers = drain(&mut removed);
+    let [
+        (
+            NodeId(0),
+            Message::Promise {
+                ballot,
+                accepted,
+                next_from_slot,
+                ..
+            },
+        ),
+    ] = answers.as_slice()
+    else {
+        panic!("one promise: {answers:?}");
+    };
+    assert_eq!(*ballot, camp);
+    assert!(accepted.is_empty(), "no vote crosses: {accepted:?}");
+    assert_eq!(*next_from_slot, None);
+}
+
+/// A leader with an open repair probe asks the prior configurations again, so
+/// a prior member can refuse it, although no round asks that member.
+#[test]
+fn a_nack_of_a_prior_member_deposes_a_leader_with_an_open_probe() {
+    let mut n = deployed_node(0, &[0, 3, 4], &[0, 1, 2, 3, 4, 5], 1);
+    open_phase1(&mut n, &[cfg(&[0, 1, 2])]);
+    n.set_election_timeout(1_000);
+    let camp = n.ballot();
+    let votes = BTreeMap::from([(Slot(0), (ballot(0, 2), ucmd(9, 0, 1)))]);
+    let faulty = BTreeMap::from([(Slot(1), ballot(0, 2))]);
+    n.step(promise(3, camp));
+    n.step(promise(1, camp).accepted(votes).faulty(faulty));
+    assert!(n.is_leader());
+    assert!(n.proposer().probe().is_some(), "slot 1 is blocked");
+    assert!(n.proposer().rounds().is_open_at(Slot(0), camp));
+    let _ = drain(&mut n);
+    let nack = |from: u64| Message::Nack {
+        from: NodeId(from),
+        ballot: camp,
+        slot: Slot(0),
+        floor: Slot(0),
+    };
+    n.step(nack(5));
+    assert!(n.is_leader(), "node 5 is in no configuration");
+    n.step(nack(2));
+    assert!(!n.is_leader(), "the probe asks node 2");
+}
+
 /// A `Nack` of `camp` at slot 1, where the keep-alive of
 /// [`paging_with_a_spare`] asks from.
 fn nack_at_one(from: u64, camp: Ballot, floor: u64) -> Message {

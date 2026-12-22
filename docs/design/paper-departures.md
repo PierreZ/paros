@@ -423,14 +423,18 @@ configuration"). A node also takes a configuration from a matchmaker's refusal: 
   keep-alive `Prepare` also goes to each node of the pool outside its configurations
   (`ColocatedNode::keep_paging_promisers`), and a `Nack` ends the work in flight only when it
   comes from a node that this work asks (`ColocatedNode::nack_counts`): for a campaign a member, or
-  the owner of an abandoned ballot that did not testify yet (M5), and for a round a member of the
-  leader's configuration. The acceptor floor that a `Nack` carries is learned in each case. Why:
+  the owner of an abandoned ballot that did not testify yet (M5), and for a leader a member of its
+  configuration, or of a prior configuration that its open fence or repair probe asks. The acceptor floor that a `Nack` carries is learned in each case. Why:
   any node of the pool may campaign, a spare too. A spare that hears nothing campaigns at a higher
   ballot and ends the campaign, and the next candidate reads the whole suffix again. The
-  `Promise` of such a node counts toward no quorum. Its first keep-alive makes it promise the
+  `Promise` of such a node counts toward no quorum, and the keep-alive asks it from a slot past
+  every vote, so its page is empty. Its first keep-alive makes it promise the
   ballot and learn the configuration of the campaign, as a member does. A removed member that
   checks its retirement then starts that check again, so it may retire later. Check: the tests
-  `a_paging_campaign_keeps_a_spare_quiet`, `a_nack_of_a_spare_does_not_end_a_campaign`,
+  `a_paging_campaign_keeps_a_spare_quiet`, `a_keep_alive_draws_no_vote_of_a_removed_member`,
+  `a_nack_of_a_spare_does_not_end_a_campaign`,
   `a_late_nack_of_a_spare_does_not_depose_the_leader` and
-  `a_nack_of_an_owner_ends_a_campaign_that_waits_for_its_testimony`, and the journal simulation,
+  `a_nack_of_an_owner_ends_a_campaign_that_waits_for_its_testimony`,
+  `a_nack_of_an_old_member_deposes_a_leader_with_an_open_fence` and
+  `a_nack_of_a_prior_member_deposes_a_leader_with_an_open_probe`, and the journal simulation,
   whose settle judge turns red without the keep-alive. No Specular run checked it.

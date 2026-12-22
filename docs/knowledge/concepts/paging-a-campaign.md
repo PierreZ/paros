@@ -72,7 +72,8 @@ append is empty when the follower's inflight window is full, so the exchange goe
 5. On every tick while the campaign pages, the candidate re-sends its `Prepare` to every peer
    that answered completely, from `keep_alive_from` (one past every slot it merged). Such a peer
    has nothing there, so it answers with an empty page, and its election clock resets. Each node
-   of the pool outside the configurations of the campaign gets the same `Prepare`
+   of the pool outside the configurations of the campaign gets a `Prepare` too, from a slot past
+   every vote, because the campaign never read its suffix
    (`ColocatedNode::keep_paging_promisers`).
 
 ```mermaid
@@ -142,8 +143,7 @@ keep-alive adds no entry to the merge and removes none.
   removed member), so that it does not campaign and end this campaign. Its `Promise` counts toward
   no quorum, and its `Nack` ends nothing, except for an owner of an abandoned ballot that did not
   testify yet (departure M15 of `docs/design/paper-departures.md`). Such a node still campaigns
-  when it promised a higher ballot, when its acceptor floor lies above the asked slot, or when
-  the messages are lost. So the driver makes its timeout grow: a node of paros-journal doubles its range for each campaign that brought
+  when it promised a higher ballot, or when the messages are lost. So the driver makes its timeout grow: a node of paros-journal doubles its range for each campaign that brought
   no leader, until the beats of one leader last (`paros-journal/src/task/node/patience.rs`).
 
 ## 8. Costs
