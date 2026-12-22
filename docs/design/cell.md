@@ -175,7 +175,7 @@ also covers `create_answer_is_lost`, `controller_dies_after_its_write`,
 | `machine_joins_with_no_controller` | A new machine gets the plan from any machine, and reads the control journal |
 | `first_machine_loses_its_disk` | It never forms an empty copy of the control journal |
 | `late_register_of_a_lost_machine` | A late first call of a lost id does not put its replacement out of service |
-| `old_disk_comes_back` | Its machine stops, and the replacement stays in service |
+| `old_disk_comes_back` | The id was registered and replaced: its machine stops, and the replacement stays in service |
 | `open_while_the_journal_heals` | The client reads and writes from the configuration that `open` gave |
 | `client_knows_one_dead_machine` | The client reaches the cell through another machine |
 
@@ -241,9 +241,17 @@ library in its own machine, and the journal of the election is the only server.
   its members in force can differ from the ones of its team, and the journals
   of one team can be on more than one copyset.
 - The address of a machine never changes.
-- A machine that starts at the address of another one with an empty directory
-  takes its place for good: the cell cannot tell it from a machine that lost its
-  disk.
+- A machine that starts at the address of another one takes its place for good
+  when the cell does not know its id: the cell cannot tell it from a machine that
+  lost its disk. That is an empty directory, or an old disk that came and went
+  before its machine could register.
+- A machine that is not registered yet already answers that the nodes of the id
+  in service at its address are lost. So the control journal and the journal of
+  the election heal with no controller. When the disk of that id comes back
+  first, its nodes are whole and can become members again.
+- A machine whose old disk comes back runs the tasks of its manifest until it
+  read the control journal. Only then does it know that it was replaced. Its
+  stores are whole, so these tasks break no promise.
 - One set of write limits holds for the whole cell, from its birth.
 - A tenant is a name space, not a wall: there is no access token, so any
   client reads every tenant. There is no quota either.

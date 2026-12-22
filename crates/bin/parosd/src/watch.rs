@@ -73,6 +73,10 @@ pub trait Watch {
 
     /// The controller of this machine is about to do `step`.
     fn step(&self, step: Step);
+
+    /// The controller of this machine does not register `machine`: its
+    /// address answers with another id.
+    fn late(&self, machine: MachineId);
 }
 
 /// Calls a function with what the machine found on its disk, and watches
@@ -123,4 +127,6 @@ impl<F: Fn(MachineId, Found)> Watch for Reports<F> {
     }
 
     fn step(&self, _: Step) {}
+
+    fn late(&self, _: MachineId) {}
 }

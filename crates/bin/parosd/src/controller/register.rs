@@ -56,11 +56,13 @@ impl<P: RpcProviders, W: Watch, J: Journal> Reigning<'_, P, W, J> {
             Err(refusal) => return Next::Answer(Err(refusal)),
         };
         let within = self.on.settings.health;
-        let there = self.on.calls.report(socket, within).await;
-        if there.is_some_and(|report| report.machine == machine) {
-            Next::Write(command)
-        } else {
-            Next::NotReady
+        match self.on.calls.report(socket, within).await {
+            Some(there) if there.machine == machine => Next::Write(command),
+            Some(_) => {
+                self.on.watch.late(machine);
+                Next::NotReady
+            }
+            None => Next::NotReady,
         }
     }
 }

@@ -99,7 +99,8 @@ leader and for a read, on real sockets. `scripts/demo-cell.sh` runs it.
   power cut can lose an acknowledged write.
 - The program says what it found on its disk when it starts, and logs nothing
   more until its end.
-- The controller answers `health` with "not ready" (the next parts of #1898, the cell controller).
+- The controller answers `health` with "not ready" (the next parts of #1898,
+  the cell controller).
 - A machine that starts with an empty or wrong `--data` directory at the address
   of another one takes its place for good.
 - A machine that formats or checks its stores does nothing else meanwhile. When

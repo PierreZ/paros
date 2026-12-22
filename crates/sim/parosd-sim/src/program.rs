@@ -55,7 +55,7 @@ use parosd::join::{self, JoinError};
 use crate::campaign::Tally;
 use crate::creator::{Created, Creator, JOURNALS, journal_name, journals};
 use crate::ledger::Ledger;
-use crate::record::Record;
+use crate::record::{LATE_REGISTER, Record};
 use crate::{GROUP, LIMITS, failed, socket};
 
 /// How long the program tries to form the cell while the faults run, and
@@ -729,17 +729,18 @@ impl Runtime {
         Ok(())
     }
 
-    /// Every id that lost its disk and that the cell knows stays out of
-    /// service.
+    /// The controller refuses each id that lost its disk: the ones that the
+    /// cell knows, and one whose first call is late.
     async fn refuses_old_ids(&self, end: Duration) -> SimulationResult<()> {
-        for at in self.machines() {
+        let machines = self.machines();
+        for at in &machines {
             for id in self.record.gone(&at.ip().to_string()) {
                 if !self.cell().machines().contains_key(&id) {
                     continue;
                 }
                 let calls = self.calls(self.machines());
                 let answer = loop {
-                    match join::register(&calls, id, at).await {
+                    match join::register(&calls, id, *at).await {
                         Err(JoinError::Call(CallsError::NoController)) if !self.over(end) => {}
                         answer => break answer,
                     }
@@ -751,6 +752,23 @@ impl Runtime {
                 self.record.count("register of a replaced machine");
             }
         }
+        let refused = || self.record.counts().get(LATE_REGISTER).copied();
+        let before = refused();
+        for via in machines.iter().cycle() {
+            let late = MachineId(self.ctx.random().random());
+            let answer = join::register(&self.calls_once(*via), late, machines[0]).await;
+            if answer != Err(JoinError::Call(CallsError::NoController)) {
+                let why = format!("service: late register of {:x}: {answer:?}", late.0);
+                return Err(failed(why));
+            }
+            if refused() != before {
+                break;
+            }
+            if self.over(end) {
+                return Err(failed("liveness: no controller looks at a register"));
+            }
+            self.sleep_up_to(POLL).await?;
+        }
         Ok(())
     }
 
@@ -758,7 +776,6 @@ impl Runtime {
     /// has any more: the late first call of a machine that lost its disk.
     async fn register_late(&self, end: Duration) -> SimulationResult<()> {
         let random = self.ctx.random();
-        let reigns = self.record.reigns();
         while !self.over(end) {
             self.sleep_up_to(Duration::from_secs(4)).await?;
             let machines = self.machines();
@@ -768,12 +785,8 @@ impl Runtime {
             let known = gone.last().filter(|_| random.random_bool(0.5));
             let id = known.map_or_else(|| MachineId(random.random()), |id| *id);
             let via = machines[random.random_range(0..machines.len())];
-            let served = reigns.serves();
             match join::register(&self.calls_once(via), id, at).await {
                 Err(JoinError::Replaced) => self.record.count("register of a replaced machine"),
-                Err(JoinError::Call(CallsError::NoController)) if served => {
-                    self.record.count("late register of a lost machine");
-                }
                 Err(JoinError::Call(CallsError::NoController)) => {}
                 // The machine did not register its new id yet.
                 Ok(()) if known.is_some() => {}

@@ -22,8 +22,8 @@ moonpool's fault engine chooses the faults. It takes down and wipes as many
 machines as the journals can lose, never more. After the faults stop, the cell
 must form if it did not (or `cell init` must say that the cell lost a
 majority of its first members), each journal must settle, take a write and give back
-every write that it acknowledged. The cell then has a created journal, or fewer
-than three machines still have their first id. Every machine must give the same
+every write that it acknowledged. Every machine is then in service, under the id
+that it has, and the cell has a created journal. Every machine must give the same
 tenants and the same journals. One controller must stay: for two timeouts of the election nobody
 else takes the control journal, and it creates a tenant at the start and at the
 end.

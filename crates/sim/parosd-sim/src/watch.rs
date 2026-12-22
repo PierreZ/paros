@@ -25,7 +25,7 @@ use parosd::{Found, Watch};
 
 use crate::line::Line;
 use crate::planted::Break;
-use crate::record::Record;
+use crate::record::{LATE_REGISTER, Record};
 
 /// What the harness sees of one start of a machine.
 pub struct Watched {
@@ -156,6 +156,10 @@ impl Watch for Watched {
         if let Err(why) = self.record.reigns().step(self.life, step) {
             self.record.red(why);
         }
+    }
+
+    fn late(&self, _: MachineId) {
+        self.record.count(LATE_REGISTER);
     }
 
     fn network<N: Network>(&self, task: Task, network: N) -> Seen<N> {

@@ -45,6 +45,10 @@ use crate::socket;
 
 const KEY: &str = "parosd-sim record";
 
+/// The count of the calls `register` that a controller refused, because the
+/// address of the machine answers with another id.
+pub(crate) const LATE_REGISTER: &str = "late register of a lost machine";
+
 /// The record of one run.
 #[derive(Clone, Default)]
 pub struct Record {
@@ -184,9 +188,12 @@ impl Record {
         self.lock().story.clone()
     }
 
-    /// Notes that a rule is broken.
+    /// Notes that a rule is broken, one time for each `why`.
     pub fn red(&self, why: String) {
-        self.lock().reds.push(why);
+        let mut inner = self.lock();
+        if !inner.reds.contains(&why) {
+            inner.reds.push(why);
+        }
     }
 
     /// Every broken rule so far.
