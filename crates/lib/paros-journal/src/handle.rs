@@ -2734,8 +2734,8 @@ mod tests {
         )
     }
 
-    /// Every node that the handle knows is lost: the matchmaker names the
-    /// member in force, and a read reaches it once each lost node had its
+    /// Every node that the handle knows is lost: the matchmaker names a
+    /// live member, and a read reaches it once each lost node had its
     /// turn.
     #[test]
     fn a_read_reaches_a_member_that_a_matchmaker_named() {
