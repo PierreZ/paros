@@ -1066,7 +1066,8 @@ fn admitted(
 }
 
 /// Rule 12: `config` with `spare` in place of `silent`, with the same
-/// quorum system and the same counts of proxy leaders and replicas.
+/// quorum system, the same `f` (departure D8) and the same counts of proxy
+/// leaders and replicas.
 ///
 /// # Panics
 ///
@@ -1083,6 +1084,7 @@ fn replaced(config: &AcceptorConfig, silent: NodeId, spare: NodeId) -> AcceptorC
         .chain(std::iter::once(spare))
         .collect();
     let next = AcceptorConfig::try_new(members, config.quorum_system())
+        .and_then(|next| next.try_with_failures(config.failures()))
         .and_then(|next| next.try_with_counts(config.proxy_count(), config.replica_count()))
         .unwrap_or_else(|e| panic!("a swap of one member keeps the shape: {e}"));
     assert!(
@@ -1092,6 +1094,10 @@ fn replaced(config: &AcceptorConfig, silent: NodeId, spare: NodeId) -> AcceptorC
     assert!(
         next.quorum_system() == config.quorum_system(),
         "a replacement keeps the quorum system"
+    );
+    assert!(
+        next.failures() == config.failures(),
+        "a replacement keeps the f of the configuration"
     );
     next
 }

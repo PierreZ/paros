@@ -895,6 +895,13 @@ where
         let Ok(config) = AcceptorConfig::try_new(members, QuorumSystem::Majority) else {
             return ClientAnswer::ChangeRefused(ChangeRefusal::UnknownMember);
         };
+        // The new configuration keeps the `f` of the one in force (departure
+        // D8) when its size survives it; a smaller one takes the `f` of its
+        // size.
+        let config = config
+            .clone()
+            .try_with_failures(self.core.acceptors().failures())
+            .unwrap_or(config);
         // The call names where each member is. A member that this node did
         // not know joins its pool, and the new configuration carries the
         // address of each member (#1869 (pool refills)).

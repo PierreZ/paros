@@ -94,7 +94,8 @@ because no walk, no oracle and no driver used them. A spare is a `NodeId`, and r
 parosd needs them.
 
 The controller stays out of placement: the caller chooses which machines are spares and where
-they are; the controller only keeps the shape (the size, the quorum system and the counts).
+they are; the controller only keeps the shape (the size, the quorum system, the `f` that the configuration
+names and the counts).
 
 **A new machine joins as a spare (Pierre, 2026-12-21, #1869 (pool refills): configurations carry
 addresses).** The program of a new machine runs a node under a new id, with the `JournalConfig`
