@@ -385,3 +385,16 @@ configuration"). A node also takes a configuration from a matchmaker's refusal: 
   chooses more slots. So such a spare stays not whole while the journal is idle, and a client
   write heals it. The quiet tail of journal-sim writes while a spare is not whole
   (`Settle::spares_not_whole`).
+- **M13. A Prepare of a node outside the configuration does not restart a member's election
+  clock.** Neither paper gives an election timer: both take the leader election from outside.
+  paros: on a matchmaker deployment, a member restarts its election clock on a
+  `Prepare` only when the candidate is a member of the configuration that the `Prepare` carries
+  (or, with none, of the member's campaign configuration); a keep-alive of a paging campaign
+  (#428) counts the same. A node outside its configuration restarts its own clock on any
+  `Prepare` (`prepare_restarts_clock` in `node/acceptor.rs`). The promise is unchanged, and the
+  plain deployment is unchanged. Why: a node outside the configuration waits two timeouts so that
+  a member campaigns first (`election_window`). With several such nodes, each one's `Prepare`
+  restarted the clock of every member, no member campaigned again, and each campaign was nacked
+  by the next: in journal-sim (top 16937844895035511969) no node led for the whole quiet tail.
+  Check: the Specular verdict is pending (the run needs about 32 GB of memory). journal-sim is the
+  control: the seed has no leader without the rule; `node/tests/election.rs` pins the rule.
