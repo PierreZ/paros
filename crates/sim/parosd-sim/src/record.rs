@@ -1,15 +1,19 @@
 //! What a run did, in memory outside the machines, so it survives every
 //! restart.
 //!
-//! Three rules are judged here, at the moment that a machine breaks one:
+//! Five rules are judged here, at the moment that a machine breaks one:
 //!
 //! - **One cell.** The machines that hold a plan hold the same one. Each
 //!   plan has a random cell tenant, and each task names it.
+//! - **Only what is booked.** A machine runs a task of a tenant only when the
+//!   controller booked that task at its address.
 //! - **A store is formatted once.** A node never finds its store gone, if no
 //!   fault took it. The matchmaker of a store that was written never reads a
 //!   store that is new.
 //! - **A lost task never runs again.** After a machine lost its disk, no
 //!   task of its earlier life runs from a store.
+//! - **One id for one disk.** A machine finds the manifest that it wrote. It
+//!   is a new machine only when a fault took that manifest.
 //!
 //! The events of each journal go to a [`Registry`] of journal-sim, for the
 //! judge of votes and the judge of the quiet tail.
@@ -21,12 +25,15 @@ use journal_sim::event::{Event, JournalRef, Registry};
 use journal_sim::runner::Recorder;
 use journal_sim::topology::TaskId;
 use journal_sim::under_test::{matchmaker_task, node_task};
-use moonpool_sim::{SimContext, TimeProvider};
+use moonpool_sim::{SimContext, SimFaultEvent, SimFaultRecord, TimeProvider};
 use paros_consensus::journal::JournalId;
-use paros_control::cell::{Plan, Task, TenantId};
+use paros_control::cell::{Description, MachineId, Plan, Task, TenantId};
 use paros_journal::config::Role;
+use paros_journal_moonpool::address;
+use parosd::Found;
 
 use crate::ledger::Ledger;
+use crate::socket;
 
 const KEY: &str = "parosd-sim record";
 
@@ -49,6 +56,8 @@ struct Inner {
     /// The machines that run now.
     up: BTreeSet<String>,
     plan: Option<Plan>,
+    /// Each journal that the controller booked, or is about to.
+    booked: BTreeMap<JournalId, Description>,
     quiet: bool,
     counts: BTreeMap<&'static str, u64>,
     reds: Vec<String>,
@@ -60,6 +69,11 @@ struct Inner {
 struct Machine {
     /// How many times its disk was wiped, at its last start.
     wipes: usize,
+    /// The id that it had at its last start on this disk.
+    id: Option<MachineId>,
+    /// Its manifest is on the disk: a task ran, from a store or for a lost
+    /// node, or a start found it.
+    kept: bool,
     /// The tasks that ran from a store of its disk.
     stores: BTreeSet<Task>,
     /// The cell of the tasks that it runs since its last start.
@@ -70,6 +84,29 @@ struct Machine {
 
 fn now_ms(ctx: &SimContext) -> u64 {
     u64::try_from(ctx.time().now().as_millis()).unwrap_or(u64::MAX)
+}
+
+/// Whether a fault damaged a file on the disk of the machine of `ctx`: a bad
+/// read or write, or a power loss that hurt its manifest.
+fn disk_struck(ctx: &SimContext) -> bool {
+    let me = ctx.my_ip();
+    let struck = |fault: &SimFaultRecord| match &fault.event {
+        SimFaultEvent::StorageReadFault { ip, .. }
+        | SimFaultEvent::StorageWriteFault { ip, .. } => ip == me,
+        SimFaultEvent::StorageCrashSectors {
+            ip,
+            path,
+            latent,
+            shorn,
+            lost_synced,
+            ..
+        } => {
+            let hurt = [latent, shorn, lost_synced];
+            ip == me && path.contains("/manifest/") && hurt.iter().any(|hurt| !hurt.is_empty())
+        }
+        _ => false,
+    };
+    ctx.faults().count(struck) > 0
 }
 
 /// The name of `task` in the event stream of its journal.
@@ -120,6 +157,8 @@ impl Record {
         let mut inner = self.lock();
         let machine = inner.machines.entry(ctx.my_ip().to_owned()).or_default();
         machine.planting = entries;
+        // The break gives the machine the id that it wants.
+        (machine.id, machine.kept) = (None, false);
     }
 
     /// The manifest of [`Record::plants`] that is not on the disk yet.
@@ -181,6 +220,23 @@ impl Record {
         self.lock().plan = Some(plan);
     }
 
+    /// The controller is about to book `journal`.
+    pub fn books(&self, journal: Description) {
+        let id = journal.booking().journal;
+        self.lock().booked.insert(id, journal);
+    }
+
+    /// The controller never books `journal`.
+    pub fn unbooks(&self, journal: JournalId) {
+        self.lock().booked.remove(&journal);
+    }
+
+    /// Each journal of [`Record::books`].
+    #[must_use]
+    pub fn booked(&self) -> Vec<JournalId> {
+        self.lock().booked.keys().copied().collect()
+    }
+
     /// The recorder of `task`.
     #[must_use]
     pub fn recorder(&self, task: Task, ctx: &SimContext) -> Recorder {
@@ -209,10 +265,34 @@ impl Record {
         machine.cell = None;
         let disk_gone = wipes > machine.wipes;
         machine.wipes = wipes;
+        if disk_gone {
+            (machine.id, machine.kept) = (None, false);
+        }
         drop(inner);
         self.note(ctx, format_args!("starts, disk wiped: {disk_gone}"));
         if disk_gone {
             self.lose_all(ctx);
+        }
+    }
+
+    /// The machine of `ctx` starts as `id`, from what it `found` on its
+    /// disk.
+    pub fn finds(&self, ctx: &SimContext, id: MachineId, found: Found) {
+        let mut inner = self.lock();
+        let me = ctx.my_ip();
+        let machine = inner.machines.entry(me.to_owned()).or_default();
+        let right = match found {
+            Found::Manifest => machine.id.is_none_or(|last| last == id),
+            Found::New { damaged, .. } => !machine.kept || (damaged && disk_struck(ctx)),
+        };
+        machine.id = Some(id);
+        machine.kept = found == Found::Manifest;
+        if !right {
+            let why = format!("one id: {me} is {:x} now, and it found {found:?}", id.0);
+            inner.reds.push(why);
+        }
+        if matches!(found, Found::New { damaged: true, .. }) {
+            *inner.counts.entry("damaged manifest").or_default() += 1;
         }
     }
 
@@ -261,6 +341,18 @@ impl Record {
         self.note(ctx, format_args!("runs {}", task.name()));
         let mut inner = self.lock();
         let me = ctx.my_ip();
+        inner.machines.entry(me.to_owned()).or_default().kept = true;
+        if let Some(journal) = inner.booked.get(&task.journal) {
+            let here = address(socket(me), &task.name());
+            let booked = journal.config().address(task.role) == Some(&here);
+            if booked && journal.booking().tenant == task.tenant {
+                *inner.counts.entry("task of a created journal").or_default() += 1;
+            } else {
+                let why = format!("booked: {me} runs {}, which is not its task", task.name());
+                inner.reds.push(why);
+            }
+            return;
+        }
         inner.machines.entry(me.to_owned()).or_default().cell = Some(task.tenant);
         let other = inner
             .machines
