@@ -114,6 +114,26 @@ pub enum Steer {
     /// hears nothing until the operator retires a node, then campaigns at
     /// once with the configuration it stores (`Cluster::hold_back`).
     Retiring,
+    /// Steered toward retirements of nodes whose log the new members lack:
+    /// the operator moves as in a [`Steer::Retiring`] walk, and the network
+    /// loses every `Commit`, catch-up page and trim jump to a spare, until
+    /// some time after a reconfiguration named it, or until the operator
+    /// retires a node (`Cluster::slow_learners`). The nodes that join vote
+    /// and hear the floor point of the old learners, and hold none of the
+    /// slots below it.
+    SlowLearners,
+    /// Steered toward a deposed leader that beats on while a later
+    /// configuration collects the old one and chooses slots
+    /// (`cluster/old_leader.rs`). The operator moves as in a
+    /// [`Steer::Retiring`] walk.
+    OldLeader,
+    /// Steered toward a leader that is behind its replica tier: the network
+    /// loses every `Commit`, catch-up page and trim jump to each member but
+    /// node 0, until the settle rounds, and node 0 stops for good there. No
+    /// client writes after the chaos, so the acceptor floor passes the whole
+    /// log first. Then only the replicas hold the slots that a new leader
+    /// misses, and no vote or open round tells it about them.
+    BehindReplicas,
     /// Steered toward reconfigurations: a quarter of the client moves are
     /// reconfigurations. A proxy's `Commit` under a configuration that a
     /// reconfiguration selected needs a reconfiguration that a matchmaker
@@ -205,6 +225,9 @@ macro_rules! for_each_flavor {
             reconfiguring,
             retirement,
             retiring,
+            slow_learners,
+            old_leader,
+            behind_replicas,
             lagging_reads,
             lagging_grid_reads,
             handover,
@@ -589,6 +612,75 @@ impl Flavor {
         }
     }
 
+    /// Retirement while the nodes that join learn slowly
+    /// ([`Steer::SlowLearners`]): the votes below an acceptor floor are gone,
+    /// so an old member may retire only when `f + 1` learners of the new
+    /// configuration hold the slots there
+    /// ([`GC_HELD`](crate::oracle::ledger::GC_HELD)).
+    #[must_use]
+    pub fn slow_learners() -> Self {
+        Self {
+            name: "slow-learners",
+            steer: Steer::SlowLearners,
+            reach: &[
+                reach::RECONFIGURED,
+                reach::GC_ACKED,
+                reach::RETIRED,
+                reach::SLOW_LEARNER,
+            ],
+            ..Self::retirement()
+        }
+    }
+
+    /// Retirement while a deposed leader beats on ([`Steer::OldLeader`]).
+    /// Seven members, so that `f + 1` of them can answer the old leader while
+    /// a quorum of the others elects a later one. There is no spare: more
+    /// nodes send more messages, and the network of the walk then loses the
+    /// answers that a retirement waits for.
+    #[must_use]
+    pub fn old_leader() -> Self {
+        Self {
+            name: "old-leader",
+            acceptors: 7,
+            spares: 0,
+            late: 0,
+            steer: Steer::OldLeader,
+            options: &[Action::Reconfigure, Action::Retire],
+            // An election, a move, a GC floor, some writes and two
+            // retirements take longer than the default chaos.
+            chaos_steps: 4 * CHAOS_STEPS,
+            reach: &[
+                reach::RECONFIGURED,
+                reach::GC_ACKED,
+                reach::RETIRED,
+                reach::OLD_SIDE,
+            ],
+            ..Self::retirement()
+        }
+    }
+
+    /// A leader that is behind its replica tier while no client writes
+    /// ([`Steer::BehindReplicas`]): it pulls what it misses, page after
+    /// page, else its log stalls and its GC never ends. Each page holds one
+    /// entry, so a few slots are more than a page.
+    #[must_use]
+    pub fn behind_replicas() -> Self {
+        Self {
+            name: "behind-replicas",
+            replicas: 2,
+            spares: 0,
+            late: 0,
+            steer: Steer::BehindReplicas,
+            options: &[],
+            limits: Limits {
+                page_bytes: 1,
+                ..Limits::DEFAULT
+            },
+            reach: &[reach::GC_ACKED, reach::BEHIND_REPLICAS],
+            ..Self::matchmakers()
+        }
+    }
+
     /// Leaderless reads on matchmakers whose pools lag (#1228 (stale read
     /// by a lagging reader)): the last spare joins the pool late, so a node
     /// that has not admitted it ignores a configuration that names it while
@@ -911,6 +1003,10 @@ pub enum Mutant {
     /// `Recover`, so no new round heals a round whose messages were lost.
     /// Caught by the liveness judge ([`Cluster::converged`](super::Cluster)).
     NoRecover,
+    /// The driver drops every catch-up request of a leader, so a leader
+    /// that is behind its replica tier stays there. Caught by the liveness
+    /// judge.
+    NoPull,
     /// A proxy leader crashes and the driver keeps it running with its
     /// rounds. Its later `Commit`s are backed, so the oracles pass; the
     /// model checked against the trace refuses the `Commit` of a round the crash lost
@@ -972,6 +1068,12 @@ pub enum Mutant {
     /// `301b57d:specs/tla/node/NodeTrace.tla`). Caught by
     /// [`FLOOR_HELD`](crate::oracle::ledger::FLOOR_HELD).
     InflateNackFloor,
+    /// The network raises the learner report in each beat ack to the
+    /// acceptor floor beside it, as if a floor said that its node holds the
+    /// slots below. Old learners do hold them, so each floor stands, and a
+    /// GC floor lets those learners go. Caught by
+    /// [`GC_HELD`](crate::oracle::ledger::GC_HELD).
+    FloorAsReport,
     /// The network empties the client table of the journal state that a
     /// trim-point jump carries. A copy of a request that ran below the
     /// point then runs again on the node that jumps. Caught by
@@ -1029,6 +1131,12 @@ pub enum Mutant {
     /// against the trace refuses the bootstrap (a Specular control; hand trace spec
     /// `301b57d:specs/tla/generations/HandoverTrace.tla`).
     ShrinkBootstrap,
+    /// The beats of a deposed leader carry the highest slot that `f + 1`
+    /// members of its side hold, also past its own prefix: slots that a later
+    /// ballot chose. Caught by
+    /// [`FLOOR_HELD`](crate::oracle::ledger::FLOOR_HELD) once one of these
+    /// members retires.
+    FloorOfALaterBallot,
     /// A writer of a multi-writer journal sends its request again under a
     /// new request id, as a single writer may (its log answers a
     /// `Duplicate`). The client table then runs the write twice. Caught by

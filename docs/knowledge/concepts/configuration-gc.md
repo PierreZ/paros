@@ -41,7 +41,10 @@ old configuration chose, so it fills the slot with a `Noop`.
 ## 4. Normal flow
 
 1. **Covered.** The leader waits until a Phase-2 quorum of `C_b` reports an acceptor floor past
-   `F` (`Collector::covered`, from `HeartbeatAck.floor`).
+   `F` (`Collector::covered`, from `HeartbeatAck.floor`), and until `f + 1` learners of `C_b`
+   reported every slot up to `F` (`ColocatedNode::floor_point`, from
+   `HeartbeatAck.chosen_watermark`, or from the replica tier). After a move, the second part waits
+   for the catch-up of the new members.
 2. **Request.** It sends `GcRequest(b)` to every matchmaker of the current generation, and re-sends
    it on the driver's cadence (`ColocatedNode::resend_gc`) to each matchmaker that has not acked
    it, also after the floor is effective, until every matchmaker of the generation holds it (as
@@ -67,7 +70,7 @@ sequenceDiagram
     participant M as Matchmakers
     participant Op as Operator
     participant X as Old member (in C_old only)
-    Note over L: a Phase-2 quorum of C_b holds acceptor floor > F
+    Note over L: a Phase-2 quorum of C_b holds acceptor floor > F,<br/>f + 1 learners of C_b hold every slot up to F
     L->>M: GcRequest(b)
     M->>L: GcAck(w = b), durable
     Note over L: quorum of acks: floor effective; X retirable
@@ -106,8 +109,10 @@ fence (the `node/gc.rs` module doc):
 - **Recovered and gap-filled slots (Region 2, Scenario 1).** Every slot up to `F` is re-proposed
   or filled at `b` under `C_b`; once chosen, a Phase-1 quorum of `C_b` re-learns it.
 - **At or below the fence (Scenario 3).** The condition is the paper's: every slot up to `F` is
-  chosen and `C_b` is informed. A Phase-2 quorum of `C_b` has an acceptor floor past `F`: `f + 1`
-  learners hold every slot there, and a member refuses a `Prepare` below its floor with a `Nack`
+  chosen, on `f + 1` learners that stay, and `C_b` is informed. A node takes an acceptor floor from
+  any beat or `Nack` of the pool, so a floor alone can rest on the learners of an old configuration,
+  which retire with it. So `f + 1` learners of `C_b` reported every slot up to `F`. A Phase-2
+  quorum of `C_b` has an acceptor floor past `F`, and a member refuses a `Prepare` below its floor with a `Nack`
   that carries the floor, so any future Phase-1 quorum of `C_b` meets a member that informs the
   candidate. The controls `mm_gc_learned` (count chosen indices) and `mm_gc_early` of
   [`specs/tla/node/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/node/) break `Agreement`.
@@ -188,8 +193,9 @@ A node that stopped at the release instead left every later campaign short of a 
 
 ## 7. Liveness
 
-- GC needs a matchmaker quorum and a Phase-2 quorum of `C_b` whose acceptor floor is above `F`.
-  The acceptor floors rise with the floor point, some beats after the learners report.
+- GC needs a matchmaker quorum, a Phase-2 quorum of `C_b` whose acceptor floor is above `F`, and
+  `f + 1` learners of `C_b` that report every slot up to `F`. The leader itself must hold that
+  prefix too, and it pulls what it misses. So GC waits until the new members caught up. The acceptor floors rise with the floor point, some beats after the learners report.
 - Client commands go on during GC ([MMP §4.5]). GC adds no stall.
 - The GC watermark waits on the acceptor floors of `C_b` (above). The acceptor floor is per node
   and says "these slots are chosen and their votes are gone here"; the GC watermark is per

@@ -40,15 +40,16 @@ watermark (`ChosenWatermark`), in a batch that an fsync covers (`WriteOp::Report
 replica half (`replica/learned.rs`), and catch-up is served from that learned log, by a node as by
 a `ReplicaNode`. The acceptor floor follows the **floor point** (`node/watermark.rs`): each
 learner reports its durable watermark on a beat answer, the leader takes the (f+1)-th highest
-report (over the replicas when the configuration in force has a tier, else over its members) and
-carries it on its beats, and every node drops its votes below it. Below that point, the learned
+report (over the replicas when the configuration in force has a tier, else over its members; on a
+matchmaker deployment never past its own chosen prefix) and carries it on its beats, and every node drops its votes below it. Below that point, the learned
 logs are the only copies of a slot, and the learners serve one another. The module doc lists
 what is left, coupling by coupling: a leader does no work below the floor of its own
 replica (`settled_floor`), while its votes there stay until the floor point passes them; the recovery pump does not propose again a slot that the node's
 replica learned under a page (a move's Phase 1 bypass needs it); and the journal fold is judged
 at apply. A learn writes no vote, and the GC fence counts the acceptor floors of a Phase-2
-quorum of `C_b` (Matchmaker Paxos §3.5 scenario 3, #1781 (GC scenario 3)): below its floor an
-acceptor holds no vote, and `f + 1` learners hold every slot there. The campaign reads no replica: it asks Phase 1
+quorum of `C_b` (Matchmaker Paxos §3.5 scenario 3, #1781 (GC scenario 3)), and the reports of
+`f + 1` learners of `C_b`: below its floor an acceptor holds no vote, and `f + 1` learners hold
+every slot there. The campaign reads no replica: it asks Phase 1
 from the floor point, and a faulty-reported slot stays in the CTRL repair probe until a floor
 point passes it (#1791 (C5 code) part 3).
 
