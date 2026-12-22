@@ -33,6 +33,11 @@ const NEVER: Duration = Duration::from_hours(24);
 /// milliseconds.
 const RESTART_MS: std::ops::Range<u64> = 50..1_000;
 
+/// How long this machine stays down after a crash of its own.
+pub(crate) fn restart_delay(ctx: &SimContext) -> Duration {
+    Duration::from_millis(ctx.random().random_range(RESTART_MS))
+}
+
 /// One machine of the cell. moonpool creates a fresh one at each start.
 pub struct Machine {
     pub(crate) level: Level,
@@ -132,7 +137,7 @@ impl Process for Machine {
             if let Some(planted) = self.planted {
                 planted.before_start(ctx, &record).await?;
             }
-            let watch = Watched::new(ctx, &record, self.planted);
+            let watch = Watched::new(ctx, &record, self.level, self.planted);
             Err::<(), _>(
                 parosd::run(
                     ctx.providers().clone(),
@@ -161,8 +166,7 @@ impl Process for Machine {
             }
             Err(MachineError::Failed(_)) if self.level.damages_disks() => {
                 record.count("machine asked for a restart");
-                let down = Duration::from_millis(ctx.random().random_range(RESTART_MS));
-                ctx.crash_self(RebootKind::Crash, Some(down))
+                ctx.crash_self(RebootKind::Crash, Some(restart_delay(ctx)))
                     .expect("a machine crashes itself");
                 // The kill lands at the next tick of the scheduler.
                 ctx.shutdown().cancelled().await;

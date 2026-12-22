@@ -6,6 +6,7 @@ use std::io;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use election_sim::event::Life;
+use journal_sim::level::Level;
 use journal_sim::under_test::agreement::Agreement;
 use journal_sim::under_test::recorded::{
     RecordedMatchmakerStorage, RecordedNetwork, RecordedStorage,
@@ -34,6 +35,7 @@ pub struct Watched {
     stores: Stores,
     /// The number of this start.
     life: Life,
+    level: Level,
     planted: Option<Break>,
 }
 
@@ -48,13 +50,14 @@ fn lock(stores: &Stores) -> MutexGuard<'_, BTreeMap<Task, bool>> {
 impl Watched {
     /// The machine of `ctx` starts.
     #[must_use]
-    pub fn new(ctx: &SimContext, record: &Record, planted: Option<Break>) -> Self {
+    pub fn new(ctx: &SimContext, record: &Record, level: Level, planted: Option<Break>) -> Self {
         record.starts(ctx);
         Self {
             ctx: ctx.clone(),
             record: record.clone(),
             stores: Stores::default(),
             life: record.reigns().new_life(),
+            level,
             planted,
         }
     }
@@ -141,6 +144,7 @@ impl Watch for Watched {
             ledger: self.record.ledger(journal.booking().journal),
             life: self.life,
             is_control: journal.config().writer_mode == WriterMode::Single,
+            has_reboots: self.level >= Level::Reboot,
             planted: self.planted,
         }
     }

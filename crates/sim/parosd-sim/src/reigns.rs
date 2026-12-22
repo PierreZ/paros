@@ -364,11 +364,14 @@ impl Reigns {
         writer.is_some_and(|writer| self.lock().came_late.contains(&writer))
     }
 
-    /// The start `life` wrote `record`, and answers its caller next.
-    pub fn owes(&self, life: Life, record: &[u8]) {
-        if let Some(request) = request(record) {
+    /// The start `life` wrote `record`. Does it answer a caller next?
+    #[must_use]
+    pub fn owes(&self, life: Life, record: &[u8]) -> bool {
+        let asked = request(record);
+        if let Some(request) = asked {
             self.lock().open.insert(request, life);
         }
+        asked.is_some()
     }
 
     /// The caller of `asked` got its answer.

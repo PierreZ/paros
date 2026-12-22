@@ -1,9 +1,16 @@
 //! The line between a machine and a journal of its cell.
 //!
 //! It notes every call for the judges ([`crate::reigns`], [`crate::ledger`]).
-//! It holds two planted breaks. And it brings one fault, which the contract
-//! of [`Journal::set_leader`] allows and which is rare without help: the call
-//! of a machine that takes the control journal is **late**. That machine gets
+//! It holds two planted breaks. And it brings two faults that are rare without
+//! help.
+//!
+//! The controller **stops** just after a write that it owes an answer for. The
+//! reboots of a level come every few seconds on some seeds, and then no
+//! controller serves, or they do not come. This stop is a crash of the machine
+//! as any other, on seeds where a controller serves too.
+//!
+//! The contract of [`Journal::set_leader`] allows the other fault: the call of
+//! a machine that takes the control journal is **late**. That machine gets
 //! no answer, until it gives its turn up. On half of the tries it hears
 //! nothing from the journal of the election either, until it loses its turn.
 //! Then the call lands just before the one of the next controller, which has
@@ -12,19 +19,26 @@
 use std::time::Duration;
 
 use election_sim::event::Life;
-use moonpool_sim::{RandomProvider, SimContext, TimeProvider, swarm_op_enabled};
+use moonpool_sim::{RandomProvider, RebootKind, SimContext, TimeProvider, swarm_op_enabled};
 use paros_consensus::Value;
 use paros_consensus::journal::{JournalView, LeaderUuid, Seq};
 use paros_control::cell::Step;
 use paros_replicated_state_machine::journal::{CallError, Journal, Page, Written};
 
 use crate::ledger::Ledger;
+use crate::machine::restart_delay;
 use crate::planted::Break;
 use crate::record::Record;
 use crate::reigns::{Taking, other_request};
 
 /// The swarm id of the late call.
 const LATE: u8 = 14;
+
+/// The swarm id of the stop just after a write.
+const HALT: u8 = 15;
+
+/// The odds that a controller stops between a write and its answer.
+const HALT_ODDS: f64 = 0.1;
 
 /// The odds that a call which takes the control journal is late.
 const ODDS: f64 = 0.4;
@@ -42,6 +56,8 @@ pub struct Line<J> {
     pub(crate) life: Life,
     /// The control journal, or else the one of the election.
     pub(crate) is_control: bool,
+    /// Whether the faults of the run stop machines.
+    pub(crate) has_reboots: bool,
     pub(crate) planted: Option<Break>,
 }
 
@@ -113,6 +129,23 @@ impl<J: Journal> Line<J> {
         true
     }
 
+    /// On some tries, stops the machine between a write and its answer.
+    async fn halts(&self) {
+        let random = self.ctx.random();
+        if !self.has_reboots
+            || self.record.is_quiet()
+            || !swarm_op_enabled(HALT)
+            || !random.random_bool(HALT_ODDS)
+        {
+            return;
+        }
+        self.ctx
+            .crash_self(RebootKind::Crash, Some(restart_delay(&self.ctx)))
+            .expect("a machine crashes itself");
+        // The kill lands at the next tick of the scheduler.
+        self.ctx.shutdown().cancelled().await;
+    }
+
     async fn no_answer(&self) {
         // The sleep fails only when the process stops, which drops this
         // future.
@@ -148,16 +181,20 @@ impl<J: Journal> Journal for Line<J> {
         let answer = self.inner.write(leader, seq, records.clone()).await;
         match &answer {
             Ok(written) => {
+                let mut owes = false;
                 for (at, record) in (written.seq.0..).zip(&records) {
                     self.judge(self.ledger.acknowledge(at, record.as_bytes()));
                     if self.is_control {
-                        reigns.owes(self.life, record.as_bytes());
+                        owes |= reigns.owes(self.life, record.as_bytes());
                     }
                 }
                 if self.is_control {
                     self.record.count("control write");
                     self.judge(reigns.control(written.seq, &records));
                     self.judge(reigns.wrote(leader, written.seq));
+                    if owes {
+                        self.halts().await;
+                    }
                 } else {
                     self.record.count("election write");
                 }
