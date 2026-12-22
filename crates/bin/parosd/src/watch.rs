@@ -1,0 +1,107 @@
+//! What a program sees of the disk and of the tasks of its machine.
+
+use paros_consensus::WriteOp;
+use paros_consensus::matchmaker::{MatchmakerWriteOp, RegistryStorage};
+use paros_control::cell::{MachineId, Task};
+use paros_journal::ports::{Network, Storage};
+use paros_journal_moonpool::storage::NodeImage;
+
+/// What a machine found on its disk when it started.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Found {
+    /// Its manifest: it is the machine that it was before.
+    Manifest,
+    /// No manifest, or a damaged one: it is a new machine, and it deletes
+    /// what the machine before it left.
+    New {
+        /// The disk held a manifest, and it is damaged.
+        damaged: bool,
+        /// The stores that the machine deletes next.
+        stores: usize,
+    },
+}
+
+/// Stands between each task of a machine and its ports, to count, to log or
+/// to judge what passes. It changes nothing.
+///
+/// Each port has a type of its own, so the caller of a machine sees whether
+/// its futures can move between threads.
+pub trait Watch {
+    /// The machine starts as `machine`, from what it `found` on its disk.
+    /// It calls this before it deletes a store and before it runs a task.
+    fn opened(&self, machine: MachineId, found: Found);
+
+    /// The store of a node.
+    type Node<S>: Storage<Image = Option<NodeImage>, Write = WriteOp>
+    where
+        S: Storage<Image = Option<NodeImage>, Write = WriteOp>;
+
+    /// The store of a matchmaker.
+    type Matchmaker<S>: Storage<Image = S::Image, Write = MatchmakerWriteOp>
+    where
+        S: Storage<Write = MatchmakerWriteOp>,
+        S::Image: RegistryStorage;
+
+    /// The network of a task.
+    type Network<N: Network>: Network;
+
+    /// `task` runs from its `store`. The machine calls it before
+    /// [`Watch::network`].
+    fn node<S>(&self, task: Task, store: S) -> Self::Node<S>
+    where
+        S: Storage<Image = Option<NodeImage>, Write = WriteOp>;
+
+    /// `task` runs from its `store`. The machine calls it before
+    /// [`Watch::network`].
+    fn matchmaker<S>(&self, task: Task, store: S) -> Self::Matchmaker<S>
+    where
+        S: Storage<Write = MatchmakerWriteOp>,
+        S::Image: RegistryStorage;
+
+    /// `task` runs on `network`. A node with no call of [`Watch::node`]
+    /// before it only answers that its store is lost.
+    fn network<N: Network>(&self, task: Task, network: N) -> Self::Network<N>;
+}
+
+/// Calls a function with what the machine found on its disk, and watches
+/// nothing else.
+#[derive(Clone, Copy, Debug)]
+pub struct Reports<F: Fn(MachineId, Found)>(pub F);
+
+impl<F: Fn(MachineId, Found)> Watch for Reports<F> {
+    type Node<S>
+        = S
+    where
+        S: Storage<Image = Option<NodeImage>, Write = WriteOp>;
+
+    type Matchmaker<S>
+        = S
+    where
+        S: Storage<Write = MatchmakerWriteOp>,
+        S::Image: RegistryStorage;
+
+    type Network<N: Network> = N;
+
+    fn opened(&self, machine: MachineId, found: Found) {
+        (self.0)(machine, found);
+    }
+
+    fn node<S>(&self, _: Task, store: S) -> S
+    where
+        S: Storage<Image = Option<NodeImage>, Write = WriteOp>,
+    {
+        store
+    }
+
+    fn matchmaker<S>(&self, _: Task, store: S) -> S
+    where
+        S: Storage<Write = MatchmakerWriteOp>,
+        S::Image: RegistryStorage,
+    {
+        store
+    }
+
+    fn network<N: Network>(&self, _: Task, network: N) -> N {
+        network
+    }
+}

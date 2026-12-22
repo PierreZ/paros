@@ -31,8 +31,8 @@ these rules updates this page.
   a `Prepare` of its campaign does not restart a member's election clock (only a member of the
   campaign configuration that the `Prepare` carries does), so several
   such nodes in turn cannot keep every member from campaigning. A
-  node whose retirement was checked never campaigns. An order is bound to no ballot, and the
-  next configuration the node hears (a beat) replaces it, as does the configuration a
+  node whose retirement was checked never campaigns. An order is bound to no ballot until a
+  campaign or a move registers it, and the next configuration the node hears (a beat) replaces it, as does the configuration a
   matchmaker quorum names when it refuses the order for a retired node, so the owner sends it
   again until it is in force. An order that no matchmaker quorum can take is refused (#1692). A node that
   stores no configuration campaigns with the bootstrap configuration, with no probe first

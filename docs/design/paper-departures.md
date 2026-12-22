@@ -4,12 +4,13 @@ paros builds each protocol as its paper gives it (the root `AGENTS.md`, "Follow 
 This page lists the rules of the code on `main` that Compartmentalized Paxos or Matchmaker Paxos
 does not give: a rule that replaces a rule of the paper, or a rule where the paper says nothing.
 Each entry gives the paper's text, the paros rule, the reason, and the check that decides it (a
-check that passes with the rule and a control that fails without it), or says that it has no
-control, and why. A check named `specs/tla/<folder>/` is a hand TLA+ model at commit
-`301b57d`; a new entry's check comes from a Specular run (`docs/specular.md`).
+check that passes with the rule and a control that fails without it), or, for an older entry, says that it
+has no control, and why. A check named `specs/tla/<folder>/` is a hand TLA+ model at commit
+`301b57d`; a new entry's check is a simulation judge while Specular
+runs are postponed (`docs/specular.md`), and the entry says that no Specular run checked it.
 
-A PR that adds a departure adds its entry here, with its Specular verdict. A PR that removes one removes
-its entry. A knowledge card (`docs/knowledge/concepts/`) points to
+A PR that adds a departure adds its entry here, with its check. A PR that removes one removes its
+entry. A knowledge card (`docs/knowledge/concepts/`) points to
 the entry and does not repeat it. Numbers are never used again.
 
 ## Compartmentalized Paxos
@@ -128,7 +129,11 @@ paros for a change of members, a disk fault or a compaction is paper-silent.
   land twice; the client table runs each request once, and answers a copy of the client's last
   request with the outcome of its first run. A copy to every node goes alone in its batch, so
   during a change of leader each client resend, and the next request after a silence, costs one
-  slot and one packet to each node. Check: [`specs/tla/batcher/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/batcher/)
+  slot and one packet to each node. A leader proposes no copy of a request that a slot it proposed
+  at its current ballot holds, above the first slot it knows chosen: that slot is chosen with the
+  request or the leader leaves the ballot, so the copy would only take a slot behind the writes of
+  other clients (`paros-journal/src/task/node.rs`, `not_in_flight`; check: the judge `answered`,
+  red on a slow disk with three writers without it). Check: [`specs/tla/batcher/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/batcher/)
   (`batch` passes; the control `table_none`, with no client table, fails), the judge `once` of
   journal-sim, and its judge `answered`: a write sent while the journal is settled in one
   leadership gets its answer within the call timeout of its handle.
@@ -364,9 +369,9 @@ configuration"). A node also takes a configuration from a matchmaker's refusal: 
   the rule, in which a membership probe gave the fallback; no model checks the fallback to the
   configuration that the refusal names. [`specs/tla/owner-config/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/owner-config/) shows that an owner that may
   order at any time always has a configuration that wins (`Orderable`), but no model checks an
-  owner that orders only through a leader. A removal of this rule needs that check first (a
-  liveness check of `owner-config/` with per-node stored configurations, beats and `Released`
-  refusals).
+  owner that orders only through a leader. A removal of this rule needs a simulation
+  judge with a red control first. The liveness check of `owner-config/` with per-node stored
+  configurations, beats and `Released` refusals is a question for a later Specular run (#1949).
 - **M12. A node is a spare only once a scrub read its whole store.** Neither paper says anything
   on it: both take stable storage that keeps what it wrote. MMP reuses a node that left (M3).
   paros: a node reports in its feedback that its store is whole (`Feedback::Node::whole`) once a
@@ -381,9 +386,11 @@ configuration"). A node also takes a configuration from a matchmaker's refusal: 
   its peers still hold the record; a spare's scrub must end before a move counts on it. Check:
   no model (the models take stable storage). journal-sim is the control: settle rule 5 asks every
   spare to report a whole store, and the fault engine's shard rule fails on that seed without the
-  rule. A spare scrubs at every beat with a larger budget (`SCRUB_EVERY` in
+  rule. A spare that still owes this pass scrubs at every beat with a larger budget (`SCRUB_EVERY` in
   `paros-journal-moonpool`), since it serves no traffic: at the pace of a member, a pass over a
-  busy store took longer than the quiet tail of journal-sim. Limit: a spare can hold a faulty
+  busy store took longer than the quiet tail of journal-sim. After the pass it
+  scrubs at the pace of a member: an idle spare does not read its disk at every beat for ever.
+  So rot that strikes a spare after its pass is found as late as rot that strikes a member. Limit: a spare can hold a faulty
   vote of a slot past the end of the log (a late vote of a deposed leader that no quorum took).
   Only an accept at the slot or an acceptor floor past it drops that vote. A spare gets no
   accept, and the floor (a leader's floor point, carried on its beats) moves only when the journal

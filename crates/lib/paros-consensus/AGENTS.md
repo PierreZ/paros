@@ -199,8 +199,8 @@ is a doc test), then `examples/grow.rs`. Keep the three in step with the API.
 - `scripts/mutants.sh` (`.cargo/mutants.toml`): a mutant of this crate must fail a test of
   this crate or of `consensus-sim` (add `-f <file>` to cut the set). CI runs the mutants of the lines a pull
   request changes (the `mutants` job of `.github/workflows/rust.yml`), and no other.
-- Every change needs unit tests here, and a change to a protocol rule needs a Specular verdict
-  before it merges (root `AGENTS.md`, `docs/specular.md`).
+- Every change needs unit tests here, and a change to a protocol rule needs a
+  simulation judge with a red control (root `AGENTS.md`, "Follow the papers").
 
 ## Deps & constants
 

@@ -11,7 +11,7 @@ use moonpool_buggify::{buggify_with_prob, hint};
 use paros_consensus::contract::limits::{READ_BATCH, READ_TTL_TICKS};
 use paros_consensus::contract::reply::ResultBatch;
 use paros_consensus::contract::write::Bound;
-use paros_consensus::journal::{Command, Op, Request};
+use paros_consensus::journal::{ClientId, Command, Op, Request, RequestId};
 use paros_consensus::membership::{AcceptorConfig, QuorumSystem, ReaderId};
 use paros_consensus::node::{OrderResult, ProposeResult, ReconfigureRefusal};
 use paros_consensus::replica::LogRead;
@@ -33,7 +33,7 @@ use crate::wire::{
 /// leads with or the target of its move.
 type Declared = Vec<Vec<String>>;
 
-/// A batch that this node proposed, until its slot is chosen or for
+/// A batch that this node proposed, until its replica applies the slot or for
 /// [`Tunables::pending_ticks`](crate::config::Tunables::pending_ticks).
 struct Proposed {
     command: Command,
@@ -43,6 +43,44 @@ struct Proposed {
     members: Vec<NodeId>,
     /// The tick of the node when the batch came.
     since: u64,
+    /// The ballot that this node led at when it proposed the batch.
+    ballot: Ballot,
+}
+
+/// The requests of `requests` that no slot of `proposed` at or above
+/// `unchosen`, the first slot this node does not know chosen, holds at
+/// `ballot`, the ballot that the node leads at now. A handle sends a
+/// request again after `Tunables::resend` with no reply, and a batcher
+/// sends each copy on: a leader that proposed each copy in a new slot
+/// would fill its pipeline with copies when a persist is slower than the
+/// resend, and each write would wait behind the copies of the others. A
+/// request of a slot that this node proposed at its current ballot is in
+/// flight: the slot is chosen with it or the node leaves that ballot (a
+/// new round of `node/recover.rs` of paros-consensus is a new ballot), so
+/// its reply comes from that slot. A slot below `unchosen` is chosen, and
+/// this node may never walk it (a `TrimmedTo` jumps past it), so its
+/// requests go on and the client table answers a copy. A request of no client
+/// ([`paros_consensus::journal::ClientId::UNSET`]) has no identity and
+/// always goes on.
+fn not_in_flight(
+    proposed: &BTreeMap<Slot, Proposed>,
+    ballot: Ballot,
+    unchosen: Slot,
+    requests: Vec<Request>,
+) -> Vec<Request> {
+    let in_flight: BTreeSet<(ClientId, RequestId)> = proposed
+        .range(unchosen..)
+        .map(|(_, proposed)| proposed)
+        .filter(|proposed| proposed.ballot == ballot)
+        .flat_map(|proposed| proposed.command.requests())
+        .map(|request| (request.client, request.id))
+        .collect();
+    requests
+        .into_iter()
+        .filter(|request| {
+            request.client == ClientId::UNSET || !in_flight.contains(&(request.client, request.id))
+        })
+        .collect()
 }
 
 /// A read of a handle's reader that this node holds until its replica
@@ -452,12 +490,9 @@ where
             self.spare = spare;
             self.passes = 2;
         }
-        if self
-            .storage
-            .scrub(spare)
-            .await
-            .map_err(TaskError::Storage)?
-        {
+        // A move waits only for the pass that a spare still owes.
+        let soon = spare && self.passes > 0;
+        if self.storage.scrub(soon).await.map_err(TaskError::Storage)? {
             self.passes = self.passes.saturating_sub(1);
         }
         Ok(())
@@ -1210,6 +1245,27 @@ where
         if !self.config.tunables.fits_batch(&requests) {
             return;
         }
+        let requests = if self.core.is_leader() {
+            let count = requests.len();
+            let requests = not_in_flight(
+                &self.proposed,
+                self.core.ballot(),
+                self.core.replica().first_unchosen(),
+                requests,
+            );
+            if requests.len() < count {
+                probe!(
+                    reachable,
+                    "paros-journal: a leader drops a copy of a request in flight"
+                );
+            }
+            if requests.is_empty() {
+                return;
+            }
+            requests
+        } else {
+            requests
+        };
         let command = Command::Batch(requests.clone());
         match self.core.propose(requests.clone()) {
             ProposeResult::Accepted(slot) => {
@@ -1220,6 +1276,7 @@ where
                         command,
                         members: self.core.acceptors().members().to_vec(),
                         since: self.core.ticks(),
+                        ballot: self.core.ballot(),
                     },
                 );
             }
@@ -1699,7 +1756,7 @@ mod tests {
         fn persist(&mut self, _writes: &[WriteOp]) -> impl Future<Output = io::Result<()>> {
             std::future::ready(Err(io::Error::other("this test boots only")))
         }
-        fn scrub(&mut self, _spare: bool) -> impl Future<Output = io::Result<bool>> {
+        fn scrub(&mut self, _soon: bool) -> impl Future<Output = io::Result<bool>> {
             std::future::ready(Ok(true))
         }
     }
@@ -1773,7 +1830,7 @@ mod tests {
             std::future::pending()
         }
 
-        fn scrub(&mut self, _spare: bool) -> impl Future<Output = io::Result<bool>> {
+        fn scrub(&mut self, _soon: bool) -> impl Future<Output = io::Result<bool>> {
             std::future::pending()
         }
     }
@@ -1829,7 +1886,7 @@ mod tests {
             std::future::ready(Ok(()))
         }
 
-        fn scrub(&mut self, _spare: bool) -> impl Future<Output = io::Result<bool>> {
+        fn scrub(&mut self, _soon: bool) -> impl Future<Output = io::Result<bool>> {
             std::future::ready(Ok(true))
         }
     }
@@ -1996,6 +2053,77 @@ mod tests {
             .map(|(_, _, done)| *done)
             .collect();
         assert_eq!(promises, [1, 1, 1]);
+    }
+
+    /// A node storage that ends its first pass at the third scrub, then one at
+    /// each scrub, and keeps what each one was asked.
+    struct Scrubbed<'a> {
+        image: Option<MemStorage>,
+        soon: &'a Mutex<Vec<bool>>,
+    }
+
+    impl Storage for Scrubbed<'_> {
+        type Image = Option<MemStorage>;
+        type Write = WriteOp;
+
+        fn load(&mut self) -> impl Future<Output = io::Result<Option<MemStorage>>> {
+            std::future::ready(Ok(self.image.take()))
+        }
+
+        fn persist(&mut self, _writes: &[WriteOp]) -> impl Future<Output = io::Result<()>> {
+            std::future::ready(Ok(()))
+        }
+
+        fn scrub(&mut self, soon: bool) -> impl Future<Output = io::Result<bool>> {
+            let mut asked = self.soon.lock().unwrap();
+            asked.push(soon);
+            std::future::ready(Ok(asked.len() >= 3))
+        }
+    }
+
+    /// A clock whose every wait ends at the next poll.
+    struct NextPoll;
+
+    impl Clock for NextPoll {
+        fn now(&self) -> Duration {
+            Duration::ZERO
+        }
+
+        async fn sleep(&self, _duration: Duration) {
+            let mut waited = false;
+            std::future::poll_fn(|_| {
+                if std::mem::replace(&mut waited, true) {
+                    Poll::Ready(())
+                } else {
+                    Poll::Pending
+                }
+            })
+            .await;
+        }
+    }
+
+    /// A spare asks for the end of a pass soon until the pass that it owes
+    /// ended, and no more after it. A member never does.
+    #[test]
+    fn a_spare_scrubs_at_the_pace_of_a_member_once_its_pass_ended() {
+        let config = journal(1).with_members([2, 3].map(NodeId));
+        for (node, first) in [(1, true), (2, false)] {
+            let node = NodeId(node);
+            let soon = Mutex::default();
+            let storage = Scrubbed {
+                image: Some(MemStorage::new(config.node_config(node))),
+                soon: &soon,
+            };
+            let run = run_node(&config, node, storage, Unused, NextPoll, Unused);
+            let mut run = pin!(run);
+            let mut cx = Context::from_waker(Waker::noop());
+            while soon.lock().unwrap().len() < 6 {
+                assert!(run.as_mut().poll(&mut cx).is_pending(), "the node runs");
+            }
+            let soon = soon.lock().unwrap();
+            assert_eq!(soon[..3], [first; 3], "node {node:?} until its pass ended");
+            assert_eq!(soon[3..6], [false; 3], "node {node:?} after its pass");
+        }
     }
 
     /// The decision of `slot`, from node 2 at round 1.
@@ -2502,6 +2630,64 @@ mod tests {
                 }
             ),
             Some(ClientAnswer::HandingOver(MatchmakerGeneration(0)))
+        );
+    }
+
+    #[test]
+    fn a_leader_proposes_no_copy_of_a_request_in_flight_at_its_ballot() {
+        let at = |round: u64| Ballot {
+            round,
+            node: NodeId(1),
+            step: 0,
+        };
+        let write = |client: u64, id: u64| Request {
+            client: ClientId(client),
+            id: RequestId(id),
+            reply_to: Address::from("handle").to_client(),
+            op: Op::Write(Entry {
+                leader: LeaderUuid(1),
+                seq: Seq(0),
+                records: vec![Value::new(vec![1])],
+            }),
+        };
+        let anonymous = Request::anonymous(Op::Write(Entry {
+            leader: LeaderUuid(1),
+            seq: Seq(0),
+            records: vec![Value::new(vec![2])],
+        }));
+        let mut proposed = BTreeMap::new();
+        proposed.insert(
+            Slot(4),
+            Proposed {
+                command: Command::Batch(vec![write(7, 1), anonymous.clone()]),
+                members: nodes(&[1, 2, 3]),
+                since: 0,
+                ballot: at(2),
+            },
+        );
+        // The copy of request 1 of client 7 is in flight; its next request
+        // and the request of another client go on, and so does a request
+        // of no client.
+        assert_eq!(
+            not_in_flight(
+                &proposed,
+                at(2),
+                Slot(4),
+                vec![write(7, 1), write(7, 2), write(8, 1), anonymous.clone()]
+            ),
+            vec![write(7, 2), write(8, 1), anonymous.clone()]
+        );
+        // At a later ballot this node cannot tell that the slot still
+        // carries it: the copy goes on.
+        assert_eq!(
+            not_in_flight(&proposed, at(3), Slot(4), vec![write(7, 1)]),
+            vec![write(7, 1)]
+        );
+        // The slot is chosen and this node may never walk it: the copy goes
+        // on, and the client table answers it.
+        assert_eq!(
+            not_in_flight(&proposed, at(2), Slot(5), vec![write(7, 1)]),
+            vec![write(7, 1)]
         );
     }
 

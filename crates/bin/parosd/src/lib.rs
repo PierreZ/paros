@@ -1,11 +1,25 @@
 //! **parosd**: the machine of a cell.
 //!
+//! - [`machine`]: what one process does, [`machine::run`].
+//! - [`flags`]: the command line of the program `parosd`.
 //! - [`answer`]: the answer to each call of `paros_protocol`, a pure
 //!   function of the cell.
 //! - [`join`]: the two calls that bring a machine in the cell.
+//! - `follow`: the reader of the control journal.
+//! - [`watch`]: what a program sees of the disk and of the tasks of its
+//!   machine.
 //!
-//! The crate runs nothing yet: the loop of a machine and the program come
-//! later.
+//! The machine runs the two journals of the cell and every journal that the
+//! control journal books on it. No machine is the controller yet.
 
 pub mod answer;
+mod disk;
+pub mod flags;
+mod follow;
 pub mod join;
+pub mod machine;
+mod tasks;
+pub mod watch;
+
+pub use machine::{MachineError, Settings, run};
+pub use watch::{Found, Reports, Watch};
