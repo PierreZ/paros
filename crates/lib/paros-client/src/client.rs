@@ -21,8 +21,9 @@ use moonpool_rpc::{RpcConfig, RpcHandle, RpcProviders};
 use paros_consensus::NodeId;
 use paros_consensus::journal::JournalId;
 use paros_consensus::membership::MatchmakerId;
-use paros_control::cell::placement::{MEMBERS, SPARES};
-use paros_control::cell::{Description, JournalName, RequestId, TenantId, TenantName, WriteLimits};
+use paros_control::cell::{
+    Description, JournalName, RequestId, Shape, TenantId, TenantName, WriteLimits,
+};
 use paros_journal::config::JournalConfig;
 use paros_journal::handle::{Handle, Receiver};
 use paros_journal_moonpool::{JournalRpc, MoonpoolClock, MoonpoolRandom, RpcNetwork, address};
@@ -53,11 +54,12 @@ pub fn rpc_config(limits: WriteLimits, base: RpcConfig) -> RpcConfig {
     // The largest journal of a cell. The size of a frame depends on the
     // number of its tasks, never on their addresses.
     let any = SocketAddr::from(([0, 0, 0, 0], 0));
-    let tasks = 1..=(MEMBERS + SPARES) as u64;
+    let nodes = 1..=Shape::CELL.most_machines() as u64;
+    let matchmakers = 1..=(Shape::MATCHMAKERS + Shape::SPARES) as u64;
     let mut largest = JournalConfig::new(
         JournalId(1),
-        tasks.clone().map(|n| (NodeId(n), address(any, "node"))),
-        tasks.map(|n| (MatchmakerId(n), address(any, "matchmaker"))),
+        nodes.map(|n| (NodeId(n), address(any, "node"))),
+        matchmakers.map(|n| (MatchmakerId(n), address(any, "matchmaker"))),
     );
     largest.tunables = limits.tunables();
     paros_journal_moonpool::rpc_config(&largest, base)

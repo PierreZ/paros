@@ -9,11 +9,13 @@
 //! makes that client and runs one command. The output has the style of
 //! `fdbcli`: short sections, one `name - value` on each line, and addresses
 //! and names in place of ids. [`data`] writes a journal and reads it.
+//! [`show`] prints the roles of a journal.
 //! [`status`] holds the rules and the text of `status`; no command runs them
 //! yet.
 
 pub mod data;
 pub mod program;
+pub mod show;
 pub mod status;
 
 use std::fmt::{self, Write as _};
@@ -24,8 +26,7 @@ use std::str::FromStr;
 use clap::{Args, Parser, Subcommand};
 use moonpool_rpc::RpcProviders;
 use paros_client::{
-    Client, ClientError, Description, Formed, InitError, JournalError, JournalName, MachineId,
-    TenantName, WriteLimits,
+    Client, ClientError, Formed, InitError, JournalError, JournalName, TenantName, WriteLimits,
 };
 
 /// Works with the journals of a parosd cell.
@@ -107,7 +108,8 @@ pub enum Command {
         #[arg(value_parser = tenant_name)]
         tenant: TenantName,
     },
-    /// Print the machines that the cell booked for a journal.
+    /// Print the roles of a journal, and the machines that the cell booked for
+    /// each one.
     Show {
         /// The journal, as in `acme/orders`.
         #[arg(value_name = "TENANT/JOURNAL")]
@@ -236,7 +238,7 @@ impl Command {
             }
             Self::Show { journal } => {
                 let tenant = client.tenant(journal.tenant.clone());
-                show(journal, &tenant.describe(&journal.journal).await?)
+                show::show(journal, &tenant.describe(&journal.journal).await?)
             }
             Self::Write { journal, records } => data::write(client, journal, records).await?,
             Self::Read { journal, from } => data::read(client, journal, *from).await?,
@@ -268,40 +270,6 @@ pub fn numbered(names: impl Iterator<Item = impl fmt::Display>) -> Option<String
         writeln!(text, "  {n}. {name}").expect("a String takes every text");
     }
     (!text.is_empty()).then_some(text)
-}
-
-/// What [`Command::Show`] prints.
-#[must_use]
-pub fn show(name: &JournalPath, journal: &Description) -> String {
-    let booking = journal.booking();
-    let at = |machines: Vec<&MachineId>| {
-        let sockets = machines.iter().map(|on| journal.machines()[on].to_string());
-        let sockets: Vec<String> = sockets.collect();
-        if sockets.is_empty() {
-            "none".to_owned()
-        } else {
-            sockets.join(", ")
-        }
-    };
-    let lines = [
-        ("Nodes", at(booking.nodes.members.values().collect())),
-        ("Spare nodes", at(booking.nodes.spares.values().collect())),
-        (
-            "Matchmakers",
-            at(booking.matchmakers.members.values().collect()),
-        ),
-        (
-            "Spare matchmakers",
-            at(booking.matchmakers.spares.values().collect()),
-        ),
-        ("Controllers", at(booking.controllers.values().collect())),
-    ];
-    let mut text = format!("Journal `{name}':\n");
-    for (title, value) in lines {
-        writeln!(text, "  {title:<22} - {value}").expect("a String takes every text");
-    }
-    text.push_str("\nThe cell booked these machines when it created the journal.\n");
-    text
 }
 
 /// Why a text is no name.

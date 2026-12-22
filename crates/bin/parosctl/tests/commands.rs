@@ -8,9 +8,11 @@ use clap::error::ErrorKind;
 use clap::{CommandFactory, Parser};
 use paros_client::{Formed, MachineId, Seq, TenantId, TenantName, Value, WriteLimits};
 use paros_consensus::journal::JournalId;
-use paros_control::cell::{Cell, CellIds, Plan};
+use paros_consensus::membership::QuorumSystem;
+use paros_control::cell::{Cell, CellIds, IndexRole, Plan, Shape};
 use parosctl::data::{committed, escaped, lines};
-use parosctl::{Cli, Command, JournalPath, Reach, TenantCommand, formed, numbered, show};
+use parosctl::show::show;
+use parosctl::{Cli, Command, JournalPath, Reach, TenantCommand, formed, numbered};
 
 fn parse(line: &str) -> Result<Cli, ErrorKind> {
     Cli::try_parse_from(line.split(' ')).map_err(|error| error.kind())
@@ -24,9 +26,8 @@ fn path(text: &str) -> JournalPath {
     text.parse().expect("a path")
 }
 
-/// What `show acme/orders` prints for the first journal of a cell of
-/// `count` machines.
-fn shown(count: u8) -> String {
+/// A cell of `count` machines.
+fn cell(count: u8) -> Cell {
     let machines = (1..=count).map(|n| (MachineId(u64::from(n)), socket(n)));
     let ids = CellIds {
         tenant: TenantId(1),
@@ -34,7 +35,13 @@ fn shown(count: u8) -> String {
         election: JournalId(3),
     };
     let plan = Plan::new(ids, machines, WriteLimits::DEFAULT);
-    let cell = Cell::formed(&plan.expect("a plan"));
+    Cell::formed(&plan.expect("a plan"))
+}
+
+/// What `show acme/orders` prints for the first journal of a cell of
+/// `count` machines.
+fn shown(count: u8) -> String {
+    let cell = cell(count);
     show(&path("acme/orders"), &cell.describe(cell.control()))
 }
 
@@ -149,21 +156,64 @@ fn show_prints_the_machines() {
     let three = "10.0.1.1:4500, 10.0.1.2:4500, 10.0.1.3:4500";
     let expected = format!(
         "Journal `acme/orders':
+  Tolerates              - 1 lost machine
   Nodes                  - {three}
   Spare nodes            - none
   Matchmakers            - {three}
   Spare matchmakers      - none
   Controllers            - {three}
 
+By machine:
+  10.0.1.1:4500          - node, matchmaker, controller
+  10.0.1.2:4500          - node, matchmaker, controller
+  10.0.1.3:4500          - node, matchmaker, controller
+
 The cell booked these machines when it created the journal.
 "
     );
     assert_eq!(shown(3), expected);
-    let spares = shown(5);
-    let spares = spares.lines().filter(|line| line.contains("Spare"));
+    let text = shown(5);
+    let spares = text.lines().filter(|line| line.starts_with("  Spare"));
     for line in spares {
         assert_eq!(line.matches(":4500").count(), 2, "{line}");
     }
+}
+
+#[test]
+fn show_prints_a_grid_by_row_and_every_role() {
+    let cell = cell(5);
+    let mut booking = cell.control().clone();
+    let shape = Shape::new(QuorumSystem::grid(2, 2));
+    let shape = shape.with(IndexRole::Batcher, 2);
+    booking.shape = shape.with(IndexRole::Unbatcher, 2);
+    let (id, on) = booking.nodes.spares.pop_first().expect("a spare");
+    booking.nodes.members.insert(id, on);
+    let on = [4, 5, 5, 1].map(|n| vec![MachineId(n)]);
+    booking.places = booking.shape.index_seats().zip(on).collect();
+    let expected = "Journal `acme/orders':
+  Tolerates              - 1 lost machine
+  Acceptor grid (2 x 2)  - row 1: 10.0.1.1:4500, 10.0.1.2:4500
+                           row 2: 10.0.1.3:4500, 10.0.1.4:4500
+  Spare nodes            - 10.0.1.5:4500
+  Matchmakers            - 10.0.1.1:4500, 10.0.1.2:4500, 10.0.1.3:4500
+  Spare matchmakers      - 10.0.1.4:4500, 10.0.1.5:4500
+  Controllers            - 10.0.1.1:4500, 10.0.1.2:4500, 10.0.1.3:4500
+  Batchers               - 10.0.1.4:4500, 10.0.1.5:4500
+  Unbatchers             - 10.0.1.5:4500, 10.0.1.1:4500
+
+By machine:
+  10.0.1.1:4500          - node, matchmaker, controller, unbatcher
+  10.0.1.2:4500          - node, matchmaker, controller
+  10.0.1.3:4500          - node, matchmaker, controller
+  10.0.1.4:4500          - node, spare matchmaker, batcher
+  10.0.1.5:4500          - spare node, spare matchmaker, batcher, unbatcher
+
+The cell booked these machines when it created the journal.
+";
+    assert_eq!(
+        show(&path("acme/orders"), &cell.describe(&booking)),
+        expected
+    );
 }
 
 #[test]

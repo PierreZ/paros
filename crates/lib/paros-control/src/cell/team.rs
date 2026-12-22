@@ -5,13 +5,14 @@
 //!
 //! 1. A cell wants [`TEAMS_PER_MACHINE`] teams for each machine: `P` of the
 //!    paper. A machine is then in about that many teams, and shares the
-//!    membership of its journals with about `P * (MEMBERS - 1)` others, its
+//!    membership of its journals with about `P * (members - 1)` others, its
 //!    scatter width. The spares are not in this count.
 //! 2. While the cell has fewer teams, a new journal gets a new team. It
-//!    starts with the machine that is in the fewest teams. The two others
-//!    are the pair that shares the fewest teams with it and with each other,
-//!    then the pair in the fewest teams. In a cell of 14 machines or more
-//!    that all answer, two teams share at most one machine.
+//!    starts with the machine that is in the fewest teams. The others are
+//!    the group that shares the fewest teams with it and with each other,
+//!    then the group in the fewest teams. With three members, in a cell of
+//!    14 machines or more that all answer, two teams share at most one
+//!    machine.
 //! 3. After that, a new journal takes the team that has the least load, but a
 //!    machine that is in fewer than two teams gets a new one first.
 //! 4. A team gets no new journal while it has a silent member, a silent spare
@@ -28,17 +29,24 @@
 //! stays the same one. A journal that healed on a spare does not move back: its
 //! members in force can then differ from the ones of its team.
 //!
+//! A team has as many members as the shape of its journals asks for
+//! ([`Shape::members`]). A journal goes only on a team of its own size, but
+//! the teams of every size count as copysets.
+//!
 //! No command and no state names a team. The bookings are the teams, as the
 //! key ranges of `FoundationDB` are its teams after a restart. So the rules
 //! can change, and the records keep their meaning.
 //!
 //! `FoundationDB` tries four random teams and keeps the best one. This module
-//! has no random value: it looks at every pair, `N * N / 2` for `N` machines.
+//! has no random value: it looks at every group with the first machine. For `N`
+//! machines, that is `N * N / 2` groups of three, and `N * N * N / 6` groups
+//! of four.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::id::MachineId;
-use super::placement::{Booking, MEMBERS, SPARES};
+use super::placement::Booking;
+use super::shape::Shape;
 
 /// The teams that the cell wants for each machine
 /// (`DESIRED_TEAMS_PER_SERVER` of `FoundationDB`).
@@ -57,7 +65,7 @@ const TEAMS_OF_A_NEW_MACHINE: usize = 2;
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct Team {
     /// In the order of the ids.
-    members: [MachineId; MEMBERS],
+    members: Vec<MachineId>,
     /// The first one replaces the first lost member.
     spares: Vec<MachineId>,
 }
@@ -86,8 +94,8 @@ impl Now {
 
 impl Team {
     /// The team that carries `booking`: the machines in service at the
-    /// addresses of its nodes. `None` when its shape is not the one of a team.
-    fn of(booking: &Booking, now: &Now) -> Option<Self> {
+    /// addresses of its nodes.
+    fn of(booking: &Booking, now: &Now) -> Self {
         let members = booking.nodes.members.values();
         let mut members: Vec<MachineId> = members.map(|on| now.at(*on)).collect();
         members.sort_unstable();
@@ -98,10 +106,7 @@ impl Team {
                 spares.push(on);
             }
         }
-        Some(Self {
-            members: members.try_into().ok()?,
-            spares,
-        })
+        Self { members, spares }
     }
 
     pub(super) fn members(&self) -> &[MachineId] {
@@ -184,19 +189,20 @@ impl Loads {
         answering.map(|(machine, _)| *machine)
     }
 
-    /// The spares that a team can have.
-    fn spares(&self) -> usize {
-        SPARES.min(self.0.len() - MEMBERS)
+    /// The spares that a team of `members` members can have.
+    fn spares(&self, members: usize) -> usize {
+        Shape::SPARES.min(self.0.len().saturating_sub(members))
     }
 
-    /// Whether a new journal can go on `team`: every member answers, and the
-    /// team has all the spares that the cell can give, silent ones only when
-    /// too few machines answer.
-    fn fits(&self, team: &Team) -> bool {
-        let spares = self.spares();
-        let answering = self.answering().count().saturating_sub(MEMBERS);
+    /// Whether a new journal of `members` members can go on `team`: the team
+    /// has that size, every member answers, and the team has all the spares
+    /// that the cell can give, silent ones only when too few machines answer.
+    fn fits(&self, team: &Team, members: usize) -> bool {
+        let spares = self.spares(members);
+        let answering = self.answering().count().saturating_sub(members);
         let silent = team.spares.iter().filter(|spare| self.silent(**spare));
-        team.spares.len() == spares
+        team.members.len() == members
+            && team.spares.len() == spares
             && silent.count() <= spares.saturating_sub(answering)
             && !team.members.iter().any(|member| self.silent(*member))
     }
@@ -212,19 +218,17 @@ struct Usage {
 }
 
 impl Usage {
-    fn new(teams: &BTreeSet<Team>, groups: &BTreeSet<[MachineId; MEMBERS]>) -> Self {
+    fn new(teams: &BTreeSet<Team>, groups: &BTreeSet<Vec<MachineId>>) -> Self {
         let mut usage = Self {
             teams: BTreeMap::new(),
             shared: BTreeMap::new(),
         };
-        for machine in teams.iter().flat_map(|team| team.members) {
-            *usage.teams.entry(machine).or_default() += 1;
+        for machine in teams.iter().flat_map(|team| &team.members) {
+            *usage.teams.entry(*machine).or_default() += 1;
         }
         for group in groups {
-            for (rank, one) in group.iter().enumerate() {
-                for other in &group[rank + 1..] {
-                    *usage.shared.entry((*one, *other)).or_default() += 1;
-                }
+            for pair in pairs(group) {
+                *usage.shared.entry(pair).or_default() += 1;
             }
         }
         usage
@@ -240,25 +244,26 @@ impl Usage {
     }
 }
 
-/// The team of a new journal: see the module. `None` with fewer than
-/// [`MEMBERS`] machines that answer.
+/// The team of a new journal of `members` members: see the module. `None`
+/// when fewer machines answer.
 pub(super) fn choose<'a>(
     loads: &Loads,
     booked: impl Iterator<Item = &'a Booking>,
     now: &Now,
+    members: usize,
 ) -> Option<Team> {
     let count = loads.answering().count();
-    if count < MEMBERS {
+    if count < members {
         return None;
     }
-    let mut teams: BTreeSet<Team> = booked.filter_map(|one| Team::of(one, now)).collect();
-    let groups: BTreeSet<_> = teams.iter().map(|team| team.members).collect();
-    teams.retain(|team| loads.fits(team));
+    let mut teams: BTreeSet<Team> = booked.map(|one| Team::of(one, now)).collect();
+    let groups: BTreeSet<_> = teams.iter().map(|team| team.members.clone()).collect();
+    teams.retain(|team| loads.fits(team, members));
     let usage = Usage::new(&teams, &groups);
-    let wanted = (TEAMS_PER_MACHINE * count).div_ceil(MEMBERS);
+    let wanted = (TEAMS_PER_MACHINE * count).div_ceil(members);
     let least = loads.answering().map(|machine| usage.teams(machine)).min();
     let new = (teams.len() < wanted || least < Some(TEAMS_OF_A_NEW_MACHINE))
-        .then(|| build(loads, &teams, &usage))
+        .then(|| build(loads, &teams, &usage, members))
         .flatten();
     new.or_else(|| {
         // The members first, because they carry the data, then all tasks.
@@ -272,33 +277,25 @@ pub(super) fn choose<'a>(
     })
 }
 
-/// A new team, or `None` when every team with the least used machine
-/// exists.
-fn build(loads: &Loads, teams: &BTreeSet<Team>, usage: &Usage) -> Option<Team> {
-    let known: BTreeSet<[MachineId; MEMBERS]> = teams.iter().map(|team| team.members).collect();
+/// A new team of `members` members, or `None` when every team with the
+/// least used machine exists.
+fn build(loads: &Loads, teams: &BTreeSet<Team>, usage: &Usage, members: usize) -> Option<Team> {
+    let known: BTreeSet<&Vec<MachineId>> = teams.iter().map(|team| &team.members).collect();
     let rank = |machine: &MachineId| (usage.teams(*machine), loads.members(*machine), *machine);
     let first = loads.answering().min_by_key(rank)?;
     let others: Vec<MachineId> = loads.answering().filter(|other| *other != first).collect();
-    let mut best = None;
-    for (at, second) in others.iter().enumerate() {
-        for third in &others[at + 1..] {
-            let mut members = [first, *second, *third];
-            members.sort_unstable();
-            if known.contains(&members) {
-                continue;
-            }
-            let shared = usage.shared(first, *second)
-                + usage.shared(first, *third)
-                + usage.shared(*second, *third);
-            let used = usage.teams(*second) + usage.teams(*third);
-            let load = loads.members(*second) + loads.members(*third);
-            let score = (shared, used, load, members);
-            if best.is_none_or(|best| score < best) {
-                best = Some(score);
-            }
-        }
-    }
-    let (.., members) = best?;
+    let score = |others: Vec<MachineId>| {
+        let used: usize = others.iter().map(|other| usage.teams(*other)).sum();
+        let load: usize = others.iter().map(|other| loads.members(*other)).sum();
+        let mut members = others;
+        members.push(first);
+        members.sort_unstable();
+        let shared = pairs(&members).map(|(one, other)| usage.shared(one, other));
+        (shared.sum::<usize>(), used, load, members)
+    };
+    let new = groups(&others, members.checked_sub(1)?).into_iter();
+    let new = new.map(score).filter(|(.., on)| !known.contains(on));
+    let (.., members) = new.min()?;
     let mut spares: Vec<MachineId> = loads
         .0
         .keys()
@@ -306,6 +303,27 @@ fn build(loads: &Loads, teams: &BTreeSet<Team>, usage: &Usage) -> Option<Team> {
         .filter(|machine| !members.contains(machine))
         .collect();
     spares.sort_by_key(|machine| (loads.silent(*machine), loads.tasks(*machine), *machine));
-    spares.truncate(loads.spares());
+    spares.truncate(loads.spares(members.len()));
     Some(Team { members, spares })
+}
+
+/// Every pair of `group`, in its order.
+fn pairs(group: &[MachineId]) -> impl Iterator<Item = (MachineId, MachineId)> + '_ {
+    let pairs = group.iter().enumerate();
+    pairs.flat_map(|(rank, one)| group[rank + 1..].iter().map(|other| (*one, *other)))
+}
+
+/// Every group of `size` machines of `machines`.
+fn groups(machines: &[MachineId], size: usize) -> Vec<Vec<MachineId>> {
+    if size == 0 {
+        return vec![Vec::new()];
+    }
+    let with_first = machines.iter().enumerate().flat_map(|(rank, first)| {
+        let rest = groups(&machines[rank + 1..], size - 1).into_iter();
+        rest.map(|mut group| {
+            group.push(*first);
+            group
+        })
+    });
+    with_first.collect()
 }

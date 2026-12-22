@@ -51,7 +51,7 @@ fn start(manifest: &mut Manifest, cell: Option<&Cell>) -> usize {
 async fn give_seats<J: Journal>(controller: &mut Member<J, Cell>, blank: &mut Manifest) {
     loop {
         let cell = controller.state().expect("the state is known");
-        let Some(missing) = cell.missing().first().copied() else {
+        let Some(missing) = cell.missing().first().cloned() else {
             break;
         };
         let seat = cell.seat(&missing);

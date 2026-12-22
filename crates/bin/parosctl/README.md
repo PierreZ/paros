@@ -26,11 +26,17 @@ $ parosctl --cell 10.0.1.1:4500 list acme
 
 $ parosctl --cell 10.0.1.1:4500 show acme/orders
 Journal `acme/orders':
+  Tolerates              - 1 lost machine
   Nodes                  - 10.0.1.1:4500, 10.0.1.2:4500, 10.0.1.3:4500
   Spare nodes            - none
   Matchmakers            - 10.0.1.1:4500, 10.0.1.2:4500, 10.0.1.3:4500
   Spare matchmakers      - none
   Controllers            - 10.0.1.1:4500, 10.0.1.2:4500, 10.0.1.3:4500
+
+By machine:
+  10.0.1.1:4500          - node, matchmaker, controller
+  10.0.1.2:4500          - node, matchmaker, controller
+  10.0.1.3:4500          - node, matchmaker, controller
 
 The cell booked these machines when it created the journal.
 
