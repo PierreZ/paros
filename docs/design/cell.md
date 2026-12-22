@@ -73,6 +73,8 @@ test them.
 4. **A new machine at a known address replaces the old one.** A machine that
    lost its disk comes back with a new id. The cell gives the old id no new
    journal. The old bookings stay, and the spares of each journal heal them.
+   The record names the machine that it replaces, and the state refuses it
+   when another one is there by then.
 5. **Journals share copysets.** See the next section.
 6. **Two services and one fixed call.** Every machine serves `open`, `list`,
    `list_tenants` and `plan`. Only the controller serves `create_tenant`,
@@ -163,8 +165,9 @@ covers the first three of this list, and `machine_reads_an_old_state`,
 ## Limits
 
 - No code elects a controller, and no code checks the health of a machine.
-  The rules on the health come with #1898 (the cell controller), as pure
-  rules in `paros-control` and a loop in `parosd`.
+  The rules exist, pure, in `paros-control`: when the controller may write
+  (`cell/reign.rs`) and which machines answer (`cell/health.rs`). The loop
+  that runs them comes in `parosd` with #1898 (the cell controller).
 - The placement knows only what its caller says about the machines that
   answer. A machine that dies right after that can be a member of the new
   journal, and the spares then heal it.
@@ -177,8 +180,10 @@ covers the first three of this list, and `machine_reads_an_old_state`,
   #1912 (new spares) lifts it, inside the MVP.
 - The address of a machine never changes.
 - A machine that joins and loses its disk before its first call lands can
-  put its replacement out of service: the late call is the newest one at the
-  address. The replacement runs what it has, and gets no new journal.
+  put its replacement out of service: the controller takes the late call for
+  the one of a new machine. It must ask the address for its id first (#1898,
+  the cell controller). The replacement runs what it has, and gets no new
+  journal.
 - One set of write limits holds for the whole cell, from its birth.
 - A tenant is a name space, not a wall: there is no access token, so any
   client reads every tenant. There is no quota either.
