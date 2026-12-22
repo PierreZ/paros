@@ -9,21 +9,26 @@ use paros_control::cell::{
     Cell, Done, JournalName, MachineId, Plan, Refusal, RequestId, TenantName,
 };
 use paros_protocol::{
-    CatalogRef, CellControllerRef, CreateReply, CreateRequest, CreateTenantRequest, ListReply,
-    ListRequest, ListTenantsRequest, Listed, OpenReply, OpenRequest, PlanReply, RegisterReply,
-    RegisterRequest, Status, WhereReply,
+    CatalogRef, CellControllerRef, CreateReply, CreateRequest, CreateTenantRequest, FormationRef,
+    ListReply, ListRequest, ListTenantsRequest, Listed, OpenReply, OpenRequest, PlanReply,
+    RegisterReply, RegisterRequest, Status, WhereReply,
 };
 
 /// The most names of one page of [`list`] and [`list_tenants`].
 pub const PAGE: usize = 1000;
 
-/// The answer to `WhereIs` of the machine that serves `catalog`.
-/// `controller` is what the election says.
+/// The answer to `WhereIs` of the machine that serves `catalog` and
+/// `formation`. `controller` is what the election says.
 #[must_use]
-pub fn where_is(catalog: &CatalogRef, controller: Option<&CellControllerRef>) -> WhereReply {
+pub fn where_is(
+    catalog: &CatalogRef,
+    formation: &FormationRef,
+    controller: Option<&CellControllerRef>,
+) -> WhereReply {
     WhereReply {
         catalog: Some(catalog.clone()),
         controller: controller.cloned(),
+        formation: Some(formation.clone()),
     }
 }
 

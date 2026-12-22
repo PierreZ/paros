@@ -208,6 +208,24 @@ impl<Id: Copy + Ord> PromiseTally<Id> {
         fold
     }
 
+    /// Raise the first slot of the tally to `first`: no slot below it is
+    /// asked again. A sender mid-suffix at or below `first` starts again at
+    /// `first`; one past it keeps its cursor. A first slot at or above
+    /// `first` stays.
+    ///
+    /// # Panics
+    ///
+    /// If an assertion on its own invariants fails: a programmer error, never
+    /// an operating condition.
+    pub fn raise_from(&mut self, first: Slot) {
+        if first <= self.from_slot {
+            return;
+        }
+        self.from_slot = first;
+        self.promise_next.retain(|_, next| *next > first);
+        self.assert_invariants();
+    }
+
     /// The senders whose complete answer the tally counted, with whoever
     /// answered before it opened.
     ///

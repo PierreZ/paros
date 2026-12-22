@@ -16,16 +16,21 @@ categories.workspace = true
 exclude = ["AGENTS.md", "CLAUDE.md"]
 
 # Layer 8 of `scripts/layers.sh`: a program on top of paros-client. The
-# library holds the commands; no main runs them yet. The rules of `status`
-# read the types of the crates below paros-client.
+# library holds the commands, and the program runs them on the tokio
+# providers. The rules of `status` read the types of the crates below
+# paros-client.
 [dependencies]
 paros-consensus.workspace = true
 paros-control = { path = "../../lib/paros-control" }
 paros-journal = { path = "../../lib/paros-journal" }
 paros-client = { path = "../../lib/paros-client" }
+paros-journal-moonpool = { path = "../../lib/paros-journal-moonpool" }
 paros-protocol = { path = "../../lib/paros-protocol" }
+moonpool-core = { version = "0.9.0", features = ["tokio-providers"] }
 moonpool-rpc = "0.9.0"
 clap = { version = "4", features = ["derive", "env"] }
+futures = "0.3"
+tokio = { version = "1", features = ["rt"] }
 
 [lints]
 workspace = true

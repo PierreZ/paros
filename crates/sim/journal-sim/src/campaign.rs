@@ -97,12 +97,8 @@ impl Campaign {
 
     /// Runs every seed and returns what the judges said.
     ///
-    /// The seeds run on one thread for each core, each thread with a
-    /// simulation of its own and its share of the seeds: moonpool keeps the
-    /// state of a simulation in its thread. Each thread derives its seeds
-    /// from a base seed of its own, a bijection of one base drawn from the
-    /// clock and of the thread's index, so no two threads run the same
-    /// sequence. The report holds every seed of every thread.
+    /// The seeds run on every core ([`spread`]), each thread with a
+    /// simulation of its own. The report holds every seed of every thread.
     ///
     /// # Panics
     ///
@@ -111,43 +107,12 @@ impl Campaign {
     #[must_use]
     pub fn run(self) -> Report {
         let tally = Tally::default();
-        let parts = match self.replay {
-            Some(_) => 1,
-            None => std::thread::available_parallelism()
-                .map_or(1, std::num::NonZero::get)
-                .clamp(1, self.seeds.max(1)),
+        let runs: Vec<Part> = match self.replay {
+            Some(_) => vec![self.run_part(1, 0, tally.clone())],
+            None => spread(self.seeds, |seeds, base| {
+                self.run_part(seeds, base, tally.clone())
+            }),
         };
-        let shares: Vec<usize> = (0..parts)
-            .map(|part| self.seeds / parts + usize::from(part < self.seeds % parts))
-            .collect();
-        let base = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |since| {
-                u64::try_from(since.as_nanos() & u128::from(u64::MAX)).unwrap_or(0)
-            });
-        let runs: Vec<Part> = std::thread::scope(|scope| {
-            let handles: Vec<_> = shares
-                .iter()
-                .zip(0_u64..)
-                .map(|(&seeds, part)| {
-                    let tally = tally.clone();
-                    let campaign = &self;
-                    let base = mix(base.wrapping_add(part));
-                    std::thread::Builder::new()
-                        .stack_size(STACK)
-                        .spawn_scoped(scope, move || campaign.run_part(seeds, base, tally))
-                        .expect("a thread of the campaign starts")
-                })
-                .collect();
-            handles
-                .into_iter()
-                .map(|handle| {
-                    handle
-                        .join()
-                        .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
-                })
-                .collect()
-        });
         let mut report = Report {
             system: self.system.name(),
             level: self.level,
@@ -210,6 +175,49 @@ impl Campaign {
             reached: reached(&report),
         }
     }
+}
+
+/// Runs `seeds` seeds on one thread for each core, and returns what each
+/// thread found. `run` gets the share of its thread and a base seed.
+///
+/// moonpool keeps the state of a simulation in its thread. The base seeds
+/// are a bijection of one base drawn from the clock and of the index of the
+/// thread, so no two threads run the same sequence.
+///
+/// # Panics
+///
+/// When a thread does not start, or panics.
+pub fn spread<T: Send>(seeds: usize, run: impl Fn(usize, u64) -> T + Sync) -> Vec<T> {
+    let parts = std::thread::available_parallelism()
+        .map_or(1, std::num::NonZero::get)
+        .clamp(1, seeds.max(1));
+    let base = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| {
+            u64::try_from(since.as_nanos() & u128::from(u64::MAX)).unwrap_or(0)
+        });
+    let run = &run;
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..parts)
+            .zip(0_u64..)
+            .map(|(part, index)| {
+                let share = seeds / parts + usize::from(part < seeds % parts);
+                let base = mix(base.wrapping_add(index));
+                std::thread::Builder::new()
+                    .stack_size(STACK)
+                    .spawn_scoped(scope, move || run(share, base))
+                    .expect("a thread of the campaign starts")
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|handle| {
+                handle
+                    .join()
+                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+            })
+            .collect()
+    })
 }
 
 /// The stack of a thread of a campaign: the size of the main thread's
