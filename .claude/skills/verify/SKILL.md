@@ -22,6 +22,7 @@ themselves: no step needs a secret, a screen or a network host other than the fl
 | `paros-controller` | `cargo run -p paros-controller --example heal` |
 | `paros-journal`, `-port`, `-moonpool` | `cargo run -p paros-journal --example journal` and `--example many_writers`; `cargo run -p paros-journal-moonpool --example journal_sim` and `--example journal_tokio`; `cargo run -p paros-journal-port --example calls` |
 | `paros-replicated-state-machine` | `cargo run -p paros-replicated-state-machine --example kv` |
+| `paros-control`, `paros-protocol`, `paros-client`, `parosctl`, `parosd` | `cargo run -p paros-control --example cell`; `cargo run -p paros-client --example client`; `cargo run -p parosd --example cell_sim` |
 | `journal-sim`, or the journal under faults | one level (seconds per seed): `cargo build --profile campaigns -p journal-sim --bin nightly`, then `target/campaigns/nightly run <level> 50 /tmp/<level>.hits` (levels: calm, reboot, messages, cuts, longdown, wipe, tornwrite, rot, top). The campaigns of CI: `cargo nextest run --cargo-profile campaigns -p journal-sim -E 'binary(paros_journal)'` (about 25 minutes on four cores; leave it to CI unless the change needs it) |
 | the facade `paros` | `cargo run -p paros --example consensus` |
 | `website/` or `paros-wasm` | the `update-the-site` skill: `scripts/build-wasm.sh`, then `npm ci && npm run build` in `website/site` (`nix develop .#site`), and the 390 px and 1280 px check |

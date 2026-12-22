@@ -1,0 +1,27 @@
+[package]
+name = "paros-control"
+description = "The control level of parosd, pure: the commands of a cell, the fold that keeps its machines and its journals, the placement of a journal, and what each machine must run"
+version.workspace = true
+publish = false
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+homepage.workspace = true
+readme = "README.md"
+keywords.workspace = true
+categories.workspace = true
+# Agent notes stay in the repository, out of a packaged crate.
+exclude = ["AGENTS.md", "CLAUDE.md"]
+
+# A pure crate (layer 3 of `scripts/layers.sh`): no runtime, no I/O, no
+# clock, no random value. It uses paros-journal for the configuration of a
+# journal only, never for its tasks.
+[dependencies]
+paros-consensus.workspace = true
+paros-journal = { path = "../paros-journal", default-features = false }
+paros-replicated-state-machine = { path = "../paros-replicated-state-machine" }
+
+[lints]
+workspace = true
