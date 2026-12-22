@@ -506,6 +506,10 @@ pub const MUST_REACH: &[Must] = &[
         "a controller's target keeps a majority before its leader declares it",
     ),
     mark(
+        "paros-journal: controller: drops a late feedback",
+        "a late answer never replaces what its sender said since",
+    ),
+    mark(
         "paros-journal: controller: a quorum of the target answers",
         "a controller calls a move only once a quorum of its target answered",
     ),
