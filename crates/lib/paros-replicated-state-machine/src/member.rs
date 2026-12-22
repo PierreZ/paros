@@ -216,7 +216,8 @@ impl<J: Journal, S: StateMachine> Member<J, S> {
     /// Reads and folds every record up to the end of the journal at the
     /// first read, and returns the next position to fold. A member that
     /// meets the floor of a truncated journal starts again from the
-    /// checkpoint there.
+    /// checkpoint there, and reads on until its fold took it, also when the
+    /// floor passed that end while it read.
     ///
     /// # Errors
     ///
@@ -225,6 +226,15 @@ impl<J: Journal, S: StateMachine> Member<J, S> {
     pub async fn sync(&mut self) -> Result<Seq, Error> {
         let end = self.read_page().await?;
         self.fold_until(end, None).await?;
+        while self.fold.state().is_none() {
+            let from = self.fold.next();
+            self.read_page().await?;
+            if self.fold.next() == from {
+                // The journal ends inside the run at its floor or before
+                // it: its floor is at no checkpoint that a fold took.
+                break;
+            }
+        }
         Ok(self.fold.next())
     }
 
