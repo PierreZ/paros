@@ -50,7 +50,7 @@ pub struct Agreement {
 }
 
 impl Agreement {
-    /// The judge of the store of a node.
+    /// The judge of the store of a node of `journal`.
     ///
     /// # Panics
     ///
@@ -67,7 +67,7 @@ impl Agreement {
         )
     }
 
-    /// The judge of the store of a matchmaker.
+    /// The judge of the store of a matchmaker of `journal`.
     ///
     /// # Panics
     ///

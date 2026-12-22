@@ -3,8 +3,8 @@
 A **cell** is a group of machines that serves journals by name: a client
 creates the journal `orders` of the tenant `acme`, opens it, and then reads and
 writes it with no help from the cell. This page is the design of the whole
-cell. The program that runs a machine does not exist yet. The order in which
-to read the code is in `crates/lib/paros-control/README.md`.
+cell. The machine is a library today: no program runs it yet. The order in
+which to read the code is in `crates/lib/paros-control/README.md`.
 
 ## The crates
 
@@ -15,7 +15,7 @@ The crates of a cell have the shape of those of FoundationDB:
 | `paros-control` | the rules of a cell, pure | the rules of data distribution |
 | `paros-protocol` | the calls of a cell and their messages | the interfaces in `fdbclient` |
 | `paros-client` | the client: tenants, create, list, open | `fdbclient` |
-| `parosd` | the machine: today only its answers | `fdbserver` |
+| `parosd` | the machine | `fdbserver` |
 | `parosctl` | the commands and what they print | `fdbcli` |
 
 The rules are a crate of their own because the controller, the machine, the
@@ -35,11 +35,23 @@ test them.
   that tenant. A tenant and a journal have a name, a string, and an id, a
   `u64`. The two journals of the cell belong to the **cell tenant**, which has
   no name: no client reaches them.
+- **`cell init` forms it.** The operator runs it one time and names every
+  machine. It draws one plan and gives it to each of them. The plan names the
+  first machines by their random ids, and only `cell init` makes a machine
+  format its part of the control journal.
 - **No order to a machine.** A machine compares the state with its own
   manifest and starts what the state books on it.
 - **A machine starts from its own disk.** Its manifest names the tasks that
   it runs, with their configurations. A cell that restarts as a whole comes
   back with no controller.
+- **A store is formatted once.** The machine formats the store, writes that in
+  its manifest, and then runs the task. The manifest is whole or lost, never
+  older. A machine that lost it is a new machine: it deletes its stores and
+  draws a new id. A disk that fails to answer is no loss: the machine stops and
+  reads it again.
+- **A machine that lost its disk says so.** It gets the plan from another
+  machine, finds its old id at its own address, and answers that the nodes of
+  that id are lost. The journals replace them with no controller.
 - **A journal heals itself.** Each journal has its own controllers and up to
   two spare nodes and two spare matchmakers. The cell controller does not
   take part.
@@ -111,8 +123,11 @@ nine of them. Copysets start to matter in a larger cell.
 
 ## Scenarios of the simulation
 
-These are the names of the scenarios that the simulation must run. No code
-exists for them yet.
+`crates/sim/parosd-sim` draws them at random: it runs five machines, forms the
+cell and writes to its two journals under faults. It covers the first two of
+this list, and `machine_dies_before_its_manifest`, `machine_loses_its_disk`,
+`machine_joins_with_no_controller` (the plan only) and
+`first_machine_loses_its_disk`. The others need the cell controller.
 
 | Scenario | What must hold |
 |---|---|
@@ -144,6 +159,12 @@ exists for them yet.
 - The placement knows only what its caller says about the machines that
   answer. A machine that dies right after that can be a member of the new
   journal, and the spares then heal it.
+- A machine does not read the control journal yet, so it runs only the two
+  journals of the cell.
+- When a majority of the first members of a journal lost their disks before
+  `cell init` ended, it ends with an error that says so, never with "ready".
+  The journals can still run, if they moved to their spares in time. Else the
+  operator empties the machines and starts again.
 - No code uses the journal of the election yet: #1909 (the election) does.
 - A journal heals only on the spares that it got at its birth, two at most.
   #1912 (new spares) lifts it, inside the MVP.

@@ -10,8 +10,8 @@ use moonpool_rpc::{
     AccessClass, BootstrapAddress, RpcHandle, RpcMethod, RpcProviders, ServiceClient, WellKnownRef,
 };
 use paros_protocol::{
-    CatalogClient, CellControllerClient, CreateReply, HealthReply, ListReply, OpenReply, PlanReply,
-    RegisterReply, Status, WHERE_IS, WhereIs, WhereReply, WhereRequest,
+    CatalogClient, CellControllerClient, CreateReply, FormationClient, HealthReply, ListReply,
+    OpenReply, PlanReply, RegisterReply, Status, WHERE_IS, WhereIs, WhereReply, WhereRequest,
 };
 
 /// How long a call is tried.
@@ -124,6 +124,44 @@ impl<P: RpcProviders> Calls<P> {
         &self.providers
     }
 
+    pub(crate) fn machines(&self) -> &[SocketAddr] {
+        &self.machines
+    }
+
+    pub(crate) fn patience(&self) -> Patience {
+        self.patience
+    }
+
+    /// Waits between two rounds. `false` when the runtime shuts down: no
+    /// answer comes any more.
+    pub(crate) async fn pause(&self) -> bool {
+        let pause = self.patience.pause;
+        let more = self.providers.random().random_ratio();
+        let time = self.providers.time();
+        time.sleep(pause + pause.mul_f64(more)).await.is_ok()
+    }
+
+    /// Sends `request` to the formation of `machine` alone, until it
+    /// answers. `None` when it did not in time.
+    pub(crate) async fn formation<M: RpcMethod>(
+        &self,
+        machine: SocketAddr,
+        call: impl Fn(FormationClient<P>) -> ServiceClient<P, M>,
+        request: &M::Request,
+    ) -> Option<M::Reply> {
+        let bind = |at: &WhereReply| FormationClient::bind(at.formation.as_ref()?, &self.rpc).ok();
+        for _ in 0..self.patience.rounds {
+            let reply = self.once(machine, |at| bind(at).map(&call), request);
+            if let Some(reply) = reply.await {
+                return Some(reply);
+            }
+            if !self.pause().await {
+                break;
+            }
+        }
+        None
+    }
+
     /// Sends `request` to a call of the catalog of a machine.
     ///
     /// # Errors
@@ -174,6 +212,19 @@ impl<P: RpcProviders> Calls<P> {
             .ok()
     }
 
+    /// Sends `request` one time to the service that `route` picks from what
+    /// `machine` knows. `None` without an answer: the reference may be stale.
+    async fn once<M: RpcMethod>(
+        &self,
+        machine: SocketAddr,
+        route: impl Fn(&WhereReply) -> Option<ServiceClient<P, M>>,
+        request: &M::Request,
+    ) -> Option<M::Reply> {
+        let service = route(&self.where_is(machine).await?)?;
+        let call = service.try_get_reply_within(request, self.patience.call);
+        call.await.ok()
+    }
+
     /// Sends `request` to the service that `route` picks, until an answer
     /// says more than "ask again". Every machine is asked in turn, each
     /// with a new look at where the services are.
@@ -188,16 +239,9 @@ impl<P: RpcProviders> Calls<P> {
     {
         for _ in 0..self.patience.rounds {
             for machine in &self.machines {
-                let Some(at) = self.where_is(*machine).await else {
-                    continue;
-                };
-                let Some(service) = route(&at) else {
-                    continue;
-                };
-                let call = service.try_get_reply_within(request, self.patience.call);
-                // Every failure of the call asks again: the reference may
-                // be stale, and a call that did run is safe to repeat.
-                let Ok(reply) = call.await else {
+                // Every failure asks again: a call that did run is safe to
+                // repeat.
+                let Some(reply) = self.once(*machine, &route, request).await else {
                     continue;
                 };
                 match Status::try_from(reply.status()) {
@@ -207,16 +251,7 @@ impl<P: RpcProviders> Calls<P> {
                     Err(_) => return Err(CallError::Version),
                 }
             }
-            let pause = self.patience.pause;
-            let more = self.providers.random().random_ratio();
-            // The runtime shuts down: no answer comes any more.
-            if self
-                .providers
-                .time()
-                .sleep(pause + pause.mul_f64(more))
-                .await
-                .is_err()
-            {
+            if !self.pause().await {
                 break;
             }
         }
