@@ -59,7 +59,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::contract::reply::{Reply, ResultBatch};
 use crate::contract::write::WriteOp;
-use crate::journal::state::{JournalState, JournalView, Outcome, WriterMode};
+use crate::journal::state::{Executed, JournalState, JournalView, Outcome, WriterMode};
 use crate::journal::{Command, Entry, Request, Seq};
 use crate::membership::UnbatcherId;
 use crate::types::{Ballot, Slot, Value};
@@ -266,8 +266,10 @@ pub struct Replica {
     folded: Slot,
     /// The journal state after every slot below `folded`.
     state: JournalState,
-    /// The state after each retained slot that moved it, so the state at any
-    /// retained slot — a new floor's base — is one lookup.
+    /// The state after each retained slot that moved it, with no client
+    /// table ([`JournalState::scalars`]): the scalars at any retained slot
+    /// are one lookup, and the table at a new floor comes from the base and
+    /// the outcomes ([`Replica::base_at`]).
     history: BTreeMap<Slot, JournalState>,
     /// The outcomes of every retained folded slot that was not a `Noop`:
     /// one for each request of its batch, in batch order.
@@ -635,6 +637,12 @@ impl Replica {
         self.state.clone()
     }
 
+    /// What a client learns of the state at the fold's head: the view of
+    /// [`Replica::journal`], with no copy of the client table.
+    pub(crate) fn journal_view(&self) -> JournalView {
+        self.state.view()
+    }
+
     /// The journal state at the retention floor (sealed with the last
     /// truncation, or carried by the last trim-point jump).
     ///
@@ -815,8 +823,9 @@ impl Replica {
             .and_then(|command| command.requests().get(at))
     }
 
-    /// The journal state after every slot below `slot` (a retained slot at
-    /// or past the floor, at or below the fold).
+    /// The scalars of the journal state after every slot below `slot` (a
+    /// retained slot at or past the floor, at or below the fold): the
+    /// client table is empty ([`Replica::base_at`] gives it).
     fn state_at(&self, slot: Slot) -> JournalState {
         assert!(
             slot >= self.floor,
@@ -829,7 +838,38 @@ impl Replica {
         self.history
             .range(..slot)
             .next_back()
-            .map_or_else(|| self.base.clone(), |(_, state)| state.clone())
+            .map_or_else(|| self.base.scalars(), |(_, state)| state.clone())
+    }
+
+    /// The whole journal state after every slot below `slot`, the client
+    /// table with it: the table of the base, then the row of each request
+    /// that a slot from the floor up to `slot` ran. `log` still holds those
+    /// slots, so a caller asks before it drops them.
+    fn base_at<L: ChosenLog + ?Sized>(&self, log: &L, slot: Slot) -> JournalState {
+        let mut state = self.state_at(slot);
+        state.clients = self.base.clients.clone();
+        for (at, outcomes) in self.outcomes.range(..slot) {
+            let requests = chosen_command(log, *at).1.requests();
+            for (request, outcome) in requests.iter().zip(outcomes) {
+                // The table answered a copy or dropped an old request: it
+                // kept its row (`JournalState::apply`).
+                let ran = !matches!(outcome, Outcome::Repeat(_) | Outcome::Stale);
+                if ran && request.client.is_set() {
+                    let row = Executed {
+                        id: request.id,
+                        outcome: outcome.clone(),
+                    };
+                    state.clients.insert(request.client, row);
+                }
+            }
+        }
+        // The other side of the pair: at the fold's head, the rebuilt state
+        // is the one the fold holds.
+        assert!(
+            slot < self.folded || state == self.state,
+            "the state rebuilt at the fold's head is the fold's state"
+        );
+        state
     }
 
     /// The highest slot a decided truncation lets this replica drop. `None`
@@ -1178,10 +1218,10 @@ impl Replica {
             slot == self.folded,
             "the journal fold advances one slot at a time"
         );
-        let before = self.state.clone();
+        let before = self.state.scalars();
         let mut outcomes = Vec::with_capacity(command.requests().len());
         for (place, request) in command.requests().iter().enumerate() {
-            let mut state = self.state.clone();
+            let mut state = std::mem::take(&mut self.state);
             // A write earlier in the same batch is already indexed, and the
             // log holds the slot's record: `accepted_at` reads it there.
             let outcome = state.apply(self.mode, request, |seq| self.accepted_at(log, seq));
@@ -1213,8 +1253,9 @@ impl Replica {
             }
             outcomes.push(outcome);
         }
-        if self.state != before {
-            self.history.insert(slot, self.state.clone());
+        let after = self.state.scalars();
+        if after != before {
+            self.history.insert(slot, after);
         }
         if !outcomes.is_empty() {
             self.outcomes.insert(slot, outcomes.clone());
@@ -1437,7 +1478,7 @@ impl Replica {
             self.kept_from(log, first) == first,
             "a truncation keeps every record a retry above it reads"
         );
-        let base = self.state_at(first);
+        let base = self.base_at(log, first);
         // Checked apart from `compaction_target` (#269): every record the
         // dropped prefix accepted lies below the journal's first position.
         assert!(
@@ -1480,7 +1521,7 @@ impl Replica {
         let boundary = Slot(point.0 - 1);
         self.chosen_index = self.chosen_index.max(Some(boundary));
         let base = if self.folded >= point {
-            self.state_at(point)
+            self.base_at(log, point)
         } else {
             self.history.clear();
             self.outcomes.clear();

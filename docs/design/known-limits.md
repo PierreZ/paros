@@ -99,9 +99,9 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23 and L28 ar
   - A moonpool-journal batch holds at most 65,535 writes. A matchmaker installs a registry
     in one batch, so a registry above about 65,000 registrations is refused at every load, and
     the matchmaker stops. L21 stops the run before: such a registry does not fit one frame.
-  - The metainfo of a node store (its configuration and its sealed state) must fit one
-    metainfo block of moonpool-journal (about 4 KB). A pool of about a hundred nodes with large
-    ids does not fit, and the node does not format.
+  - The metainfo of a node store (its configuration and its scalars) must fit one metainfo
+    block of moonpool-journal (about 4 KB). A pool of about a hundred nodes with large ids does
+    not fit, and the node does not format.
   - `rpc_config` gives the frame of one journal. Every runtime that carries a task of the
     journal must use it: a runtime with a smaller frame drops a large packet with no error at
     the sender.
@@ -221,9 +221,9 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23 and L28 ar
   each `ClientId` that ever sent one, as the frankenpaxos replica does, and no rule removes an
   entry. A handle speaks as one pseudonym for each request it has in flight at one time and uses
   its pseudonyms again, but each new handle (a restart of its process) draws new ones. So the
-  table grows with the handles that ever ran. It lives in the sealed state of each node store and
-  in each `TrimmedTo`; no frame or storage bound counts it, and a table larger than a frame stops
-  the catch-up of a node that is below the floor. Forgetting a client is a rule that the papers
+  table grows with the handles that ever ran. It lives in the sealed state of each node store,
+  one entry that each truncation writes whole, and in each `TrimmedTo`. No frame bound counts it,
+  and a table larger than a frame stops the catch-up of a node that is below the floor. Forgetting a client is a rule that the papers
   do not give (a late copy of a forgotten client's request would run again), so it needs a
   model first.
 - **L33. A ticket lives in the memory of its handle** (#1872 (resume a request after

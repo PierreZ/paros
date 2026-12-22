@@ -28,17 +28,18 @@ use std::sync::Arc;
 use moonpool_sim::assert_sometimes;
 use paros_consensus::contract::AcceptorWrite;
 use paros_consensus::contract::feedback::{MatchmakerFeedback, NodeFeedback};
-use paros_consensus::journal::command_fingerprint;
+use paros_consensus::journal::state::JournalState;
+use paros_consensus::journal::{Outcome, command_fingerprint};
 use paros_consensus::matchmaker::{
     MatchmakerHardState, MatchmakerWriteOp, ReconfigurePurpose, RegistryStorage, ToMatchmaker,
 };
 use paros_consensus::membership::MatchmakerId;
-use paros_consensus::{Message, NodeId, Slot, WriteOp};
+use paros_consensus::{Message, NodeId, Slot, Storage as _, WriteOp};
 use paros_journal::config::Address;
 use paros_journal::ports::{Network, Storage};
 use paros_journal::wire::{ClientAnswer, ClientCall, Feedback, Packet};
 use paros_journal_moonpool::PacketTooLarge;
-use paros_journal_moonpool::storage::NodeRecord;
+use paros_journal_moonpool::storage::{NodeImage, NodeRecord};
 
 use super::agreement::Agreement;
 use crate::event::{
@@ -149,6 +150,19 @@ where
     }
 }
 
+/// Under a leader, a client table with this many truncates does not fit in
+/// the metainfo of a moonpool journal (4,004 bytes): the row of each one
+/// holds a random client id and a random leader uuid, 26 bytes.
+const CROWDED_TABLE: usize = 154;
+
+/// The clients of `state` whose last request was a truncate that applied.
+fn trims(state: &JournalState) -> usize {
+    let outcomes = state.clients.values().map(|row| &row.outcome);
+    outcomes
+        .filter(|outcome| matches!(outcome, Outcome::Trimmed(view) if view.leader.is_some()))
+        .count()
+}
+
 /// The storage of a node, recorded.
 pub struct RecordedStorage<S> {
     /// The storage of the node.
@@ -157,17 +171,19 @@ pub struct RecordedStorage<S> {
     pub recorder: Recorder,
     /// The judge of the store against the fault engine.
     pub agreement: Agreement,
+    /// The node booted with a damaged sealed state and did not write it
+    /// again yet.
+    pub sealed_damaged: bool,
 }
 
-impl<S, I> Storage for RecordedStorage<S>
+impl<S> Storage for RecordedStorage<S>
 where
-    S: Storage<Image = Option<I>, Write = WriteOp>,
-    I: paros_consensus::Storage,
+    S: Storage<Image = Option<NodeImage>, Write = WriteOp>,
 {
-    type Image = Option<I>;
+    type Image = Option<NodeImage>;
     type Write = WriteOp;
 
-    async fn load(&mut self) -> io::Result<Option<I>> {
+    async fn load(&mut self) -> io::Result<Option<NodeImage>> {
         self.agreement.before_open();
         // A storage with no identity mark boots no node: nothing to record.
         let Some(image) = self.agreement.judge(self.inner.load().await)? else {
@@ -204,12 +220,18 @@ where
                     .iter()
                     .map(|slot| NodeRecord::Learned(*slot).id()),
             )
+            .chain(image.sealed_damaged().then(|| NodeRecord::Sealed.id()))
             .collect();
         if lost.is_empty() {
             self.agreement.opened_clean();
         } else {
             self.agreement.opened_damaged(&lost);
         }
+        assert_sometimes!(
+            image.sealed_damaged(),
+            "journal-sim: a node boots with a damaged sealed state"
+        );
+        self.sealed_damaged = image.sealed_damaged();
         // The promise at a boot is the highest of the stored promise and the
         // ballots of the stored votes, the damaged ones too: a vote is a
         // promise of its ballot.
@@ -243,6 +265,15 @@ where
                         .voted(slot.0, ballot(*at), command_fingerprint(value));
                 }
                 WriteOp::Learned { slot, .. } => self.recorder.learned(slot.0),
+                WriteOp::Truncate { sealed: state, .. } | WriteOp::TrimmedTo { state, .. } => {
+                    assert_sometimes!(
+                        state.leader.is_some() && trims(state) >= CROWDED_TABLE,
+                        "journal-sim: a sealed state outgrows the metainfo"
+                    );
+                    if std::mem::take(&mut self.sealed_damaged) {
+                        assert_sometimes!(true, "journal-sim: a damaged sealed state is healed");
+                    }
+                }
                 _ => {}
             }
         }

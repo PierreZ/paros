@@ -42,6 +42,13 @@
 //! while the faults run, and the clients keep writing across it: the chain
 //! must stay unbroken across every change.
 //!
+//! **The crowd.** The journal remembers the last request of every client
+//! that ever sent one, and seals that table with each truncation. On a seed
+//! whose swarm turns the crowd on, 100 to 250 clients each make one call at
+//! the same time, so the table of the journal is larger than a metainfo
+//! block (4,004 bytes) when a later truncation, a trim point or a restart
+//! carries it.
+//!
 //! **Wipes.** From [`Level::Wipe`] on, a seed whose swarm turns wipes on
 //! ([`wipes_on`]) lets moonpool wipe the disk of a process that runs Paxos
 //! nodes, and the journal controller replaces a wiped node with a spare.
@@ -1057,6 +1064,12 @@ const CONTROLLER_RESTART: u8 = 5;
 /// The swarm id of the wipes of a disk.
 const WIPE: u8 = 7;
 
+/// The swarm id of the crowd ([`crowd`]).
+const CROWD: u8 = 8;
+
+/// The first id of the clients of the crowd, above every other client.
+const FIRST_OF_CROWD: u32 = 1_000;
+
 /// Does this seed wipe disks at `level`? From [`Level::Wipe`] on, the swarm
 /// of each seed decides. A system reads it to run its controller, and to
 /// tell moonpool which wipes it survives.
@@ -1824,6 +1837,49 @@ impl Operator<'_> {
     }
 }
 
+/// The crowd ([module docs](self)): at a random moment of the faulty phase,
+/// 100 to 250 clients each truncate the journal at its first position, all
+/// at once. Such a call lets no record go, and the client table gets a row
+/// for each one that runs (about 40 bytes), on a journal with one writer or
+/// many.
+async fn crowd(
+    ctx: &SimContext,
+    registry: &Registry,
+    journal: &dyn JournalClient,
+    calls: &AtomicU64,
+    writers: Writers,
+) {
+    let wait = Duration::from_millis(ctx.random().random_range(1_000..15_000u64));
+    if ctx.time().sleep(wait).await.is_err() {
+        return;
+    }
+    let member = |n: u32| {
+        let id = ClientId(FIRST_OF_CROWD + n);
+        Client::new(id, ctx, registry, journal, calls, writers)
+    };
+    let mut first = member(0);
+    let look = Operation::Read {
+        from: Seq(0),
+        max: 1,
+    };
+    first.send(first.new_call(), &look, false).await;
+    let view = first.view;
+    let size = ctx.random().random_range(100..250u32);
+    futures::future::join_all((1..=size).map(|n| {
+        let mut client = member(n);
+        client.view = view;
+        async move {
+            let op = Operation::Truncate {
+                leader: view.leader.unwrap_or(LeaderUuid(0)),
+                up_to: view.first_seq,
+                seen: view.next_seq,
+            };
+            client.send(client.new_call(), &op, false).await;
+        }
+    }))
+    .await;
+}
+
 #[async_trait]
 impl Workload for JournalWorkload {
     fn name(&self) -> &'static str {
@@ -1877,7 +1933,12 @@ impl Workload for JournalWorkload {
                 operator.run(end).await;
             }
         };
-        let clients = futures::future::join(futures::future::join_all(clients), operator);
+        let crowd = async {
+            if swarm_op_enabled(CROWD) {
+                crowd(ctx, &registry, connection.client.as_ref(), &calls, writers).await;
+            }
+        };
+        let clients = futures::future::join3(futures::future::join_all(clients), operator, crowd);
         moonpool_sim::select! {
             () = connection.driver => Err(SimulationError::IoError(
                 "the network runtime of the client stopped".into(),
