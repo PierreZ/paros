@@ -14,7 +14,7 @@ The crates of a cell have the shape of those of FoundationDB:
 |---|---|---|
 | `paros-control` | the rules of a cell, pure | the rules of data distribution |
 | `paros-protocol` | the calls of a cell and their messages | the interfaces in `fdbclient` |
-| `paros-client` | the client: tenants, create, list, open | `fdbclient` |
+| `paros-client` | the client: tenants, create, list, open, the writer of a journal | `fdbclient` |
 | `parosd` | the machine | `fdbserver` |
 | `parosctl` | the commands and what they print | `fdbcli` |
 
