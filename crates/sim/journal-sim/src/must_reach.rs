@@ -646,6 +646,14 @@ pub const MUST_REACH: &[Must] = &[
         "a node that does not lead passes a new node's announcement on to the leader it knows",
     ),
     mark(
+        "paros-journal: a task that hears no node asks the matchmakers",
+        "a client or a batcher that hears no node asks the matchmakers where the members are",
+    ),
+    mark(
+        "paros-journal: a matchmaker tells a task where a member is",
+        "a client or a batcher learns a member that joined later from a matchmaker",
+    ),
+    mark(
         "journal-sim: the operator names no lost matchmaker",
         "the operator gives up a handover whose target names a lost matchmaker",
     ),

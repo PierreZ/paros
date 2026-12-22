@@ -96,6 +96,9 @@ A **sequential** read asks a replica for at least the highest index its client s
   (`ReadRefused`, with its basis). The reader learns the basis and reads again. This is how a
   reader catches up, not a safety rule: a read on an old basis is safe
   ([`specs/tla/read-replica/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/read-replica/), `client_stale` passes with the reader on any won basis).
+- **The members of an old basis may be gone for good.** Then no acceptor answers, so nothing says
+  that a newer configuration is in force. A round that expires asks the replica for its basis
+  again; the reader keeps its old basis until the replica names a newer one.
 - **A rebooted acceptor** answers a `PreRead` at once, before it has heard what configuration is
   in force, as every acceptor does in [SRSM §3.4]. Its answer carries its durable promise as the
   fence, so a round on a basis below a campaign that it promised before the crash ends
