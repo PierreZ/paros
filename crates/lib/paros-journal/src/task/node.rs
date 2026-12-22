@@ -443,7 +443,7 @@ where
                 {
                     probe!(
                         reachable,
-                        "paros-journal: a node that remembers as many calls as it keeps refuses one"
+                        "paros-journal: a node at its call bound refuses a call"
                     );
                     self.answer(&reply_to, id, ClientAnswer::Busy).await;
                     return Ok(Flow::Go);
@@ -1245,7 +1245,7 @@ where
         if full || (new_reader && self.readers.len() >= held) {
             probe!(
                 reachable,
-                "paros-journal: a node that holds as many reads as it keeps refuses one"
+                "paros-journal: a node at its read bound refuses a read"
             );
             for page in pages {
                 self.answer(&reply_to, page.ctx, ClientAnswer::Busy).await;

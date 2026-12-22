@@ -1625,3 +1625,62 @@ fn a_replica_gathers_every_page_of_a_trim_point() {
         "the jump holds the whole table"
     );
 }
+
+/// A replica ignores, and counts, a trim-point page longer than
+/// `TABLE_PAGE` and a page that does not follow what it holds; it takes a
+/// page of exactly `TABLE_PAGE` rows.
+#[test]
+fn a_replica_ignores_a_trim_point_page_it_cannot_take() {
+    use crate::contract::limits::TABLE_PAGE;
+    use crate::journal::state::{Executed, Outcome};
+    use crate::journal::{ClientId, RequestId};
+    let rows = |from: u64, to: u64| {
+        let mut state = JournalState::default();
+        for client in from..=to {
+            state.clients.insert(
+                ClientId(client),
+                Executed {
+                    id: RequestId(client),
+                    outcome: Outcome::Accepted {
+                        seq: Seq(client),
+                        count: 1,
+                    },
+                },
+            );
+        }
+        state
+    };
+    let trim = |state: JournalState, start: Option<u64>, next: Option<u64>| Message::TrimmedTo {
+        from: NodeId(0),
+        point: Slot(4),
+        state,
+        start: start.map(ClientId),
+        next: next.map(ClientId),
+    };
+    let ceiling = TABLE_PAGE as u64;
+    let mut replica = plain_replica(Limits::DEFAULT);
+    replica.step(trim(rows(1, 1), None, Some(2)));
+    let _ = sent(&mut replica);
+    replica.step(trim(rows(1, 1), None, Some(2)));
+    let _ = sent(&mut replica);
+    let before = replica.counters().ignored;
+    replica.step(trim(rows(5, 5), Some(5), None));
+    assert_eq!(
+        replica.counters().ignored,
+        before + 1,
+        "a page that does not follow"
+    );
+    replica.step(trim(rows(2, ceiling + 2), Some(2), None));
+    assert_eq!(
+        replica.counters().ignored,
+        before + 2,
+        "a page past the ceiling"
+    );
+    assert_eq!(replica.first_slot(), Slot(0), "no jump");
+    replica.step(trim(rows(2, ceiling + 1), Some(2), None));
+    assert_eq!(
+        replica.first_slot(),
+        Slot(4),
+        "a page of exactly the ceiling jumps"
+    );
+}

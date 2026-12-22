@@ -342,11 +342,11 @@ pub const MUST_REACH: &[Must] = &[
         "a leader steps down on the order of rule 2 (#1711)",
     ),
     mark(
-        "paros-journal: a node that remembers as many calls as it keeps refuses one",
+        "paros-journal: a node at its call bound refuses a call",
         "a node that remembers `held_calls` calls answers a new one busy (L27)",
     ),
     mark(
-        "paros-journal: a node that holds as many reads as it keeps refuses one",
+        "paros-journal: a node at its read bound refuses a read",
         "a node that holds `held_calls` reads or readers answers a new read busy (L27)",
     ),
     // Each step of a matchmaker handover (MMP §5).

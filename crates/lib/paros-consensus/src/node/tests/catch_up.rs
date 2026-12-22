@@ -540,12 +540,27 @@ fn a_trim_point_page_past_the_ceiling_is_ignored() {
     n.step(Message::TrimmedTo {
         from: NodeId(0),
         point: Slot(6),
-        state,
+        state: state.clone(),
         start: None,
         next: None,
     });
     assert_eq!(n.hard_state().chosen_index, None, "no jump");
     assert!(drain(&mut n).is_empty(), "nothing answers it");
+
+    // A page of exactly the ceiling is taken.
+    state.clients.pop_last();
+    n.step(Message::TrimmedTo {
+        from: NodeId(0),
+        point: Slot(6),
+        state,
+        start: None,
+        next: None,
+    });
+    assert_eq!(
+        n.hard_state().chosen_index,
+        Some(Slot(5)),
+        "a full page jumps"
+    );
 }
 
 #[test]

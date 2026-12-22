@@ -216,4 +216,9 @@ fn a_page_outside_its_range_is_ignored() {
         Page::Ignore,
         "a cursor that does not move"
     );
+    assert_eq!(
+        pull.take_page(Slot(9), table(2), None, Some(ClientId(2))),
+        Page::Ignore,
+        "a row at next belongs to the next page"
+    );
 }
