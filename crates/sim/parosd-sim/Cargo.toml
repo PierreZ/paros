@@ -1,6 +1,6 @@
 [package]
 name = "parosd-sim"
-description = "The simulation of a parosd cell under moonpool-sim: five machines, cell init, restarts and lost disks, with judges of the format rule"
+description = "The simulation of a parosd cell under moonpool-sim: five machines, cell init, created journals, restarts and lost disks, with judges"
 version.workspace = true
 publish = false
 edition.workspace = true
@@ -21,6 +21,8 @@ paros-consensus.workspace = true
 paros-control = { path = "../../lib/paros-control" }
 paros-journal = { path = "../../lib/paros-journal" }
 paros-journal-moonpool = { path = "../../lib/paros-journal-moonpool" }
+paros-protocol = { path = "../../lib/paros-protocol" }
+paros-replicated-state-machine = { path = "../../lib/paros-replicated-state-machine" }
 parosd = { path = "../../bin/parosd" }
 async-trait = "0.1"
 futures = "0.3"

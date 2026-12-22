@@ -45,6 +45,11 @@ impl Ledger {
         record
     }
 
+    /// The program sends `record` now, which no other write holds.
+    pub fn sends(&self, record: &[u8]) {
+        self.lock().sent.insert(record.to_vec());
+    }
+
     /// The journal took `record` at `at`.
     ///
     /// # Errors

@@ -15,7 +15,7 @@
 //!    the store is empty or damaged, the disk lost it: a node runs as a
 //!    lost node, which votes no more.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::net::SocketAddr;
 
@@ -253,6 +253,25 @@ impl Manifest {
     #[must_use]
     pub fn plan(&self) -> Option<&Plan> {
         self.plan.as_ref()
+    }
+
+    /// The journals that have every one of their tasks of this machine
+    /// formatted.
+    #[must_use]
+    pub fn whole_journals(&self) -> BTreeSet<JournalId> {
+        let whole = |journal: &&Description| {
+            let booking = journal.booking();
+            let mut here = booking.tasks().filter(|(_, on)| *on == self.machine);
+            here.all(|(role, _)| {
+                self.tasks.contains_key(&Task {
+                    tenant: booking.tenant,
+                    journal: booking.journal,
+                    role,
+                })
+            })
+        };
+        let journals = self.tasks.values().filter(whole);
+        journals.map(|one| one.booking().journal).collect()
     }
 
     /// The tasks whose stores are formatted, each with its journal.

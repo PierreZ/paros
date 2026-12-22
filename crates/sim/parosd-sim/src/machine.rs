@@ -34,7 +34,7 @@ pub struct Machine {
 }
 
 /// The settings of the machine of `ctx`.
-fn settings(ctx: &SimContext) -> Settings {
+fn settings(ctx: &SimContext, planted: Option<Break>) -> Settings {
     let me = ctx.my_ip();
     let machines = ctx.topology().ips_in_group(GROUP);
     let others = machines.iter().filter(|ip| ip.as_str() != me);
@@ -43,6 +43,10 @@ fn settings(ctx: &SimContext) -> Settings {
         limits: LIMITS,
         store: store(),
         scrub: Duration::from_secs(2),
+        follow: match planted {
+            Some(Break::StopsReading) => Duration::from_hours(24),
+            _ => Settings::new(socket(me), DIR, Vec::new()).follow,
+        },
         ..Settings::new(socket(me), DIR, others)
     }
 }
@@ -60,7 +64,14 @@ impl Process for Machine {
                 planted.before_start(ctx, &record).await?;
             }
             let watch = Watched::new(ctx, &record);
-            Err::<(), _>(parosd::run(ctx.providers().clone(), &settings(ctx), &watch).await)
+            Err::<(), _>(
+                parosd::run(
+                    ctx.providers().clone(),
+                    &settings(ctx, self.planted),
+                    &watch,
+                )
+                .await,
+            )
         };
         let ended = moonpool_sim::select! {
             () = ctx.shutdown().cancelled() => return Ok(()),
