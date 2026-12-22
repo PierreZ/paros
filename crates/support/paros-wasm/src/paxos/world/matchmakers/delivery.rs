@@ -316,7 +316,7 @@ impl World {
                 match vote {
                     Some((at, members)) => format!(
                         "the vote it already holds: {} at {}",
-                        show_set(members),
+                        show_set(members.members()),
                         show_ballot(*at)
                     ),
                     None => "no vote at all".to_string(),

@@ -163,7 +163,13 @@ async fn machine(
             MoonpoolClock(TokioTimeProvider::new()),
             MoonpoolRandom(TokioRandomProvider::new()),
         ),
-        run_matchmaker(&config, matchmaker, matchmaker_disk, matchmaker_network),
+        run_matchmaker(
+            &config,
+            matchmaker,
+            matchmaker_disk,
+            matchmaker_network,
+            MoonpoolClock(TokioTimeProvider::new()),
+        ),
     ));
     match future::select(tasks, std::pin::pin!(driver.run())).await {
         Either::Left(((node, matchmaker), _)) => {

@@ -20,7 +20,7 @@ use crate::config::{Address, AddressBook, JournalConfig, Replication, Role};
 use crate::ports::{Clock, Network, Random, Storage};
 use crate::race::{First, first};
 use crate::shard;
-use crate::task::{TaskError, next_beat_after, send_reply};
+use crate::task::{TaskError, announce_to, next_beat_after, send_reply};
 
 use crate::wire::{
     ChangeRefusal, ClientAnswer, ClientCall, Feedback, Members, Packet, PageAsk, RetireWait,
@@ -144,26 +144,6 @@ struct Node<'a, S, N> {
     /// node followed then ([`Node::admit`]). A node that the journal took
     /// into a configuration leaves it ([`Node::learn_addresses`]).
     relayed_to: BTreeMap<NodeId, (Address, Ballot)>,
-}
-
-/// The tasks, of `targets` (controllers or nodes), that a node announces
-/// itself to at tick `now`: each that did not ask it for feedback, and
-/// that it did not announce itself to, for `every` ticks (`asked`).
-fn announce_to<'a>(
-    targets: impl IntoIterator<Item = &'a Address>,
-    asked: &BTreeMap<Address, u64>,
-    now: u64,
-    every: u64,
-) -> Vec<Address> {
-    targets
-        .into_iter()
-        .filter(|address| {
-            asked
-                .get(*address)
-                .is_none_or(|asked| now.saturating_sub(*asked) >= every)
-        })
-        .cloned()
-        .collect()
 }
 
 /// What the loop does after an input.
@@ -1247,6 +1227,12 @@ where
     /// and the loop gives it back only after the persist.
     async fn drain(&mut self) -> Result<(), TaskError> {
         loop {
+            // The set that the core believes in force names where its
+            // members are: a matchmaker that joined under a new id is in
+            // no `JournalConfig` (#1869 (pool refills)).
+            if let Some(set) = self.core.matchmaker_set() {
+                self.book.learn_matchmakers(set);
+            }
             let pool = self.core.pool().to_vec();
             let ready = self.core.ready();
             if ready.is_empty() {
@@ -1303,7 +1289,7 @@ where
             }
             let me = self.book.get(self.id).cloned();
             for (to, request) in to_matchmakers {
-                if let (Some(address), Some(me)) = (self.config.matchmakers.get(&to), &me) {
+                if let (Some(address), Some(me)) = (self.book.matchmaker(to), &me) {
                     let packet = Packet::ToMatchmaker {
                         request,
                         reply_to: me.clone(),

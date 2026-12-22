@@ -1,6 +1,8 @@
 use paros_consensus::NodeId;
 use paros_consensus::journal::JournalId;
-use paros_consensus::membership::{AcceptorConfig, Endpoint, MatchmakerId, QuorumSystem};
+use paros_consensus::membership::{
+    AcceptorConfig, Endpoint, MatchmakerGeneration, MatchmakerId, MatchmakerSet, QuorumSystem,
+};
 
 use super::{AddressBook, address_of, endpoint_of};
 use crate::config::{Address, JournalConfig};
@@ -81,4 +83,36 @@ fn an_endpoint_that_is_not_text_names_no_address() {
         address_of(&Endpoint::from("a:1")),
         Some(Address::from("a:1"))
     );
+}
+
+/// A book starts with the matchmakers of the journal, learns a new
+/// matchmaker from a set that carries its endpoint, and keeps the first
+/// address it knows of a matchmaker.
+#[test]
+fn a_book_learns_a_new_matchmaker_from_a_set() {
+    let mut book = AddressBook::new(&journal());
+    assert_eq!(
+        book.matchmaker(MatchmakerId(1)),
+        Some(&Address::from("mm-1"))
+    );
+    assert_eq!(book.matchmaker(MatchmakerId(7)), None);
+
+    let members = [1, 2, 7].map(MatchmakerId).to_vec();
+    let named = MatchmakerSet::new(MatchmakerGeneration(1), members).with_endpoints(
+        [(1, "elsewhere"), (2, "mm-2"), (7, "mm-7")]
+            .map(|(m, a)| (MatchmakerId(m), Endpoint::from(a)))
+            .into(),
+    );
+    assert_eq!(book.learn_matchmakers(&named), vec![MatchmakerId(7)]);
+    assert_eq!(
+        book.matchmaker(MatchmakerId(7)),
+        Some(&Address::from("mm-7"))
+    );
+    assert_eq!(
+        book.matchmaker(MatchmakerId(1)),
+        Some(&Address::from("mm-1"))
+    );
+    // A set with no endpoints teaches nothing.
+    let bare = MatchmakerSet::new(MatchmakerGeneration(2), vec![MatchmakerId(8)]);
+    assert_eq!(book.learn_matchmakers(&bare), Vec::<MatchmakerId>::new());
 }

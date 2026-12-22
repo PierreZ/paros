@@ -48,6 +48,13 @@ And the matchmakers of `g` must not keep registering after the successor took th
    `DecreeAccept`), at a ballot `(round, run id)`: the run id is new at each run of the
    reconfigurer, and the round is above the stop quorum's maximum decree promise. If a competing proposal was already voted, P2c makes it
    propose that one.
+   The value of the decree is the whole successor set, `MatchmakerSet` of generation `g + 1`:
+   its members and, when the owner named them, the **endpoint** of each member
+   (`MatchmakerReconfigurer::start_naming`). A member stores the endpoints with the set it
+   activates or freezes, so a task that learns a set learns where its members are: a node
+   reaches a matchmaker through the endpoints of the set it believes in force, the first step
+   toward a matchmaker that joins under a new id (#1869 (pool refills)). The core never decides
+   on an endpoint.
 4. **Publish.** It sends `Chosen { g, successor }` to `M_g ∪ successor`, until a quorum of `M_g`
    learned it and every member of the successor serves it. A successor member activates its pending bootstrap; an old member records the link
    and stays frozen.
@@ -91,6 +98,9 @@ sequenceDiagram
   and the reconstruction of a frozen majority of the set before is its bootstrap, since any frozen
   majority gives a valid one (#1841 (a later owner cannot bootstrap a chosen set again),
   [`specs/tla/handover-rebuild/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/handover-rebuild/), control `norebuild`).
+  When a member already serves the chosen set and too few frozen members of the set before are
+  left, that stop can never close: the owner then tells the chosen set to its other members, and
+  each one that holds the bootstrap serves it (`Controller::tell_served_set`).
 - **A straggler.** A member that never heard `Chosen` is told again by the owner: the journal
   controller sees it in the feedback of the matchmakers (item M3 of `paros-controller`), and a
   node that believes an older set is told the same way. A node relays nothing.

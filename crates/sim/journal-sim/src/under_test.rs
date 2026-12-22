@@ -602,7 +602,8 @@ async fn serve_matchmaker(
     let network = RecordedNetwork::new(network, recorder.clone(), Arc::new(|| {}));
     // A large future: it lives on the heap.
     let id = matchmaker_id(task.id);
-    let matchmaker = Box::pin(run_matchmaker(config, id, storage, network));
+    let clock = MoonpoolClock(ctx.time().clone());
+    let matchmaker = Box::pin(run_matchmaker(config, id, storage, network, clock));
     Ok(beside(driver, matchmaker).await)
 }
 
