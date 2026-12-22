@@ -197,6 +197,12 @@ struct Controller<'a, N> {
     handover: MatchmakerReconfigurer,
     /// The beats before the next re-send of the handover.
     resend_in: u64,
+    /// The rounds of the decree that this controller lost to another one
+    /// since the matchmakers reported a newer set
+    /// ([`handover::wait_after_lost_rounds`]).
+    lost_rounds: u32,
+    /// A round was lost since the last beat: the next beat draws the wait.
+    lost_round: bool,
     /// The chosen set that this controller met as the successor of the
     /// set it stopped, while a member of it does not serve it: the
     /// controller tells its members again on each re-send of the beat
@@ -291,6 +297,8 @@ impl<'a, N: Network> Controller<'a, N> {
             called: BTreeSet::new(),
             handover: MatchmakerReconfigurer::new(id, random.between(1, u64::MAX)),
             resend_in: 0,
+            lost_rounds: 0,
+            lost_round: false,
             superseded: None,
             told: BTreeSet::new(),
             answering: None,
