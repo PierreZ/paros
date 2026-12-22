@@ -85,7 +85,7 @@ use super::{
     ReconfigureOutcome, ReconfigurePurpose, ReconfigureReply, ReconfigureRequest,
 };
 use crate::decree::{AcceptFold, DecreePromise};
-use crate::membership::{AcceptorConfig, QuorumSystem};
+use crate::membership::{AcceptorConfig, Endpoint, QuorumSystem};
 use crate::types::{Ballot, NodeId};
 
 /// Why [`MatchmakerReconfigurer::start`] refused a request.
@@ -95,6 +95,8 @@ pub enum StartRefusal {
     Busy,
     /// The target names no matchmaker.
     Empty,
+    /// The endpoints of the target are not one for each member.
+    Endpoints,
 }
 
 /// Where the reconfigurer stands.
@@ -106,10 +108,11 @@ pub enum ReconfigurerPhase {
     Stopping {
         /// The generation being replaced.
         old: MatchmakerSet,
-        /// The proposed successor membership: the owner's own target,
-        /// which no `Stop` names, or the successor that the decree chose,
-        /// once a frozen member names it.
-        target: Vec<MatchmakerId>,
+        /// The proposed successor set, one generation above `old`, with
+        /// the endpoint of each member when the owner named them: the
+        /// owner's own target, which no `Stop` names, or the successor
+        /// that the decree chose, once a frozen member names it.
+        target: MatchmakerSet,
         /// The frozen registries collected so far, one per member.
         acks: BTreeMap<MatchmakerId, JournalRegistry>,
         /// The members that refused the stop because they serve the chosen
@@ -458,8 +461,8 @@ impl MatchmakerReconfigurer {
                     "a counted freeze report holds nothing below its watermark"
                 );
                 assert!(
-                    !target.is_empty(),
-                    "a reconfiguration targets a non-empty set"
+                    target.generation == old.generation.next(),
+                    "a reconfiguration targets the next generation"
                 );
                 assert!(
                     !old.has_quorum(&acks.keys().copied().collect()),
@@ -629,17 +632,44 @@ impl MatchmakerReconfigurer {
         current: &MatchmakerSet,
         target: Vec<MatchmakerId>,
     ) -> Result<(), StartRefusal> {
+        self.start_naming(current, target, BTreeMap::new())
+    }
+
+    /// [`MatchmakerReconfigurer::start`] toward a target that names the
+    /// endpoint of each member (#1869 (pool refills)): the decree chooses
+    /// the set with its endpoints, so every task that learns the successor
+    /// learns where its members are. An empty map names no endpoint.
+    ///
+    /// # Errors
+    ///
+    /// The refusals of [`MatchmakerReconfigurer::start`], and
+    /// [`StartRefusal::Endpoints`] if `endpoints` is not empty and does not
+    /// name exactly the members of `target`.
+    ///
+    /// # Panics
+    ///
+    /// If an assertion on its own invariants, preconditions or postconditions
+    /// fails: a programmer error, never an operating condition.
+    pub fn start_naming(
+        &mut self,
+        current: &MatchmakerSet,
+        target: Vec<MatchmakerId>,
+        endpoints: BTreeMap<MatchmakerId, Endpoint>,
+    ) -> Result<(), StartRefusal> {
         if self.is_busy() {
             return Err(StartRefusal::Busy);
         }
-        if target.is_empty() {
+        let Ok(target) = MatchmakerSet::try_new(current.generation.next(), target) else {
             return Err(StartRefusal::Empty);
-        }
+        };
         // Normalized through the one constructor, like every set.
-        let target = MatchmakerSet::new(current.generation.next(), target)
-            .members()
-            .to_vec();
-        assert!(!target.is_empty(), "a normalized target names a matchmaker");
+        let Ok(target) = target.try_with_endpoints(endpoints) else {
+            return Err(StartRefusal::Endpoints);
+        };
+        assert!(
+            target.generation == current.generation.next(),
+            "a target is the next generation"
+        );
         self.phase = ReconfigurerPhase::Stopping {
             old: current.clone(),
             target,
@@ -801,9 +831,12 @@ impl MatchmakerReconfigurer {
                 }
             }
         }
-        assert!(!target.is_empty(), "a reconstruction proposes a member");
+        assert!(
+            target.generation == old.generation.next(),
+            "a reconstruction proposes the next generation"
+        );
         let bootstrap = PendingBootstrap {
-            set: MatchmakerSet::new(old.generation.next(), target.clone()),
+            set: target.clone(),
             registry,
         };
         assert!(
@@ -872,7 +905,7 @@ impl MatchmakerReconfigurer {
                             step: 0,
                         },
                         old,
-                        bootstrap.set.members().to_vec(),
+                        bootstrap.set.clone(),
                     );
                 }
                 let ballot = decree.ballot();
@@ -891,7 +924,7 @@ impl MatchmakerReconfigurer {
                                 purpose: ReconfigurePurpose::DecreeAccept {
                                     generation,
                                     ballot,
-                                    members: members.clone(),
+                                    successor: members.clone(),
                                 },
                             },
                         },
@@ -1144,19 +1177,19 @@ impl MatchmakerReconfigurer {
                 ..
             } => {
                 let mut moved = false;
-                if target.as_slice() != chosen.members() {
+                if *target != chosen {
                     probe!(
                         reachable,
                         "reconfigurer: a run finishes the successor that a refusal names"
                     );
-                    *target = chosen.members().to_vec();
+                    *target = chosen.clone();
                     moved = true;
                 }
                 if serves && old.contains(from) && !acks.contains_key(&from) {
                     moved |= activated.insert(from);
                 }
                 assert!(
-                    target.as_slice() == chosen.members(),
+                    *target == chosen,
                     "a run that learns the chosen successor proposes it"
                 );
                 // A quorum of the chosen set serves it: nothing is left to
@@ -1192,7 +1225,7 @@ impl MatchmakerReconfigurer {
             self.phase,
             ReconfigurerPhase::Bootstrapping { .. } | ReconfigurerPhase::Deciding { .. }
         ) {
-            let step = self.publish(chosen.members().to_vec());
+            let step = self.publish(chosen.clone());
             if serves && chosen.contains(from) {
                 let held = ReconfigureOutcome::Bootstrapped { set: chosen };
                 let _ = self.fold_late_bootstrap(from, &held);
@@ -1243,16 +1276,16 @@ impl MatchmakerReconfigurer {
             // run chooses the same set. A member that already serves the
             // successor answers a later generation, which supersedes the
             // run.
-            if target.as_slice() != successor.members() {
+            if *target != successor {
                 probe!(
                     reachable,
                     "reconfigurer: a run finishes the successor that the decree chose"
                 );
-                *target = successor.members().to_vec();
+                *target = successor.clone();
                 retargeted = true;
             }
             assert!(
-                target.as_slice() == successor.members(),
+                *target == successor,
                 "a run that learns the chosen successor proposes it"
             );
         }
@@ -1360,7 +1393,7 @@ impl MatchmakerReconfigurer {
         let decree = Box::new(successor_decree(
             ballot,
             old,
-            bootstrap.set.members().to_vec(),
+            bootstrap.set.clone(),
         ));
         self.phase = ReconfigurerPhase::Deciding {
             old: old.clone(),
@@ -1374,7 +1407,7 @@ impl MatchmakerReconfigurer {
 
     /// The successor decree is chosen: the run publishes it and sends the
     /// bootstrap on to every member that does not hold it.
-    fn publish(&mut self, members: Vec<MatchmakerId>) -> ReconfigurerStep {
+    fn publish(&mut self, successor: MatchmakerSet) -> ReconfigurerStep {
         let (ReconfigurerPhase::Deciding {
             old,
             bootstrap,
@@ -1390,7 +1423,6 @@ impl MatchmakerReconfigurer {
         else {
             unreachable!("publish runs in the Bootstrapping or Deciding phase");
         };
-        let successor = MatchmakerSet::new(old.generation.next(), members);
         assert!(
             successor.generation == old.generation.next(),
             "a chosen successor is the next generation"
@@ -1462,7 +1494,7 @@ impl MatchmakerReconfigurer {
                 self.resend();
                 ReconfigurerStep::Proposing {
                     ballot,
-                    members,
+                    members: members.members().to_vec(),
                     adopted,
                 }
             }
@@ -1644,8 +1676,12 @@ impl MatchmakerReconfigurer {
 fn successor_decree(
     ballot: Ballot,
     old: &MatchmakerSet,
-    proposal: Vec<MatchmakerId>,
+    proposal: MatchmakerSet,
 ) -> SuccessorDecree {
+    assert!(
+        proposal.generation == old.generation.next(),
+        "a decree proposes the set of the next generation"
+    );
     let acceptors = AcceptorConfig::new(old.members().to_vec(), QuorumSystem::Majority);
     let decree = SuccessorDecree::new(ballot, acceptors, proposal);
     assert!(

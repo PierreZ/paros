@@ -48,6 +48,12 @@ And the matchmakers of `g` must not keep registering after the successor took th
    `DecreeAccept`), at a ballot `(round, run id)`: the run id is new at each run of the
    reconfigurer, and the round is above the stop quorum's maximum decree promise. If a competing proposal was already voted, P2c makes it
    propose that one.
+   The value of the decree is the whole successor set, `MatchmakerSet` of generation `g + 1`:
+   its members and, when the owner named them, the **endpoint** of each member
+   (`MatchmakerReconfigurer::start_naming`). A member stores the endpoints with the set it
+   activates or freezes, so a task that learns a set learns where its members are, and a
+   matchmaker that joins under a new id needs no fixed pool (#1869 (pool refills)). The core never
+   decides on an endpoint.
 4. **Publish.** It sends `Chosen { g, successor }` to `M_g ∪ successor`, until a quorum of `M_g`
    learned it and every member of the successor serves it. A successor member activates its pending bootstrap; an old member records the link
    and stays frozen.

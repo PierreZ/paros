@@ -23,6 +23,11 @@ fn generation(members: &[u64]) -> MatchmakerSet {
     MatchmakerSet::new(MatchmakerGeneration(0), ids(members))
 }
 
+/// A value of the decree of generation 0: a set of generation 1.
+fn value(members: &[u64]) -> MatchmakerSet {
+    MatchmakerSet::new(MatchmakerGeneration(1), ids(members))
+}
+
 /// The handover's acceptors: the set being replaced, under a majority.
 fn majority(old: &MatchmakerSet) -> AcceptorConfig<MatchmakerId> {
     AcceptorConfig::new(old.members().to_vec(), QuorumSystem::Majority)
@@ -30,7 +35,7 @@ fn majority(old: &MatchmakerSet) -> AcceptorConfig<MatchmakerId> {
 
 /// A matchmaker's acceptor half: the shared role over the decree's one
 /// slot, as `Matchmaker::decree_acceptor` builds it.
-struct Voter(Acceptor<Vec<MatchmakerId>>);
+struct Voter(Acceptor<MatchmakerSet>);
 
 impl Voter {
     fn new() -> Self {
@@ -42,16 +47,16 @@ impl Voter {
         ))
     }
 
-    fn prepare(&mut self, b: Ballot) -> Result<Option<(Ballot, Vec<MatchmakerId>)>, Ballot> {
-        let mut writes: Vec<AcceptorWrite<Vec<MatchmakerId>>> = Vec::new();
+    fn prepare(&mut self, b: Ballot) -> Result<Option<(Ballot, MatchmakerSet)>, Ballot> {
+        let mut writes: Vec<AcceptorWrite<MatchmakerSet>> = Vec::new();
         match self.0.prepare(b, Slot(0), &mut writes) {
             PrepareOutcome::Promised { .. } => Ok(self.0.record(Slot(0)).cloned()),
             PrepareOutcome::Refused | PrepareOutcome::BelowFloor => Err(self.0.promised()),
         }
     }
 
-    fn accept(&mut self, b: Ballot, value: Vec<MatchmakerId>) -> Result<(), Ballot> {
-        let mut writes: Vec<AcceptorWrite<Vec<MatchmakerId>>> = Vec::new();
+    fn accept(&mut self, b: Ballot, value: MatchmakerSet) -> Result<(), Ballot> {
+        let mut writes: Vec<AcceptorWrite<MatchmakerSet>> = Vec::new();
         match self.0.admit(b, Slot(0)) {
             AcceptOutcome::Admitted => {
                 self.0.set_promise(b, &mut writes);
@@ -70,7 +75,7 @@ impl Voter {
 #[test]
 fn a_lone_proposal_is_chosen_by_a_quorum() {
     let old = generation(&[0, 1, 2]);
-    let mut d = Decree::new(ballot(1, 0), majority(&old), ids(&[3, 4, 5]));
+    let mut d = Decree::new(ballot(1, 0), majority(&old), value(&[3, 4, 5]));
     assert_eq!(
         d.on_promise(MatchmakerId(0), None),
         DecreePromise::Counted { remaining: 1 }
@@ -87,7 +92,7 @@ fn a_lone_proposal_is_chosen_by_a_quorum() {
     );
     assert_eq!(
         d.on_promise(MatchmakerId(1), None),
-        DecreePromise::Quorum(ids(&[3, 4, 5]))
+        DecreePromise::Quorum(value(&[3, 4, 5]))
     );
     assert!(!d.adopted_prior_vote());
     assert_eq!(
@@ -106,7 +111,7 @@ fn a_lone_proposal_is_chosen_by_a_quorum() {
     );
     assert_eq!(
         d.on_accepted(MatchmakerId(2)),
-        AcceptFold::Chosen(ids(&[3, 4, 5]))
+        AcceptFold::Chosen(value(&[3, 4, 5]))
     );
 }
 
@@ -120,9 +125,9 @@ fn a_later_proposal_adopts_the_highest_prior_vote() {
     for v in &mut voters {
         assert_eq!(v.prepare(ballot(1, 1)), Ok(None));
     }
-    assert_eq!(voters[0].accept(ballot(1, 1), ids(&[9])), Ok(()));
+    assert_eq!(voters[0].accept(ballot(1, 1), value(&[9])), Ok(()));
     // R2 at ballot 2 prepares 0 and 1.
-    let mut d = Decree::new(ballot(2, 2), majority(&old), ids(&[8]));
+    let mut d = Decree::new(ballot(2, 2), majority(&old), value(&[8]));
     let v0 = voters[0].prepare(ballot(2, 2)).expect("promise");
     let v1 = voters[1].prepare(ballot(2, 2)).expect("promise");
     assert_eq!(
@@ -131,12 +136,12 @@ fn a_later_proposal_adopts_the_highest_prior_vote() {
     );
     assert_eq!(
         d.on_promise(MatchmakerId(0), v0),
-        DecreePromise::Quorum(ids(&[9])),
+        DecreePromise::Quorum(value(&[9])),
         "the prior vote wins"
     );
     assert!(d.adopted_prior_vote());
     // R1's lower ballot is refused everywhere R2 reached.
-    assert_eq!(voters[1].accept(ballot(1, 1), ids(&[9])), Err(ballot(2, 2)));
+    assert_eq!(voters[1].accept(ballot(1, 1), value(&[9])), Err(ballot(2, 2)));
 }
 
 #[test]
@@ -146,7 +151,7 @@ fn a_nack_preempts_and_names_the_promise_to_beat() {
     assert_eq!(v.prepare(ballot(3, 2)), Err(ballot(5, 1)));
     assert_eq!(v.prepare(ballot(5, 1)), Ok(None), "re-asking is idempotent");
     let old = generation(&[0]);
-    let mut d = Decree::new(ballot(3, 2), majority(&old), ids(&[1]));
+    let mut d = Decree::new(ballot(3, 2), majority(&old), value(&[1]));
     d.on_nack(ballot(5, 1));
     assert_eq!(d.preempted(), Some(ballot(5, 1)));
     assert_eq!(
@@ -170,12 +175,12 @@ fn a_nack_preempts_and_names_the_promise_to_beat() {
 #[should_panic(expected = "two Phase-1 reports of one (slot, ballot) agree on the command")]
 fn two_votes_at_one_ballot_are_a_programmer_error() {
     let old = generation(&[0, 1, 2]);
-    let mut d = Decree::new(ballot(2, 0), majority(&old), ids(&[8]));
+    let mut d = Decree::new(ballot(2, 0), majority(&old), value(&[8]));
     assert_eq!(
-        d.on_promise(MatchmakerId(0), Some((ballot(1, 0), ids(&[1])))),
+        d.on_promise(MatchmakerId(0), Some((ballot(1, 0), value(&[1])))),
         DecreePromise::Counted { remaining: 1 }
     );
-    let _ = d.on_promise(MatchmakerId(1), Some((ballot(1, 0), ids(&[2]))));
+    let _ = d.on_promise(MatchmakerId(1), Some((ballot(1, 0), value(&[2]))));
 }
 
 /// The rule for acceptors that can lose their disk (#246): under [`Phase1Rule::EveryAcceptor`] a
@@ -187,7 +192,7 @@ fn every_acceptor_waits_for_the_last_promise_and_adopts_its_vote() {
     let mut d = Decree::with_rule(
         ballot(5, 0),
         majority(&old),
-        ids(&[3, 4, 5]),
+        value(&[3, 4, 5]),
         Phase1Rule::EveryAcceptor,
     );
     assert_eq!(d.rule(), Phase1Rule::EveryAcceptor);
@@ -201,7 +206,7 @@ fn every_acceptor_waits_for_the_last_promise_and_adopts_its_vote() {
         "a majority alone does not end Phase 1"
     );
     assert!(d.value().is_none(), "no value before every promise");
-    let voted = ids(&[7, 8, 9]);
+    let voted = value(&[7, 8, 9]);
     assert_eq!(
         d.on_promise(MatchmakerId(2), Some((ballot(3, 2), voted.clone()))),
         DecreePromise::Quorum(voted.clone())

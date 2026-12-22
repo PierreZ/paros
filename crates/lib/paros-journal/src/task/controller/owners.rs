@@ -946,7 +946,7 @@ fn a_stale_promise_with_a_vote_does_not_refuse_the_call() {
                     node: NodeId(9),
                     step: 0,
                 },
-                vec![MatchmakerId(5)],
+                MatchmakerSet::new(MatchmakerGeneration(1), vec![MatchmakerId(5)]),
             )),
         },
     };

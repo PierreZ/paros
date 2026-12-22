@@ -1,9 +1,10 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[cfg(doc)]
 use super::AcceptorConfig;
 use super::quorum_system::{counted, majority_of};
-use super::{MatchmakerId, QuorumSystem, ShapeError};
+use super::{Endpoint, MatchmakerId, QuorumSystem, ShapeError};
+use crate::types::{FNV_OFFSET, Fingerprint, Weigh, fnv1a};
 
 /// A matchmaker-set **generation** (#125): which matchmaker set is
 /// authoritative. Distinct from a Paxos ballot (consensus leadership, and the
@@ -43,7 +44,7 @@ impl MatchmakerGeneration {
 /// only `new` may construct — and a deployment with no matchmakers holds no
 /// `MatchmakerSet` at all (`ColocatedNode::matchmaker_set` is `None` there)
 /// rather than an empty one.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(try_from = "SerdeMatchmakerSet"))]
 pub struct MatchmakerSet {
@@ -51,6 +52,30 @@ pub struct MatchmakerSet {
     pub generation: MatchmakerGeneration,
     /// The members, sorted and deduplicated.
     members: Vec<MatchmakerId>,
+    /// The **endpoint** of each member, in the order of `members`, or none
+    /// (#1869 (pool refills)): where the deployment above the core reaches
+    /// a matchmaker. A set names its members with their endpoints, as an
+    /// [`AcceptorConfig`] does, so a task that learns a set learns how to
+    /// reach its members. The core never decides on an endpoint: it
+    /// stores, compares and carries it. Empty in a deployment that
+    /// resolves ids itself.
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Vec::is_empty"))]
+    endpoints: Vec<Endpoint>,
+}
+
+/// The derived shape, with `endpoints` only when the set names them: a set
+/// with no endpoint prints as it did before they existed, so a trace or a
+/// digest of one does not change.
+impl std::fmt::Debug for MatchmakerSet {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut out = f.debug_struct("MatchmakerSet");
+        out.field("generation", &self.generation)
+            .field("members", &self.members);
+        if !self.endpoints.is_empty() {
+            out.field("endpoints", &self.endpoints);
+        }
+        out.finish()
+    }
 }
 
 /// The wire shape [`MatchmakerSet`] deserialises through, so a serialized set
@@ -61,16 +86,24 @@ pub struct MatchmakerSet {
 struct SerdeMatchmakerSet {
     generation: MatchmakerGeneration,
     members: Vec<MatchmakerId>,
+    #[serde(default)]
+    endpoints: Vec<Endpoint>,
 }
 
 #[cfg(feature = "serde")]
 impl TryFrom<SerdeMatchmakerSet> for MatchmakerSet {
     type Error = ShapeError;
 
-    /// A set off the wire is an input: an empty one is refused with a
-    /// decode error, never a panic.
+    /// A set off the wire is an input: an empty one, or one whose
+    /// endpoints are not one for each member, is refused with a decode
+    /// error, never a panic.
     fn try_from(wire: SerdeMatchmakerSet) -> Result<Self, ShapeError> {
-        Self::try_new(wire.generation, wire.members)
+        if !wire.endpoints.is_empty() && wire.endpoints.len() != wire.members.len() {
+            return Err(ShapeError::EndpointsNotOnePerMember);
+        }
+        let endpoints: BTreeMap<MatchmakerId, Endpoint> =
+            wire.members.iter().copied().zip(wire.endpoints).collect();
+        Self::try_new(wire.generation, wire.members)?.try_with_endpoints(endpoints)
     }
 }
 
@@ -113,6 +146,7 @@ impl MatchmakerSet {
         let set = Self {
             generation,
             members,
+            endpoints: Vec::new(),
         };
         assert!(
             set.is_well_formed(),
@@ -138,6 +172,60 @@ impl MatchmakerSet {
             "a matchmaker set names a matchmaker"
         );
         &self.members
+    }
+
+    /// This set with the endpoint of each member, every other field
+    /// unchanged. Two sets that differ only in an endpoint are two sets.
+    ///
+    /// # Panics
+    ///
+    /// If [`MatchmakerSet::try_with_endpoints`] refuses it.
+    #[must_use]
+    pub fn with_endpoints(self, endpoints: BTreeMap<MatchmakerId, Endpoint>) -> Self {
+        self.try_with_endpoints(endpoints)
+            .unwrap_or_else(|e| panic!("{e}"))
+    }
+
+    /// [`MatchmakerSet::with_endpoints`] for an input: the endpoints of a
+    /// set from the wire or from an operator. An empty map names no
+    /// endpoint.
+    ///
+    /// # Errors
+    ///
+    /// [`ShapeError::EndpointsNotOnePerMember`] if `endpoints` is not empty
+    /// and its keys are not exactly the members.
+    ///
+    /// # Panics
+    ///
+    /// If the set is not well formed afterwards (a programmer error: the
+    /// endpoints do not touch the membership).
+    pub fn try_with_endpoints(
+        mut self,
+        endpoints: BTreeMap<MatchmakerId, Endpoint>,
+    ) -> Result<Self, ShapeError> {
+        if !endpoints.is_empty() && !endpoints.keys().copied().eq(self.members.iter().copied()) {
+            return Err(ShapeError::EndpointsNotOnePerMember);
+        }
+        self.endpoints = endpoints.into_values().collect();
+        assert!(
+            self.is_well_formed(),
+            "naming the endpoints keeps a matchmaker set well formed"
+        );
+        Ok(self)
+    }
+
+    /// The endpoint of `member`: `None` if it is not a member, or if this
+    /// set names no endpoint.
+    #[must_use]
+    pub fn endpoint(&self, member: MatchmakerId) -> Option<&Endpoint> {
+        let index = self.members.binary_search(&member).ok()?;
+        self.endpoints.get(index)
+    }
+
+    /// Each member with its endpoint, in member order; empty if this set
+    /// names no endpoint.
+    pub fn endpoints(&self) -> impl Iterator<Item = (MatchmakerId, &Endpoint)> + '_ {
+        self.members.iter().copied().zip(&self.endpoints)
     }
 
     /// The size of a matchmaker quorum over this set: a majority. Kept for
@@ -278,6 +366,35 @@ impl MatchmakerSet {
     pub(crate) fn is_well_formed(&self) -> bool {
         QuorumSystem::Majority.admits(self.members.len())
             && self.members.windows(2).all(|w| w[0] < w[1])
+            && (self.endpoints.is_empty() || self.endpoints.len() == self.members.len())
+    }
+}
+
+impl Fingerprint for MatchmakerSet {
+    /// The identity a matchmaker set carries through Phase 2 of the
+    /// successor decree: an FNV-1a fold over the generation, the members
+    /// in their sorted order and the bytes of each endpoint. The value a
+    /// decree chooses is small and always normalized, so its identity is
+    /// its content.
+    fn fingerprint(&self) -> u64 {
+        let hash = fnv1a(FNV_OFFSET, &self.generation.0.to_le_bytes());
+        let hash = self.members.iter().fold(hash, |hash, member| {
+            fnv1a(hash, &member.0.to_le_bytes())
+        });
+        self.endpoints.iter().fold(hash, |hash, endpoint| {
+            let len = u64::try_from(endpoint.0.len()).expect("an endpoint fits in u64");
+            fnv1a(fnv1a(hash, &len.to_le_bytes()), &endpoint.0)
+        })
+    }
+}
+
+impl Weigh for MatchmakerSet {
+    /// The payload of a matchmaker set: the bytes of its member ids and of
+    /// its endpoints.
+    fn weight(&self) -> u64 {
+        let ids = core::mem::size_of_val(self.members.as_slice());
+        let endpoints: usize = self.endpoints.iter().map(|endpoint| endpoint.0.len()).sum();
+        u64::try_from(ids + endpoints).expect("a matchmaker set fits in u64")
     }
 }
 
@@ -307,6 +424,7 @@ mod tests {
         let wire = super::SerdeMatchmakerSet {
             generation: MatchmakerGeneration(4),
             members: [3, 1, 3, 2].into_iter().map(MatchmakerId).collect(),
+            endpoints: Vec::new(),
         };
         let set = MatchmakerSet::try_from(wire).expect("a non-empty wire set decodes");
         assert_eq!(set.generation, MatchmakerGeneration(4));
@@ -320,6 +438,7 @@ mod tests {
         let raw = |members: &[u64]| MatchmakerSet {
             generation: MatchmakerGeneration(0),
             members: members.iter().copied().map(MatchmakerId).collect(),
+            endpoints: Vec::new(),
         };
         assert!(raw(&[1]).is_well_formed());
         assert!(raw(&[1, 2, 3]).is_well_formed());
@@ -347,11 +466,13 @@ mod tests {
         let refused = MatchmakerSet::try_from(super::SerdeMatchmakerSet {
             generation: MatchmakerGeneration(0),
             members: Vec::new(),
+            endpoints: Vec::new(),
         });
         assert_eq!(refused, Err(super::ShapeError::NoMember));
         let kept = MatchmakerSet::try_from(super::SerdeMatchmakerSet {
             generation: MatchmakerGeneration(2),
             members: vec![MatchmakerId(3), MatchmakerId(1), MatchmakerId(3)],
+            endpoints: Vec::new(),
         })
         .expect("a non-empty set is kept");
         assert_eq!(kept.members(), [MatchmakerId(1), MatchmakerId(3)]);
@@ -371,5 +492,87 @@ mod tests {
             MatchmakerSet::try_new(MatchmakerGeneration(1), members.clone()),
             Ok(MatchmakerSet::new(MatchmakerGeneration(1), members))
         );
+    }
+
+    /// A set's identity folds its generation, its members in order and its
+    /// endpoints: two different sets get two different identities.
+    #[test]
+    fn a_matchmaker_set_fingerprint_folds_its_content() {
+        use super::Endpoint;
+        use crate::types::{FNV_OFFSET, Fingerprint, fnv1a};
+        let set = |members: &[u64]| {
+            MatchmakerSet::new(MatchmakerGeneration(1), members.iter().copied().map(MatchmakerId).collect())
+        };
+        let alone = fnv1a(
+            fnv1a(FNV_OFFSET, &1u64.to_le_bytes()),
+            &7u64.to_le_bytes(),
+        );
+        assert_eq!(set(&[7]).fingerprint(), alone);
+        assert_ne!(set(&[1, 2]).fingerprint(), set(&[1, 3]).fingerprint());
+        assert_ne!(
+            set(&[1, 2]).fingerprint(),
+            MatchmakerSet::new(MatchmakerGeneration(2), vec![MatchmakerId(1), MatchmakerId(2)]).fingerprint()
+        );
+        let named = |a: &str| {
+            set(&[1]).with_endpoints([(MatchmakerId(1), Endpoint::from(a))].into())
+        };
+        assert_ne!(named("a").fingerprint(), named("b").fingerprint());
+        assert_ne!(named("a").fingerprint(), set(&[1]).fingerprint());
+    }
+
+    /// A set weighs the bytes of its member ids and of its endpoints.
+    #[test]
+    fn a_matchmaker_set_weighs_its_ids_and_endpoints() {
+        use super::Endpoint;
+        use crate::types::Weigh;
+        let set = MatchmakerSet::new(MatchmakerGeneration(1), (1..=3).map(MatchmakerId).collect());
+        assert_eq!(set.weight(), 24);
+        let named = set.with_endpoints((1..=3).map(|id| (MatchmakerId(id), Endpoint::from("ab"))).collect());
+        assert_eq!(named.weight(), 30);
+    }
+
+    /// A set names one endpoint for each member, or none: a map that names
+    /// another set of ids is refused, and the endpoints read back by member.
+    #[test]
+    fn a_set_names_one_endpoint_for_each_member_or_none() {
+        use super::{Endpoint, ShapeError};
+        let set = MatchmakerSet::new(MatchmakerGeneration(0), vec![MatchmakerId(2), MatchmakerId(1)]);
+        assert_eq!(set.endpoint(MatchmakerId(1)), None);
+        assert_eq!(set.endpoints().count(), 0);
+        let one = [(MatchmakerId(1), Endpoint::from("a"))].into();
+        assert_eq!(
+            set.clone().try_with_endpoints(one),
+            Err(ShapeError::EndpointsNotOnePerMember)
+        );
+        let named = set
+            .clone()
+            .with_endpoints([(MatchmakerId(1), Endpoint::from("a")), (MatchmakerId(2), Endpoint::from("b"))].into());
+        assert_eq!(named.endpoint(MatchmakerId(2)), Some(&Endpoint::from("b")));
+        assert_eq!(named.endpoint(MatchmakerId(3)), None);
+        assert_ne!(named, set, "two sets that differ in an endpoint are two sets");
+        assert_eq!(format!("{set:?}"), "MatchmakerSet { generation: MatchmakerGeneration(0), members: [MatchmakerId(1), MatchmakerId(2)] }");
+        assert!(format!("{named:?}").contains("endpoints"));
+    }
+
+    /// A wire set with endpoints decodes to the same set, and one whose
+    /// endpoints do not match its members is refused, never a panic.
+    #[cfg(feature = "serde")]
+    #[test]
+    fn a_wire_set_carries_its_endpoints() {
+        use super::Endpoint;
+        let refused = MatchmakerSet::try_from(super::SerdeMatchmakerSet {
+            generation: MatchmakerGeneration(1),
+            members: vec![MatchmakerId(1), MatchmakerId(2)],
+            endpoints: vec![Endpoint::from("a")],
+        });
+        assert_eq!(refused, Err(super::ShapeError::EndpointsNotOnePerMember));
+        let kept = MatchmakerSet::try_from(super::SerdeMatchmakerSet {
+            generation: MatchmakerGeneration(1),
+            members: vec![MatchmakerId(2), MatchmakerId(1)],
+            endpoints: vec![Endpoint::from("b"), Endpoint::from("a")],
+        })
+        .expect("a set with one endpoint for each member decodes");
+        assert_eq!(kept.endpoint(MatchmakerId(1)), Some(&Endpoint::from("a")));
+        assert_eq!(kept.endpoint(MatchmakerId(2)), Some(&Endpoint::from("b")));
     }
 }

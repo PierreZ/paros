@@ -1052,7 +1052,7 @@ fn a_stale_stopped_reply_does_not_reuse_a_decree_ballot() {
     };
     assert_eq!(
         decree.value(),
-        Some(&ids(&[0, 2, 4])),
+        Some(&set(1, &[0, 2, 4])),
         "Phase 1 adopts the value of the highest vote it heard"
     );
 }
@@ -1147,7 +1147,7 @@ fn a_refusal_supersedes_only_a_run_with_nothing_left_to_finish() {
         r
     };
     let target = |r: &MatchmakerReconfigurer| match r.phase() {
-        ReconfigurerPhase::Stopping { target, .. } => target.clone(),
+        ReconfigurerPhase::Stopping { target, .. } => target.members().to_vec(),
         phase => panic!("still freezing: {phase:?}"),
     };
     let mut r = started();

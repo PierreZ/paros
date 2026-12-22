@@ -220,7 +220,7 @@ impl PhaseShape {
                 decree_floor,
             } => Self::Stopping {
                 generation: old.generation,
-                target: target.clone(),
+                target: target.members().to_vec(),
                 acks: acks.keys().copied().collect(),
                 activated: activated.iter().copied().collect(),
                 quorum: old.members().len() / 2 + 1,
@@ -236,7 +236,7 @@ impl PhaseShape {
                 decree, boot_acks, ..
             } => Self::Deciding {
                 ballot: decree.ballot(),
-                value: decree.value().cloned(),
+                value: decree.value().map(|set| set.members().to_vec()),
                 unanswered: decree.unanswered(),
                 preempted: decree.preempted().is_some(),
                 boot_acks: boot_acks.iter().copied().collect(),
@@ -703,7 +703,7 @@ impl World {
                             .votes
                             .entry(scalars.generation)
                             .or_default()
-                            .insert((id, *ballot, members.clone()));
+                            .insert((id, *ballot, members.members().to_vec()));
                     }
                 }
                 MatchmakerWriteOp::InstallRegistry {

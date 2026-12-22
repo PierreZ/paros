@@ -722,7 +722,7 @@ fn decree_over_generation_zero(mm: &mut Matchmaker, successor: &MatchmakerSet) {
         purpose: ReconfigurePurpose::DecreeAccept {
             generation: G0,
             ballot: ballot(1, 5),
-            members: successor.members().to_vec(),
+            successor: successor.clone(),
         },
     });
     let (writes, replies) = drain_reconfigure(mm);
@@ -750,7 +750,7 @@ fn decree_over_generation_zero(mm: &mut Matchmaker, successor: &MatchmakerSet) {
     });
     let (_, replies) = drain_reconfigure(mm);
     assert!(
-        matches!(&replies[0], ReconfigureOutcome::Promised { vote: Some((b, m)), .. } if *b == ballot(1, 5) && *m == successor.members())
+        matches!(&replies[0], ReconfigureOutcome::Promised { vote: Some((b, m)), .. } if *b == ballot(1, 5) && m == successor)
     );
 }
 
@@ -1491,6 +1491,23 @@ fn generation_zero_resolves_to_its_recorded_members_once_it_has_them() {
         resolved_set(&scalars(&[5, 6, 7]), &bootstrap),
         set(0, &[5, 6, 7])
     );
+}
+
+/// The stored set keeps the endpoints that the chosen set named (#1869
+/// (pool refills)): a matchmaker that boots again reports where the
+/// members of its set are.
+#[test]
+fn the_stored_set_keeps_its_endpoints() {
+    use crate::membership::Endpoint;
+    let scalars = MatchmakerHardState {
+        generation: MatchmakerGeneration(2),
+        members: [4, 5].map(MatchmakerId).to_vec(),
+        endpoints: vec![Endpoint::from("d"), Endpoint::from("e")],
+        ..MatchmakerHardState::default()
+    };
+    let resolved = resolved_set(&scalars, &[MatchmakerId(0)]);
+    assert_eq!(resolved.members(), [4, 5].map(MatchmakerId));
+    assert_eq!(resolved.endpoint(MatchmakerId(5)), Some(&Endpoint::from("e")));
 }
 
 /// A watermark write that raises nothing leaves the store as it was: no

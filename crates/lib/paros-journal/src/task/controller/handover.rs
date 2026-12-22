@@ -172,7 +172,7 @@ impl<N: Network> Controller<'_, N> {
             Err(StartRefusal::Busy) => {
                 return Some(ClientAnswer::ChangeRefused(ChangeRefusal::HandingOver));
             }
-            Err(StartRefusal::Empty) => {
+            Err(StartRefusal::Empty | StartRefusal::Endpoints) => {
                 return Some(ClientAnswer::ChangeRefused(ChangeRefusal::UnknownMember));
             }
         }
@@ -465,7 +465,7 @@ impl<N: Network> Controller<'_, N> {
         }
         let (old, members, holders) = match self.handover.phase() {
             ReconfigurerPhase::Stopping { old, target, .. } => {
-                (Some(old), target.clone(), Vec::new())
+                (Some(old), target.members().to_vec(), Vec::new())
             }
             ReconfigurerPhase::Bootstrapping {
                 old,
