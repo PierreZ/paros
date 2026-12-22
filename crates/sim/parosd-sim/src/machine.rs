@@ -7,6 +7,9 @@ use async_trait::async_trait;
 use journal_sim::level::Level;
 use journal_sim::runner::disk_failed;
 use moonpool_sim::{Process, RandomProvider, RebootKind, SimContext, SimulationResult};
+use paros_client::election::Config;
+use paros_control::cell::reign::Rules;
+use paros_journal::config::Tunables;
 use paros_journal_moonpool::storage::JournalConfig;
 use parosd::{MachineError, Settings};
 
@@ -23,6 +26,9 @@ pub(crate) fn store() -> JournalConfig {
     JournalConfig::small()
 }
 
+/// Longer than a run.
+const NEVER: Duration = Duration::from_hours(24);
+
 /// How long the supervisor waits before it starts a machine again, in
 /// milliseconds.
 const RESTART_MS: std::ops::Range<u64> = 50..1_000;
@@ -33,8 +39,61 @@ pub struct Machine {
     pub(crate) planted: Option<Break>,
 }
 
+/// The times of the controller, which each run draws one time.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Pace {
+    election: Config,
+    reign: Rules,
+}
+
+impl Pace {
+    pub(crate) fn draw(ctx: &SimContext) -> Self {
+        let random = ctx.random();
+        let millis = |range| Duration::from_millis(random.random_range(range));
+        let (poll, heartbeat) = (millis(100..400), millis(300..1_000));
+        // Above the floor of `Config::lease`. On half of the seeds the lease
+        // is short, so that a cell whose machines crash often has a controller
+        // between two crashes. On the other half it lives through two calls
+        // with no answer.
+        let call = Tunables::DEFAULT.call_timeout;
+        let more = if random.random_bool(0.5) {
+            millis(700..2_500)
+        } else {
+            2 * call + millis(0..2_000)
+        };
+        let lease = heartbeat + 2 * poll + more;
+        Self {
+            election: Config {
+                poll,
+                heartbeat,
+                lease,
+                // The clocks of two machines run up to 5 % fast or slow.
+                timeout: lease + lease / 8 + millis(300..1_500),
+                checkpoint_every: random.random_range(16..64),
+                ..Config::DEFAULT
+            },
+            reign: Rules {
+                // Above one call with no answer, and the time to take the
+                // journal and to read it.
+                takeover: call + millis(1_000..9_000),
+                ..Rules::DEFAULT
+            },
+        }
+    }
+}
+
 /// The settings of the machine of `ctx`.
-fn settings(ctx: &SimContext, planted: Option<Break>) -> Settings {
+fn settings(ctx: &SimContext, record: &Record, planted: Option<Break>) -> Settings {
+    let Pace {
+        election,
+        mut reign,
+    } = record.pace(ctx);
+    if planted == Some(Break::StopsOnRefusal) {
+        reign = Rules {
+            takeover: NEVER,
+            pause: NEVER,
+        };
+    }
     let me = ctx.my_ip();
     let machines = ctx.topology().ips_in_group(GROUP);
     let others = machines.iter().filter(|ip| ip.as_str() != me);
@@ -43,8 +102,10 @@ fn settings(ctx: &SimContext, planted: Option<Break>) -> Settings {
         limits: LIMITS,
         store: store(),
         scrub: Duration::from_secs(2),
+        election,
+        reign,
         follow: match planted {
-            Some(Break::StopsReading) => Duration::from_hours(24),
+            Some(Break::StopsReading) => NEVER,
             _ => Settings::new(socket(me), DIR, Vec::new()).follow,
         },
         ..Settings::new(socket(me), DIR, others)
@@ -63,11 +124,11 @@ impl Process for Machine {
             if let Some(planted) = self.planted {
                 planted.before_start(ctx, &record).await?;
             }
-            let watch = Watched::new(ctx, &record);
+            let watch = Watched::new(ctx, &record, self.planted);
             Err::<(), _>(
                 parosd::run(
                     ctx.providers().clone(),
-                    &settings(ctx, self.planted),
+                    &settings(ctx, &record, self.planted),
                     &watch,
                 )
                 .await,

@@ -1,13 +1,15 @@
-//! What the program wrote to one journal, and the judge of what it reads.
+//! What somebody wrote to one journal, and the judge of what the program
+//! reads.
 //!
 //! The judge holds a read to three rules:
 //!
 //! - a write that the journal acknowledged before the read is there, at the
-//!   position that the answer named;
-//! - each record is one that the program sent;
-//! - no record is there two times: each write has one request id.
+//!   position that the answer named, unless it is below the floor of the
+//!   journal;
+//! - each record is one that somebody sent;
+//! - no record is there more times than it was sent.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use paros_consensus::journal::LeaderUuid;
@@ -20,7 +22,8 @@ pub struct Ledger {
 
 #[derive(Default)]
 struct Inner {
-    sent: BTreeSet<Vec<u8>>,
+    /// How many times each record was sent.
+    sent: BTreeMap<Vec<u8>, usize>,
     /// Each acknowledged record, by its position.
     acknowledged: BTreeMap<u64, Vec<u8>>,
     leader: Option<LeaderUuid>,
@@ -41,13 +44,13 @@ impl Ledger {
     pub fn send(&self) -> Vec<u8> {
         let mut inner = self.lock();
         let record = format!("record {}", inner.sent.len()).into_bytes();
-        inner.sent.insert(record.clone());
+        inner.sent.insert(record.clone(), 1);
         record
     }
 
-    /// The program sends `record` now, which no other write holds.
+    /// Somebody sends `record` now.
     pub fn sends(&self, record: &[u8]) {
-        self.lock().sent.insert(record.to_vec());
+        *self.lock().sent.entry(record.to_vec()).or_default() += 1;
     }
 
     /// The journal took `record` at `at`.
@@ -81,15 +84,20 @@ impl Ledger {
         self.lock().acknowledged.clone()
     }
 
-    /// Judges the whole journal, as a read gave it. `before` is
-    /// [`Ledger::acknowledged`] at the start of that read.
+    /// Judges the whole journal from its floor `first`, as a read gave it.
+    /// `before` is [`Ledger::acknowledged`] at the start of that read.
     ///
     /// # Errors
     ///
     /// The rule that the read breaks.
-    pub fn judge(&self, before: &BTreeMap<u64, Vec<u8>>, read: &[Vec<u8>]) -> Result<(), String> {
-        for (at, record) in before {
-            let found = usize::try_from(*at).ok().and_then(|at| read.get(at));
+    pub fn judge(
+        &self,
+        before: &BTreeMap<u64, Vec<u8>>,
+        first: u64,
+        read: &[Vec<u8>],
+    ) -> Result<(), String> {
+        for (at, record) in before.range(first..) {
+            let found = usize::try_from(at - first).ok().and_then(|at| read.get(at));
             if found != Some(record) {
                 let record = String::from_utf8_lossy(record);
                 let found = found.map(|found| String::from_utf8_lossy(found));
@@ -99,14 +107,16 @@ impl Ledger {
             }
         }
         let inner = self.lock();
-        let mut seen = BTreeSet::new();
+        let mut seen: BTreeMap<&[u8], usize> = BTreeMap::new();
         for record in read {
             let name = String::from_utf8_lossy(record);
-            if !inner.sent.contains(record) {
-                return Err(format!("nobody sent {name:?}"));
-            }
-            if !seen.insert(record) {
-                return Err(format!("{name:?} is there two times"));
+            let sent = inner.sent.get(record).copied().unwrap_or(0);
+            let count = seen.entry(record).or_default();
+            *count += 1;
+            if *count > sent {
+                return Err(format!(
+                    "{name:?} was sent {sent} times, and is there again"
+                ));
             }
         }
         Ok(())
@@ -124,16 +134,24 @@ mod tests {
         ledger.acknowledge(1, &second).expect("a free position");
         let before = ledger.acknowledged();
         let read = [first.clone(), second.clone()];
-        assert_eq!(ledger.judge(&before, &read), Ok(()));
+        assert_eq!(ledger.judge(&before, 0, &read), Ok(()));
+        assert_eq!(ledger.judge(&before, 1, &read[1..]), Ok(()));
+        assert_eq!(ledger.judge(&before, 2, &[]), Ok(()));
+        assert!(ledger.judge(&before, 1, &[]).is_err());
 
         for wrong in [
             vec![],
             vec![second.clone(), first.clone()],
             vec![first.clone(), second.clone(), first.clone()],
-            vec![first.clone(), second, b"other".to_vec()],
+            vec![first.clone(), second.clone(), b"other".to_vec()],
         ] {
-            assert!(ledger.judge(&before, &wrong).is_err(), "{wrong:?}");
+            assert!(ledger.judge(&before, 0, &wrong).is_err(), "{wrong:?}");
         }
         assert!(ledger.acknowledge(1, &first).is_err());
+
+        // A record that was sent two times may be there two times.
+        let twice = [first.clone(), second, first.clone()];
+        ledger.sends(&first);
+        assert_eq!(ledger.judge(&before, 0, &twice), Ok(()));
     }
 }

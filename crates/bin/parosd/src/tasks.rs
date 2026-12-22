@@ -3,7 +3,7 @@
 
 use std::pin::pin;
 
-use futures::channel::mpsc::UnboundedReceiver;
+use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender};
 use futures::stream::{FuturesUnordered, StreamExt};
 use moonpool_core::LocalStorageProvider;
 use moonpool_rpc::RpcProviders;
@@ -38,6 +38,8 @@ pub(crate) struct Runner<'a, P: RpcProviders, S, W> {
     pub(crate) store: JournalConfig,
     pub(crate) policy: Policy,
     pub(crate) watch: &'a W,
+    /// Gets each task whose store turned out to be lost.
+    pub(crate) lost: UnboundedSender<Task>,
 }
 
 impl<P: RpcProviders, S: LocalStorageProvider, W: Watch> Runner<'_, P, S, W> {
@@ -84,7 +86,7 @@ impl<P: RpcProviders, S: LocalStorageProvider, W: Watch> Runner<'_, P, S, W> {
                     let kept = self.watch.node(task, kept);
                     let node = run_node(&config, id, kept, network()?, clock, random);
                     let ended = Box::pin(node).await;
-                    if !self.is_lost(&dir, &ended).await? {
+                    if !self.is_lost(task, &dir, &ended).await? {
                         return Ok(ended?);
                     }
                 }
@@ -95,6 +97,7 @@ impl<P: RpcProviders, S: LocalStorageProvider, W: Watch> Runner<'_, P, S, W> {
                 let blank =
                     !storage.exists(&dir).await? || storage.list_dir(&dir).await?.is_empty();
                 if blank {
+                    let _ = self.lost.unbounded_send(task);
                     return Ok(());
                 }
                 let kept = MatchmakerStore::new(storage, &dir, of, store);
@@ -102,7 +105,7 @@ impl<P: RpcProviders, S: LocalStorageProvider, W: Watch> Runner<'_, P, S, W> {
                 let matchmaker = run_matchmaker(&config, id, kept, network()?, clock);
                 let ended = Box::pin(matchmaker).await;
                 // It never serves again, and the journal replaces it.
-                if self.is_lost(&dir, &ended).await? {
+                if self.is_lost(task, &dir, &ended).await? {
                     return Ok(());
                 }
                 Ok(ended?)
@@ -120,17 +123,20 @@ impl<P: RpcProviders, S: LocalStorageProvider, W: Watch> Runner<'_, P, S, W> {
     /// the store is then deleted, so that no later start reads it.
     async fn is_lost(
         &self,
+        task: Task,
         dir: &str,
         ended: &Result<(), TaskError>,
     ) -> Result<bool, MachineError> {
         match ended {
-            Err(TaskError::Blank(_)) => Ok(true),
+            Err(TaskError::Blank(_)) => {}
             Err(TaskError::Storage(error)) if storage::is_damage(error) => {
                 let clear = pin!(storage::clear(&self.storage, dir));
                 clear.await?;
-                Ok(true)
             }
-            _ => Ok(false),
+            _ => return Ok(false),
         }
+        // The machine reads it as long as it runs.
+        let _ = self.lost.unbounded_send(task);
+        Ok(true)
     }
 }

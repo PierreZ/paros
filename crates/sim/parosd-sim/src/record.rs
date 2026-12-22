@@ -6,7 +6,7 @@
 //! - **One cell.** The machines that hold a plan hold the same one. Each
 //!   plan has a random cell tenant, and each task names it.
 //! - **Only what is booked.** A machine runs a task of a tenant only when the
-//!   controller booked that task at its address.
+//!   control journal books that task at its address.
 //! - **A store is formatted once.** A node never finds its store gone, if no
 //!   fault took it. The matchmaker of a store that was written never reads a
 //!   store that is new.
@@ -14,6 +14,8 @@
 //!   task of its earlier life runs from a store.
 //! - **One id for one disk.** A machine finds the manifest that it wrote. It
 //!   is a new machine only when a fault took that manifest.
+//!
+//! [`Record::reigns`] holds what the controllers did, with its own judge.
 //!
 //! The events of each journal go to a [`Registry`] of journal-sim, for the
 //! judge of votes and the judge of the quiet tail.
@@ -32,7 +34,10 @@ use paros_journal::config::Role;
 use paros_journal_moonpool::address;
 use parosd::Found;
 
+use crate::creator::{Asks, journals};
 use crate::ledger::Ledger;
+use crate::machine::Pace;
+use crate::reigns::Reigns;
 use crate::socket;
 
 const KEY: &str = "parosd-sim record";
@@ -56,8 +61,9 @@ struct Inner {
     /// The machines that run now.
     up: BTreeSet<String>,
     plan: Option<Plan>,
-    /// Each journal that the controller booked, or is about to.
-    booked: BTreeMap<JournalId, Description>,
+    reigns: Reigns,
+    asks: Asks,
+    pace: Option<Pace>,
     quiet: bool,
     counts: BTreeMap<&'static str, u64>,
     reds: Vec<String>,
@@ -203,7 +209,7 @@ impl Record {
         }
     }
 
-    /// What the program wrote to `journal`.
+    /// What somebody wrote to `journal`.
     #[must_use]
     pub fn ledger(&self, journal: JournalId) -> Ledger {
         self.lock().ledgers.entry(journal).or_default().clone()
@@ -217,24 +223,40 @@ impl Record {
 
     /// `cell init` ended with `plan`.
     pub fn formed(&self, plan: Plan) {
-        self.lock().plan = Some(plan);
+        let mut inner = self.lock();
+        inner.reigns.formed(&plan);
+        inner.plan = Some(plan);
     }
 
-    /// The controller is about to book `journal`.
-    pub fn books(&self, journal: Description) {
-        let id = journal.booking().journal;
-        self.lock().booked.insert(id, journal);
-    }
-
-    /// The controller never books `journal`.
-    pub fn unbooks(&self, journal: JournalId) {
-        self.lock().booked.remove(&journal);
-    }
-
-    /// Each journal of [`Record::books`].
+    /// What the machines did with the journals of the cell.
     #[must_use]
-    pub fn booked(&self) -> Vec<JournalId> {
-        self.lock().booked.keys().copied().collect()
+    pub fn reigns(&self) -> Reigns {
+        self.lock().reigns.clone()
+    }
+
+    /// What the program asked the controller.
+    pub(crate) fn asks(&self) -> Asks {
+        self.lock().asks.clone()
+    }
+
+    /// The times of this run: the first call draws them.
+    pub(crate) fn pace(&self, ctx: &SimContext) -> Pace {
+        let known = self.lock().pace;
+        known.unwrap_or_else(|| *self.lock().pace.insert(Pace::draw(ctx)))
+    }
+
+    /// Did the faults stop?
+    #[must_use]
+    pub fn is_quiet(&self) -> bool {
+        self.lock().quiet
+    }
+
+    /// The journal of a tenant with this id, as the control journal books it.
+    #[must_use]
+    pub fn created(&self, journal: JournalId) -> Option<Description> {
+        let cell = self.reigns().cell()?;
+        let created = journals(&cell).find(|one| one.entry.booking.journal == journal)?;
+        Some(cell.describe(&created.entry.booking))
     }
 
     /// The recorder of `task`.
@@ -339,10 +361,11 @@ impl Record {
     /// The machine of `ctx` runs `task` now.
     pub fn runs(&self, task: Task, ctx: &SimContext) {
         self.note(ctx, format_args!("runs {}", task.name()));
-        let mut inner = self.lock();
         let me = ctx.my_ip();
+        let created = self.created(task.journal);
+        let mut inner = self.lock();
         inner.machines.entry(me.to_owned()).or_default().kept = true;
-        if let Some(journal) = inner.booked.get(&task.journal) {
+        if let Some(journal) = created {
             let here = address(socket(me), &task.name());
             let booked = journal.config().address(task.role) == Some(&here);
             if booked && journal.booking().tenant == task.tenant {

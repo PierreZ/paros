@@ -21,7 +21,7 @@ const ROUND: usize = 6;
 const ROUNDS: usize = 10;
 
 /// What every level must do.
-const ALWAYS: [&str; 9] = [
+const ALWAYS: [&str; 14] = [
     "cell formed",
     "journal created",
     "task of a created journal",
@@ -31,6 +31,11 @@ const ALWAYS: [&str; 9] = [
     "election write",
     "whole read",
     "two inits at the same time",
+    "truncate",
+    "late call of an old controller",
+    "holder of the turn refused by a late call",
+    "controller gave its turn up",
+    "create during a takeover",
 ];
 
 /// Runs green rounds at `level` until each of [`ALWAYS`] and of `wanted`
@@ -74,7 +79,14 @@ fn a_cell_holds_on_a_calm_network() {
 
 #[test]
 fn a_cell_comes_back_when_every_machine_restarts() {
-    holds(Level::Reboot, &["whole cell restarted"]);
+    holds(
+        Level::Reboot,
+        &[
+            "whole cell restarted",
+            "create sent again after a lost answer",
+            "controller stopped before its answer",
+        ],
+    );
 }
 
 #[test]
@@ -150,4 +162,19 @@ fn a_machine_that_loses_its_manifest_with_no_fault_turns_red() {
 #[test]
 fn a_machine_that_stops_reading_the_control_journal_turns_red() {
     turns_red(Level::Calm, Break::StopsReading, &["liveness:"]);
+}
+
+#[test]
+fn a_machine_that_takes_the_control_journal_with_no_turn_turns_red() {
+    turns_red(Level::Calm, Break::LeadsWithoutTerm, &["reign:"]);
+}
+
+#[test]
+fn a_controller_that_stops_on_a_refusal_turns_red() {
+    turns_red(Level::Calm, Break::StopsOnRefusal, &["liveness:"]);
+}
+
+#[test]
+fn a_creation_under_a_new_request_id_turns_red() {
+    turns_red(Level::Calm, Break::NewIdOnRepeat, &["create:"]);
 }

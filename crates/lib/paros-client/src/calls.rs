@@ -9,11 +9,13 @@ use moonpool_core::{LocalTimeProvider, RandomProvider};
 use moonpool_rpc::{
     AccessClass, BootstrapAddress, RpcHandle, RpcMethod, RpcProviders, ServiceClient, WellKnownRef,
 };
-use paros_control::cell::MachineId;
+use paros_consensus::journal::Seq;
+use paros_control::cell::health::TaskHealth;
+use paros_control::cell::{MachineId, Report};
 use paros_protocol::{
     CatalogClient, CellControllerClient, CreateReply, FormationClient, HealthReply,
-    IdentifyRequest, ListReply, OpenReply, PlanReply, RegisterReply, Status, WHERE_IS, WhereIs,
-    WhereReply, WhereRequest,
+    IdentifyRequest, ListReply, OpenReply, PlanReply, RegisterReply, ReportRequest, Status,
+    TaskReport, WHERE_IS, WhereIs, WhereReply, WhereRequest,
 };
 
 /// How long a call is tried.
@@ -27,14 +29,21 @@ pub struct Patience {
     pub pause: Duration,
     /// How many times every machine is asked. Floor: 1.
     pub rounds: u32,
+    /// How many times every machine is asked for a call of the controller.
+    /// Floor: 1. Keep the pauses of these rounds together above the timeout
+    /// of the election and the time of a takeover: a new controller serves
+    /// only after both.
+    pub controller_rounds: u32,
 }
 
 impl Patience {
-    /// 3 seconds for a call, 250 ms between rounds, 20 rounds.
+    /// 3 seconds for a call, 250 ms to 500 ms between rounds, 20 rounds, and
+    /// 100 rounds (25 seconds or more) for a call of the controller.
     pub const DEFAULT: Self = Self {
         call: Duration::from_secs(3),
         pause: Duration::from_millis(250),
         rounds: 20,
+        controller_rounds: 100,
     };
 }
 
@@ -43,6 +52,9 @@ impl Patience {
 pub enum CallError {
     /// No machine answered in time. The call may have an effect.
     NoAnswer,
+    /// No controller served the call in time: the cell elects one, or too few
+    /// machines answer it. The call may have an effect.
+    NoController,
     /// The cell refused the call.
     Refused(Status),
     /// The answer has no meaning: the two sides have different versions.
@@ -53,6 +65,7 @@ impl fmt::Display for CallError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NoAnswer => f.write_str("no machine of the cell answered in time"),
+            Self::NoController => f.write_str("no controller of the cell served the call in time"),
             Self::Refused(status) => write!(f, "the cell refused the call: {status:?}"),
             Self::Version => f.write_str("this program and the cell have different versions"),
         }
@@ -111,7 +124,10 @@ impl<P: RpcProviders> Calls<P> {
         patience: Patience,
     ) -> Self {
         assert!(
-            !patience.call.is_zero() && !patience.pause.is_zero() && patience.rounds > 0,
+            !patience.call.is_zero()
+                && !patience.pause.is_zero()
+                && patience.rounds > 0
+                && patience.controller_rounds > 0,
             "a call is tried once, waits for its answer, and pauses"
         );
         Self {
@@ -171,6 +187,30 @@ impl<P: RpcProviders> Calls<P> {
         Some(MachineId(asked.await?.machine))
     }
 
+    /// What the machine at `socket` says about itself, or `None` when it did
+    /// not answer `within` this time. It is asked one time.
+    pub async fn report(&self, socket: SocketAddr, within: Duration) -> Option<Report> {
+        let bind = |at: &WhereReply| CatalogClient::bind(at.catalog.as_ref()?, &self.rpc).ok();
+        let request = ReportRequest {};
+        let asked = self.once(socket, |at| Some(bind(at)?.report()), &request);
+        let reply = self.providers.time().timeout(within, asked).await.ok()??;
+        let health = |task: &TaskReport| {
+            if task.lost {
+                TaskHealth::Lost
+            } else {
+                TaskHealth::Runs
+            }
+        };
+        let tasks = reply.tasks.iter();
+        Some(Report {
+            machine: MachineId(reply.machine),
+            position: reply.position.map(Seq),
+            tasks: tasks
+                .map(|task| (task.name.clone(), health(task)))
+                .collect(),
+        })
+    }
+
     /// Sends `request` to a call of the catalog of a machine.
     ///
     /// # Errors
@@ -186,7 +226,8 @@ impl<P: RpcProviders> Calls<P> {
         M::Reply: Answer,
     {
         let bind = |at: &WhereReply| CatalogClient::bind(at.catalog.as_ref()?, &self.rpc).ok();
-        self.ask(|at| bind(at).map(&call), request).await
+        let rounds = self.patience.rounds;
+        self.ask(rounds, |at| bind(at).map(&call), request).await
     }
 
     /// Sends `request` to a call of the controller.
@@ -205,7 +246,12 @@ impl<P: RpcProviders> Calls<P> {
     {
         let bind =
             |at: &WhereReply| CellControllerClient::bind(at.controller.as_ref()?, &self.rpc).ok();
-        self.ask(|at| bind(at).map(&call), request).await
+        let rounds = self.patience.controller_rounds;
+        let served = self.ask(rounds, |at| bind(at).map(&call), request).await;
+        served.map_err(|error| match error {
+            CallError::NoAnswer => CallError::NoController,
+            error => error,
+        })
     }
 
     /// Where `machine` says that the services are, or `None` without an
@@ -235,10 +281,11 @@ impl<P: RpcProviders> Calls<P> {
     }
 
     /// Sends `request` to the service that `route` picks, until an answer
-    /// says more than "ask again". Every machine is asked in turn, each
-    /// with a new look at where the services are.
+    /// says more than "ask again", for `rounds` rounds. Every machine is asked
+    /// in turn, each with a new look at where the services are.
     async fn ask<M>(
         &self,
+        rounds: u32,
         route: impl Fn(&WhereReply) -> Option<ServiceClient<P, M>>,
         request: &M::Request,
     ) -> Result<M::Reply, CallError>
@@ -246,7 +293,7 @@ impl<P: RpcProviders> Calls<P> {
         M: RpcMethod,
         M::Reply: Answer,
     {
-        for _ in 0..self.patience.rounds {
+        for _ in 0..rounds {
             for machine in &self.machines {
                 // Every failure asks again: a call that did run is safe to
                 // repeat.

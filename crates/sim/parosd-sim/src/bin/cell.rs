@@ -5,8 +5,10 @@
 //! - `cell canary <level> <seeds>`: each seed two times, to see that a seed
 //!   replays.
 //! - `cell replay <level> <seed>`: one seed that a report named.
-//! - `cell format-again|older-manifest|loses-manifest|stops-reading <level>
-//!   <seeds>`: machines that break a rule. A red seed is expected.
+//! - `cell <break> <level> <seeds>`: machines that break a rule. A red seed is
+//!   expected. The breaks: `format-again`, `older-manifest`, `loses-manifest`,
+//!   `stops-reading`, `leads-without-term`, `stops-on-refusal`,
+//!   `new-id-on-repeat`.
 
 use std::process::ExitCode;
 
@@ -22,7 +24,8 @@ fn main() -> ExitCode {
     };
     let Some(campaign) = campaign else {
         eprintln!(
-            "usage: cell run|canary|format-again|older-manifest|loses-manifest|stops-reading \
+            "usage: cell run|canary|format-again|older-manifest|loses-manifest|stops-reading\
+             |leads-without-term|stops-on-refusal|new-id-on-repeat \
              <level> <seeds> \
              | cell replay <level> <seed>"
         );
@@ -46,10 +49,18 @@ fn campaign(command: &str, level: &str, number: &str) -> Option<Campaign> {
         "run" => Some(Campaign::new(level, seeds)),
         "canary" => Some(Campaign::new(level, seeds).check_determinism()),
         "replay" => Some(Campaign::new(level, 1).replay(number)),
-        "format-again" => Some(Campaign::new(level, seeds).plant(Break::FormatAgain)),
-        "older-manifest" => Some(Campaign::new(level, seeds).plant(Break::OlderManifest)),
-        "loses-manifest" => Some(Campaign::new(level, seeds).plant(Break::LosesManifest)),
-        "stops-reading" => Some(Campaign::new(level, seeds).plant(Break::StopsReading)),
-        _ => None,
+        _ => {
+            let planted = match command {
+                "format-again" => Break::FormatAgain,
+                "older-manifest" => Break::OlderManifest,
+                "loses-manifest" => Break::LosesManifest,
+                "stops-reading" => Break::StopsReading,
+                "leads-without-term" => Break::LeadsWithoutTerm,
+                "stops-on-refusal" => Break::StopsOnRefusal,
+                "new-id-on-repeat" => Break::NewIdOnRepeat,
+                _ => return None,
+            };
+            Some(Campaign::new(level, seeds).plant(planted))
+        }
     }
 }

@@ -40,7 +40,7 @@ use paros_protocol::{
     Catalog, CatalogServer, CellController, CellControllerRef, CellControllerServer, CreateReply,
     CreateRequest, CreateTenantRequest, FormationServer, HealthReply, HealthRequest, ListReply,
     ListRequest, ListTenantsRequest, OpenReply, OpenRequest, PlanReply, PlanRequest, RegisterReply,
-    RegisterRequest, Status, WHERE_IS, WhereIs, WhereRequest,
+    RegisterRequest, ReportReply, ReportRequest, Status, WHERE_IS, WhereIs, WhereRequest,
 };
 use paros_replicated_state_machine::StateMachine;
 use parosctl::Cli;
@@ -112,6 +112,10 @@ impl Catalog for Machine {
 
     async fn list(&self, request: ListRequest) -> ListReply {
         answer::list(Some(&self.journals.fold(None).await.0), &request)
+    }
+
+    fn report(&self, _: ReportRequest) -> impl Future<Output = ReportReply> {
+        future::ready(ReportReply::default())
     }
 
     fn plan(&self, _: PlanRequest) -> impl Future<Output = PlanReply> {

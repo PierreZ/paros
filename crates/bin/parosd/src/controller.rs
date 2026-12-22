@@ -1,0 +1,373 @@
+//! The controller of the cell: the one writer of the control journal.
+//!
+//! Every machine that holds a plan is a **candidate** of the election. The
+//! one that has the turn runs a **reign**:
+//!
+//! ```text
+//! wait for the turn --> take the control journal --> read it --> serve
+//!        ^                                                         |
+//!        +------------- the term ended, or the machine resigns <---+
+//! ```
+//!
+//! The rules of a reign are pure, in [`paros_control::cell::reign`]. This file
+//! carries each step to the journal, and does one thing at a time:
+//!
+//! - It asks for the next step just before each call of the control journal.
+//! - It keeps the turn beside the work ([`Term::lost`]). When the turn is
+//!   lost, it drops the reign, with the calls that have no answer yet. The
+//!   next controller reads what they did.
+//! - It takes one request at a time (`create`). While it does not serve, each
+//!   request gets `NotReady`, and the caller asks again.
+//!
+//! It sends no order to a machine or to a journal. Its only output is a record
+//! of the control journal, and the machines read it.
+//!
+//! [`Term::lost`]: paros_client::Term::lost
+
+mod create;
+
+use std::io;
+use std::pin::pin;
+use std::time::Duration;
+
+use futures::FutureExt;
+use futures::channel::mpsc::UnboundedSender;
+use futures::future::{self, Either};
+use moonpool_buggify::hint;
+use moonpool_core::{LocalTimeProvider, RandomProvider, TimeError};
+use moonpool_rpc::{AccessClass, RpcHandle, RpcProviders};
+use paros_client::election::{Error as ElectionError, Leader};
+use paros_client::{Calls, Election, Lease, forming};
+use paros_consensus::journal::{JournalId, LeaderUuid, WriterMode};
+use paros_control::cell::{Answer, Cell, Reign, Step, Turn};
+use paros_journal_moonpool::JournalRpc;
+use paros_protocol::{
+    CellControllerRequest, CellControllerServer, CreateReply, HealthReply, RegisterReply,
+};
+use paros_replicated_state_machine::journal::Journal;
+use paros_replicated_state_machine::{Error, Member, Tunables};
+use prost::Message;
+
+use crate::journal;
+use crate::machine::{MachineError, Settings};
+use crate::watch::Watch;
+use create::{Asked, Declared};
+
+/// The pause before the controller asks for its next step again.
+const WAIT: Duration = Duration::from_millis(100);
+
+/// What the controller runs on: the parts of its machine.
+pub struct Machinery<'a, P: RpcProviders, W> {
+    /// The clock and the random numbers.
+    pub providers: &'a P,
+    /// The runtime that serves the calls of the controller.
+    pub rpc: &'a RpcHandle<P>,
+    /// The journals on that runtime.
+    pub journals: &'a JournalRpc<P>,
+    /// How the controller asks the other machines.
+    pub calls: &'a Calls<P>,
+    /// How the machine runs.
+    pub settings: &'a Settings,
+    /// What sees the calls of the controller.
+    pub watch: &'a W,
+}
+
+/// Runs the candidate of this machine, and the controller while it has the
+/// turn, until the machine must stop. `formed` is the cell of the plan, which
+/// read nothing yet. `leaders` gets each change of the leader: its data are
+/// the bytes of a `CellControllerRef`.
+///
+/// A lost term, a refusal and a call with no answer are no error: the
+/// controller goes on.
+pub async fn run_cell_controller<P: RpcProviders, W: Watch>(
+    on: &Machinery<'_, P, W>,
+    formed: Cell,
+    leaders: UnboundedSender<Option<Leader>>,
+) -> MachineError {
+    let opened = |journal| journal::open(on, &formed.describe(journal), "controller");
+    let server = CellControllerServer::register(on.rpc, AccessClass::Public);
+    let (server, control, election) =
+        match (server, opened(formed.control()), opened(formed.election())) {
+            (Ok(server), Ok(control), Ok(election)) => (server, control, election),
+            (Err(error), ..) => return error.into(),
+            (_, Err(error), _) | (.., Err(error)) => return MachineError::Failed(error),
+        };
+    let candidate = Candidate {
+        on,
+        server,
+        control: &control.0,
+        formed: &formed,
+    };
+    let candidate = pin!(candidate.run(election.0, leaders));
+    let (reads, votes) = (pin!(control.1.run()), pin!(election.1.run()));
+    let receivers = future::select(reads, votes);
+    match future::select(candidate, receivers).await {
+        Either::Left((error, _)) => error,
+        Either::Right((Either::Left((error, _)) | Either::Right((error, _)), _)) => {
+            MachineError::Failed(error)
+        }
+    }
+}
+
+fn gone() -> MachineError {
+    MachineError::Failed(io::Error::other("the network stopped"))
+}
+
+/// An error that ends the election of this machine.
+fn election_ended(error: &ElectionError) -> MachineError {
+    match error {
+        ElectionError::Shutdown | ElectionError::NoAnswer => {
+            MachineError::Failed(io::Error::other(error.to_string()))
+        }
+        ElectionError::Journal(_) => MachineError::Broken(error.to_string()),
+    }
+}
+
+/// Answers `request` that this machine cannot serve it now.
+fn refuse(request: CellControllerRequest) {
+    // A caller that left does not read its answer.
+    match request {
+        CellControllerRequest::Create(asked) => {
+            let _ = asked.reply.send(&CreateReply::default());
+        }
+        CellControllerRequest::CreateTenant(asked) => {
+            let _ = asked.reply.send(&CreateReply::default());
+        }
+        CellControllerRequest::Register(asked) => {
+            let _ = asked.reply.send(&RegisterReply::default());
+        }
+        CellControllerRequest::Health(asked) => {
+            let _ = asked.reply.send(&HealthReply::default());
+        }
+    }
+}
+
+/// Does `work`, and refuses each request that comes meanwhile.
+async fn busy<T>(
+    server: &mut CellControllerServer,
+    work: impl Future<Output = T>,
+) -> Result<T, MachineError> {
+    let mut work = pin!(work.fuse());
+    loop {
+        futures::select_biased! {
+            done = work => return Ok(done),
+            request = server.next().fuse() => refuse(request.ok_or_else(gone)?),
+        }
+    }
+}
+
+/// One machine of the cell, as a candidate for the controller.
+struct Candidate<'a, P: RpcProviders, W, J> {
+    on: &'a Machinery<'a, P, W>,
+    server: CellControllerServer,
+    control: &'a J,
+    formed: &'a Cell,
+}
+
+impl<P: RpcProviders, W: Watch, J: Journal> Candidate<'_, P, W, J> {
+    /// Waits for the turn and reigns, again and again.
+    async fn run(
+        mut self,
+        turns: impl Journal,
+        leaders: UnboundedSender<Option<Leader>>,
+    ) -> MachineError {
+        let me = self.server.interface_ref().encode_to_vec();
+        let config = self.on.settings.election;
+        let mut election = Election::new(self.on.providers.clone(), turns, me, config);
+        election.tell(leaders);
+        loop {
+            if let Err(error) = self.term(&mut election).await {
+                return error;
+            }
+        }
+    }
+
+    /// Waits for the turn, and uses it until it ends.
+    async fn term<T: Journal>(
+        &mut self,
+        election: &mut Election<P, T>,
+    ) -> Result<(), MachineError> {
+        let ended = |error: ElectionError| election_ended(&error);
+        let won = Box::pin(busy(&mut self.server, election.lead())).await?;
+        let mut term = won.map_err(ended)?;
+        let resigned = {
+            let reigning = Reigning::new(self, term.lease());
+            let reign = pin!(reigning.run());
+            // The reign is first: a call that it may make goes before the
+            // renewal of the same moment.
+            match future::select(reign, pin!(term.lost())).await {
+                Either::Left((resigned, _)) => {
+                    resigned?;
+                    true
+                }
+                Either::Right((lost, _)) => {
+                    lost.map_err(ended)?;
+                    false
+                }
+            }
+        };
+        if resigned {
+            let gave_up = Box::pin(busy(&mut self.server, term.resign())).await?;
+            gave_up.map_err(ended)?;
+        }
+        Ok(())
+    }
+}
+
+/// The reign of one term.
+struct Reigning<'a, P: RpcProviders, W, J> {
+    on: &'a Machinery<'a, P, W>,
+    server: &'a mut CellControllerServer,
+    lease: Lease<P::Time>,
+    rules: Reign,
+    /// The controller's own copy of the cell, new for each reign.
+    member: Member<&'a J, Cell>,
+    /// The request that this controller took, while its write has no answer.
+    asked: Option<Asked>,
+    /// The new journal of that request, declared to a simulation, while the
+    /// state does not show its booking.
+    declared: Option<Declared>,
+}
+
+impl<'a, P: RpcProviders, W: Watch, J: Journal> Reigning<'a, P, W, J> {
+    fn new(candidate: &'a mut Candidate<'_, P, W, J>, lease: Lease<P::Time>) -> Self {
+        let on = candidate.on;
+        let formed = candidate.formed.clone();
+        Self {
+            on,
+            server: &mut candidate.server,
+            lease,
+            rules: Reign::new(on.settings.reign, on.providers.time().timer()),
+            member: Member::new(
+                candidate.control,
+                WriterMode::Single,
+                formed,
+                Tunables::DEFAULT,
+            ),
+            asked: None,
+            declared: None,
+        }
+    }
+
+    /// Runs until the controller must give its turn up.
+    async fn run(mut self) -> Result<(), MachineError> {
+        loop {
+            match self.step() {
+                Step::Wait => {
+                    let wait = self.on.providers.time().sleep(WAIT);
+                    let slept: Result<(), TimeError> = busy(self.server, wait).await?;
+                    slept.map_err(|_| gone())?;
+                }
+                Step::Lead(uuid) => {
+                    let led = busy(self.server, self.member.lead(uuid)).await?;
+                    if self.ended(&led).await? == Answer::Done {
+                        hint!("parosd: the cell controller took the control journal").await;
+                    }
+                }
+                Step::Settle => {
+                    let settled = busy(self.server, self.member.settle()).await?;
+                    self.ended(&settled).await?;
+                }
+                Step::Sync => {
+                    let read = busy(self.server, self.member.sync()).await?;
+                    self.ended(&read).await?;
+                }
+                Step::Unbook => {
+                    let cell = self.member.state();
+                    let mut held = cell.into_iter().flat_map(Cell::bookings);
+                    let held: Vec<JournalId> = held.by_ref().map(|one| one.journal).collect();
+                    forming::unbook_others(|journal| held.contains(&journal));
+                    self.declared = None;
+                    self.rules.ended(Answer::Done, self.now());
+                }
+                Step::Serve => self.serve().await?,
+                Step::Resign => {
+                    self.give_up();
+                    return Ok(());
+                }
+            }
+        }
+    }
+
+    fn now(&self) -> Duration {
+        self.on.providers.time().timer()
+    }
+
+    /// What the controller may do now.
+    fn step(&mut self) -> Step {
+        let turn = Turn {
+            held: self.lease.held(),
+            sent: self.lease.sent(),
+        };
+        let drawn = LeaderUuid(self.on.providers.random().random());
+        let step = self.rules.next(self.now(), turn, drawn);
+        self.on.watch.step(step);
+        step
+    }
+
+    /// Tells the rules how a call of the control journal ended.
+    ///
+    /// # Errors
+    ///
+    /// The answer is one that a correct journal never gives.
+    async fn ended<T>(&mut self, result: &Result<T, Error>) -> Result<Answer, MachineError> {
+        let Some(answer) = Answer::of(result) else {
+            let error = result.as_ref().err();
+            let what = format!("the control journal gives a wrong answer: {error:?}");
+            return Err(MachineError::Broken(what));
+        };
+        self.rules.ended(answer, self.now());
+        if answer == Answer::Refused {
+            self.give_up();
+            self.take_back().await?;
+        }
+        Ok(answer)
+    }
+
+    /// Another writer has the journal, which refuses every write of this one
+    /// from now on. So when a whole read does not show the declared journal,
+    /// nothing will ever book it.
+    async fn take_back(&mut self) -> Result<(), MachineError> {
+        let Some(mut declared) = self.declared.take() else {
+            return Ok(());
+        };
+        let read = busy(self.server, self.member.sync()).await?;
+        let mut bookings = self.member.state().into_iter().flat_map(Cell::bookings);
+        if read.is_ok() && !bookings.any(|one| one.journal == declared.journal) {
+            declared.sent = false;
+        }
+        Ok(())
+    }
+
+    /// This controller stops for now: the request that waits goes to the next
+    /// one.
+    fn give_up(&mut self) {
+        if let Some(asked) = self.asked.take() {
+            asked.answer(&CreateReply::default());
+        }
+    }
+
+    /// Does one thing for the cell: the request that waits, or the next one.
+    async fn serve(&mut self) -> Result<(), MachineError> {
+        if let Some(asked) = self.asked.take() {
+            return self.create(asked).await;
+        }
+        // The other rules of the serve step get their arm here: the rounds of
+        // the health check, and the checkpoint of the control journal.
+        let request = self.server.next().await.ok_or_else(gone)?;
+        match request {
+            CellControllerRequest::Create(asked) => match Asked::journal(asked) {
+                Some(asked) => self.create(asked).await,
+                None => Ok(()),
+            },
+            CellControllerRequest::CreateTenant(asked) => match Asked::tenant(asked) {
+                Some(asked) => self.create(asked).await,
+                None => Ok(()),
+            },
+            other => {
+                refuse(other);
+                Ok(())
+            }
+        }
+    }
+}

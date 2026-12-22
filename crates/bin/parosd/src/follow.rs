@@ -16,46 +16,39 @@ use std::pin::pin;
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender};
 use futures::future::{self, Either, FusedFuture, FutureExt};
 use futures::stream::StreamExt;
-use moonpool_core::{LocalTimeProvider, RandomProvider};
+use moonpool_core::LocalTimeProvider;
 use moonpool_rpc::RpcProviders;
+use paros_consensus::journal::WriterMode;
 use paros_control::cell::Cell;
-use paros_journal::config::JournalConfig;
-use paros_journal::handle::Handle;
-use paros_journal_moonpool::{JournalRpc, MoonpoolClock, MoonpoolRandom, address};
 use paros_protocol::CatalogRequest;
 use paros_replicated_state_machine::{Member, Tunables};
 
 use crate::answer;
-use crate::machine::{MachineError, Settings};
+use crate::controller::Machinery;
+use crate::journal;
+use crate::machine::MachineError;
+use crate::watch::Watch;
 
-/// Follows the control journal of `cell`, a cell that read nothing yet, on
-/// the runtime of the machine of `settings`. It ends only when the network
-/// stopped.
+/// Follows the control journal of `cell`, a cell that read nothing yet. It
+/// ends only when the network stopped.
 ///
 /// A read that fails gives no state. The next one goes on from the records
 /// that the earlier ones took. A request of `asked` that waits for a slow or
 /// failed read is answered "not ready". The slow read itself goes on.
-pub(crate) async fn follow<P: RpcProviders>(
-    providers: &P,
-    journals: &JournalRpc<P>,
+pub(crate) async fn follow<P: RpcProviders, W: Watch>(
+    on: &Machinery<'_, P, W>,
     cell: Cell,
-    settings: &Settings,
     cells: UnboundedSender<Cell>,
     mut asked: UnboundedReceiver<CatalogRequest>,
 ) -> MachineError {
-    let config: JournalConfig = cell.describe(cell.control()).config();
-    // The answers to the handle of an earlier life never reach this one.
-    let life: u64 = providers.random().random();
-    let me = address(settings.socket, &format!("reader-{life:016x}"));
-    let network = match journals.network(&config, &me) {
-        Ok(network) => network,
+    let (providers, settings) = (on.providers, on.settings);
+    let control = cell.describe(cell.control());
+    let opened = journal::open(on, &control, "reader");
+    let (handle, receiver) = match opened {
+        Ok(opened) => opened,
         Err(error) => return MachineError::Failed(error),
     };
-    let clock = MoonpoolClock(providers.time().clone());
-    let random = MoonpoolRandom(providers.random().clone());
-    let mode = config.writer_mode;
-    let (journal, receiver) = Handle::new(config, me, network, clock, &random);
-    let mut member = Member::new(journal, mode, cell, Tunables::DEFAULT);
+    let mut member = Member::new(handle, WriterMode::Single, cell, Tunables::DEFAULT);
     let reads = async {
         let mut given = None;
         let mut waiting = Vec::new();

@@ -139,6 +139,12 @@ impl Cell {
         &self.tenants
     }
 
+    /// The position after the last command that this copy took.
+    #[must_use]
+    pub fn position(&self) -> Seq {
+        Seq(self.last.map_or(0, |last| last.0 + 1))
+    }
+
     /// Whether this copy read the record at `position`, the one of a
     /// [`Created`].
     #[must_use]

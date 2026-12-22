@@ -65,9 +65,11 @@ pub fn rpc_config(limits: WriteLimits, base: RpcConfig) -> RpcConfig {
 /// Why a call of the client failed.
 #[derive(Debug)]
 pub enum ClientError {
-    /// No machine answered in time. A `create` may have an effect:
-    /// repeat it under the same request id.
+    /// No machine answered in time.
     NoAnswer,
+    /// No controller served a `create` in time ([`CallError::NoController`]).
+    /// It may have an effect: repeat it under the same request id.
+    NoController,
     /// Another request took this name.
     NameTaken,
     /// The cell has no tenant with this name.
@@ -88,6 +90,7 @@ impl fmt::Display for ClientError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NoAnswer => f.write_str("no machine of the cell answered in time"),
+            Self::NoController => f.write_str("no controller of the cell served the call in time"),
             Self::NameTaken => f.write_str("another request took this name"),
             Self::UnknownTenant => f.write_str("no tenant has this name"),
             Self::NotFound => f.write_str("no journal has this name"),
@@ -118,6 +121,7 @@ impl From<CallError> for ClientError {
     fn from(error: CallError) -> Self {
         match error {
             CallError::NoAnswer => Self::NoAnswer,
+            CallError::NoController => Self::NoController,
             CallError::Refused(Status::NameTaken) => Self::NameTaken,
             CallError::Refused(Status::UnknownTenant) => Self::UnknownTenant,
             CallError::Refused(Status::NotFound) => Self::NotFound,
@@ -188,7 +192,7 @@ impl<P: RpcProviders> Client<P> {
     /// Creates the tenant `name`, and answers its id.
     ///
     /// It draws one request id and repeats the call under it. A program
-    /// that must go on after [`ClientError::NoAnswer`] keeps its own request
+    /// that must go on after [`ClientError::NoController`] keeps its own request
     /// id and uses [`Client::create_tenant_as`].
     ///
     /// # Errors
