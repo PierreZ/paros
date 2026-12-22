@@ -43,8 +43,7 @@
 //!
 //! The two floors relate as follows. The **acceptor floor**
 //! (`Acceptor::first_slot`) is per node and says "these slots are chosen,
-//! `f + 1` learners or a decided truncation account for them, and no vote
-//! is kept here"; a laggard below it jumps with `TrimmedTo` or catches up
+//! `f + 1` learners hold them, and no vote is kept here"; a laggard below it jumps with `TrimmedTo` or catches up
 //! from a learner. The **GC watermark** is per matchmaker and says "these
 //! configurations will never be returned again". The first is what makes
 //! the second safe below the fence.

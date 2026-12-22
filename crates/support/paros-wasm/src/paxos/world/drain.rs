@@ -273,7 +273,7 @@ impl World {
         for write in &truncates {
             if let WriteOp::Truncate { first, .. } = write {
                 let dropped = self.disks[index]
-                    .records()
+                    .learned()
                     .keys()
                     .filter(|slot| *slot < first)
                     .count();
@@ -283,9 +283,10 @@ impl World {
                         "{} truncates. It dropped {}, and its floor is now slot {}. The \
                          truncation happens when this node *applies* the decided Truncate, and \
                          not when the leader asked for it. Every node therefore reaches the same \
-                         floor, and nobody broadcasts that floor.",
+                         floor, and nobody broadcasts that floor. Its acceptor keeps its votes \
+                         below the floor until enough nodes report that they hold these slots.",
                         who(id),
-                        many(dropped, "accepted record"),
+                        many(dropped, "learned record"),
                         first.0
                     ),
                 );

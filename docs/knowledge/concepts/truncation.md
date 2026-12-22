@@ -33,7 +33,8 @@ floor**. A node whose catch-up asks below a peer's floor gets a **trim-point jum
 |---|---|---|
 | Journal fold (`JournalState`) | `first_seq`, the first retained position | the sealed state rides `WriteOp::Truncate` and `TrimmedTo` |
 | Replica | the compaction target: the highest slot a decided truncation lets it drop, kept below every record a retained retry still reads | no, recomputed |
-| Acceptor | the compaction floor (`first_slot`), the records and faulty entries above it | yes, the floor in the same commit as the sealed state |
+| Learned log | the compaction floor of the node, the learned records above it | yes, the floor in the same commit as the sealed state |
+| Acceptor | the acceptor floor (`first_slot`), the votes and faulty entries above it | yes (`WriteOp::AcceptorFloor`), at the floor point that `f + 1` learners reported |
 | Checkpoint owner (`paros::client::checkpoint`) | the checkpoint it wrote, the position to truncate to | in the journal it checkpoints |
 
 ## 4. Normal flow
@@ -77,7 +78,7 @@ sequenceDiagram
   drops what it holds below `point`, moves its chosen index to at least `point − 1`, raises its
   floor, takes the journal state, and catches up from there (`on_trimmed_to`). A point at or below
   its own floor teaches nothing.
-- **A `Prepare` below the floor.** The acceptor refuses it with `PrepareOutcome::BelowFloor`,
+- **A `Prepare` below the acceptor floor.** The acceptor refuses it with `PrepareOutcome::BelowFloor`,
   without moving its promise: those slots are chosen and gone, so no promise could report them.
 - **A reboot.** The boot scan reads the floor and the sealed state; a truncated record is never
   recovered.
@@ -89,9 +90,10 @@ sequenceDiagram
 ## 6. Why it is safe
 
 - **Only chosen slots go.** The floor moves only inside the chosen prefix ("a walk's compaction
-  never outruns the chosen prefix"), so a compacted slot can never be needed by a Phase 1: any
-  candidate's Phase-1 quorum meets a member that refuses a `Prepare` below its floor, which
-  tells the candidate those slots are already chosen (the `node/gc.rs` module doc).
+  never outruns the chosen prefix"), and it drops learned records, never votes: a Phase 1 still finds
+  the votes of a compacted slot. The votes go only below the floor point, where `f + 1` learners
+  hold each slot. A candidate that asks below it meets a member that refuses its `Prepare`, which
+  tells the candidate that those slots are already chosen (the `node/gc.rs` module doc).
 - **The jump moves no promise** (#180). A trim point says nothing about a ballot, so a node that
   jumps keeps every promise it made, and a candidate still collects promises by Phase 1. The jump
   only raises the floor and the chosen index, which is the same fact the peer already holds.
