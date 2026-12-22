@@ -487,7 +487,8 @@ where
             self.lasts |= self.patience.led(ballot, self.core.ticks());
         }
         let lasts = std::mem::take(&mut self.lasts);
-        (lasts || self.core.needs_election_timeout()).then(|| self.patience.range())
+        (lasts || self.core.needs_election_timeout())
+            .then(|| self.patience.range(!self.core.is_acceptor()))
     }
 
     /// Declares to a simulation the configurations in force, when this

@@ -14,7 +14,13 @@
 //! A leader lasts once its beats at one ballot span the high end of the
 //! first range. A leader that resigns at once does not count: a node
 //! outside its own configuration does that when it wins, so that a member
-//! campaigns next, and that member needs the other nodes to stay quiet. A
+//! campaigns next, and that member needs the other nodes to stay quiet.
+//! So a node outside the configuration it knows always waits the widest
+//! range, whatever its own campaigns were: a member that lost campaigns
+//! waits no longer than that, and campaigns before it. With its own
+//! doublings, a node outside the configuration that lost fewer campaigns
+//! than the members would win each election and resign each time, and the
+//! members would wait longer and longer. A
 //! resignation sends nothing, so a follower that still believes in a leader
 //! proves nothing: only a later beat does. A beat proves it also to a node
 //! that promised a higher ballot and refuses the beat: the leader works
@@ -90,9 +96,15 @@ impl Patience {
     }
 
     /// The range of the next timeout, in ticks. The first campaign waits
-    /// the first range for its own answers.
-    pub(super) fn range(&self) -> (u64, u64) {
-        let factor = 1_u64.checked_shl(self.doublings()).unwrap_or(u64::MAX);
+    /// the first range for its own answers. A node `outside` the
+    /// configuration it knows waits the widest range.
+    pub(super) fn range(&self, outside: bool) -> (u64, u64) {
+        let doublings = if outside {
+            self.limit
+        } else {
+            self.doublings()
+        };
+        let factor = 1_u64.checked_shl(doublings).unwrap_or(u64::MAX);
         let (low, high) = self.first;
         (low.saturating_mul(factor), high.saturating_mul(factor))
     }
@@ -132,12 +144,24 @@ mod tests {
 
     #[test]
     fn each_lost_campaign_doubles_the_range_up_to_a_limit() {
-        assert_eq!(after(0).range(), FIRST);
-        assert_eq!(after(1).range(), FIRST);
-        assert_eq!(after(2).range(), (20, 40));
-        assert_eq!(after(4).range(), (80, 160));
-        assert_eq!(after(6).range(), (320, 640));
-        assert_eq!(after(100).range(), (320, 640));
+        assert_eq!(after(0).range(false), FIRST);
+        assert_eq!(after(1).range(false), FIRST);
+        assert_eq!(after(2).range(false), (20, 40));
+        assert_eq!(after(4).range(false), (80, 160));
+        assert_eq!(after(6).range(false), (320, 640));
+        assert_eq!(after(100).range(false), (320, 640));
+    }
+
+    #[test]
+    fn a_node_outside_its_configuration_waits_the_widest_range() {
+        // Five doublings at most: a member that lost every campaign waits
+        // no longer than a node outside the configuration.
+        assert_eq!(after(0).range(true), (320, 640));
+        assert_eq!(after(100).range(true), after(100).range(false));
+        let mut patience = after(3);
+        assert!(!patience.led(ballot(7, 8, 0), 100));
+        assert!(patience.led(ballot(7, 8, 0), 120));
+        assert_eq!(patience.range(true), (320, 640));
     }
 
     #[test]
@@ -146,7 +170,7 @@ mod tests {
         for step in 0..3 {
             patience.campaigned(ballot(5, 1, step));
         }
-        assert_eq!(patience.range(), (20, 40));
+        assert_eq!(patience.range(false), (20, 40));
     }
 
     #[test]
@@ -158,7 +182,7 @@ mod tests {
         assert!(!patience.led(ballot(7, 8, 0), 102));
         assert!(!patience.led(ballot(7, 9, 0), 120));
         assert!(!patience.led(ballot(7, 9, 0), 139));
-        assert_eq!(patience.range(), (40, 80));
+        assert_eq!(patience.range(false), (40, 80));
     }
 
     #[test]
@@ -167,7 +191,7 @@ mod tests {
         assert!(!patience.led(ballot(7, 8, 0), 100));
         assert!(!patience.led(ballot(6, 9, 0), 110));
         assert!(patience.led(ballot(7, 8, 0), 120));
-        assert_eq!(patience.range(), FIRST);
+        assert_eq!(patience.range(false), FIRST);
     }
 
     #[test]
@@ -177,10 +201,10 @@ mod tests {
         // Its moves are steps of one ballot: the leader is the same.
         assert!(!patience.led(ballot(7, 8, 1), 119));
         assert!(patience.led(ballot(7, 8, 1), 120), "one new draw");
-        assert_eq!(patience.range(), FIRST);
+        assert_eq!(patience.range(false), FIRST);
         assert!(!patience.led(ballot(7, 8, 1), 121));
         // The next campaign waits the first range again.
         patience.campaigned(ballot(8, 1, 0));
-        assert_eq!(patience.range(), FIRST);
+        assert_eq!(patience.range(false), FIRST);
     }
 }
