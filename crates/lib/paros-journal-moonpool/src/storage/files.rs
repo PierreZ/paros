@@ -111,11 +111,15 @@ pub(super) fn open_failed(what: &str, error: OpenError) -> io::Error {
 }
 
 /// The error of a commit: a failure when the provider failed (the journal
-/// is poisoned, and the next load reads what the disk holds), a refusal
-/// when the store asked for a batch that moonpool refuses.
+/// is poisoned, and the next load reads what the disk holds) or the disk is
+/// full (the batch is absent: the task stops as on any failed write, and a
+/// load after space is back goes on), a refusal when the store asked for a
+/// batch that moonpool refuses.
 pub(super) fn commit_failed(what: &str, error: CommitError) -> io::Error {
     match error {
-        CommitError::Io { error: ref io, .. } => device_failed(what, io, &error),
+        CommitError::Io { error: ref io, .. } | CommitError::NoSpace { error: ref io } => {
+            device_failed(what, io, &error)
+        }
         CommitError::Poisoned | CommitError::CopyChanged { .. } => failed(what, error),
         CommitError::BelowFloor { .. }
         | CommitError::KeyTooLarge { .. }
@@ -373,6 +377,17 @@ mod tests {
             assert_eq!(error.kind(), io::ErrorKind::TimedOut, "{error}");
             assert!(!refuses(&error), "{error}");
         }
+    }
+
+    /// A full disk is no broken rule of the store and no damage: the task
+    /// stops, and a load after space is back goes on.
+    #[test]
+    fn a_full_disk_is_an_operating_failure() {
+        let error = io::Error::new(io::ErrorKind::StorageFull, "full");
+        let error = commit_failed("commit", CommitError::NoSpace { error });
+        assert_eq!(error.kind(), io::ErrorKind::StorageFull);
+        assert!(!refuses(&error));
+        assert!(!is_damage(&error));
     }
 
     #[test]
