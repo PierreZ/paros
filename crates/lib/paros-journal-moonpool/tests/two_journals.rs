@@ -64,6 +64,9 @@ const MACHINES: u64 = 3;
 /// The records that the program writes to each journal, one write each.
 const RECORDS: u64 = 12;
 
+/// The writes that the program makes in all.
+const WRITES: u64 = RECORDS * JOURNALS.len() as u64;
+
 /// The seeds of the run with no planted mistake.
 const SEEDS: usize = 20;
 
@@ -84,6 +87,10 @@ enum Plant {
     MixedRecord,
     /// No machine crashes: the judge of the crash.
     NoCrash,
+    /// The machine crashes after the last write: the judge of the crash.
+    LateCrash,
+    /// The machine that crashed stays down: the judge of the crash.
+    StaysDown,
     /// The machine that crashed starts no task of journal 2 when it boots
     /// again: the judge of the settled journals.
     HalfBoot,
@@ -146,9 +153,17 @@ struct Observed {
     formatted: Vec<u64>,
     /// The machine that must crash now.
     victim: Option<u64>,
+    /// The writes that the two journals acknowledged.
+    acked: u64,
+    /// The value of `acked` when the machine crashed.
+    acked_at_crash: Option<u64>,
 }
 
 /// The [`Observed`] of one seed, shared by the machines and the program.
+///
+/// A lost packet stays in `sent`, so the judge of the routing does not see
+/// a misrouted packet that is equal, byte for byte, to a packet that the
+/// other journal sent to the same task name and lost.
 #[derive(Clone, Default)]
 struct Ledger(Arc<Mutex<Observed>>);
 
@@ -389,7 +404,15 @@ impl Process for Machine {
             if !first || victim != n {
                 future::pending::<()>().await;
             }
-            let down = Duration::from_millis(ctx.random().random_range(100..5_000));
+            let down = if self.plant == Some(Plant::StaysDown) {
+                Duration::from_hours(1)
+            } else {
+                Duration::from_millis(ctx.random().random_range(100..5_000))
+            };
+            {
+                let mut observed = ledger.lock();
+                observed.acked_at_crash = Some(observed.acked);
+            }
             ctx.crash_self(RebootKind::Crash, Some(down))
                 .expect("a machine crashes itself");
             future::pending::<()>().await;
@@ -554,13 +577,16 @@ impl Program {
         let victim = ctx.random().random_range(1..MACHINES + 1);
         // The crash comes after this many acknowledged writes, so it always
         // comes while writes are left.
-        let before = ctx.random().random_range(1..RECORDS);
-        let writes = Mutex::new(0);
+        let before = if self.plant == Some(Plant::LateCrash) {
+            WRITES
+        } else {
+            ctx.random().random_range(1..RECORDS)
+        };
         let wrote = || {
-            let mut writes = writes.lock().unwrap_or_else(PoisonError::into_inner);
-            *writes += 1;
-            if *writes == before && self.plant != Some(Plant::NoCrash) {
-                ledger.lock().victim = Some(victim);
+            let mut observed = ledger.lock();
+            observed.acked += 1;
+            if observed.acked == before && self.plant != Some(Plant::NoCrash) {
+                observed.victim = Some(victim);
             }
         };
         let journals = JOURNALS.map(|journal| {
@@ -598,9 +624,16 @@ impl Program {
         .map(drop)
     }
 
-    /// The judge of the crash: machine `victim` crashed once and boots
-    /// again, and no other machine stopped.
+    /// The judge of the crash: machine `victim` crashed once, while writes
+    /// were left, and booted again, and no other machine stopped.
     async fn crashed_once(&self, ctx: &SimContext, victim: u64) -> SimulationResult<()> {
+        let at = Ledger::of(ctx.state()).lock().acked_at_crash;
+        if at.is_none_or(|acked| acked >= WRITES) {
+            return Err(failed(format!(
+                "crash: machine {victim} must crash while writes are left, it crashed after \
+                 {at:?} of {WRITES}"
+            )));
+        }
         let crashes: Vec<String> = ctx
             .faults()
             .records()
@@ -700,7 +733,17 @@ fn a_record_in_the_other_journal_is_red() {
 
 #[test]
 fn a_run_with_no_crash_is_red() {
-    assert_red(Plant::NoCrash, "crash: ");
+    assert_red(Plant::NoCrash, "must crash while writes are left");
+}
+
+#[test]
+fn a_crash_after_the_last_write_is_red() {
+    assert_red(Plant::LateCrash, "must crash while writes are left");
+}
+
+#[test]
+fn a_machine_that_stays_down_is_red() {
+    assert_red(Plant::StaysDown, "crash: the boots are");
 }
 
 #[test]

@@ -44,7 +44,8 @@ packet goes to, and the packet in the encoding of the core (`postcard` over
 the `serde` derives of `paros-consensus`). The packets are fifteen
 one-way methods: a message between nodes; match, clean up and reconfigure to
 a matchmaker, and its answer; the read of a handle; the call of an operator
-(read the members, reconfigure, retire); the answer of a node to a handle;
+or a controller (read the members, reconfigure, retire, hand over the
+matchmakers, step down, publish a matchmaker set); the answer of a node to a handle;
 the question of a journal controller and the feedback of a task; and the
 request path (a request to a batcher, a batch to the leader, a batch given
 back, the results of a slot, the reply to a client). A full protobuf description of each field waits for
