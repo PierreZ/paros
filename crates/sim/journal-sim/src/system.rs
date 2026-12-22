@@ -19,6 +19,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use moonpool_sim::{SimContext, SimulationBuilder, SimulationResult};
 
+use crate::event::JournalRef;
 use crate::level::Level;
 use crate::operation::{Answer, Change, ChangeAnswer, Operation, Writers};
 use crate::topology::TaskId;
@@ -28,6 +29,10 @@ use crate::topology::TaskId;
 pub trait System: Send + Sync + 'static {
     /// The name of the system, as the report shows it.
     fn name(&self) -> &'static str;
+
+    /// The journal that the calls of this trait are about: its events go to
+    /// the stream of this journal ([`Registry::of`](crate::event::Registry::of)).
+    fn journal(&self) -> JournalRef;
 
     /// Does the system survive a rotted record? A system with one copy of
     /// each record cannot: the levels never rot its disk.

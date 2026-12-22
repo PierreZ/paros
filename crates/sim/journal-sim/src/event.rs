@@ -1,6 +1,10 @@
-//! The one event stream of a run, and the registry that holds it.
+//! The event stream of each journal of a run, and the registry that holds it.
 //!
-//! Everything a judge knows comes from this stream. Three writers fill it:
+//! A run has one stream for each of its journals ([`JournalRef`]), and the
+//! judges read each stream on its own: the ids of the calls, the acceptors
+//! and the slots of two journals are the same numbers and mean different
+//! things. Everything a judge knows comes from the stream of its journal.
+//! Three writers fill it:
 //!
 //! - the workload: each call when it is sent, each answer when it comes
 //!   ([`Event::Call`], [`Event::Answer`]), the state of the hash chain
@@ -27,12 +31,45 @@
 //! before. A judge reads the registry directly, with no message on the
 //! simulated network.
 
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use moonpool_sim::StateHandle;
 
 use crate::operation::{Answer, Change, ChangeAnswer, Digest, Operation};
+
+/// Which journal of the run: the number of its id. A run with one journal
+/// runs [`JournalRef::default`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct JournalRef(pub u64);
+
+impl Default for JournalRef {
+    fn default() -> Self {
+        Self(1)
+    }
+}
+
+/// The value of `journal` under `key` in the state of the iteration, made
+/// on the first call. A clone of `T` shares its content, so every process
+/// and the workload see the same one, and it survives reboots.
+pub(crate) fn of_journal<T>(state: &StateHandle, key: &str, journal: JournalRef) -> T
+where
+    T: Clone + Default + Send + Sync + 'static,
+{
+    let key = journal_key(key, journal);
+    state.get::<T>(&key).unwrap_or_else(|| {
+        let value = T::default();
+        state.publish(&key, value.clone());
+        value
+    })
+}
+
+/// The key of what `journal` keeps under `key` in the state of the
+/// iteration.
+pub(crate) fn journal_key(key: &str, journal: JournalRef) -> String {
+    format!("{key} of journal {}", journal.0)
+}
 
 /// Which client of the workload made a call.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -473,14 +510,17 @@ pub struct Stamped {
     pub event: Event,
 }
 
-/// The key of the registry in the state of the iteration.
-const REGISTRY: &str = "journal-sim registry";
+/// The key of the registries in the state of the iteration.
+const REGISTRIES: &str = "journal-sim registries";
+
+/// The registry of each journal of an iteration.
+type Registries = Arc<Mutex<BTreeMap<JournalRef, Registry>>>;
 
 /// A matchmaker set: its generation and its members.
 type MatchmakerSet = (u64, Vec<MatchmakerRef>);
 
-/// The registry of a run: the event stream, in memory, outside the
-/// simulated processes. A clone shares the same stream.
+/// The registry of one journal of a run: its event stream, in memory,
+/// outside the simulated processes. A clone shares the same stream.
 #[derive(Clone, Debug, Default)]
 pub struct Registry {
     events: Arc<Mutex<Vec<Stamped>>>,
@@ -494,16 +534,43 @@ pub struct Registry {
 }
 
 impl Registry {
-    /// The registry of this iteration, created on the first call. Every
-    /// process and the workload get the same one, and it survives reboots.
+    /// The registry of `journal` in this iteration, created on the first
+    /// call. Every process and the workload get the same one, and it
+    /// survives reboots.
+    ///
+    /// # Panics
+    ///
+    /// A task panicked while it held the registries.
     #[must_use]
-    pub fn of(state: &StateHandle) -> Self {
-        if let Some(registry) = state.get::<Registry>(REGISTRY) {
-            return registry;
-        }
-        let registry = Registry::default();
-        state.publish(REGISTRY, registry.clone());
-        registry
+    pub fn of(state: &StateHandle, journal: JournalRef) -> Self {
+        Self::registries(state)
+            .lock()
+            .expect("the registries lock: a prior task panicked")
+            .entry(journal)
+            .or_default()
+            .clone()
+    }
+
+    /// The registry of each journal that this iteration asked for (one
+    /// that recorded nothing is empty), so that the end of a run judges every one of them.
+    ///
+    /// # Panics
+    ///
+    /// A task panicked while it held the registries.
+    #[must_use]
+    pub fn all(state: &StateHandle) -> BTreeMap<JournalRef, Self> {
+        Self::registries(state)
+            .lock()
+            .expect("the registries lock: a prior task panicked")
+            .clone()
+    }
+
+    fn registries(state: &StateHandle) -> Registries {
+        state.get::<Registries>(REGISTRIES).unwrap_or_else(|| {
+            let registries = Registries::default();
+            state.publish(REGISTRIES, Arc::clone(&registries));
+            registries
+        })
     }
 
     /// Records `event` at `time_ms` of simulated time.
