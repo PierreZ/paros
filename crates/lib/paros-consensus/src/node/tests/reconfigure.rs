@@ -14,14 +14,14 @@ fn accept_targets(msgs: &[(NodeId, Message)]) -> Vec<NodeId> {
 
 /// A three-node matchmaker deployment over a five-node pool with one
 /// registry, node 0 elected leader through a real matchmaking round.
-pub(super) fn deployed_cluster() -> ([ColocatedNode; 5], Vec<Matchmaker>) {
+pub(super) fn deployed_cluster() -> (Vec<ColocatedNode>, Vec<Matchmaker>) {
     deployed_cluster_with(1)
 }
 
 /// [`deployed_cluster`] with `matchmakers` matchmakers in the set.
-fn deployed_cluster_with(matchmakers: u64) -> ([ColocatedNode; 5], Vec<Matchmaker>) {
+fn deployed_cluster_with(matchmakers: u64) -> (Vec<ColocatedNode>, Vec<Matchmaker>) {
     let pool = [0, 1, 2, 3, 4];
-    let mut nodes = [
+    let mut nodes = vec![
         deployed_node(0, &[0, 1, 2], &pool, matchmakers),
         deployed_node(1, &[0, 1, 2], &pool, matchmakers),
         deployed_node(2, &[0, 1, 2], &pool, matchmakers),

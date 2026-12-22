@@ -1,10 +1,8 @@
 # paros-controller
 
-The journal controller of version 1 (#1564 (journal controller, version 1),
-`docs/design/journal-controller.md`): a pure function over the feedback of the
-deployments of one journal. Layer 1 of `scripts/layers.sh`, above `paros-consensus`. It became a
-crate on 2026-12-02 (step F1 of the shrink of `paros-consensus`): a change of a rule does
-not change the consensus core.
+The journal controller (`docs/design/journal-controller.md`): a pure function over the feedback of the
+deployments of one journal. Layer 1 of `scripts/layers.sh`, above `paros-consensus`. It is
+its own crate so that a change of a rule does not change the consensus core.
 
 ## Map
 
