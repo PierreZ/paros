@@ -99,7 +99,8 @@ impl<P: RpcProviders, S: LocalStorageProvider, W: Watch> Runner<'_, P, S, W> {
                 }
                 let kept = MatchmakerStore::new(storage, &dir, of, store);
                 let kept = self.watch.matchmaker(task, kept);
-                let ended = Box::pin(run_matchmaker(&config, id, kept, network()?)).await;
+                let matchmaker = run_matchmaker(&config, id, kept, network()?, clock);
+                let ended = Box::pin(matchmaker).await;
                 // It never serves again, and the journal replaces it.
                 if self.is_lost(&dir, &ended).await? {
                     return Ok(());
