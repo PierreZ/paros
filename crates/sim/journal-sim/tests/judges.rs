@@ -7,9 +7,11 @@
 //! judge of that rule must turn red at the event of the break. A judge that
 //! cannot refuse a broken history judges nothing.
 
+use std::collections::BTreeMap;
+
 use journal_sim::event::{
-    AcceptorId, Ballot, CallId, ClientId, DamagedRecord, Event, LeadReport, MatchmakerRef,
-    MatchmakerReport, NodeReport, Registry, Stamped, VoteRecord,
+    AcceptorId, Ballot, CallId, ClientId, DamagedRecord, Event, JournalRef, LeadReport,
+    MatchmakerRef, MatchmakerReport, NodeReport, Registry, Stamped, VoteRecord,
 };
 use journal_sim::judge::settle::{STEADY_WINDOWS, Settle};
 use journal_sim::judge::{self, Verdict};
@@ -18,7 +20,9 @@ use journal_sim::operation::{
     Writers,
 };
 use journal_sim::topology::TaskId;
+use journal_sim::workload::gate::Gate;
 use journal_sim::writes::WriteLimits;
+use moonpool_sim::StateHandle;
 
 const L1: LeaderUuid = LeaderUuid(11);
 const L2: LeaderUuid = LeaderUuid(22);
@@ -117,6 +121,31 @@ impl History {
                 );
             }
             Verdict::Green => panic!("judge {name} did not see the break"),
+        }
+        self.assert_red_beside_a_correct_journal(name, at, rule);
+    }
+
+    /// In a run with two journals, this history as either one of them and
+    /// the correct history as the other: the judge `name` is red for this
+    /// journal, at `at` and for `rule`, and no judge is red for the correct
+    /// one.
+    fn assert_red_beside_a_correct_journal(&self, name: &str, at: u64, rule: &str) {
+        for (broken, whole) in [(2, 1), (1, 2)] {
+            let reds = judge::reds_of_run(&BTreeMap::from([
+                (JournalRef(whole), correct().events),
+                (JournalRef(broken), self.events.clone()),
+            ]));
+            let red = format!("journal {broken}: judge {name}: red at event {at}: ");
+            assert!(
+                reds.iter()
+                    .any(|line| line.starts_with(&red) && line.contains(rule)),
+                "judge {name} did not see the break in journal {broken}: {reds:?}"
+            );
+            assert!(
+                reds.iter()
+                    .all(|line| line.starts_with(&format!("journal {broken}: "))),
+                "a judge is red for the correct journal {whole}: {reds:?}"
+            );
         }
     }
 }
@@ -300,6 +329,42 @@ fn correct() -> History {
 #[test]
 fn a_correct_history_is_green() {
     correct().assert_green();
+}
+
+/// Two journals write the same positions, and their calls and acceptors
+/// have the same ids. Each stream alone is correct; one stream with the
+/// events of both is not a history of one journal, and its judges are red.
+#[test]
+fn two_journals_are_judged_alone() {
+    let (one, two) = (correct().events, correct().events);
+    let run = BTreeMap::from([(JournalRef(1), one.clone()), (JournalRef(2), two.clone())]);
+    assert_eq!(judge::reds_of_run(&run), Vec::<String>::new());
+    let mut mixed = History::default();
+    for stamped in one.into_iter().chain(two) {
+        mixed.push(stamped.event);
+    }
+    assert!(
+        !judge::reds(&mixed.events).is_empty(),
+        "one set of judges took the events of two journals as one history"
+    );
+}
+
+/// Each journal of a run has a stream of its own, the same one for every
+/// process, and the run knows every journal that has one.
+#[test]
+fn each_journal_has_a_registry_of_its_own() {
+    let state = StateHandle::new();
+    let (one, two) = (JournalRef(1), JournalRef(2));
+    Registry::of(&state, one).record(1, Event::Poll);
+    Registry::of(&state, two).record(2, Event::Quiet);
+    Registry::of(&state, two).record(3, Event::Poll);
+    assert_eq!(Registry::of(&state, one).len(), 1);
+    assert_eq!(Registry::of(&state, two).len(), 2);
+    assert!(!Registry::of(&state, one).quiet() && Registry::of(&state, two).quiet());
+    assert_eq!(
+        Registry::all(&state).into_keys().collect::<Vec<_>>(),
+        [one, two]
+    );
 }
 
 #[test]
@@ -4306,4 +4371,54 @@ fn a_write_after_both_leads_of_a_call_sent_again_ended_is_red() {
     }
     let at = write_under_l2(&mut h, b3);
     h.assert_red("fence", at, "was replaced");
+}
+
+/// The quiet tail of a run of two journals: a journal that settled first
+/// and unsettles while the other one settles keeps the tail open until it
+/// settled again, and the judges read all of it.
+#[test]
+fn a_journal_that_unsettles_while_it_waits_keeps_the_tail_open() {
+    let (one, two) = (JournalRef(1), JournalRef(2));
+    let state = StateHandle::new();
+    let gate = Gate::new(&state, [one, two].into_iter());
+    let record = |journal, events: &[Stamped]| {
+        for stamped in events {
+            Registry::of(&state, journal).record(stamped.time_ms, stamped.event.clone());
+        }
+    };
+    let settled = settled_with(&Journal::new()).events;
+    record(one, &settled);
+    assert!(!gate.ready(one), "journal 2 still settles");
+
+    let mut moving = History::default();
+    let leader = NodeReport {
+        leading: Some(LeadReport {
+            settled: true,
+            prior: vec![nodes(&[1, 2, 5])],
+            missed: Vec::new(),
+        }),
+        ..follows(&[1, 2, 3])
+    };
+    Journal::new().node(1, leader).report(&mut moving);
+    record(one, &moving.events);
+    record(two, &settled);
+    assert!(!gate.ready(two), "journal 1 is not settled any more");
+    assert!(!gate.closed());
+
+    gate.reopened(one);
+    let mut healed = History::default();
+    Journal::new().report(&mut healed);
+    polls(&mut healed);
+    let last = settled.last().map_or(0, |stamped| stamped.time_ms);
+    for stamped in &mut healed.events {
+        stamped.time_ms += last;
+    }
+    assert!(!gate.ready(two), "journal 1 settles again");
+    record(one, &healed.events);
+    assert!(gate.ready(one), "both journals are settled and steady");
+    assert_eq!(
+        gate.streams()[&one].len(),
+        settled.len() + moving.events.len() + healed.events.len(),
+        "the judges read what journal 1 did while it waited"
+    );
 }

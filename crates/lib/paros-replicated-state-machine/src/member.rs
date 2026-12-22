@@ -221,7 +221,8 @@ impl<J: Journal, S: StateMachine> Member<J, S> {
     /// checkpoint there, and reads on until its fold took it, also when the
     /// floor passed that end while it read. That checkpoint ends below the
     /// end of the journal at the refused read, so a `sync` ends under steady
-    /// writes too.
+    /// writes too. Only a member that reads more slowly than the others
+    /// truncate goes on from floor to floor.
     ///
     /// # Errors
     ///

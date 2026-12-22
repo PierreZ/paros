@@ -14,12 +14,11 @@ use std::io;
 use std::time::Duration;
 
 use moonpool_sim::{Keep, SimContext, TimeProvider, shard};
+use paros_consensus::journal::JournalId;
 use paros_consensus::matchmaker::{MatchPurpose, ReconfigurePurpose, ToMatchmaker};
 use paros_journal::config::Address;
 use paros_journal::ports::Network;
 use paros_journal::wire::Packet;
-
-use super::JOURNAL;
 
 /// A planted break of a change of members.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -89,15 +88,15 @@ pub const NO_COPY: Keep = Keep::AtLeast(0);
 const NEED_NO_COPY_POLL: Duration = Duration::from_millis(250);
 
 /// The planted break of a fault rule past the edge: declares each shard of
-/// the nodes that the journal declared again, with the same members and the
+/// the nodes of `journal` that it declared again, with the same members and the
 /// rule that no copy is needed, so the fault engine may wipe a majority of
 /// a configuration, or every spare. The journal, its machines and the shards
 /// of the matchmakers do not change. Each controller process runs it until
 /// the iteration ends, so the rule still holds after the quiet tail, when
 /// the engine checks each shard.
-pub async fn need_no_copy(ctx: &SimContext) {
-    let prefix = format!("journal {} ", JOURNAL.0);
-    let matchmakers = paros_journal::shard::matchmaker_family(JOURNAL);
+pub async fn need_no_copy(ctx: &SimContext, journal: JournalId) {
+    let prefix = format!("journal {} ", journal.0);
+    let matchmakers = paros_journal::shard::matchmaker_family(journal);
     loop {
         for name in ctx.shards().names() {
             if !name.starts_with(&prefix) || name.starts_with(&matchmakers) {

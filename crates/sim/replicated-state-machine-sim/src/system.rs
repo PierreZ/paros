@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use journal_sim::campaign::Campaign;
+use journal_sim::event::JournalRef;
 use journal_sim::level::Level;
 use journal_sim::operation::Writers;
 use journal_sim::system::{Connection, System};
@@ -61,6 +62,10 @@ pub fn campaign(level: Level, writers: Writers, planted: Option<Break>) -> Campa
 impl System for Members {
     fn name(&self) -> &'static str {
         "paros-replicated-state-machine on paros-journal"
+    }
+
+    fn journal(&self) -> JournalRef {
+        self.journal.journal()
     }
 
     fn survives_rot(&self) -> bool {

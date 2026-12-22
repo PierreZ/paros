@@ -90,7 +90,8 @@ appends and then plays the log until that entry and returns the result" ([LSP §
 - A `sync` reads to the end of the journal at its first read, so it ends under steady writes. When
   it meets a floor, it reads to the end that the refused read named: the run at the floor was whole
   before the truncate, so it ends below that. If it does not, another client truncated the journal,
-  and the fold refuses it (`FoldError::NoCheckpointAtFloor`).
+  and the fold refuses it (`FoldError::NoCheckpointAtFloor`). Only a member that
+  reads more slowly than the others truncate goes on from floor to floor.
 - With many writers, a checkpoint can starve: a record that lands between the read and the run
   drops the run, and so does a run that covers up to the same position. A command inside the run
   does not. This is an open point of the coordination store (§12, L14).

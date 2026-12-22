@@ -33,6 +33,12 @@
 //! the call may have been applied at its first send. A later send may
 //! apply again.
 //!
+//! **Each journal is judged alone.** A run with several journals has one
+//! stream for each, and [`reds_of_run`] gives every one of them nine fresh
+//! judges. Two journals use the same numbers for their calls, acceptors,
+//! slots and ballots, so one judge over both streams would compare events
+//! that have nothing in common.
+//!
 //! A later step adds a judge, and never makes one less strict.
 
 pub mod answered;
@@ -47,7 +53,7 @@ pub mod writers;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::event::{CallId, Event, Stamped};
+use crate::event::{CallId, Event, JournalRef, Stamped};
 use crate::operation::{Answer, LeaderUuid, Operation};
 
 /// What a judge says about the run so far.
@@ -128,6 +134,22 @@ pub fn reds(events: &[Stamped]) -> Vec<String> {
         .filter_map(|(name, verdict)| match verdict {
             Verdict::Red { at, why } => Some(format!("judge {name}: red at event {at}: {why}")),
             Verdict::Green => None,
+        })
+        .collect()
+}
+
+/// Runs every judge over the stream of each journal of a run, each stream
+/// with judges of its own, and returns one line for each red verdict: the
+/// journal, then the line of [`reds`]. Empty when every judge of every
+/// journal is green.
+#[must_use]
+pub fn reds_of_run(journals: &BTreeMap<JournalRef, Vec<Stamped>>) -> Vec<String> {
+    journals
+        .iter()
+        .flat_map(|(journal, events)| {
+            reds(events)
+                .into_iter()
+                .map(move |red| format!("journal {}: {red}", journal.0))
         })
         .collect()
 }

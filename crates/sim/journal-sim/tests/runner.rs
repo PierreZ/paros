@@ -28,7 +28,7 @@ use moonpool_sim::{
     TcpListenerTrait, TimeProvider, Workload, assert_sometimes, hint,
 };
 
-use journal_sim::event::{Ballot, Event, Registry, VoteRecord};
+use journal_sim::event::{Ballot, Event, JournalRef, Registry, VoteRecord};
 use journal_sim::judge;
 use journal_sim::level::Level;
 use journal_sim::runner::{self, Recorder, Stop, Tasks};
@@ -420,12 +420,19 @@ const DIR: &str = "journal";
 
 struct StandIn {
     order: Order,
-    /// The planted break of a task that stops on an error after its boot.
-    stops: bool,
+    /// The journals that the runner starts the tasks for.
+    journals: Vec<JournalRef>,
+    /// The planted break: each task of this journal stops on an error after
+    /// its boot.
+    stops: Option<JournalRef>,
 }
 
 #[async_trait]
 impl Tasks for StandIn {
+    fn journals(&self) -> Vec<JournalRef> {
+        self.journals.clone()
+    }
+
     fn process_count(&self) -> std::ops::RangeInclusive<usize> {
         // Three or five acceptors: up to five processes, each with a task
         // when the seed has five acceptors.
@@ -454,7 +461,8 @@ impl Tasks for StandIn {
         let io = |error: io::Error| SimulationError::IoError(error.to_string());
         // The file of the acceptor, and its directory entry, are durable
         // before the first entry is written.
-        let path = format!("{DIR}/acceptor-{}", task.id.0);
+        let journal = recorder.journal();
+        let path = format!("{DIR}/acceptor-{}-{}", journal.0, task.id.0);
         ctx.storage().create_dir_all(DIR).await.map_err(io)?;
         let file = ctx
             .storage()
@@ -467,7 +475,7 @@ impl Tasks for StandIn {
             recorder: recorder.clone(),
         };
         let mut acceptor = Acceptor::boot(store, self.order).await.map_err(io)?;
-        if self.stops {
+        if self.stops == Some(journal) {
             return Err(SimulationError::InvalidState("the planted stop".into()).into());
         }
         let listener = ctx.network().bind(&task.address).await.map_err(io)?;
@@ -593,7 +601,7 @@ impl Workload for Proposer {
     }
 
     async fn check(&mut self, ctx: &SimContext) -> SimulationResult<()> {
-        let registry = Registry::of(ctx.state());
+        let registry = Registry::of(ctx.state(), JournalRef::default());
         let now = u64::try_from(ctx.time().now().as_millis()).unwrap_or(u64::MAX);
         registry.record(now, Event::Quiet);
         let events = registry.since(0);
@@ -679,7 +687,8 @@ fn the_runner_runs_drawn_topologies_green() {
     for level in [Level::Calm, Level::Reboot] {
         let tasks = StandIn {
             order: Order::WriteThenSend,
-            stops: false,
+            journals: vec![JournalRef::default()],
+            stops: None,
         };
         let (red, seen) = campaign(tasks, level, 12);
         assert!(red.is_empty(), "{level:?}: red seeds: {red:#?}");
@@ -711,7 +720,8 @@ fn send_before_write_turns_red() {
     let seeds = 6;
     let tasks = StandIn {
         order: Order::SendThenWrite,
-        stops: false,
+        journals: vec![JournalRef::default()],
+        stops: None,
     };
     let (red, _) = campaign(tasks, Level::Calm, seeds);
     assert_eq!(
@@ -729,25 +739,35 @@ fn send_before_write_turns_red() {
 }
 
 /// The planted break of a task that stops on an error: the runner fails
-/// every seed, even though the judges see nothing wrong.
+/// every seed, even though the judges see nothing wrong. In a run of two
+/// journals the stop of a task of either one ends the process, while the
+/// tasks of the other one run on.
 #[test]
 fn a_task_that_stops_on_an_error_turns_red() {
     let seeds = 3;
-    let tasks = StandIn {
-        order: Order::WriteThenSend,
-        stops: true,
-    };
-    let (red, _) = campaign(tasks, Level::Calm, seeds);
-    assert_eq!(
-        red.len(),
-        seeds,
-        "only {} of {seeds} seeds red: {red:#?}",
-        red.len()
-    );
-    for cause in &red {
-        assert!(
-            cause.contains("the planted stop"),
-            "red for another reason: {cause}"
+    let (one, two) = (JournalRef(1), JournalRef(2));
+    for (journals, stops) in [
+        (vec![one], one),
+        (vec![one, two], one),
+        (vec![one, two], two),
+    ] {
+        let tasks = StandIn {
+            order: Order::WriteThenSend,
+            journals: journals.clone(),
+            stops: Some(stops),
+        };
+        let (red, _) = campaign(tasks, Level::Calm, seeds);
+        assert_eq!(
+            red.len(),
+            seeds,
+            "{stops:?} of {journals:?} stops: only {} of {seeds} seeds red: {red:#?}",
+            red.len()
         );
+        for cause in &red {
+            assert!(
+                cause.contains("the planted stop"),
+                "red for another reason: {cause}"
+            );
+        }
     }
 }
