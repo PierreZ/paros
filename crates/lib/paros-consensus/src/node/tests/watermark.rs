@@ -123,7 +123,7 @@ fn a_compaction_of_one_learner_drops_no_vote() {
     let mut nodes = two_chosen();
     nodes[0].compact(Slot(1));
     let (_, writes) = batch(&mut nodes[0]);
-    assert_eq!(nodes[0].learned().floor(), Slot(2), "the learner compacted");
+    assert_eq!(nodes[0].learned_floor(), Slot(2), "the learner compacted");
     assert_eq!(nodes[0].acceptor().first_slot(), Slot(0));
     assert!(
         !writes
@@ -154,7 +154,7 @@ fn a_compaction_of_one_learner_drops_no_vote() {
         point: Slot(5),
         state: crate::journal::JournalState::default(),
     });
-    assert_eq!(nodes[1].learned().floor(), Slot(5), "the learner jumped");
+    assert_eq!(nodes[1].learned_floor(), Slot(5), "the learner jumped");
     assert_eq!(nodes[1].acceptor().first_slot(), Slot(0));
     assert!(nodes[1].acceptor().record(Slot(1)).is_some());
 }
