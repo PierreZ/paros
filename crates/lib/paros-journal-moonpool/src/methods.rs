@@ -484,6 +484,16 @@ mod tests {
 
     /// The feedback of an active matchmaker.
     fn matchmaker_feedback() -> paros_consensus::contract::feedback::MatchmakerFeedback {
+        use paros_consensus::membership::{AcceptorConfig, QuorumSystem};
+        let registration = |round| {
+            let ballot = paros_consensus::Ballot {
+                round,
+                node: NodeId(1),
+                step: 0,
+            };
+            let members = vec![NodeId(1), NodeId(2), NodeId(round)];
+            (ballot, AcceptorConfig::new(members, QuorumSystem::Majority))
+        };
         paros_consensus::contract::feedback::MatchmakerFeedback {
             id: MatchmakerId(2),
             set: MatchmakerSet::new(
@@ -495,8 +505,8 @@ mod tests {
             successor: None,
             lost: false,
             retired: Vec::new(),
-            reconfigured: None,
-            registered: None,
+            reconfigured: Some(registration(3)),
+            registered: Some(registration(4)),
         }
     }
 
