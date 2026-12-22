@@ -77,7 +77,9 @@ leadership (the `on_heartbeat` comment).
   grows with the clients that ever sent a request. A `TrimmedTo` carries at most
   `Limits::table_page` rows of it, from the cursor `start` up to the first client of the next
   page, `next`. The requester gathers the pages of one point (`CatchUp::take_page`): it asks the
-  same peer for each next page (`CatchUpRequest::table_from`) and jumps only with the last one.
+  peer that sent a page for the next page (`CatchUpRequest::table_from`), takes the next page
+  from any peer, since the pages of one point are the same everywhere, and jumps only with the
+  last one.
   A duplicate, a page of a lower point or a page that does not follow is ignored, and the
   learner keeps what it holds; only a later page of a higher point drops the held pages and
   asks for the first page (#1874 (bound the client table)).

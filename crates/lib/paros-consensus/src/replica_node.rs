@@ -723,7 +723,10 @@ impl ReplicaNode {
                 self.request_catch_up(from, self.catch_up_need());
                 return;
             }
-            Page::Ignore => return,
+            Page::Ignore => {
+                self.counters.ignored += 1;
+                return;
+            }
         };
         self.trim_to(point, state);
         self.catch_up.answered();
