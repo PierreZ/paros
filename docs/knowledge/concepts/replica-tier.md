@@ -65,7 +65,8 @@ point passes it (#1791 (C5 code) part 3).
    (paros-journal).
    **Every** replica of the tier answers a copy of a client's last request
    (`Outcome::Repeat`), in any slot, as frankenpaxos's `Replica.executeCommand` does. So a client
-   whose replier is down gets its answer at its first re-send. The client gets one answer from
+   whose replier is down gets its answer with a re-send, from each other replica that applies the
+   slot of the copy (a replica that jumps past it answers nothing). The client gets one answer from
    each replica that runs, and keeps the first.
 4. A beat gives it the commit watermark and the leader hint. When the watermark is ahead of its
    prefix, it sends `CatchUpRequest` to the beat's sender.

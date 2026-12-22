@@ -1659,3 +1659,39 @@ fn a_replica_answers_only_the_copies_in_a_slot_of_another_one() {
     assert_eq!(outcomes(1, 2), ran);
     assert_eq!(outcomes(0, 2)[..1], ran[..]);
 }
+
+/// Only a replica of the tier answers: one whose id is the replica count,
+/// and one that believes in no tier, apply a slot with a copy and answer
+/// nobody. The last replica of the tier answers.
+#[test]
+fn a_replica_outside_the_tier_answers_no_copy() {
+    let batches = |id: u64, replica_count: usize| {
+        let config = Config {
+            replica_count,
+            ..config(10)
+        };
+        let mut replica = ReplicaNode::new(
+            crate::membership::ReplicaId(id),
+            &MemStorage::new(config),
+            Limits::DEFAULT,
+        );
+        // Slot 0 holds the first run, the slots 1 and 2 a copy each.
+        for slot in 0..3 {
+            replica.step(Message::Commit {
+                from: Party::Node(NodeId(0)),
+                ballot: Ballot {
+                    round: 1,
+                    node: NodeId(0),
+                    step: 0,
+                },
+                slot: Slot(slot),
+                command: Command::single(first_request(101, 0)),
+            });
+        }
+        assert_eq!(replica.replica().chosen_index(), Some(Slot(2)));
+        replica.ready().results().len()
+    };
+    assert_eq!(batches(1, 2), 2, "the last replica of the tier");
+    assert_eq!(batches(2, 2), 0, "the id is the count");
+    assert_eq!(batches(0, 0), 0, "no tier");
+}

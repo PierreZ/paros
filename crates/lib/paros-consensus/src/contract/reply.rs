@@ -21,8 +21,10 @@
 //! ([`Outcome::Repeat`]), so a request runs once and its client gets the
 //! same answer each time. **Every** replica of the tier answers a copy, not
 //! only the replier of its slot (frankenpaxos `Replica.executeCommand`), so
-//! one re-send is enough while one replica of the tier runs and the network
-//! keeps its messages. The client can get the same answer from several
+//! one re-send is enough while one replica of the tier applies its slot and
+//! no message is lost. A replica that jumps past the slot
+//! ([`TrimmedTo`](crate::contract::message::Message::TrimmedTo)) answers
+//! nothing for it. The client can get the same answer from several
 //! replicas and keeps the first one.
 
 use crate::journal::state::Outcome;

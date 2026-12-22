@@ -57,8 +57,8 @@
 //!   the proposer holds no waiter for a request of a client. Every replica
 //!   of the tier answers a **copy** of a client's last request, whatever
 //!   its slot (frankenpaxos `Replica.executeCommand`): while a replica is
-//!   down, the clients of its slots get their answers at their first
-//!   re-send. A `ReplicaNode` also serves leaderless reads
+//!   down, the clients of its slots get their answers with a re-send, from
+//!   each other replica that applies its slot. A `ReplicaNode` also serves leaderless reads
 //!   on the chosen log (§3.4).
 //!
 //! # The couplings: what still ties an acceptor to a chosen index?

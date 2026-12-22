@@ -41,7 +41,7 @@ unbatchers fan the replica's results back out to the clients.
    │                                         ▼
    └──── unbatchers ◄──── replicas: walk the chosen prefix, apply in slot order
           (opt-in)        (journal state machine: leader uuid, expected_seq, first_seq,
-                           client table; replica slot % n answers)
+                           client table; replica slot % n answers, a copy: every replica)
 ```
 
 **A stalled slot gets a new round.** No role sends an `Accept` again (#1787 (grid and recover)): the proxy leader has no timer either (#1788 (C2 proxy leaders)).
