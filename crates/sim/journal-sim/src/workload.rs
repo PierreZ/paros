@@ -1960,12 +1960,13 @@ impl Workload for JournalWorkload {
             let mut read = reader.read_all(end).await;
             // A report that came during the last reads (a late message of
             // the faults, as a `Stop` that freezes a matchmaker of the old
-            // set) unsettles the journal again: the tail settles and reads
-            // once more, so the judges read a state that stays.
-            while settled.is_ok()
-                && read.is_ok()
-                && !Settle::of(&registry.since(0)).unsettled().is_empty()
-            {
+            // set, or a change of leadership) leaves the journal unsettled
+            // or not steady: the tail settles and reads once more, so the
+            // judges read a state that stays.
+            while settled.is_ok() && read.is_ok() && {
+                let judge = Settle::of(&registry.since(0));
+                !judge.unsettled().is_empty() || !judge.steady()
+            } {
                 settled = settle(
                     ctx,
                     &registry,
