@@ -1563,3 +1563,65 @@ fn a_replica_serves_a_peer_a_page_of_its_learned_log() {
     assert_eq!(replica.counters().ignored, ignored + 1);
     assert_eq!(replica.counters().served, 1);
 }
+
+/// A replica gathers the pages of a trim point as a node does: it asks the
+/// same node for each next page, ignores a copy of a page it took, and
+/// jumps only with the last one, holding the whole table.
+#[test]
+fn a_replica_gathers_every_page_of_a_trim_point() {
+    use crate::journal::state::{Executed, Outcome};
+    use crate::journal::{ClientId, RequestId};
+    let page = |client: u64, start: Option<u64>, next: Option<u64>| {
+        let mut state = JournalState::default();
+        state.clients.insert(
+            ClientId(client),
+            Executed {
+                id: RequestId(client),
+                outcome: Outcome::Accepted {
+                    seq: Seq(client),
+                    count: 1,
+                },
+            },
+        );
+        Message::TrimmedTo {
+            from: NodeId(0),
+            point: Slot(4),
+            state,
+            start: start.map(ClientId),
+            next: next.map(ClientId),
+        }
+    };
+    let mut replica = plain_replica(Limits::DEFAULT);
+    replica.step(page(1, None, Some(2)));
+    let _ = sent(&mut replica);
+    replica.step(page(1, None, Some(2)));
+    assert_eq!(
+        replica.first_slot(),
+        Slot(0),
+        "the first page does not jump"
+    );
+    let asked = sent(&mut replica);
+    assert!(
+        matches!(asked.as_slice(), [(to, Message::CatchUpRequest { table_from: Some(ClientId(2)), .. })]
+            if *to == NodeId(0)),
+        "the replica asks the same node for the next page: {asked:?}"
+    );
+    replica.step(page(1, None, Some(2)));
+    assert!(
+        sent(&mut replica).is_empty(),
+        "a copy of a taken page asks nothing"
+    );
+    replica.step(page(2, Some(2), None));
+    assert_eq!(replica.first_slot(), Slot(4), "the last page jumps");
+    assert_eq!(
+        replica
+            .replica()
+            .journal()
+            .clients
+            .keys()
+            .copied()
+            .collect::<Vec<_>>(),
+        [ClientId(1), ClientId(2)],
+        "the jump holds the whole table"
+    );
+}

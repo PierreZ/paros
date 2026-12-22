@@ -469,7 +469,7 @@ impl ColocatedNode {
         Message::CatchUpRequest {
             from: self.config.id,
             from_slot,
-            table_from: self.catch_up.table_from(),
+            table_from: self.catch_up.table_from(need),
         }
     }
 

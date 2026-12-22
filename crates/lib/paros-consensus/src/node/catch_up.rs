@@ -161,11 +161,11 @@ impl ColocatedNode {
     /// a ballot (`Agreement` with the control `trim_promise` of
     /// `301b57d:specs/tla/truncation/`). A node that jumps keeps the promise it made, and a
     /// candidate campaigning here still collects promises by Phase 1.
-    #[cfg_attr(feature = "tracing", tracing::instrument(level = "trace", skip_all, fields(node = self.config.id.0, point = point.0)))]
     ///
     /// A client table larger than one page crosses in several `TrimmedTo`
     /// of one point ([`TablePage`]): the node gathers them, asks the same
     /// peer for each next page, and jumps only with the last one.
+    #[cfg_attr(feature = "tracing", tracing::instrument(level = "trace", skip_all, fields(node = self.config.id.0, point = point.0)))]
     fn on_trimmed_to(&mut self, from: NodeId, point: Slot, page: TablePage) {
         // Wire hygiene: a jump drops every record below `point`, so only a
         // pooled peer's or a tier replica's trim point moves the floor. A
@@ -193,7 +193,7 @@ impl ColocatedNode {
             .take_page(point, page.state, page.start, page.next)
         {
             Page::Whole(state) => state,
-            Page::More(_) | Page::Restart => {
+            Page::More(_) => {
                 probe!(
                     reachable,
                     "catch-up: a trim point crosses in several pages of the client table"
@@ -202,6 +202,12 @@ impl ColocatedNode {
                 self.send(from, request);
                 return;
             }
+            Page::Restart => {
+                let request = self.catch_up_request(self.catch_up_need());
+                self.send(from, request);
+                return;
+            }
+            Page::Ignore => return,
         };
         let promised = self.acceptor.promised();
         let old_floor = self.learned.floor();

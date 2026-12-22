@@ -220,7 +220,7 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23, L24 and L
   its pseudonyms again, but each new handle (a restart of its process) draws new ones. So the
   table grows with the handles that ever ran. It lives in the sealed state of each node store,
   which each truncation writes whole, and a `TrimmedTo` carries it in pages of at most
-  `Limits::table_page` rows (#1874 (bound the client table)), so the frame does not bound it. The
+  `Limits::table_page` rows (#1874 (bound the client table)), so no frame bounds the whole table. The
   entry has no local twin: a node that loses it to rot needs a peer, and a journal of one node
   does not heal it. Forgetting a client is a rule that the papers do not give (a late copy of a
   forgotten client's request would run again), so it needs a model first.

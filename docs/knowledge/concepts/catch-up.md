@@ -134,6 +134,7 @@ Phase-1 answers stay what they were (`"a trim-point jump never moves the promise
 | The election's broadcast | `paros-consensus/src/node/election.rs`: `start_phase1` |
 | A replica of the tier as a server | `paros-consensus/src/replica/catch_up/serve.rs`: `serve` (a `ReplicaNode` answers the request from its learned records) |
 | The stall below the acceptor floor | `paros-consensus/src/node/recover.rs`: `tick_recover` |
+| The pages of the client table of a trim point | `paros-consensus/src/replica/catch_up/serve.rs`: `page_of_table` (the server); `paros-consensus/src/replica/catch_up.rs`: `CatchUp::take_page` (the learner) |
 | The messages | `Message::CatchUpRequest`, `CatchUpResponse`, `TrimmedTo` |
 
 The rule is stated in the doc comments of `serve_catchup`, `on_trimmed_to` and `pull_gap`,
@@ -145,6 +146,7 @@ and in the comments of `on_heartbeat`.
 - `"catch-up: a stalled pull asks the whole pool"`.
 - `"catch-up: a replay stops at the server's own faulty chosen record"`.
 - `"catch-up: a trim-point jump resolves a repair probe's blocked slot"`.
+- `"catch-up: a trim point crosses in several pages of the client table"`.
 
 **Judges today:**
 

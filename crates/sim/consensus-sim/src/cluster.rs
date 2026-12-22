@@ -2116,6 +2116,13 @@ impl Cluster {
             }
             let index = site.disk.hard_state().chosen_index;
             self.fold_digest(digest);
+            // Oracle 5 on the whole table that the replica gathered from
+            // the pages of a trim point.
+            for op in &writes {
+                if let WriteOp::TrimmedTo { point, state } = op {
+                    self.ledger.jumped(&who, *point, state);
+                }
+            }
             self.ledger.disk_chosen(&who, index);
             if synced {
                 self.ledger.synced(&who, index);

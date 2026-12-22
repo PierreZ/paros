@@ -989,6 +989,12 @@ where
         self.readers.retain(|_, (_, since)| held(*since));
         self.taken
             .retain(|_, since| now.saturating_sub(*since) <= keep);
+        // An announcement or an ask older than the announce period is the
+        // same as none ([`announce_to`]): it is dropped, so the map holds
+        // only the addresses of one period.
+        let every = self.config.tunables.announce_ticks();
+        self.asked
+            .retain(|_, since| now.saturating_sub(*since) < every);
         // A tick can end a CheckQuorum window, so the members that hold the
         // log can change with no batch to persist.
         self.declare();
@@ -1216,7 +1222,9 @@ where
     /// correct handle never sends it, and the node drops it.
     ///
     /// A node holds at most [`Tunables::held_calls`](crate::config::Tunables::held_calls)
-    /// reads and as many readers. Past either bound, it answers each page
+    /// reads and as many readers, but takes one `Read` whole when it holds
+    /// no read (a `Read` has up to `READ_BATCH` pages). Past either bound,
+    /// it answers each page
     /// of a `Read` [`ClientAnswer::Busy`] and does not step the core; a
     /// `PreRead` has no page to answer, so it goes as a lost packet does,
     /// and its reader reads again at the next node.
@@ -1230,7 +1238,11 @@ where
         }
         let held = self.config.tunables.held_calls;
         let new_reader = !self.readers.contains_key(&reader);
-        if self.reading.len() + pages.len() > held || (new_reader && self.readers.len() >= held) {
+        // A node that holds no read takes any one `Read`, whatever its
+        // count of pages: a reader sends up to `READ_BATCH` pages in one,
+        // so a smaller bound refuses nothing else.
+        let full = !self.reading.is_empty() && self.reading.len() + pages.len() > held;
+        if full || (new_reader && self.readers.len() >= held) {
             probe!(
                 reachable,
                 "paros-journal: a node that holds as many reads as it keeps refuses one"
@@ -2468,6 +2480,25 @@ mod tests {
             ],
         );
         assert_eq!(busy_to(&sent, &handle), vec![2, 3], "{sent:?}");
+    }
+
+    #[test]
+    fn a_node_that_holds_no_read_takes_a_read_of_more_pages_than_it_keeps() {
+        use paros_consensus::contract::message::ReadAt;
+        let mut config = journal(1);
+        config.tunables.held_calls = 2;
+        let handle = Address::from("handle");
+        let ahead = ReadAt::AtLeast(Some(Slot(100)));
+        // A reader sends up to `READ_BATCH` pages in one `Read`: a node that
+        // holds none takes it whole, and refuses the next one.
+        let (_, sent) = run_on(
+            &config,
+            vec![
+                read_packet(&handle, 1, vec![1, 2, 3], ahead),
+                read_packet(&handle, 2, vec![4], ahead),
+            ],
+        );
+        assert_eq!(busy_to(&sent, &handle), vec![4], "{sent:?}");
     }
 
     #[test]

@@ -82,8 +82,9 @@ const ENTRY_FIXED: usize = 4 * VARINT + UUID + 3 * VARINT;
 const REQUEST_FIXED: usize = 3 * VARINT + REPLY_ADDRESS_BYTES;
 
 /// The most bytes of one row of the client table: its client and request
-/// ids, the tags of its outcome (a repeat wraps one outcome), and the
-/// journal view of the outcome (its leader and two positions).
+/// ids, the tag of its outcome with one more tag as a margin (the table
+/// holds no repeat), and the journal view of the outcome (its leader and
+/// two positions).
 const TABLE_ROW: usize = 2 * VARINT + 2 * VARINT + 1 + UUID + 2 * VARINT;
 
 // The journal sizes a page of the table with a bound at least as large.

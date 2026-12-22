@@ -445,6 +445,109 @@ fn a_trim_point_jump_waits_for_every_page_of_the_client_table() {
     );
 }
 
+/// A node below the floor of a peer gets the client table of the trim point
+/// in pages: each `TrimmedTo` holds at most `Limits::table_page` rows from
+/// the cursor it was asked from, and names the first client of the next.
+#[test]
+fn a_trim_point_is_served_in_pages_of_the_client_table() {
+    use crate::journal::{ClientAddress, ClientId, Op, Request, RequestId};
+    let limits = Limits {
+        table_page: 1,
+        ..Limits::DEFAULT
+    };
+    let mut nodes = [
+        limited_node(0, &[0, 1, 2], limits),
+        limited_node(1, &[0, 1, 2], limits),
+        limited_node(2, &[0, 1, 2], limits),
+    ];
+    make_leader(&mut nodes, 0);
+    let request = |client: u64| Request {
+        client: ClientId(client),
+        id: RequestId(1),
+        reply_to: ClientAddress::default(),
+        op: Op::Write(entry(1, client, 1)),
+    };
+    let r = nodes[0].propose(vec![request(7), request(8), request(9)]);
+    let ProposeResult::Accepted(slot) = r else {
+        panic!("the leader takes it: {r:?}")
+    };
+    pump(&mut nodes, 0);
+    assert!(nodes[0].chosen_at(slot).is_some());
+    let n = &mut nodes[0];
+    n.compact(slot);
+    let _ = drain(n);
+
+    let mut table_from = None;
+    let mut rows = Vec::new();
+    for _ in 0..4 {
+        n.step(Message::CatchUpRequest {
+            from: NodeId(1),
+            from_slot: Slot(0),
+            table_from,
+        });
+        let out = drain(n);
+        let pages: Vec<_> = out
+            .iter()
+            .filter_map(|(_, m)| match m {
+                Message::TrimmedTo {
+                    state, start, next, ..
+                } => Some((state.clone(), *start, *next)),
+                _ => None,
+            })
+            .collect();
+        let [(state, start, next)] = pages.as_slice() else {
+            panic!("one trim point answers the request: {out:?}")
+        };
+        assert_eq!(*start, table_from, "the page starts at the cursor asked");
+        assert!(state.clients.len() <= 1, "a page holds at most one row");
+        rows.extend(state.clients.keys().copied());
+        table_from = *next;
+        if next.is_none() {
+            break;
+        }
+    }
+    assert_eq!(
+        rows,
+        [ClientId(7), ClientId(8), ClientId(9)],
+        "the pages hold the table"
+    );
+    assert_eq!(table_from, None, "the last page names no next one");
+}
+
+/// A trim point whose page holds more than `TABLE_PAGE` rows comes from no
+/// correct peer: the node ignores it whole.
+#[test]
+fn a_trim_point_page_past_the_ceiling_is_ignored() {
+    use crate::contract::limits::TABLE_PAGE;
+    use crate::journal::state::{Executed, JournalState, Outcome};
+    use crate::journal::{ClientId, RequestId};
+    let mut state = JournalState::default();
+    for c in 1..=TABLE_PAGE as u64 + 1 {
+        state.clients.insert(
+            ClientId(c),
+            Executed {
+                id: RequestId(c),
+                outcome: Outcome::Accepted {
+                    seq: Seq(c),
+                    count: 1,
+                },
+            },
+        );
+    }
+    let mut n = node(1, &[0, 1, 2]);
+    let _ = n.catch_up_request(Slot(0));
+    let _ = drain(&mut n);
+    n.step(Message::TrimmedTo {
+        from: NodeId(0),
+        point: Slot(6),
+        state,
+        start: None,
+        next: None,
+    });
+    assert_eq!(n.hard_state().chosen_index, None, "no jump");
+    assert!(drain(&mut n).is_empty(), "nothing answers it");
+}
+
 #[test]
 fn a_trim_point_jump_moves_the_prefix_and_never_the_promise() {
     // A node that missed a trimmed prefix learns the trim point 6: it jumps

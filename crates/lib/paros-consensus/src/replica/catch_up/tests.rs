@@ -85,77 +85,135 @@ fn the_pages_of_one_point_gather_to_the_whole_table() {
         match pull.take_page(Slot(9), page, from, next) {
             Page::More(at) => {
                 assert_eq!(
-                    pull.table_from(),
+                    pull.table_from(Slot(0)),
                     Some(at),
                     "the next request asks from the cursor"
                 );
                 from = Some(at);
             }
             Page::Whole(state) => break state,
-            Page::Restart => panic!("pages in order never restart"),
+            other => panic!("pages in order give {other:?}"),
         }
     };
     assert_eq!(gathered, table(5));
     assert_eq!(
-        pull.table_from(),
+        pull.table_from(Slot(0)),
         None,
         "nothing is held after the last page"
     );
 }
 
-/// A page that does not follow the held ones (another point, another
-/// cursor or other scalars) drops what the learner held: it asks again
-/// from the first page.
+/// The page of `table(5)` at the trim point `point` from the cursor `from`,
+/// in pages of two rows.
+fn page(pull: &mut CatchUp, point: u64, from: Option<u64>) -> Page {
+    let from = from.map(ClientId);
+    let (state, next) = page_of_table(table(5), from, 2);
+    pull.take_page(Slot(point), state, from, next)
+}
+
+/// Two request chains answered in lockstep (the beat pull beside the
+/// answer chain) bring each page twice: the copies are ignored, and the
+/// learner still gathers the whole table.
 #[test]
-fn a_page_that_does_not_follow_restarts_the_table() {
-    let first = |pull: &mut CatchUp| {
-        let (page, next) = page_of_table(table(5), None, 2);
-        assert_eq!(
-            pull.take_page(Slot(9), page, None, next),
-            Page::More(ClientId(3))
-        );
-    };
+fn a_page_that_comes_twice_is_ignored() {
     let mut pull = CatchUp::default();
-    first(&mut pull);
-    let (page, next) = page_of_table(table(5), Some(ClientId(3)), 2);
+    assert_eq!(page(&mut pull, 9, None), Page::More(ClientId(3)));
+    assert_eq!(page(&mut pull, 9, None), Page::Ignore, "a first page again");
+    assert_eq!(page(&mut pull, 9, Some(3)), Page::More(ClientId(5)));
     assert_eq!(
-        pull.take_page(Slot(10), page, Some(ClientId(3)), next),
-        Page::Restart,
-        "another point"
+        page(&mut pull, 9, Some(3)),
+        Page::Ignore,
+        "a taken page again"
     );
-    assert_eq!(pull.table_from(), None);
-
-    first(&mut pull);
-    let (page, next) = page_of_table(table(5), Some(ClientId(5)), 2);
+    assert!(matches!(page(&mut pull, 9, Some(5)), Page::Whole(state) if state == table(5)));
     assert_eq!(
-        pull.take_page(Slot(9), page, Some(ClientId(5)), next),
+        page(&mut pull, 9, Some(5)),
         Page::Restart,
-        "a skipped page"
-    );
-
-    first(&mut pull);
-    let (mut page, next) = page_of_table(table(5), Some(ClientId(3)), 2);
-    page.next_seq = Seq(8);
-    assert_eq!(
-        pull.take_page(Slot(9), page, Some(ClientId(3)), next),
-        Page::Restart,
-        "other scalars"
+        "after the jump, nothing is held"
     );
 }
 
-/// A page whose rows leave its range, or whose cursor does not move, is
-/// refused whole.
+/// Two peers at different floors: the pages of the lower point are
+/// ignored once the learner gathers a higher one, and a later page of a
+/// higher point asks for its first page.
 #[test]
-fn a_page_outside_its_range_is_refused() {
+fn a_higher_point_replaces_a_lower_one() {
+    let mut pull = CatchUp::default();
+    assert_eq!(page(&mut pull, 9, None), Page::More(ClientId(3)));
+    assert_eq!(
+        page(&mut pull, 12, None),
+        Page::More(ClientId(3)),
+        "a higher first page"
+    );
+    assert_eq!(
+        page(&mut pull, 9, Some(3)),
+        Page::Ignore,
+        "a page of the lower point"
+    );
+    assert_eq!(
+        page(&mut pull, 9, None),
+        Page::Ignore,
+        "a first page of the lower point"
+    );
+    assert_eq!(
+        page(&mut pull, 14, Some(3)),
+        Page::Restart,
+        "a later page of a higher point"
+    );
+    assert_eq!(
+        pull.table_from(Slot(0)),
+        None,
+        "it asks from the first page"
+    );
+    assert_eq!(page(&mut pull, 14, None), Page::More(ClientId(3)));
+    assert_eq!(page(&mut pull, 14, Some(3)), Page::More(ClientId(5)));
+    assert!(matches!(page(&mut pull, 14, Some(5)), Page::Whole(_)));
+}
+
+/// A page that skips a page, or carries other scalars than the held
+/// pages, is ignored: the learner keeps what it holds.
+#[test]
+fn a_page_that_does_not_follow_is_ignored() {
+    let mut pull = CatchUp::default();
+    assert_eq!(page(&mut pull, 9, None), Page::More(ClientId(3)));
+    assert_eq!(page(&mut pull, 9, Some(5)), Page::Ignore, "a skipped page");
+    let (mut state, next) = page_of_table(table(5), Some(ClientId(3)), 2);
+    state.next_seq = Seq(8);
+    assert_eq!(
+        pull.take_page(Slot(9), state, Some(ClientId(3)), next),
+        Page::Ignore,
+        "other scalars"
+    );
+    assert_eq!(
+        pull.table_from(Slot(0)),
+        Some(ClientId(3)),
+        "the held pages stay"
+    );
+}
+
+/// Pages of a point at or below the slot that the learner needs are of no
+/// use: they are dropped, and the next request asks for no page.
+#[test]
+fn pages_below_the_need_are_dropped() {
+    let mut pull = CatchUp::default();
+    assert_eq!(page(&mut pull, 9, None), Page::More(ClientId(3)));
+    assert_eq!(pull.table_from(Slot(8)), Some(ClientId(3)));
+    assert_eq!(pull.table_from(Slot(9)), None);
+}
+
+/// A page whose rows leave its range, or whose cursor does not move, is
+/// ignored.
+#[test]
+fn a_page_outside_its_range_is_ignored() {
     let mut pull = CatchUp::default();
     assert_eq!(
         pull.take_page(Slot(9), table(3), None, Some(ClientId(2))),
-        Page::Restart,
+        Page::Ignore,
         "a row past next"
     );
     assert_eq!(
         pull.take_page(Slot(9), table(0), Some(ClientId(4)), Some(ClientId(4))),
-        Page::Restart,
+        Page::Ignore,
         "a cursor that does not move"
     );
 }

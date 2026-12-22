@@ -44,10 +44,13 @@ pub(crate) enum Page {
     Whole(JournalState),
     /// The learner waits for the page from this client.
     More(ClientId),
-    /// The page does not follow the pages held (another point, another
-    /// cursor, other scalars, or rows outside its range): the learner
-    /// drops what it held and asks from the first page again.
+    /// A later page of a point that the learner holds no first page of
+    /// (a higher point, or a point it dropped): it asks for the first page.
     Restart,
+    /// A duplicate, a page of a lower point, or a page no correct peer
+    /// sends: the learner keeps what it holds and sends nothing. Its next
+    /// pull asks for the page it waits for.
+    Ignore,
 }
 
 impl CatchUp {
@@ -85,16 +88,32 @@ impl CatchUp {
     }
 
     /// The first client of the page of a trim point that the learner waits
-    /// for, if it holds pages of one: the cursor of its next request.
-    pub(crate) fn table_from(&self) -> Option<ClientId> {
+    /// for, if it holds pages of a point above `need`: the cursor of its
+    /// next request. Pages of a point at or below `need` are of no use any
+    /// more (the learner holds that slot by other means), and are dropped.
+    pub(crate) fn table_from(&mut self, need: Slot) -> Option<ClientId> {
+        if self.table.as_ref().is_some_and(|pages| pages.point <= need) {
+            self.table = None;
+        }
         self.table.as_ref().map(|pages| pages.next)
     }
 
     /// A page of the client table of the trim point `point`: `state` holds
     /// the rows from `start` on, and `next` is the first client of the next
-    /// page. Every page of one point carries the same scalars (one fold
-    /// below one point gives one state), so a page whose scalars differ is
-    /// not of the pages held.
+    /// page.
+    ///
+    /// Every page of one point carries the same state (one fold below one
+    /// point gives one state), whichever peer serves it, so the learner
+    /// gathers the pages of one point in cursor order from any peer. A
+    /// learner can have several requests in flight (the beat pull, the
+    /// stall broadcast), so the same page can come more than once: a page
+    /// that does not continue the held ones is a duplicate, and the learner
+    /// ignores it and sends nothing ([`Page::Ignore`]). A higher point
+    /// replaces a lower one (a floor only moves up): its first page starts
+    /// the gathering again, and a later page of it asks for its first page
+    /// ([`Page::Restart`]). A page that breaks its own range, or carries
+    /// other scalars than the held pages, comes from no correct peer and is
+    /// ignored.
     pub(crate) fn take_page(
         &mut self,
         point: Slot,
@@ -107,31 +126,48 @@ impl CatchUp {
         });
         let moves = next.is_none_or(|next| start.is_none_or(|start| next > start));
         if !in_range || !moves {
-            self.table = None;
-            return Page::Restart;
+            return Page::Ignore;
         }
-        let mut gathered = match (start, self.table.take()) {
-            (None, _) => state,
-            (Some(start), Some(mut pages))
-                if pages.point == point
-                    && pages.next == start
-                    && pages.state.scalars() == state.scalars() =>
-            {
+        let held = self.table.as_ref().map(|pages| (pages.point, pages.next));
+        let gathered = match (held, start) {
+            // A page of a lower point than the held one, a first page of
+            // the held point again, or a page of the held point that does
+            // not follow the held ones: a duplicate.
+            (Some((at, _)), _) if point < at => return Page::Ignore,
+            (Some((at, _)), None) if point == at => return Page::Ignore,
+            (Some((at, cursor)), Some(start)) if point == at && start != cursor => {
+                return Page::Ignore;
+            }
+            // A later page of a point that the learner holds no first page
+            // of: ask for its first page.
+            (None, Some(_)) => return Page::Restart,
+            (Some((at, _)), Some(_)) if point > at => {
+                self.table = None;
+                return Page::Restart;
+            }
+            // A first page, of no held point or of a higher one.
+            (_, None) => state,
+            // The page that follows the held ones.
+            (Some(_), Some(_)) => {
+                let mut pages = self.table.take().expect("the held pages");
+                if pages.state.scalars() != state.scalars() {
+                    self.table = Some(pages);
+                    return Page::Ignore;
+                }
                 pages.state.clients.extend(state.clients);
                 pages.state
             }
-            (Some(_), _) => return Page::Restart,
         };
-        match next {
-            Some(next) => {
-                self.table = Some(Box::new(Pages {
-                    point,
-                    state: std::mem::take(&mut gathered),
-                    next,
-                }));
-                Page::More(next)
-            }
-            None => Page::Whole(gathered),
+        if let Some(next) = next {
+            self.table = Some(Box::new(Pages {
+                point,
+                state: gathered,
+                next,
+            }));
+            Page::More(next)
+        } else {
+            self.table = None;
+            Page::Whole(gathered)
         }
     }
 }
