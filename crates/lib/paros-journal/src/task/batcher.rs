@@ -271,7 +271,8 @@ impl<'a> Lane<'a> {
         for address in self.book.nodes().values() {
             let _ = network.send(address, packet.clone()).await;
         }
-        ask_matchmakers(network, self.config, &self.me).await;
+        let matchmakers = self.book.matchmakers().values().cloned().collect();
+        ask_matchmakers(network, matchmakers, &self.me).await;
     }
 
     /// Node `from` gave a batch back. The batcher holds the requests that
