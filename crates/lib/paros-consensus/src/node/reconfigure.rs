@@ -105,6 +105,15 @@ pub enum ReconfigureRefusal {
     /// matchmaking of its next step is open. The caller asks again once
     /// the move ended.
     Moving,
+    /// The requested configuration changes the size of a replica tier that
+    /// the configuration this node believes in force has (L35 in
+    /// `docs/design/known-limits.md`, #1976 (a learner that leaves the
+    /// replica tier)). The core has no rule for a learner that leaves the
+    /// tier, so no move or order changes the size of a tier the node knows
+    /// of. A first tier on a configuration with none is allowed. A node that
+    /// missed the move to a first tier still campaigns with its older
+    /// configuration, which L35 names.
+    TierChange,
 }
 
 /// The outcome of [`ColocatedNode::reconfigure`].
@@ -138,8 +147,8 @@ pub enum OrderResult {
     Started(Ballot),
     /// Refused; nothing changed. With a refusal other than
     /// [`ReconfigureRefusal::NoMatchmakers`],
-    /// [`ReconfigureRefusal::UnknownMember`] or
-    /// [`ReconfigureRefusal::Retired`] the node is a leader that could not
+    /// [`ReconfigureRefusal::UnknownMember`], [`ReconfigureRefusal::Retired`]
+    /// or [`ReconfigureRefusal::TierChange`] the node is a leader that could not
     /// move to the configuration now ([`ColocatedNode::reconfigure`]), and
     /// it stores nothing: the owner orders again while it still wants the
     /// configuration.
@@ -165,8 +174,9 @@ impl ColocatedNode {
     /// configuration.
     ///
     /// Refused on a deployment without matchmakers, for a configuration
-    /// outside the pool, and for one that the matchmakers this node heard
-    /// hold a node of retired leave with no quorum.
+    /// outside the pool, for one that the matchmakers this node heard
+    /// hold a node of retired leave with no quorum, and for one that changes
+    /// the size of the replica tier this node believes in force.
     ///
     /// # Panics
     ///
@@ -183,6 +193,9 @@ impl ColocatedNode {
         }
         if self.quorum_refuses(config) {
             return OrderResult::Refused(ReconfigureRefusal::Retired);
+        }
+        if self.changes_the_tier(config) {
+            return OrderResult::Refused(ReconfigureRefusal::TierChange);
         }
         let leads_elsewhere = self.role == NodeRole::Leader && config != self.belief.config();
         let result = if leads_elsewhere {
@@ -231,6 +244,17 @@ impl ColocatedNode {
         result
     }
 
+    /// Whether `config` changes the size of the replica tier that the
+    /// configuration this node believes in force has
+    /// ([`ReconfigureRefusal::TierChange`]). A move that drops a tier
+    /// strands the slots that only its replicas hold below the acceptor
+    /// floor, and a shrink leaves the leader counting a learner that left
+    /// (#1976 (a learner that leaves the replica tier)).
+    fn changes_the_tier(&self, config: &AcceptorConfig) -> bool {
+        let tier = self.belief.config().replica_count();
+        tier > 0 && config.replica_count() != tier
+    }
+
     /// Leader entry point for an **online reconfiguration**: move this
     /// leadership to the next step of its ballot registered with `config` as
     /// its acceptor set (Phase 1 bypassing), or to a fresh ballot when it
@@ -258,6 +282,9 @@ impl ColocatedNode {
         }
         if self.quorum_refuses(config) {
             return ReconfigureResult::Refused(ReconfigureRefusal::Retired);
+        }
+        if self.changes_the_tier(config) {
+            return ReconfigureResult::Refused(ReconfigureRefusal::TierChange);
         }
         // The leader simply advances to a fresh ballot (MMP §4.3), settled or
         // not: an open recovery or repair probe dies with the old ballot, and
