@@ -135,7 +135,8 @@ pub use self::reconfigurer::{
 };
 pub use self::state::{
     DecreeRecord, JournalRegistry, JournalScalars, MatchmakerConfig, MatchmakerHardState,
-    MatchmakerPhase, PendingBootstrap, Registration, RegistrationKind,
+    MatchmakerPhase, PageTaken, PagedRegistry, PendingBootstrap, Registration, RegistrationKind,
+    RegistryPage,
 };
 pub(crate) use self::state::{resolved_phase, resolved_set};
 pub use self::storage::{MemRegistry, RegistryStorage};

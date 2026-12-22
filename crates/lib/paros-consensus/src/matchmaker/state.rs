@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::membership::{
     AcceptorConfig, Endpoint, MatchmakerGeneration, MatchmakerId, MatchmakerSet,
 };
-use crate::types::{Ballot, NodeId};
+use crate::types::{Ballot, FNV_OFFSET, NodeId, fnv1a};
 
 /// This matchmaker's durable **acceptor record** in the successor decree: the
 /// promise it made and the vote it cast, the two scalars of Paxos's acceptor
@@ -82,6 +82,76 @@ impl JournalRegistry {
         self.gc_watermark == Ballot::zero() && self.history.is_empty() && self.retired.is_empty()
     }
 
+    /// The digest of the whole registry: an FNV-1a fold over the watermark,
+    /// each ballot with its registration in ballot order, and each retired
+    /// node. It reads every field that `PartialEq` reads, so two equal
+    /// registries digest the same; a registry rebuilt from pages is checked
+    /// against the digest each page carries ([`RegistryPage`]).
+    #[must_use]
+    pub fn digest(&self) -> u64 {
+        let ballot = |hash: u64, b: Ballot| {
+            let hash = fnv1a(hash, &b.round.to_le_bytes());
+            let hash = fnv1a(hash, &b.node.0.to_le_bytes());
+            fnv1a(hash, &b.step.to_le_bytes())
+        };
+        let count = |hash: u64, n: usize| {
+            fnv1a(
+                hash,
+                &u64::try_from(n).expect("a count fits in u64").to_le_bytes(),
+            )
+        };
+        let mut hash = ballot(FNV_OFFSET, self.gc_watermark);
+        hash = count(hash, self.history.len());
+        for (b, registration) in &self.history {
+            hash = ballot(hash, *b);
+            hash = fnv1a(hash, &[u8::from(registration.kind.is_reconfiguration())]);
+            hash = registration.config.fold_digest(hash);
+        }
+        hash = count(hash, self.retired.len());
+        for node in &self.retired {
+            hash = fnv1a(hash, &node.0.to_le_bytes());
+        }
+        hash
+    }
+
+    /// The page of this registry that starts at `from` (`None`: the start)
+    /// and holds at most `max` registrations, in ballot order. Every page
+    /// carries the digest, the watermark and the retired nodes of the whole
+    /// registry; `next_from_ballot` names where the next page starts, and is
+    /// `None` on the last.
+    ///
+    /// # Panics
+    ///
+    /// If `max` is zero: a page carries at least one registration.
+    #[must_use]
+    pub fn page(&self, from: Option<Ballot>, max: usize) -> RegistryPage {
+        assert!(max > 0, "a registry page carries at least one registration");
+        let mut rest = match from {
+            None => self.history.range(..),
+            Some(from) => self.history.range(from..),
+        };
+        let history: BTreeMap<Ballot, Registration> = rest
+            .by_ref()
+            .take(max)
+            .map(|(b, r)| (*b, r.clone()))
+            .collect();
+        let next_from_ballot = rest.next().map(|(b, _)| *b);
+        let page = RegistryPage {
+            digest: self.digest(),
+            gc_watermark: self.gc_watermark,
+            retired: self.retired.clone(),
+            from_ballot: from,
+            history,
+            next_from_ballot,
+        };
+        assert!(page.history.len() <= max, "a page holds at most max");
+        assert!(
+            page.next_from_ballot.is_none() || page.history.len() == max,
+            "only a full page has a next one"
+        );
+        page
+    }
+
     /// Whether every registration sits at or above the watermark: what a
     /// frozen report, a reconstruction and a bootstrap all keep.
     #[must_use]
@@ -90,6 +160,107 @@ impl JournalRegistry {
             .keys()
             .next()
             .is_none_or(|lowest| *lowest >= self.gc_watermark)
+    }
+}
+
+/// One page of a [`JournalRegistry`] as a handover carries it (M15 in
+/// `docs/design/paper-departures.md`, #1873 (page the handover registry)):
+/// a stop answer and a bootstrap come in pages, so no packet grows with
+/// the registry. The cursor is a ballot, as for a matchmaking page (M10).
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct RegistryPage {
+    /// The digest of the whole registry ([`JournalRegistry::digest`]).
+    pub digest: u64,
+    /// The watermark of the whole registry.
+    pub gc_watermark: Ballot,
+    /// The retired nodes of the whole registry.
+    pub retired: BTreeSet<NodeId>,
+    /// Where this page starts (`None`: the start).
+    pub from_ballot: Option<Ballot>,
+    /// The registrations of this page, in ballot order.
+    pub history: BTreeMap<Ballot, Registration>,
+    /// Where the next page starts; `None` on the last page.
+    pub next_from_ballot: Option<Ballot>,
+}
+
+/// A registry rebuilt from its pages, one page at a time and in cursor
+/// order: what a reconfigurer holds for a frozen member whose last page has
+/// not come yet. A page is taken only at the cursor this holds, and only
+/// when its digest, watermark and retired nodes are those of the first
+/// page.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PagedRegistry {
+    /// The pages taken so far, folded.
+    registry: JournalRegistry,
+    /// The digest every page names.
+    digest: u64,
+    /// Where the next page starts.
+    next: Option<Ballot>,
+}
+
+/// What [`PagedRegistry::take`] made of a page.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PageTaken {
+    /// The page is not the one asked for, or names another registry:
+    /// nothing changed.
+    Ignored,
+    /// The page is taken; the next one starts at this ballot.
+    More(Ballot),
+    /// The last page is taken and the registry matches its digest.
+    Whole(JournalRegistry),
+    /// The last page is taken, but the rebuilt registry does not match its
+    /// digest or holds a registration below its watermark: the walk starts
+    /// again.
+    Broken,
+}
+
+impl PagedRegistry {
+    /// Take `page` into the walk `held` (`None`: no page taken yet).
+    #[must_use]
+    pub fn take(held: Option<&Self>, page: RegistryPage) -> (PageTaken, Option<Self>) {
+        let cursor = held.and_then(|h| h.next);
+        if page.from_ballot != cursor
+            || held.is_some_and(|h| {
+                h.digest != page.digest
+                    || h.registry.gc_watermark != page.gc_watermark
+                    || h.registry.retired != page.retired
+            })
+            || page.history.keys().any(|b| cursor.is_some_and(|c| *b < c))
+        {
+            return (PageTaken::Ignored, held.cloned());
+        }
+        let mut walk = held.cloned().unwrap_or_else(|| Self {
+            registry: JournalRegistry {
+                gc_watermark: page.gc_watermark,
+                history: BTreeMap::new(),
+                retired: page.retired.clone(),
+            },
+            digest: page.digest,
+            next: None,
+        });
+        walk.registry.history.extend(page.history);
+        match page.next_from_ballot {
+            Some(next) if walk.registry.history.keys().next_back().is_none_or(|last| next > *last) => {
+                walk.next = Some(next);
+                (PageTaken::More(next), Some(walk))
+            }
+            Some(_) => (PageTaken::Broken, None),
+            None => {
+                let whole = walk.registry;
+                if whole.digest() == walk.digest && whole.holds_nothing_below() {
+                    (PageTaken::Whole(whole), None)
+                } else {
+                    (PageTaken::Broken, None)
+                }
+            }
+        }
+    }
+
+    /// Where the next page starts.
+    #[must_use]
+    pub fn next(&self) -> Option<Ballot> {
+        self.next
     }
 }
 

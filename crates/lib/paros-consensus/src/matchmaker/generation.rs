@@ -45,7 +45,10 @@ impl Matchmaker {
         let floor = self.hard_state.gc_watermark();
         let generation = self.hard_state.generation;
         let outcome = match request.purpose {
-            ReconfigurePurpose::Stop { generation } => self.on_stop(generation),
+            ReconfigurePurpose::Stop {
+                generation,
+                from_ballot,
+            } => self.on_stop(generation, from_ballot),
             ReconfigurePurpose::Bootstrap { bootstrap } => self.on_bootstrap(bootstrap),
             ReconfigurePurpose::DecreePrepare { generation, ballot } => {
                 self.on_decree_prepare(generation, ballot)
@@ -121,7 +124,11 @@ impl Matchmaker {
     /// frozen registry never changes, so two reports of one member agree
     /// whenever they are asked. The stop names no target: each owner
     /// brings its own to the decree, which serializes the proposals.
-    fn on_stop(&mut self, generation: MatchmakerGeneration) -> ReconfigureOutcome {
+    fn on_stop(
+        &mut self,
+        generation: MatchmakerGeneration,
+        from_ballot: Option<Ballot>,
+    ) -> ReconfigureOutcome {
         if !self.serves_handover_of(generation) {
             return self.refusal();
         }
@@ -138,7 +145,9 @@ impl Matchmaker {
         );
         ReconfigureOutcome::Stopped {
             generation,
-            registry: self.frozen_registry(),
+            page: self
+                .frozen_registry()
+                .page(from_ballot, self.limits.registry_page),
             successor: self.hard_state.successor.clone(),
             decree_promised: self.hard_state.decree.promised,
         }
