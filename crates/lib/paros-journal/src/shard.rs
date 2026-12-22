@@ -28,7 +28,10 @@
 //!   registration can reach only some matchmakers, and a later leader whose
 //!   campaign met none of them declares its own view in the shard of the
 //!   nodes, while every later campaign that meets one of them needs a
-//!   majority of the configuration (MMP §3.2). The caller that books a
+//!   majority of the configuration (MMP §3.2). A member whose store is lost
+//!   holds no copy, so the shard does not name it ([`lose_node`]): its
+//!   machine may run a new node of the journal, and the simulation counts
+//!   the copies of a shard by machine. The caller that books a
 //!   move (an operator's handle, a journal controller) declares its target
 //!   in a shard of its own ([`booking`]) before the call leaves, since the
 //!   leader declares the move only once the call reaches it. A journal
@@ -38,7 +41,9 @@
 //!   (a fence and a target) gets its own shard (`Bookings`). It ends when
 //!   the answer says that the move started, or once a later fence passes
 //!   it: a later fence that the handle reads, or a leader bound to a later
-//!   configuration in the view of the controller. A refusal leaves it
+//!   configuration in the view of the controller. It also ends once the
+//!   node of its fence promised a ballot above the fence, since only that
+//!   node, at the fence, starts the move. A refusal leaves it
 //!   standing, since a copy of the call can still start the move at
 //!   another node. A leader declares again when its view changes.
 //!
@@ -142,8 +147,9 @@
 //! retired or lost its disk leaves its registrations, and a floor that any
 //! node knows ends every registration below it, whoever declared it. A
 //! caller ends the bookings of its earlier runs at the same address; a
-//! booking of a caller that never calls again stays until the end of the
-//! run, an entry of `docs/design/known-limits.md` (L30).
+//! booking of a caller that never calls again stays until the node of its
+//! fence promises a ballot above the fence (`docs/design/known-limits.md`,
+//! L30).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -192,6 +198,9 @@ pub(crate) struct Ledger {
     booked: BTreeMap<Booked, Vec<String>>,
     /// What the node pool stands on ([`node_pool`]).
     pool: Pool,
+    /// Each node whose store is lost: it never runs again under its id
+    /// ([`lose_node`]).
+    lost: BTreeSet<NodeId>,
 }
 
 /// What the shard of the node pool ([`node_pool`]) stands on, in hosts:
@@ -622,18 +631,19 @@ impl Ledger {
         below
     }
 
-    /// Returns each booking fenced below `ballot` at the node of `ballot`,
-    /// to end. Only a leader bound to the fence starts a booked move, and
-    /// a leader is bound to its own ballot: the node of the fence. That
-    /// node promised the round of the fence durably at its campaign, and
-    /// each later leadership of it is above it: once it leads at `ballot`,
-    /// it never leads at the fence again, and no copy of the call starts
-    /// the move anywhere.
-    pub(crate) fn passed_by_owner(&mut self, ballot: Ballot) -> Vec<Booked> {
+    /// Returns each booking fenced at a ballot of `node` below `promised`,
+    /// the promise that `node` holds, to end. Only a leader bound to the
+    /// fence starts a booked move, and a leader is bound to its own ballot:
+    /// the node of the fence. A leader leads at its promise, and a node
+    /// that restarts campaigns above the round of the fence, which it
+    /// promised durably at its campaign. So once `node` promised a ballot
+    /// above the fence, its own or that of another node, it never leads at
+    /// the fence again, and no copy of the call starts the move anywhere.
+    pub(crate) fn passed_by_owner(&mut self, node: NodeId, promised: Ballot) -> Vec<Booked> {
         let passed: Vec<Booked> = self
             .booked
             .keys()
-            .filter(|(_, fence, _)| fence.node == ballot.node && *fence < ballot)
+            .filter(|(_, fence, _)| fence.node == node && *fence < promised)
             .cloned()
             .collect();
         for booked in &passed {
@@ -953,12 +963,21 @@ impl Bookings {
         end_bookings(config, &below.unwrap_or_default());
     }
 
-    /// Ends the shard of every call, of any caller, fenced below `ballot`
-    /// at the node of `ballot`, which leads at `ballot` and holds it
-    /// durably ([`Ledger::passed_by_owner`]).
-    pub(crate) fn end_passed_by_owner(config: &JournalConfig, ballot: Ballot) {
-        let passed = with_ledger(config.journal, |ledger| ledger.passed_by_owner(ballot));
-        end_bookings(config, &passed.unwrap_or_default());
+    /// Ends the shard of every call, of any caller, fenced at a ballot of
+    /// `node` below `promised`, the promise that `node` holds
+    /// ([`Ledger::passed_by_owner`]).
+    pub(crate) fn end_passed_by_owner(config: &JournalConfig, node: NodeId, promised: Ballot) {
+        let passed = with_ledger(config.journal, |ledger| {
+            ledger.passed_by_owner(node, promised)
+        });
+        let passed = passed.unwrap_or_default();
+        if promised.node != node && !passed.is_empty() {
+            probe!(
+                reachable,
+                "paros-journal: a deposed fence node ends a booked move"
+            );
+        }
+        end_bookings(config, &passed);
     }
 }
 
@@ -1008,8 +1027,41 @@ pub fn registration(journal: JournalId, node: NodeId, members: &[NodeId]) -> Str
     )
 }
 
+/// Node `id` of the journal of `config` lost its store: it never runs again
+/// under its id, and its machine may run a new node of the journal. No
+/// registration declared from now on counts a copy on its host. The program
+/// calls it before it runs that new node: a simulation counts the copies of
+/// a shard by machine, and takes the store of the new node for a copy of the
+/// lost one. It does nothing outside a simulation.
+pub fn lose_node(config: &JournalConfig, id: NodeId) {
+    with_ledger(config.journal, |ledger| ledger.lost.insert(id));
+}
+
+/// Declares the shard of the registration of `members` by `node`: it must
+/// keep as many copies as a majority of `members`, among the members whose
+/// store is not lost ([`lose_node`]), or every one of those when fewer are
+/// left. `host` names the process of an address.
+fn shard_registration(
+    config: &JournalConfig,
+    book: &AddressBook,
+    node: NodeId,
+    members: &[NodeId],
+    host: &impl Fn(&Address) -> String,
+) {
+    let held: Vec<NodeId> = with_ledger(config.journal, |ledger| {
+        let held = members.iter().filter(|id| !ledger.lost.contains(id));
+        held.copied().collect()
+    })
+    .unwrap_or_default();
+    shard!(
+        registration(config.journal, node, members),
+        keep = Keep::AtLeast(Keep::Majority.needs(members.len())),
+        members = hosts(book, &held, host)
+    );
+}
+
 /// Declares the configuration `members` that `node` registered at
-/// `ballot`: its hosts `hosts` must keep a majority until a
+/// `ballot`: a majority of it must keep its copies until a
 /// garbage-collection floor above the highest ballot that registered it is
 /// effective ([`pass_floor`]), or until every matchmaker refuses its stale
 /// campaigns as released and a floor passed each order that registered it
@@ -1018,11 +1070,11 @@ pub fn registration(journal: JournalId, node: NodeId, members: &[NodeId]) -> Str
 /// stands for it takes the higher ballot ([`Ledger::register`]).
 pub(crate) fn declare_registration(
     config: &JournalConfig,
+    book: &AddressBook,
     node: NodeId,
-    ballot: Ballot,
-    bound: Option<Ballot>,
+    (ballot, bound): (Ballot, Option<Ballot>),
     members: &[NodeId],
-    hosts: &[String],
+    host: &impl Fn(&Address) -> String,
 ) -> bool {
     if with_ledger(config.journal, |ledger| {
         ledger.register(node, ballot, bound, members)
@@ -1030,11 +1082,7 @@ pub(crate) fn declare_registration(
     {
         return false;
     }
-    shard!(
-        registration(config.journal, node, members),
-        keep = Keep::Majority,
-        members = hosts
-    );
+    shard_registration(config, book, node, members, host);
     true
 }
 
@@ -1068,11 +1116,7 @@ pub(crate) fn report_matchmaker(
         return 0;
     };
     for (node, members) in &landed {
-        shard!(
-            registration(config.journal, *node, members),
-            keep = Keep::Majority,
-            members = hosts(book, members, host)
-        );
+        shard_registration(config, book, *node, members, host);
     }
     for (node, members) in &released {
         shard!(registration(config.journal, *node, members), gone);
@@ -1719,7 +1763,7 @@ mod tests {
     }
 
     #[test]
-    fn the_node_of_a_fence_that_holds_a_later_ballot_ends_its_bookings() {
+    fn the_node_of_a_fence_that_promised_a_later_ballot_ends_its_bookings() {
         let handle = Address("handle".to_owned());
         let other = Address("other".to_owned());
         let mut ledger = Ledger::default();
@@ -1728,22 +1772,27 @@ mod tests {
         ledger.book(&handle, fence, &[NodeId(1), NodeId(2)], &[]);
         ledger.book(&other, fence, &[NodeId(1), NodeId(3)], &[]);
         ledger.book(&other, ballot(2, 2), &[NodeId(2), NodeId(3)], &[]);
-        // A later round of another node does not end them: node 1 may still
+        // The promise of another node does not end them: node 1 may still
         // lead at the fence, deposed, and take a call in transit.
-        assert_eq!(ledger.passed_by_owner(ballot(3, 3)), Vec::new());
-        assert_eq!(ledger.passed_by_owner(fence), Vec::new());
+        assert_eq!(ledger.passed_by_owner(NodeId(3), ballot(3, 3)), Vec::new());
+        assert_eq!(ledger.passed_by_owner(NodeId(1), fence), Vec::new());
         // A booking at a later round of node 1 stands.
         ledger.book(&handle, ballot(3, 1), &[NodeId(1), NodeId(3)], &[]);
         // Node 1 holds a later step of its ballot: it never leads at the
         // fence again, so no call fenced there starts a move.
         assert_eq!(
-            ledger.passed_by_owner(next_step),
+            ledger.passed_by_owner(NodeId(1), next_step),
             vec![
                 (handle.clone(), fence, vec![NodeId(1), NodeId(2)]),
                 (other.clone(), fence, vec![NodeId(1), NodeId(3)]),
             ]
         );
-        assert!(ledger.end(&other, ballot(2, 2), &[NodeId(2), NodeId(3)]));
+        // Node 2 promised the ballot of node 3: it never leads at its own
+        // fence again either, though it leads at no later ballot.
+        assert_eq!(
+            ledger.passed_by_owner(NodeId(2), ballot(3, 3)),
+            vec![(other, ballot(2, 2), vec![NodeId(2), NodeId(3)])]
+        );
         assert!(ledger.end(&handle, ballot(3, 1), &[NodeId(1), NodeId(3)]));
     }
 
@@ -2273,6 +2322,59 @@ mod tests {
             of(other.journal),
             vec![(1, Some(leader_epoch(ballot(1, 5))))]
         );
+    }
+
+    /// A shard sink that records each whole declaration.
+    struct Whole(std::rc::Rc<std::cell::RefCell<Vec<shard::Declaration>>>);
+
+    impl shard::Sink for Whole {
+        fn declare(&self, declaration: shard::Declaration) {
+            self.0.borrow_mut().push(declaration);
+        }
+    }
+
+    /// Node 2 lost its store, and node 9 runs on its machine. Node 9 then
+    /// registers the first configuration, which names node 2: the shard
+    /// keeps the same majority, and counts no copy on that machine.
+    #[test]
+    fn a_registration_counts_no_copy_of_a_member_whose_store_is_lost() {
+        let calls = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let _clear = ClearSink::install(Box::new(Whole(std::rc::Rc::clone(&calls))));
+        let first = [1, 2, 3].map(NodeId);
+        let ids = first.map(|id| (id, Address(format!("machine-{}", id.0))));
+        let matchmakers = [0, 1, 2].map(|m| (MatchmakerId(m), Address(format!("mm-{m}"))));
+        let config = JournalConfig::new(JournalId(1), ids, matchmakers);
+        let mut book = AddressBook::new(&config);
+        book.admit(NodeId(9), Address("machine-2".to_owned()));
+        let host = |address: &Address| address.0.clone();
+        let declare = |node: u64, book: &AddressBook| {
+            let at = (ballot(1, node), None);
+            assert!(declare_registration(
+                &config,
+                book,
+                NodeId(node),
+                at,
+                &first,
+                &host
+            ));
+            let call = calls.borrow_mut().pop().expect("the call of the shard");
+            let hosts: Vec<String> = call.sets.expect("its members")[0]
+                .iter()
+                .map(|replica| replica.address().to_owned())
+                .collect();
+            (call.keep, hosts)
+        };
+
+        let every = names(&["machine-1", "machine-2", "machine-3"]);
+        assert_eq!(declare(1, &book), (Some(Keep::AtLeast(2)), every));
+        lose_node(&config, NodeId(2));
+        let left = names(&["machine-1", "machine-3"]);
+        assert_eq!(declare(9, &book), (Some(Keep::AtLeast(2)), left));
+        // With fewer members left than a majority, each one must stay.
+        lose_node(&config, NodeId(3));
+        let last = names(&["machine-1"]);
+        assert_eq!(declare(1026, &book), (Some(Keep::AtLeast(2)), last));
+        assert_eq!(Keep::AtLeast(2).needs(1), 1);
     }
 
     #[test]

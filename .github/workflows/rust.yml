@@ -29,12 +29,12 @@ env:
   # The tests of the journal crates: all that the `test` job runs when a pull
   # request changes only journal crates (`consensus` of `scope`). Keep in step
   # with `JOURNAL` of `scripts/ci-plan.py`.
-  JOURNAL: package(journal-sim) | package(paros-journal) | package(paros-journal-moonpool) | package(paros-journal-port) | package(paros-replicated-state-machine)
-  # The campaigns of journal-sim: many seeds of the whole journal on the
-  # simulated disk and network, too slow in debug for the `test` job. They
+  JOURNAL: package(journal-sim) | package(parosctl) | package(parosd) | package(paros-client) | package(paros-control) | package(paros-journal) | package(paros-journal-moonpool) | package(paros-journal-port) | package(paros-protocol) | package(paros-replicated-state-machine) | package(replicated-state-machine-sim)
+  # The campaigns of journal-sim and of replicated-state-machine-sim: many
+  # seeds of the whole journal on the simulated disk and network, too slow in debug for the `test` job. They
   # run in the `journal-sim` job, in the `campaigns` profile of Cargo.toml:
   # release code with debug assertions and overflow checks on.
-  CAMPAIGNS: package(journal-sim) & binary(paros_journal)
+  CAMPAIGNS: (package(journal-sim) & binary(paros_journal)) | (package(replicated-state-machine-sim) & binary(campaigns))
 
 jobs:
   # Which jobs a pull request needs (`scripts/ci-plan.py rust`). `rust` is
@@ -99,7 +99,7 @@ jobs:
       - name: Run scripts/check.sh
         run: scripts/check.sh
       - name: Check the rustdoc links of the core, the controller and the journal
-        run: RUSTDOCFLAGS="-D warnings" nix develop --command cargo doc -p paros-consensus -p paros-controller -p paros-journal -p paros-journal-moonpool --no-deps
+        run: RUSTDOCFLAGS="-D warnings" nix develop --command cargo doc -p paros-consensus -p paros-controller -p paros-journal -p paros-journal-moonpool -p paros-control -p paros-protocol -p paros-client -p parosctl -p parosd --no-deps
       # The examples (`crates/lib/paros-consensus/examples/`) drive the deployments as a
       # driver does (`grow`; `single_decree` drives `Decree`), and assert the property each one
       # shows, so running them is a test of the public API's shape as much as of the protocol. The example of the
@@ -138,6 +138,18 @@ jobs:
       # checkpoint, a truncate and a new member (`crates/lib/paros-replicated-state-machine/examples/`).
       - name: Run kv
         run: nix develop --command cargo run -p paros-replicated-state-machine --example kv
+      # A cell of five machines on a control journal in memory: a journal by name, what each
+      # machine runs, a lost disk, a new controller (`crates/lib/paros-control/examples/`).
+      - name: Run cell
+        run: nix develop --command cargo run -p paros-control --example cell
+      # A program that uses a cell on moonpool-rpc under moonpool-sim
+      # (`crates/lib/paros-client/examples/`).
+      - name: Run client
+        run: nix develop --command cargo run -p paros-client --example client
+      # parosctl against a cell under moonpool-sim: an answer that is lost, a reference of a
+      # dead process (`crates/bin/parosd/examples/`).
+      - name: Run cell_sim
+        run: nix develop --command cargo run -p parosd --example cell_sim
       # nextest runs no doc test, so the examples of the rustdoc run here.
       - name: Run the doc examples
         run: nix develop --command cargo test --doc -p paros-consensus -p paros-controller
@@ -187,14 +199,14 @@ jobs:
           fi
           nix develop --command cargo nextest run --profile ci -E "$filter"
 
-  # The campaigns of journal-sim (`CAMPAIGNS`), in the `campaigns` profile
-  # (release with debug assertions and overflow checks): each runs dozens
+  # The campaigns of journal-sim and replicated-state-machine-sim
+  # (`CAMPAIGNS`), in the `campaigns` profile (release with debug assertions and overflow checks): each runs dozens
   # of seeds of the whole journal, and in debug they took most of the 30
   # minutes of the `test` job. Its inputs are those of `test` (every crate
   # the journal builds on, the consensus core included), so it runs when
   # `test` runs. A campaign runs its seeds on every core, and the campaigns
   # split over two shards (`--partition count`): their sum fills four cores
-  # for about 25 minutes. A runner so holds up to cores x cores
+  # for about 30 minutes. A runner so holds up to cores x cores
   # simulations at once (about 260 MB for one campaign).
   journal-sim:
     needs: scope
@@ -213,8 +225,8 @@ jobs:
         with:
           key: journal-sim
           cache-on-failure: true
-      - name: Run the campaigns of journal-sim
-        run: nix develop --command cargo nextest run --profile ci --cargo-profile campaigns -p journal-sim -E "$CAMPAIGNS" --partition count:${{ matrix.shard }}/2
+      - name: Run the campaigns
+        run: nix develop --command cargo nextest run --profile ci --cargo-profile campaigns -p journal-sim -p replicated-state-machine-sim -E "$CAMPAIGNS" --partition count:${{ matrix.shard }}/2
 
   # Mutation testing of the pull request's diff (Pierre, 2026-12-10: the only
   # mutation testing; no nightly, no full run). cargo-mutants mutates the

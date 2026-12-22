@@ -289,7 +289,7 @@ fn leadership_moves(view: &View, policy: &Policy, leader: &NodeFeedback) -> Opti
     let registered_above = in_force.as_ref().and_then(|(_, voters)| {
         voters
             .iter()
-            .filter_map(|feedback| feedback.registered)
+            .filter_map(|feedback| Some(feedback.registered.as_ref()?.0))
             .filter(|ballot| *ballot > leader.ballot && !own_move(*ballot))
             .max()
     });

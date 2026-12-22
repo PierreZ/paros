@@ -1,0 +1,186 @@
+//! How long a node waits for a leader before it campaigns.
+//!
+//! The core leaves the election timeout to its driver
+//! (`ColocatedNode::needs_election_timeout`). A campaign that reads a long
+//! log takes many round trips (`docs/knowledge/concepts/paging-a-campaign.md`),
+//! and only the acceptors that it asks hear of it. Every other node of the
+//! pool hears no leader, campaigns at a higher ballot, and the first
+//! campaign starts over. With one fixed range of timeouts, a few such nodes
+//! can keep the journal without a leader for ever. So a node doubles its
+//! range for each campaign that brought no leader, up to
+//! [`Tunables::election_doublings`](crate::config::Tunables::election_doublings)
+//! times, and takes the first range again once a leader lasts.
+//!
+//! A leader lasts once its beats at one ballot span the high end of the
+//! first range. A leader that resigns at once does not count: a node
+//! outside its own configuration does that when it wins, so that a member
+//! campaigns next, and that member needs the other nodes to stay quiet. A
+//! resignation sends nothing, so a follower that still believes in a leader
+//! proves nothing: only a later beat does. A beat proves it also to a node
+//! that promised a higher ballot and refuses the beat: the leader works
+//! without that node, and only a new campaign brings the node back.
+
+use paros_consensus::Ballot;
+
+/// The campaigns of one node since it last knew a leader that lasted.
+#[derive(Debug)]
+pub(super) struct Patience {
+    /// The first range of the timeouts, in ticks.
+    first: (u64, u64),
+    /// How many times the node doubles that range at most.
+    limit: u32,
+    /// The round of its latest campaign.
+    latest: u64,
+    /// How many campaigns it opened.
+    campaigns: u32,
+    /// The leader that it heard last: its round and node, and the tick of
+    /// its first beat.
+    leader: Option<(Ballot, u64)>,
+}
+
+impl Patience {
+    /// A node that starts at `ballot`, the ballot that its storage holds:
+    /// it counts no campaign of an earlier run.
+    pub(super) fn new(first: (u64, u64), limit: u32, ballot: Ballot) -> Self {
+        Self {
+            first,
+            limit,
+            latest: ballot.round,
+            campaigns: 0,
+            leader: None,
+        }
+    }
+
+    /// The node operates at `ballot`, a ballot of its own: a campaign, if
+    /// its round is new. A move of a leader keeps the round.
+    pub(super) fn campaigned(&mut self, ballot: Ballot) {
+        if ballot.round > self.latest {
+            self.latest = ballot.round;
+            self.campaigns = self.campaigns.saturating_add(1);
+            if self.doublings() > 0 {
+                probe!(
+                    reachable,
+                    "paros-journal: a node waits longer after a lost campaign"
+                );
+            }
+        }
+    }
+
+    /// At tick `now` the leader at `ballot` proves that it leads: the node
+    /// heard a beat of it, or is that leader. A beat below the ballot of a
+    /// leader heard before is late, and counts for nothing. Returns whether that leader
+    /// lasts and the node waited longer than the first range until now: it
+    /// then draws a new timeout.
+    pub(super) fn led(&mut self, ballot: Ballot, now: u64) -> bool {
+        let same = |leader: &Ballot| (leader.round, leader.node) == (ballot.round, ballot.node);
+        let since = match &self.leader {
+            Some((leader, since)) if same(leader) => *since,
+            Some((leader, _)) if ballot < *leader => return false,
+            _ => {
+                self.leader = Some((ballot, now));
+                now
+            }
+        };
+        if now.saturating_sub(since) < self.first.1 {
+            return false;
+        }
+        let waited = self.doublings() > 0;
+        self.campaigns = 0;
+        waited
+    }
+
+    /// The range of the next timeout, in ticks. The first campaign waits
+    /// the first range for its own answers.
+    pub(super) fn range(&self) -> (u64, u64) {
+        let factor = 1_u64.checked_shl(self.doublings()).unwrap_or(u64::MAX);
+        let (low, high) = self.first;
+        (low.saturating_mul(factor), high.saturating_mul(factor))
+    }
+
+    /// How many times the node doubles its range now.
+    fn doublings(&self) -> u32 {
+        self.campaigns.saturating_sub(1).min(self.limit)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use paros_consensus::NodeId;
+
+    use super::*;
+
+    const FIRST: (u64, u64) = (10, 20);
+
+    fn ballot(round: u64, node: u64, step: u64) -> Ballot {
+        Ballot {
+            round,
+            node: NodeId(node),
+            step,
+        }
+    }
+
+    /// Node 1, which starts at round 3 and then campaigned `campaigns`
+    /// times.
+    fn after(campaigns: u64) -> Patience {
+        let mut patience = Patience::new(FIRST, 5, ballot(3, 1, 0));
+        patience.campaigned(ballot(3, 1, 0));
+        for round in 4..4 + campaigns {
+            patience.campaigned(ballot(round, 1, 0));
+        }
+        patience
+    }
+
+    #[test]
+    fn each_lost_campaign_doubles_the_range_up_to_a_limit() {
+        assert_eq!(after(0).range(), FIRST);
+        assert_eq!(after(1).range(), FIRST);
+        assert_eq!(after(2).range(), (20, 40));
+        assert_eq!(after(4).range(), (80, 160));
+        assert_eq!(after(6).range(), (320, 640));
+        assert_eq!(after(100).range(), (320, 640));
+    }
+
+    #[test]
+    fn a_move_at_the_ballot_of_a_campaign_is_no_campaign() {
+        let mut patience = after(2);
+        for step in 0..3 {
+            patience.campaigned(ballot(5, 1, step));
+        }
+        assert_eq!(patience.range(), (20, 40));
+    }
+
+    #[test]
+    fn a_leader_that_resigns_at_once_ends_no_wait() {
+        let mut patience = after(3);
+        // Leaders 7.8 and 7.9 beat for a few ticks each. The node hears 7.9
+        // at a tick when 7.8 would have lasted.
+        assert!(!patience.led(ballot(7, 8, 0), 100));
+        assert!(!patience.led(ballot(7, 8, 0), 102));
+        assert!(!patience.led(ballot(7, 9, 0), 120));
+        assert!(!patience.led(ballot(7, 9, 0), 139));
+        assert_eq!(patience.range(), (40, 80));
+    }
+
+    #[test]
+    fn a_late_beat_of_an_earlier_leader_hides_no_leader() {
+        let mut patience = after(3);
+        assert!(!patience.led(ballot(7, 8, 0), 100));
+        assert!(!patience.led(ballot(6, 9, 0), 110));
+        assert!(patience.led(ballot(7, 8, 0), 120));
+        assert_eq!(patience.range(), FIRST);
+    }
+
+    #[test]
+    fn a_leader_that_lasts_gives_the_first_range_back() {
+        let mut patience = after(3);
+        assert!(!patience.led(ballot(7, 8, 0), 100));
+        // Its moves are steps of one ballot: the leader is the same.
+        assert!(!patience.led(ballot(7, 8, 1), 119));
+        assert!(patience.led(ballot(7, 8, 1), 120), "one new draw");
+        assert_eq!(patience.range(), FIRST);
+        assert!(!patience.led(ballot(7, 8, 1), 121));
+        // The next campaign waits the first range again.
+        patience.campaigned(ballot(8, 1, 0));
+        assert_eq!(patience.range(), FIRST);
+    }
+}

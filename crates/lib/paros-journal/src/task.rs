@@ -48,16 +48,19 @@ pub use node::{run_lost_node, run_node};
 pub use paros_controller::Policy;
 pub use unbatcher::run_unbatcher;
 
+use std::collections::BTreeMap;
 use std::io;
 use std::time::Duration;
 
 use paros_consensus::NodeId;
+use paros_consensus::contract::feedback::MatchmakerFeedback;
 use paros_consensus::contract::reply::Reply;
 use paros_consensus::journal::JournalId;
+use paros_consensus::membership::MatchmakerSet;
 
-use crate::config::{Address, Role};
+use crate::config::{Address, AddressBook, Role};
 use crate::ports::Network;
-use crate::wire::Packet;
+use crate::wire::{Feedback, Packet};
 
 /// Why a task stopped.
 #[derive(Debug)]
@@ -122,6 +125,92 @@ pub(crate) async fn send_reply<N: Network>(network: &N, reply: Reply) {
     }
 }
 
+/// Asks each matchmaker at `matchmakers` (those of the address book of the
+/// task) for its feedback, for the task at `me` that got no answer in time:
+/// every node it knows may be lost for good. The feedback names the newest
+/// configurations that the matchmaker keeps, with the address of each
+/// member, and the set that it serves, with the address of each matchmaker
+/// ([`learn_members`]).
+pub(crate) async fn ask_matchmakers<N: Network>(
+    network: &N,
+    matchmakers: Vec<Address>,
+    me: &Address,
+) {
+    probe!(
+        reachable,
+        "paros-journal: a task that hears no node asks the matchmakers"
+    );
+    let ask = Packet::AskFeedback {
+        reply_to: me.clone(),
+        ask: 0,
+    };
+    for address in matchmakers {
+        let _ = network.send(&address, ask.clone()).await;
+    }
+}
+
+/// The tasks, of `targets` (controllers or nodes), that a node or a
+/// matchmaker announces itself to at tick `now`: each that did not ask it for feedback, and
+/// that it did not announce itself to, for `every` ticks (`asked`).
+pub(crate) fn announce_to<'a>(
+    targets: impl IntoIterator<Item = &'a Address>,
+    asked: &BTreeMap<Address, u64>,
+    now: u64,
+    every: u64,
+) -> Vec<Address> {
+    targets
+        .into_iter()
+        .filter(|address| {
+            asked
+                .get(*address)
+                .is_none_or(|asked| now.saturating_sub(*asked) >= every)
+        })
+        .cloned()
+        .collect()
+}
+
+/// Learns where the matchmakers of `set` and of its `successor` are, from
+/// the feedback of a matchmaker: a matchmaker that joined under a new id is
+/// in no `JournalConfig` (#1869 (pool refills)).
+pub(crate) fn learn_matchmaker_sets(
+    book: &mut AddressBook,
+    set: &MatchmakerSet,
+    successor: Option<&MatchmakerSet>,
+) {
+    for set in std::iter::once(set).chain(successor) {
+        book.learn_matchmakers(set);
+    }
+}
+
+/// Learns where the members of the configurations of `feedback` are, when it
+/// is the feedback of a matchmaker ([`ask_matchmakers`]): of its newest
+/// registration and of its newest reconfiguration. Neither is enough alone.
+/// A campaign that a late node runs with an old configuration can be the
+/// newest registration, above the reconfiguration that names the live
+/// members, and a floor can drop every reconfiguration. An address of an old
+/// member costs a message and decides nothing.
+pub(crate) fn learn_members(book: &mut AddressBook, feedback: &Feedback) {
+    let Feedback::Matchmaker(MatchmakerFeedback {
+        registered,
+        reconfigured,
+        set,
+        successor,
+        ..
+    }) = feedback
+    else {
+        return;
+    };
+    learn_matchmaker_sets(book, set, successor.as_ref());
+    for (_, config) in registered.iter().chain(reconfigured) {
+        if !book.learn(config).is_empty() {
+            probe!(
+                reachable,
+                "paros-journal: a matchmaker tells a task where a member is"
+            );
+        }
+    }
+}
+
 /// The node after `node` in `nodes`, in a circle. A `node` that is not in
 /// `nodes` gives the first node.
 ///
@@ -141,4 +230,93 @@ pub(crate) fn after(nodes: &[NodeId], node: NodeId) -> NodeId {
 pub(crate) fn next_beat_after(due: Duration, tick: Duration, now: Duration) -> Duration {
     let next = due + tick;
     if next < now { now + tick } else { next }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use paros_consensus::Ballot;
+    use paros_consensus::membership::{
+        AcceptorConfig, MatchmakerGeneration, MatchmakerId, MatchmakerSet, QuorumSystem,
+    };
+
+    use super::*;
+    use crate::config::{JournalConfig, endpoint_of};
+
+    /// The feedback of matchmaker 0, whose newest registration is the
+    /// configuration of node 9 alone, with its address.
+    pub(crate) fn feedback_naming_node_9() -> Packet {
+        let config = AcceptorConfig::new(vec![NodeId(9)], QuorumSystem::Majority)
+            .with_endpoints([(NodeId(9), endpoint_of(&Address::from("node-9")))].into());
+        Packet::Feedback {
+            ask: 0,
+            feedback: Feedback::Matchmaker(MatchmakerFeedback {
+                id: MatchmakerId(0),
+                set: MatchmakerSet::new(MatchmakerGeneration(0), vec![MatchmakerId(0)]),
+                active: true,
+                stopped: false,
+                successor: None,
+                lost: false,
+                reconfigured: None,
+                registered: Some((Ballot::default(), config)),
+                retired: Vec::new(),
+            }),
+        }
+    }
+
+    /// A late campaign registered the old configuration of node 1 above the
+    /// reconfiguration to node 9: a task learns node 9 all the same.
+    #[test]
+    fn a_task_learns_the_members_below_a_late_registration() {
+        let nodes = [(NodeId(1), Address::from("node-1"))];
+        let matchmakers = [(MatchmakerId(0), Address::from("matchmaker-0"))];
+        let journal = JournalConfig::new(JournalId(7), nodes, matchmakers);
+        let mut book = AddressBook::new(&journal);
+        let Packet::Feedback {
+            feedback: Feedback::Matchmaker(mut feedback),
+            ..
+        } = feedback_naming_node_9()
+        else {
+            unreachable!("the feedback of a matchmaker");
+        };
+        let old = AcceptorConfig::new(vec![NodeId(1)], QuorumSystem::Majority)
+            .with_endpoints([(NodeId(1), endpoint_of(&Address::from("node-1")))].into());
+        feedback.reconfigured = feedback.registered.replace((Ballot::default(), old));
+        learn_members(&mut book, &Feedback::Matchmaker(feedback));
+        assert_eq!(book.get(NodeId(9)), Some(&Address::from("node-9")));
+    }
+
+    /// A task that knows only lost matchmakers learns the set in force and
+    /// its successor from the feedback of a matchmaker, with the address of
+    /// each member (#1869 (pool refills)).
+    #[test]
+    fn a_task_learns_the_matchmakers_of_the_set_and_its_successor() {
+        let nodes = [(NodeId(1), Address::from("node-1"))];
+        let matchmakers = [(MatchmakerId(0), Address::from("mm-0"))];
+        let journal = JournalConfig::new(JournalId(7), nodes, matchmakers);
+        let mut book = AddressBook::new(&journal);
+        let named = |generation: u64, ids: &[u64]| {
+            let members: Vec<MatchmakerId> = ids.iter().copied().map(MatchmakerId).collect();
+            let endpoints = members
+                .iter()
+                .map(|id| (*id, endpoint_of(&Address(format!("mm-{}", id.0)))))
+                .collect();
+            MatchmakerSet::new(MatchmakerGeneration(generation), members).with_endpoints(endpoints)
+        };
+        let Packet::Feedback {
+            feedback: Feedback::Matchmaker(mut feedback),
+            ..
+        } = feedback_naming_node_9()
+        else {
+            unreachable!("the feedback of a matchmaker");
+        };
+        feedback.set = named(1, &[0, 5, 6]);
+        feedback.successor = Some(named(2, &[5, 6, 7]));
+        learn_members(&mut book, &Feedback::Matchmaker(feedback));
+        for id in [5, 6, 7] {
+            assert_eq!(
+                book.matchmaker(MatchmakerId(id)),
+                Some(&Address(format!("mm-{id}")))
+            );
+        }
+    }
 }

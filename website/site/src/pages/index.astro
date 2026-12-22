@@ -21,11 +21,17 @@ const PAGE_OF: Record<string, [string, string]> = {
   "paros-journal": ["parosd/", "parosd"],
   "paros-journal-moonpool": ["parosd/", "parosd"],
   "paros-journal-port": ["parosd/", "parosd"],
+  "paros-control": ["parosd/", "parosd"],
+  "paros-protocol": ["parosd/", "parosd"],
+  "paros-client": ["parosd/", "parosd"],
+  "parosctl": ["parosd/", "parosd"],
+  "parosd": ["parosd/", "parosd"],
   "paros-replicated-state-machine": ["parosd/", "parosd"],
   "paros-authz-biscuit": ["parosd/", "parosd"],
   "paros": ["consensus/deployments/", "the deployments"],
   "consensus-sim": ["engineering/simulation/", "simulation"],
   "journal-sim": ["engineering/simulation/", "simulation"],
+  "replicated-state-machine-sim": ["engineering/simulation/", "simulation"],
   "paros-wasm": ["paxos/", "the Paxos pages"],
 };
 same("crates of the workspace", "the home page", CRATES.map((c) => c.name), Object.keys(PAGE_OF));

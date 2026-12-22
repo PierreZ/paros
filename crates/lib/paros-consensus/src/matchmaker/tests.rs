@@ -722,7 +722,7 @@ fn decree_over_generation_zero(mm: &mut Matchmaker, successor: &MatchmakerSet) {
         purpose: ReconfigurePurpose::DecreeAccept {
             generation: G0,
             ballot: ballot(1, 5),
-            members: successor.members().to_vec(),
+            successor: successor.clone(),
         },
     });
     let (writes, replies) = drain_reconfigure(mm);
@@ -750,7 +750,7 @@ fn decree_over_generation_zero(mm: &mut Matchmaker, successor: &MatchmakerSet) {
     });
     let (_, replies) = drain_reconfigure(mm);
     assert!(
-        matches!(&replies[0], ReconfigureOutcome::Promised { vote: Some((b, m)), .. } if *b == ballot(1, 5) && *m == successor.members())
+        matches!(&replies[0], ReconfigureOutcome::Promised { vote: Some((b, m)), .. } if *b == ballot(1, 5) && m == successor)
     );
 }
 
@@ -1202,7 +1202,7 @@ fn the_reported_reconfiguration_follows_the_registry() {
     );
     assert_eq!(
         mm.feedback().registered,
-        Some(ballot(3, 2)),
+        Some((ballot(3, 2), config(&[0, 1, 2]))),
         "the newest registration of any kind"
     );
     assert_eq!(mm.advance_gc_watermark(G0, ballot(3, 2)), GcOutcome::Raised);
@@ -1214,7 +1214,7 @@ fn the_reported_reconfiguration_follows_the_registry() {
     );
     assert_eq!(
         mm.feedback().registered,
-        Some(ballot(3, 2)),
+        Some((ballot(3, 2), config(&[0, 1, 2]))),
         "the floor keeps the registration at the watermark"
     );
 }
@@ -1493,6 +1493,26 @@ fn generation_zero_resolves_to_its_recorded_members_once_it_has_them() {
     );
 }
 
+/// The stored set keeps the endpoints that the chosen set named (#1869
+/// (pool refills)): a matchmaker that boots again reports where the
+/// members of its set are.
+#[test]
+fn the_stored_set_keeps_its_endpoints() {
+    use crate::membership::Endpoint;
+    let scalars = MatchmakerHardState {
+        generation: MatchmakerGeneration(2),
+        members: [4, 5].map(MatchmakerId).to_vec(),
+        endpoints: vec![Endpoint::from("d"), Endpoint::from("e")],
+        ..MatchmakerHardState::default()
+    };
+    let resolved = resolved_set(&scalars, &[MatchmakerId(0)]);
+    assert_eq!(resolved.members(), [4, 5].map(MatchmakerId));
+    assert_eq!(
+        resolved.endpoint(MatchmakerId(5)),
+        Some(&Endpoint::from("e"))
+    );
+}
+
 /// A watermark write that raises nothing leaves the store as it was: no
 /// journal entry appears for a floor of zero.
 #[test]
@@ -1687,4 +1707,43 @@ fn no_belief_is_released_below_a_zero_floor() {
         replies[0].outcome,
         MatchOutcome::Registered { .. }
     ));
+}
+
+/// A decree over generation 0 chooses the set of generation 1: a vote
+/// for a set of any other generation is not a value of this decree, so it
+/// is refused and nothing is recorded (#1869 (pool refills)).
+#[test]
+fn a_decree_vote_for_another_generation_is_refused_and_records_nothing() {
+    let mut mm = fresh(0);
+    mm.step_reconfigure(ReconfigureRequest {
+        from: NodeId(5),
+        purpose: ReconfigurePurpose::Stop { generation: G0 },
+    });
+    drain_reconfigure(&mut mm);
+    for generation in [0, 2] {
+        mm.step_reconfigure(ReconfigureRequest {
+            from: NodeId(5),
+            purpose: ReconfigurePurpose::DecreeAccept {
+                generation: G0,
+                ballot: ballot(1, 5),
+                successor: set(generation, &[0, 1, 3]),
+            },
+        });
+        let (writes, replies) = drain_reconfigure(&mut mm);
+        assert!(writes.is_empty(), "a refused vote writes nothing");
+        assert!(matches!(replies[0], ReconfigureOutcome::Refused { .. }));
+    }
+    assert_eq!(mm.hard_state().decree.vote, None);
+    // The set of the next generation is a value: it is recorded.
+    mm.step_reconfigure(ReconfigureRequest {
+        from: NodeId(5),
+        purpose: ReconfigurePurpose::DecreeAccept {
+            generation: G0,
+            ballot: ballot(1, 5),
+            successor: set(1, &[0, 1, 3]),
+        },
+    });
+    let (writes, replies) = drain_reconfigure(&mut mm);
+    assert_eq!(writes.len(), 1, "a vote is durable");
+    assert!(matches!(replies[0], ReconfigureOutcome::Accepted { .. }));
 }

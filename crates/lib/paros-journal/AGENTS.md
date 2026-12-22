@@ -92,10 +92,11 @@ data; both do nothing outside a simulation. With the `assertions` feature
   fence passes it (the next `members()` read of the handle that finds a
   later configuration in force, a leader bound to a later configuration
   in the controller's view), also a booking of an earlier run at the same
-  address, or once the node of the fence leads at a later ballot of its
-  own (`Bookings::end_passed_by_owner`): only a leader bound to the
-  fence, that node at that ballot, starts the move. The `Ledger` orders
-  the calls of the caller and of the node on a booking shard. A caller books only a call fenced by the latest fence it read,
+  address, or once the node of the fence promised a ballot above it, its
+  own or that of another node (`Bookings::end_passed_by_owner`): only a
+  leader bound to the fence, that node at that ballot, starts the move.
+  The `Ledger` orders the calls of the caller and of the node on a booking
+  shard. A caller books only a call fenced by the latest fence it read,
   and the controller sends no call fenced below a fence it read. Each matchmaker set has a shard of its own,
   under its generation, which keeps a quorum of the set. The owner of the
   matchmaker set (a journal controller) declares it once its decree chose
@@ -123,13 +124,16 @@ data; both do nothing outside a simulation. With the `assertions` feature
   flushes it at `batch_requests` or at its beat, follows hints, holds a
   refused batch until its next beat, and sends a copy to every node when
   a client sends again a request that it already sent (D9 of
-  `docs/design/paper-departures.md`). A handle numbers the copies of a
+  `docs/design/paper-departures.md`). It then asks the matchmakers too,
+  and learns from their feedback where the members are. A handle numbers the copies of a
   request from 1 (`Packet::Submit`), and an older copy may come late,
   so the batcher keeps where each request is and the highest copy number
   it took: it drops a copy that it holds or whose number is not above the
   highest, and a refusal (`NotLeader` names its node) counts only for the
   requests it sent to that node and still waits for. A handle with no
-  batcher sends a resend to every node, and otherwise follows only the
+  batcher sends a resend to every node, and so does the first copy of
+  one request after one that ended with no reply (`Inner::silent`; a batcher
+  gets it as copy 2, and asks every node on a first copy above 1); it otherwise follows only the
   refusal of the node it sent its last copy to.
   `task/unbatcher.rs` scatters. Neither keeps anything on disk. A node storage loads as
   `Option<Image>`: `None` (no identity mark: wiped, or never formatted)
@@ -204,7 +208,8 @@ data; both do nothing outside a simulation. With the `assertions` feature
   and while a read waits): a node keeps the address of each reader that asked it and the
   page of each held read, and answers the page under the read's token;
   with no page within one read window the handle reads again at the
-  next node. An operator call that got no answer is `Unknown` and is
+  next node, and asks the matchmakers where the members are, as it does
+  when it resends a request and when a call times out. An operator call that got no answer is `Unknown` and is
   never sent again by the handle. `reconfigure` is a compare-and-set on the `since` of
   the configuration in force; `retire` goes to the node itself, which
   retires on the floor that a leader's beat carried (`may_retire_heard`),

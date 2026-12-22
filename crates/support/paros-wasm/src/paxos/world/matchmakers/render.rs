@@ -119,12 +119,12 @@ fn reconfigure_request_summary(request: &ReconfigureRequest) -> (&'static str, S
             format!("Prepare {} over the one decree slot", show_ballot(*ballot)),
         ),
         ReconfigurePurpose::DecreeAccept {
-            ballot, members, ..
+            ballot, successor, ..
         } => (
             "DecreeAccept",
             format!(
                 "Accept {} at {} in the one decree slot",
-                show_set(members),
+                show_set(successor.members()),
                 show_ballot(*ballot)
             ),
         ),
@@ -164,7 +164,7 @@ fn reconfigure_reply_summary(answer: &ReconfigureReply) -> (&'static str, String
                 Some((at, members)) => format!(
                     "Promised {}; it already voted {} at {}",
                     show_ballot(*ballot),
-                    show_set(members),
+                    show_set(members.members()),
                     show_ballot(*at)
                 ),
                 None => format!(

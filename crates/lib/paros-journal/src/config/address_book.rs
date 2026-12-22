@@ -1,5 +1,5 @@
-//! The address book of a task or a handle: where each node of the journal
-//! is (#1869 (pool refills)).
+//! The address book of a task or a handle: where each node and each
+//! matchmaker of the journal is (#1869 (pool refills)).
 //!
 //! A [`JournalConfig`] names the nodes that the program knows when it
 //! starts. A node that joins later under a new id is in no `JournalConfig`
@@ -8,29 +8,69 @@
 //! matchmakers store the configuration with the address. So a task learns
 //! where a node is from the configurations it sees, and from the
 //! announcement of a node that is in no configuration yet.
+//!
+//! A matchmaker that joins later under a new id is the same: each
+//! matchmaker set that names it carries its address
+//! ([`MatchmakerSet::endpoints`]), because the decree that chooses a set
+//! chooses its endpoints too.
 
 use std::collections::BTreeMap;
 
 use paros_consensus::NodeId;
-use paros_consensus::membership::{AcceptorConfig, Endpoint};
+use paros_consensus::membership::{AcceptorConfig, Endpoint, MatchmakerId, MatchmakerSet};
 
 use super::{Address, JournalConfig};
 
-/// Where each known node is: the nodes of a [`JournalConfig`], and every
-/// node learned since. It only grows: a node never changes its address,
-/// and the first address known for a node stays.
+/// Where each known node and matchmaker is: those of a [`JournalConfig`],
+/// and every one learned since. It only grows: a task never changes its
+/// address, and the first address known for a task stays.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AddressBook {
     nodes: BTreeMap<NodeId, Address>,
+    matchmakers: BTreeMap<MatchmakerId, Address>,
 }
 
 impl AddressBook {
-    /// The book of the nodes of `config`.
+    /// The book of the nodes and the matchmakers of `config`.
     #[must_use]
     pub fn new(config: &JournalConfig) -> Self {
         Self {
             nodes: config.nodes.clone(),
+            matchmakers: config.matchmakers.clone(),
         }
+    }
+
+    /// The address of matchmaker `id`, if the book knows it.
+    #[must_use]
+    pub fn matchmaker(&self, id: MatchmakerId) -> Option<&Address> {
+        self.matchmakers.get(&id)
+    }
+
+    /// Every known matchmaker, with its address, in id order.
+    #[must_use]
+    pub fn matchmakers(&self) -> &BTreeMap<MatchmakerId, Address> {
+        &self.matchmakers
+    }
+
+    /// Learns that matchmaker `id` is at `address`. Returns whether the
+    /// book did not know `id`. A matchmaker that the book knows keeps its
+    /// address.
+    pub fn admit_matchmaker(&mut self, id: MatchmakerId, address: Address) -> bool {
+        if self.matchmakers.contains_key(&id) {
+            return false;
+        }
+        self.matchmakers.insert(id, address);
+        true
+    }
+
+    /// Learns the endpoint of each member of `set`. Returns the members
+    /// that the book did not know, in id order. An endpoint that is not
+    /// text names no address.
+    pub fn learn_matchmakers(&mut self, set: &MatchmakerSet) -> Vec<MatchmakerId> {
+        set.endpoints()
+            .filter_map(|(id, endpoint)| Some((id, address_of(endpoint)?)))
+            .filter_map(|(id, address)| self.admit_matchmaker(id, address).then_some(id))
+            .collect()
     }
 
     /// The address of `node`, if the book knows it.

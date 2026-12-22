@@ -431,7 +431,7 @@ impl World {
                     format!("node {} is already driving a handover", id.0),
                 ));
             }
-            Err(StartRefusal::Empty) => {
+            Err(StartRefusal::Empty | StartRefusal::Endpoints) => {
                 return Err(ActionError::new(
                     ActionErrorCode::UnknownParty,
                     "a matchmaker set names at least one matchmaker".to_string(),

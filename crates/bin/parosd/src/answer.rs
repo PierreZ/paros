@@ -1,0 +1,198 @@
+//! The answers of a machine: pure functions of the cell that it folds.
+//!
+//! `cell` is `None` while the machine did not read the control journal: it
+//! then answers [`Status::NotReady`], never "no such journal". A copy of the
+//! cell below the position of the request answers the same.
+
+use paros_consensus::journal::Seq;
+use paros_control::cell::{
+    Cell, Done, JournalName, MachineId, Plan, Refusal, RequestId, TenantName,
+};
+use paros_protocol::{
+    CatalogRef, CellControllerRef, CreateReply, CreateRequest, CreateTenantRequest, ListReply,
+    ListRequest, ListTenantsRequest, Listed, OpenReply, OpenRequest, PlanReply, RegisterReply,
+    RegisterRequest, Status, WhereReply,
+};
+
+/// The most names of one page of [`list`] and [`list_tenants`].
+pub const PAGE: usize = 1000;
+
+/// The answer to `WhereIs` of the machine that serves `catalog`.
+/// `controller` is what the election says.
+#[must_use]
+pub fn where_is(catalog: &CatalogRef, controller: Option<&CellControllerRef>) -> WhereReply {
+    WhereReply {
+        catalog: Some(catalog.clone()),
+        controller: controller.cloned(),
+    }
+}
+
+/// The answer to `plan`, from the manifest of the machine.
+#[must_use]
+pub fn plan(plan: Option<&Plan>) -> PlanReply {
+    let status = plan.map_or(Status::NotReady, |_| Status::Done);
+    PlanReply {
+        status: status.into(),
+        plan: plan.map_or_default(Plan::to_bytes),
+    }
+}
+
+/// The cell, when this copy read the record at `position` of a request. With
+/// `None` the answer is [`Status::NotReady`].
+#[must_use]
+pub fn current(cell: Option<&Cell>, position: Option<u64>) -> Option<&Cell> {
+    cell.filter(|cell| position.is_none_or(|position| cell.read(Seq(position))))
+}
+
+/// The answer to `open`.
+#[must_use]
+pub fn open(cell: Option<&Cell>, request: &OpenRequest) -> OpenReply {
+    let refused = |status: Status| OpenReply {
+        status: status.into(),
+        description: Vec::new(),
+    };
+    let (tenant, name) = (
+        TenantName::new(&request.tenant),
+        JournalName::new(&request.name),
+    );
+    let Some((tenant, name)) = tenant.zip(name) else {
+        return refused(Status::BadRequest);
+    };
+    let Some(cell) = current(cell, request.position) else {
+        return refused(Status::NotReady);
+    };
+    match cell.open(&tenant, &name) {
+        Err(refusal) => refused(status(refusal)),
+        Ok(None) => refused(Status::NotFound),
+        Ok(Some(description)) => OpenReply {
+            status: Status::Done.into(),
+            description: description.to_bytes(),
+        },
+    }
+}
+
+/// The answer to `list`.
+#[must_use]
+pub fn list(cell: Option<&Cell>, request: &ListRequest) -> ListReply {
+    let refused = |status: Status| ListReply {
+        status: status.into(),
+        ..ListReply::default()
+    };
+    let Some(tenant) = TenantName::new(&request.tenant) else {
+        return refused(Status::BadRequest);
+    };
+    let Some(cell) = current(cell, request.position) else {
+        return refused(Status::NotReady);
+    };
+    let Some(tenant) = cell.tenants().get(&tenant) else {
+        return refused(Status::UnknownTenant);
+    };
+    let journals = tenant.journals.iter();
+    let journals = journals.map(|(name, entry)| (name.as_str(), entry.booking.journal.0));
+    page(journals, &request.after)
+}
+
+/// The answer to `list_tenants`.
+#[must_use]
+pub fn list_tenants(cell: Option<&Cell>, request: &ListTenantsRequest) -> ListReply {
+    let Some(cell) = current(cell, request.position) else {
+        return ListReply::default();
+    };
+    let tenants = cell.tenants().iter();
+    page(
+        tenants.map(|(name, tenant)| (name.as_str(), tenant.id.0)),
+        &request.after,
+    )
+}
+
+/// The page of `named`, in the order of the names, that starts after `after`.
+fn page<'a>(named: impl Iterator<Item = (&'a str, u64)>, after: &str) -> ListReply {
+    let mut rest = named.filter(|(name, _)| *name > after);
+    let page = rest.by_ref().take(PAGE).map(|(name, id)| Listed {
+        name: name.to_owned(),
+        id,
+    });
+    ListReply {
+        status: Status::Done.into(),
+        page: page.collect(),
+        more: rest.next().is_some(),
+    }
+}
+
+/// The request id in the bytes of a request.
+fn request_id(bytes: &[u8]) -> Option<RequestId> {
+    let bytes = <[u8; 16]>::try_from(bytes).ok()?;
+    Some(RequestId(u128::from_le_bytes(bytes)))
+}
+
+/// The tenant that `request` asks the controller to create, or `None` for a
+/// bad request ([`Status::BadRequest`]).
+#[must_use]
+pub fn tenant_creation(request: &CreateTenantRequest) -> Option<(TenantName, RequestId)> {
+    Some((
+        TenantName::new(&request.name)?,
+        request_id(&request.request)?,
+    ))
+}
+
+/// The journal that `request` asks the controller to create, or `None` for a
+/// bad request ([`Status::BadRequest`]). The controller places it in the cell
+/// that [`current`] gives for the position of the request.
+#[must_use]
+pub fn creation(request: &CreateRequest) -> Option<(TenantName, JournalName, RequestId)> {
+    Some((
+        TenantName::new(&request.tenant)?,
+        JournalName::new(&request.name)?,
+        request_id(&request.request)?,
+    ))
+}
+
+/// The machine that `request` brings, or `None` for a bad request
+/// ([`Status::BadRequest`]).
+#[must_use]
+pub fn registration(request: &RegisterRequest) -> Option<(MachineId, std::net::SocketAddr)> {
+    Some((MachineId(request.machine), request.socket.parse().ok()?))
+}
+
+/// The status of a refusal of the fold.
+fn status(refusal: Refusal) -> Status {
+    match refusal {
+        Refusal::NameTaken => Status::NameTaken,
+        Refusal::UnknownTenant => Status::UnknownTenant,
+        Refusal::Moved => Status::Moved,
+        Refusal::Replaced => Status::Replaced,
+        // Another record landed before the one of the controller, or too few
+        // machines answer now. The caller asks again.
+        Refusal::BadBooking(_)
+        | Refusal::UnknownMachine(_)
+        | Refusal::UsedId
+        | Refusal::TooFewMachines => Status::NotReady,
+    }
+}
+
+/// The answer to `create` and to `create_tenant`, from the outcome of the
+/// command.
+#[must_use]
+pub fn created(outcome: Result<Done, Refusal>) -> CreateReply {
+    let (status, id, position) = match outcome {
+        Ok(Done::Created(new)) => (Status::Done, new.id.0, new.at.0),
+        Ok(Done::CreatedTenant(new)) => (Status::Done, new.id.0, new.at.0),
+        // The outcome of another command: a programmer error that promises
+        // nothing to the caller.
+        Ok(Done::Registered) => (Status::NotReady, 0, 0),
+        Err(refusal) => (status(refusal), 0, 0),
+    };
+    CreateReply {
+        status: status.into(),
+        id,
+        position,
+    }
+}
+
+/// The answer to `register`, from the outcome of its command.
+#[must_use]
+pub fn registered(outcome: Result<Done, Refusal>) -> RegisterReply {
+    RegisterReply {
+        status: outcome.map_or_else(status, |_| Status::Done).into(),
+    }
+}

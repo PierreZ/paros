@@ -10,6 +10,10 @@
 //! the clock, until a reply names the request. So a request may be chosen
 //! at two slots, at two leaders, and the table answers the copy.
 //!
+//! The network may keep a copy: one of a request that has its answer reaches,
+//! late, a leader that the request went to. The table answers it again, or
+//! drops it when the writer's later request ran.
+//!
 //! The writers also send what a writer of the other mode would send, as
 //! adversarial input: a write under a leader uuid, a `SetLeader`, and an
 //! empty write. The journal refuses each one, and the writer gets its reply.
@@ -43,6 +47,10 @@ const _: () = assert!(
     "a writer's timeout sits inside the range of an election timeout"
 );
 
+/// How many answered requests of a writer the network may still hold a copy
+/// of.
+const LATE_WINDOW: usize = 4;
+
 /// Oracle: every writer of a multi-writer journal gets an answer for each
 /// request once the faults stop. A request that the client table drops as
 /// stale gets no reply, so a writer with two requests in flight may wait
@@ -60,6 +68,9 @@ struct Writer {
     /// The requests it waits on, oldest first: one, but two with
     /// [`Mutant::Pipeline`].
     pending: Vec<Pending>,
+    /// Its last answered requests, oldest first, each with the leaders it
+    /// went to: a copy may still be on its way there.
+    answered: Vec<(Request, Vec<NodeId>)>,
     /// The end of the journal its last reply named.
     heard: Seq,
 }
@@ -93,6 +104,7 @@ impl Default for Writers {
                     last_id: 0,
                     ops: 0,
                     pending: Vec::new(),
+                    answered: Vec::new(),
                     heard: Seq(0),
                 })
                 .collect(),
@@ -155,6 +167,18 @@ impl Writer {
         }
     }
 
+    /// A late copy of one of its answered requests, at a `leader` that the
+    /// request went to.
+    fn late_copy(&self, leader: NodeId, cx: &mut Cx<'_, Cluster>) -> Option<Request> {
+        let copies: Vec<&Request> = self
+            .answered
+            .iter()
+            .filter(|(_, sent_to)| sent_to.contains(&leader))
+            .map(|(request, _)| request)
+            .collect();
+        cx.rng().pick(&copies).map(|copy| (*copy).clone())
+    }
+
     /// Record `i` of the writer's current operation: its bytes name the
     /// writer, the operation and `i`.
     fn record(&self, i: u64) -> Value {
@@ -168,7 +192,8 @@ impl Writer {
 impl Writers {
     /// The requests of one write move, for a leader: a few writers each
     /// send their pending request again, or start a new one when they wait
-    /// on none. `leader` is where the batch goes; `mutant` is the bug of a
+    /// on none, or the network delivers a late copy of an answered one.
+    /// `leader` is where the batch goes; `mutant` is the bug of a
     /// control run.
     pub(super) fn batch(
         &mut self,
@@ -182,6 +207,12 @@ impl Writers {
             let index = usize::try_from(cx.rng().below(WRITERS)).expect("a few writers");
             let writer = &mut self.writers[index];
             if batch.iter().any(|r: &Request| r.client == writer.client) {
+                continue;
+            }
+            if cx.rng().chance(1, 8)
+                && let Some(copy) = writer.late_copy(leader, cx)
+            {
+                batch.push(copy);
                 continue;
             }
             let pipelines = mutant == Some(Mutant::Pipeline) && writer.pending.len() < 2;
@@ -261,6 +292,10 @@ impl Writers {
             _ => writer.heard,
         };
         writer.heard = writer.heard.max(end);
+        if writer.answered.len() == LATE_WINDOW {
+            writer.answered.remove(0);
+        }
+        writer.answered.push((pending.request, pending.sent_to));
     }
 
     /// A party applied `request` with `outcome`, over the journal's first

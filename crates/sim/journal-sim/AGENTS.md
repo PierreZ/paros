@@ -107,7 +107,9 @@ journal plan: <https://claude.ai/artifact/MwHhXTvf22h5sRTFfnHhZS>, tab
   id 5 restarts each controller task alone, from the reboot level, after
   two beats to 10 seconds of life, until the quiet tail
   (`controller_restarts_on`); the controller tasks are placed freely, so a
-  crash or a wipe of their process restarts them too. A
+  crash or a wipe of their process restarts them too. Swarm id 8 turns the
+  crowd on: 100 to 250 clients each make one call at once, so the
+  client table that a truncation seals outgrows a metainfo block. A
   handover is a compare-and-set on the generation that it read. The quiet
   tail waits until the judge of the quiet tail says the journal settled,
   writes one more block, waits until the journal settled again, reads the
@@ -163,7 +165,10 @@ journal plan: <https://claude.ai/artifact/MwHhXTvf22h5sRTFfnHhZS>, tab
   at every green level. A red seed or an unreached entry fails the night;
   nothing starts a fix by itself.
 - `src/system.rs`, `src/campaign.rs`: what a system under test gives, and
-  the run of many seeds at one level.
+  the run of many seeds at one level. `Campaign::workload` runs another
+  workload under the same levels, and `ParosJournal::one_writer` with
+  `ParosJournal::open` gives it a handle of the journal:
+  `replicated-state-machine-sim` builds on them.
 - `src/under_test.rs` and `src/under_test/`: the system under test, one
   journal of `paros-journal` (2F + 1 nodes, or one node in a single
   journal on `SINGLE_ODDS` of the seeds, 0 to 3 spare nodes, 2M + 1
@@ -253,11 +258,13 @@ journal plan: <https://claude.ai/artifact/MwHhXTvf22h5sRTFfnHhZS>, tab
   hung task stop with a disk error.
   At the rot levels two nemeses aim at the records of the nodes:
   `record_rot.rs` rots every location of one record (a store that refuses
-  on damage), and `aimed_rot.rs` rots the entry of a chosen vote or
-  learned record and orders its crashes, so that a repair probe waits for
-  a stopped leader (rule 8 of the controller), a fresh leader heals a
-  faulty chosen slot, and every node holds a faulty slot at once (the
-  helix: a faulty vote or a faulty learned record makes a slot faulty).
+  on damage), and `aimed_rot.rs` rots the entry of a chosen vote, of a
+  learned record or of a sealed state and orders its crashes, so that a
+  repair probe waits for a stopped leader (rule 8 of the controller), a
+  fresh leader heals a faulty chosen slot, every node holds a faulty slot
+  at once (the helix: a faulty vote or a faulty learned record makes a slot
+  faulty), and a node boots with no floor and takes its sealed state from
+  a peer.
   Each leader feedback is checked: the configuration in force and the last
   prior configuration are the `members` or `next` of the declared shard of
   the nodes, so the fault engine protects them. `recorded.rs` holds the

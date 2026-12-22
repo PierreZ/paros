@@ -751,10 +751,7 @@ impl Cluster {
                 ReconfigurerPhase::Idle => {}
                 ReconfigurerPhase::Stopping { old, target, .. } => {
                     sets.push(old.clone());
-                    sets.push(MatchmakerSet::new(
-                        MatchmakerGeneration(old.generation.0 + 1),
-                        target.clone(),
-                    ));
+                    sets.push(target.clone());
                 }
                 ReconfigurerPhase::Bootstrapping { old, bootstrap, .. }
                 | ReconfigurerPhase::Deciding { old, bootstrap, .. } => {

@@ -11,12 +11,16 @@
 //! hint names none), and sends it again at its next beat. A leader that
 //! went silent, or that answers late, sends nothing back: the handle sends
 //! its request again. A copy of a request that this batcher already sent
-//! goes to every node of the journal at once, as frankenpaxos's batcher
+//! goes to every node of the journal at once, and so does the first copy that this
+//! batcher sees when its number is above 1 (its handle heard no reply to a copy that went to
+//! another batcher, or to its request before this one), as frankenpaxos's batcher
 //! asks every leader who leads: the node that leads takes it, and the
 //! batcher follows the first hint that a refusal of that copy names. So the
 //! copy reaches the leader in one round trip, whatever number of nodes are
 //! down, the batcher learns the leader from the first live node that knows
 //! it, and it never leaves a slow leader that every other node still names.
+//! Every node that the batcher knows may be lost for good, so it asks the
+//! matchmakers too where the members are, for the next copy.
 //!
 //! A handle sends a request again, and the network may bring a copy late,
 //! so the batcher keeps where each request is, and the highest number of a copy of it that it
@@ -43,7 +47,7 @@ use paros_consensus::journal::{ClientId, Request, RequestId};
 use crate::config::{Address, AddressBook, JournalConfig, Role};
 use crate::ports::{Clock, Network};
 use crate::race::{First, first};
-use crate::task::{TaskError, after, next_beat_after};
+use crate::task::{TaskError, after, ask_matchmakers, learn_members, next_beat_after};
 use crate::wire::Packet;
 
 /// Runs batcher `index` of the journal ([`JournalConfig::batchers`]) until
@@ -104,8 +108,9 @@ struct Lane<'a> {
     config: &'a JournalConfig,
     me: Address,
     batcher: Batcher,
-    /// Where each node is: the nodes of `config`, and each node that a
-    /// hint named with its address (#1869 (pool refills)).
+    /// Where each node is: the nodes of `config`, each node that a hint
+    /// named with its address (#1869 (pool refills)), and each member that
+    /// a matchmaker named ([`learn_members`]).
     book: AddressBook,
     /// The node that the batcher believes leads.
     leader: NodeId,
@@ -138,7 +143,7 @@ enum Route {
     Lane,
     /// Nowhere: an older copy that the network brought late.
     Drop,
-    /// To every node: the handle sent it again.
+    /// To every node: the handle heard no reply.
     Ask,
 }
 
@@ -206,8 +211,9 @@ impl<'a> Lane<'a> {
                 }
                 self.given_back(from, hint, requests, now);
             }
-            // Only requests and refused batches come to a batcher; anything
-            // else is not for it.
+            Packet::Feedback { feedback, .. } => learn_members(&mut self.book, &feedback),
+            // Only requests, refused batches and the feedback of the
+            // matchmakers come to a batcher; anything else is not for it.
             _ => {}
         }
     }
@@ -221,6 +227,7 @@ impl<'a> Lane<'a> {
     /// every node.
     fn copy_goes(&mut self, request: &Request, copy: u32) -> Route {
         match self.requests.get_mut(&(request.client, request.id)) {
+            None if copy > 1 => Route::Ask,
             None => Route::Lane,
             Some((Place::Sent { .. }, seen)) if copy > *seen => Route::Ask,
             Some((_, seen)) => {
@@ -233,7 +240,8 @@ impl<'a> Lane<'a> {
 
     /// Sends a copy that a handle sent again to every node of the journal,
     /// alone in its batch: the node that leads takes it, and each other
-    /// node gives it back with its hint.
+    /// node gives it back with its hint. The matchmakers name the members
+    /// that the batcher does not know, for the next copy.
     async fn ask_every_node<N: Network>(
         &mut self,
         network: &N,
@@ -263,6 +271,8 @@ impl<'a> Lane<'a> {
         for address in self.book.nodes().values() {
             let _ = network.send(address, packet.clone()).await;
         }
+        let matchmakers = self.book.matchmakers().values().cloned().collect();
+        ask_matchmakers(network, matchmakers, &self.me).await;
     }
 
     /// Node `from` gave a batch back. The batcher holds the requests that
@@ -407,6 +417,7 @@ mod tests {
     use paros_consensus::membership::MatchmakerId;
 
     use super::*;
+    use crate::task::tests::feedback_naming_node_9;
 
     /// A network that keeps what it sent and never receives.
     #[derive(Default)]
@@ -418,9 +429,10 @@ mod tests {
         fn take(&self) -> Vec<(String, usize)> {
             std::mem::take(&mut *self.0.lock().unwrap())
                 .into_iter()
-                .map(|(to, packet)| match packet {
-                    Packet::Propose { requests, .. } => (to.0, requests.len()),
-                    other => panic!("a batcher sends only batches: {other:?}"),
+                .filter_map(|(to, packet)| match packet {
+                    Packet::Propose { requests, .. } => Some((to.0, requests.len())),
+                    Packet::AskFeedback { .. } if to.0.starts_with("mm-") => None,
+                    other => panic!("a batcher sends only batches and asks: {other:?}"),
                 })
                 .collect()
         }
@@ -552,6 +564,20 @@ mod tests {
         assert_eq!(network.take(), []);
     }
 
+    #[test]
+    fn a_first_copy_after_silence_asks_every_node() {
+        let config = config();
+        let network = Sent::default();
+        let mut lane = Lane::new(&config, Address::from("batcher-0"));
+        // Node 1 is gone, and the caller of each request gives up before
+        // its handle sends it again. The handle numbers the next one from 2.
+        now(lane.take(&network, submit(1, 1), Duration::ZERO));
+        now(lane.beat(&network, BEAT));
+        assert_eq!(network.take(), [("node-1".to_owned(), 1)]);
+        now(lane.take(&network, submit(2, 2), BEAT * 2));
+        assert_eq!(network.take(), every_node());
+    }
+
     /// One batch of one request to each node.
     fn every_node() -> Vec<(String, usize)> {
         (1..=3).map(|n| (format!("node-{n}"), 1)).collect()
@@ -589,6 +615,33 @@ mod tests {
         now(lane.take(&network, submit(2, 1), resend + BEAT * 3));
         now(lane.beat(&network, resend + BEAT * 4));
         assert_eq!(network.take(), [("node-2".to_owned(), 1)]);
+    }
+
+    /// Every node of the `JournalConfig` is lost, and the journal lives on
+    /// node 9: only a matchmaker names it.
+    #[test]
+    fn a_copy_sent_again_reaches_a_member_that_a_matchmaker_named() {
+        let config = config();
+        let resend = config.tunables.resend;
+        let network = Sent::default();
+        let mut lane = Lane::new(&config, Address::from("batcher-0"));
+        now(lane.take(&network, submit(1, 1), Duration::ZERO));
+        now(lane.beat(&network, BEAT));
+        now(lane.take(&network, submit(1, 2), resend));
+        let asked = network.0.lock().unwrap().iter().any(|(to, packet)| {
+            to.0 == "mm-0"
+                && matches!(packet, Packet::AskFeedback { reply_to, .. } if *reply_to == lane.me)
+        });
+        assert!(
+            asked,
+            "the batcher asks the matchmaker where the members are"
+        );
+        network.take();
+        now(lane.take(&network, feedback_naming_node_9(), resend + BEAT));
+        now(lane.take(&network, submit(1, 3), resend * 2));
+        let mut expected = every_node();
+        expected.push(("node-9".to_owned(), 1));
+        assert_eq!(network.take(), expected);
     }
 
     #[test]

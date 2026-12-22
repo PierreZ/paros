@@ -7,7 +7,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::membership::{AcceptorConfig, MatchmakerGeneration, MatchmakerId, MatchmakerSet};
+use crate::membership::{
+    AcceptorConfig, Endpoint, MatchmakerGeneration, MatchmakerId, MatchmakerSet,
+};
 use crate::types::{Ballot, NodeId};
 
 /// This matchmaker's durable **acceptor record** in the successor decree: the
@@ -26,7 +28,7 @@ pub struct DecreeRecord {
     /// The highest ballot promised. Monotone.
     pub(crate) promised: Ballot,
     /// The highest-ballot value accepted, if any.
-    pub vote: Option<(Ballot, Vec<MatchmakerId>)>,
+    pub vote: Option<(Ballot, MatchmakerSet)>,
 }
 
 /// The phase of a matchmaker's current generation.
@@ -166,6 +168,10 @@ pub struct MatchmakerHardState {
     /// The members of `generation` for a generation this matchmaker
     /// activated (empty at generation 0, whose set is configuration).
     pub(crate) members: Vec<MatchmakerId>,
+    /// The endpoint of each of `members`, in their order, or none: the
+    /// endpoints the chosen set named (#1869 (pool refills)). Empty when
+    /// `members` is, and when the set named no endpoint.
+    pub(crate) endpoints: Vec<Endpoint>,
     /// Where this matchmaker stands in `generation`.
     pub phase: MatchmakerPhase,
     /// The identity mark: the deployment's init wrote it on a new, empty
@@ -209,6 +215,7 @@ impl MatchmakerHardState {
         Self {
             generation: MatchmakerGeneration::default(),
             members: Vec::new(),
+            endpoints: Vec::new(),
             phase: MatchmakerPhase::default(),
             formatted: true,
             successor: None,
@@ -258,7 +265,13 @@ pub(crate) fn resolved_set(
     let set = if scalars.generation == MatchmakerGeneration(0) && scalars.members.is_empty() {
         MatchmakerSet::new(MatchmakerGeneration(0), bootstrap.to_vec())
     } else {
-        MatchmakerSet::new(scalars.generation, scalars.members.clone())
+        let endpoints = scalars
+            .members
+            .iter()
+            .copied()
+            .zip(scalars.endpoints.iter().cloned())
+            .collect();
+        MatchmakerSet::new(scalars.generation, scalars.members.clone()).with_endpoints(endpoints)
     };
     assert!(
         set.generation == scalars.generation,
