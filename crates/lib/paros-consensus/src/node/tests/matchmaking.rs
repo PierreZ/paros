@@ -1838,7 +1838,7 @@ fn a_candidate_passes_the_floor_on_to_a_matchmaker_that_missed_it() {
         panic!("one matchmaker is behind: {passed:?}");
     };
     assert_eq!((*to, request.watermark), (MatchmakerId(1), floor));
-    mms[1].advance_gc_watermark(request.generation, request.watermark);
+    mms[1].step(*request);
     mms[1].ready().advance();
 
     let passed = attempt(&mut n, &mut mms);
@@ -1846,21 +1846,40 @@ fn a_candidate_passes_the_floor_on_to_a_matchmaker_that_missed_it() {
     assert!(n.is_leader(), "the dead configuration leaves H_b");
 }
 
-/// The ack of a floor that a candidate passed on counts for no tally: the
-/// node leads above it, and its own floor still needs its own quorum.
+/// A leader that moves hears the floors too, and passes the highest one on.
 #[test]
-fn an_ack_of_a_passed_floor_does_not_count_for_the_leader() {
-    let (mut n, won) = won_leader();
-    let step = n.on_gc_ack(&crate::matchmaker::GcAck {
-        matchmaker: MatchmakerId(0),
+fn a_leader_that_moves_passes_the_floor_on() {
+    let mut n = deployed_node(0, &[0, 1, 2], &[0, 1, 2, 3], 3);
+    let mut mms = registries(3);
+    campaign(&mut n);
+    let requests = drain_match_requests(&mut n);
+    for reply in matchmake(&mut mms, requests) {
+        n.on_match_reply(reply);
+    }
+    drain(&mut n);
+    n.step(promise(1, n.ballot()));
+    assert!(n.is_leader());
+    let floor = n.ballot();
+    assert_eq!(
+        n.reconfigure(&cfg(&[0, 1, 3])),
+        ReconfigureResult::Started(floor.next_step())
+    );
+    mms[0].step(crate::matchmaker::GcRequest {
+        from: NodeId(0),
         generation: MatchmakerGeneration(0),
-        applied: true,
-        watermark: ballot(won.round - 1, 1),
-        newer: None,
-        stopped: false,
+        watermark: floor,
     });
-    assert_eq!(step, crate::collector::GcStep::Ignored);
-    assert_eq!(n.gc_effective(), None);
+    mms[0].ready().advance();
+    // The move closes on matchmakers 0 and 1. Its own floor is not covered
+    // yet, so the one request out is the floor that it passes on.
+    let mut requests = drain_match_requests(&mut n);
+    requests.retain(|(m, _)| m.0 != 2);
+    for reply in matchmake(&mut mms, requests) {
+        n.on_match_reply(reply);
+    }
+    let passed = drain_with(&mut n, |ready| ready.gc_requests().to_vec()).1;
+    let passed: Vec<_> = passed.iter().map(|(m, r)| (*m, r.watermark)).collect();
+    assert_eq!(passed, [(MatchmakerId(1), floor)]);
 }
 
 /// The control: a testimony that does not rule out ballot 13 (node 3 won

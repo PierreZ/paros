@@ -86,7 +86,7 @@ sequenceDiagram
 - **A matchmaker missed the floor and its leader is gone.** Only a leader asks for its floor, so
   that matchmaker goes on reporting the collected configurations. A candidate that hears two floors
   sends the highest one to each matchmaker that answered with a lower one
-  (`ColocatedNode::pass_floor_on`, departure M13). Without it, a collected configuration whose
+  (`ColocatedNode::pass_floor_on`, departure M13); a leader that moves does the same. Without it, a collected configuration whose
   members are gone can keep every candidate from winning, so no leader comes to raise the floor.
 - **The leader is deposed before the quorum.** It never reports the floor effective, so nothing
   is retired. The next leader collects at its own ballot.

@@ -383,8 +383,9 @@ configuration"). A node also takes a configuration from a matchmaker's refusal: 
   `GarbageA⟨b⟩` to the matchmakers, and waits for f + 1 `GarbageB⟨b⟩`. Neither the paper nor
   frankenpaxos says what a matchmaker does that missed the message when that leader is gone.
   paros: a candidate whose matchmaker quorum reports two floors sends the highest one to each
-  matchmaker that answered with a lower one (`ColocatedNode::pass_floor_on`). The ack counts for
-  no tally. Why (#1917 (an old configuration registered again)): the matchmaker that missed the
+  matchmaker that answered with a lower one (`ColocatedNode::pass_floor_on`), and a leader that
+  moves does the same. A leader's tally still takes only a matchmaker that holds the leader's own
+  floor. Why (#1917 (an old configuration registered again)): the matchmaker that missed the
   floor goes on reporting a configuration that the floor collected, and it alone still registers
   a stored configuration bound below that floor (M4). A candidate then finds the configuration
   below the highest floor and in an abandoned ballot above it, so it may not drop it (M5). When
@@ -397,4 +398,6 @@ configuration"). A node also takes a configuration from a matchmaker's refusal: 
   with the new step passes, and each new step is a GC step of the old model; the control, a
   candidate that sends its own ballot, breaks `Agreement`. Liveness: after the faults stop, one of
   two campaigns wins (`live` passes; the control `live_none`, with no such step, ends with no
-  leader).
+  leader). The models take three things as given: the owner of an abandoned ballot still answers
+  (M5 needs its testimony, so an owner lost for good can still stop every election), a floor is
+  collected on a chosen value (scenario 1 of MMP §3.5), and the matchmaker set does not change.
