@@ -82,9 +82,9 @@ const engine = { wasm: url("paxos/wasm/paros_paxos.js"), call: "paxos_trace", so
 const STATUS: Record<string, { tag: string; html: string }> = {
   parosd: {
     tag: "design · not built",
-    html: `The design of parosd is parked at commit
-      <a href="${REPO}/tree/7c5f3ab7ced44060aa6c352e1c66cf891621ee6d/docs/architecture"><code>7c5f3ab</code></a>, and its
-      code is not built. This page links the design; the rules are in the docs.`,
+    html: `parosd is not built yet. Its <a href="${REPO}/milestone/1">MVP</a>, one cell that heals itself, is in progress.
+      The larger design is parked at commit
+      <a href="${REPO}/tree/7c5f3ab7ced44060aa6c352e1c66cf891621ee6d/docs/architecture"><code>7c5f3ab</code></a>.`,
   },
 };
 const statusName = Astro.props.status ?? fm.status;
