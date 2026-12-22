@@ -46,10 +46,7 @@ impl<S: LocalStorageProvider> Disk<S> {
         let at = manifest_dir(&dir);
         let kept = match EntryList::open(storage.clone(), &at, store.clone()).await {
             Ok(kept) => kept,
-            Err(error) if storage::is_damage(&error) => {
-                tracing::warn!("the manifest of {} is damaged: {error}", settings.socket);
-                None
-            }
+            Err(error) if storage::is_damage(&error) => None,
             Err(error) => return Err(error.into()),
         };
         let (list, manifest) = if let Some(list) = kept {
@@ -62,12 +59,10 @@ impl<S: LocalStorageProvider> Disk<S> {
             let manifest = manifest.ok_or_else(|| {
                 MachineError::Broken("the manifest is of another version".to_owned())
             })?;
-            tracing::info!("the machine {} starts again in {dir}", manifest.socket());
             (list, manifest)
         } else {
             paros_client::forming::lost(settings.socket);
             forget(&storage, &dir).await?;
-            tracing::info!("{} is a new machine in {dir}", settings.socket);
             let new = Entry::New {
                 machine: MachineId(random.random()),
                 socket: settings.socket,
@@ -156,18 +151,11 @@ pub(crate) fn store_dir(dir: &str, task: Task) -> String {
     format!("{}/{}", tasks_dir(dir), task.name())
 }
 
-/// Deletes every store of the machine, and says so before.
+/// Deletes every store of the machine.
 async fn forget<S: LocalStorageProvider>(storage: &S, dir: &str) -> io::Result<()> {
     let tasks = tasks_dir(dir);
     if storage.exists(&tasks).await? {
-        let stores = storage.list_dir(&tasks).await?;
-        if !stores.is_empty() {
-            tracing::warn!(
-                "no manifest names the {} stores in {tasks}: the machine deletes them",
-                stores.len()
-            );
-        }
-        for task in stores {
+        for task in storage.list_dir(&tasks).await? {
             storage::clear(storage, &format!("{tasks}/{task}")).await?;
         }
     }

@@ -88,12 +88,12 @@ fail() {
 now() { awk '{ print $1 }' /proc/uptime 2>/dev/null || date +%s; }
 since() { awk -v a="$1" -v b="$(now)" 'BEGIN { printf "%.1f s", b - a }'; }
 
-# wait_until COMMAND TEXT LIMIT: runs COMMAND until it prints TEXT.
+# wait_until COMMAND TEXT LIMIT: runs COMMAND until a line matches TEXT.
 wait_until() {
   local command=$1 text=$2 end=$((SECONDS + $3)) printed=
   while [ "$SECONDS" -lt "$end" ]; do
     printed=$(timeout $((end - SECONDS)) bash -c "$command" 2>&1) || true
-    if grep -qF -- "$text" <<<"$printed"; then
+    if grep -q -- "$text" <<<"$printed"; then
       return 0
     fi
     # Only the pace of the asking: the limit ends the wait.
@@ -236,15 +236,11 @@ refused "is not a path in UTF-8" --listen "$(socket_of 1)" --data $'./cell/\xff'
 refused "is not an address" --listen 127.0.0.1:0 --data ./cell/6
 refused "invalid value" --listen not-an-address --data ./cell/6
 
-echo "== a damaged manifest makes a new machine, and the log says it"
+echo "== a damaged manifest makes a new machine, and the journals go on"
 stop TERM 1
-[ -n "$(ls cell/1/tasks)" ] || fail "parosd 1 has no store"
 rm cell/1/manifest/*.hint
-mv 1.log 1-before.log
 start 1
-wait_until "cat 1.log" "is a new machine in" "$LIMIT"
-grep -q "the manifest of .* is damaged" 1.log || fail "parosd 1 did not say that its manifest is damaged"
-grep -q "the machine deletes them" 1.log || fail "parosd 1 did not say that it deletes its stores"
+wait_until "$(printf '%q init' "$parosctl")" "$(socket_of 1) .*lost its disk" "$LIMIT"
 journals_work
 
 echo "== SIGTERM ends each parosd with code 0"

@@ -18,9 +18,6 @@ use moonpool_core::TokioProviders;
 use parosd::flags::Flags;
 use parosd::{MachineError, Settings, Unwatched};
 use tokio::signal::unix::{SignalKind, signal};
-use tracing_subscriber::filter::Targets;
-use tracing_subscriber::layer::SubscriberExt as _;
-use tracing_subscriber::util::SubscriberInitExt as _;
 
 /// The disk or the network failed: start the program again (`EX_TEMPFAIL`).
 const AGAIN: u8 = 75;
@@ -59,20 +56,6 @@ fn say(line: fmt::Arguments<'_>) {
     let _ = writeln!(std::io::stderr(), "{line}");
 }
 
-/// Prints the events of this crate on stderr. The library says what it found
-/// on its disk: only it knows.
-fn log() {
-    let events = tracing_subscriber::fmt()
-        .with_writer(std::io::stderr)
-        .with_ansi(false)
-        .with_target(false)
-        // A log that takes no more text must not stop the machine.
-        .log_internal_errors(false)
-        .finish();
-    let ours = Targets::new().with_target("parosd", tracing::Level::INFO);
-    events.with(ours).init();
-}
-
 fn broken(what: impl fmt::Display) -> MachineError {
     MachineError::Broken(what.to_string())
 }
@@ -83,7 +66,10 @@ fn machine(flags: &Flags) -> Result<(), MachineError> {
     // The system frees the lock when the process is gone, and never before:
     // a disk call of this process can still run when this function returns.
     std::mem::forget(lock(&settings.dir)?);
-    log();
+    say(format_args!(
+        "parosd {} in {}",
+        settings.socket, settings.dir
+    ));
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
