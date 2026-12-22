@@ -1093,7 +1093,9 @@ dependencies = [
  "paros-client",
  "paros-consensus",
  "paros-control",
+ "paros-journal",
  "paros-journal-moonpool",
+ "paros-protocol",
  "tokio",
 ]
 

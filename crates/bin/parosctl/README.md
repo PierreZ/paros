@@ -58,4 +58,6 @@ under moonpool-sim.
 
 - `show` prints what the cell booked at the birth of the journal. It does not
   know which spares replaced a member.
-- The commands `status`, `write` and `read` do not exist yet.
+- The commands `status`, `write` and `read` do not exist yet. The module
+  `status` holds the rules and the text of `status`, and no call fills its
+  facts.

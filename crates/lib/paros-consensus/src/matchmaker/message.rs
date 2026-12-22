@@ -412,16 +412,19 @@ pub struct MatchReply {
     pub outcome: MatchOutcome,
 }
 
-/// A leader's garbage-collection request (the paper's `GarbageA`): raise the
-/// watermark of `generation`'s registry to `watermark`.
+/// A garbage-collection request (the paper's `GarbageA`): raise the watermark
+/// of `generation`'s registry to `watermark`. A leader asks for its own
+/// floor, and a candidate (or a leader that moves) passes on the highest
+/// floor that a matchmaker reported to it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct GcRequest {
-    /// The requesting leader.
+    /// The requesting leader or candidate.
     pub from: NodeId,
     /// The generation addressed.
     pub generation: MatchmakerGeneration,
-    /// The floor to raise to — the leader's own ballot.
+    /// The floor to raise to: the leader's own ballot, or the floor that a
+    /// candidate heard.
     pub watermark: Ballot,
 }
 

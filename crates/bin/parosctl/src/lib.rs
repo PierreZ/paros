@@ -8,7 +8,10 @@
 //! The library holds the commands and runs them on a [`Client`]. [`program`]
 //! makes that client and runs one command. The output has the style of
 //! `fdbcli`: short sections, one `name - value` on each line, and addresses
-//! and names in place of ids.
+//! and names in place of ids. [`status`] holds the rules and the text of
+//! `status`; no command runs them yet.
+
+pub mod status;
 
 pub mod program;
 
