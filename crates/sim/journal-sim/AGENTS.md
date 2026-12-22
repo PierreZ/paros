@@ -216,9 +216,12 @@ journal plan: <https://claude.ai/artifact/MwHhXTvf22h5sRTFfnHhZS>, tab
   Its machine then runs a new node under a new id (`incarnation`: task
   `t + n * STRIDE`, its own port, its own disk directory; #1869 (pool
   refills)), with the `JournalConfig` of the journal plus its own address,
-  and records `Event::Joined` once. The new node announces itself to the
-  controllers and, while it knows no leader, to the nodes it knows, which
-  admit it to their pool; the controllers offer it as a spare. The judges
+  and records `Event::Joined` once. The machine starts it only once no
+  shard of the nodes names a lost node of the machine (`freed`): moonpool counts the copies of a shard by machine, so a new
+  node on the machine of a lost member would count as that member's copy.
+  The new node announces itself to the controllers and, while it knows no
+  leader or is a spare, to the nodes it knows, which admit it to their pool
+  and pass it on to the leader; the controllers offer it as a spare. The judges
   key it by its own task id, and the judge of the inputs takes the pool as
   the drawn one plus each node that joined. `ParosJournal::rebooking_wiped` is
   the planted break that formats it again under its old id (its machine

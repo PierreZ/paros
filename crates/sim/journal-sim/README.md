@@ -316,7 +316,8 @@ every node, and only majorities).
 | count | `wiped` | moonpool wipes the disk of a node |
 | mark | `journal-sim: a lost node's machine joins under a new id` | the machine of a lost node joins the journal again as a new node under a new id |
 | count | `joined` | a new node joins the pool of the journal |
-| mark | `paros-journal: a node admits a node that announced itself` | a node that knows no leader tells the nodes it knows where it is, and they admit it to their pool |
+| mark | `paros-journal: a node admits a node that announced itself` | a node that knows no leader, or a spare, tells the nodes it knows where it is, and they admit it to their pool |
+| mark | `paros-journal: a node passes an announcement on to the leader` | a node that does not lead passes a new node's announcement on to the leader it knows |
 | mark | `journal-sim: the operator names no lost matchmaker` | the operator gives up a handover whose target names a lost matchmaker |
 | mark | `journal-sim: a matchmaker loses its disk` | moonpool wipes a matchmaker, and the owner replaces it with a spare |
 | mark | `journal-sim: a matchmaker is wiped while a set is published` | the fault engine wipes a matchmaker while the old and the new set are both declared |

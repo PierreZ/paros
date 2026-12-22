@@ -601,6 +601,47 @@ async fn serve_matchmaker(
     Ok(beside(driver, matchmaker).await)
 }
 
+/// How often a machine checks whether the journal still names its lost
+/// node ([`freed`]).
+const FREED_POLL: Duration = Duration::from_millis(500);
+
+/// Waits until no shard of the nodes of the journal names a node of
+/// `lost`, the earlier nodes of this machine whose stores are lost.
+/// moonpool counts the copies of a shard by machine: a new node on the
+/// machine of a lost member would count as that member's copy, and the
+/// fault engine would take one copy past what the configuration can lose.
+/// So the machine joins again only once the journal healed away from its
+/// lost nodes, as an operator hands a repaired machine back once the
+/// journal no longer needs it. A booking or a registration that keeps
+/// naming a lost node keeps the machine out until the iteration ends: the
+/// node pool still keeps a spare for each lost member. Returns early when
+/// the iteration ends.
+async fn freed(ctx: &SimContext, lost: &[Task]) {
+    let hosts: Vec<String> = lost
+        .iter()
+        .map(|task| paros_journal_moonpool::address::host(&task_address(task)))
+        .collect();
+    let prefix = format!("journal {} ", JOURNAL.0);
+    let matchmakers = paros_journal::shard::matchmaker_family(JOURNAL);
+    loop {
+        let shards = ctx.shards();
+        let named = shards.names().into_iter().any(|name| {
+            name.starts_with(&prefix)
+                && !name.starts_with(&matchmakers)
+                && shards.get(&name).is_some_and(|state| {
+                    state
+                        .sets
+                        .iter()
+                        .flatten()
+                        .any(|replica| hosts.iter().any(|host| replica.address() == host))
+                })
+        });
+        if !named || ctx.time().sleep(FREED_POLL).await.is_err() {
+            return;
+        }
+    }
+}
+
 /// The key of [`Joined`] in the state of the iteration.
 const JOINED: &str = "journal-sim joined";
 
@@ -1406,17 +1447,23 @@ impl ParosJournal {
             let mut config = base.clone();
             let recorder = recorder.incarnation(node.id);
             if n > 0 {
-                assert_sometimes!(
-                    true,
-                    "journal-sim: a lost node's machine joins under a new id"
-                );
                 config.nodes.insert(node_id(node.id), task_address(&node));
-                if joined.lock().insert(node.id) {
-                    recorder.joined();
-                }
             }
+            let previous: Vec<Task> = (0..n).map(|m| incarnation(task, m)).collect();
             let ended = {
-                let run = std::pin::pin!(self.run_one(&node, topology, ctx, recorder, &config));
+                let run = std::pin::pin!(async {
+                    if n > 0 {
+                        freed(ctx, &previous).await;
+                        assert_sometimes!(
+                            true,
+                            "journal-sim: a lost node's machine joins under a new id"
+                        );
+                        if joined.lock().insert(node.id) {
+                            recorder.joined();
+                        }
+                    }
+                    self.run_one(&node, topology, ctx, recorder, &config).await
+                });
                 // The nodes that lost their store answer meanwhile; each one
                 // answers until the iteration ends, so one that ends first
                 // ended on an error.

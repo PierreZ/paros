@@ -20,13 +20,16 @@
 //! of the journal with its own id and address added to
 //! [`JournalConfig::nodes`]. The node tells each controller where it is
 //! ([`crate::wire::Feedback::Announce`]), and a controller may then move
-//! the journal onto it. While it knows no leader, it tells the nodes it
-//! knows too, and they admit it to their pool: a leader sends a node
-//! outside its pool nothing, so the new node would never learn the leader,
-//! and would campaign with no answer. Each configuration names its members with their
-//! addresses (`AcceptorConfig::endpoints`), so the matchmakers record them
-//! with the configuration, and each task learns where a new node is from
-//! the configurations it sees ([`AddressBook`]).
+//! the journal onto it. While it knows no leader or is a spare, it tells
+//! the nodes it knows too, and they admit it to their pool, and pass the
+//! announcement on to the leader they know: a leader sends a node outside
+//! its pool nothing, so the new node would never learn the leader, and
+//! would campaign with no answer; and a controller moves the journal onto
+//! a spare only once the leader and each member have it in their pool.
+//! Each configuration names its members with their addresses
+//! (`AcceptorConfig::endpoints`), so the matchmakers record them with the
+//! configuration, and each task learns where a new node is from the
+//! configurations it sees ([`AddressBook`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;

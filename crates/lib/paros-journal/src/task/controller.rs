@@ -382,7 +382,7 @@ impl<'a, N: Network> Controller<'a, N> {
                 self.note_answer(ask, node).await;
             }
             Packet::Feedback {
-                feedback: Feedback::Announce { node, at },
+                feedback: Feedback::Announce { node, at, .. },
                 ..
             } => {
                 self.addresses.admit(node, at);
@@ -1147,6 +1147,7 @@ mod tests {
                 feedback: Feedback::Announce {
                     node: NodeId(9),
                     at: joined.clone(),
+                    relayed: false,
                 },
             },
         );
@@ -1159,6 +1160,7 @@ mod tests {
                 feedback: Feedback::Announce {
                     node: NodeId(9),
                     at: Address::from("elsewhere"),
+                    relayed: false,
                 },
             },
         );

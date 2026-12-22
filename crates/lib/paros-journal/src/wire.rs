@@ -186,14 +186,20 @@ pub enum Feedback {
     /// [`Tunables::announce_ticks`](crate::config::Tunables::announce_ticks) ticks tells each
     /// controller where it is: a node that joined the journal after the
     /// `JournalConfig` of a controller is not one it asks (#1869 (pool
-    /// refills)). A node that knows no leader tells each node it knows
-    /// too, at the same pace, and a node that receives it admits the node
-    /// to its pool. It answers no ask.
+    /// refills)). A node that knows no leader, or that is a spare, tells
+    /// each node it knows too, at the same pace. A node that receives it
+    /// and did not know the node admits it to its pool, and passes it on
+    /// once to the leader it knows: the new node may not know the leader's
+    /// address, and a leader sends a node outside its pool nothing. It
+    /// answers no ask.
     Announce {
         /// The node.
         node: NodeId,
         /// Its address.
         at: Address,
+        /// A node passed it on: it goes no further.
+        #[cfg_attr(feature = "serde", serde(default))]
+        relayed: bool,
     },
     /// The answer of a node whose store is lost: it holds no identity mark
     /// (a wiped disk, or a store that refused on damage), so it never runs

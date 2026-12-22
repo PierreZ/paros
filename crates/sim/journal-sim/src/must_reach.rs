@@ -638,8 +638,12 @@ pub const MUST_REACH: &[Must] = &[
     count("joined", "a new node joins the pool of the journal"),
     mark(
         "paros-journal: a node admits a node that announced itself",
-        "a node that knows no leader tells the nodes it knows where it is, and they admit it to \
-         their pool",
+        "a node that knows no leader, or a spare, tells the nodes it knows where it is, and they \
+         admit it to their pool",
+    ),
+    mark(
+        "paros-journal: a node passes an announcement on to the leader",
+        "a node that does not lead passes a new node's announcement on to the leader it knows",
     ),
     mark(
         "journal-sim: the operator names no lost matchmaker",
