@@ -69,6 +69,21 @@
 //! runs ahead of the acks: nothing here reports a retirable node before the
 //! quorum holds, and a leader deposed in between simply never reports.
 //!
+//! # A candidate passes a floor on
+//!
+//! Only the leader of a floor asks for it, so a matchmaker that missed the
+//! request keeps its old floor once that leader is gone. It goes on
+//! reporting the configurations that the floor collected, and a registration
+//! at or below the *reported* maximum keeps its configuration in every later
+//! `H_b` ([`crate::matchmaking::Matchmaking::abandonable`]). When such a
+//! configuration also sits in an abandoned registration above the floor and
+//! its members are gone, no candidate wins, and so no leader raises the
+//! floor. So a candidate whose answers disagree on the floor sends the
+//! highest one to the matchmakers below it (`pass_floor_on`). It decides
+//! nothing: a matchmaker holds a floor only because a covered leader asked
+//! for it, and that request is for every matchmaker of the generation (MMP
+//! §3.4). The papers do not have this step (departure M13).
+//!
 //! # GC collects every record below the floor
 //!
 //! The floor is the leader's own ballot, so it routinely rises **over** the
@@ -192,6 +207,32 @@ impl ColocatedNode {
         for matchmaker in targets {
             self.pending_gc_requests.push((matchmaker, request));
         }
+    }
+
+    /// Send `floor`, the highest GC floor a closed matchmaking heard, to the
+    /// matchmakers of the set that answered it with a lower one (`behind`).
+    /// The acks count for no tally: a floor below this node's ballot is not
+    /// the floor of its own GC campaign (`Collector::fold_ack`). A lost
+    /// request is not sent again, because the next campaign finds the same
+    /// matchmaker behind.
+    pub(super) fn pass_floor_on(&mut self, floor: Ballot, behind: &[MatchmakerId]) {
+        probe!(
+            sometimes,
+            !behind.is_empty(),
+            "gc: a candidate passes a floor on to a matchmaker that missed it"
+        );
+        let matchmakers = self.deployment_matchmakers();
+        assert!(
+            behind.iter().all(|m| matchmakers.contains(*m)),
+            "a floor is passed on inside the generation that reported it"
+        );
+        let request = GcRequest {
+            from: self.config.id,
+            generation: matchmakers.generation,
+            watermark: floor,
+        };
+        self.pending_gc_requests
+            .extend(behind.iter().map(|matchmaker| (*matchmaker, request)));
     }
 
     /// Re-queue the open GC request toward every matchmaker that has not
