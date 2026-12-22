@@ -179,10 +179,12 @@ impl CellController for Machine {
                 status: Status::BadRequest.into(),
             };
         };
-        let outcome = self
-            .journals
-            .write(Command::Register { machine, socket })
-            .await;
+        let cell = self.journals.fold(None).await.0;
+        let outcome = match cell.join(machine, socket) {
+            Ok(None) => Ok(Done::Registered),
+            Ok(Some(command)) => self.journals.write(command).await,
+            Err(refusal) => Err(refusal),
+        };
         answer::registered(outcome)
     }
 

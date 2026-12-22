@@ -165,6 +165,7 @@ fn status(refusal: Refusal) -> Status {
         // machines answer now. The caller asks again.
         Refusal::BadBooking(_)
         | Refusal::UnknownMachine(_)
+        | Refusal::Stale
         | Refusal::UsedId
         | Refusal::TooFewMachines => Status::NotReady,
     }

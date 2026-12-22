@@ -21,6 +21,8 @@
 //! - [`team`]: the copysets that the journals share.
 //! - [`machine`]: what one machine must run, [`work`].
 //! - [`description`]: how to reach a journal, and its configuration.
+//! - [`health`]: which machines answer, [`View`].
+//! - [`reign`]: when the controller may write, [`Reign`].
 //! - [`plan`]: what a cell is formed from, [`Plan`].
 //! - [`id`]: the names and the ids.
 //!
@@ -30,17 +32,21 @@
 mod bytes;
 pub mod command;
 pub mod description;
+pub mod health;
 pub mod id;
 pub mod machine;
 pub mod placement;
 pub mod plan;
+pub mod reign;
 pub mod state;
 pub mod team;
 
 pub use command::{Command, Created, Done, Refusal};
 pub use description::Description;
+pub use health::{Health, Report, View};
 pub use id::{JournalName, MachineId, RequestId, TenantId, TenantName};
 pub use machine::{Manifest, Start, Task, Work, work};
 pub use placement::{Booking, Seats};
 pub use plan::{CellIds, Plan, WriteLimits};
+pub use reign::{Answer, Reign, Step, Turn};
 pub use state::{Cell, Creation, JournalEntry, Machine, Tenant};
