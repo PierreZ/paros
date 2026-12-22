@@ -26,7 +26,10 @@
 //!   registration can reach only some matchmakers, and a later leader whose
 //!   campaign met none of them declares its own view in the shard of the
 //!   nodes, while every later campaign that meets one of them needs a
-//!   majority of the configuration (MMP §3.2). The caller that books a
+//!   majority of the configuration (MMP §3.2). A member whose store is lost
+//!   holds no copy, so the shard does not name it ([`lose_node`]): its
+//!   machine may run a new node of the journal, and the simulation counts
+//!   the copies of a shard by machine. The caller that books a
 //!   move (an operator's handle, a journal controller) declares its target
 //!   in a shard of its own ([`booking`]) before the call leaves, since the
 //!   leader declares the move only once the call reaches it. A journal
@@ -191,6 +194,9 @@ pub(crate) struct Ledger {
     booked: BTreeMap<Booked, Vec<String>>,
     /// What the node pool stands on ([`node_pool`]).
     pool: Pool,
+    /// Each node whose store is lost: it never runs again under its id
+    /// ([`lose_node`]).
+    lost: BTreeSet<NodeId>,
 }
 
 /// What the shard of the node pool ([`node_pool`]) stands on, in hosts:
@@ -942,19 +948,52 @@ pub fn registration(journal: JournalId, node: NodeId, members: &[NodeId]) -> Str
     )
 }
 
+/// Node `id` of the journal of `config` lost its store: it never runs again
+/// under its id, and its machine may run a new node of the journal. No
+/// registration declared from now on counts a copy on its host. The program
+/// calls it before it runs that new node: a simulation counts the copies of
+/// a shard by machine, and takes the store of the new node for a copy of the
+/// lost one. It does nothing outside a simulation.
+pub fn lose_node(config: &JournalConfig, id: NodeId) {
+    with_ledger(config.journal, |ledger| ledger.lost.insert(id));
+}
+
+/// Declares the shard of the registration of `members` by `node`: it must
+/// keep as many copies as a majority of `members`, among the members whose
+/// store is not lost ([`lose_node`]), or every one of those when fewer are
+/// left. `host` names the process of an address.
+fn shard_registration(
+    config: &JournalConfig,
+    book: &AddressBook,
+    node: NodeId,
+    members: &[NodeId],
+    host: &impl Fn(&Address) -> String,
+) {
+    let held: Vec<NodeId> = with_ledger(config.journal, |ledger| {
+        let held = members.iter().filter(|id| !ledger.lost.contains(id));
+        held.copied().collect()
+    })
+    .unwrap_or_default();
+    shard!(
+        registration(config.journal, node, members),
+        keep = Keep::AtLeast(Keep::Majority.needs(members.len())),
+        members = hosts(book, &held, host)
+    );
+}
+
 /// Declares the configuration `members` that `node` registered at
-/// `ballot`: its hosts `hosts` must keep a majority until a
+/// `ballot`: a majority of it must keep its copies until a
 /// garbage-collection floor above the highest ballot that registered it is
 /// effective ([`pass_floor`]). Returns whether it declared a new shard: a
 /// floor above `ballot` hides the registration already, and a shard that
 /// stands for it takes the higher ballot ([`Ledger::register`]).
 pub(crate) fn declare_registration(
     config: &JournalConfig,
+    book: &AddressBook,
     node: NodeId,
-    ballot: Ballot,
-    bound: Option<Ballot>,
+    (ballot, bound): (Ballot, Option<Ballot>),
     members: &[NodeId],
-    hosts: &[String],
+    host: &impl Fn(&Address) -> String,
 ) -> bool {
     if with_ledger(config.journal, |ledger| {
         ledger.register(node, ballot, bound, members)
@@ -962,11 +1001,7 @@ pub(crate) fn declare_registration(
     {
         return false;
     }
-    shard!(
-        registration(config.journal, node, members),
-        keep = Keep::Majority,
-        members = hosts
-    );
+    shard_registration(config, book, node, members, host);
     true
 }
 
@@ -1000,11 +1035,7 @@ pub(crate) fn report_matchmaker(
         return 0;
     };
     for (node, members) in &landed {
-        shard!(
-            registration(config.journal, *node, members),
-            keep = Keep::Majority,
-            members = hosts(book, members, host)
-        );
+        shard_registration(config, book, *node, members, host);
     }
     for (node, members) in &released {
         shard!(registration(config.journal, *node, members), gone);
@@ -2172,6 +2203,59 @@ mod tests {
             of(other.journal),
             vec![(1, Some(leader_epoch(ballot(1, 5))))]
         );
+    }
+
+    /// A shard sink that records each whole declaration.
+    struct Whole(std::rc::Rc<std::cell::RefCell<Vec<shard::Declaration>>>);
+
+    impl shard::Sink for Whole {
+        fn declare(&self, declaration: shard::Declaration) {
+            self.0.borrow_mut().push(declaration);
+        }
+    }
+
+    /// Node 2 lost its store, and node 9 runs on its machine. Node 9 then
+    /// registers the first configuration, which names node 2: the shard
+    /// keeps the same majority, and counts no copy on that machine.
+    #[test]
+    fn a_registration_counts_no_copy_of_a_member_whose_store_is_lost() {
+        let calls = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let _clear = ClearSink::install(Box::new(Whole(std::rc::Rc::clone(&calls))));
+        let first = [1, 2, 3].map(NodeId);
+        let ids = first.map(|id| (id, Address(format!("machine-{}", id.0))));
+        let matchmakers = [0, 1, 2].map(|m| (MatchmakerId(m), Address(format!("mm-{m}"))));
+        let config = JournalConfig::new(JournalId(1), ids, matchmakers);
+        let mut book = AddressBook::new(&config);
+        book.admit(NodeId(9), Address("machine-2".to_owned()));
+        let host = |address: &Address| address.0.clone();
+        let declare = |node: u64, book: &AddressBook| {
+            let at = (ballot(1, node), None);
+            assert!(declare_registration(
+                &config,
+                book,
+                NodeId(node),
+                at,
+                &first,
+                &host
+            ));
+            let call = calls.borrow_mut().pop().expect("the call of the shard");
+            let hosts: Vec<String> = call.sets.expect("its members")[0]
+                .iter()
+                .map(|replica| replica.address().to_owned())
+                .collect();
+            (call.keep, hosts)
+        };
+
+        let every = names(&["machine-1", "machine-2", "machine-3"]);
+        assert_eq!(declare(1, &book), (Some(Keep::AtLeast(2)), every));
+        lose_node(&config, NodeId(2));
+        let left = names(&["machine-1", "machine-3"]);
+        assert_eq!(declare(9, &book), (Some(Keep::AtLeast(2)), left));
+        // With fewer members left than a majority, each one must stay.
+        lose_node(&config, NodeId(3));
+        let last = names(&["machine-1"]);
+        assert_eq!(declare(1026, &book), (Some(Keep::AtLeast(2)), last));
+        assert_eq!(Keep::AtLeast(2).needs(1), 1);
     }
 
     #[test]
