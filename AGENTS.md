@@ -5,8 +5,10 @@ top of them. It is a learning project, not for production.
 
 The goal now: make the consensus core as faithful as possible to the Matchmaker Paxos and
 Compartmentalized Paxos papers, and make the journal better (fault tolerance, no excuse in
-simulation, many writers). parosd, the replicated state machine and the election are parked:
-do not extend them unless Pierre asks.
+simulation, many writers). Beside it, build the parosd MVP: one cell that heals itself, in
+simulation first (<https://github.com/PierreZ/paros/milestone/1>). The milestone is its whole
+scope. The election, tenants, the frontend and the universe are parked: do not extend them
+unless Pierre asks.
 
 ## ABSOLUTE RULE: no exception in simulation
 
@@ -114,7 +116,10 @@ Each line points to the file that owns the detail.
   A change to a protocol needs a Specular verdict before it merges: the model of an
   on-demand run (`scripts/specular.sh`) has a check that passes with the rule and a control
   that fails without it, and no reproduced counterexample. When unsure about safety, ask
-  Specular a guidance question; do not argue it in prose (`docs/specular.md`). A rule that
+  Specular a guidance question; do not argue it in prose (`docs/specular.md`). The rules of
+  the parosd MVP (the takeover of the cell controller, the format of a store) need no Specular
+  verdict (Pierre's choice): each has a simulation judge, and a control without the rule that
+  turns the judge red. A rule that
   Compartmentalized Paxos does not give gets its entry in `docs/design/paper-departures.md`,
   in the PR that adds it.
 - **Sans-IO core.** `paros-consensus` is a pure state machine: no I/O, clock, RNG, buggify or

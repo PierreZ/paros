@@ -33,7 +33,9 @@ protocol rules in TLA+ on demand ([docs/specular.md](docs/specular.md)).
 
 The journal service that came before (`parosd`, `parosctl`, `paros-bench` and the `paros-sim`
 simulation) is at the git tag
-[`v0.2.0-alpha.1`](https://github.com/PierreZ/paros/tree/v0.2.0-alpha.1).
+[`v0.2.0-alpha.1`](https://github.com/PierreZ/paros/tree/v0.2.0-alpha.1). A new, small `parosd`
+is being built on the journal:
+[the parosd MVP](https://github.com/PierreZ/paros/milestone/1).
 
 👉 **[Read the site](https://pierrez.github.io/paros/)**
 
@@ -46,7 +48,7 @@ simulation) is at the git tag
 | [`crates/lib/paros-journal`](crates/lib/paros-journal) | the journal as a library: the tasks of one journal, the handle with its four calls, the traits a program implements |
 | [`crates/lib/paros-journal-moonpool`](crates/lib/paros-journal-moonpool) | the journal's network, clock and storage on moonpool |
 | [`crates/lib/paros-journal-port`](crates/lib/paros-journal-port) | the four calls of a journal as one trait, and a journal in memory |
-| [`crates/lib/paros-replicated-state-machine`](crates/lib/paros-replicated-state-machine) | a state kept on a journal (parked) |
+| [`crates/lib/paros-replicated-state-machine`](crates/lib/paros-replicated-state-machine) | a state kept on a journal: the base of the parosd cell |
 | [`crates/lib/paros`](crates/lib/paros) | the facade a program depends on |
 | [`crates/sim/consensus-sim`](crates/sim/consensus-sim) | the random walks, the Specular trace harness and the coverage gate of the core |
 | [`crates/sim/journal-sim`](crates/sim/journal-sim) | the journal under deterministic simulation, with its judges |

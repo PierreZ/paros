@@ -1,8 +1,10 @@
 # The goals of paros
 
 The long-term goals of paros. They say what paros is for and how it is built. Goals 1 to 6
-describe the service (`parosd`), which is parked: the work now is the consensus core and the
-journal (root `AGENTS.md`). Goals 2 and 11 also guide the journal controller. The website reads this table for its `/parosd/` page.
+describe the service (`parosd`). Its MVP, one cell that heals itself, is being built beside
+the consensus core and the journal (root `AGENTS.md`); tenants and the universe are parked.
+Goals 2 and 11 also guide the journal controller. The website reads this table for its
+`/parosd/` page.
 
 ## The goals
 
