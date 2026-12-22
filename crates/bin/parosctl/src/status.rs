@@ -17,7 +17,8 @@
 //!   journals of the cell included: the machines that can stop with no
 //!   journal that stops. While a journal moves, the configuration before the
 //!   move is still in force and [`Members`] does not name it, so the fault
-//!   tolerance is unknown.
+//!   tolerance is unknown. A journal that is unavailable has none left, in a
+//!   move too.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -144,7 +145,8 @@ pub struct JournalLine {
     /// because no call tells it apart.
     pub spares: Option<usize>,
     /// The machines that can stop, whichever they are, with no stop of the
-    /// journal. `None` while the journal moves: see the module.
+    /// journal. `None` while the journal moves (see the module), and zero
+    /// for a journal that is unavailable.
     pub tolerance: Option<usize>,
 }
 
