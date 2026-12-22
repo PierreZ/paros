@@ -63,11 +63,12 @@ pub trait Watch {
     fn network<N: Network>(&self, task: Task, network: N) -> Self::Network<N>;
 }
 
-/// Watches nothing.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct Unwatched;
+/// Calls a function with what the machine found on its disk, and watches
+/// nothing else.
+#[derive(Clone, Copy, Debug)]
+pub struct Reports<F: Fn(MachineId, Found)>(pub F);
 
-impl Watch for Unwatched {
+impl<F: Fn(MachineId, Found)> Watch for Reports<F> {
     type Node<S>
         = S
     where
@@ -81,7 +82,9 @@ impl Watch for Unwatched {
 
     type Network<N: Network> = N;
 
-    fn opened(&self, _: MachineId, _: Found) {}
+    fn opened(&self, machine: MachineId, found: Found) {
+        (self.0)(machine, found);
+    }
 
     fn node<S>(&self, _: Task, store: S) -> S
     where

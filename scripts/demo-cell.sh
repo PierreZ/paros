@@ -1,0 +1,259 @@
+#!/usr/bin/env bash
+# A cell of five parosd processes on this host: real sockets, a real disk.
+#
+#   scripts/demo-cell.sh [DIR_OF_THE_PROGRAMS]     (default: target/release)
+#
+# It forms the cell with `parosctl init`, kills the five processes with -9,
+# starts them again at once, and waits until the cell is back, three times.
+# "Back" means that each of the two journals of the cell has a leader and
+# answers a read (`crates/bin/parosd/examples/cell_journals.rs`).
+# It also checks that a parosd which cannot listen starts again, what a
+# parosd refuses, and how it stops. The `checks` job of
+# rust.yml runs it on a debug build.
+#
+# Each wait looks again until it sees the text, and fails after LIMIT
+# seconds. DEMO_MEASURE=1 also prints the CPU time of one idle parosd,
+# and what it writes to its disk.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+programs=$(realpath "${1:-target/release}")
+parosd=$programs/parosd
+parosctl=$programs/parosctl
+journals=$programs/examples/cell_journals
+for program in "$parosd" "$parosctl" "$journals"; do
+  [ -x "$program" ] || { echo "demo-cell: no program $program: build it first" >&2; exit 1; }
+done
+
+MACHINES="1 2 3 4 5"
+LIMIT=120
+
+# With no symbolic link: parosd prints its real directory.
+work=$(cd "$(mktemp -d)" && pwd -P)
+# Every parosd gets a relative --data, from this directory.
+cd "$work"
+
+# stop SIGNAL N..: ends the parosd N.. and their loops, and prints nothing.
+# A loop that waits before its next start has no parosd now, so each round
+# sends the signal again.
+stop() {
+  local signal=$1 n left end=$((SECONDS + LIMIT))
+  shift
+  while true; do
+    left=
+    for n in "$@"; do
+      kill -0 "${loops[$n]}" 2>/dev/null || continue
+      left="$left $n"
+      [ ! -f "$n.pid" ] || kill "-$signal" "$(cat "$n.pid")" 2>/dev/null || true
+    done
+    [ -n "$left" ] || return 0
+    [ "$SECONDS" -lt "$end" ] || fail "parosd$left did not end on SIG$signal in $LIMIT seconds"
+    sleep 0.05
+  done
+}
+
+stop_all() {
+  : >stopping
+  stop KILL "${!loops[@]}"
+  [ -z "${holder:-}" ] || kill "$holder" 2>/dev/null || true
+  wait 2>/dev/null || true
+}
+
+finish() {
+  local code=$?
+  trap - EXIT
+  stop_all
+  if [ "$code" -ne 0 ]; then
+    local log
+    for log in *.log; do
+      [ -f "$log" ] || continue
+      echo "--- the end of $log" >&2
+      tail -n 50 "$log" >&2
+    done
+    echo "demo-cell: FAILED" >&2
+  fi
+  cd /
+  rm -rf "$work"
+  exit "$code"
+}
+trap finish EXIT
+trap 'exit 130' INT TERM
+
+fail() {
+  echo "demo-cell: $*" >&2
+  exit 1
+}
+
+# Seconds since the start of the script, with a tenth.
+now() { awk '{ print $1 }' /proc/uptime 2>/dev/null || date +%s; }
+since() { awk -v a="$1" -v b="$(now)" 'BEGIN { printf "%.1f s", b - a }'; }
+
+# wait_until COMMAND TEXT LIMIT: runs COMMAND until a line matches TEXT.
+wait_until() {
+  local command=$1 text=$2 end=$((SECONDS + $3)) printed=
+  while [ "$SECONDS" -lt "$end" ]; do
+    printed=$(timeout $((end - SECONDS)) bash -c "$command" 2>&1) || true
+    if grep -q -- "$text" <<<"$printed"; then
+      return 0
+    fi
+    # Only the pace of the asking: the limit ends the wait.
+    sleep 0.1
+  done
+  echo "$printed" >&2
+  fail "\`$command' did not print \`$text' in $3 seconds"
+}
+
+# Five free ports. They are below the ports that the system gives to a
+# program that names none, so no parosctl takes the port of a dead parosd.
+ports=$(python3 -c '
+import random, socket
+held = []
+while len(held) < 5:
+    one = socket.socket()
+    try:
+        one.bind(("127.0.0.1", random.randrange(15000, 30000)))
+        held.append(one)
+    except OSError:
+        one.close()
+print(*(one.getsockname()[1] for one in held))
+')
+socket_of() { echo "127.0.0.1:$(cut -d' ' -f"$1" <<<"$ports")"; }
+PAROS_CELL=$(for n in $MACHINES; do socket_of "$n"; done | paste -sd,)
+export PAROS_CELL parosctl
+
+# The loop of each machine, by its number.
+declare -A loops
+
+# One machine: 75 means "start me again", and every other code ends the loop.
+machine() {
+  local n=$1 code=0
+  while [ ! -e stopping ]; do
+    "$parosd" --listen "$(socket_of "$n")" --data "./cell/$n" 2>>"$n.log" &
+    echo $! >"$n.pid"
+    code=0
+    wait $! || code=$?
+    echo "ended with $code" >>"$n.log"
+    [ "$code" -eq 75 ] || break
+    # The pace of a start that fails again and again.
+    sleep 0.5
+  done
+  echo "$code" >"$n.code"
+}
+
+start() {
+  rm -f "$1.pid" "$1.code"
+  # The shell says "Killed" on stderr. The one of parosd goes to its log.
+  machine "$1" 2>/dev/null &
+  loops[$1]=$!
+}
+
+# refused TEXT ARGS..: a parosd that must end with code 70 and TEXT.
+refused() {
+  local text=$1 printed code=0
+  shift
+  printed=$(timeout "$LIMIT" "$parosd" "$@" 2>&1) || code=$?
+  [ "$code" -eq 70 ] || fail "parosd $*: code $code, not 70: $printed"
+  grep -qF -- "$text" <<<"$printed" || fail "parosd $*: no \`$text' in: $printed"
+}
+
+echo "== five parosd start on $PAROS_CELL"
+for n in $MACHINES; do start "$n"; done
+
+echo "== parosctl init"
+began=$(now)
+first=$(timeout "$LIMIT" "$parosctl" init) || fail "init failed"
+echo "$first"
+echo "init took $(since "$began")"
+grep -qx "The cell is ready" <<<"$first" || fail "init did not say that the cell is ready"
+ready=$(grep -E '^  127\.0\.0\.1:[0-9]+ +- ready$' <<<"$first" | sort -u | wc -l)
+[ "$ready" -eq 5 ] || fail "$ready different machines are ready, not 5"
+
+echo "== parosctl init again goes on with the plan"
+again=$(timeout "$LIMIT" "$parosctl" init) || fail "the second init failed"
+[ "$again" = "$first" ] || fail "the second init printed: $again"
+
+# The election of the first leaders can take longer than init.
+WORK="The journals of the cell work"
+journals_work() { wait_until "$(printf '%q' "$journals")" "$WORK" "$LIMIT"; }
+journals_work
+echo "the journals of the cell work $(since "$began") after the start of init"
+
+if [ -d "/proc/$(cat 1.pid)/fd" ]; then
+  echo "== open files after init"
+  for n in $MACHINES; do
+    echo "parosd $n: $(find "/proc/$(cat "$n.pid")/fd" -mindepth 1 | wc -l) open files"
+  done
+fi
+
+if [ "${DEMO_MEASURE:-}" = 1 ]; then
+  echo "== CPU of an idle parosd"
+  ticks() { awk '{ print $14 + $15 }' "/proc/$(cat 1.pid)/stat"; }
+  written() { awk '/^write_bytes/ { print $2 }' "/proc/$(cat "$1.pid")/io"; }
+  before=$(ticks)
+  declare -A bytes
+  for n in $MACHINES; do bytes[$n]=$(written "$n"); done
+  sleep 10
+  awk -v t=$(($(ticks) - before)) -v hz="$(getconf CLK_TCK)" \
+    'BEGIN { printf "parosd 1: %.1f %% of one core in 10 s\n", 10 * t / hz }'
+  for n in $MACHINES; do
+    echo "parosd $n: $((($(written "$n") - bytes[$n]) / 10000)) kB/s written to the disk"
+  done
+fi
+
+for round in 1 2 3; do
+  echo "== kill -9 of all five, and a start at once ($round of 3)"
+  # shellcheck disable=SC2086
+  stop KILL $MACHINES
+  for n in $MACHINES; do start "$n"; done
+  began=$(now)
+  wait_until "$(printf '%q init' "$parosctl")" "The cell is ready" "$LIMIT"
+  journals_work
+  echo "all five are back after $(since "$began")"
+done
+back=$(timeout "$LIMIT" "$parosctl" init) || fail "the last init failed"
+[ "$back" = "$first" ] || fail "the cell came back as: $back"
+
+echo "== a parosd whose port is taken starts again until it is free"
+stop TERM 5
+mv 5.log 5-before.log
+python3 -c '
+import socket, sys, time
+one = socket.create_server(("127.0.0.1", int(sys.argv[1])))
+print("held", flush=True)
+time.sleep(float(sys.argv[2]))
+' "${ports##* }" "$LIMIT" >holder.out &
+holder=$!
+wait_until "cat holder.out" held "$LIMIT"
+start 5
+wait_until "cat 5.log" "ended with 75" "$LIMIT"
+kill "$holder"
+wait_until "$(printf '%q init' "$parosctl")" "The cell is ready" "$LIMIT"
+journals_work
+
+echo "== what a parosd refuses"
+refused "another parosd uses $work/cell/1" --listen "$(socket_of 1)" --data ./cell/1
+refused "is not a path in UTF-8" --listen "$(socket_of 1)" --data $'./cell/\xff'
+refused "is not an address" --listen 127.0.0.1:0 --data ./cell/6
+refused "invalid value" --listen not-an-address --data ./cell/6
+
+echo "== a damaged manifest makes a new machine, and the journals go on"
+stop TERM 1
+rm cell/1/manifest/*.hint
+start 1
+wait_until "cat 1.log" "the manifest is damaged.* deletes the [1-9]" "$LIMIT"
+wait_until "$(printf '%q init' "$parosctl")" "$(socket_of 1) .*lost its disk" "$LIMIT"
+journals_work
+
+echo "== SIGTERM ends each parosd with code 0"
+# shellcheck disable=SC2086
+stop TERM $MACHINES
+for n in $MACHINES; do
+  [ "$(cat "$n.code")" -eq 0 ] || fail "parosd $n ended with $(cat "$n.code")"
+done
+refused "the machine moved" --listen "$(socket_of 1)" --data ./cell/2
+
+if grep -n "panicked\|ended with 70" ./*.log; then
+  fail "a parosd broke"
+fi
+echo "parosd starts after a code 75: $(cat ./*.log | grep -c 'ended with 75' || true)"
+echo "demo-cell: every step passed"

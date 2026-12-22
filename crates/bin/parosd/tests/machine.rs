@@ -12,6 +12,7 @@ use std::task::Poll;
 use std::time::Duration;
 
 use async_trait::async_trait;
+use clap::Parser;
 use futures::future::{Either, select};
 use moonpool_rpc::{RpcConfig, RpcDriver, RpcHandle};
 use moonpool_sim::{
@@ -19,14 +20,11 @@ use moonpool_sim::{
     StorageProvider, TimeProvider, Workload,
 };
 use paros_client::{CallError, Calls, Client, Formed, InitError, Patience, rpc_config};
-use paros_consensus::WriteOp;
-use paros_consensus::matchmaker::{MatchmakerWriteOp, RegistryStorage};
-use paros_control::cell::{MachineId, Plan, Task, WriteLimits};
-use paros_journal::ports::{Network, Storage};
+use paros_control::cell::{MachineId, Plan, WriteLimits};
 use paros_journal_moonpool::JournalRpc;
-use paros_journal_moonpool::storage::NodeImage;
 use paros_protocol::{ListRequest, ListTenantsRequest, OpenRequest, Status};
-use parosd::{Found, MachineError, Settings, Watch, join};
+use parosctl::Cli;
+use parosd::{Found, MachineError, Reports, Settings, join};
 
 /// The machines of the cell: the processes `10.0.1.1` to `10.0.1.5`.
 const MACHINES: u8 = 5;
@@ -159,48 +157,6 @@ impl Machines {
     }
 }
 
-/// Keeps what the machine found on its disk.
-struct Finds<'a>(&'a Machines, &'a str);
-
-impl Watch for Finds<'_> {
-    type Node<S>
-        = S
-    where
-        S: Storage<Image = Option<NodeImage>, Write = WriteOp>;
-
-    type Matchmaker<S>
-        = S
-    where
-        S: Storage<Write = MatchmakerWriteOp>,
-        S::Image: RegistryStorage;
-
-    type Network<N: Network> = N;
-
-    fn opened(&self, id: MachineId, found: Found) {
-        self.0
-            .with(self.1, |started| started.found = Some((id, found)));
-    }
-
-    fn node<S>(&self, _: Task, store: S) -> S
-    where
-        S: Storage<Image = Option<NodeImage>, Write = WriteOp>,
-    {
-        store
-    }
-
-    fn matchmaker<S>(&self, _: Task, store: S) -> S
-    where
-        S: Storage<Write = MatchmakerWriteOp>,
-        S::Image: RegistryStorage,
-    {
-        store
-    }
-
-    fn network<N: Network>(&self, _: Task, network: N) -> N {
-        network
-    }
-}
-
 /// Deletes a file of the manifest in `dir`, as a bad disk or an operator
 /// would.
 async fn damage(ctx: &SimContext, dir: &str) -> SimulationResult<()> {
@@ -262,7 +218,9 @@ impl Process for Machine {
                     if life.fault == Some(Fault::Down) {
                         return pending().await;
                     }
-                    let finds = Finds(machines, me);
+                    let finds = Reports(|id, found| {
+                        machines.with(me, |started| started.found = Some((id, found)));
+                    });
                     let error = {
                         let mut run = pin!(parosd::run(ctx.providers().clone(), &settings, &finds));
                         let cut = life.fault == Some(Fault::Damaged);
@@ -350,8 +308,7 @@ impl Workload for Operator {
         );
         let calls = Calls::new(providers.clone(), rpc.clone(), machines, patience);
         let case = async {
-            let formed = client.init(WriteLimits::DEFAULT).await.map_err(failed)?;
-            assert!(formed.iter().all(|(_, state)| *state == Formed::Ready));
+            self.init(ctx).await?;
             let plan = join::plan(&calls).await.map_err(failed)?;
             match self.1 {
                 Case::LostDisks => lost_disks(ctx, &self.0, &client, &plan).await,
@@ -364,6 +321,21 @@ impl Workload for Operator {
             Either::Left((done, _)) => done,
             Either::Right((error, _)) => Err(failed(error)),
         }
+    }
+}
+
+impl Operator {
+    /// Forms the cell with the program `parosctl`, as a person does.
+    async fn init(&self, ctx: &SimContext) -> SimulationResult<()> {
+        let cell: Vec<String> = (1..=MACHINES).map(|n| socket(n).to_string()).collect();
+        let (cell, listen) = (cell.join(","), format!("{}:6001", ctx.my_ip()));
+        let line = ["parosctl", "--cell", &cell, "--listen", &listen, "init"];
+        let cli = Cli::try_parse_from(line).map_err(failed)?;
+        let printed = parosctl::program::run(ctx.providers().clone(), &cli);
+        let printed = printed.await.map_err(failed)?;
+        let ready = (1..=MACHINES).map(|n| (socket(n), Formed::Ready));
+        assert_eq!(printed, parosctl::formed(&ready.collect::<Vec<_>>()));
+        Ok(())
     }
 }
 

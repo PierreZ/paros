@@ -16,8 +16,8 @@ categories.workspace = true
 exclude = ["AGENTS.md", "CLAUDE.md"]
 
 # Layer 9 of `scripts/layers.sh`: the server stands on paros-client, because a
-# machine finds the controller as a client does. Its example runs parosctl. No
-# main runs it yet.
+# machine finds the controller as a client does. Its example runs parosctl.
+# The program runs it on the tokio providers.
 [dependencies]
 paros-consensus.workspace = true
 paros-client = { path = "../../lib/paros-client" }
@@ -26,15 +26,16 @@ paros-journal = { path = "../../lib/paros-journal" }
 paros-journal-moonpool = { path = "../../lib/paros-journal-moonpool" }
 paros-protocol = { path = "../../lib/paros-protocol" }
 paros-replicated-state-machine = { path = "../../lib/paros-replicated-state-machine" }
-moonpool-core = "0.9.0"
+moonpool-core = { version = "0.9.0", features = ["tokio-providers"] }
 moonpool-rpc = "0.9.0"
+clap = { version = "4", features = ["derive", "env"] }
 futures = "0.3"
+tokio = { version = "1", features = ["rt", "signal"] }
 
 [dev-dependencies]
 parosctl = { path = "../parosctl" }
 moonpool-sim = "0.9.0"
 async-trait = "0.1"
-clap = "4"
 
 [lints]
 workspace = true

@@ -1,0 +1,83 @@
+//! The command line of the program `parosd`.
+//!
+//! ```text
+//! parosd --listen 127.0.0.1:4501 --data ./cell/1 --cell 127.0.0.1:4501,127.0.0.1:4502
+//! ```
+
+use std::fmt;
+use std::net::SocketAddr;
+use std::path::PathBuf;
+
+use clap::Parser;
+
+use crate::machine::Settings;
+
+/// Runs one machine of a parosd cell.
+///
+/// The exit code says what to do next. 75: the disk or the network failed,
+/// so start the same command again. 70: the same command would fail again.
+#[derive(Clone, Debug, PartialEq, Eq, Parser)]
+#[command(name = "parosd")]
+pub struct Flags {
+    /// The address of the machine, for ever. The other machines and the
+    /// clients reach it there.
+    #[arg(long, value_name = "IP:PORT")]
+    pub listen: SocketAddr,
+    /// The directory of its disk. Each machine has its own.
+    #[arg(long, value_name = "DIR")]
+    pub data: PathBuf,
+    /// The machines of the cell, with commas between them. A machine that
+    /// lost its disk asks them for the plan of the cell.
+    #[arg(
+        long,
+        env = "PAROS_CELL",
+        value_name = "IP:PORT",
+        value_delimiter = ','
+    )]
+    pub cell: Vec<SocketAddr>,
+}
+
+/// Why the flags name no machine.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BadFlags {
+    /// The address has no port, or no IP that another machine can call.
+    Listen(SocketAddr),
+    /// The directory has no absolute path in UTF-8.
+    Data(PathBuf),
+}
+
+impl fmt::Display for BadFlags {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Listen(socket) => write!(
+                f,
+                "--listen {socket} is not an address that another machine can call"
+            ),
+            Self::Data(dir) => write!(f, "--data {} is not a path in UTF-8", dir.display()),
+        }
+    }
+}
+
+impl std::error::Error for BadFlags {}
+
+impl Flags {
+    /// The machine that the flags name. It reads no disk. The directory is
+    /// absolute, and the list of the other machines does not hold this one.
+    ///
+    /// # Errors
+    ///
+    /// [`BadFlags`] when the address or the directory cannot be the one of a
+    /// machine.
+    pub fn settings(&self) -> Result<Settings, BadFlags> {
+        let listen = self.listen;
+        if listen.port() == 0 || listen.ip().is_unspecified() {
+            return Err(BadFlags::Listen(listen));
+        }
+        let bad = || BadFlags::Data(self.data.clone());
+        let dir = std::path::absolute(&self.data).map_err(|_| bad())?;
+        let dir = dir.to_str().ok_or_else(bad)?;
+        let others = self.cell.iter().copied();
+        let others = others.filter(|other| *other != listen).collect();
+        Ok(Settings::new(listen, dir, others))
+    }
+}
