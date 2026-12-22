@@ -681,7 +681,9 @@ impl ColocatedNode {
                 .is_none_or(|p| !p.blocked().contains(&d.slot))),
             "a decided repair is no longer blocked"
         );
-        for decision in decisions {
+        // Every decision is judged before the first one runs, the ones that
+        // the loop drops too.
+        for decision in &decisions {
             let slot = decision.slot;
             // The probe opens with no slot below the floor (`close_phase1` in
             // `try_become_leader`), and a raise drops what falls below its
@@ -707,6 +709,15 @@ impl ColocatedNode {
                 slot >= self.acceptor.first_slot(),
                 "a repair decision lies above the compaction floor"
             );
+        }
+        for decision in decisions {
+            let slot = decision.slot;
+            // A Phase-2 quorum of one node chooses a decision at once. The
+            // walk that follows can apply a `Truncate` that raises the floor
+            // past the decisions left: those slots are chosen.
+            if slot < self.acceptor.first_slot() {
+                continue;
+            }
             if decision.command.is_some() {
                 self.counters.repair.case1 += 1;
             } else {
@@ -779,6 +790,10 @@ impl ColocatedNode {
         // it from the probe (`probe_retain_from`).
         let floor = self.acceptor.first_slot();
         let outcome = self.proposer.close_phase1(|slot| slot < floor);
+        // The same raise moved the floor past the first slot of the campaign:
+        // the probe asks its stragglers from the floor on, as after a later
+        // raise.
+        self.proposer.probe_retain_from(floor);
         // Post-win restatement of the pool half of the win condition (the
         // quorum half is restated by the component, the ballot half in the
         // postcondition block below): every counted promise came from the

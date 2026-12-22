@@ -142,8 +142,8 @@ impl<Id: Copy + Ord, V> RepairProbe<Id, V> {
     /// configurations the election covered (the Phase-1 addressee union)
     /// that have not answered their full suffix. Each is asked from the
     /// cursor the tally expects of it: the first slot the original Phase 1
-    /// covered for a straggler that sent no page yet, and its next page for
-    /// one that is mid-suffix. Asking a mid-suffix straggler from the first
+    /// covered, or the floor raised since, for a straggler that sent no page
+    /// yet, and its next page for one that is mid-suffix. Asking a mid-suffix straggler from the first
     /// slot again would draw a page the tally refuses, on every tick (the
     /// shape of #428 (paging livelock)). `me` is never a straggler.
     ///
@@ -353,7 +353,10 @@ impl<Id: Copy + Ord, V: Clone + PartialEq> Proposer<Id, V> {
 
     /// A trim-point jump dropped everything below `first`: a probe blocked
     /// below the boundary is resolved by the fold as well, and the probe
-    /// closes when nothing stays blocked.
+    /// closes when nothing stays blocked. The stragglers are asked from
+    /// `first` on: an acceptor whose floor is `first` too refuses a
+    /// `Prepare` below it, and the probe would wait for an answer that never
+    /// comes until the repair timeout ends the leadership.
     ///
     /// **Proved by mutation** (#409): emptied, it survived the mutation
     /// hunt's 300 seeds until the split-floor scenario
@@ -370,6 +373,7 @@ impl<Id: Copy + Ord, V: Clone + PartialEq> Proposer<Id, V> {
             probe.blocked = probe.blocked.split_off(&first);
             probe.best_have = probe.best_have.split_off(&first);
             probe.faulty_reports = probe.faulty_reports.split_off(&first);
+            probe.promises.raise_from(first);
             assert!(
                 probe.blocked.first().is_none_or(|s| *s >= first),
                 "no blocked slot survives below the jump"
