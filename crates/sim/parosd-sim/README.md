@@ -52,11 +52,14 @@ end.
 - **Lost task**: a task runs again after its machine lost its disk.
 - **One id**: a machine has another id than at its last start, and no fault took
   its manifest.
+- **Service**: the cell replaces a machine that still has its disk, or takes the
+  `register` of an id that no machine has. The program sends such calls at every
+  moment of a run.
 - **Votes** (the judge of journal-sim): a node forgets a vote.
 - **Ledger**: a journal gives a record more times than it was sent, gives one
   that nobody sent, or loses an acknowledged one.
 - **Liveness**: the cell or a journal does not settle after the faults stop, or
-  no controller stays.
+  no controller stays, or a machine does not come in service.
 - A machine stops with no fault of its disk, or an assert fails.
 
 At the levels with rot, `src/rot.rs` also damages every copy of one record of
@@ -72,7 +75,8 @@ last "formatted" record. `LosesManifest` loses the whole manifest with no fault.
 start, and then only when a client asks for something that it does not hold.
 `LeadsWithoutTerm` takes the control journal with no turn. `StopsOnRefusal` is a
 controller that keeps its turn after a refusal and does nothing more.
-`NewIdOnRepeat` writes another request id than the one of the client. A judge
+`NewIdOnRepeat` writes another request id than the one of the client.
+`RegistersUnasked` writes the registration of an id that no machine has. A judge
 must turn each one red.
 
 ## Run it
@@ -88,6 +92,4 @@ target/campaigns/cell older-manifest reboot 8
 
 ## Limits
 
-- No machine registers yet (the next parts of #1898, the cell controller): a
-  machine that lost its disk gets no new journal.
 - The disk of a machine never gets full here. journal-sim does that.
