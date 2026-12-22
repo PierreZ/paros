@@ -408,13 +408,8 @@ fn cluster_views() -> Vec<(Spec, Flavor, &'static [Mutant], u64)> {
 
 /// The bugs that also break the rules a view shares with another view,
 /// walked with [`SHARED_CHAOS`] chaos steps.
-fn shared_views() -> [(Spec, Flavor, &'static [Mutant]); 8] {
+fn shared_views() -> [(Spec, Flavor, &'static [Mutant]); 7] {
     [
-        (
-            Spec::MultiPaxos,
-            Flavor::multi_paxos(),
-            &[Mutant::InflateNackFloor],
-        ),
         (Spec::ProxyLeader, Flavor::proxies(), &[Mutant::HideVotes]),
         (
             Spec::Matchmaker,

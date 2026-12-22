@@ -273,7 +273,7 @@ impl World {
         for write in &truncates {
             if let WriteOp::Truncate { first, .. } = write {
                 let dropped = self.disks[index]
-                    .records()
+                    .learned()
                     .keys()
                     .filter(|slot| *slot < first)
                     .count();
@@ -283,9 +283,10 @@ impl World {
                         "{} truncates. It dropped {}, and its floor is now slot {}. The \
                          truncation happens when this node *applies* the decided Truncate, and \
                          not when the leader asked for it. Every node therefore reaches the same \
-                         floor, and nobody broadcasts that floor.",
+                         floor, and nobody broadcasts that floor. Its acceptor keeps its votes \
+                         below the floor until enough nodes report that they hold these slots.",
                         who(id),
-                        many(dropped, "accepted record"),
+                        many(dropped, "learned record"),
                         first.0
                     ),
                 );
@@ -310,8 +311,8 @@ impl World {
                 NarrationKind::TrimPoint,
                 format!(
                     "{} jumps to the trim point. Its floor is now slot {}, and it counts every \
-                     slot below that as chosen. It never walks those slots: they are gone on \
-                     every node, and a decided Truncate put them there. Its durable promise is \
+                     slot below that as chosen. It never walks those slots: the peer that \
+                     answered applied a decided Truncate and no longer serves them. Its durable promise is \
                      still {}. A trim point says where the log starts, and nothing about a \
                      ballot.",
                     who(id),

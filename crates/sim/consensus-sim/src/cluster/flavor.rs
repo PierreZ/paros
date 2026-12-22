@@ -917,6 +917,11 @@ pub enum Mutant {
     /// against the trace refuses the compaction itself (a Specular control; hand trace spec
     /// `301b57d:specs/tla/node/TruncationTrace.tla`).
     CompactPastFold,
+    /// The disk raises its acceptor floor with each compaction, to a floor
+    /// that one learner holds (the control `floor_top` of
+    /// `301b57d:specs/tla/replica-watermark/`). Caught by
+    /// [`FLOOR_HELD`](crate::oracle::ledger::FLOOR_HELD).
+    FloorOnCompaction,
     /// The network rewrites the command of each `Commit` it delivers to a
     /// replica. Caught by
     /// [`LEARNED_CHOSEN`](crate::oracle::ledger::LEARNED_CHOSEN).
@@ -928,9 +933,9 @@ pub enum Mutant {
     CorruptTrimJump,
     /// The network raises by one the acceptor floor of each `Nack` it
     /// delivers: the receiver drops its votes at a slot that its sender
-    /// does not know chosen. A model checked against the trace refuses the taught raise
-    /// (a Specular control; `TaughtFloor` of
-    /// `301b57d:specs/tla/node/NodeTrace.tla`).
+    /// does not know chosen (`TaughtFloor` of
+    /// `301b57d:specs/tla/node/NodeTrace.tla`). Caught by
+    /// [`FLOOR_HELD`](crate::oracle::ledger::FLOOR_HELD).
     InflateNackFloor,
     /// The network empties the client table of the journal state that a
     /// trim-point jump carries. A copy of a request that ran below the

@@ -333,7 +333,8 @@ every node, and only majorities).
 | count | `disk failed` | a task whose disk fails a call stops, and its process crashes and restarts (fsyncgate) |
 | mark | `journal-sim: a failed disk hangs past the I/O time limit` | a task whose disk hangs stops at the time limit of one storage I/O, and its process restarts onto a replacement disk |
 | count | `disk failed under a task` | moonpool fails the disk of a process that runs a task: its calls park until the process reboots onto a replacement disk |
-| count | `disk full under a task` | a write finds the disk of a process that runs a task full (ENOSPC): the task stops, and its process crashes and restarts |
+| count | `disk full under a task` | a write finds the disk of a process that runs a task full (ENOSPC) |
+| mark | `journal-sim: a task stops on a full disk` | a commit of a task finds no room on its disk: the task stops, and its process crashes and restarts |
 | count | `seed with many wiped processes` | a seed loses more than one process |
 | count | `shard move started` | a move reaches the simulation as a shard move |
 | count | `shard move done` | a shard move ends |

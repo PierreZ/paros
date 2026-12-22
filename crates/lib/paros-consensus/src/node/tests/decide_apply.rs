@@ -184,6 +184,7 @@ fn commit_below_floor_is_not_relearned() {
     let n = &mut nodes[0];
     n.compact(Slot(2)); // floor -> 3
     let _ = drain(n);
+    let voted = n.acceptor().record(Slot(1)).cloned();
 
     n.step(commit(1, ballot(1, 0), 1, ucmd(7, 7, 88)));
     assert!(
@@ -191,8 +192,13 @@ fn commit_below_floor_is_not_relearned() {
         "a below-floor commit is not relearned"
     );
     assert!(
-        !n.acceptor().records().contains_key(&Slot(1)),
+        !n.learned().records().contains_key(&Slot(1)),
         "a below-floor commit records nothing below the floor"
+    );
+    assert_eq!(
+        n.acceptor().record(Slot(1)).cloned(),
+        voted,
+        "a commit moves no vote"
     );
 }
 
