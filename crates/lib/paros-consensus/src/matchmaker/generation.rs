@@ -22,7 +22,7 @@ use super::{
 };
 use crate::acceptor::{AcceptOutcome, Acceptor, PrepareOutcome};
 use crate::contract::write::AcceptorWrite;
-use crate::membership::{MatchmakerGeneration, MatchmakerId, MatchmakerSet};
+use crate::membership::{MatchmakerGeneration, MatchmakerSet};
 use crate::retained::RetainedWindow;
 use crate::types::{Ballot, Slot};
 
@@ -53,8 +53,8 @@ impl Matchmaker {
             ReconfigurePurpose::DecreeAccept {
                 generation,
                 ballot,
-                members,
-            } => self.on_decree_accept(generation, ballot, members),
+                successor,
+            } => self.on_decree_accept(generation, ballot, successor),
             ReconfigurePurpose::Chosen {
                 generation,
                 successor,
@@ -232,7 +232,7 @@ impl Matchmaker {
     /// over the durable record: the shared [`Acceptor`] role over a one-value
     /// log — slot zero, floor at zero, no tri-state (a lost decree vote is
     /// not repaired in place; the generation is replaced instead).
-    fn decree_acceptor(&self) -> Acceptor<Vec<MatchmakerId>> {
+    fn decree_acceptor(&self) -> Acceptor<MatchmakerSet> {
         let records = self
             .hard_state
             .decree
@@ -267,8 +267,8 @@ impl Matchmaker {
     /// [`MatchmakerWriteOp::SetScalars`]: crate::matchmaker::MatchmakerWriteOp::SetScalars
     fn store_decree(
         &mut self,
-        acceptor: &Acceptor<Vec<MatchmakerId>>,
-        writes: &[AcceptorWrite<Vec<MatchmakerId>>],
+        acceptor: &Acceptor<MatchmakerSet>,
+        writes: &[AcceptorWrite<MatchmakerSet>],
     ) {
         if writes.is_empty() {
             return;
@@ -339,13 +339,13 @@ impl Matchmaker {
         &mut self,
         generation: MatchmakerGeneration,
         ballot: Ballot,
-        mut members: Vec<MatchmakerId>,
+        successor: MatchmakerSet,
     ) -> ReconfigureOutcome {
-        if !self.serves_handover_of(generation) {
+        // A decree for `generation` chooses the set of the next one: a
+        // proposal for another generation is not a value of this decree.
+        if !self.serves_handover_of(generation) || successor.generation != generation.next() {
             return self.refusal();
         }
-        members.sort_unstable();
-        members.dedup();
         let mut acceptor = self.decree_acceptor();
         let mut writes = Vec::new();
         match acceptor.admit(ballot, DECREE_SLOT) {
@@ -353,7 +353,7 @@ impl Matchmaker {
             // before it records, exactly as the log wiring does.
             AcceptOutcome::Admitted => {
                 acceptor.set_promise(ballot, &mut writes);
-                acceptor.record_accepted(DECREE_SLOT, ballot, members, &mut writes);
+                acceptor.record_accepted(DECREE_SLOT, ballot, successor, &mut writes);
                 self.store_decree(&acceptor, &writes);
                 // A decree vote raises the promise to its ballot first.
                 assert!(
@@ -505,6 +505,7 @@ impl Matchmaker {
         let set = self.set().clone();
         self.hard_state.generation = set.generation;
         self.hard_state.members = set.members().to_vec();
+        self.hard_state.endpoints = set.endpoints().map(|(_, e)| e.clone()).collect();
         self.hard_state.phase = MatchmakerPhase::Stopped;
         self.refresh_set();
         self.stage_scalars();
@@ -594,6 +595,7 @@ impl Matchmaker {
         held.gc_watermark = watermark;
         self.hard_state.generation = successor.generation;
         self.hard_state.members = successor.members().to_vec();
+        self.hard_state.endpoints = successor.endpoints().map(|(_, e)| e.clone()).collect();
         self.hard_state.phase = MatchmakerPhase::Active;
         self.hard_state.successor = None;
         self.hard_state.decree = DecreeRecord::default();

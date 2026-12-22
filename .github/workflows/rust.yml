@@ -29,12 +29,12 @@ env:
   # The tests of the journal crates: all that the `test` job runs when a pull
   # request changes only journal crates (`consensus` of `scope`). Keep in step
   # with `JOURNAL` of `scripts/ci-plan.py`.
-  JOURNAL: package(journal-sim) | package(parosctl) | package(parosd) | package(paros-client) | package(paros-control) | package(paros-journal) | package(paros-journal-moonpool) | package(paros-journal-port) | package(paros-protocol) | package(paros-replicated-state-machine)
-  # The campaigns of journal-sim: many seeds of the whole journal on the
-  # simulated disk and network, too slow in debug for the `test` job. They
+  JOURNAL: package(journal-sim) | package(parosctl) | package(parosd) | package(paros-client) | package(paros-control) | package(paros-journal) | package(paros-journal-moonpool) | package(paros-journal-port) | package(paros-protocol) | package(paros-replicated-state-machine) | package(replicated-state-machine-sim)
+  # The campaigns of journal-sim and of replicated-state-machine-sim: many
+  # seeds of the whole journal on the simulated disk and network, too slow in debug for the `test` job. They
   # run in the `journal-sim` job, in the `campaigns` profile of Cargo.toml:
   # release code with debug assertions and overflow checks on.
-  CAMPAIGNS: package(journal-sim) & binary(paros_journal)
+  CAMPAIGNS: (package(journal-sim) & binary(paros_journal)) | (package(replicated-state-machine-sim) & binary(campaigns))
 
 jobs:
   # Which jobs a pull request needs (`scripts/ci-plan.py rust`). `rust` is
@@ -199,14 +199,14 @@ jobs:
           fi
           nix develop --command cargo nextest run --profile ci -E "$filter"
 
-  # The campaigns of journal-sim (`CAMPAIGNS`), in the `campaigns` profile
-  # (release with debug assertions and overflow checks): each runs dozens
+  # The campaigns of journal-sim and replicated-state-machine-sim
+  # (`CAMPAIGNS`), in the `campaigns` profile (release with debug assertions and overflow checks): each runs dozens
   # of seeds of the whole journal, and in debug they took most of the 30
   # minutes of the `test` job. Its inputs are those of `test` (every crate
   # the journal builds on, the consensus core included), so it runs when
   # `test` runs. A campaign runs its seeds on every core, and the campaigns
-  # split over two shards (`--partition count`): their sum fills four cores
-  # for about 25 minutes. A runner so holds up to cores x cores
+  # split over three shards (`--partition count`): their sum fills four
+  # cores for more than 30 minutes. A runner so holds up to cores x cores
   # simulations at once (about 260 MB for one campaign).
   journal-sim:
     needs: scope
@@ -216,8 +216,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2]
-    name: journal-sim (${{ matrix.shard }}/2)
+        shard: [1, 2, 3]
+    name: journal-sim (${{ matrix.shard }}/3)
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/nix
@@ -225,8 +225,8 @@ jobs:
         with:
           key: journal-sim
           cache-on-failure: true
-      - name: Run the campaigns of journal-sim
-        run: nix develop --command cargo nextest run --profile ci --cargo-profile campaigns -p journal-sim -E "$CAMPAIGNS" --partition count:${{ matrix.shard }}/2
+      - name: Run the campaigns
+        run: nix develop --command cargo nextest run --profile ci --cargo-profile campaigns -p journal-sim -p replicated-state-machine-sim -E "$CAMPAIGNS" --partition count:${{ matrix.shard }}/3
 
   # Mutation testing of the pull request's diff (Pierre, 2026-12-10: the only
   # mutation testing; no nightly, no full run). cargo-mutants mutates the

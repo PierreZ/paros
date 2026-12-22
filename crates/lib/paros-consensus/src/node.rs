@@ -698,7 +698,7 @@ impl ColocatedNode {
         // compacted slot ever reaches below.
         assert!(slot == frontier, "a proposal takes the allocator frontier");
         assert!(
-            slot >= self.acceptor.first_slot(),
+            slot >= self.settled_floor(),
             "a proposal never lands below the floor"
         );
         let column = column.or_else(|| self.belief.config().column_of(slot, self.ballot.round));
@@ -758,9 +758,10 @@ impl ColocatedNode {
         self.learned.drop_below(first);
         self.pending_writes
             .push(WriteOp::Truncate { first, sealed });
-        // The acceptor floor follows the fold of this node's replica too,
-        // unless a floor point already carried it higher.
-        self.raise_acceptor_floor(first);
+        // The acceptor floor stays: only a floor point moves it. The votes
+        // below `first` are needed until `f + 1` learners hold the slots, and
+        // here one learner is known to.
+        self.drop_work_below(first);
         // Postconditions: the floor strictly rose (the no-op path returned
         // above) and stayed clamped inside the chosen prefix.
         assert!(

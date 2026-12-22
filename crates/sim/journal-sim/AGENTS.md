@@ -1,8 +1,10 @@
 # journal-sim
 
-Test only. The simulation of one journal under moonpool-sim. `README.md` explains the judges,
-the levels and the must-reach list to a reader. The absolute rule of the root `AGENTS.md` (no
-exception in simulation) applies to every file here.
+Test only. The simulation of a journal, or of several on the same machines, under moonpool-sim.
+`README.md` explains the judges, the levels and the must-reach list to a reader. The absolute
+rule of the root `AGENTS.md` (no exception in simulation) applies to every file here.
+`replicated-state-machine-sim` runs its own workload on the levels, the topology and the
+journal of this crate.
 
 ## Where a change goes
 
@@ -11,7 +13,7 @@ Each module's doc (`//!`) says what it does and why; read it before you change t
 | Concern | File |
 |---|---|
 | the calls, the answers, the blocks of the hash chain, the changes of the operator | `src/operation.rs` |
-| the one event stream that the judges read | `src/event.rs` |
+| the event stream of each journal, which the judges read | `src/event.rs` |
 | the judges, one file each | `src/judge.rs`, `src/judge/` |
 | what the clients and the operator do, and the quiet tail | `src/workload.rs`, `src/writes.rs` |
 | the calls that a careful client never makes | `src/edges.rs` |
@@ -19,6 +21,7 @@ Each module's doc (`//!`) says what it does and why; read it before you change t
 | the fault levels, the topology of a seed | `src/level.rs`, `src/topology.rs` |
 | the runner and its recorder | `src/runner.rs` |
 | the campaigns, the must-reach list, the nightly run | `src/campaign.rs`, `src/must_reach.rs`, `src/bin/nightly.rs` |
+| several journals on the same machines | `src/under_test/journals.rs` |
 | the system under test: `paros-journal`, its disks, its nemeses, its planted breaks | `src/under_test.rs`, `src/under_test/` |
 
 ## Rules
@@ -31,6 +34,8 @@ Each module's doc (`//!`) says what it does and why; read it before you change t
 - **A planted break of the system turns its judge red** in `tests/paros_journal.rs`
   (`ParosJournal::planted`, `rebooking_wiped`, `stale_accepts`, `writer_break`). A new rule that
   a judge holds the journal to gets its planted break.
+- **Each journal of a run is judged alone.** State of the program that belongs to one journal
+  goes through `event::of_journal`, and a journal that the workload does not judge is red.
 - **No fault budget sits below the edge.** moonpool's fault engine decides each reboot, wipe and
   storage fault from what the journal declares (`shard!`, `record!`). Do not add a limit here.
 - **No test names a seed.** Replay a red seed with `nightly replay <level> <seed>`.

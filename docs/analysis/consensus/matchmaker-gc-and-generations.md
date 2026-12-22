@@ -82,10 +82,11 @@ GcAck × quorum(M_g)          the floor is EFFECTIVE; retirable = members(H_b) \
 
 ### The two floors
 
-The **compaction floor** (`first_slot`, `Control::Truncate`) is per node and says "these
-slots are chosen and their records are gone here; recover them from a snapshot". The **GC
-watermark** is per matchmaker and says "these configurations will never be returned again".
-A compaction raises the acceptor floor too, and the GC request waits for a Phase-2 quorum of
+The **acceptor floor** (`Acceptor::first_slot`) is per node and says "these slots are chosen,
+`f + 1` learners hold them, and their votes are gone here". The **GC watermark** is per
+matchmaker and says "these configurations will never be returned again". A compaction
+(`Control::Truncate`) drops the learned records of one node and does not move its acceptor
+floor. The GC request waits for a Phase-2 quorum of
 `C_b` whose acceptor floor is past `F`: a member refuses a `Prepare` below its floor, so a
 candidate never treats those slots as free.
 
@@ -218,7 +219,7 @@ That reason stopped holding once the core was decomposed into roles (`acceptor.r
 then **the same `Proposer` + `Acceptor` over a one-slot log**, and that is what it now is:
 `decree.rs` opens Phase 1 at slot zero over `M_g` as an `AcceptorConfig<MatchmakerId>`,
 closes it into the P2c-selected value, and runs one Phase-2 round; each matchmaker answers
-through the same `Acceptor<Vec<MatchmakerId>>`, reconstructed over the two durable scalars of
+through the same `Acceptor<MatchmakerSet>`, reconstructed over the two durable scalars of
 its `DecreeRecord`. There is no second value-selection rule to keep in agreement, and the
 kernel is deleted.
 

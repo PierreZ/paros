@@ -12,7 +12,9 @@
 //! batcher, or, with no batcher, to every node of the journal at once, as a
 //! frankenpaxos client sends to every leader on a timeout: the client table
 //! runs it once, and answers
-//! each copy with the outcome of the first run. With no result within
+//! each copy with the outcome of the first run. After a request that ended
+//! with no result, or that its caller dropped, one request goes to every node
+//! with its first copy (a batcher gets it as copy 2). With no result within
 //! [`Tunables::call_timeout`](crate::config::Tunables::call_timeout), the
 //! request is [`CallError::Unknown`]: it may be applied later, or never.
 //!
@@ -67,7 +69,7 @@
 
 use std::collections::BTreeMap;
 use std::io;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -174,6 +176,11 @@ struct Inner<N, C> {
     requests: Mutex<BTreeMap<(ClientId, RequestId), Mailbox<Heard>>>,
     /// The pseudonyms that no request uses now.
     idle: Mutex<Vec<Pseudonym>>,
+    /// A wait of a request ended with no reply, and since then no request
+    /// started and none got a reply: the node that the handle or its
+    /// batchers believe leads may be gone. The next request that starts
+    /// takes it.
+    silent: AtomicBool,
     /// The state of the generator that draws a batcher for each copy of a
     /// request and the client id of each new pseudonym (splitmix64, seeded
     /// from the `Random` of [`Handle::new`]).
@@ -254,6 +261,7 @@ impl<N: Network, C: Clock> Handle<N, C> {
             handovers: Mutex::new(shard::HandOverBookings::default()),
             requests: Mutex::new(BTreeMap::new()),
             idle: Mutex::new(Vec::new()),
+            silent: AtomicBool::new(false),
             draws: Mutex::new(random.between(0, u64::MAX)),
             reader: Mutex::new((reader, started)),
             pages: Mutex::new(BTreeMap::new()),
@@ -439,7 +447,7 @@ impl<N: Network, C: Clock> Handle<N, C> {
                     reachable,
                     "paros-journal: a client reads again at the next node"
                 );
-                ask_matchmakers(&inner.network, &inner.config, &inner.me).await;
+                ask_matchmakers(&inner.network, inner.matchmakers(), &inner.me).await;
                 target = after(&inner.nodes(), target);
                 continue;
             };
@@ -750,7 +758,7 @@ impl<N: Network, C: Clock> Handle<N, C> {
         generation: MatchmakerGeneration,
         matchmakers: Vec<MatchmakerId>,
     ) -> Result<MatchmakerGeneration, CallError> {
-        if !inside(&matchmakers, &self.inner.config.matchmakers) {
+        if !inside(&matchmakers, self.inner.book().matchmakers()) {
             return Err(CallError::ChangeRefused(ChangeRefusal::UnknownMember));
         }
         let inner = &self.inner;
@@ -809,17 +817,18 @@ impl<N: Network, C: Clock> Handle<N, C> {
     async fn request(&self, op: Op) -> Result<Outcome, CallError> {
         let speaking = Speaking::new(&self.inner);
         let request = speaking.request(op, &self.inner.me);
-        self.send_until_reply(&request, &speaking.mailbox).await
+        self.send_until_reply(&request, &speaking).await
     }
 
-    /// Sends `request` and its copies, and waits for its reply in
-    /// `mailbox`, until the call timeout ([`Handle::request`]).
+    /// Sends `request` and its copies, and waits for its reply in the
+    /// mailbox of `speaking`, until the call timeout ([`Handle::request`]).
     async fn send_until_reply(
         &self,
         request: &Request,
-        mailbox: &Mailbox<Heard>,
+        speaking: &Speaking<N, C>,
     ) -> Result<Outcome, CallError> {
         let inner = &self.inner;
+        let mailbox = &speaking.mailbox;
         let tunables = inner.config.tunables;
         let deadline = inner.clock.now() + tunables.call_timeout;
         let nodes = inner.nodes();
@@ -827,10 +836,22 @@ impl<N: Network, C: Clock> Handle<N, C> {
         // refuses no copy of this wait; a reply stays, it ends the request.
         mailbox.drop_if(|heard| matches!(heard, Heard::NotLeader { .. }));
         let mut target = inner.first().unwrap_or(nodes[0]);
-        let mut copies = 0_u32;
+        // After a request that ended with no reply, one request asks every
+        // node at once, with or without a batcher: a batcher asks every
+        // node on a copy above the first. So a caller that gives up before
+        // a re-send still finds a new leader, and the other requests of
+        // the handle still share batches.
+        let after_silence = inner.silent.swap(false, Ordering::Relaxed);
+        let mut asking = Asking::new(inner, &speaking.answered);
+        let copies = &speaking.copies;
+        if after_silence {
+            copies.fetch_max(1, Ordering::Relaxed);
+        }
         // Whether the last copy went to every node: a copy to one node that
-        // heard no reply asks every node next.
-        let mut every = false;
+        // heard no reply asks every node next, also over two waits of a
+        // ticket.
+        let mut every = copies.load(Ordering::Relaxed) > 0;
+        let mut again = false;
         loop {
             let left = deadline.saturating_sub(inner.clock.now());
             if left.is_zero() {
@@ -842,13 +863,15 @@ impl<N: Network, C: Clock> Handle<N, C> {
                 *inner.first_mut() = None;
                 target = nodes[0];
             }
-            if copies > 0 {
+            if again {
                 probe!(reachable, "paros-journal: a client sends a request again");
             }
-            copies += 1;
+            again = true;
+            asking.alone = (inner.config.batchers.is_empty() && !every).then_some(target);
+            let copy = copies.fetch_add(1, Ordering::Relaxed) + 1;
             self.send_copy(
                 request,
-                copies,
+                copy,
                 if every { To::Every } else { To::One(target) },
             )
             .await;
@@ -870,8 +893,8 @@ impl<N: Network, C: Clock> Handle<N, C> {
                             inner.move_first(hint);
                         }
                     }
-                    // A refusal that a node other than the target sent: a
-                    // copy that the network brought late. The
+                    // A refusal that a node other than the target sent:
+                    // another wait on the same ticket asked that node. The
                     // target may still take this copy.
                     First::Left(Heard::NotLeader { from, .. }) if from != target => {
                         probe!(reachable, "paros-journal: a client ignores a stale refusal");
@@ -881,6 +904,7 @@ impl<N: Network, C: Clock> Handle<N, C> {
             };
             match heard {
                 First::Left(Heard::Reply(outcome)) => {
+                    asking.answered();
                     mark_outcome(&outcome);
                     if inner.config.batchers.is_empty() && !every {
                         // Only the leader proposes a request: the next
@@ -912,9 +936,7 @@ impl<N: Network, C: Clock> Handle<N, C> {
                 // call asks the node after the silent one first, unless a
                 // hint names a node before then.
                 First::Right(()) => {
-                    if !every {
-                        inner.move_first(after(&nodes, target));
-                    }
+                    asking.leave_silent_node();
                     every = true;
                 }
             }
@@ -939,7 +961,7 @@ impl<N: Network, C: Clock> Handle<N, C> {
                     for address in inner.addresses() {
                         let _ = inner.network.send(&address, packet.clone()).await;
                     }
-                    ask_matchmakers(&inner.network, &inner.config, &inner.me).await;
+                    ask_matchmakers(&inner.network, inner.matchmakers(), &inner.me).await;
                 }
                 To::One(node) => {
                     if let Some(address) = inner.address(node) {
@@ -1000,7 +1022,7 @@ impl<N: Network, C: Clock> Handle<N, C> {
             let First::Left(answer) = answer else {
                 // The node may be lost, and each node that the handle
                 // knows with it: the next call may need another one.
-                ask_matchmakers(&inner.network, &inner.config, &inner.me).await;
+                ask_matchmakers(&inner.network, inner.matchmakers(), &inner.me).await;
                 return Err(CallError::Unknown);
             };
             // The node answered: the guard leaves the node that the next
@@ -1046,6 +1068,56 @@ impl<N: Network, C: Clock> Handle<N, C> {
                 answer => return Ok(answer),
             }
         }
+    }
+}
+
+/// A request that waits for its reply. When it ends with none (the call
+/// timeout, or a caller that drops the call), the next request that starts
+/// asks every node, unless another request got a reply before.
+struct Asking<'a, N, C> {
+    inner: &'a Inner<N, C>,
+    /// The node that got the last copy, when it went to one node only.
+    alone: Option<NodeId>,
+    /// The request got its reply, in this wait or in another one on the
+    /// same ticket ([`Speaking::answered`]).
+    answered: &'a AtomicBool,
+}
+
+impl<'a, N, C> Asking<'a, N, C> {
+    fn new(inner: &'a Inner<N, C>, answered: &'a AtomicBool) -> Self {
+        Self {
+            inner,
+            alone: None,
+            answered,
+        }
+    }
+
+    /// The node that got the last copy alone did not answer: the next call
+    /// asks the node after it first, unless another call already moved the
+    /// handle on.
+    fn leave_silent_node(&mut self) {
+        let Some(silent) = self.alone.take() else {
+            return;
+        };
+        let next = after(&self.inner.nodes(), silent);
+        let mut first = self.inner.first_mut();
+        if first.is_none_or(|node| node == silent) {
+            *first = Some(next);
+        }
+    }
+
+    fn answered(&self) {
+        self.answered.store(true, Ordering::Relaxed);
+    }
+}
+
+impl<N, C> Drop for Asking<'_, N, C> {
+    fn drop(&mut self) {
+        let answered = self.answered.load(Ordering::Relaxed);
+        if !answered {
+            self.leave_silent_node();
+        }
+        self.inner.silent.store(!answered, Ordering::Relaxed);
     }
 }
 
@@ -1161,6 +1233,13 @@ struct Speaking<N, C> {
     client: ClientId,
     id: RequestId,
     mailbox: Mailbox<Heard>,
+    /// The number of the last copy of the request that left, over every
+    /// wait of its ticket. A request after silence counts from 1: its first
+    /// copy is copy 2.
+    copies: AtomicU32,
+    /// A wait of the ticket got the reply: another wait on it that ends
+    /// with none is no silence.
+    answered: AtomicBool,
 }
 
 impl<N, C> Speaking<N, C> {
@@ -1179,6 +1258,8 @@ impl<N, C> Speaking<N, C> {
             client: pseudonym.client,
             id: pseudonym.next,
             mailbox,
+            copies: AtomicU32::new(0),
+            answered: AtomicBool::new(false),
         }
     }
 
@@ -1244,7 +1325,7 @@ impl<N: Network, C: Clock> Ticket<N, C> {
         let held = &self.held;
         let outcome = self
             .handle
-            .send_until_reply(&held.request, &held.speaking.mailbox)
+            .send_until_reply(&held.request, &held.speaking)
             .await?;
         written(outcome, held.leader, held.seq)
     }
@@ -1506,6 +1587,11 @@ impl<N, C> Inner<N, C> {
 
     fn book(&self) -> std::sync::MutexGuard<'_, AddressBook> {
         self.book.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The address of each matchmaker that the handle knows, in id order.
+    fn matchmakers(&self) -> Vec<Address> {
+        self.book().matchmakers().values().cloned().collect()
     }
 
     /// Every node that the handle knows, in id order.
@@ -2221,6 +2307,97 @@ mod tests {
     }
 
     #[test]
+    fn a_call_after_a_dropped_one_asks_every_node_at_once() {
+        for batchers in [0, 1] {
+            // Nothing answers: the leader that everyone believes in is gone.
+            let handle = path(batchers, Box::new(|_, _| None));
+            handle.inner.clock.frozen.store(true, Ordering::Relaxed);
+            let copies = |handle: &Handle<Path, Ticking>| -> Vec<(String, u32)> {
+                std::mem::take(&mut *handle.inner.network.sent.lock().unwrap())
+                    .into_iter()
+                    .map(|(to, packet)| match packet {
+                        Packet::Submit { copy, .. } => (to.0, copy),
+                        _ => (to.0, 0),
+                    })
+                    .collect()
+            };
+            let sent = |names: &[(&str, u32)]| -> Vec<(String, u32)> {
+                names.iter().map(|(to, n)| ((*to).to_owned(), *n)).collect()
+            };
+            // The caller drops the call before the handle sends it again.
+            let dropped = poll_once(handle.write(LeaderUuid(1), Seq(0), one_write()));
+            assert!(dropped.is_pending());
+            let first = copies(&handle);
+            let dropped = poll_once(handle.write(LeaderUuid(1), Seq(0), one_write()));
+            assert!(dropped.is_pending());
+            let second = copies(&handle);
+            if batchers == 0 {
+                assert_eq!(first, sent(&[("node-1", 0)]));
+                // Every node may be lost, so the matchmaker is asked too.
+                let every = ["node-1", "node-2", "node-3", "matchmaker-0"];
+                assert_eq!(second, sent(&every.map(|to| (to, 0))));
+            } else {
+                assert_eq!(first, sent(&[("batcher-0", 1)]));
+                assert_eq!(second, sent(&[("batcher-0", 2)]));
+            }
+            close(&handle);
+        }
+    }
+
+    #[test]
+    fn one_request_asks_every_node_after_a_silence() {
+        let handle = path(1, Box::new(|_, _| None));
+        handle.inner.clock.frozen.store(true, Ordering::Relaxed);
+        let mut calls: Vec<_> = (0..4)
+            .map(|_| Box::pin(handle.write(LeaderUuid(1), Seq(0), one_write())))
+            .collect();
+        assert!(poll_once(calls.remove(0)).is_pending());
+        let mut cx = Context::from_waker(Waker::noop());
+        for call in &mut calls {
+            assert!(call.as_mut().poll(&mut cx).is_pending());
+        }
+        let copies: Vec<u32> = handle
+            .inner
+            .network
+            .sent
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|(_, packet)| match packet {
+                Packet::Submit { copy, .. } => Some(*copy),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(copies, [1, 2, 1, 1]);
+        drop(calls);
+        close(&handle);
+    }
+
+    #[test]
+    fn a_dropped_wait_on_an_answered_ticket_is_no_silence() {
+        let handle = path(1, Box::new(|_, _| None));
+        handle.inner.clock.frozen.store(true, Ordering::Relaxed);
+        let speaking = Speaking::new(&handle.inner);
+        let one = Asking::new(&handle.inner, &speaking.answered);
+        let two = Asking::new(&handle.inner, &speaking.answered);
+        one.answered();
+        drop(one);
+        drop(two);
+        assert!(!handle.inner.silent.load(Ordering::Relaxed));
+        drop(speaking);
+        close(&handle);
+    }
+
+    #[test]
+    fn a_dropped_call_leaves_the_node_that_did_not_answer() {
+        let handle = path(0, Box::new(|_, _| None));
+        handle.inner.clock.frozen.store(true, Ordering::Relaxed);
+        assert!(poll_once(handle.write(LeaderUuid(1), Seq(0), one_write())).is_pending());
+        assert_eq!(handle.inner.first(), Some(NodeId(2)));
+        close(&handle);
+    }
+
+    #[test]
     fn a_refusal_of_a_copy_to_every_node_moves_the_next_call_to_its_hint() {
         let handle = path(
             0,
@@ -2734,8 +2911,8 @@ mod tests {
         )
     }
 
-    /// Every node that the handle knows is lost: the matchmaker names the
-    /// member in force, and a read reaches it once each lost node had its
+    /// Every node that the handle knows is lost: the matchmaker names a
+    /// live member, and a read reaches it once each lost node had its
     /// turn.
     #[test]
     fn a_read_reaches_a_member_that_a_matchmaker_named() {

@@ -445,15 +445,15 @@ fn reconfigure(request: &ReconfigureRequest) -> Content {
             ),
         },
         ReconfigurePurpose::DecreeAccept {
-            ballot, members, ..
+            ballot, successor, ..
         } => Content {
             fields: vec![
                 field("ballot", ballot_text(*ballot)),
-                field("matchmakers", show_set(members)),
+                field("matchmakers", show_set(successor.members())),
             ],
             voice: format!(
                 "Please vote for matchmakers {} at ballot {}.",
-                show_set(members),
+                show_set(successor.members()),
                 show_ballot(*ballot)
             ),
         },
@@ -489,12 +489,12 @@ fn reconfigure_reply(answer: &ReconfigureReply) -> Content {
             let voice = if let Some((at, members)) = vote {
                 fields.push(field(
                     "vote",
-                    format!("{} at {}", show_set(members), show_ballot(*at)),
+                    format!("{} at {}", show_set(members.members()), show_ballot(*at)),
                 ));
                 format!(
                     "I promise ballot {}. I voted for matchmakers {} at ballot {} before.",
                     show_ballot(*ballot),
-                    show_set(members),
+                    show_set(members.members()),
                     show_ballot(*at)
                 )
             } else {
@@ -772,7 +772,10 @@ mod tests {
             purpose: ReconfigurePurpose::DecreeAccept {
                 generation: MatchmakerGeneration(3),
                 ballot: ballot(2, 1),
-                members: vec![MatchmakerId(5), MatchmakerId(6)],
+                successor: MatchmakerSet::new(
+                    MatchmakerGeneration(4),
+                    vec![MatchmakerId(5), MatchmakerId(6)],
+                ),
             },
         });
         assert_eq!(
@@ -830,7 +833,10 @@ mod tests {
         let voted = answer(ReconfigureOutcome::Promised {
             generation,
             ballot: ballot(3, 2),
-            vote: Some((ballot(2, 1), vec![MatchmakerId(5)])),
+            vote: Some((
+                ballot(2, 1),
+                MatchmakerSet::new(MatchmakerGeneration(4), vec![MatchmakerId(5)]),
+            )),
         });
         assert_eq!(
             voted.fields,

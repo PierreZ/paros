@@ -20,10 +20,10 @@ paros-journal.
   writer: `writer` and `tail`, an `Unsettled` write blocks every other
   write until `settle`. Many writers: no retry.
 - `examples/kv.rs` → the one example, run by the `checks` job.
-- `tests/scenarios.rs` → one test for each rule, on `MemJournal` and two
+- `tests/scenarios.rs` → one test for each rule, on `MemJournal` and three
   wrappers (`Lossy` loses write answers, `Busy` cuts a record in before a
-  write).
+  write, `Then` lets another member act just after a write).
 
-Step S2 adds the simulation `replicated-state-machine-sim` (the runner, the levels and the
-topology of journal-sim, the whole journal below), with judges that share
-no code with this crate.
+`crates/sim/replicated-state-machine-sim` runs the members with one writer on
+the whole journal of `journal-sim`, under its fault levels, with judges that
+share no code with this crate.
