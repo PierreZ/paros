@@ -1177,14 +1177,15 @@ fn a_node_without_an_election_timeout_counts_its_silent_ticks() {
     );
 }
 
-/// On a matchmaker deployment, the Prepare of a node outside the
-/// configuration does not restart a member's election clock: a spare waits
-/// two timeouts so that a member campaigns first, and the campaigns of
-/// several spares in turn must not keep every member from campaigning. A
-/// member's Prepare restarts it.
+/// On a matchmaker deployment, a Prepare of a node outside the
+/// configuration does not restart a member's election clock, a keep-alive
+/// included: a spare waits two timeouts so that a member campaigns first,
+/// and the campaigns of several spares in turn must not keep every member
+/// from campaigning. A member's Prepare, and any Prepare to a spare,
+/// restart it.
 #[test]
 fn a_spare_prepare_keeps_a_member_election_clock() {
-    let mut member = deployed_node(1, &[0, 1, 2], &[0, 1, 2, 3], 3);
+    let mut member = deployed_node(1, &[0, 1, 2], &[0, 1, 2, 3, 4], 3);
     member.set_election_timeout(100);
     member.tick();
     member.tick();
@@ -1200,6 +1201,12 @@ fn a_spare_prepare_keeps_a_member_election_clock() {
         2,
         "the spare's Prepare keeps the clock"
     );
+    member.step(prepare(3, ballot(5, 3)));
+    assert_eq!(
+        member.election_elapsed(),
+        2,
+        "the spare's keep-alive keeps the clock"
+    );
     member.step(prepare(0, ballot(6, 0)));
     assert_eq!(member.acceptor().promised(), ballot(6, 0));
     assert_eq!(
@@ -1207,4 +1214,18 @@ fn a_spare_prepare_keeps_a_member_election_clock() {
         0,
         "a member's Prepare restarts the clock"
     );
+
+    // A spare's clock restarts on another spare's Prepare.
+    let mut spare = deployed_node(3, &[0, 1, 2], &[0, 1, 2, 3, 4], 3);
+    spare.set_election_timeout(100);
+    spare.tick();
+    spare.step(prepare(4, ballot(5, 4)));
+    assert_eq!(spare.election_elapsed(), 0, "a spare's clock restarts");
+
+    // The plain deployment is unchanged: every Prepare restarts the clock.
+    let mut plain = node(1, &[0, 1, 2]);
+    plain.set_election_timeout(100);
+    plain.tick();
+    plain.step(prepare(2, ballot(5, 2)));
+    assert_eq!(plain.election_elapsed(), 0);
 }

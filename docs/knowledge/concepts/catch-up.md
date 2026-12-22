@@ -78,8 +78,9 @@ leadership (the `on_heartbeat` comment).
   `Limits::table_page` rows of it, from the cursor `start` up to the first client of the next
   page, `next`. The requester gathers the pages of one point (`CatchUp::take_page`): it asks the
   same peer for each next page (`CatchUpRequest::table_from`) and jumps only with the last one.
-  A page of another point, another cursor or other scalars drops what it gathered, and it asks
-  from the first page again (#1874 (bound the client table)).
+  A duplicate, a page of a lower point or a page that does not follow is ignored, and the
+  learner keeps what it holds; only a later page of a higher point drops the held pages and
+  asks for the first page (#1874 (bound the client table)).
 - **A stalled pull.** If the pulls at one chosen index outlast one election timeout (at least
   `PULL_FALLBACK_BEATS` = 3 beats), the follower broadcasts the request to the whole pool, and any
   holder serves it (#641, commit `c1df74f`).

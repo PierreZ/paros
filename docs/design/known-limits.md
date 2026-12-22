@@ -220,7 +220,11 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23, L24 and L
   its pseudonyms again, but each new handle (a restart of its process) draws new ones. So the
   table grows with the handles that ever ran. It lives in the sealed state of each node store,
   which each truncation writes whole, and a `TrimmedTo` carries it in pages of at most
-  `Limits::table_page` rows (#1874 (bound the client table)), so no frame bounds the whole table. The
+  `Limits::table_page` rows (#1874 (bound the client table)), so no frame bounds the whole table.
+  The learner holds the pages it gathered in memory until it jumps, and a gather ends only if
+  the peer's floor stays at one point for its round trips: a journal that truncates more often
+  than that keeps a node below the floor of a table larger than one page (4,096 rows by
+  default). The
   entry has no local twin: a node that loses it to rot needs a peer, and a journal of one node
   does not heal it. Forgetting a client is a rule that the papers do not give (a late copy of a
   forgotten client's request would run again), so it needs a model first.
@@ -239,5 +243,6 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23, L24 and L
   campaign can come up to 32 s after the quorum is back, and up to 64 s when only nodes outside
   the configuration that they store can campaign: such a node waits two timeouts. A lost
   `Prepare` or two campaigns at once can cost one more timeout. A campaign that takes longer than
-  the longest range can still be restarted by other nodes. The first range comes back once a
+  the longest range can still be restarted by the campaigns of other members (a `Prepare` of a
+  node outside the configuration does not restart a member's clock). The first range comes back once a
   leader lasts.

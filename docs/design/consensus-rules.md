@@ -27,7 +27,10 @@ these rules updates this page.
   heard or that the operator ordered (`WriteOp::StoredConfig`, `Storage::stored_config`,
   `ColocatedNode::order_configuration`), and a boot campaigns with it: no probe, and its
   members join the pool again. Any node of the pool campaigns with its stored configuration,
-  a member or not; a node outside it waits two election timeouts, so a member wins first. A
+  a member or not; a node outside it waits two election timeouts, so a member wins first, and
+  a `Prepare` of its campaign does not restart a member's election clock (only a member of the
+  campaign configuration that the `Prepare` carries does), so several
+  such nodes in turn cannot keep every member from campaigning. A
   node whose retirement was checked never campaigns. An order is bound to no ballot, and the
   next configuration the node hears (a beat) replaces it, as does the configuration a
   matchmaker quorum names when it refuses the order for a retired node, so the owner sends it
