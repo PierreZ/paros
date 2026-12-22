@@ -4,6 +4,11 @@
 //! keeps the history of every transfer with the position where it applied,
 //! and it removes no repeated transfer: a command that the journal holds two
 //! times shows two times, and the judge sees it.
+//!
+//! On a journal with many writers a proposal with no answer goes again as a
+//! new write, so the journal can hold it two times. There the ledger knows
+//! each transfer by its id ([`Ledger::by_id`]): a repeated one changes
+//! nothing, and its outcome is that of the first.
 
 use paros_consensus::journal::Seq;
 use paros_replicated_state_machine::StateMachine;
@@ -21,6 +26,10 @@ const COMMAND: u8 = 0x54;
 
 /// The first byte of a state.
 const STATE: u8 = 0x4C;
+
+/// The first byte of the state of a ledger that knows each transfer by its
+/// id.
+const STATE_BY_ID: u8 = 0x4D;
 
 /// The size of a command with no padding, in bytes.
 const PLAIN: usize = 1 + 8 + 4 + 4 + 8;
@@ -46,6 +55,8 @@ pub struct Ledger {
     /// ([`Break::LossyCheckpoint`](crate::planted::Break::LossyCheckpoint)):
     /// a checkpoint leaves the last transfer out.
     lossy: bool,
+    /// A repeated transfer changes nothing.
+    by_id: bool,
 }
 
 impl Ledger {
@@ -57,7 +68,31 @@ impl Ledger {
             accounts: [START; ACCOUNTS],
             history: Vec::new(),
             lossy,
+            by_id: false,
         }
+    }
+
+    /// The ledger, that applies each transfer once also when the journal
+    /// holds it more than once.
+    #[must_use]
+    pub fn by_id(self) -> Self {
+        Self {
+            by_id: true,
+            ..self
+        }
+    }
+
+    /// The outcome of the transfer `id`, when it applied.
+    #[must_use]
+    pub fn outcome(&self, id: u64) -> Option<Outcome> {
+        (1..)
+            .zip(&self.history)
+            .find(|(_, entry)| entry.id == id)
+            .map(|(nth, first)| Outcome {
+                taken: first.taken,
+                nth,
+                at: first.seq,
+            })
     }
 
     /// The state as the judges read it.
@@ -81,7 +116,7 @@ impl Ledger {
 
     fn bytes(&self, history: &[Entry]) -> Vec<u8> {
         let mut bytes = Vec::with_capacity(1 + 8 * ACCOUNTS + ENTRY * history.len());
-        bytes.push(STATE);
+        bytes.push(if self.by_id { STATE_BY_ID } else { STATE });
         for account in self.accounts {
             bytes.extend_from_slice(&account.to_le_bytes());
         }
@@ -156,6 +191,11 @@ impl StateMachine for Ledger {
             to,
             amount,
         } = command.transfer;
+        if self.by_id
+            && let Some(first) = self.outcome(id)
+        {
+            return first;
+        }
         let from = usize::try_from(from).unwrap_or(usize::MAX);
         let to = usize::try_from(to).unwrap_or(usize::MAX);
         let left = self
@@ -179,6 +219,7 @@ impl StateMachine for Ledger {
         Outcome {
             taken,
             nth: self.history.len() as u64,
+            at: at.0,
         }
     }
 
@@ -188,8 +229,12 @@ impl StateMachine for Ledger {
     }
 
     fn restore(bytes: &[u8]) -> Option<Self> {
-        let mut rest = bytes.strip_prefix(&[STATE])?;
-        let mut ledger = Self::new(false);
+        let (&first, mut rest) = bytes.split_first()?;
+        let mut ledger = match first {
+            STATE => Self::new(false),
+            STATE_BY_ID => Self::new(false).by_id(),
+            _ => return None,
+        };
         for account in &mut ledger.accounts {
             (*account, rest) = u64_at(rest)?;
         }
@@ -242,5 +287,16 @@ mod tests {
         let state = ledger.checkpoint();
         assert_eq!(Ledger::restore(&state), Some(ledger));
         assert_eq!(Ledger::restore(&state[..state.len() - 1]), None);
+    }
+
+    #[test]
+    fn a_ledger_by_id_applies_a_repeated_transfer_once_also_after_a_checkpoint() {
+        let mut ledger = Ledger::new(false).by_id();
+        let first = ledger.apply(Seq(4), command(30, 1));
+        let mut ledger = Ledger::restore(&ledger.checkpoint()).expect("a state");
+        let state = ledger.clone();
+        assert_eq!(ledger.apply(Seq(9), command(30, 1)), first);
+        assert_eq!(ledger, state);
+        assert_eq!((first.at, first.nth), (4, 1));
     }
 }

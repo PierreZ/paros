@@ -2,6 +2,7 @@
 //! breaks one rule. A judge must turn red on each one. With no break, the
 //! wrapper passes every call on.
 
+use std::collections::BTreeSet;
 use std::sync::{Mutex, PoisonError};
 
 use moonpool_sim::{RandomProvider, SimContext, SimRandomProvider};
@@ -11,6 +12,7 @@ use paros_replicated_state_machine::journal::{CallError, Journal, Page, Written}
 use paros_replicated_state_machine::record::Record;
 
 use crate::event::{MemberId, Registry};
+use crate::foreign::NO_STATE;
 
 /// A planted break.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -18,6 +20,10 @@ pub enum Break {
     /// Member 0 reads some commands as garbage, so its fold misses them.
     /// The judge of agreement turns red.
     LostCommand,
+    /// Member 0 reads each command that landed inside a checkpoint run as
+    /// garbage, as a fold that drops such a command. The judge of agreement
+    /// turns red.
+    LostInRun,
     /// A checkpoint forgets the last transfer
     /// ([`Ledger::new`](crate::ledger::Ledger::new)). Every fold takes the
     /// run, so every member forgets it: the judge `once` turns red.
@@ -25,6 +31,14 @@ pub enum Break {
     /// A write with no answer goes again at the end of the journal, not at
     /// its first position: it lands two times. The judge `once` turns red.
     BlindResend,
+    /// The ledger of a journal with many writers does not know a transfer by
+    /// its id ([`Ledger::by_id`](crate::ledger::Ledger::by_id)): a proposal
+    /// that goes again applies two times. The judge `once` turns red.
+    ForgetsIds,
+    /// A member whose truncate is refused while a write waits forgets the
+    /// write ([`crate::member`]). The judge of the contract turns red: the
+    /// member then settles nothing.
+    ForgetsWaiting,
     /// Some reads of member 0 say that the journal ends where the read
     /// starts. The judge `fresh` turns red.
     StaleRead,
@@ -45,6 +59,9 @@ pub struct Planted<J> {
     registry: Registry,
     /// The writes that [`Break::BlindResend`] took and answered unknown.
     lost: Mutex<Vec<(Seq, Vec<Value>)>>,
+    reading: Mutex<Reading>,
+    /// The positions that the read runs with a command inside them cover.
+    mixed: Mutex<BTreeSet<Seq>>,
 }
 
 impl<J: Journal> Planted<J> {
@@ -57,7 +74,23 @@ impl<J: Journal> Planted<J> {
             random: ctx.random().clone(),
             registry: Registry::of(ctx.state()),
             lost: Mutex::new(Vec::new()),
+            reading: Mutex::new(Reading::default()),
+            mixed: Mutex::new(BTreeSet::new()),
         }
+    }
+
+    /// The journal that the wrapper calls.
+    pub fn inner(&self) -> &J {
+        &self.inner
+    }
+
+    /// Did a command land inside the run that covers up to `covers_up_to`?
+    /// The answer for a run that the member read to its end.
+    pub fn is_mixed(&self, covers_up_to: Seq) -> bool {
+        self.mixed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains(&covers_up_to)
     }
 
     /// Is `planted` on, for member 0?
@@ -67,6 +100,58 @@ impl<J: Journal> Planted<J> {
 
     fn lost(&self) -> std::sync::MutexGuard<'_, Vec<(Seq, Vec<Value>)>> {
         self.lost.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// The checkpoint run that the reads of a member are in, over its pages.
+#[derive(Default)]
+struct Reading {
+    /// The first position that no read gave yet.
+    next: u64,
+    /// The position that the open run covers, and whether a command landed
+    /// inside the run: on a journal with many writers, another member wrote
+    /// it between two writes of the run.
+    open: Option<(Seq, bool)>,
+}
+
+impl Reading {
+    /// Reads `page`: the indexes of its commands inside a run of a member,
+    /// and the position that a run with a command inside it covers, for each
+    /// such run that ended.
+    fn page(&mut self, page: &Page) -> (Vec<usize>, Vec<Seq>) {
+        if page.from.0 > self.next {
+            self.open = None;
+        }
+        let (mut inside, mut ended) = (Vec::new(), Vec::new());
+        for (index, (at, record)) in (page.from.0..).zip(&page.records).enumerate() {
+            if at < self.next {
+                continue;
+            }
+            self.next = at + 1;
+            match (Record::decode(record), &mut self.open) {
+                (Some(Record::Begin { covers_up_to }), open) if covers_up_to.0 == at => {
+                    *open = Some((covers_up_to, false));
+                }
+                // The run of a program that is no member holds no state.
+                (Some(Record::Chunk { bytes, .. }), open) if bytes == NO_STATE => *open = None,
+                (Some(Record::Command(_)), Some((_, command))) => {
+                    *command = true;
+                    inside.push(index);
+                }
+                (Some(Record::End { covers_up_to, .. }), open) => {
+                    if let Some((covers, command)) = *open
+                        && covers == covers_up_to
+                    {
+                        if command {
+                            ended.push(covers);
+                        }
+                        *open = None;
+                    }
+                }
+                _ => {}
+            }
+        }
+        (inside, ended)
     }
 }
 
@@ -113,6 +198,20 @@ impl<J: Journal> Journal for Planted<J> {
                 if at % 8 == 3 && matches!(Record::decode(record), Some(Record::Command(_))) {
                     *record = Value::from(vec![0]);
                 }
+            }
+        }
+        let (inside, ended) = self
+            .reading
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .page(&page);
+        self.mixed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .extend(ended);
+        if self.on_first(Break::LostInRun) {
+            for index in inside {
+                page.records[index] = Value::from(vec![0]);
             }
         }
         Ok(page)

@@ -1,9 +1,10 @@
 //! A program that uses a cell: it creates a tenant and a journal, lists the
-//! journals of the tenant and opens one.
+//! journals of the tenant, opens one, writes it and reads it.
 //!
-//! The network and the client are the real ones, under moonpool-sim. One
-//! machine is played: it answers from a cell that it keeps in memory, and
-//! runs no task. So the program stops at the handle.
+//! The network, the client and the tasks of the journal are the real ones,
+//! under moonpool-sim. The machines are played: the first one answers from a
+//! cell that it keeps in memory, and each of the three runs its tasks of the
+//! one journal that they know. `parosd` is the real machine.
 //!
 //! Run it with `cargo run -p paros-client --example client`.
 
@@ -20,11 +21,17 @@ use moonpool_sim::{
     Workload,
 };
 use paros_client::{
-    Client, ClientError, JournalId, JournalName, Patience, RequestId, TenantName, WriteLimits,
-    rpc_config,
+    Client, ClientError, Journal, JournalError, JournalId, JournalName, Patience, RequestId, Seq,
+    TenantName, Value, WriteLimits, rpc_config,
 };
 use paros_control::cell::{Cell, CellIds, MachineId, Plan, TenantId};
-use paros_journal_moonpool::JournalRpc;
+use paros_journal::config::{Address, JournalConfig};
+use paros_journal::task::{run_matchmaker, run_node};
+use paros_journal_moonpool::address::host;
+use paros_journal_moonpool::storage::{JournalConfig as StoreConfig, StoreKind, journal_id};
+use paros_journal_moonpool::{
+    Bounded, JournalRpc, MatchmakerStore, MoonpoolClock, MoonpoolRandom, NodeStore,
+};
 use paros_protocol::{
     Catalog, CatalogServer, CellController, CellControllerServer, CreateReply, CreateRequest,
     CreateTenantRequest, HealthReply, HealthRequest, ListReply, ListRequest, ListTenantsRequest,
@@ -101,10 +108,13 @@ async fn use_cell(client: &Client<SimProviders>) -> Result<(), ClientError> {
     assert_eq!(tenant.list().await?, [(orders.clone(), id)]);
     println!("list: one journal");
 
-    // The handle has the four calls of a journal. A program that makes them
-    // runs `receiver.run()` beside them.
-    let (_handle, _receiver) = tenant.open(&orders).await?;
-    println!("open: a handle on journal {orders}");
+    // The program runs `receiving.run()` beside the calls of the journal.
+    let (mut journal, receiving) = tenant.journal(&orders).await?;
+    let used = pin!(use_journal(&mut journal));
+    match future::select(used, pin!(receiving.run())).await {
+        Either::Left((used, _)) => used.expect("the journal answers"),
+        Either::Right((error, _)) => return Err(ClientError::Runtime(error)),
+    }
 
     let unknown = JournalName::new("unknown").expect("a name");
     let missing = tenant.open(&unknown).await.map(|_| ());
@@ -113,7 +123,27 @@ async fn use_cell(client: &Client<SimProviders>) -> Result<(), ClientError> {
     Ok(())
 }
 
-/// The played machine. It keeps the names of one tenant, and each journal
+/// Writes the journal and reads it.
+async fn use_journal(journal: &mut Journal<'_, SimProviders>) -> Result<(), JournalError> {
+    let early = journal.write(vec![Value::from(b"early")]).await;
+    assert!(matches!(early, Err(JournalError::NotWriter)), "{early:?}");
+
+    let view = journal.take_over().await?;
+    assert_eq!(view.next_seq, Seq(0));
+    println!("take_over: this program is the writer");
+
+    let records = [b"one", b"two"].map(Value::from);
+    let at = journal.write(records.to_vec()).await?;
+    assert_eq!(at, Seq(0));
+    println!("write: two records from position {}", at.0);
+
+    let end = journal.view().await?.next_seq;
+    assert_eq!(journal.read(at, end).await?, records);
+    println!("read: the same two records");
+    Ok(())
+}
+
+/// The first played machine. It keeps the names of one tenant, and each journal
 /// has the machines of the control journal.
 struct Machine {
     cell: Cell,
@@ -216,6 +246,58 @@ impl CellController for Machine {
     }
 }
 
+/// Runs the node and the matchmaker that `journal` has on the machine at
+/// `me`, each on a new store.
+async fn run_tasks(
+    ctx: &SimContext,
+    journal: &JournalConfig,
+    rpc: &RpcHandle<SimProviders>,
+    config: &RpcConfig,
+    me: SocketAddr,
+) -> SimulationResult<()> {
+    let is_here = |at: &Address| host(at) == me.to_string();
+    let node = journal.nodes.iter().find(|(_, at)| is_here(at));
+    let matchmaker = journal.matchmakers.iter().find(|(_, at)| is_here(at));
+    let (node, node_at) = node.expect("a node on each machine");
+    let (matchmaker, matchmaker_at) = matchmaker.expect("a matchmaker on each machine");
+    let network = JournalRpc::register(rpc, config).map_err(failed)?;
+    let node_network = network.network(journal, node_at).map_err(failed)?;
+    let matchmaker_network = network.network(journal, matchmaker_at).map_err(failed)?;
+
+    let limit = journal.tunables.storage_timeout;
+    let disk = Bounded::new(ctx.storage().clone(), ctx.time().clone(), limit);
+    let files = StoreConfig::small();
+    let id = journal_id(journal.journal, StoreKind::Node, node.0);
+    let first = journal.node_config(*node);
+    let formatted = NodeStore::format(disk.clone(), "node", id, files.clone(), first);
+    formatted.await.map_err(failed)?;
+    let node_store = NodeStore::new(disk.clone(), "node", id, files.clone());
+    let id = journal_id(journal.journal, StoreKind::Matchmaker, matchmaker.0);
+    let formatted = MatchmakerStore::format(disk.clone(), "matchmaker", id, files.clone());
+    formatted.await.map_err(failed)?;
+    let matchmaker_store = MatchmakerStore::new(disk, "matchmaker", id, files);
+
+    let clock = MoonpoolClock(ctx.time().clone());
+    let random = MoonpoolRandom(ctx.random().clone());
+    let node = run_node(
+        journal,
+        *node,
+        node_store,
+        node_network,
+        clock.clone(),
+        random,
+    );
+    let matchmaker = run_matchmaker(
+        journal,
+        *matchmaker,
+        matchmaker_store,
+        matchmaker_network,
+        clock,
+    );
+    let ended = Box::pin(future::join(node, matchmaker)).await;
+    Err(failed(format!("the tasks stopped: {ended:?}")))
+}
+
 struct MachineProcess;
 
 #[async_trait]
@@ -236,7 +318,16 @@ impl Process for MachineProcess {
             cell: Cell::formed(&plan),
             names: Mutex::default(),
         };
-        let (driver, rpc, _) = listen(ctx, socket(1)).await?;
+        let at: SocketAddr = format!("{}:4500", ctx.my_ip()).parse().map_err(failed)?;
+        let (driver, rpc, config) = listen(ctx, at).await?;
+        let journal = machine.cell.describe(machine.cell.control()).config();
+        let tasks = run_tasks(ctx, &journal, &rpc, &config, at);
+        if at != socket(1) {
+            let (driver, tasks) = (pin!(driver.run()), pin!(tasks));
+            let life = future::select(driver, tasks);
+            future::select(pin!(ctx.shutdown().cancelled()), life).await;
+            return Ok(());
+        }
         let public = AccessClass::Public;
         let catalog = CatalogServer::register(&rpc, public).map_err(failed)?;
         let controller = CellControllerServer::register(&rpc, public).map_err(failed)?;
@@ -253,10 +344,11 @@ impl Process for MachineProcess {
                 let _ = reply.send(&at);
             }
         };
-        let serve = future::join3(
+        let serve = future::join4(
             catalog.serve(&machine),
             controller.serve(&machine),
             where_is,
+            tasks,
         );
         let (run, serve) = (pin!(driver.run()), pin!(serve));
         let life = future::select(run, serve);
@@ -267,7 +359,7 @@ impl Process for MachineProcess {
 
 fn main() {
     let report = SimulationBuilder::new()
-        .processes(1, || Box::new(MachineProcess))
+        .processes(3, || Box::new(MachineProcess))
         .workload(Program)
         .set_iterations(1)
         .run()

@@ -247,6 +247,29 @@ fn handover_stall(ctx: &SimContext, default: u64) -> u64 {
     stall
 }
 
+/// The key of the batch delay of a seed in its state.
+const BATCH_DELAY: &str = "journal-sim batch delay";
+
+/// How long the batchers of this seed hold a request, drawn on the first
+/// call: half of the seeds keep the delay of the tunables, and the others
+/// draw one up to a beat of the nodes. A short delay sends most requests
+/// alone, and a long one fills the batches and holds a request while the
+/// leader changes.
+fn batch_delay(ctx: &SimContext, default: Duration, beat: Duration) -> Duration {
+    if let Some(delay) = ctx.state().get::<Duration>(BATCH_DELAY) {
+        return delay;
+    }
+    let random = ctx.random();
+    let delay = if random.random_bool(0.5) {
+        default
+    } else {
+        let beat_ms = u64::try_from(beat.as_millis()).expect("a beat of some milliseconds");
+        Duration::from_millis(random.random_range(0..beat_ms + 1))
+    };
+    ctx.state().publish(BATCH_DELAY, delay);
+    delay
+}
+
 /// The key of the pace of the controllers of a seed in its state.
 const PACE: &str = "journal-sim controller pace";
 
@@ -334,7 +357,7 @@ pub struct ParosJournal {
     /// The planted break of a writer rule ([`writers`]), if any. Such a
     /// journal has many writers on every seed.
     writer_break: Option<WriterBreak>,
-    /// The writer mode of every seed ([`ParosJournal::one_writer`]). `None`:
+    /// The writer mode of every seed ([`ParosJournal::of_program`]). `None`:
     /// each seed draws it.
     writers: Option<Writers>,
     /// The least size of a record that one write always holds, in bytes:
@@ -450,8 +473,8 @@ impl ParosJournal {
 
     /// The journal with the planted break of a fault rule past the edge: the
     /// shards of the nodes need no copy, so the fault engine may wipe a
-    /// majority of a configuration. The journal itself does not change. A
-    /// judge of the chain or of liveness must turn red on it.
+    /// majority of a configuration, or every spare. The journal itself does
+    /// not change. A judge of the chain or of liveness must turn red on it.
     #[must_use]
     pub fn past_the_edge() -> Self {
         Self {
@@ -488,14 +511,13 @@ impl ParosJournal {
         writers::mode(ctx, self.journal, forced)
     }
 
-    /// The journal with one writer on every seed: the mode of a program
-    /// that fences its writers by `SetLeader`. The write limits of every
-    /// seed hold a record of `record_floor` bytes: a program has a record
-    /// that it cannot split.
+    /// The journal of a program that needs the writer mode `writers`: every
+    /// seed has it. The write limits of every seed hold a record of
+    /// `record_floor` bytes: a program has a record that it cannot split.
     #[must_use]
-    pub fn one_writer(record_floor: u64) -> Self {
+    pub fn of_program(writers: Writers, record_floor: u64) -> Self {
         Self {
-            writers: Some(Writers::One),
+            writers: Some(writers),
             record_floor,
             ..Self::default()
         }
@@ -1015,6 +1037,8 @@ fn journal_config(
     config.tunables.write_bytes = usize::try_from(limits.bytes).expect("a limit of a seed");
     config.tunables.handover_stall_ticks =
         handover_stall(ctx, config.tunables.handover_stall_ticks);
+    config.tunables.batch_delay =
+        batch_delay(ctx, config.tunables.batch_delay, config.tunables.tick);
     config.limits = core_pages(ctx);
     config.writer_mode = match writers {
         Writers::One => WriterMode::Single,
@@ -2421,7 +2445,7 @@ fn change_refusal(error: CallError) -> ChangeAnswer {
 impl JournalClient for ParosClient {
     async fn call(&self, op: &Operation, timeout: Duration) -> Answer {
         self.time
-            .timeout(timeout, self.answer(op))
+            .timeout(timeout, Box::pin(self.answer(op)))
             .await
             .unwrap_or(Answer::Unknown)
     }

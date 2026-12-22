@@ -1,5 +1,5 @@
 //! The campaigns of the cell: five machines, level by level, and the machines
-//! that break the format rule.
+//! that break a rule.
 //!
 //! The seeds are new at each run. A level draws them in rounds of
 //! [`ROUND`], until its runs did what the level is for, at most [`ROUNDS`]
@@ -21,8 +21,12 @@ const ROUND: usize = 6;
 const ROUNDS: usize = 10;
 
 /// What every level must do.
-const ALWAYS: [&str; 5] = [
+const ALWAYS: [&str; 9] = [
     "cell formed",
+    "journal created",
+    "task of a created journal",
+    "created journal opened by name",
+    "two tenants use one name",
     "control write",
     "election write",
     "whole read",
@@ -47,7 +51,7 @@ fn holds(level: Level, wanted: &[&'static str]) {
     panic!("{level:?}: the runs did not do all of {ALWAYS:?} and {wanted:?}: {seen:?}");
 }
 
-/// Runs rounds at `level` with machines that break the format rule, until a
+/// Runs rounds at `level` with machines that break a rule, until a
 /// seed is red with a cause that names each of `rules`.
 fn turns_red(level: Level, planted: Break, rules: &[&str]) {
     let mut red = Vec::new();
@@ -90,7 +94,14 @@ fn a_cell_holds_with_long_down_times() {
 
 #[test]
 fn a_cell_heals_from_a_lost_disk() {
-    holds(Level::Wipe, &["machine lost its disk", "lost node answers"]);
+    holds(
+        Level::Wipe,
+        &[
+            "machine lost its disk",
+            "lost node answers",
+            "lost node of a created journal answers",
+        ],
+    );
 }
 
 #[test]
@@ -129,4 +140,14 @@ fn a_machine_that_formats_again_after_a_wipe_turns_red() {
 #[test]
 fn a_manifest_that_lost_its_last_record_turns_red() {
     turns_red(Level::Reboot, Break::OlderManifest, &["format:", "votes:"]);
+}
+
+#[test]
+fn a_machine_that_loses_its_manifest_with_no_fault_turns_red() {
+    turns_red(Level::Reboot, Break::LosesManifest, &["one id:"]);
+}
+
+#[test]
+fn a_machine_that_stops_reading_the_control_journal_turns_red() {
+    turns_red(Level::Calm, Break::StopsReading, &["liveness:"]);
 }

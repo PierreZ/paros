@@ -1,21 +1,26 @@
 //! **paros-client**: the client of a parosd cell.
 //!
 //! - [`client`]: [`Client`], with the tenants of a cell, and [`Tenant`], with
-//!   `create`, `list`, `describe` and `open` for its journals.
+//!   `create`, `list`, `describe`, `journal` and `open` for its journals.
+//! - [`journal`]: [`Journal`], one open journal: it takes the place of the
+//!   writer, writes, and reads.
 //! - [`calls`]: [`Calls`], the calls of a cell, repeated until a machine
 //!   answers.
 //! - [`init`]: how [`Client::init`] forms a cell.
-//! - [`forming`]: what a cell that is being formed declares to a simulation.
+//! - [`forming`]: what a cell or a journal that is being formed declares to a simulation.
 
 pub mod calls;
 pub mod client;
 pub mod forming;
 pub mod init;
+pub mod journal;
 
 pub use calls::{CallError, Calls, Patience};
 pub use client::{Client, ClientError, JournalHandle, JournalReceiver, Tenant, rpc_config};
 pub use init::{Formed, InitError};
-pub use paros_consensus::journal::JournalId;
+pub use journal::{Journal, JournalError, Receiving};
+pub use paros_consensus::Value;
+pub use paros_consensus::journal::{JournalId, JournalView, LeaderUuid, Seq};
 pub use paros_control::cell::{
     Description, JournalName, MachineId, RequestId, TenantId, TenantName, WriteLimits,
 };

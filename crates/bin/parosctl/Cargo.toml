@@ -1,6 +1,6 @@
 [package]
 name = "parosctl"
-description = "The command line of a parosd cell: create, list and show journals"
+description = "The command line of a parosd cell: create, list and show journals, write them and read them"
 version.workspace = true
 publish = false
 edition.workspace = true

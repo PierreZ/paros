@@ -2,7 +2,7 @@
 
 The simulation of one paros journal under moonpool-sim: clients make the
 four calls, an operator and journal controllers change the nodes and the
-matchmakers, faults stay on while they run, and nine judges read one event
+matchmakers, faults stay on while they run, and judges read one event
 stream. A seed in three of eight runs a journal with many writers. `AGENTS.md` is the map of the code.
 
 ## The judges
@@ -39,6 +39,13 @@ rule.
   tail, three writers write at once, and each one must see its writes
   acknowledged, sending each unknown write again under its ticket (the same
   request of the client table), which must land once.
+- **agreement**: the tasks hold one thing where the protocol allows one. All
+  the votes at one slot and ballot name one value, all the learned records
+  of a slot too, a ballot binds one configuration, and a generation has one
+  matchmaker set.
+- **views**: an answer agrees with the view that it carries. A truncate that
+  applied trimmed what it asked for, a refusal names a reason, a refused
+  write never shows, and a journal that had a leader always names one.
 - **settle**, the judge of the quiet tail: after the faults stop, the
   journal converges to one stable state. Each move, retirement, handover
   of the matchmakers and heal of a wiped node that started ends; one live
@@ -165,6 +172,7 @@ every node, and only majorities).
 | mark | `paros-journal: a write is applied across a move` | a write proposed before a move is acknowledged after it |
 | mark | `paros-journal: a leader proposes a batch` | a leader proposes a batch of requests as one slot (§4.1) |
 | mark | `paros-journal: a leader drops a copy of a request in flight` | a leader proposes no copy of a request that a slot it proposed at its ballot holds |
+| mark | `paros-journal: a node draws a timeout as it joins or leaves` | a node that a move puts into or takes out of the configuration of its next campaign draws a new election timeout |
 | mark | `paros-journal: a node announces itself to the controllers` | a node tells each controller that did not ask it for feedback for two controller beats where it is |
 | mark | `paros-journal: a matchmaker announces itself to the controllers` | a matchmaker tells each controller that did not ask it for feedback for two controller beats where it is |
 | mark | `paros-journal: a node gives a batch back` | a node that does not lead gives a batch back to its sender, with a hint |

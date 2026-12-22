@@ -229,7 +229,8 @@ pub(crate) fn after(nodes: &[NodeId], node: NodeId) -> NodeId {
 /// stalled (a slow disk, a long drain) skips the beats it missed: run in a
 /// row, they would tick the election timer of a node past its end before
 /// the node reads the heartbeats that wait in its network, and a follower
-/// of a healthy leader would campaign.
+/// of a healthy leader would campaign. A controller would age the feedback of
+/// every task while the answers wait unread.
 pub(crate) fn next_beat_after(due: Duration, tick: Duration, now: Duration) -> Duration {
     let next = due + tick;
     if next < now { now + tick } else { next }

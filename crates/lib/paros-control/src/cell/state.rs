@@ -2,20 +2,25 @@
 //!
 //! Each command is judged at its place in the journal, so every machine
 //! holds the same cell at the same position. An id is never used again,
-//! and a booking is never withdrawn.
+//! and a booking is never withdrawn: it only grows.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
 
+use paros_consensus::NodeId;
 use paros_consensus::journal::{JournalId, Seq, WriterMode};
+use paros_consensus::membership::MatchmakerId;
 use paros_replicated_state_machine::StateMachine;
 
 use super::bytes::{Reader, Writer};
 use super::command::{Command, Created, Done, Refusal};
 use super::description::Description;
 use super::id::{JournalName, MachineId, RequestId, TenantId, TenantName};
-use super::placement::{self, Booking, Fault, LAST_ID, MEMBERS, Wanted};
+use super::placement::{
+    self, Booking, CONTROLLERS, Fault, LAST_ID, MEMBERS, SPARES, Wanted, free_after,
+};
 use super::plan::{FIRST_ID, Plan, WriteLimits};
+use super::team::Now;
 
 /// A machine of the cell.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -23,7 +28,8 @@ pub struct Machine {
     /// The address of its one network runtime. It never changes.
     pub socket: SocketAddr,
     /// `false` once another machine registered at the same address: this
-    /// one lost its disk. It keeps its bookings and gets no new one.
+    /// one lost its disk. It keeps its bookings and gets no new one. The other
+    /// one takes its seats ([`Cell::missing`]).
     pub in_service: bool,
 }
 
@@ -59,6 +65,30 @@ pub enum Creation<I> {
     Done(Created<I>),
     /// Write this command, then answer its outcome.
     Write(Command),
+}
+
+/// The seats that a journal misses at one address: a lost machine had them, and
+/// the machine that replaced it does not have them yet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Missing {
+    /// The tenant of the journal.
+    pub tenant: TenantId,
+    /// The journal.
+    pub journal: JournalId,
+    /// The machine in service at the address: it must take the seats.
+    pub on: MachineId,
+    /// Whether the seat of a node is missing.
+    pub node: bool,
+    /// Whether the seat of a matchmaker is missing.
+    pub matchmaker: bool,
+    /// Whether the seat of a controller is missing.
+    pub controller: bool,
+}
+
+impl Missing {
+    fn any(&self) -> bool {
+        self.node || self.matchmaker || self.controller
+    }
 }
 
 /// The state of a cell.
@@ -135,6 +165,34 @@ impl Cell {
         [&self.control, &self.election].into_iter().chain(journals)
     }
 
+    /// The machine in service at `socket`.
+    fn serving(&self, socket: SocketAddr) -> Option<MachineId> {
+        let mut machines = self.machines.iter();
+        let there = machines.find(|(_, one)| one.in_service && one.socket == socket);
+        there.map(|(id, _)| *id)
+    }
+
+    /// What the call `register` of `machine` at `socket` asks the controller
+    /// to write, or `None` when the machine is in service already.
+    ///
+    /// # Errors
+    ///
+    /// - [`Refusal::Moved`]: the machine registered at another address.
+    /// - [`Refusal::Replaced`]: another machine took its address.
+    pub fn join(&self, machine: MachineId, socket: SocketAddr) -> Result<Option<Command>, Refusal> {
+        if let Some(known) = self.machines.get(&machine) {
+            if known.socket != socket {
+                return Err(Refusal::Moved);
+            }
+            return self.in_service(machine).map(|()| None);
+        }
+        Ok(Some(Command::Register {
+            machine,
+            socket,
+            replaces: self.serving(socket),
+        }))
+    }
+
     /// What `create_tenant(name)` under `request` asks the controller to do.
     /// `drawn` is a random id for a new tenant.
     ///
@@ -192,13 +250,95 @@ impl Cell {
             journal: drawn,
             writers: WriterMode::Single,
         };
-        let booking = placement::place(wanted, machines, self.bookings(), self.next_id)
+        let now = self.now();
+        let booking = placement::place(wanted, machines, self.bookings(), &now, self.next_id)
             .ok_or(Refusal::TooFewMachines)?;
         Ok(Creation::Write(Command::Create {
             name: name.clone(),
             request,
             booking,
         }))
+    }
+
+    /// The machine in service at the address of each lost one.
+    fn now(&self) -> Now {
+        let in_service = self.machines.iter().filter(|(_, one)| one.in_service);
+        let at: BTreeMap<SocketAddr, MachineId> =
+            in_service.map(|(id, one)| (one.socket, *id)).collect();
+        let lost = self.machines.iter().filter(|(_, one)| !one.in_service);
+        let lost = lost.filter_map(|(id, one)| Some((*id, *at.get(&one.socket)?)));
+        lost.collect()
+    }
+
+    /// The seats of `booking` that `on`, a machine in service, must take: for
+    /// each kind of task, another machine at its address has a seat, and `on`
+    /// has none. One machine at a time is in service at an address, so the
+    /// other one is lost.
+    fn missed(&self, booking: &Booking, on: MachineId) -> Missing {
+        let socket = |id: MachineId| self.machines.get(&id).map(|one| one.socket);
+        let lost = |id: MachineId| socket(id) == socket(on);
+        let misses = |seats: &mut dyn Iterator<Item = MachineId>| {
+            let mut any = false;
+            for seat in seats {
+                if seat == on {
+                    return false;
+                }
+                any |= lost(seat);
+            }
+            any
+        };
+        Missing {
+            tenant: booking.tenant,
+            journal: booking.journal,
+            on,
+            node: misses(&mut booking.nodes.all().map(|(_, seat)| seat)),
+            matchmaker: misses(&mut booking.matchmakers.all().map(|(_, seat)| seat)),
+            controller: misses(&mut booking.controllers.values().copied()),
+        }
+    }
+
+    /// Every seat that a journal misses, the ones of the control journal
+    /// first, then the ones of the journal of the election.
+    ///
+    /// A machine is lost for good when another one registered at its address.
+    /// The new machine takes its seats, so a journal stays on the addresses of
+    /// its birth. A machine that is only silent keeps its seats: nobody
+    /// registered at its address.
+    #[must_use]
+    pub fn missing(&self) -> Vec<Missing> {
+        let now = self.now();
+        let of = |booking| -> Vec<Missing> {
+            let seats = Booking::tasks(booking);
+            let on: BTreeSet<MachineId> =
+                seats.filter_map(|(_, seat)| now.replaces(seat)).collect();
+            let missed = on.into_iter().map(|on| self.missed(booking, on));
+            missed.filter(Missing::any).collect()
+        };
+        self.bookings().flat_map(of).collect()
+    }
+
+    /// The record that gives the seats of `missing`, one of
+    /// [`Cell::missing`], with new ids. The controller writes one, then looks
+    /// again: the next one needs the ids after these.
+    ///
+    /// # Panics
+    ///
+    /// When the cell used every `u64` as an id: that never happens.
+    #[must_use]
+    pub fn seat(&self, missing: &Missing) -> Command {
+        let mut ids = self.next_id..;
+        let mut id = |wanted: bool| {
+            let id = || ids.next().expect("a cell never uses every u64");
+            wanted.then(id)
+        };
+        Command::Seat {
+            tenant: missing.tenant,
+            journal: missing.journal,
+            on: missing.on,
+            node: id(missing.node).map(NodeId),
+            matchmaker: id(missing.matchmaker).map(MatchmakerId),
+            controller: id(missing.controller).map(NodeId),
+        }
     }
 
     /// What a client needs to reach the journal `name` of `tenant`.
@@ -240,17 +380,21 @@ impl Cell {
         }
     }
 
-    fn register(&mut self, machine: MachineId, socket: SocketAddr) -> Result<Done, Refusal> {
-        if let Some(known) = self.machines.get(&machine) {
-            if known.socket != socket {
-                return Err(Refusal::Moved);
-            }
-            return self.in_service(machine).map(|()| Done::Registered);
+    fn register(
+        &mut self,
+        machine: MachineId,
+        socket: SocketAddr,
+        replaces: Option<MachineId>,
+    ) -> Result<Done, Refusal> {
+        if self.join(machine, socket)?.is_none() {
+            return Ok(Done::Registered);
         }
-        for other in self.machines.values_mut() {
-            if other.socket == socket {
-                other.in_service = false;
-            }
+        let there = self.serving(socket);
+        if there != replaces {
+            return Err(Refusal::Stale);
+        }
+        if let Some(old) = there.and_then(|old| self.machines.get_mut(&old)) {
+            old.in_service = false;
         }
         let new = Machine {
             socket,
@@ -315,7 +459,7 @@ impl Cell {
         }
         self.new_journal_id(journal)?;
         booking
-            .check(|machine| self.in_service(machine).is_ok())
+            .check_birth(|machine| self.in_service(machine).is_ok())
             .map_err(Refusal::BadBooking)?;
         self.next_id = booking
             .ids_from(self.next_id)
@@ -332,6 +476,63 @@ impl Cell {
         Ok(Done::Created(Created { id: journal, at }))
     }
 
+    /// Gives seats in `journal` of `tenant` to the machine `on`. A machine that
+    /// misses none of a kind takes none of that kind.
+    fn take_seats(
+        &mut self,
+        (tenant, journal): (TenantId, JournalId),
+        on: MachineId,
+        node: Option<NodeId>,
+        matchmaker: Option<MatchmakerId>,
+        controller: Option<NodeId>,
+    ) -> Result<Done, Refusal> {
+        let is_it = |one: &Booking| (one.tenant, one.journal) == (tenant, journal);
+        let booking = self.bookings().find(|one| is_it(one));
+        let booking = booking.ok_or(Refusal::UnknownJournal)?;
+        self.in_service(on)?;
+        let missed = self.missed(booking, on);
+        let kinds = [
+            (node.map(|id| id.0), missed.node),
+            (matchmaker.map(|id| id.0), missed.matchmaker),
+            (controller.map(|id| id.0), missed.controller),
+        ];
+        let mut taken = kinds.iter().filter(|(id, _)| id.is_some()).peekable();
+        if taken.peek().is_none() || taken.any(|(_, missed)| !missed) {
+            return Err(Refusal::Seated);
+        }
+        let ids = kinds.iter().filter_map(|(id, _)| *id);
+        self.next_id = free_after(ids, self.next_id).map_err(Refusal::BadBooking)?;
+        let journals = self.tenants.values_mut();
+        let journals = journals.flat_map(|tenant| tenant.journals.values_mut());
+        let own = [&mut self.control, &mut self.election].into_iter();
+        let mut bookings = own.chain(journals.map(|entry| &mut entry.booking));
+        let booking = bookings.find(|one| is_it(one));
+        let booking = booking.ok_or(Refusal::UnknownJournal)?;
+        booking.nodes.spares.extend(node.map(|id| (id, on)));
+        let matchmaker = matchmaker.map(|id| (id, on));
+        booking.matchmakers.spares.extend(matchmaker);
+        booking.controllers.extend(controller.map(|id| (id, on)));
+        Ok(Done::Seated)
+    }
+
+    /// Whether the addresses of `booking` are the ones of a birth: three for
+    /// the first members, five at most with the spares, three for the
+    /// controllers. A seat that comes later adds no address.
+    fn on_its_addresses(&self, booking: &Booking) -> bool {
+        let count = |seats: &mut dyn Iterator<Item = MachineId>| {
+            let sockets: BTreeSet<SocketAddr> = seats
+                .filter_map(|on| Some(self.machines.get(&on)?.socket))
+                .collect();
+            sockets.len()
+        };
+        let most = MEMBERS + SPARES;
+        count(&mut booking.nodes.members.values().copied()) == MEMBERS
+            && count(&mut booking.matchmakers.members.values().copied()) == MEMBERS
+            && count(&mut booking.nodes.all().map(|(_, on)| on)) <= most
+            && count(&mut booking.matchmakers.all().map(|(_, on)| on)) <= most
+            && count(&mut booking.controllers.values().copied()) == CONTROLLERS
+    }
+
     /// Whether a state read from bytes keeps the rules of the fold.
     fn check(&self) -> Result<(), Fault> {
         // A machine leaves the service only for its replacement, so a cell
@@ -343,6 +544,10 @@ impl Cell {
         }
         if sockets.len() < in_service.count() {
             return Err(Fault::SharedMachine);
+        }
+        let mut machines = self.machines.iter();
+        if let Some((lost, _)) = machines.find(|(_, one)| !sockets.contains(&one.socket)) {
+            return Err(Fault::NotInService(*lost));
         }
         let writers = (self.control.writers, self.election.writers);
         if writers != (WriterMode::Single, WriterMode::Multi) {
@@ -369,6 +574,9 @@ impl Cell {
         let mut tasks = BTreeSet::new();
         for booking in self.bookings() {
             booking.check(|machine| self.machines.contains_key(&machine))?;
+            if !self.on_its_addresses(booking) {
+                return Err(Fault::WrongCount);
+            }
             let new = journals.insert(booking.journal) && booking.ids().all(|id| tasks.insert(id));
             if !new || booking.ids_from(FIRST_ID)? > self.next_id {
                 return Err(Fault::UsedId);
@@ -406,7 +614,11 @@ impl StateMachine for Cell {
 
     fn apply(&mut self, at: Seq, command: Command) -> Self::Outcome {
         let done = match command {
-            Command::Register { machine, socket } => self.register(machine, socket),
+            Command::Register {
+                machine,
+                socket,
+                replaces,
+            } => self.register(machine, socket, replaces),
             Command::CreateTenant {
                 name,
                 request,
@@ -417,6 +629,14 @@ impl StateMachine for Cell {
                 request,
                 booking,
             } => self.book(at, name, request, booking),
+            Command::Seat {
+                tenant,
+                journal,
+                on,
+                node,
+                matchmaker,
+                controller,
+            } => self.take_seats((tenant, journal), on, node, matchmaker, controller),
         }?;
         self.last = Some(at);
         Ok(done)

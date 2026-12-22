@@ -23,6 +23,7 @@ use paros_journal_moonpool::storage::{self, EntryList, JournalConfig, StoreKind,
 use paros_journal_moonpool::{MatchmakerStore, NodeStore};
 
 use crate::machine::{MachineError, Settings};
+use crate::watch::Found;
 
 /// The open manifest of a machine, and where its stores are.
 pub(crate) struct Disk<S: LocalStorageProvider> {
@@ -35,18 +36,20 @@ pub(crate) struct Disk<S: LocalStorageProvider> {
 
 impl<S: LocalStorageProvider> Disk<S> {
     /// Opens the disk of the machine of `settings`, or makes it the disk of
-    /// a new machine when it holds no manifest.
+    /// a new machine when it holds no manifest. It tells `opened` which one,
+    /// before it deletes a store.
     pub(crate) async fn open(
         storage: S,
         settings: &Settings,
         random: &impl RandomProvider,
+        opened: impl FnOnce(MachineId, Found),
     ) -> Result<Self, MachineError> {
         let dir = settings.dir.clone();
         let store = settings.store.clone();
         let at = manifest_dir(&dir);
-        let kept = match EntryList::open(storage.clone(), &at, store.clone()).await {
-            Ok(kept) => kept,
-            Err(error) if storage::is_damage(&error) => None,
+        let (kept, damaged) = match EntryList::open(storage.clone(), &at, store.clone()).await {
+            Ok(kept) => (kept, false),
+            Err(error) if storage::is_damage(&error) => (None, true),
             Err(error) => return Err(error.into()),
         };
         let (list, manifest) = if let Some(list) = kept {
@@ -59,12 +62,22 @@ impl<S: LocalStorageProvider> Disk<S> {
             let manifest = manifest.ok_or_else(|| {
                 MachineError::Broken("the manifest is of another version".to_owned())
             })?;
+            opened(manifest.machine(), Found::Manifest);
             (list, manifest)
         } else {
             paros_client::forming::lost(settings.socket);
-            forget(&storage, &dir).await?;
+            let machine = MachineId(random.random());
+            let left = stores(&storage, &dir).await?;
+            let mut stores = 0;
+            for store in &left {
+                stores += usize::from(!storage.list_dir(store).await?.is_empty());
+            }
+            opened(machine, Found::New { damaged, stores });
+            for store in left {
+                storage::clear(&storage, &store).await?;
+            }
             let new = Entry::New {
-                machine: MachineId(random.random()),
+                machine,
                 socket: settings.socket,
             };
             let made = EntryList::format(storage.clone(), &at, store.clone(), new.to_bytes());
@@ -151,13 +164,12 @@ pub(crate) fn store_dir(dir: &str, task: Task) -> String {
     format!("{}/{}", tasks_dir(dir), task.name())
 }
 
-/// Deletes every store of the machine.
-async fn forget<S: LocalStorageProvider>(storage: &S, dir: &str) -> io::Result<()> {
+/// The directory of each store on the disk.
+async fn stores<S: LocalStorageProvider>(storage: &S, dir: &str) -> io::Result<Vec<String>> {
     let tasks = tasks_dir(dir);
-    if storage.exists(&tasks).await? {
-        for task in storage.list_dir(&tasks).await? {
-            storage::clear(storage, &format!("{tasks}/{task}")).await?;
-        }
+    if !storage.exists(&tasks).await? {
+        return Ok(Vec::new());
     }
-    Ok(())
+    let names = storage.list_dir(&tasks).await?;
+    Ok(names.iter().map(|name| format!("{tasks}/{name}")).collect())
 }

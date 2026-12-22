@@ -17,6 +17,10 @@ use crate::matchmaking::Matchmaking;
 use crate::membership::AcceptorConfig;
 use crate::proposer::{Campaign, Fence, PromiseFold, RecoveryStep};
 
+/// The slot a keep-alive asks from at a node whose votes the campaign does
+/// not need: no vote lies there, so the answer is an empty page.
+const PAST_EVERY_VOTE: Slot = Slot(u64::MAX);
+
 impl ColocatedNode {
     // ---- election / leadership --------------------------------------------
 
@@ -484,7 +488,18 @@ impl ColocatedNode {
     /// ballot fell below this node's own promise (it can no longer win, and
     /// a keep-alive would only delay the next campaign).
     ///
-    /// The keep-alive asks from [`Election::keep_alive_from`], one past
+    /// The nodes of the pool outside the configurations get it too: on a
+    /// matchmaker deployment a spare or a removed member may campaign, and
+    /// its higher ballot ends this campaign. The next candidate then reads
+    /// the whole suffix again, so two such nodes can keep the cell without a
+    /// leader for as long as one read takes longer than their election
+    /// clocks. Their `Promise` counts toward no quorum, and
+    /// `ColocatedNode::nack_counts` says when their `Nack` ends the campaign.
+    /// The tally never read their suffix, and a removed member can hold a
+    /// long one, so they are asked from `PAST_EVERY_VOTE`: their answer is an
+    /// empty page too, and no acceptor floor refuses it.
+    ///
+    /// A member is asked from [`Election::keep_alive_from`], one past
     /// everything the tally merged, never from the campaign's first slot: an
     /// acceptor answers a `Prepare` with its suffix from the asked slot, and
     /// an answered acceptor has nothing there, so the keep-alive costs an
@@ -513,27 +528,17 @@ impl ColocatedNode {
             from_slot >= election.first_slot(),
             "a keep-alive asks from the campaign's first slot or past it"
         );
-        // Only a member of the campaign's configuration or of a prior one
-        // is asked: Phase 1 reaches nothing else. A promise can come from a
-        // pool node outside them, and the tally ignores it, so the
-        // keep-alive does too (witness: sweep recipe 10352207508829728857
-        // 579175:6364853693681497294 on 5042e11, a keep-alive reached a
-        // pool node outside the campaign's one configuration).
-        let audience = |peer: &NodeId| {
-            election.config().contains(*peer) || election.prior().iter().any(|c| c.contains(*peer))
-        };
-        let answered: Vec<NodeId> = election
-            .promised()
+        // The members that answered, and each node of the pool that is no
+        // member. Such a node (a spare, a removed member) campaigns too, and
+        // it hears nothing of this campaign otherwise.
+        let (members, others): (Vec<NodeId>, Vec<NodeId>) = self
+            .pool
             .iter()
             .copied()
             .filter(|peer| *peer != me)
-            .filter(|peer| audience(peer))
-            .collect();
-        assert!(
-            answered.iter().all(audience),
-            "a keep-alive asks only the campaign's configurations"
-        );
-        if answered.is_empty() {
+            .filter(|peer| election.promised().contains(peer) || !election.is_member(*peer))
+            .partition(|peer| election.is_member(*peer));
+        if members.is_empty() && others.is_empty() {
             return;
         }
         // The campaign is this node's own, at the ballot it minted.
@@ -549,9 +554,15 @@ impl ColocatedNode {
             reachable,
             "phase1: a paging candidate re-sends its Prepare to the peers that answered"
         );
+        probe!(
+            sometimes,
+            !others.is_empty(),
+            "phase1: a paging candidate keeps a node outside its configurations quiet"
+        );
         let writes = self.pending_writes.len();
         let config = self.phase1_wire_config();
-        self.send_prepare(answered, ballot, from_slot, config);
+        self.send_prepare(members, ballot, from_slot, config.clone());
+        self.send_prepare(others, ballot, PAST_EVERY_VOTE, config);
         // Negative space: a keep-alive is a pure re-send. It moves no
         // durable state and leaves the campaign where it was.
         assert!(
@@ -1210,6 +1221,31 @@ impl ColocatedNode {
         }
     }
 
+    /// Whether a `Nack` of `from` at `ballot` can end the work in flight.
+    ///
+    /// The keep-alive of a paging campaign also reaches nodes that the
+    /// campaign does not need ([`ColocatedNode::keep_paging_promisers`]), and
+    /// such a node may refuse it. A node that got the first `Prepare` can also
+    /// be in no configuration later: an owner of an abandoned ballot, or a
+    /// member of a configuration that a testimony dropped. Its `Nack` may come
+    /// after the win, at a slot where the new leader has a round open. An `Accept` goes only to the
+    /// members of the leader's configuration, and the `Prepare` of a fence or
+    /// of a repair probe only to its prior configurations, so a refusal of any
+    /// other node says nothing about a quorum that the work needs.
+    fn nack_counts(&self, from: NodeId, ballot: Ballot) -> bool {
+        match self.proposer.election() {
+            Some(election) => election.ballot() != ballot || election.needs(from),
+            None => {
+                self.belief.config().contains(from)
+                    || self.proposer.fence().is_some_and(|f| f.asks(from))
+                    || self
+                        .proposer
+                        .probe()
+                        .is_some_and(|p| p.prior().iter().any(|c| c.contains(from)))
+            }
+        }
+    }
+
     /// A rejection of an in-flight ballot. Step down to Follower and let the
     /// randomized election timeout reschedule us. We do **not** immediately
     /// re-prepare: that (with the randomized timeout) is the dueling-proposer
@@ -1223,16 +1259,24 @@ impl ColocatedNode {
         if !self.in_pool(from) {
             return;
         }
+        // Only a node that the work in flight asks can refuse it.
+        let counts = self.nack_counts(from, ballot);
+        probe!(
+            sometimes,
+            !counts && self.proposer.supersedes(ballot, slot),
+            "phase1: a Nack of a node that the work in flight does not ask leaves it open"
+        );
         // The work in flight the Nack answers, restated apart from
         // `supersedes` (#269): a campaign at its ballot, or a round at its
         // slot and ballot.
-        let in_flight = self
-            .proposer
-            .election()
-            .is_some_and(|e| e.ballot() == ballot)
-            || self.proposer.rounds().is_open_at(slot, ballot);
+        let in_flight = counts
+            && (self
+                .proposer
+                .election()
+                .is_some_and(|e| e.ballot() == ballot)
+                || self.proposer.rounds().is_open_at(slot, ballot));
         let role_before = self.role;
-        if self.proposer.supersedes(ballot, slot) {
+        if counts && self.proposer.supersedes(ballot, slot) {
             self.become_follower(None);
             // A superseded leadership or campaign dies whole.
             assert!(

@@ -43,7 +43,7 @@ use paros_protocol::{
     RegisterRequest, Status, WHERE_IS, WhereIs, WhereRequest,
 };
 use paros_replicated_state_machine::StateMachine;
-use parosctl::Cli;
+use parosctl::{Cli, CommandError};
 use parosd::{answer, join};
 
 /// The machines of the cell: the processes `10.0.1.1` to `10.0.1.3`.
@@ -179,10 +179,12 @@ impl CellController for Machine {
                 status: Status::BadRequest.into(),
             };
         };
-        let outcome = self
-            .journals
-            .write(Command::Register { machine, socket })
-            .await;
+        let cell = self.journals.fold(None).await.0;
+        let outcome = match cell.join(machine, socket) {
+            Ok(None) => Ok(Done::Registered),
+            Ok(Some(command)) => self.journals.write(command).await,
+            Err(refusal) => Err(refusal),
+        };
         answer::registered(outcome)
     }
 
@@ -340,7 +342,7 @@ async fn controller(rpc: &RpcHandle<SimProviders>) -> CellControllerRef {
 async fn parosctl(
     client: &Client<SimProviders>,
     line: &str,
-) -> SimulationResult<Result<String, ClientError>> {
+) -> SimulationResult<Result<String, CommandError>> {
     let words = ["parosctl", "--cell", "10.0.1.1:4500"];
     let cli = Cli::try_parse_from(words.into_iter().chain(line.split(' '))).map_err(failed)?;
     let printed = cli.command.run(client).await;
@@ -387,7 +389,10 @@ async fn use_cell(
 
     // The name is taken for every other request.
     let taken = parosctl(client, "create acme/orders").await?;
-    assert!(matches!(taken, Err(ClientError::NameTaken)), "{taken:?}");
+    assert!(
+        matches!(taken, Err(CommandError::Client(ClientError::NameTaken))),
+        "{taken:?}"
+    );
 
     // Another tenant has its own journal with the same name.
     for line in [
@@ -408,10 +413,16 @@ async fn use_cell(
         .map_err(failed)?;
     assert!(shown.contains("- 10.0.1.1:4500, 10.0.1.2:4500, 10.0.1.3:4500\n"));
     let missing = parosctl(client, "show acme/unknown").await?;
-    assert!(matches!(missing, Err(ClientError::NotFound)), "{missing:?}");
+    assert!(
+        matches!(missing, Err(CommandError::Client(ClientError::NotFound))),
+        "{missing:?}"
+    );
 
     let nobody = parosctl(client, "list nobody").await?;
-    assert!(matches!(nobody, Err(ClientError::UnknownTenant)));
+    assert!(matches!(
+        nobody,
+        Err(CommandError::Client(ClientError::UnknownTenant))
+    ));
 
     // A new machine takes the plan from any machine, then registers.
     assert_eq!(join::plan(calls).await.map_err(failed)?, plan());

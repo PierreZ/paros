@@ -6,26 +6,42 @@ moonpool-sim. Test only.
 Two to four members of `paros-replicated-state-machine` keep one ledger
 (accounts, transfers and the history of the transfers) on the journal of
 `journal-sim`: Paxos nodes, matchmakers, controllers and batchers on the
-simulated disk and network, under each fault level of `journal-sim`. The
-journal has one writer. Each member runs in a process of its own and keeps
-nothing on a disk, so a crash loses it and the next boot starts from the
-journal.
+simulated disk and network, under each fault level of `journal-sim`. Each
+member runs in a process of its own and keeps nothing on a disk, so a crash
+loses it and the next boot starts from the journal.
+
+A campaign runs in one of the two writer modes of the journal:
+
+- **One writer.** A member writes only after it took the writer. It sends a
+  write with no answer again at the same position, and the journal takes it
+  once.
+- **Many writers.** Every member writes, and the journal takes each write at
+  its end. The library never sends a write again, because the journal would
+  take it twice. The program proposes the same transfer again as a new write,
+  and the ledger applies it once by its id. A checkpoint that lands behind
+  the record of another member is dropped, and the member writes a later one.
 
 ## A run
 
 1. **Faults on** (30 s). Each member draws its moves: it reads to the end,
-   proposes a transfer, settles a write with no answer, takes the writer from
-   another member, writes a checkpoint, truncates. It also makes calls that
-   must be refused, and lets a foreign program write records that the fold
-   must void. The line between a member and its handle loses answers, and
-   stops a member after a write so that another one can take over. At the
+   proposes a transfer, writes a checkpoint, truncates. With one writer it
+   also settles a write with no answer and takes the writer from another
+   member; with many it proposes a transfer with no answer again. It also
+   makes calls that must be refused, and lets a foreign program write records
+   that the fold must void. The line between a member and its handle loses
+   answers, and stops a member after a write so that another one can act.
+   With many writers it also waits between two writes of a checkpoint, and
+   half of the members can write only a few records of a checkpoint at a
+   time, so commands of the others land inside the run. At the
    levels reboot to cuts, whose faults restart few processes, a member also
    stops by itself, with odds 0.4 for each life after 1 to 40 s, and starts
    again with an empty memory.
 2. **Faults off, moves on** (15 s). The faults of the journal stop. The
    members go on, so every level reaches the moves that need many calls.
-3. **Quiet tail.** The journal settles. Each member in turn takes the writer,
-   applies one transfer, writes a checkpoint and truncates. A new member then
+3. **Quiet tail.** The journal settles. Each member in turn takes the writer
+   (with one writer), applies one transfer, writes a checkpoint and truncates.
+   Some members get no answer to the first write of a step: they learn later
+   that it landed, and go on. A new member then
    starts from the checkpoint at the floor, and every member must reach the
    end that it read.
 
@@ -37,10 +53,10 @@ Each judge is a pure function of one event stream, and uses no paros crate.
 
 | Judge | Rule | Planted break |
 |---|---|---|
-| agreement | every member holds the same state at the same position | a member reads some commands as garbage |
-| once | the final history holds each answered transfer once, at its place and with its outcome, and no refused or unknown one | a write with no answer goes again at the end; a checkpoint forgets the last transfer |
+| agreement | every member holds the same state at the same position | a member reads some commands as garbage; a member loses the commands inside a checkpoint (many writers) |
+| once | the final history holds each answered transfer once, at its place and with its outcome, and no refused or unknown one | a write with no answer goes again at the end; a checkpoint forgets the last transfer; the ledger does not know a transfer by its id (many writers) |
 | fresh | a read to the end, or a won writer, holds every transfer answered before the call | a read says that the journal ends too early |
-| contract | no call ends in a way that its contract excludes | a truncate goes one record into the checkpoint run |
+| contract | no call ends in a way that its contract excludes | a truncate goes one record into the checkpoint run; a member whose truncate is refused forgets a write that waits |
 | converge | after the faults stop, each member does its turn, and every member and a new one reach the end | a member gets no answer to its reads |
 
 The judges of votes and of the client table of `journal-sim` run on the
@@ -53,8 +69,9 @@ A campaign also fails when no seed did one of the moves of `unreached`
 
 ```sh
 cargo build --profile campaigns -p replicated-state-machine-sim
-target/campaigns/campaign run cuts 30
-target/campaigns/campaign replay cuts <seed>
+target/campaigns/campaign run cuts one 30
+target/campaigns/campaign run cuts many 30
+target/campaigns/campaign replay cuts many <seed>
 ```
 
 The runner draws the seeds. No test names one.

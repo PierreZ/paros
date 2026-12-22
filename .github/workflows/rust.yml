@@ -10,8 +10,9 @@ on:
     paths-ignore: ['**.md', 'docs/**', 'website/site/**']
 
 # A new push cancels a pull request's older run, never a run on main
-# (#920 (sweep budget)): each merged commit gets its whole sweep, so a red on
-# main names the merge that brought it.
+# (#920 (sweep budget)): each merged commit gets its whole sweep (the
+# coverage gate only when main did not pass it yet on the same inputs), so a
+# red on main names the merge that brought it.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}-${{ github.ref == 'refs/heads/main' && github.sha || 'pr' }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
@@ -30,29 +31,34 @@ env:
   # request changes only journal crates (`consensus` of `scope`). Keep in step
   # with `JOURNAL` of `scripts/ci-plan.py`.
   JOURNAL: package(journal-sim) | package(parosd-sim) | package(replicated-state-machine-sim) | package(parosctl) | package(parosd) | package(paros-client) | package(paros-control) | package(paros-journal) | package(paros-journal-moonpool) | package(paros-journal-port) | package(paros-protocol) | package(paros-replicated-state-machine)
-  # The campaigns of journal-sim, parosd-sim and replicated-state-machine-sim:
-  # many seeds of the whole journal, of a cell of five machines and of a
-  # replicated state machine, on the simulated disk and network, too slow in
+  # The campaigns of journal-sim, parosd-sim and replicated-state-machine-sim,
+  # and the calls of a client of parosd: many seeds of the whole journal, of a
+  # cell of five machines and of a replicated state machine, on the simulated disk and network, too slow in
   # debug for the `test` job. They run in the `journal-sim` job, in the
   # `campaigns` profile of Cargo.toml: release code with debug assertions and
   # overflow checks on.
-  CAMPAIGNS: (package(journal-sim) & binary(paros_journal)) | (package(parosd-sim) & binary(campaigns)) | (package(replicated-state-machine-sim) & binary(campaigns))
+  CAMPAIGNS: (package(journal-sim) & binary(paros_journal)) | (package(parosd-sim) & binary(campaigns)) | (package(replicated-state-machine-sim) & binary(campaigns)) | (package(parosd) & binary(journal_calls))
 
 jobs:
   # Which jobs a pull request needs (`scripts/ci-plan.py rust`). `rust` is
   # false when every changed path is browser side or a document: website/**,
   # scripts/build-wasm.sh, scripts/specular.sh, Markdown and docs/. Then only
   # the `wasm` job runs (the bundle and the step-through traces). A push
-  # to main always runs everything. `consensus` is false when every changed
+  # to main runs everything, but the coverage gate only once for each state of
+  # its inputs. `consensus` is false when every changed
   # path is a file of a journal crate or Markdown: then the jobs of the
   # consensus core (`coverage-shard`, `coverage`,
   # `wasm`) do not run, and `test` runs only the journal tests. Those jobs
   # build only crates that depend on no journal crate (the layers forbid it).
+  # `coverage` is false too when the coverage gate already passed on the same
+  # inputs.
   scope:
     runs-on: ubuntu-latest
     outputs:
       rust: ${{ steps.scope.outputs.rust }}
       consensus: ${{ steps.scope.outputs.consensus }}
+      coverage: ${{ steps.scope.outputs.rust == 'true' && steps.scope.outputs.consensus == 'true' && steps.passed.outputs.cache-hit != 'true' }}
+      coverage-inputs: ${{ steps.inputs.outputs.inputs }}
       mutants: ${{ steps.mutants.outputs.any }}
       mutants-matrix: ${{ steps.mutants.outputs.matrix }}
     steps:
@@ -70,6 +76,21 @@ jobs:
           else
             scripts/ci-plan.py rust --all
           fi
+      # The coverage gate walks fixed root seeds, so it runs once for each
+      # state of its inputs: every file that the consensus jobs read, this
+      # workflow and the flake included (`scripts/ci-plan.py
+      # coverage-inputs`), in the checked-out merge. Only a green `coverage`
+      # job writes the marker of a hash. GitHub shows a cache of a pull
+      # request to that pull request alone, so a push to main trusts only a
+      # run of main.
+      - id: inputs
+        run: scripts/ci-plan.py coverage-inputs
+      - id: passed
+        uses: actions/cache/restore@v4
+        with:
+          path: coverage-passed
+          key: coverage-passed-${{ steps.inputs.outputs.inputs }}
+          lookup-only: true
       # The shards of the `mutants` job: only on a pull request that changes
       # `crates/lib/paros-consensus/src` (`scripts/mutants-plan.sh`).
       - id: mutants
@@ -96,12 +117,10 @@ jobs:
       # scripts/check.sh: cargo fmt, the module style, the paros-consensus layers, the pure
       # crates' dependencies, the crate layers, the examples of the composing crates, what a
       # user of the published crates meets first, the dead paths and limit numbers of the
-      # docs, cargo clippy and the unit tests of the pure crates. The Stop hook of a cloud
+      # docs, cargo clippy, the rustdoc links and the unit tests of the pure crates. The Stop hook of a cloud
       # session runs the same script (.claude/hooks/on-stop.sh), so both judge alike.
       - name: Run scripts/check.sh
         run: scripts/check.sh
-      - name: Check the rustdoc links of the core, the controller and the journal
-        run: RUSTDOCFLAGS="-D warnings" nix develop --command cargo doc -p paros-consensus -p paros-controller -p paros-journal -p paros-journal-moonpool -p paros-control -p paros-protocol -p paros-client -p parosctl -p parosd --no-deps
       # The examples (`crates/lib/paros-consensus/examples/`) drive the deployments as a
       # driver does (`grow`; `single_decree` drives `Decree`), and assert the property each one
       # shows, so running them is a test of the public API's shape as much as of the protocol. The example of the
@@ -210,14 +229,16 @@ jobs:
           fi
           nix develop --command cargo nextest run --profile ci -E "$filter"
 
-  # The campaigns of journal-sim, parosd-sim and replicated-state-machine-sim
-  # (`CAMPAIGNS`), in the `campaigns` profile (release with debug assertions and overflow checks): each runs dozens
-  # of seeds of the whole journal, and in debug they took most of the 30
+  # The campaigns of journal-sim, parosd-sim and replicated-state-machine-sim,
+  # and the calls of a client of parosd (`CAMPAIGNS`), in the `campaigns`
+  # profile (release with debug assertions and overflow checks): each runs
+  # dozens of seeds of the whole journal, and in debug they took most of the 30
   # minutes of the `test` job. Its inputs are those of `test` (every crate
   # the journal builds on, the consensus core included), so it runs when
   # `test` runs. A campaign runs its seeds on every core, and the campaigns
-  # split over three shards (`--partition count`): their sum fills four
-  # cores for more than 30 minutes. A runner so holds up to cores x cores
+  # split over four shards (`--partition count`): their sum fills four cores
+  # for 40 to 60 minutes, and one shard can take twice as long as
+  # another. A runner so holds up to cores x cores
   # simulations at once (about 260 MB for one campaign).
   journal-sim:
     needs: scope
@@ -227,8 +248,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3]
-    name: journal-sim (${{ matrix.shard }}/3)
+        shard: [1, 2, 3, 4]
+    name: journal-sim (${{ matrix.shard }}/4)
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/nix
@@ -237,7 +258,7 @@ jobs:
           key: journal-sim
           cache-on-failure: true
       - name: Run the campaigns
-        run: nix develop --command cargo nextest run --profile ci --cargo-profile campaigns -p journal-sim -p parosd-sim -p replicated-state-machine-sim -E "$CAMPAIGNS" --partition count:${{ matrix.shard }}/3
+        run: nix develop --command cargo nextest run --profile ci --cargo-profile campaigns -p journal-sim -p parosd -p parosd-sim -p replicated-state-machine-sim -E "$CAMPAIGNS" --partition count:${{ matrix.shard }}/4
 
   # Mutation testing of the pull request's diff (Pierre, 2026-12-10: the only
   # mutation testing; no nightly, no full run). cargo-mutants mutates the
@@ -294,7 +315,8 @@ jobs:
   # apart from the plain one. Every core probe must be reached: the gate has
   # no list of excused probes. Each walk runs in its own process, one per CPU,
   # at the gate's own budget (`tests/coverage.rs`). The `test` job leaves the
-  # gate out.
+  # gate out. The two jobs do not run when the gate already passed on the same
+  # inputs (`coverage` of the `scope` job names them).
   #
   # Each job has 30 minutes (Pierre, 2026-11-20), so the walks are split over
   # two shards (a shard took 6 to 7 minutes when there were four). A shard
@@ -304,7 +326,7 @@ jobs:
   # missing.
   coverage-shard:
     needs: scope
-    if: ${{ needs.scope.outputs.rust == 'true' && needs.scope.outputs.consensus == 'true' }}
+    if: ${{ needs.scope.outputs.coverage == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
@@ -336,7 +358,7 @@ jobs:
 
   coverage:
     needs: [scope, coverage-shard]
-    if: ${{ needs.scope.outputs.rust == 'true' && needs.scope.outputs.consensus == 'true' }}
+    if: ${{ needs.scope.outputs.coverage == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -354,6 +376,12 @@ jobs:
         run: >-
           nix develop --command cargo nextest run --profile ci --release
           -p consensus-sim --test coverage --no-capture
+      - name: Mark the inputs of the gate as passed
+        run: echo "${{ needs.scope.outputs.coverage-inputs }}" > coverage-passed
+      - uses: actions/cache/save@v4
+        with:
+          path: coverage-passed
+          key: coverage-passed-${{ needs.scope.outputs.coverage-inputs }}
 
   # The site's wasm tool (#540): `paros-wasm`, built for wasm32-unknown-unknown
   # (`paxos`: the step-through engine on paros-consensus). Then the step-through

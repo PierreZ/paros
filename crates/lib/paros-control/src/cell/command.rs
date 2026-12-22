@@ -7,7 +7,9 @@
 use std::fmt;
 use std::net::SocketAddr;
 
+use paros_consensus::NodeId;
 use paros_consensus::journal::{JournalId, Seq};
+use paros_consensus::membership::MatchmakerId;
 
 use super::bytes::{Reader, Writer};
 use super::id::{JournalName, MachineId, RequestId, TenantId, TenantName};
@@ -16,12 +18,18 @@ use super::placement::{Booking, Fault};
 /// A command of the cell.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Command {
-    /// A machine joins the cell at `socket`. Safe to repeat.
+    /// A machine joins the cell at `socket`. Safe to repeat. The controller
+    /// builds it with [`Cell::join`](super::Cell::join).
     Register {
         /// The id of the machine.
         machine: MachineId,
         /// The address of its one network runtime.
         socket: SocketAddr,
+        /// The machine in service at `socket` when the controller wrote the
+        /// record. The new machine takes its place. The fold refuses the
+        /// record when another one is there, so a late record never puts a
+        /// newer machine out of service.
+        replaces: Option<MachineId>,
     },
     /// The tenant `name` is born with the id that the controller drew. Safe
     /// to repeat under the same `request`.
@@ -47,6 +55,26 @@ pub enum Command {
         /// The tenant, the ids of the journal and the machines that carry it.
         booking: Booking,
     },
+    /// The machine `on` takes the seats of the lost machine that it replaced,
+    /// in one journal. The controller builds it with
+    /// [`Cell::seat`](super::Cell::seat).
+    ///
+    /// The new node and the new matchmaker are spares: the controllers of the
+    /// journal move it onto them.
+    Seat {
+        /// The tenant of the journal.
+        tenant: TenantId,
+        /// The journal.
+        journal: JournalId,
+        /// The machine that takes the seats.
+        on: MachineId,
+        /// The id of its node, if it takes the seat of a node.
+        node: Option<NodeId>,
+        /// The id of its matchmaker, if it takes the seat of one.
+        matchmaker: Option<MatchmakerId>,
+        /// The id of its controller, if it takes the seat of one.
+        controller: Option<NodeId>,
+    },
 }
 
 /// Something that a record created.
@@ -68,6 +96,8 @@ pub enum Done {
     CreatedTenant(Created<TenantId>),
     /// The journal exists. A repeat gets the same answer.
     Created(Created<JournalId>),
+    /// The machine has the seats.
+    Seated,
 }
 
 /// Why a command changed nothing.
@@ -78,6 +108,8 @@ pub enum Refusal {
     NameTaken,
     /// The cell has no such tenant.
     UnknownTenant,
+    /// The tenant has no such journal.
+    UnknownJournal,
     /// The id of the new tenant or journal is not new, or is zero: draw
     /// another one.
     UsedId,
@@ -93,6 +125,12 @@ pub enum Refusal {
     /// Another machine registered at the same address later: the machine
     /// lost its disk, and never comes back.
     Replaced,
+    /// The machine in service at the address is not the one that the record
+    /// replaces: another record landed before. Look at the cell again.
+    Stale,
+    /// The machine misses no such seat: it has one already, or no lost
+    /// machine had one at its address.
+    Seated,
 }
 
 impl fmt::Display for Refusal {
@@ -100,12 +138,15 @@ impl fmt::Display for Refusal {
         match self {
             Self::NameTaken => f.write_str("another request took this name"),
             Self::UnknownTenant => f.write_str("the cell has no such tenant"),
+            Self::UnknownJournal => f.write_str("the tenant has no such journal"),
             Self::UsedId => f.write_str("the id is not new"),
             Self::TooFewMachines => f.write_str("too few machines answer to carry a journal"),
             Self::BadBooking(fault) => write!(f, "the booking does not fit the cell: {fault}"),
             Self::UnknownMachine(machine) => write!(f, "the cell does not know {machine}"),
             Self::Moved => f.write_str("the machine registered at another address before"),
             Self::Replaced => f.write_str("another machine took the address of this one"),
+            Self::Stale => f.write_str("another machine took the address before this record"),
+            Self::Seated => f.write_str("the machine misses no such seat"),
         }
     }
 }
@@ -115,6 +156,7 @@ impl std::error::Error for Refusal {}
 const REGISTER: u8 = 1;
 const CREATE: u8 = 2;
 const CREATE_TENANT: u8 = 3;
+const SEAT: u8 = 4;
 
 impl Command {
     /// The bytes of the command in a record.
@@ -122,10 +164,15 @@ impl Command {
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut out = Writer::new();
         match self {
-            Self::Register { machine, socket } => {
+            Self::Register {
+                machine,
+                socket,
+                replaces,
+            } => {
                 out.u8(REGISTER);
                 out.u64(machine.0);
                 out.socket(*socket);
+                out.optional(replaces.map(|one| one.0));
             }
             Self::CreateTenant {
                 name,
@@ -147,6 +194,22 @@ impl Command {
                 out.u128(request.0);
                 out.booking(booking);
             }
+            Self::Seat {
+                tenant,
+                journal,
+                on,
+                node,
+                matchmaker,
+                controller,
+            } => {
+                out.u8(SEAT);
+                out.u64(tenant.0);
+                out.u64(journal.0);
+                out.u64(on.0);
+                out.optional(node.map(|id| id.0));
+                out.optional(matchmaker.map(|id| id.0));
+                out.optional(controller.map(|id| id.0));
+            }
         }
         out.finish()
     }
@@ -159,6 +222,7 @@ impl Command {
             REGISTER => Self::Register {
                 machine: MachineId(input.u64()?),
                 socket: input.socket()?,
+                replaces: input.optional(MachineId)?,
             },
             CREATE_TENANT => Self::CreateTenant {
                 name: TenantName::new(input.text()?)?,
@@ -169,6 +233,14 @@ impl Command {
                 name: JournalName::new(input.text()?)?,
                 request: RequestId(input.u128()?),
                 booking: input.booking()?,
+            },
+            SEAT => Self::Seat {
+                tenant: TenantId(input.u64()?),
+                journal: JournalId(input.u64()?),
+                on: MachineId(input.u64()?),
+                node: input.optional(NodeId)?,
+                matchmaker: input.optional(MatchmakerId)?,
+                controller: input.optional(NodeId)?,
             },
             _ => return None,
         };

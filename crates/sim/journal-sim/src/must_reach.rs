@@ -160,6 +160,11 @@ pub const MUST_REACH: &[Must] = &[
         "a leader proposes no copy of a request that a slot it proposed at its ballot holds",
     ),
     mark(
+        "paros-journal: a node draws a timeout as it joins or leaves",
+        "a node that a move puts into or takes out of the configuration of its next campaign \
+         draws a new election timeout",
+    ),
+    mark(
         "paros-journal: a node announces itself to the controllers",
         "a node tells each controller that did not ask it for feedback for two controller beats \
          where it is",
