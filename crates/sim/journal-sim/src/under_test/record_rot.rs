@@ -21,12 +21,18 @@ use std::time::Duration;
 use async_trait::async_trait;
 use moonpool_sim::{FaultContext, FaultInjector, RandomProvider, SimulationResult};
 
+use paros_consensus::journal::JournalId;
+
 use super::disks::{Disks, node_dir};
-use super::{JOURNAL, NODE, SPARE};
+use super::{NODE, SPARE};
+use crate::event::JournalRef;
 use crate::topology::Topology;
 
 /// The nemesis ([module docs](self)).
-pub struct RecordRot;
+pub struct RecordRot {
+    /// The journal whose records it aims at.
+    pub journal: JournalRef,
+}
 
 #[async_trait]
 impl FaultInjector for RecordRot {
@@ -46,18 +52,18 @@ impl FaultInjector for RecordRot {
             if ctx.chaos_shutdown().is_cancelled() {
                 return Ok(());
             }
-            strike(ctx)?;
+            strike(ctx, self.journal)?;
         }
         Ok(())
     }
 }
 
 /// One strike ([module docs](self)).
-fn strike(ctx: &FaultContext) -> SimulationResult<()> {
+fn strike(ctx: &FaultContext, journal: JournalRef) -> SimulationResult<()> {
     let Some(topology) = Topology::drawn(ctx.state()) else {
         return Ok(());
     };
-    let shard = paros_journal::shard::nodes(JOURNAL);
+    let shard = paros_journal::shard::nodes(JournalId(journal.0));
     // Each live node with a record on its disk, and its records.
     let mut targets = Vec::new();
     // A spare that a move made a member holds records too.
@@ -70,7 +76,7 @@ fn strike(ctx: &FaultContext) -> SimulationResult<()> {
         if ctx.is_dead(ip) {
             continue;
         }
-        let dir = format!("{}/", node_dir(task.id));
+        let dir = format!("{}/", node_dir(journal, task.id));
         let records: Vec<_> = ctx
             .record_copies(ip)?
             .into_iter()
@@ -111,7 +117,7 @@ fn strike(ctx: &FaultContext) -> SimulationResult<()> {
     // load. The disk is gone from now on, not only once the node reads
     // it, so that no move books the node in between ([`Disks::ruin`]).
     if ruined {
-        Disks::of(ctx.state()).ruin(*task);
+        Disks::of(ctx.state(), journal).ruin(*task);
     }
     // The node loads its store again, and reads the damage.
     let short = ctx.random().random_range(50..1_000u64);
