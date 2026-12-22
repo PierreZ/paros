@@ -80,8 +80,9 @@ fn a_view_is_ready_after_a_whole_round() {
 #[test]
 fn a_view_is_ready_with_three_machines_that_answer() {
     let mut view = View::new(&cell(), SILENT_AFTER);
+    assert!(!view.whole());
     round(&mut view, &ALL, &[1, 2]);
-    assert!(!view.ready());
+    assert!(view.whole() && !view.ready());
     round(&mut view, &ALL, &[1, 2, 3]);
     assert!(view.ready());
     // And no longer when they stop.
@@ -148,6 +149,7 @@ fn the_view_holds_the_machines_in_service() {
     assert_eq!(health(&view, 1), Some(Health::Answers));
     for _ in 0..SILENT_AFTER {
         round(&mut view, &ALL, &ALL);
+        assert!(view.ready(), "four machines answer");
     }
     assert_eq!(health(&view, 50), Some(Health::Unknown));
     assert_eq!(health(&view, 5), None);

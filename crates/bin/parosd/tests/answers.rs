@@ -211,6 +211,7 @@ fn an_outcome_becomes_an_answer() {
     for (refusal, status) in [
         (Refusal::Moved, Status::Moved),
         (Refusal::Replaced, Status::Replaced),
+        (Refusal::Stale, Status::NotReady),
     ] {
         let refused = answer::registered(Err(refusal));
         assert_eq!(refused.status(), status);

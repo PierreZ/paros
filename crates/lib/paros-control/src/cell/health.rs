@@ -160,6 +160,13 @@ impl View {
         }
     }
 
+    /// Whether one round asked every machine of the view. Before that, the view
+    /// shows nothing to a person. It stays true.
+    #[must_use]
+    pub fn whole(&self) -> bool {
+        self.whole
+    }
+
     /// Whether the controller knows enough to place a journal: one round
     /// asked every machine, and at least [`MEMBERS`] machines answer.
     #[must_use]

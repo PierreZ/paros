@@ -153,7 +153,9 @@ exists for them yet.
 - The address of a machine never changes.
 - A machine that joins and loses its disk before its first call lands can
   put its replacement out of service: the controller takes the late call for
-  the one of a new machine. It must ask the address for its id first (#1898). The replacement runs what it has, and gets no new journal.
+  the one of a new machine. It must ask the address for its id first (#1898,
+  the cell controller). The replacement runs what it has, and gets no new
+  journal.
 - One set of write limits holds for the whole cell, from its birth.
 - A tenant is a name space, not a wall: there is no access token, so any
   client reads every tenant. There is no quota either.

@@ -109,6 +109,8 @@ pub enum Step {
     /// creation is on its way.
     Unbook,
     /// Do one thing for the cell: at most one write, checkpoint or truncate.
+    /// When other work comes before that call, ask for the step again just
+    /// before it, and make the call only when the step is still this one.
     Serve,
     /// Give the term up, and be a candidate again. This reign is over.
     Resign,
