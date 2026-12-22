@@ -103,8 +103,8 @@ pub trait System: Send + Sync + 'static {
     }
 
     /// The tasks of the write path that the topology of the seed drew: the
-    /// batchers and the unbatchers, which hold nothing and through which a
-    /// write goes. The judge of the quiet tail asks each of them to run
+    /// batchers, the unbatchers and the proxy leaders, which hold nothing
+    /// and through which a write goes. The judge of the quiet tail asks each of them to run
     /// before it calls the journal settled. A system with no such task
     /// gives none.
     fn write_path(&self, ctx: &SimContext) -> Option<Vec<TaskId>> {

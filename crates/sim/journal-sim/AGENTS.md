@@ -186,14 +186,16 @@ journal plan: <https://claude.ai/artifact/MwHhXTvf22h5sRTFfnHhZS>, tab
   pages of 1 to 8 entries), so a long one walks its continuation. Each
   seed draws zero to two batchers and zero to two unbatchers
   (`MOST_BATCHERS`): with none, the handle sends its requests to the node
-  it believes leads, and the leader replies to it. Four
+  it believes leads, and the leader replies to it. Each seed draws zero,
+  two or three proxy leaders (`PROXY_LEADER_COUNTS`): with none, the
+  leader runs the Phase 2 of each slot itself. Four
   groups of processes (`Tasks::groups`): the nodes and spare nodes
   (`Dynamic`: the journal declares them), the matchmakers and spare
   matchmakers (`Dynamic`: the owner declares the set in force, the set
   before it until a majority of the new set serves, and the matchmaker
   pool, which keeps as many clean copies as the set the owner chose
   last, so a lost member always has a spare), the two or three journal controllers,
-  one on each machine (`Random`), and the batchers and the unbatchers
+  one on each machine (`Random`), and the batchers, the unbatchers and the proxy leaders
   (`Random`: they hold nothing). A matchmaker takes every fault of its
   level: a wipe or a store that refuses on damage loses it for good
   (`Event::MatchmakerLost`), a blank one must refuse its store, and the

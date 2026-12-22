@@ -355,9 +355,10 @@ fn disks_failed(report: &Report) {
     }
 }
 
-/// The seeds of the planted stale accept: about one seed in three takes a
-/// stale accept at the reboot level (31 of 100 seeds when measured, each red
-/// at the send), so 60 seeds miss it about one run in five billion.
+/// The seeds of the planted stale accept: most seeds take a stale accept at
+/// the reboot level, on a journal with or without proxy leaders (93 of 100
+/// seeds when measured, each red at the send), so 60 seeds never miss it in
+/// practice.
 const STALE_SEEDS: usize = 60;
 
 /// The planted break of a stale accept that answers: a node holds back one

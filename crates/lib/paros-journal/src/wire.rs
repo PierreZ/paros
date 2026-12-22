@@ -3,7 +3,9 @@
 //!
 //! The protocol has these calls:
 //!
-//! - one between nodes: [`Packet::Peer`], a consensus [`Message`];
+//! - one between nodes: [`Packet::Peer`], a consensus [`Message`], and
+//!   the same from a proxy leader to a node (Compartmentalized Paxos
+//!   §3.1): [`Packet::FromProxy`];
 //! - three to a matchmaker: match, clean up and reconfigure, the three
 //!   kinds of [`ToMatchmaker`] in [`Packet::ToMatchmaker`], answered by
 //!   [`Packet::FromMatchmaker`]. A node sends the first two; a journal
@@ -18,7 +20,8 @@
 //!   controller, hand the matchmakers over; and the act of a controller
 //!   that tells a node the matchmaker set in force. A network may carry
 //!   them as one call;
-//! - the feedback of a node or a matchmaker to a journal controller:
+//! - the feedback of a node, a matchmaker or a proxy leader to a journal
+//!   controller:
 //!   [`Packet::AskFeedback`], answered by [`Packet::Feedback`];
 //! - the request path of Compartmentalized Paxos (§3.3, §4.1, §4.2), for
 //!   a write, a set leader and a truncate of a handle: the handle sends a
@@ -38,11 +41,11 @@
 
 use std::collections::BTreeMap;
 
-use paros_consensus::contract::feedback::{MatchmakerFeedback, NodeFeedback};
+use paros_consensus::contract::feedback::{MatchmakerFeedback, NodeFeedback, ProxyFeedback};
 use paros_consensus::contract::reply::{Reply, ResultBatch};
 use paros_consensus::journal::{JournalView, Request, Seq};
 use paros_consensus::matchmaker::{FromMatchmaker, ToMatchmaker};
-use paros_consensus::membership::{MatchmakerGeneration, MatchmakerId, MatchmakerSet};
+use paros_consensus::membership::{MatchmakerGeneration, MatchmakerId, MatchmakerSet, ProxyId};
 use paros_consensus::{Ballot, Message, NodeId, Value};
 
 use crate::config::Address;
@@ -101,7 +104,8 @@ pub enum Packet {
         /// The answer.
         answer: ClientAnswer,
     },
-    /// A journal controller asks a node or a matchmaker for its feedback.
+    /// A journal controller asks a node, a matchmaker or a proxy leader for
+    /// its feedback.
     AskFeedback {
         /// Where the feedback goes.
         reply_to: Address,
@@ -160,6 +164,15 @@ pub enum Packet {
     Results(ResultBatch),
     /// The result of one request, to its client.
     Reply(Reply),
+    /// A message from proxy leader `from` to a node (Compartmentalized
+    /// Paxos §3.1): an `Accept` it fans out, or the `Commit` of a round it
+    /// decided. A node steps it as it steps [`Packet::Peer`].
+    FromProxy {
+        /// The sender.
+        from: ProxyId,
+        /// The message of the core.
+        message: Message,
+    },
 }
 
 /// What a task reports to a journal controller: the feedback of its role,
@@ -219,6 +232,9 @@ pub enum Feedback {
         /// Its address.
         at: Address,
     },
+    /// The feedback of a proxy leader: the highest ballot it heard. A
+    /// controller reads it in rule 2 (a proxy that works above the leader).
+    Proxy(ProxyFeedback),
 }
 
 /// The page that one read of a handle asks for: at most `max` records from

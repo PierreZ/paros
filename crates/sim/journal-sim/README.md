@@ -44,7 +44,7 @@ rule.
   journal converges to one stable state. Each move, retirement, handover
   of the matchmakers and heal of a wiped node that started ends; one live
   node leads; each member follows the leader's configuration; each
-  matchmaker of the set in force serves it; each batcher and unbatcher
+  matchmaker of the set in force serves it; each batcher, unbatcher and proxy leader
   runs again; and one more write is acknowledged. The journal must stay
   settled, with one leader, ballot and configuration, for four windows of
   beats as the polls of the quiet tail see it: a journal that keeps
@@ -167,6 +167,7 @@ every node, and only majorities).
 | mark | `paros-journal: a matchmaker announces itself to the controllers` | a matchmaker tells each controller that did not ask it for feedback for two controller beats where it is |
 | mark | `paros-journal: a node gives a batch back` | a node that does not lead gives a batch back to its sender, with a hint |
 | mark | `paros-journal: a node persists the packets that wait at once` | a node steps the packets that wait behind its input, and persists them once (group commit) |
+| mark | `paros-journal: a proxy leader runs the Phase 2 of a slot` | a proxy leader sends the `Accept`s of a slot that a leader delegated, or its `Commit` (§3.1) |
 | mark | `paros-journal: a batcher sends a batch` | a batcher sends a lane to the node it believes leads (§4.1) |
 | mark | `paros-journal: a batcher moves to the hinted leader` | a batcher follows the hint of a node that does not lead |
 | mark | `paros-journal: a batcher asks every node on a client resend` | a batcher sends a copy that a client sent again to every node (D9) |

@@ -151,7 +151,8 @@ quorum chose (controls `code_belief` in `proxy-leader/` and `proxy_belief` in [`
 | The proxy for a slot | `paros-consensus/src/membership/ids.rs`: `ProxyId`, `ProxyId::of` |
 | The walk | `consensus-sim`: the flavor `proxy-leaders`, the oracles `ONE_VALUE` and `COMMIT_BACKED`, the trace check [`specs/tla/node/ProxyLeaderTrace.tla` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/node/ProxyLeaderTrace.tla) |
 | The TLA+ model | [`specs/tla/proxy-leader/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/proxy-leader/) (#1188 (rework 2.9), #1788): a `Commit` only on a Phase-2 quorum of the configuration that the delegation carried |
-| The driver | `paros-roles/src/proxy_leader.rs` at the tag `v0.2.0-alpha.1`: `run_proxy`; a machine runs the proxy of each `Role::ProxyLeader` booking the registry holds for it (PR #775 (machine proxy leaders), #765 (machines serve the booked proxy leaders and replicas)) |
+| The journal | `paros-journal/src/task/proxy_leader.rs`: `run_proxy_leader`; `JournalConfig::with_proxy_leaders` (zero, or two or more: a journal runs no proxy leader alone); a node sends a delegated `Accept` to the address of its proxy, and a proxy leader's packets reach a node as `Packet::FromProxy`; `task/node/counted.rs` gives the core the count at each boot, because the format marker records none (#1868 (deploy the Compartmentalized roles), step 1) |
+| The old driver | `paros-roles/src/proxy_leader.rs` at the tag `v0.2.0-alpha.1`: `run_proxy`; a machine runs the proxy of each `Role::ProxyLeader` booking the registry holds for it (PR #775 (machine proxy leaders), #765 (machines serve the booked proxy leaders and replicas)) |
 
 **Judges today:**
 
@@ -163,6 +164,10 @@ quorum chose (controls `code_belief` in `proxy-leader/` and `proxy_belief` in [`
   forgot rounds below a watermark or a ballot" and "cluster: a proxy crashed with rounds open".
 - `COMMIT_BACKED` and `ONE_PROPOSAL` (`oracle/ledger.rs`). `Mutant::KeepProxyRounds` (a crashed
   proxy kept running with its rounds) passes the oracles and is refused by the trace check.
+- journal-sim draws zero, two or three proxy leaders on each seed, in the stateless group
+  (`Random` faults), and its judges ask each one to run in the quiet tail; the mark
+  "paros-journal: a proxy leader runs the Phase 2 of a slot" must be reached. The example
+  `proxy_leaders` of paros-journal runs one journal with two.
 - Core probes of `proxy_leader.rs` ("proxy: a duplicate delegation of a pending round is
   ignored", "proxy: a re-delegation of a slot it already decided is ignored", "proxy: a delegation below
   its highest ballot is ignored", "proxy: a delegation below the watermark is ignored", "proxy:

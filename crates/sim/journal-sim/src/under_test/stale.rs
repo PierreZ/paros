@@ -166,7 +166,7 @@ where
     /// or never to be taken.
     async fn take_stale(&self, message: &Message) -> io::Result<bool> {
         let Message::Accept {
-            reply_to: Party::Node(proposer),
+            reply_to,
             ballot,
             slot,
             command,
@@ -175,7 +175,16 @@ where
         else {
             return Ok(true);
         };
-        let Some(to) = self.config.address(Role::Node(*proposer)).cloned() else {
+        // The vote goes back to the party that asked for it: the leader,
+        // or the proxy leader that runs the Phase 2 of the slot.
+        let to = match reply_to {
+            Party::Node(proposer) => self.config.address(Role::Node(*proposer)),
+            Party::Proxy(proxy) => usize::try_from(proxy.0)
+                .ok()
+                .and_then(|index| self.config.address(Role::ProxyLeader(index))),
+            Party::Reader(_) => None,
+        };
+        let Some(to) = to.cloned() else {
             return Ok(true);
         };
         let (stale, spent) = {
@@ -236,6 +245,10 @@ where
         loop {
             let packet = self.inner.receive().await?;
             if let Packet::Peer {
+                message: message @ Message::Accept { .. },
+                ..
+            }
+            | Packet::FromProxy {
                 message: message @ Message::Accept { .. },
                 ..
             } = &packet

@@ -381,7 +381,9 @@ fn an_id_is_used_once_in_the_life_of_the_cell() {
             let id = match role {
                 Role::Node(id) | Role::Controller(id) => id.0,
                 Role::Matchmaker(id) => id.0,
-                Role::Batcher(_) | Role::Unbatcher(_) => panic!("not booked"),
+                Role::Batcher(_) | Role::Unbatcher(_) | Role::ProxyLeader(_) => {
+                    panic!("not booked")
+                }
             };
             assert!(seen.insert(id), "a task id is new");
         }

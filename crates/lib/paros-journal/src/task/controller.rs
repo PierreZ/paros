@@ -401,6 +401,16 @@ impl<'a, N: Network> Controller<'a, N> {
                 self.view.observe_lost(node);
             }
             Packet::Feedback {
+                feedback: Feedback::Proxy(feedback),
+                ..
+            } if usize::try_from(feedback.id.0)
+                .is_ok_and(|index| index < self.config.proxy_leaders.len()) =>
+            {
+                // Rule 2 reads it: a proxy leader that works above the
+                // leader keeps the leader.
+                self.view.observe_proxy(feedback);
+            }
+            Packet::Feedback {
                 feedback: Feedback::Matchmaker(feedback),
                 ..
             } if self.addresses.matchmaker(feedback.id).is_some() => {
@@ -438,7 +448,8 @@ impl<'a, N: Network> Controller<'a, N> {
             .addresses
             .nodes()
             .values()
-            .chain(self.addresses.matchmakers().values());
+            .chain(self.addresses.matchmakers().values())
+            .chain(&self.config.proxy_leaders);
         for address in tasks {
             let _ = self.network.send(address, ask.clone()).await;
         }
@@ -618,10 +629,8 @@ impl<'a, N: Network> Controller<'a, N> {
     /// Sends the call that carries `order` to the node that carries it.
     ///
     /// A node rebuilds the configuration of a reconfiguration call as a
-    /// majority of its members, and `since` alone fences the call (the
-    /// node refuses it when the configuration in force moved). So the order
-    /// must ask for a majority with no proxy leader and no replica: the
-    /// journal of this version has none.
+    /// majority of its members with the proxy leaders of the journal
+    /// ([`Self::configure`]), and `since` alone fences the call.
     async fn carry(&mut self, order: Order) {
         let id = self.next_call;
         let (to, call) = match order {
@@ -709,17 +718,22 @@ impl<'a, N: Network> Controller<'a, N> {
     /// left goes again at once, as each order does at every beat.
     ///
     /// A node rebuilds the configuration of a reconfiguration call as a
-    /// majority of its members, and `since` alone fences the call (the
-    /// node refuses it when the configuration in force moved). So the order
-    /// must ask for a majority with no proxy leader and no replica: the
-    /// journal of this version has none.
+    /// majority of its members with the proxy leaders of the journal, and
+    /// `since` alone fences the call (the node refuses it when the
+    /// configuration in force moved). So the order must ask for a majority
+    /// with those proxy leaders and no replica: the journal of this version
+    /// has none.
     async fn configure(&mut self, leader: NodeId, since: Ballot, config: AcceptorConfig) {
         assert_eq!(
             config.quorum_system(),
             QuorumSystem::Majority,
             "the journal asks for majority configurations only"
         );
-        assert!(!config.has_proxies(), "the journal has no proxy leader");
+        assert_eq!(
+            config.proxy_count(),
+            self.config.proxy_leaders.len(),
+            "every configuration of the journal names its proxy leaders"
+        );
         assert!(!config.has_replicas(), "the journal has no replica");
         let target = (since, config.members().to_vec());
         if self.called.contains(&target) {

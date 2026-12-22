@@ -52,7 +52,9 @@ impl Task {
         let id = match self.role {
             Role::Node(id) | Role::Controller(id) => id.0,
             Role::Matchmaker(id) => id.0,
-            Role::Batcher(_) | Role::Unbatcher(_) => panic!("a cell books no batcher"),
+            Role::Batcher(_) | Role::Unbatcher(_) | Role::ProxyLeader(_) => {
+                panic!("a cell books no batcher, unbatcher or proxy leader")
+            }
         };
         let (tenant, journal) = (self.tenant.0, self.journal.0);
         format!("{tenant:016x}-{journal:x}-{}-{id:x}", self.role.name())

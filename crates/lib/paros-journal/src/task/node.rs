@@ -2,6 +2,7 @@
 //! its network and its clock, and what the node does with the matchmaker
 //! set, which a journal controller owns ([`handover`]).
 
+mod counted;
 mod handover;
 mod patience;
 
@@ -9,6 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use moonpool_buggify::{buggify_with_prob, hint};
 use paros_consensus::contract::limits::{READ_BATCH, READ_TTL_TICKS};
+use paros_consensus::contract::message::Audience;
 use paros_consensus::contract::reply::ResultBatch;
 use paros_consensus::contract::write::Bound;
 use paros_consensus::journal::{Command, Op, Request};
@@ -23,6 +25,7 @@ use crate::ports::{Clock, Network, Random, Storage};
 use crate::race::{First, first};
 use crate::shard;
 use crate::task::{TaskError, announce_to, next_beat_after, send_reply};
+use counted::Counted;
 
 use crate::wire::{
     ChangeRefusal, ClientAnswer, ClientCall, Feedback, Members, Packet, PageAsk, RetireWait,
@@ -243,7 +246,13 @@ where
             of,
         });
     }
-    let core = ColocatedNode::new(&image, config.core_limits())
+    // The format marker records no count: the core boots with the counts
+    // of the journal now.
+    let counted = Counted {
+        image: &image,
+        proxy_count: config.proxy_leaders.len(),
+    };
+    let core = ColocatedNode::new(&counted, config.core_limits())
         .with_unbatcher_count(config.unbatchers.len());
     drop(image);
     let spare = !core.is_acceptor();
@@ -386,7 +395,10 @@ where
                 break;
             };
             let packet = packet.map_err(TaskError::Network)?;
-            if matches!(packet, Packet::Peer { .. } | Packet::Propose { .. }) {
+            if matches!(
+                packet,
+                Packet::Peer { .. } | Packet::FromProxy { .. } | Packet::Propose { .. }
+            ) {
                 probe!(
                     reachable,
                     "paros-journal: a node persists the packets that wait at once"
@@ -404,7 +416,7 @@ where
     /// Steps one packet into the node.
     async fn take(&mut self, packet: Packet) -> Result<Flow, TaskError> {
         match packet {
-            Packet::Peer { message, .. } => {
+            Packet::Peer { message, .. } | Packet::FromProxy { message, .. } => {
                 if let Some(config) = message.config() {
                     self.learn_addresses(config);
                 }
@@ -883,7 +895,10 @@ where
         if now.moving {
             return ClientAnswer::ChangeRefused(ChangeRefusal::Moving);
         }
-        let Ok(config) = AcceptorConfig::try_new(members, QuorumSystem::Majority) else {
+        // Every configuration of the journal names its proxy leaders.
+        let Ok(config) = AcceptorConfig::try_new(members, QuorumSystem::Majority)
+            .and_then(|config| config.try_with_counts(self.config.proxy_leaders.len(), 0))
+        else {
             return ClientAnswer::ChangeRefused(ChangeRefusal::UnknownMember);
         };
         // The call names where each member is. A member that this node did
@@ -1262,6 +1277,47 @@ where
         }
     }
 
+    /// Sends `message` of the core to `audience`: a reader at the address
+    /// it last sent from, a proxy leader by its id, and the nodes of `pool`
+    /// that the audience names.
+    async fn send(&self, pool: &[NodeId], audience: &Audience, message: Message) {
+        // An answer to a reader goes to the address it last sent from.
+        if let Some(reader) = audience.reader() {
+            if let Some((address, _)) = self.readers.get(&reader) {
+                let packet = Packet::Peer {
+                    from: self.id,
+                    message,
+                };
+                let _ = self.network.send(address, packet).await;
+            }
+            return;
+        }
+        // A delegated `Accept`, or an acceptor's answer to a proxy
+        // leader, goes to the proxy leader by its id.
+        if let Some(proxy) = audience.proxy() {
+            if let Some(address) = usize::try_from(proxy.0)
+                .ok()
+                .and_then(|index| self.config.proxy_leaders.get(index))
+            {
+                let packet = Packet::Peer {
+                    from: self.id,
+                    message,
+                };
+                let _ = self.network.send(address, packet).await;
+            }
+            return;
+        }
+        for to in audience.resolve(pool, self.id) {
+            if let Some(address) = self.book.get(to) {
+                let packet = Packet::Peer {
+                    from: self.id,
+                    message: message.clone(),
+                };
+                let _ = self.network.send(address, packet).await;
+            }
+        }
+    }
+
     /// Drains the batches of the core until it has nothing more to do: for
     /// each batch, persist, then send, then answer.
     ///
@@ -1310,27 +1366,7 @@ where
             self.declare();
             // 2. Send.
             for (audience, message) in messages {
-                // An answer to a reader goes to the address it last sent
-                // from.
-                if let Some(reader) = audience.reader() {
-                    if let Some((address, _)) = self.readers.get(&reader) {
-                        let packet = Packet::Peer {
-                            from: self.id,
-                            message,
-                        };
-                        let _ = self.network.send(address, packet).await;
-                    }
-                    continue;
-                }
-                for to in audience.resolve(&pool, self.id) {
-                    if let Some(address) = self.book.get(to) {
-                        let packet = Packet::Peer {
-                            from: self.id,
-                            message: message.clone(),
-                        };
-                        let _ = self.network.send(address, packet).await;
-                    }
-                }
+                self.send(&pool, &audience, message).await;
             }
             let me = self.book.get(self.id).cloned();
             for (to, request) in to_matchmakers {
@@ -1698,6 +1734,79 @@ mod tests {
             Poll::Ready(result) => result,
             Poll::Pending => panic!("node 1 ran on a storage that is not its own"),
         }
+    }
+
+    /// A network that delivers one controller's ask for feedback, then
+    /// nothing, and records what the node sends.
+    struct AskOnce {
+        ask: Mutex<Option<Packet>>,
+        sent: Mutex<Vec<Packet>>,
+    }
+
+    impl Network for &AskOnce {
+        fn send(&self, _to: &Address, packet: Packet) -> impl Future<Output = io::Result<()>> {
+            self.sent.lock().expect("one thread").push(packet);
+            std::future::ready(Ok(()))
+        }
+
+        async fn receive(&self) -> io::Result<Packet> {
+            let next = self.ask.lock().expect("one thread").take();
+            match next {
+                Some(packet) => Ok(packet),
+                None => std::future::pending().await,
+            }
+        }
+
+        fn host(&self, address: &Address) -> String {
+            address.0.clone()
+        }
+    }
+
+    /// A store keeps the format marker, which records no count: a node
+    /// boots on it with the proxy leaders of its journal, and reports a
+    /// configuration that names them.
+    #[test]
+    fn a_node_boots_on_its_marker_with_the_proxy_leaders_of_its_journal() {
+        let config = journal(1)
+            .with_controllers([(NodeId(100), Address::from("controller"))])
+            .with_proxy_leaders([Address::from("proxy-0"), Address::from("proxy-1")]);
+        let marker = config.node_config(NodeId(1)).recorded();
+        assert_eq!(marker.proxy_count, 0, "the marker records no count");
+        let network = AskOnce {
+            ask: Mutex::new(Some(Packet::AskFeedback {
+                reply_to: Address::from("controller"),
+                ask: 1,
+            })),
+            sent: Mutex::new(Vec::new()),
+        };
+        let run = run_node(
+            &config,
+            NodeId(1),
+            NodeDisk(Some(MemStorage::new(marker))),
+            &network,
+            Unused,
+            Unused,
+        );
+        let poll = pin!(run)
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()));
+        assert!(poll.is_pending(), "node 1 runs: {poll:?}");
+        let sent = network.sent.lock().expect("one thread");
+        let acceptors = sent
+            .iter()
+            .find_map(|packet| match packet {
+                Packet::Feedback {
+                    feedback: Feedback::Node { node, .. },
+                    ..
+                } => Some(node.acceptors.clone()),
+                _ => None,
+            })
+            .expect("node 1 answers the ask");
+        assert_eq!(
+            acceptors.proxy_count(),
+            2,
+            "the configuration in force names the proxy leaders"
+        );
     }
 
     /// A storage whose I/O passes its time limit: a disk that hangs.

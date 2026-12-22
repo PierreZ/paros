@@ -342,7 +342,8 @@ pub enum Event {
     /// learns that from the `Members` answers.
     FirstMembers(Vec<crate::topology::TaskId>),
     /// The tasks of the write path, as the topology of the seed draws
-    /// them: the batchers and the unbatchers. The workload records it
+    /// them: the batchers, the unbatchers and the proxy leaders. The
+    /// workload records it
     /// once, before its first call. A stream without it has no such task.
     WritePath(Vec<crate::topology::TaskId>),
     /// A task of the write path started to run.
