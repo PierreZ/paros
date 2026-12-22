@@ -76,12 +76,27 @@ impl Cluster {
         };
         let mut targets: Vec<NodeId> = self.pool.clone();
         targets.extend(self.replica_ids());
+        let basis = self.host_basis(host);
         let target = if cx.rng().chance(1, 4) {
-            *cx.rng().pick(&targets).expect("a cluster has nodes")
+            // A lagging-reader walk sends half of these reads to a host
+            // on a newer basis, which refuses a read on the older one and
+            // teaches the reader its basis.
+            let since = basis.as_ref().map(|b| b.since);
+            let newer: Vec<NodeId> =
+                if self.flavor.steer == Steer::LaggingReader && cx.rng().chance(1, 2) {
+                    targets
+                        .iter()
+                        .copied()
+                        .filter(|t| self.host_basis(*t).map(|b| b.since) > since)
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+            let from = if newer.is_empty() { &targets } else { &newer };
+            *cx.rng().pick(from).expect("a cluster has nodes")
         } else {
             host
         };
-        let basis = self.host_basis(host);
         let ctx = self.next_ctx;
         self.next_ctx += 1;
         if self.flavor.mutant == Some(Mutant::LocalRead) {
