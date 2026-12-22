@@ -5,7 +5,7 @@
 //! cell below the position of the request answers the same.
 //!
 //! An answer that says what the cell does not hold (no such journal, no such
-//! tenant, a list) comes from a read that began after the request: any client
+//! tenant, a list of names) comes from a read that began after the request: any client
 //! may have created the journal since the last read.
 
 use std::collections::BTreeMap;
@@ -18,8 +18,9 @@ use paros_control::cell::{
 };
 use paros_protocol::{
     CatalogRef, CatalogRequest, CellControllerRef, CreateReply, CreateRequest, CreateTenantRequest,
-    FormationRef, ListReply, ListRequest, ListTenantsRequest, Listed, OpenReply, OpenRequest,
-    PlanReply, RegisterReply, RegisterRequest, ReportReply, Status, TaskReport, WhereReply,
+    FormationRef, ListReply, ListRequest, ListTenantsRequest, Listed, MachineOf, MachinesReply,
+    OpenReply, OpenRequest, PlanReply, RegisterReply, RegisterRequest, ReportReply, Status,
+    TaskReport, WhereReply,
 };
 
 /// The most names of one page of [`list`] and [`list_tenants`].
@@ -138,6 +139,23 @@ pub fn list_tenants(cell: Option<&Cell>, request: &ListTenantsRequest) -> ListRe
     )
 }
 
+/// The answer to `machines`.
+#[must_use]
+pub fn machines(cell: Option<&Cell>) -> MachinesReply {
+    let Some(cell) = cell else {
+        return MachinesReply::default();
+    };
+    let machines = cell.machines().iter().map(|(id, machine)| MachineOf {
+        machine: id.0,
+        socket: machine.socket.to_string(),
+        in_service: machine.in_service,
+    });
+    MachinesReply {
+        status: Status::Done.into(),
+        machines: machines.collect(),
+    }
+}
+
 /// The answer to `request` from `cell`.
 pub(crate) fn catalog(cell: Option<&Cell>, held: Option<&Plan>, request: CatalogRequest) {
     // A caller that left does not read its answer.
@@ -152,17 +170,18 @@ pub(crate) fn catalog(cell: Option<&Cell>, held: Option<&Plan>, request: Catalog
         CatalogRequest::ListTenants(IncomingRequest { request, reply }) => {
             reply.send(&list_tenants(cell, &request))
         }
+        CatalogRequest::Machines(IncomingRequest { reply, .. }) => reply.send(&machines(cell)),
         // The machine answers it itself, with `report`.
         CatalogRequest::Report(_) => return,
     };
 }
 
 /// Whether `cell`, an old state, is enough to answer `request`: it holds the
-/// journal to open, or the answer does not depend on the state. A journal
+/// journal to open, or the answer can come from an old state. A journal
 /// never goes away, but one that `cell` does not hold may be there now.
 pub(crate) fn is_enough(cell: &Cell, request: &CatalogRequest) -> bool {
     match request {
-        CatalogRequest::Plan(_) | CatalogRequest::Report(_) => true,
+        CatalogRequest::Plan(_) | CatalogRequest::Report(_) | CatalogRequest::Machines(_) => true,
         CatalogRequest::Open(IncomingRequest { request, .. }) => {
             let absent = [Status::NotFound, Status::UnknownTenant, Status::NotReady];
             let status = open(Some(cell), request).status;

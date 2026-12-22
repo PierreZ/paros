@@ -15,7 +15,7 @@ use paros_control::cell::{Booking, Cell, CellIds, Plan, Seats};
 use paros_journal::wire::Members;
 use paros_protocol::Health;
 use parosctl::status::{
-    Controller, ControllerFact, Facts, Healing, JournalFact, JournalLine, JournalState,
+    Asked, Controller, ControllerFact, Facts, Healing, JournalFact, JournalLine, JournalState,
     MachineFact, MachineState, Report, print, print_details, report,
 };
 
@@ -90,7 +90,7 @@ fn well() -> Facts {
         (id(n), fact)
     };
     Facts {
-        asked: (1..=5).map(|n| (socket(n), true)).collect(),
+        asked: (1..=5).map(|n| (socket(n), Asked::Is(id(n)))).collect(),
         machines: Some((1..=5).map(machine).collect()),
         controller: Some(ControllerFact {
             socket: socket(2),
@@ -107,7 +107,7 @@ fn well() -> Facts {
 
 /// Machine `n` died, and the controller knows it.
 fn kill(facts: &mut Facts, n: u8) {
-    facts.asked.insert(socket(n), false);
+    facts.asked.insert(socket(n), Asked::Silent);
     set_health(facts, n, Health::Silent);
 }
 
@@ -245,7 +245,7 @@ fn the_controller_gives_the_state_of_a_machine() {
 #[test]
 fn a_machine_that_did_not_answer_the_tool_never_answers() {
     let mut facts = well();
-    facts.asked.insert(socket(4), false);
+    facts.asked.insert(socket(4), Asked::Silent);
     assert_eq!(machine(&report(&facts), 4), MachineState::Unknown);
     assert_eq!(
         state(&facts, "acme/users"),
@@ -257,7 +257,7 @@ fn a_machine_that_did_not_answer_the_tool_never_answers() {
 fn with_no_controller_the_call_of_the_tool_decides() {
     let mut facts = well();
     facts.controller = None;
-    facts.asked.insert(socket(4), false);
+    facts.asked.insert(socket(4), Asked::Silent);
     facts.asked.remove(&socket(5));
     let now = report(&facts);
     assert_eq!(now.controller, Controller::None);
@@ -265,9 +265,34 @@ fn with_no_controller_the_call_of_the_tool_decides() {
     assert_eq!(machine(&now, 4), MachineState::Silent);
     assert_eq!(machine(&now, 5), MachineState::Unknown);
 
-    // The address answers, and nobody says which machine has it.
+    // A machine answers, and it does not say its id.
+    facts.asked.insert(socket(1), Asked::Answers);
+    assert_eq!(machine(&report(&facts), 1), MachineState::Unknown);
+
+    // The address answers, and nobody says which machine the cell has there.
+    facts.asked.insert(socket(1), Asked::Is(id(1)));
     facts.machines = None;
     assert_eq!(state(&facts, "(cell)/control"), JournalState::Unknown);
+}
+
+#[test]
+fn a_new_machine_at_an_address_is_not_the_old_one() {
+    let mut facts = well();
+    facts.asked.insert(socket(4), Asked::Is(id(6)));
+    for controller in [facts.controller.clone(), None] {
+        facts.controller = controller;
+        let now = report(&facts);
+        assert_eq!(machine(&now, 4), MachineState::New);
+        let healing = JournalState::Healing(Healing::Unknown);
+        assert_eq!(state(&facts, "acme/users"), healing);
+        assert_eq!(value(&facts, "Machines"), "5 (1 unknown)");
+        let new = "10.0.0.4:4500 is unknown (a new machine, not registered)\n";
+        assert!(print(&now).contains(new), "{}", print(&now));
+    }
+    // The controller knows that the old one is gone.
+    facts.controller = well().controller;
+    set_health(&mut facts, 4, Health::Silent);
+    assert_eq!(machine(&report(&facts), 4), MachineState::Silent);
 }
 
 #[test]
@@ -280,6 +305,7 @@ fn a_machine_that_lost_its_disk_counts_in_no_number() {
         in_service: true,
     };
     machines.insert(id(6), replacement);
+    facts.asked.insert(socket(4), Asked::Is(id(6)));
     set_health(&mut facts, 6, Health::Answers);
     facts.controller.as_mut().expect("a controller").socket = socket(4);
     // The address answers: it is the replacement, and the old members are
@@ -517,7 +543,7 @@ fn a_dead_cell_has_no_good_value() {
         members: None,
     };
     let facts = Facts {
-        asked: (1..=2).map(|n| (socket(n), false)).collect(),
+        asked: (1..=2).map(|n| (socket(n), Asked::Silent)).collect(),
         machines: None,
         controller: None,
         control: nothing(),

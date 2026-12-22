@@ -10,7 +10,8 @@
 //!
 //! - **A machine** answers when the controller says so and it did not leave
 //!   a call of the tool with no answer. With no controller, the call of the
-//!   tool alone decides.
+//!   tool alone decides, and the answer must give the id of the machine: one
+//!   that lost its disk comes back at the same address as a new machine.
 //! - **A journal** is judged from its members in force: the nodes and the
 //!   matchmakers, each on its machine.
 //! - **The fault tolerance** is the one of the weakest journal, the two
@@ -33,9 +34,8 @@ use paros_protocol::Health;
 /// What the calls answered.
 #[derive(Clone, Debug)]
 pub struct Facts {
-    /// Each address that the tool asked with `WhereIs`, and whether it
-    /// answered.
-    pub asked: BTreeMap<SocketAddr, bool>,
+    /// Each address that the tool asked, and what answered there.
+    pub asked: BTreeMap<SocketAddr, Asked>,
     /// Every machine of the cell, or `None` when no machine gave them.
     pub machines: Option<BTreeMap<MachineId, MachineFact>>,
     /// The controller, or `None` when no machine answered as one.
@@ -47,6 +47,17 @@ pub struct Facts {
     /// The tenants, each with its journals. `None` is a list that no machine
     /// gave.
     pub tenants: Option<BTreeMap<TenantName, Option<BTreeMap<JournalName, JournalFact>>>>,
+}
+
+/// What answered the tool at an address.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Asked {
+    /// Nothing.
+    Silent,
+    /// A machine that did not say its id.
+    Answers,
+    /// This machine.
+    Is(MachineId),
 }
 
 /// One machine, as the cell holds it.
@@ -85,8 +96,18 @@ pub enum MachineState {
     Silent,
     /// It lost its disk: another machine has its address.
     Lost,
+    /// Another machine answers at its address, and the cell does not hold
+    /// that one yet. So the state of this one is unknown.
+    New,
     /// Nobody could say.
     Unknown,
+}
+
+impl MachineState {
+    /// Whether the machine can be one that answers.
+    fn is_unknown(self) -> bool {
+        matches!(self, Self::New | Self::Unknown)
+    }
 }
 
 /// The state of a journal.
@@ -212,11 +233,13 @@ pub fn report(facts: &Facts) -> Report {
     };
     let controller = match &facts.controller {
         Some(controller) => Controller::At(controller.socket),
-        None if facts.asked.values().any(|answered| *answered) => Controller::None,
+        None if facts.asked.values().any(|asked| *asked != Asked::Silent) => Controller::None,
         None => Controller::Unknown,
     };
     Report {
-        asked: facts.asked.clone(),
+        asked: (facts.asked.iter())
+            .map(|(socket, asked)| (*socket, *asked != Asked::Silent))
+            .collect(),
         machines: facts.machine_lines(known.as_deref()),
         controller,
         tenants: facts.tenants.as_ref().map(BTreeMap::len),
@@ -301,21 +324,16 @@ impl Facts {
         if known.is_some_and(|machine| !machine.in_service) {
             return MachineState::Lost;
         }
-        let asked = self.asked.get(&socket);
-        let Some(controller) = &self.controller else {
-            return match asked {
-                Some(false) => MachineState::Silent,
-                // The answer names no machine. A replacement that the list
-                // of the machines does not hold yet reads as this machine.
-                Some(true) if known.is_some() => MachineState::Answers,
-                _ => MachineState::Unknown,
-            };
-        };
-        match controller.health.get(&id) {
+        let health = (self.controller.as_ref()).map(|controller| controller.health.get(&id));
+        match (health, self.asked.get(&socket)) {
+            (Some(Some(Health::Silent)), _) | (None, Some(Asked::Silent)) => MachineState::Silent,
+            (_, Some(Asked::Is(other))) if *other != id => MachineState::New,
+            (None, Some(Asked::Is(_))) if known.is_some() => MachineState::Answers,
             // The controller sees the death of a machine a little later.
-            Some(Health::Answers) if asked != Some(&false) => MachineState::Answers,
-            Some(Health::Silent) => MachineState::Silent,
-            Some(Health::Answers | Health::Unknown) | None => MachineState::Unknown,
+            (Some(Some(Health::Answers)), asked) if asked != Some(&Asked::Silent) => {
+                MachineState::Answers
+            }
+            _ => MachineState::Unknown,
         }
     }
 
@@ -359,7 +377,7 @@ impl Facts {
         let sockets = description.machines();
         let state = |on: MachineId| self.machine(on, sockets[&on]);
         let answers = |on: MachineId| state(on) == MachineState::Answers;
-        let may_answer = |on: MachineId| answers(on) || state(on) == MachineState::Unknown;
+        let may_answer = |on: MachineId| answers(on) || state(on).is_unknown();
 
         let mut members: Vec<_> = seats.nodes.values().map(|on| sockets[on]).collect();
         members.sort_unstable();
@@ -391,6 +409,9 @@ impl Facts {
         line
     }
 }
+
+/// The text of [`MachineState::New`].
+const NEW: &str = "unknown (a new machine, not registered)";
 
 /// What `parosctl status` prints.
 #[must_use]
@@ -475,7 +496,7 @@ fn machines(report: &Report) -> String {
     if let silent @ 1.. = of(MachineState::Silent) {
         notes.push(count(silent, "does not answer", "do not answer"));
     }
-    if let unknown @ 1.. = of(MachineState::Unknown) {
+    if let unknown @ 1.. = of(MachineState::Unknown) + of(MachineState::New) {
         notes.push(format!("{unknown} unknown"));
     }
     let in_service = machines.len() - of(MachineState::Lost);
@@ -571,6 +592,7 @@ fn last_sentences(report: &Report) -> String {
     let attention: Vec<String> = if let Some(machines) = &report.machines {
         let wrong = machines.iter().filter_map(|line| match line.state {
             MachineState::Silent => Some(silent(&line.socket)),
+            MachineState::New => Some(format!("{} is {NEW}", line.socket)),
             MachineState::Unknown => Some(format!("{} is unknown", line.socket)),
             MachineState::Answers | MachineState::Lost => None,
         });
@@ -594,6 +616,7 @@ fn machine_row(line: &MachineLine) -> Vec<String> {
         MachineState::Answers => "answers",
         MachineState::Silent => "does not answer",
         MachineState::Lost => "lost its disk",
+        MachineState::New => NEW,
         MachineState::Unknown => "unknown",
     };
     let mut row = vec![line.socket.to_string(), state.to_owned()];
