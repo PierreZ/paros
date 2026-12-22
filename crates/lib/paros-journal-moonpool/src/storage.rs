@@ -21,8 +21,9 @@
 //! matchmaker:
 //!
 //! - **A vote proves its promise.** At a boot, the promise of a node is the
-//!   highest of the promise in the metainfo and the ballot of each record
-//!   it holds, a damaged one included. The other scalars of a lost
+//!   highest of the promise in the metainfo, the ballot of each vote it
+//!   reads and the promise in the id of the sealed state, a damaged one
+//!   included. The other scalars of a lost
 //!   metainfo are the ones of the batch before, which a node may boot from:
 //!   a lower chosen index, a lower acceptor's floor (the votes above it are
 //!   still there), a lower registration fence and a retire mark not yet
@@ -31,7 +32,8 @@
 //! - **A sealed state proves its floors.** Its entry survives a crash that
 //!   loses the metainfo of its batch, so at a boot the replica's floor is
 //!   the one in the entry, every slot below it is chosen, and the acceptor's
-//!   floor is at least the one in the entry.
+//!   floor is at least the one in the entry. Its id holds the promise of its
+//!   batch, because the votes below its floor are no longer read.
 //! - The scalars of a matchmaker are an entry, not the metainfo, so they
 //!   stay whole with the registrations of their batch: an `InstallRegistry`
 //!   replaces the records and the scalars at once, or not at all.

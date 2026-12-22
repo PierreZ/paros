@@ -169,6 +169,8 @@ struct Sealed {
     /// What the slots below the replica's floor folded to: empty when its
     /// entry is damaged.
     state: JournalState,
+    /// The promise of the batch that wrote the entry, which its id holds.
+    promise: Ballot,
     damaged: bool,
 }
 
@@ -179,7 +181,9 @@ struct Sealed {
 /// the entries and can lose the metainfo. So the entry carries the two
 /// floors of its batch. The acceptor's floor and the chosen index of `meta`
 /// are raised to what it proves: the acceptor's floor never lies below the
-/// replica's, and every slot below the replica's floor is chosen.
+/// replica's, and every slot below the replica's floor is chosen. Its id
+/// holds the promise of its batch: a vote below the floor that proved the
+/// promise is no longer read ([`NodeImage::raise_promise`]).
 ///
 /// A damaged entry loses the base of the replica and nothing of the
 /// acceptor. The node boots with no floor and no chosen index, keeps its votes
@@ -198,6 +202,7 @@ async fn load_sealed<P: LocalStorageProvider>(
     match read {
         None => Ok(Sealed {
             state: meta.sealed.clone(),
+            promise: Ballot::zero(),
             damaged: false,
         }),
         Some((_, Ok(entry))) => {
@@ -210,15 +215,17 @@ async fn load_sealed<P: LocalStorageProvider>(
             meta.hard.chosen_index = meta.hard.chosen_index.max(below);
             Ok(Sealed {
                 state,
+                promise: id_ballot(&entry.id),
                 damaged: false,
             })
         }
-        Some((_, Err(ReadError::Damaged { .. }))) => {
+        Some((_, Err(ReadError::Damaged { id, .. }))) => {
             meta.learned_first = Slot(0);
             meta.sealed = JournalState::default();
             meta.hard.chosen_index = None;
             Ok(Sealed {
                 state: JournalState::default(),
+                promise: id_ballot(&id),
                 damaged: true,
             })
         }
@@ -251,9 +258,11 @@ impl NodeImage {
     }
 
     /// The promise the image boots with: the promise of the metainfo, raised
-    /// to the ballot of each record (a damaged one too). The metainfo lands
-    /// after the records of its batch, so a crash can keep a vote and lose
-    /// the promise that came with it; a vote at a ballot is a promise of it.
+    /// to the ballot of each vote and to the promise of the sealed state (a
+    /// damaged one too). The metainfo lands after the records of its batch,
+    /// so a crash can keep a vote and lose the promise that came with it; a
+    /// vote at a ballot is a promise of it. The sealed state takes over from
+    /// the votes that its floor drops.
     fn raise_promise(&mut self) {
         let votes = self
             .log
@@ -261,7 +270,7 @@ impl NodeImage {
             .map(|(ballot, _)| *ballot)
             .chain(self.faulty.iter().map(|(_, ballot)| *ballot));
         let promise = &mut self.meta.hard.max_promised_ballot;
-        *promise = votes.fold(*promise, Ord::max);
+        *promise = votes.fold((*promise).max(self.sealed.promise), Ord::max);
     }
 }
 
@@ -415,8 +424,8 @@ pub struct NodeStore<P: LocalStorageProvider> {
     open: Option<(Journal<P>, NodeMeta)>,
     /// The learned slot below which this store cleared the learned log's
     /// keys. A clear may land without the metainfo of its batch, so the
-    /// store clears a range only once a metainfo that raised the replica's
-    /// floor above it is durable: a load reads the learned log from that
+    /// store clears a range only once a metainfo or a sealed state that
+    /// raised the replica's floor above it is durable: a load reads the learned log from that
     /// floor and never sees the keys left below it.
     cleared: Slot,
     /// The beats since the store was created ([`Storage::scrub`]).
@@ -588,7 +597,8 @@ impl<P: LocalStorageProvider> Storage for NodeStore<P> {
         if let Some(sealed) = sealed {
             let payload = postcard::to_allocvec(&(next.first, next.learned_first, sealed))
                 .map_err(|e| refused("the sealed state of a node does not encode", e))?;
-            // No ballot chose it: its Paxos time is the promise of the batch.
+            // No ballot chose it: its Paxos time is the promise of the batch,
+            // which a load reads back from the id.
             let promise = next.hard.max_promised_ballot;
             batch.put(SEALED, promise.round, ballot_id(promise), payload);
         }
