@@ -51,7 +51,10 @@ impl Break {
     ///
     /// When the plan names no machine at the address of `ctx`.
     pub async fn before_start(self, ctx: &SimContext, record: &Record) -> io::Result<()> {
-        if !matches!(self, Self::FormatAgain | Self::OlderManifest) {
+        if !matches!(
+            self,
+            Self::FormatAgain | Self::OlderManifest | Self::LosesManifest
+        ) {
             return Ok(());
         }
         let dir = format!("{DIR}/manifest");

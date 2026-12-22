@@ -145,7 +145,11 @@ impl Workload for Program {
         record.quiet(ctx);
         record.note(ctx, "the faults stopped");
         let (driver, runtime) = Runtime::listen(ctx, 6002).await?;
-        let ended = Box::pin(beside(runtime.quiet_tail(), driver)).await;
+        // A cell that broke a rule is red already: it does not have to settle.
+        let tail = Box::pin(beside(runtime.quiet_tail(), driver));
+        let ended = match future::select(tail, pin!(runtime.broke_a_rule())).await {
+            Either::Left((ended, _)) | Either::Right((ended, _)) => ended,
+        };
         self.tally.add(&record.counts(), record.story());
         // The judges of safety run also when the cell did not settle: a
         // broken rule must not hide behind it.
@@ -484,6 +488,14 @@ impl Runtime {
 
     fn over(&self, end: Duration) -> bool {
         self.ctx.time().now() >= end
+    }
+
+    /// Waits until the record holds a broken rule.
+    async fn broke_a_rule(&self) -> SimulationResult<()> {
+        while self.record.reds().is_empty() {
+            self.ctx.time().sleep(POLL).await.map_err(failed)?;
+        }
+        Ok(())
     }
 
     /// Takes a created journal for the one writer of the run. `None` when

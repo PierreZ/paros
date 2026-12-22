@@ -86,6 +86,10 @@ impl<J: Journal> Line<J> {
         if self.record.is_quiet() {
             return false;
         }
+        if self.planted == Some(Break::StopsOnRefusal) {
+            // The break shows only after a refusal, so each seed brings some.
+            return reigns.is_late(taking) || reigns.delay(taking, true);
+        }
         reigns.is_late(taking)
             || (swarm_op_enabled(LATE)
                 && self.ctx.random().random_bool(ODDS)
@@ -198,8 +202,7 @@ impl<J: Journal> Journal for Line<J> {
             self.record.count("late call of an old controller");
             // Its machine hears no answer.
             let _ = self.take(late).await;
-        }
-        if self.is_late(taking) {
+        } else if self.is_late(taking) {
             self.no_answer().await;
             return Err(CallError::Unknown);
         }
