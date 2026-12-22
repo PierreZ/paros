@@ -1,6 +1,6 @@
 use paros_consensus::journal::Seq;
 
-use super::{Fold, FoldError, Folded};
+use super::{Fold, FoldError, Folded, OPEN_RUNS};
 use crate::machine::StateMachine;
 use crate::record::{Record, crc32c, run};
 
@@ -155,6 +155,43 @@ fn a_run_for_an_older_position_never_takes_the_checkpoint_back() {
     assert_eq!(
         (late.state(), late.checkpoint()),
         (Some(&Sum(12)), Some(Seq(2)))
+    );
+}
+
+#[test]
+fn the_open_runs_have_a_bound_and_every_fold_drops_the_same_one() {
+    // One run more than the bound begins, each one behind one command more.
+    let first = run_of(1, 1);
+    let mut records = vec![add(1), first[0].clone()];
+    let mut runs = Vec::new();
+    for sum in 2_u8.. {
+        records.push(add(1));
+        let run = run_of(records.len() as u64, u64::from(sum));
+        records.push(run[0].clone());
+        runs.push(run);
+        if runs.len() == OPEN_RUNS {
+            break;
+        }
+    }
+    let mut whole = Fold::new(Sum::default());
+    fold_all(&mut whole, &records);
+    assert_eq!(whole.runs.len(), OPEN_RUNS);
+    // The run for 1 is gone: its end does nothing, in an old fold and in one
+    // from the floor at 1. The next run is still whole.
+    records.extend(first[1..].iter().cloned());
+    let ended = records.len();
+    records.extend(runs[0][1..].iter().cloned());
+    fold_all(&mut whole, &records[ended - first.len() + 1..ended]);
+    assert_eq!(whole.checkpoint(), None);
+    fold_all(&mut whole, &records[ended..]);
+    assert_eq!(whole.checkpoint(), Some(Seq(3)));
+    let mut late = Fold::<Sum>::from_floor(Seq(1), Seq(records.len() as u64));
+    fold_all(&mut late, &records[1..ended]);
+    assert_eq!((late.state(), late.checkpoint()), (None, None));
+    fold_all(&mut late, &records[ended..]);
+    assert_eq!(
+        (late.state(), late.checkpoint()),
+        (whole.state(), whole.checkpoint())
     );
 }
 

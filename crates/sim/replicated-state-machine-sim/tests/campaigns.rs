@@ -148,6 +148,11 @@ fn a_command_lost_inside_a_checkpoint_turns_agreement_red() {
 }
 
 #[test]
+fn a_command_lost_before_a_checkpoint_turns_agreement_red() {
+    red_with(Break::LostBeforeRun, Writers::Many, "agreement");
+}
+
+#[test]
 fn a_checkpoint_that_forgets_turns_once_red() {
     red_with(Break::LossyCheckpoint, Writers::One, "once");
 }

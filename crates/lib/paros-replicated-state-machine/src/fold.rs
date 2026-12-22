@@ -12,9 +12,11 @@
 //!    the state of the run. A `Begin` below its `covers_up_to` is void: it
 //!    names records that did not land yet.
 //! 2. Runs that cover up to different positions do not touch each other, so
-//!    several can be open. A second `Begin` for the same position starts
-//!    that run again. A `Chunk` or an `End` of a run that is not open is
-//!    void.
+//!    several can be open, at most [`OPEN_RUNS`]: one more drops the run for
+//!    the lowest position. The `Begin`s of the others all land above that
+//!    position, so every fold that can take the run drops it too. A second
+//!    `Begin` for the same position starts that run again. A `Chunk` or an
+//!    `End` of a run that is not open is void.
 //! 3. The fold takes a run at its `End`, when the `End` gives the right count
 //!    of chunks and the right checksum, and the state restores. Only the
 //!    records of the run decide that, so every fold that sees them all
@@ -66,6 +68,12 @@ pub enum FoldError {
     },
 }
 
+/// The most runs that a fold keeps open. A run whose writer stopped never
+/// ends, and its bytes stay until a run for a higher position is taken. It is
+/// a part of the format: with another number, two folds of one journal can
+/// take different runs.
+pub const OPEN_RUNS: usize = 4;
+
 /// What landed of an open checkpoint run.
 #[derive(Clone, Debug, Default)]
 struct Run {
@@ -111,7 +119,8 @@ impl<S: StateMachine> Fold<S> {
     }
 
     /// The fold of a journal whose first position is `first_seq`: it holds
-    /// no state until it takes a run. `next_seq` is the
+    /// no state until it takes a run, and keeps every command until then.
+    /// `next_seq` is the
     /// end of the journal in a view that has this floor. The run was whole
     /// before the truncate, so it ends below `next_seq`.
     #[must_use]
@@ -191,6 +200,9 @@ impl<S: StateMachine> Fold<S> {
         let folded = match Record::decode(record) {
             Some(Record::Begin { covers_up_to }) if self.can_take(covers_up_to, at) => {
                 self.runs.insert(covers_up_to, Run::default());
+                if self.runs.len() > OPEN_RUNS {
+                    self.runs.pop_first();
+                }
                 Folded::InRun
             }
             Some(Record::Chunk {

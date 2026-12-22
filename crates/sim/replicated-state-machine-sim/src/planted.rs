@@ -2,7 +2,7 @@
 //! breaks one rule. A judge must turn red on each one. With no break, the
 //! wrapper passes every call on.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Mutex, PoisonError};
 
 use moonpool_sim::{RandomProvider, SimContext, SimRandomProvider};
@@ -11,7 +11,7 @@ use paros_consensus::journal::{JournalView, LeaderUuid, Seq};
 use paros_replicated_state_machine::journal::{CallError, Journal, Page, Written};
 use paros_replicated_state_machine::record::Record;
 
-use crate::event::{MemberId, Registry};
+use crate::event::{Event, MemberId, Registry};
 use crate::foreign::NO_STATE;
 
 /// A planted break.
@@ -24,9 +24,13 @@ pub enum Break {
     /// garbage, as a fold that drops such a command. The judge of agreement
     /// turns red.
     LostInRun,
+    /// A new member reads each command between the floor and the checkpoint
+    /// run for it as garbage, as a fold that starts at the run. The judge of
+    /// agreement turns red.
+    LostBeforeRun,
     /// A checkpoint forgets the last transfer
-    /// ([`Ledger::new`](crate::ledger::Ledger::new)). Every fold takes the
-    /// run, so every member forgets it: the judge `once` turns red.
+    /// ([`Ledger::new`](crate::ledger::Ledger::new)). A member that starts
+    /// from the run misses it: the judge `once` turns red.
     LossyCheckpoint,
     /// A write with no answer goes again at the end of the journal, not at
     /// its first position: it lands two times. The judge `once` turns red.
@@ -60,8 +64,9 @@ pub struct Planted<J> {
     /// The writes that [`Break::BlindResend`] took and answered unknown.
     lost: Mutex<Vec<(Seq, Vec<Value>)>>,
     reading: Mutex<Reading>,
-    /// The positions that the read runs with a command inside them cover.
-    mixed: Mutex<BTreeSet<Seq>>,
+    /// The orders of the runs that the member read to their end, by the
+    /// position that each one covers.
+    orders: Mutex<BTreeMap<Seq, BTreeSet<&'static str>>>,
 }
 
 impl<J: Journal> Planted<J> {
@@ -75,7 +80,7 @@ impl<J: Journal> Planted<J> {
             registry: Registry::of(ctx.state()),
             lost: Mutex::new(Vec::new()),
             reading: Mutex::new(Reading::default()),
-            mixed: Mutex::new(BTreeSet::new()),
+            orders: Mutex::new(BTreeMap::new()),
         }
     }
 
@@ -84,13 +89,15 @@ impl<J: Journal> Planted<J> {
         &self.inner
     }
 
-    /// Did a command land inside the run that covers up to `covers_up_to`?
-    /// The answer for a run that the member read to its end.
-    pub fn is_mixed(&self, covers_up_to: Seq) -> bool {
-        self.mixed
+    /// The orders of the records of the run that covers up to `covers_up_to`,
+    /// once the member read it to its end.
+    pub fn orders(&self, covers_up_to: Seq) -> BTreeSet<&'static str> {
+        self.orders
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .contains(&covers_up_to)
+            .get(&covers_up_to)
+            .cloned()
+            .unwrap_or_default()
     }
 
     /// Is `planted` on, for member 0?
@@ -103,55 +110,136 @@ impl<J: Journal> Planted<J> {
     }
 }
 
-/// The checkpoint run that the reads of a member are in, over its pages.
+/// A command landed inside the run.
+const INSIDE: &str = "command inside a checkpoint";
+/// Another record landed between the position that the run covers and its
+/// first record.
+pub(crate) const BEHIND: &str = "checkpoint behind another record";
+/// Another run was open at the same time.
+const ACROSS: &str = "checkpoint across another one";
+/// A new member started from the run, and commands stood before it.
+const LATE_START: &str = "new member from a checkpoint behind a command";
+/// The run ended after a run for a higher position did.
+const OLDER: &str = "end of an older checkpoint";
+
+/// A checkpoint run that the reads of a member are in.
+#[derive(Debug, Default)]
+struct Open {
+    chunks: u64,
+    /// The orders of the records that a campaign must make.
+    orders: BTreeSet<&'static str>,
+}
+
+/// The checkpoint runs that a member reads, over its pages.
 #[derive(Default)]
 struct Reading {
     /// The first position that no read gave yet.
     next: u64,
-    /// The position that the open run covers, and whether a command landed
-    /// inside the run: on a journal with many writers, another member wrote
-    /// it between two writes of the run.
-    open: Option<(Seq, bool)>,
+    /// The open runs, by the position that each one covers.
+    open: BTreeMap<Seq, Open>,
+    /// The highest position that a whole run covers.
+    last: Option<Seq>,
+    /// The floor where the reads started, until the run for it begins, and
+    /// whether a command landed before that.
+    floor: Option<(Seq, bool)>,
+}
+
+/// What a page holds.
+#[derive(Default)]
+struct Seen {
+    /// The indexes of the commands inside a run of a member.
+    inside: Vec<usize>,
+    /// The indexes of the commands between the floor where the reads started
+    /// and the run for it.
+    before: Vec<usize>,
+    /// The runs that ended, each one with its orders.
+    ended: Vec<(Seq, BTreeSet<&'static str>)>,
 }
 
 impl Reading {
-    /// Reads `page`: the indexes of its commands inside a run of a member,
-    /// and the position that a run with a command inside it covers, for each
-    /// such run that ended.
-    fn page(&mut self, page: &Page) -> (Vec<usize>, Vec<Seq>) {
+    /// Reads `page`.
+    fn page(&mut self, page: &Page) -> Seen {
         if page.from.0 > self.next {
-            self.open = None;
+            self.open.clear();
+            self.floor = Some((page.from, false));
         }
-        let (mut inside, mut ended) = (Vec::new(), Vec::new());
+        let mut seen = Seen::default();
         for (index, (at, record)) in (page.from.0..).zip(&page.records).enumerate() {
             if at < self.next {
                 continue;
             }
             self.next = at + 1;
-            match (Record::decode(record), &mut self.open) {
-                (Some(Record::Begin { covers_up_to }), open) if covers_up_to.0 == at => {
-                    *open = Some((covers_up_to, false));
+            match Record::decode(record) {
+                Some(Record::Begin { covers_up_to }) if covers_up_to.0 <= at => {
+                    self.begin(covers_up_to, at);
                 }
                 // The run of a program that is no member holds no state.
-                (Some(Record::Chunk { bytes, .. }), open) if bytes == NO_STATE => *open = None,
-                (Some(Record::Command(_)), Some((_, command))) => {
-                    *command = true;
-                    inside.push(index);
+                Some(Record::Chunk {
+                    covers_up_to,
+                    bytes,
+                }) if bytes == NO_STATE => {
+                    self.open.remove(&covers_up_to);
                 }
-                (Some(Record::End { covers_up_to, .. }), open) => {
-                    if let Some((covers, command)) = *open
-                        && covers == covers_up_to
+                Some(Record::Chunk { covers_up_to, .. }) => {
+                    if let Some(open) = self.open.get_mut(&covers_up_to) {
+                        open.chunks += 1;
+                    }
+                }
+                Some(Record::Command(_)) => {
+                    if let Some((_, command)) = &mut self.floor {
+                        *command = true;
+                        seen.before.push(index);
+                    }
+                    if !self.open.is_empty() {
+                        seen.inside.push(index);
+                    }
+                    for open in self.open.values_mut() {
+                        open.orders.insert(INSIDE);
+                    }
+                }
+                Some(Record::End {
+                    covers_up_to,
+                    chunks,
+                    ..
+                }) => {
+                    if let Some(mut open) = self.open.remove(&covers_up_to)
+                        && open.chunks == chunks
                     {
-                        if command {
-                            ended.push(covers);
+                        if self.last > Some(covers_up_to) {
+                            open.orders.insert(OLDER);
                         }
-                        *open = None;
+                        self.last = self.last.max(Some(covers_up_to));
+                        seen.ended.push((covers_up_to, open.orders));
                     }
                 }
                 _ => {}
             }
         }
-        (inside, ended)
+        seen
+    }
+
+    /// The run for `covers` begins at `at`.
+    fn begin(&mut self, covers: Seq, at: u64) {
+        let mut open = Open::default();
+        if covers.0 < at {
+            open.orders.insert(BEHIND);
+        }
+        if let Some((floor, command)) = self.floor
+            && floor == covers
+        {
+            if command {
+                open.orders.insert(LATE_START);
+            }
+            self.floor = None;
+        }
+        self.open.remove(&covers);
+        if !self.open.is_empty() {
+            open.orders.insert(ACROSS);
+        }
+        for other in self.open.values_mut() {
+            other.orders.insert(ACROSS);
+        }
+        self.open.insert(covers, open);
     }
 }
 
@@ -200,19 +288,28 @@ impl<J: Journal> Journal for Planted<J> {
                 }
             }
         }
-        let (inside, ended) = self
+        let seen = self
             .reading
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .page(&page);
-        self.mixed
+        // The fold takes no such run, so nothing else names it.
+        if seen.ended.iter().any(|(_, orders)| orders.contains(OLDER)) {
+            self.registry.record(Event::Count(OLDER));
+        }
+        self.orders
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .extend(ended);
+            .extend(seen.ended);
+        let mut lost = Vec::new();
         if self.on_first(Break::LostInRun) {
-            for index in inside {
-                page.records[index] = Value::from(vec![0]);
-            }
+            lost.extend(seen.inside);
+        }
+        if self.on == Some(Break::LostBeforeRun) {
+            lost.extend(seen.before);
+        }
+        for index in lost {
+            page.records[index] = Value::from(vec![0]);
         }
         Ok(page)
     }

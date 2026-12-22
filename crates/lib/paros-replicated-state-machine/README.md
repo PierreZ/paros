@@ -50,9 +50,13 @@ memory of the tests, and a client of parosd later all fit.
 - Only the state machine truncates its journal. A journal that another
   client truncated to a position that no run covers stops a new member
   (`Error::Fold`).
-- The fold puts no bound on the bytes of an open run: a writer that never
-  ends its run grows the memory of each member until the next run begins:
-  by its chunks, and by the commands that land after it.
+- The fold keeps at most four open runs (`OPEN_RUNS`), and puts no bound on
+  the bytes of one. A run whose writer stopped keeps its chunks in the memory
+  of each member until a run for a higher position is taken.
+- A new member keeps every command from the floor on until the run for the
+  floor ends.
+- A checkpoint in several writes starts again when the answer of one is lost:
+  #1985 (a checkpoint in several writes never ends when each answer is late).
 - The format of the records is version 0.
 
 ## Reading order

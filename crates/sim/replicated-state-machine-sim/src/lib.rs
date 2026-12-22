@@ -60,10 +60,13 @@ const ONE_MOVES: [&str; 5] = [
 ];
 
 /// The same, on a journal with many writers.
-const MANY_MOVES: [&str; 4] = [
+const MANY_MOVES: [&str; 7] = [
     "command inside a checkpoint",
-    "checkpoint dropped",
-    "checkpoint taken after a dropped one",
+    "checkpoint behind another record",
+    "checkpoint across another one",
+    "end of an older checkpoint",
+    "truncate to a checkpoint behind another record",
+    "new member from a checkpoint behind a command",
     "lead with many writers",
 ];
 

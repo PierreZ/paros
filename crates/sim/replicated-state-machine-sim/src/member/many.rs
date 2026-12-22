@@ -3,10 +3,9 @@
 //! Every member writes, and none holds the journal. The journal takes each
 //! write at its end and knows no repeated one, so a proposal with no answer
 //! goes again as a new write of the same transfer, and the ledger applies
-//! the transfer once by its id ([`Ledger::by_id`]). A checkpoint counts only
-//! when no record of another member lands before it, and no other checkpoint
-//! begins inside it: else the fold drops it, and the member writes a later
-//! one.
+//! the transfer once by its id ([`Ledger::by_id`]). The records of the others
+//! land before a checkpoint, inside it and across it, and it counts all the
+//! same.
 
 use moonpool_sim::RandomProvider;
 use paros_consensus::journal::LeaderUuid;
@@ -22,8 +21,6 @@ use crate::ledger::Ledger;
 pub(super) struct Many {
     /// The transfer whose proposal got no answer: it goes again.
     again: Option<<Ledger as StateMachine>::Command>,
-    /// The fold dropped the last checkpoint that the member wrote.
-    dropped: bool,
 }
 
 impl Program<'_> {
@@ -147,19 +144,5 @@ impl Program<'_> {
             },
         );
         true
-    }
-
-    /// The fold took a checkpoint of the member.
-    pub(super) fn many_taken(&mut self) {
-        if std::mem::take(&mut self.many.dropped) {
-            self.count("checkpoint taken after a dropped one");
-        }
-    }
-
-    /// The fold dropped a checkpoint of the member: a record of another one
-    /// landed before it, or another checkpoint began inside it.
-    pub(super) fn many_dropped(&mut self) {
-        self.count("checkpoint dropped");
-        self.many.dropped = true;
     }
 }
