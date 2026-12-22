@@ -48,9 +48,9 @@
 //!    report counts no more: each floor in place, and each later one, rests
 //!    on `f + 1` learners that stay.
 //! 10. **A collected configuration is not the last copy** ([`GC_HELD`]):
-//!    when a leader's GC floor is effective, its old configurations may go
-//!    for good, so `f + 1` learners of its own configuration reported a
-//!    durable watermark above the election fence (MMP §3.5, scenario 3).
+//!     when a leader's GC floor is effective, its old configurations may go
+//!     for good, so `f + 1` learners of its own configuration reported a
+//!     durable watermark above the election fence (MMP §3.5, scenario 3).
 
 use std::collections::{BTreeMap, BTreeSet};
 

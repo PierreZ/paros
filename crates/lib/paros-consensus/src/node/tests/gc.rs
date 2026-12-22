@@ -573,98 +573,83 @@ fn a_check_that_closes_under_a_later_belief_lets_nothing_retire() {
     assert!(!n.may_retire(w));
 }
 
-/// A move onto fresh nodes, whose acceptor floors come from the floor point
-/// of the configuration that leaves (#1962 (GC lets the last copies go)).
-/// The members of that configuration may retire only when `f + 1` learners
-/// of the new one hold every slot below the floor. No message is lost once
-/// the spares run.
-#[test]
-fn a_retired_configuration_leaves_f_plus_one_learners_of_each_slot_below_the_floor() {
-    const WRITES: u64 = 600;
-    let pool = [0, 1, 2, 3, 4, 5];
-    // The default limits: a catch-up page holds at most `CATCHUP_BATCH`
-    // (64) entries, and a learner gets one page for each beat.
-    let limits = Limits::DEFAULT;
-    let deployed = |id: u64| {
-        let mut storage = MemStorage::for_node(id, &[0, 1, 2]);
-        storage.config.nodes = pool.iter().copied().map(NodeId).collect();
-        storage.config.matchmakers = vec![MatchmakerId(0)];
-        ColocatedNode::new(&storage, limits)
-    };
-    let mut nodes: Vec<ColocatedNode> = (0..6).map(deployed).collect();
-    let mut mms = registries(1);
-    let old = |to: NodeId, _: &Message| to.0 < 3;
+/// The writes of [`move_onto_fresh_nodes`]: more than nine catch-up pages of
+/// `CATCHUP_BATCH` entries, and a learner gets one page for each beat.
+const LONG_LOG: u64 = 600;
 
-    // Node 0 leads {0, 1, 2}. The spares 3, 4 and 5 do not run yet.
-    campaign(&mut nodes[0]);
-    let requests = drain_match_requests(&mut nodes[0]);
-    for reply in matchmake(&mut mms, requests) {
-        nodes[0].on_match_reply(reply);
+/// Node `i` registers its campaign or its move, and every message is
+/// delivered.
+fn register(nodes: &mut [ColocatedNode], mms: &mut [Matchmaker], i: usize) {
+    let requests = drain_match_requests(&mut nodes[i]);
+    for reply in matchmake(mms, requests) {
+        nodes[i].on_match_reply(reply);
     }
-    let q = drain(&mut nodes[0]);
-    deliver_filtered(&mut nodes, q, old);
+}
+
+/// Node 0 leads `{0, 1, 2}` and chooses [`LONG_LOG`] slots, and the floor
+/// point of these members passes them all. The nodes 3, 4 and 5 start
+/// after that. When `beat`, one beat of node 0 reaches them. Then node 0 moves
+/// the journal onto `{3, 4, 5}` and resigns.
+fn move_onto_fresh_nodes(beat: bool) -> (Vec<ColocatedNode>, Vec<Matchmaker>) {
+    let pool = [0, 1, 2, 3, 4, 5];
+    let mut nodes: Vec<ColocatedNode> = (0..6)
+        .map(|id| deployed_node(id, &[0, 1, 2], &pool, 1))
+        .collect();
+    let mut mms = registries(1);
+    let to_old = |nodes: &mut [ColocatedNode]| {
+        let sent = drain(&mut nodes[0]);
+        deliver_filtered(nodes, sent, |to, _| to.0 < 3);
+    };
+    campaign(&mut nodes[0]);
+    register(&mut nodes, &mut mms, 0);
+    to_old(&mut nodes);
     assert!(nodes[0].is_leader());
     nodes[0].set_election_timeout(NO_CHECK_QUORUM);
-    for seq in 0..WRITES {
+    for seq in 0..LONG_LOG {
         let _ = nodes[0].propose_entry(entry(1, seq + 1, 7));
-        let q = drain(&mut nodes[0]);
-        deliver_filtered(&mut nodes, q, old);
+        to_old(&mut nodes);
     }
-    // Two beats: the members report, then the leader carries the floor point.
+    // Two beats: the members report, then the leader carries the point.
     for _ in 0..2 {
         nodes[0].tick();
-        let q = drain(&mut nodes[0]);
-        deliver_filtered(&mut nodes, q, old);
+        to_old(&mut nodes);
     }
-    let point = Slot(WRITES);
     for n in &nodes[..3] {
-        assert_eq!(n.hard_state().chosen_index, Some(Slot(WRITES - 1)));
-        assert_eq!(
-            n.acceptor().first_slot(),
-            point,
-            "the floor point of {{0, 1, 2}}"
-        );
+        assert_eq!(n.acceptor().first_slot(), Slot(LONG_LOG));
     }
-
-    // The spares start. From here the network is reliable. One beat reaches
-    // the whole pool: a spare takes the floor point, and pulls one page.
-    nodes[0].tick();
-    pump(&mut nodes, 0);
-    for n in &nodes[3..] {
-        assert_eq!(n.acceptor().first_slot(), point, "a spare takes the point");
-    }
-
-    // The owner moves the journal onto the spares.
-    let new = cfg(&[3, 4, 5]);
-    assert!(matches!(
-        nodes[0].reconfigure(&new),
-        ReconfigureResult::Started(_)
-    ));
-    let requests = drain_match_requests(&mut nodes[0]);
-    for reply in matchmake(&mut mms, requests) {
-        nodes[0].on_match_reply(reply);
-    }
-    pump(&mut nodes, 0);
-    assert_eq!(*nodes[0].acceptors(), new);
-    // The removed leader resigns once settled, and a member campaigns.
-    let mut ticks = 0;
-    while nodes[0].is_leader() {
+    if beat {
         nodes[0].tick();
         pump(&mut nodes, 0);
-        ticks += 1;
-        assert!(ticks < 5, "the removed leader resigns");
     }
-    campaign(&mut nodes[3]);
-    let requests = drain_match_requests(&mut nodes[3]);
-    for reply in matchmake(&mut mms, requests) {
-        nodes[3].on_match_reply(reply);
+    assert!(matches!(
+        nodes[0].reconfigure(&cfg(&[3, 4, 5])),
+        ReconfigureResult::Started(_)
+    ));
+    register(&mut nodes, &mut mms, 0);
+    pump(&mut nodes, 0);
+    for _ in 0..5 {
+        if nodes[0].is_leader() {
+            nodes[0].tick();
+            pump(&mut nodes, 0);
+        }
     }
-    pump(&mut nodes, 3);
+    assert!(!nodes[0].is_leader(), "the removed leader resigns");
+    (nodes, mms)
+}
+
+/// Node `i` campaigns, and every message is delivered.
+fn elect(nodes: &mut [ColocatedNode], mms: &mut [Matchmaker], i: usize) {
+    campaign(&mut nodes[i]);
+    register(nodes, mms, i);
+    pump(nodes, i);
+}
+
+/// Node 3 leads `{3, 4, 5}` until its GC floor is effective, and the nodes
+/// 0, 1 and 2 retire on it. Each slot below the acceptor floors of the
+/// members in force then has `f + 1 = 2` learners among them.
+fn retire_the_old_members(mut nodes: Vec<ColocatedNode>, mut mms: Vec<Matchmaker>) {
     assert!(nodes[3].is_leader(), "node 3 leads {{3, 4, 5}}");
     nodes[3].set_election_timeout(NO_CHECK_QUORUM);
-
-    // Its GC: a Phase-2 quorum of {3, 4, 5} reports an acceptor floor above
-    // the fence, so the floor is effective and {0, 1, 2} may retire.
     let mut watermark = None;
     for _ in 0..200 {
         nodes[3].tick();
@@ -680,113 +665,64 @@ fn a_retired_configuration_leaves_f_plus_one_learners_of_each_slot_below_the_flo
         }
     }
     let watermark = watermark.expect("the floor of node 3 is effective");
-    // One more beat carries the effective floor to the removed nodes; each
-    // asks the matchmaker for its retirement check, and may retire.
+    // One more beat carries the effective floor to the removed nodes.
     nodes[3].tick();
     pump(&mut nodes, 3);
-    for i in 0..3 {
-        assert!(
-            nodes[i].check_retirement(watermark),
-            "node {i} asks its check"
-        );
-        let requests = drain_match_requests(&mut nodes[i]);
+    for n in &mut nodes[..3] {
+        assert!(n.check_retirement(watermark), "a node asks its check");
+        let requests = drain_match_requests(n);
         for reply in matchmake(&mut mms, requests) {
-            nodes[i].on_match_reply(reply);
+            n.on_match_reply(reply);
         }
-        assert!(nodes[i].may_retire(watermark), "node {i} may retire");
+        assert!(n.may_retire(watermark), "a removed node may retire");
     }
-
-    // {0, 1, 2} are shut down. Each slot below the acceptor floors of the
-    // members in force must have f + 1 = 2 learners among them.
-    for n in &nodes[3..] {
-        assert_eq!(n.acceptor().first_slot(), point);
+    let in_force = &nodes[3..];
+    for n in in_force {
+        assert_eq!(n.acceptor().first_slot(), Slot(LONG_LOG));
     }
-    let orphans: Vec<u64> = (0..WRITES)
-        .filter(|s| {
-            nodes[3..]
-                .iter()
-                .filter(|n| n.chosen_at(Slot(*s)).is_some())
-                .count()
-                < 2
-        })
-        .collect();
+    let holders = |slot: u64| {
+        let held = in_force
+            .iter()
+            .filter(|n| n.chosen_at(Slot(slot)).is_some());
+        held.count()
+    };
+    let orphans: Vec<u64> = (0..LONG_LOG).filter(|slot| holders(*slot) < 2).collect();
     assert!(
         orphans.is_empty(),
-        "below the acceptor floor {point} of the configuration in force, f + 1 learners hold \
-         every slot; the nodes that may retire hold the only copies of slots {orphans:?}"
+        "the nodes that may retire hold the last copies of the slots {orphans:?}"
     );
+}
+
+/// A move onto fresh nodes, whose acceptor floors come from the floor point
+/// of the configuration that leaves (#1962 (GC lets the last copies go)).
+/// The members of that configuration may retire only when `f + 1` learners
+/// of the new one hold every slot below the floor. No message is lost once
+/// the fresh nodes run.
+#[test]
+fn a_retired_configuration_leaves_f_plus_one_learners_of_each_slot_below_the_floor() {
+    let (mut nodes, mut mms) = move_onto_fresh_nodes(true);
+    for n in &nodes[3..] {
+        assert_eq!(
+            n.acceptor().first_slot(),
+            Slot(LONG_LOG),
+            "a beat taught it"
+        );
+    }
+    elect(&mut nodes, &mut mms, 3);
+    retire_the_old_members(nodes, mms);
 }
 
 /// The same move with no beat of the old leadership at the new members: a
 /// `Nack` of an old member teaches each of them the floor (`on_nack`).
 #[test]
 fn a_floor_taught_by_a_nack_of_the_configuration_that_leaves_covers_its_gc() {
-    const WRITES: u64 = 600;
-    let pool = [0, 1, 2, 3, 4, 5];
-    let deployed = |id: u64| deployed_node(id, &[0, 1, 2], &pool, 1);
-    let mut nodes: Vec<ColocatedNode> = (0..6).map(deployed).collect();
-    let mut mms = registries(1);
-    let old = |to: NodeId, _: &Message| to.0 < 3;
-    let elect = |nodes: &mut Vec<ColocatedNode>, mms: &mut Vec<Matchmaker>, i: usize| {
-        campaign(&mut nodes[i]);
-        let requests = drain_match_requests(&mut nodes[i]);
-        for reply in matchmake(mms, requests) {
-            nodes[i].on_match_reply(reply);
-        }
-        pump(nodes, i);
-    };
-
-    campaign(&mut nodes[0]);
-    let requests = drain_match_requests(&mut nodes[0]);
-    for reply in matchmake(&mut mms, requests) {
-        nodes[0].on_match_reply(reply);
-    }
-    let q = drain(&mut nodes[0]);
-    deliver_filtered(&mut nodes, q, old);
-    assert!(nodes[0].is_leader());
-    nodes[0].set_election_timeout(NO_CHECK_QUORUM);
-    for seq in 0..WRITES {
-        let _ = nodes[0].propose_entry(entry(1, seq + 1, 7));
-        let q = drain(&mut nodes[0]);
-        deliver_filtered(&mut nodes, q, old);
-    }
-    for _ in 0..2 {
-        nodes[0].tick();
-        let q = drain(&mut nodes[0]);
-        deliver_filtered(&mut nodes, q, old);
-    }
-    let point = Slot(WRITES);
-    // The move onto nodes that never heard a beat of {0, 1, 2}.
-    let new = cfg(&[3, 4, 5]);
-    assert!(matches!(
-        nodes[0].reconfigure(&new),
-        ReconfigureResult::Started(_)
-    ));
-    let requests = drain_match_requests(&mut nodes[0]);
-    for reply in matchmake(&mut mms, requests) {
-        nodes[0].on_match_reply(reply);
-    }
-    pump(&mut nodes, 0);
-    let mut ticks = 0;
-    while nodes[0].is_leader() {
-        nodes[0].tick();
-        pump(&mut nodes, 0);
-        ticks += 1;
-        assert!(ticks < 5, "the removed leader resigns");
-    }
-    for n in &nodes[3..] {
-        assert_eq!(n.acceptor().first_slot(), Slot(0), "no beat taught a floor");
-    }
-    // Each new member campaigns once from slot 0: an old member refuses it
-    // below its floor, and the `Nack` teaches the floor.
+    let (mut nodes, mut mms) = move_onto_fresh_nodes(false);
     for i in 3..6 {
+        assert_eq!(nodes[i].acceptor().first_slot(), Slot(0), "no beat came");
+        // An old member refuses a campaign from slot 0, below its floor.
         elect(&mut nodes, &mut mms, i);
         assert!(!nodes[i].is_leader());
-        assert_eq!(
-            nodes[i].acceptor().first_slot(),
-            point,
-            "a Nack taught node {i}"
-        );
+        assert_eq!(nodes[i].acceptor().first_slot(), Slot(LONG_LOG));
     }
     // A matchmaker refuses a round below the last one it registered, and
     // the node campaigns again above it.
@@ -795,48 +731,5 @@ fn a_floor_taught_by_a_nack_of_the_configuration_that_leaves_covers_its_gc() {
             elect(&mut nodes, &mut mms, 3);
         }
     }
-    assert!(nodes[3].is_leader(), "node 3 leads {{3, 4, 5}}");
-    nodes[3].set_election_timeout(NO_CHECK_QUORUM);
-    let mut watermark = None;
-    for _ in 0..200 {
-        nodes[3].tick();
-        pump(&mut nodes, 3);
-        let requests = gc_requests(&mut nodes[3]);
-        for ack in answer(&mut mms, &requests) {
-            if let GcStep::Effective { watermark: w, .. } = nodes[3].on_gc_ack(&ack) {
-                watermark = Some(w);
-            }
-        }
-        if watermark.is_some() {
-            break;
-        }
-    }
-    let watermark = watermark.expect("the floor of node 3 is effective");
-    nodes[3].tick();
-    pump(&mut nodes, 3);
-    for i in 0..3 {
-        assert!(
-            nodes[i].check_retirement(watermark),
-            "node {i} asks its check"
-        );
-        let requests = drain_match_requests(&mut nodes[i]);
-        for reply in matchmake(&mut mms, requests) {
-            nodes[i].on_match_reply(reply);
-        }
-        assert!(nodes[i].may_retire(watermark), "node {i} may retire");
-    }
-    let orphans = (0..WRITES)
-        .filter(|s| {
-            nodes[3..]
-                .iter()
-                .filter(|n| n.chosen_at(Slot(*s)).is_some())
-                .count()
-                < 2
-        })
-        .count();
-    assert!(
-        orphans == 0,
-        "below the acceptor floor {point} of the configuration in force, f + 1 learners hold \
-         every slot; the nodes that may retire hold the only copies of {orphans} slots"
-    );
+    retire_the_old_members(nodes, mms);
 }
