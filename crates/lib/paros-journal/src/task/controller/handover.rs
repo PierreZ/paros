@@ -361,7 +361,7 @@ impl<N: Network> Controller<'_, N> {
             if self.told.insert(member) {
                 probe!(
                     reachable,
-                    "paros-journal: handover: a stop tells a set that one member serves"
+                    "paros-journal: handover: a stop tells the set a member serves"
                 );
                 self.publish_to_matchmaker(&chosen, member).await;
             }
