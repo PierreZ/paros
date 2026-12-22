@@ -1118,6 +1118,8 @@ dependencies = [
  "paros-replicated-state-machine",
  "parosctl",
  "tokio",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]

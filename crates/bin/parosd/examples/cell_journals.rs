@@ -48,14 +48,23 @@ impl Network {
         booking: &Booking,
     ) -> Result<String, Box<dyn Error>> {
         let config = cell.describe(booking).config();
+        let nodes = config.nodes.len();
         let me = address(self.me, name);
         let network = self.journals.network(&config, &me)?;
         let clock = MoonpoolClock(self.providers.time().clone());
         let random = MoonpoolRandom(self.providers.random().clone());
         let (journal, receiver) = Handle::new(config, me, network, clock, &random);
         let answers = async {
-            // Only a leader answers this one.
-            let members = journal.members().await?;
+            // Only a leader answers this one. Each try asks one node, and
+            // the next try of the same handle asks the next node.
+            let mut members = journal.members().await;
+            for _ in 1..nodes {
+                if members.is_ok() {
+                    break;
+                }
+                members = journal.members().await;
+            }
+            let members = members?;
             let page = journal.read(Seq(0), 1).await?;
             Ok::<_, CallError>(format!(
                 "The {name} journal works: {} members, next position {}",

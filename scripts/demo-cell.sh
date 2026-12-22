@@ -12,7 +12,8 @@
 # rust.yml runs it on a debug build.
 #
 # Each wait looks again until it sees the text, and fails after LIMIT
-# seconds. DEMO_MEASURE=1 also prints the CPU time of one idle parosd.
+# seconds. DEMO_MEASURE=1 also prints the CPU time of one idle parosd,
+# and what it writes to its disk.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -32,17 +33,28 @@ work=$(cd "$(mktemp -d)" && pwd -P)
 # Every parosd gets a relative --data, from this directory.
 cd "$work"
 
-stop_all() {
-  local n
-  # A loop that waits before its next start has no parosd now. The file
-  # stops it, and a parosd that started meanwhile is killed too.
-  : >stopping
-  for n in "${!loops[@]}"; do
-    while kill -0 "${loops[$n]}" 2>/dev/null; do
-      [ ! -f "$n.pid" ] || kill -9 "$(cat "$n.pid")" 2>/dev/null || true
-      sleep 0.1
+# stop SIGNAL N..: ends the parosd N.. and their loops, and prints nothing.
+# A loop that waits before its next start has no parosd now, so each round
+# sends the signal again.
+stop() {
+  local signal=$1 n left end=$((SECONDS + LIMIT))
+  shift
+  while true; do
+    left=
+    for n in "$@"; do
+      kill -0 "${loops[$n]}" 2>/dev/null || continue
+      left="$left $n"
+      [ ! -f "$n.pid" ] || kill "-$signal" "$(cat "$n.pid")" 2>/dev/null || true
     done
+    [ -n "$left" ] || return 0
+    [ "$SECONDS" -lt "$end" ] || fail "parosd$left did not end on SIG$signal in $LIMIT seconds"
+    sleep 0.05
   done
+}
+
+stop_all() {
+  : >stopping
+  stop KILL "${!loops[@]}"
   [ -z "${holder:-}" ] || kill "$holder" 2>/dev/null || true
   wait 2>/dev/null || true
 }
@@ -135,12 +147,6 @@ start() {
   loops[$1]=$!
 }
 
-# stop N SIGNAL: ends parosd N, waits for its loop, and prints nothing.
-stop() {
-  kill "-$2" "$(cat "$1.pid")"
-  wait "${loops[$1]}" 2>/dev/null || true
-}
-
 # refused TEXT ARGS..: a parosd that must end with code 70 and TEXT.
 refused() {
   local text=$1 printed code=0
@@ -182,19 +188,23 @@ fi
 if [ "${DEMO_MEASURE:-}" = 1 ]; then
   echo "== CPU of an idle parosd"
   ticks() { awk '{ print $14 + $15 }' "/proc/$(cat 1.pid)/stat"; }
+  written() { awk '/^write_bytes/ { print $2 }' "/proc/$(cat "$1.pid")/io"; }
   before=$(ticks)
+  declare -A bytes
+  for n in $MACHINES; do bytes[$n]=$(written "$n"); done
   sleep 10
   awk -v t=$(($(ticks) - before)) -v hz="$(getconf CLK_TCK)" \
     'BEGIN { printf "parosd 1: %.1f %% of one core in 10 s\n", 10 * t / hz }'
+  for n in $MACHINES; do
+    echo "parosd $n: $((($(written "$n") - bytes[$n]) / 10000)) kB/s written to the disk"
+  done
 fi
 
 for round in 1 2 3; do
   echo "== kill -9 of all five, and a start at once ($round of 3)"
-  for n in $MACHINES; do kill -9 "$(cat "$n.pid")"; done
-  for n in $MACHINES; do
-    wait "${loops[$n]}" 2>/dev/null || true
-    start "$n"
-  done
+  # shellcheck disable=SC2086
+  stop KILL $MACHINES
+  for n in $MACHINES; do start "$n"; done
   began=$(now)
   wait_until "$(printf '%q init' "$parosctl")" "The cell is ready" "$LIMIT"
   journals_work
@@ -204,7 +214,7 @@ back=$(timeout "$LIMIT" "$parosctl" init) || fail "the last init failed"
 [ "$back" = "$first" ] || fail "the cell came back as: $back"
 
 echo "== a parosd whose port is taken starts again until it is free"
-stop 5 TERM
+stop TERM 5
 mv 5.log 5-before.log
 python3 -c '
 import socket, sys, time
@@ -226,9 +236,21 @@ refused "is not a path in UTF-8" --listen "$(socket_of 1)" --data $'./cell/\xff'
 refused "is not an address" --listen 127.0.0.1:0 --data ./cell/6
 refused "invalid value" --listen not-an-address --data ./cell/6
 
+echo "== a damaged manifest makes a new machine, and the log says it"
+stop TERM 1
+[ -n "$(ls cell/1/tasks)" ] || fail "parosd 1 has no store"
+rm cell/1/manifest/*.hint
+mv 1.log 1-before.log
+start 1
+wait_until "cat 1.log" "is a new machine in" "$LIMIT"
+grep -q "the manifest of .* is damaged" 1.log || fail "parosd 1 did not say that its manifest is damaged"
+grep -q "the machine deletes them" 1.log || fail "parosd 1 did not say that it deletes its stores"
+journals_work
+
 echo "== SIGTERM ends each parosd with code 0"
+# shellcheck disable=SC2086
+stop TERM $MACHINES
 for n in $MACHINES; do
-  stop "$n" TERM
   [ "$(cat "$n.code")" -eq 0 ] || fail "parosd $n ended with $(cat "$n.code")"
 done
 refused "the machine moved" --listen "$(socket_of 1)" --data ./cell/2

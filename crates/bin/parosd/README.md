@@ -13,7 +13,9 @@ parosd --listen 127.0.0.1:4501 --data ./cell/1 --cell 127.0.0.1:4501,127.0.0.1:4
 - `--cell`, or `PAROS_CELL`, names the machines of the cell. A machine that lost
   its disk asks them for the plan.
 
-The program prints one line when it starts and one when it fails. SIGINT and
+The program says on stderr what it found on its disk when it starts, and why it
+stops when it fails. A machine whose manifest is damaged says so, and how many
+stores it deletes: it goes on as a new machine. SIGINT and
 SIGTERM end it at once with code 0. The other exit codes:
 
 | Code | Meaning |
@@ -75,7 +77,7 @@ leader and for a read, on real sockets. `scripts/demo-cell.sh` runs it.
 - No credential and no encryption: use `127.0.0.1`, or a network that you trust.
 - Linux is the tested system. On macOS, a flush does not reach the drive, so a
   power cut can lose an acknowledged write.
-- The program logs nothing between its first line and its end.
+- The program logs nothing between its start and its end.
 - The machine does not read the control journal yet. It runs only the two
   journals of the cell, and it answers "not ready" to `open`, `list` and
   `list_tenants`.
