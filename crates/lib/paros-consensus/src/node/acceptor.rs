@@ -95,7 +95,19 @@ impl ColocatedNode {
                     );
                     self.become_follower(None);
                 }
-                self.election_elapsed = 0;
+                // A node outside the configuration waits two election
+                // timeouts, so that a member campaigns first
+                // (`election_window`). On a matchmaker deployment its
+                // Prepare does not restart the clock of a member: the
+                // campaigns of several spares in turn would keep every
+                // member from campaigning for good.
+                let members = self.campaign_config();
+                if !self.config.has_matchmakers()
+                    || members.contains(ballot.node)
+                    || !members.contains(me)
+                {
+                    self.election_elapsed = 0;
+                }
                 // The configuration this ballot was registered with: what this
                 // node's own next campaign registers (a matchmaker deployment).
                 self.follow_ballot(ballot, config);

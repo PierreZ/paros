@@ -1176,3 +1176,35 @@ fn a_node_without_an_election_timeout_counts_its_silent_ticks() {
         "the clock opens a campaign"
     );
 }
+
+/// On a matchmaker deployment, the Prepare of a node outside the
+/// configuration does not restart a member's election clock: a spare waits
+/// two timeouts so that a member campaigns first, and the campaigns of
+/// several spares in turn must not keep every member from campaigning. A
+/// member's Prepare restarts it.
+#[test]
+fn a_spare_prepare_keeps_a_member_election_clock() {
+    let mut member = deployed_node(1, &[0, 1, 2], &[0, 1, 2, 3], 3);
+    member.set_election_timeout(100);
+    member.tick();
+    member.tick();
+    assert_eq!(member.election_elapsed(), 2);
+    member.step(prepare(3, ballot(5, 3)));
+    assert_eq!(
+        member.acceptor().promised(),
+        ballot(5, 3),
+        "the member promises the spare"
+    );
+    assert_eq!(
+        member.election_elapsed(),
+        2,
+        "the spare's Prepare keeps the clock"
+    );
+    member.step(prepare(0, ballot(6, 0)));
+    assert_eq!(member.acceptor().promised(), ballot(6, 0));
+    assert_eq!(
+        member.election_elapsed(),
+        0,
+        "a member's Prepare restarts the clock"
+    );
+}
