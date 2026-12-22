@@ -1,7 +1,7 @@
 //! The line between a machine and a journal of its cell.
 //!
 //! It notes every call for the judges ([`crate::reigns`], [`crate::ledger`]).
-//! It holds two planted breaks. And it brings two faults that are rare without
+//! It holds three planted breaks. And it brings two faults that are rare without
 //! help.
 //!
 //! The controller **stops** just after a write that it owes an answer for. The
@@ -22,14 +22,15 @@ use election_sim::event::Life;
 use moonpool_sim::{RandomProvider, RebootKind, SimContext, TimeProvider, swarm_op_enabled};
 use paros_consensus::Value;
 use paros_consensus::journal::{JournalView, LeaderUuid, Seq};
-use paros_control::cell::Step;
+use paros_control::cell::{MachineId, Step};
 use paros_replicated_state_machine::journal::{CallError, Journal, Page, Written};
 
 use crate::ledger::Ledger;
 use crate::machine::restart_delay;
 use crate::planted::Break;
 use crate::record::Record;
-use crate::reigns::{Taking, other_request};
+use crate::reigns::{Taking, instead_of_request, other_request, registers};
+use crate::{GROUP, socket};
 
 /// The swarm id of the late call.
 const LATE: u8 = 14;
@@ -146,6 +147,18 @@ impl<J: Journal> Line<J> {
         self.ctx.shutdown().cancelled().await;
     }
 
+    /// Instead of `record`, a creation: the registration of a machine that is
+    /// at no address, as a controller that does not ask the address would
+    /// write it.
+    fn unasked(&self, record: &[u8]) -> Option<Vec<u8>> {
+        let cell = self.record.reigns().cell()?;
+        let there = self.ctx.topology().ips_in_group(GROUP);
+        let there = &there[self.ctx.random().random_range(0..there.len())];
+        let machine = MachineId(self.ctx.random().random());
+        let joins = cell.join(machine, socket(there)).ok()??;
+        instead_of_request(record, &joins)
+    }
+
     async fn no_answer(&self) {
         // The sleep fails only when the process stops, which drops this
         // future.
@@ -171,6 +184,13 @@ impl<J: Journal> Journal for Line<J> {
             {
                 *record = Value::from(other);
             }
+            if self.planted == Some(Break::RegistersUnasked)
+                && self.is_control
+                && self.ctx.random().random_bool(0.2)
+                && let Some(other) = self.unasked(record.as_bytes())
+            {
+                *record = Value::from(other);
+            }
             if self.is_control {
                 self.ledger.sends(record.as_bytes());
             } else {
@@ -190,7 +210,10 @@ impl<J: Journal> Journal for Line<J> {
                 }
                 if self.is_control {
                     self.record.count("control write");
-                    self.judge(reigns.control(written.seq, &records));
+                    self.judge(self.record.control(written.seq, &records));
+                    for _ in records.iter().filter(|one| registers(one.as_bytes())) {
+                        self.record.count("machine registered");
+                    }
                     self.judge(reigns.wrote(leader, written.seq));
                     if owes {
                         self.halts().await;
@@ -215,7 +238,7 @@ impl<J: Journal> Journal for Line<J> {
             self.judge(reigns.election(page.from, &page.records));
             return Ok(page);
         }
-        self.judge(reigns.control(page.from, &page.records));
+        self.judge(self.record.control(page.from, &page.records));
         self.judge(reigns.sees(&page.view));
         if self.planted == Some(Break::LeadsWithoutTerm)
             && !reigns.has_turn(self.life)

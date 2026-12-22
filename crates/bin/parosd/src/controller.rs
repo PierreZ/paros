@@ -16,7 +16,7 @@
 //! - It keeps the turn beside the work ([`Term::lost`]). When the turn is
 //!   lost, it drops the reign, with the calls that have no answer yet. The
 //!   next controller reads what they did.
-//! - It takes one request at a time (`create`), and the next ones wait for
+//! - It takes one request at a time (`carry_out`), and the next ones wait for
 //!   it. While it does not serve (it waits, takes the journal, reads it or
 //!   settles a write), each request gets `NotReady`, and the caller asks again.
 //!
@@ -26,6 +26,7 @@
 //! [`Term::lost`]: paros_client::Term::lost
 
 mod create;
+mod register;
 
 use std::collections::BTreeSet;
 use std::io;
@@ -348,31 +349,30 @@ impl<'a, P: RpcProviders, W: Watch, J: Journal> Reigning<'a, P, W, J> {
     /// one.
     fn give_up(&mut self) {
         if let Some(asked) = self.asked.take() {
-            asked.answer(&CreateReply::default());
+            asked.not_ready();
         }
     }
 
     /// Does one thing for the cell: the request that waits, or the next one.
     async fn serve(&mut self) -> Result<(), MachineError> {
         if let Some(asked) = self.asked.take() {
-            return self.create(asked).await;
+            return self.carry_out(asked).await;
         }
         // The other rules of the serve step get their arm here: the rounds of
         // the health check, and the checkpoint of the control journal.
         let request = self.server.next().await.ok_or_else(gone)?;
-        match request {
-            CellControllerRequest::Create(asked) => match Asked::journal(asked) {
-                Some(asked) => self.create(asked).await,
-                None => Ok(()),
-            },
-            CellControllerRequest::CreateTenant(asked) => match Asked::tenant(asked) {
-                Some(asked) => self.create(asked).await,
-                None => Ok(()),
-            },
-            other => {
+        let asked = match request {
+            CellControllerRequest::Create(asked) => Asked::journal(asked),
+            CellControllerRequest::CreateTenant(asked) => Asked::tenant(asked),
+            CellControllerRequest::Register(asked) => Asked::machine(asked),
+            other @ CellControllerRequest::Health(_) => {
                 refuse(other);
-                Ok(())
+                None
             }
+        };
+        match asked {
+            Some(asked) => self.carry_out(asked).await,
+            None => Ok(()),
         }
     }
 }
