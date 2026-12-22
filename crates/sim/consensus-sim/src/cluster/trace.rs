@@ -686,6 +686,23 @@ impl Tracer {
         events
     }
 
+    /// The slot from which a promise of `acceptor` reports, for the model. A
+    /// keep-alive to a node outside the configurations of a campaign asks
+    /// from the last slot there is, which no trace names: the first slot past
+    /// every vote of the acceptor says the same.
+    fn asked_from(&self, acceptor: NodeId, slot: Slot) -> Slot {
+        if slot != Slot(u64::MAX) {
+            return slot;
+        }
+        let voted = self
+            .votes
+            .range((acceptor, Slot(0))..=(acceptor, slot))
+            .next_back()
+            .map(|((_, last), _)| *last);
+        let learned = self.learned.get(&acceptor).and_then(|s| s.last().copied());
+        voted.max(learned).map_or(Slot(0), |last| Slot(last.0 + 1))
+    }
+
     /// The event of one message a node sends, if it is a step.
     fn message(
         &mut self,
@@ -714,7 +731,8 @@ impl Tracer {
                 accepted,
                 ..
             } => {
-                events.extend(self.page(message));
+                let from_slot = self.asked_from(*from, *from_slot);
+                events.extend(self.page(message, from_slot));
                 if self.promise.get(from).is_some_and(|p| p >= ballot) {
                     return;
                 }
@@ -722,7 +740,7 @@ impl Tracer {
                 events.push(ClusterEvent::Promise {
                     acceptor: *from,
                     ballot: *ballot,
-                    from: *from_slot,
+                    from: from_slot,
                     votes: accepted
                         .iter()
                         .map(|(slot, (at, command))| (*slot, *at, Cmd::of(command)))
@@ -1115,6 +1133,37 @@ mod tests {
         };
         assert_eq!(tracer.batch(&batch).len(), 1);
         assert!(tracer.batch(&batch).is_empty(), "the same vote again");
+    }
+
+    #[test]
+    fn a_promise_past_every_vote_names_a_slot_of_the_walk() {
+        let mut tracer = Tracer::default();
+        let promise = |from: u64| Message::Promise {
+            from: NodeId(from),
+            ballot: ballot(2, 0),
+            from_slot: Slot(u64::MAX),
+            accepted: BTreeMap::new(),
+            faulty: BTreeMap::new(),
+            next_from_slot: None,
+            won: None,
+        };
+        let cmd = Cmd::of(&Command::Noop);
+        tracer
+            .votes
+            .insert((NodeId(1), Slot(4)), (ballot(1, 0), cmd));
+        let mut events = Vec::new();
+        for from in [1, 2] {
+            let to = Audience::Node(NodeId(0));
+            tracer.message(NodeId(from), &[], &to, &promise(from), &mut events);
+        }
+        let asked: Vec<Slot> = events
+            .iter()
+            .filter_map(|event| match event {
+                ClusterEvent::Promise { from, .. } | ClusterEvent::Page { from, .. } => Some(*from),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(asked, [Slot(5), Slot(5), Slot(0), Slot(0)]);
     }
 
     #[test]

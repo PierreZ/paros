@@ -9,10 +9,10 @@ use std::pin::pin;
 
 use futures::future::{Either, select};
 use moonpool_rpc::{RpcConfig, RpcDriver, RpcProviders};
-use paros_client::{Client, ClientError, Patience, WriteLimits, rpc_config};
+use paros_client::{Client, Patience, WriteLimits, rpc_config};
 use paros_journal_moonpool::JournalRpc;
 
-use crate::Cli;
+use crate::{Cli, CommandError};
 
 /// Why a command printed nothing.
 #[derive(Debug)]
@@ -22,7 +22,7 @@ pub enum Error {
     /// The network of the program failed.
     Network(io::Error),
     /// The command failed.
-    Command(ClientError),
+    Command(CommandError),
 }
 
 impl fmt::Display for Error {

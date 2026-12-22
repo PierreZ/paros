@@ -5,6 +5,10 @@ it stands on paros-journal-moonpool (layer 6).
 
 - `src/client.rs` → `Client`, `Tenant`, `ClientError`, `rpc_config`. Only the calls of a
   user: a call of a machine, such as `register`, lives in parosd.
+- `src/journal.rs` → `Journal`, `Receiving`, `JournalError`: the one writer of a
+  journal. A write whose outcome is not certain ends its place: keep that when
+  you change it. `crates/bin/parosd/tests/journal_calls.rs` judges it on real
+  machines.
 - `src/init.rs` → `Client::init`, `Formed`, `InitError`: `cell init`. The
   module text holds the argument for one plan.
 - `src/forming.rs` → what a cell that forms, or a new journal, declares to a simulation
@@ -19,7 +23,8 @@ it stands on paros-journal-moonpool (layer 6).
   long a lease holds) are pure: the caller gives the time.
   `crates/sim/election-sim` judges it, so a change of a rule changes
   the second copy of the rules there too.
-- `examples/client.rs` → a program that uses a cell, with one played machine.
+- `examples/client.rs` → a program that uses a cell. The machines are
+  played, and they run the real tasks of one journal.
   `examples/election.rs` → three machines elect a leader. The `checks` job runs
   both.
 - `tests/wire.rs` → the addresses, the frame size and the fixed ids agree with

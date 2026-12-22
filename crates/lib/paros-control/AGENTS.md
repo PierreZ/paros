@@ -5,16 +5,18 @@ The control level of parosd, one module for each level. Layer 3 of
 paros-journal for `JournalConfig` and its types, never for a task.
 
 - `src/cell/command.rs` → `Command` (`Register`, `CreateTenant`,
-  `Create`), `Created`, `Done`, `Refusal`. A refusal is data: a record never panics a machine.
+  `Create`, `Seat`), `Created`, `Done`, `Refusal`. A refusal is data: a record never panics a machine.
 - `src/cell/state.rs` → `Cell`, a `StateMachine` of
   paros-replicated-state-machine. `Cell::formed(plan)` is the state before
   the first record. `Cell::create` and `Cell::join` give what the controller writes;
-  the fold judges the record again.
+  the fold judges the record again. `Cell::missing` names the seats that the
+  replacement of a lost machine must take, and `Cell::seat` gives the record.
 - `src/cell/placement.rs` → `Booking`, `Seats`, `Fault`, `place`. A booking
-  is never withdrawn. The ids of the tasks come from one counter
+  is never withdrawn. It grows, always at the addresses of its birth:
+  `check_birth` has the counts of a new one, `check` the ones that hold for ever. The ids of the tasks come from one counter
   of the cell, the ones of the tenants and journals from the caller, at random.
 - `src/cell/team.rs` → `TEAMS_PER_MACHINE` and the choice of the team of a new
-  journal. A team is read back from the bookings, never stored.
+  journal. A team is read back from the bookings by address, never stored.
 - `src/cell/machine.rs` → `Manifest`, `Task`, `Work`, `work`. `work` never
   leaves out a task of the manifest.
 - `src/cell/reign.rs` → `Reign`, `Step`, `Answer`, `Rules`: the rules R1 to R4
@@ -29,4 +31,4 @@ paros-journal for `JournalConfig` and its types, never for a task.
   crate has no serde. A reader is total.
 - `examples/cell.rs` → the one example, run by the `checks` job.
 - `tests/` → one test for each rule: `cell.rs`, `register.rs`, `health.rs`,
-  `reign.rs`. Each fails when its rule is taken out.
+  `reign.rs`, `seats.rs`. Each fails when its rule is taken out.

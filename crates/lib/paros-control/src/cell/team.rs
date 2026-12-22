@@ -14,14 +14,19 @@
 //!    that all answer, two teams share at most one machine.
 //! 3. After that, a new journal takes the team that has the least load, but a
 //!    machine that is in fewer than two teams gets a new one first.
-//! 4. A team gets no new journal while it has a lost machine, a silent member,
-//!    a silent spare that another machine can replace, or too few spares. It is
+//! 4. A team gets no new journal while it has a silent member, a silent spare
+//!    that another machine can replace, or too few spares. It is
 //!    then not one of the teams of rule 1: the cell builds another
 //!    one, away from the pairs of every team that still carries a journal. So
 //!    a cell whose machines were silent has more teams, and some of them can
 //!    share two machines.
 //! 5. A silent machine is a spare only when too few machines answer: a
 //!    journal with a late spare heals, and one with no spare does not.
+//!
+//! A team is a set of **addresses**. When a machine loses its disk, the
+//! machine that replaces it at the same address takes its seats, so the team
+//! stays the same one. A journal that healed on a spare does not move back: its
+//! members in force can then differ from the ones of its team.
 //!
 //! No command and no state names a team. The bookings are the teams, as the
 //! key ranges of `FoundationDB` are its teams after a restart. So the rules
@@ -57,15 +62,45 @@ pub(super) struct Team {
     spares: Vec<MachineId>,
 }
 
+/// For each lost machine, the machine in service at its address.
+#[derive(Default)]
+pub(super) struct Now(BTreeMap<MachineId, MachineId>);
+
+impl FromIterator<(MachineId, MachineId)> for Now {
+    fn from_iter<T: IntoIterator<Item = (MachineId, MachineId)>>(lost: T) -> Self {
+        Self(lost.into_iter().collect())
+    }
+}
+
+impl Now {
+    /// The machine that replaces `lost`. `None` when `lost` is in service.
+    pub(super) fn replaces(&self, lost: MachineId) -> Option<MachineId> {
+        self.0.get(&lost).copied()
+    }
+
+    /// The machine in service at the address of `machine`.
+    fn at(&self, machine: MachineId) -> MachineId {
+        self.replaces(machine).unwrap_or(machine)
+    }
+}
+
 impl Team {
-    /// The team that carries `booking`, or `None` when its shape is not the
-    /// one of a team.
-    fn of(booking: &Booking) -> Option<Self> {
-        let mut members: Vec<MachineId> = booking.nodes.members.values().copied().collect();
+    /// The team that carries `booking`: the machines in service at the
+    /// addresses of its nodes. `None` when its shape is not the one of a team.
+    fn of(booking: &Booking, now: &Now) -> Option<Self> {
+        let members = booking.nodes.members.values();
+        let mut members: Vec<MachineId> = members.map(|on| now.at(*on)).collect();
         members.sort_unstable();
+        let mut spares: Vec<MachineId> = Vec::new();
+        // The seat of a replacement is at the address of an older seat.
+        for on in booking.nodes.spares.values().map(|on| now.at(*on)) {
+            if !members.contains(&on) && !spares.contains(&on) {
+                spares.push(on);
+            }
+        }
         Some(Self {
             members: members.try_into().ok()?,
-            spares: booking.nodes.spares.values().copied().collect(),
+            spares,
         })
     }
 
@@ -83,7 +118,8 @@ impl Team {
     }
 }
 
-/// What a machine carries.
+/// What a machine carries: the seats at its address. A replacement carries the
+/// ones of the machine that it replaced, from its registration on.
 #[derive(Clone, Copy, Default)]
 struct Load {
     /// Whether the machine answers.
@@ -101,6 +137,7 @@ impl Loads {
     pub(super) fn new<'a>(
         machines: impl Iterator<Item = (MachineId, bool)>,
         booked: impl Iterator<Item = &'a Booking>,
+        now: &Now,
     ) -> Self {
         let mut loads: BTreeMap<MachineId, Load> = machines
             .map(|(machine, answers)| {
@@ -112,14 +149,15 @@ impl Loads {
             })
             .collect();
         for booking in booked {
-            for (_, machine) in booking.tasks() {
+            let seats = booking.tasks().map(|(role, on)| (role.name(), now.at(on)));
+            for (_, machine) in seats.collect::<BTreeSet<_>>() {
                 if let Some(load) = loads.get_mut(&machine) {
                     load.tasks += 1;
                 }
             }
             let members = booking.nodes.members.values();
             for machine in members.chain(booking.matchmakers.members.values()) {
-                if let Some(load) = loads.get_mut(machine) {
+                if let Some(load) = loads.get_mut(&now.at(*machine)) {
                     load.members += 1;
                 }
             }
@@ -151,16 +189,15 @@ impl Loads {
         SPARES.min(self.0.len() - MEMBERS)
     }
 
-    /// Whether a new journal can go on `team`: every machine is in service,
-    /// every member answers, and the team has all the spares that the cell can
-    /// give, silent ones only when too few machines answer.
+    /// Whether a new journal can go on `team`: every member answers, and the
+    /// team has all the spares that the cell can give, silent ones only when
+    /// too few machines answer.
     fn fits(&self, team: &Team) -> bool {
         let spares = self.spares();
         let answering = self.answering().count().saturating_sub(MEMBERS);
         let silent = team.spares.iter().filter(|spare| self.silent(**spare));
         team.spares.len() == spares
             && silent.count() <= spares.saturating_sub(answering)
-            && team.machines().all(|machine| self.0.contains_key(&machine))
             && !team.members.iter().any(|member| self.silent(*member))
     }
 }
@@ -205,12 +242,16 @@ impl Usage {
 
 /// The team of a new journal: see the module. `None` with fewer than
 /// [`MEMBERS`] machines that answer.
-pub(super) fn choose<'a>(loads: &Loads, booked: impl Iterator<Item = &'a Booking>) -> Option<Team> {
+pub(super) fn choose<'a>(
+    loads: &Loads,
+    booked: impl Iterator<Item = &'a Booking>,
+    now: &Now,
+) -> Option<Team> {
     let count = loads.answering().count();
     if count < MEMBERS {
         return None;
     }
-    let mut teams: BTreeSet<Team> = booked.filter_map(Team::of).collect();
+    let mut teams: BTreeSet<Team> = booked.filter_map(|one| Team::of(one, now)).collect();
     let groups: BTreeSet<_> = teams.iter().map(|team| team.members).collect();
     teams.retain(|team| loads.fits(team));
     let usage = Usage::new(&teams, &groups);
