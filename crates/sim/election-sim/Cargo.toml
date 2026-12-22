@@ -1,0 +1,25 @@
+[package]
+name = "election-sim"
+description = "The simulation of the election of paros-client on a whole paros journal under moonpool-sim: candidates that lead, resign, are cut, crash and never come back, with judges over one event stream"
+version.workspace = true
+publish = false
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+readme = "README.md"
+
+# Test only. The journal below, its fault levels and the run of many seeds
+# are the ones of journal-sim. The judges (`src/judge.rs`) use no paros
+# crate, so they cannot agree with a bug because they share its code.
+[dependencies]
+moonpool-sim = "0.9.0"
+journal-sim = { path = "../journal-sim" }
+paros-consensus.workspace = true
+paros-client = { path = "../../lib/paros-client" }
+paros-journal = { path = "../../lib/paros-journal" }
+paros-replicated-state-machine = { path = "../../lib/paros-replicated-state-machine" }
+async-trait = "0.1"
+
+[lints]
+workspace = true

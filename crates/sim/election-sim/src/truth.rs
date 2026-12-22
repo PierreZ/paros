@@ -1,0 +1,120 @@
+//! The rules of the election, written a second time for the judges: who has
+//! the turn after each record of the journal. It uses no paros crate.
+
+use std::collections::BTreeMap;
+
+use crate::event::{Act, Life, Turn};
+
+/// An open session.
+struct Open {
+    session: u64,
+    candidate: u128,
+    life: Life,
+    last: u64,
+    number: u64,
+}
+
+/// Who has the turn at each position, and what the records did.
+#[derive(Default)]
+pub struct Truth {
+    /// The turn after the records below each position: `turns[p]` holds
+    /// those below `p`.
+    pub turns: Vec<Option<Turn>>,
+    /// How often a record did each thing that a campaign must reach.
+    pub counts: BTreeMap<&'static str, u64>,
+}
+
+impl Truth {
+    /// The truth of `records`.
+    ///
+    /// # Errors
+    ///
+    /// A position has no record: the journal let go a record that nobody
+    /// read.
+    pub fn of(records: &BTreeMap<u64, Act>) -> Result<Self, String> {
+        let mut truth = Self {
+            turns: vec![None],
+            ..Self::default()
+        };
+        // In the order of the joins: a vector, where the fold under test
+        // has a map.
+        let mut open: Vec<Open> = Vec::new();
+        // The checkpoint that a record started, and that is not whole yet.
+        let mut run = None;
+        for (expected, (&at, act)) in (0..).zip(records) {
+            if at != expected {
+                return Err(format!("nobody read the record at position {expected}"));
+            }
+            let before = truth.turns.last().copied().flatten();
+            match *act {
+                Act::Begin { covers } if covers == at => run = Some(covers),
+                Act::End { covers } if run == Some(covers) => {
+                    run = None;
+                    *truth.counts.entry("checkpoint taken").or_default() += 1;
+                }
+                _ => {}
+            }
+            if let Some(did) = apply(&mut open, at, act) {
+                *truth.counts.entry(did).or_default() += 1;
+            }
+            let turn = open.first().map(|first| match before {
+                Some((term, life)) if life == first.life => (term, life),
+                _ => (at, first.life),
+            });
+            truth.turns.push(turn);
+        }
+        Ok(truth)
+    }
+}
+
+/// Applies `act` at `at`, and says what a campaign counts.
+fn apply(open: &mut Vec<Open>, at: u64, act: &Act) -> Option<&'static str> {
+    let place = |open: &[Open], session: u64| open.iter().position(|one| one.session == session);
+    match *act {
+        Act::Begin { covers } if covers == at => Some("checkpoint at its place"),
+        Act::Begin { .. } => Some("checkpoint behind another record"),
+        Act::End { .. } | Act::Other => None,
+        Act::Join { candidate, life } => {
+            if open.iter().any(|one| one.candidate == candidate) {
+                return Some("second join");
+            }
+            open.push(Open {
+                session: at,
+                candidate,
+                life,
+                last: at,
+                number: 0,
+            });
+            Some("joined")
+        }
+        Act::Renew { session, number } => {
+            let Some(place) = place(open, session) else {
+                return Some("record of an ended session");
+            };
+            let one = &mut open[place];
+            if number <= one.number {
+                return Some("late renewal");
+            }
+            one.last = at;
+            one.number = number;
+            Some("renewed")
+        }
+        Act::Resign { session } => {
+            let Some(place) = place(open, session) else {
+                return Some("record of an ended session");
+            };
+            open.remove(place);
+            (place == 0).then_some("resigned")
+        }
+        Act::Expire { session, last } => {
+            let Some(place) = place(open, session) else {
+                return Some("record of an ended session");
+            };
+            if open[place].last != last {
+                return Some("session saved by a renewal");
+            }
+            open.remove(place);
+            (place == 0).then_some("ended by another")
+        }
+    }
+}

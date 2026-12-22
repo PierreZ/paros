@@ -73,8 +73,9 @@ appends and then plays the log until that entry and returns the result" ([LSP §
 - Same records in the same order, deterministic `apply` ⇒ same state at the same position
   ([PMS §3]).
 - A checkpoint run counts only when its `Begin` lands at the position it covers. Each `Chunk`
-  and `End` names its run by that position, and any other record inside the run (a record of
-  another run too) drops it ([`docs/architecture/` at 7c5f3ab](https://github.com/PierreZ/paros/tree/7c5f3ab/docs/architecture) §3.9; the rule `ViewTrue` of the
+  and `End` names its run by that position, and a run that begins inside another one drops it. A
+  command that lands inside a run (with many writers) applies at its place, and once more to the
+  state of the run at its `End` ([`docs/architecture/` at 7c5f3ab](https://github.com/PierreZ/paros/tree/7c5f3ab/docs/architecture) §3.9; the rule `ViewTrue` of the
   coordination store in [`docs/architecture/04-roles.md` at 7c5f3ab](https://github.com/PierreZ/paros/blob/7c5f3ab/docs/architecture/04-roles.md)). So a run never skips a record, with one
   writer or many.
 - A truncate goes only to a run that the fold took, so the first record above the floor begins a
@@ -86,7 +87,7 @@ appends and then plays the log until that entry and returns the result" ([LSP §
 
 - A `sync` reads to the end of the journal at its first read, so it ends under steady writes.
 - With many writers, a checkpoint can starve: a record that lands between the read and the run
-  drops the run. This is an open point of the coordination store (§12, L14).
+  drops the run, and one inside the run does not. This is an open point of the coordination store (§12, L14).
 
 ## 8. Costs
 
@@ -104,6 +105,8 @@ appends and then plays the log until that entry and returns the result" ([LSP §
 - Judges: `tests/scenarios.rs` of paros-replicated-state-machine on `MemJournal`. `crates/sim/replicated-state-machine-sim` runs members with
   one writer on the whole journal under faults, with five judges: agreement, once, fresh,
   contract and converge.
+- A state machine on it: the election of `paros-client` (`election/state.rs`), on a journal with
+  many writers. `docs/design/cell.md` has its rules, and `crates/sim/election-sim` its judges.
 - Divergence from Delos: no LocalStore and no playback cursor on disk. A member keeps its state
   in memory and rebuilds it from the journal, as a stateless coordinator does
   ([`docs/architecture/` at 7c5f3ab](https://github.com/PierreZ/paros/tree/7c5f3ab/docs/architecture) §3.9: local copies of a fold are caches only).

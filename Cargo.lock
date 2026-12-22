@@ -443,6 +443,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0e9c71c2167ca323c882b99918929403426e2373ea17242ff5653e0d5e1058be"
 
 [[package]]
+name = "election-sim"
+version = "0.3.0"
+dependencies = [
+ "async-trait",
+ "journal-sim",
+ "moonpool-sim",
+ "paros-client",
+ "paros-consensus",
+ "paros-journal",
+ "paros-replicated-state-machine",
+]
+
+[[package]]
 name = "elliptic-curve"
 version = "0.14.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"

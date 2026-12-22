@@ -36,6 +36,7 @@ LAYER_TABLE='
 10 journal-sim
 10 paros-wasm
 11 replicated-state-machine-sim
+11 election-sim
 '
 
 # The highest pure layer.

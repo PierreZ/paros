@@ -58,7 +58,7 @@ not apply it.
   the model of the run has a check that passes with the rule and a control that fails
   without it. Put the run's summary in the pull request. A thread that cannot run Specular
   says so in its pull request and asks Pierre for a run. The root `AGENTS.md`, "Follow the
-  papers", names the only two exceptions.
+  papers", names the only exceptions.
 - **Before a release**, and after a large change of the core or the journal.
 - **A reproduced finding** becomes a red test and a fix, under the rules of `AGENTS.md`.
   A finding that Specular could not reproduce is qualified first, never filed blind.
