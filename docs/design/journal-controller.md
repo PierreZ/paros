@@ -391,9 +391,10 @@ Steps 1 to 6 of #1564 (journal controller, version 1) built version 1. Each item
   candidate's belief. A controller that restarts learns the same spares from the feedback; until
   the spares answer it offers none to the node pool of a simulation. That pool counts a spare
   once every controller offered it, or at once when it leaves the configuration of the highest
-  leader, and until the node is gone (lost, held retired, checked, asked to retire while it is no
-  member, from the call on, or in a retirement check from its start) or a member, so a late feedback does not take the copy
-  out after a fault struck a member on its account. Rule 6
+  leader, and until the node is gone (lost, held retired, checked, or in a retirement check from
+  its start), asked to retire (from the call on) or a member, so a late feedback does not take the
+  copy out after a fault struck a member on its account. A node that was asked to retire and that a
+  move takes again is no spare, but the pool holds its copy from the booking on. Rule 6
   never retires a spare that the controller offers, so it retires a node that left only when it
   does not offer it (its machine holds a member, a matchmaker holds it retired, or a check marked
   it); an operator may retire a node that left (journal-sim retires a spare as an edge while no

@@ -351,12 +351,12 @@ impl<Id: Copy + Ord, V: Clone + PartialEq> Proposer<Id, V> {
         decisions
     }
 
-    /// A trim-point jump dropped everything below `first`: a probe blocked
-    /// below the boundary is resolved by the fold as well, and the probe
-    /// closes when nothing stays blocked. The stragglers are asked from
-    /// `first` on: an acceptor whose floor is `first` too refuses a
-    /// `Prepare` below it, and the probe would wait for an answer that never
-    /// comes until the repair timeout ends the leadership.
+    /// A floor raise, a compaction or a trim-point jump settled every slot
+    /// below `first`: a blocked slot there is chosen, so it leaves the probe,
+    /// and the probe closes when nothing stays blocked. The stragglers are
+    /// asked from `first` on: an acceptor whose floor is above the asked slot
+    /// refuses the `Prepare`, and the probe would wait for an answer that
+    /// never comes until the repair timeout ends the leadership.
     ///
     /// **Proved by mutation** (#409): emptied, it survived the mutation
     /// hunt's 300 seeds until the split-floor scenario

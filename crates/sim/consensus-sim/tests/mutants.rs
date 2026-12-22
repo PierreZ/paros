@@ -7,8 +7,8 @@ use consensus_sim::cluster::{Cluster, Flavor, Mutant, REPLIER, WRITER_ANSWERED};
 use consensus_sim::oracle::healed::{HEALED, NO_FALSE_SILENCE};
 use consensus_sim::oracle::journal::{JOURNAL_FOLD, ONCE_IN_JOURNAL};
 use consensus_sim::oracle::ledger::{
-    COMMIT_BACKED, LEARNED_CHOSEN, ONE_PROPOSAL, ONE_VALUE, PERSIST_BEFORE_SEND, PREFIX_SHRINKS,
-    REPLY_RAN,
+    COMMIT_BACKED, FLOOR_HELD, LEARNED_CHOSEN, ONE_PROPOSAL, ONE_VALUE, PERSIST_BEFORE_SEND,
+    PREFIX_SHRINKS, REPLY_RAN,
 };
 use consensus_sim::oracle::reads::READ_SEES_WRITES;
 use moonpool_walk::Walk;
@@ -179,6 +179,16 @@ fn a_site_longer_than_the_table_keeps_is_refused() {
     let long = "batcher walk: a site name that runs on past the sixty-three bytes of a slot";
     let failure = try_campaign(&walk, &[long]).expect_err("a long site is refused");
     assert!(failure.contains("longer than"), "{failure}");
+}
+
+#[test]
+fn a_floor_that_one_learner_holds_is_caught_by_the_floor_oracle() {
+    caught(Flavor::compaction(), Mutant::FloorOnCompaction, FLOOR_HELD);
+}
+
+#[test]
+fn an_inflated_nack_floor_is_caught_by_the_floor_oracle() {
+    caught(Flavor::multi_paxos(), Mutant::InflateNackFloor, FLOOR_HELD);
 }
 
 #[test]

@@ -28,9 +28,8 @@ rule.
   uuid, an empty write, a change outside the pool, a forged tag, and more)
   gets exactly the refusal that the journal promises.
 - **votes**: an acceptor never takes back what it promised or voted, and
-  never sends a vote that it wrote below its promise. Known limit: a stale
-  accept below the promise that the acceptor writes and never sends stays
-  green (L24 of `docs/design/known-limits.md`).
+  never writes a vote below its promise, except a rewrite of the vote that
+  it holds (a scrub). A stale accept is red at its write, sent or not.
 - **writers**: on a journal with many writers, each write lands once and
   whole, at the position that its answer names, and after every write that
   was acknowledged before it was sent; a refused write never shows; no
@@ -92,7 +91,8 @@ messages, cuts, long down, wipe, torn write, rot, top). The night fails when a s
 or stalled, and when an entry of the list below held on no seed of any
 level. Each level also runs 20 seeds twice under moonpool's determinism
 canary (`nightly canary`): a seed that draws differently the second time
-fails the night. It records only what failed: each red seed is named in the
+fails the night. A share of the seeds runs two journals on the same machines
+(`nightly two`), and each journal is judged alone. It records only what failed: each red seed is named in the
 log, to replay with `Campaign::replay`. Nothing starts a fix by itself.
 
 To run it locally:
@@ -101,6 +101,7 @@ To run it locally:
 cargo build --profile campaigns -p journal-sim --bin nightly
 target/campaigns/nightly run calm 100 calm.hits
 target/campaigns/nightly canary calm 20
+target/campaigns/nightly two calm 50
 target/campaigns/nightly judge *.hits
 ```
 
@@ -332,7 +333,8 @@ every node, and only majorities).
 | count | `disk failed` | a task whose disk fails a call stops, and its process crashes and restarts (fsyncgate) |
 | mark | `journal-sim: a failed disk hangs past the I/O time limit` | a task whose disk hangs stops at the time limit of one storage I/O, and its process restarts onto a replacement disk |
 | count | `disk failed under a task` | moonpool fails the disk of a process that runs a task: its calls park until the process reboots onto a replacement disk |
-| count | `disk full under a task` | a write finds the disk of a process that runs a task full (ENOSPC): the task stops, and its process crashes and restarts |
+| count | `disk full under a task` | a write finds the disk of a process that runs a task full (ENOSPC) |
+| mark | `journal-sim: a task stops on a full disk` | a commit of a task finds no room on its disk: the task stops, and its process crashes and restarts |
 | count | `seed with many wiped processes` | a seed loses more than one process |
 | count | `shard move started` | a move reaches the simulation as a shard move |
 | count | `shard move done` | a shard move ends |

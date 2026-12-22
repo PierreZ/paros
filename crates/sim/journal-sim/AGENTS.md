@@ -1,6 +1,6 @@
 # journal-sim
 
-Test only. The simulation of one journal under moonpool-sim (stage 1 of the
+Test only. The simulation of a journal, or of several on the same machines, under moonpool-sim (stage 1 of the
 journal plan: <https://claude.ai/artifact/MwHhXTvf22h5sRTFfnHhZS>, tab
 "Stage 1: the journal").
 
@@ -10,8 +10,10 @@ journal plan: <https://claude.ai/artifact/MwHhXTvf22h5sRTFfnHhZS>, tab
   matchmakers. The simulation's own types: they copy no
   type of a paros crate, so a judge cannot agree with a bug because it
   shares its code.
-- `src/event.rs`: the one event stream and its `Registry`, in the state of
-  the iteration, outside the simulated processes, so it survives reboots.
+- `src/event.rs`: the event stream of each journal of the run (`JournalRef`)
+  and its `Registry`, in the state of the iteration, outside the simulated
+  processes, so it survives reboots. `judge::reds_of_run` judges each stream
+  alone and names the journal in each red.
 - `src/judge.rs` and `src/judge/`: the nine judges (chain, fresh reads,
   fence, inputs, votes, once, writers, settle, answered; writers judges a journal
   with many writers (`Event::Writers`): each write lands once and whole at
@@ -23,9 +25,8 @@ journal plan: <https://claude.ai/artifact/MwHhXTvf22h5sRTFfnHhZS>, tab
   one request of the client table name two outcomes (`Event::Reply`, from
   every result that a node or an unbatcher sends): the request ran two
   times; votes also turns red on any event of a wiped
-  acceptor, on a record below the promise that is not a catch-up, a
-  rewrite of a held vote or the write-back of a damaged record, and on the
-  send of a vote written below the promise: a stale accept). Pure state
+  acceptor, and on a record below the promise that is not a rewrite of
+  the vote it holds: a stale accept, red at its write). Pure state
   machines over the stream. The judge of inputs holds each input that the journal must refuse (the unset leader uuid, an
   empty write, a write at `u64::MAX`, a set leader to zero or to its old
   leader or from a leader that never led, a change with no member, outside
@@ -153,7 +154,9 @@ journal plan: <https://claude.ai/artifact/MwHhXTvf22h5sRTFfnHhZS>, tab
   with `Stop::Disk` (its disk failed a call) makes its process crash
   itself and restart (`Event::DiskFailed`): a task never goes on after a
   failed write (fsyncgate), and the restart reads only what the disk
-  holds. Any other stop (`Stop::Broken`) fails the seed.
+  holds. Any other stop (`Stop::Broken`) fails the seed. A run of several
+  journals (`Tasks::journals`) starts each task once for each journal in the
+  same process, and the first stop of any of them ends the process.
 - `src/must_reach.rs`: the must-reach list, each rare path that the
   nightly run must reach on some seed of some level, with the rule it
   proves: marks (`probe!` of paros-journal and paros-consensus,
@@ -294,6 +297,12 @@ journal plan: <https://claude.ai/artifact/MwHhXTvf22h5sRTFfnHhZS>, tab
   moonpool-rpc: one runtime for each task (at the task's `ip:port`) and one
   for each connection of the workload. The only module that knows a paros
   crate.
+- `src/under_test/journals.rs`: several journals of `paros-journal` on the
+  same machines (`ParosJournals`), each with its own tasks, stores, ports,
+  shards and events. One `JournalWorkload` drives them at the same time, with
+  clients, an operator and a quiet tail for each one; a journal of the run
+  that the workload does not judge is red. State of the program that belongs
+  to one journal goes through `event::of_journal`.
 - `tests/paros_journal.rs`: the journal at each level (calm, reboot,
   messages, cuts, long down, wipe, torn write, rot, top), green on drawn
   topologies, with every kind of answer, a started move, a retirement, a
@@ -312,14 +321,16 @@ journal plan: <https://claude.ai/artifact/MwHhXTvf22h5sRTFfnHhZS>, tab
   wipe; at the rot level a node and a matchmaker whose store refused on
   damage, a faulty record reported at a boot, and the journal heals. The planted
   break of a wiped node that comes back under its id turns red in the
-  judge of votes, and at the reboot level the planted stale accept that answers turns
-  red in the judge of votes, at the send. The three planted breaks of a
+  judge of votes, and at the reboot level the planted stale accept turns
+  red in the judge of votes, at its write. The three planted breaks of a
   change (`under_test::planted`: a move that never ends, a retirement that
   waits for its check for ever, a handover left half done) each turn red
   in the judge of the quiet tail. The two planted breaks of a writer rule
   turn red in the judge of the writers: a re-send under a new id where the
   write lands twice, two requests in flight on the wire (the network of
-  the handle records each request, `under_test/writers.rs`). These campaigns run in the
+  the handle records each request, `under_test/writers.rs`). Two journals on
+  the same machines are green at the top level; a break of the second one
+  turns only its judges red. These campaigns run in the
   `journal-sim` job of CI, in the `campaigns` profile (release, with debug
   assertions and overflow checks on); the `test` job leaves them out.
 - `tests/must_reach.rs`: the list names real marks (each message is in a
@@ -328,7 +339,9 @@ journal plan: <https://claude.ai/artifact/MwHhXTvf22h5sRTFfnHhZS>, tab
   listed twice (the campaign asks moonpool for each listed mark by its
   whole message).
 - `tests/judges.rs`: each judge on hand-written histories: the correct one
-  is green, and each planted break is red at its event.
+  is green, and each planted break is red at its event, also when the broken
+  history is the first or the second journal of a run whose other journal is
+  correct (`assert_red` checks it for every break).
 - `tests/runner.rs`: the runner on its own small stand-in: acceptors of single-decree Paxos on the simulated disk
   and network, with the recording wrappers. Green on drawn topologies with
   no fault and with reboots; the planted break "send, then write" turns
