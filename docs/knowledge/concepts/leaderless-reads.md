@@ -191,6 +191,10 @@ and does not read the segment table at a matchmaker quorum on each read (decided
   node and replica, and the walk sites "cluster: a node answered a leaderless read", "cluster: a
   replica answered a leaderless read" and "cluster: a reader saw an answer above its basis and
   read again".
+- `Flavor::lagging_grid_reads` judges the seal of each row: a move leaves out a row of a `2 × 2`
+  grid that no `Prepare` reaches, and a reader asks that row on the basis the move left (the walk
+  site "cluster: a reader asked a row that missed a later ballot"). With the seal replaced by a
+  Phase-1 quorum, in the campaign or in the fence, `READ_SEES_WRITES` fails on the first seeds.
 - Core probes of `reader.rs`, `quorum_read.rs` and `node/quorum_reads.rs`.
 
 **Divergences from the sources:**

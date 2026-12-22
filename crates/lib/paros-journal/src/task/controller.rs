@@ -41,7 +41,7 @@ use crate::config::{Address, AddressBook, JournalConfig, Role};
 use crate::ports::{Clock, Network, Random};
 use crate::race::{First, first};
 use crate::shard;
-use crate::task::{TaskError, learn_matchmaker_sets};
+use crate::task::{TaskError, learn_matchmaker_sets, next_beat_after};
 use crate::wire::{ChangeRefusal, ClientAnswer, ClientCall, Feedback, Packet};
 
 /// Runs the journal controller `id` of the journal of `config`, at its
@@ -119,7 +119,7 @@ where
         // so steady feedback would otherwise starve the beats.
         if wait.is_zero() {
             controller.beat(&random).await;
-            next_beat += beat;
+            next_beat = next_beat_after(next_beat, beat, clock.now());
             continue;
         }
         match first(controller.network.receive(), clock.sleep(wait)).await {
@@ -128,7 +128,7 @@ where
             }
             First::Right(()) => {
                 controller.beat(&random).await;
-                next_beat += beat;
+                next_beat = next_beat_after(next_beat, beat, clock.now());
             }
         }
     }
@@ -1008,7 +1008,9 @@ mod tests {
     use std::future::Future;
     use std::io;
     use std::pin::pin;
-    use std::task::{Context, Waker};
+    use std::rc::Rc;
+    use std::task::{Context, Poll, Waker};
+    use std::time::Duration;
 
     use paros_consensus::contract::MemStorage;
     use paros_consensus::contract::feedback::{LeaderFeedback, NodeFeedback};
@@ -1129,6 +1131,108 @@ mod tests {
             std::task::Poll::Ready(output) => output,
             std::task::Poll::Pending => panic!("a send to a recording network is at once"),
         }
+    }
+
+    /// A network that shares the record of a [`Recording`] with the test, and
+    /// delivers the packets that the test put in `waiting`.
+    #[derive(Clone, Default)]
+    struct Shared {
+        record: Rc<Recording>,
+        waiting: Rc<RefCell<Vec<Packet>>>,
+    }
+
+    impl Network for Shared {
+        fn send(&self, to: &Address, packet: Packet) -> impl Future<Output = io::Result<()>> {
+            self.record.send(to, packet)
+        }
+
+        fn receive(&self) -> impl Future<Output = io::Result<Packet>> {
+            std::future::poll_fn(|_| match self.waiting.borrow_mut().pop() {
+                Some(packet) => Poll::Ready(Ok(packet)),
+                None => Poll::Pending,
+            })
+        }
+
+        fn host(&self, address: &Address) -> String {
+            self.record.host(address)
+        }
+    }
+
+    /// A clock that the test moves by hand.
+    #[derive(Clone, Default)]
+    struct Hand(Rc<Cell<Duration>>);
+
+    impl Clock for Hand {
+        fn now(&self) -> Duration {
+            self.0.get()
+        }
+
+        fn sleep(&self, duration: Duration) -> impl Future<Output = ()> {
+            let end = self.0.get() + duration;
+            std::future::poll_fn(move |_| {
+                if self.0.get() >= end {
+                    Poll::Ready(())
+                } else {
+                    Poll::Pending
+                }
+            })
+        }
+    }
+
+    /// The beats that a controller runs when its task runs again after 100
+    /// beats, with a packet that waits in its network or none.
+    fn beats_after_a_stall(packet_waits: bool) -> usize {
+        let config = journal().with_controllers([(NodeId(100), Address::from("controller"))]);
+        let network = Shared::default();
+        let clock = Hand::default();
+        let mut run = pin!(run_controller(
+            &config,
+            NodeId(100),
+            network.clone(),
+            clock.clone(),
+            Counter::default(),
+            POLICY,
+        ));
+        let mut poll = || {
+            assert!(
+                run.as_mut()
+                    .poll(&mut Context::from_waker(Waker::noop()))
+                    .is_pending(),
+                "the controller runs until its network stops"
+            );
+        };
+        // Each beat asks each node once.
+        let asks_of_node_1 = || {
+            let sent = network.record.0.borrow();
+            sent.iter()
+                .filter(|(to, packet)| {
+                    *to == Address::from("node-1") && matches!(packet, Packet::AskFeedback { .. })
+                })
+                .map(|(_, packet)| packet.clone())
+                .collect::<Vec<_>>()
+        };
+        poll();
+        let first = asks_of_node_1();
+        assert_eq!(first.len(), 1, "the first beat asks each node once");
+        if packet_waits {
+            // The controller drops an ask that is for a node.
+            network.waiting.borrow_mut().extend(first);
+        }
+        clock.0.set(config.tunables.controller_tick * 100);
+        poll();
+        assert!(network.waiting.borrow().is_empty(), "it read its network");
+        asks_of_node_1().len() - 1
+    }
+
+    /// A controller that stalled (a process that the host paused, a slow
+    /// send) skips the beats that it missed, as a node, a matchmaker and a
+    /// batcher do (`next_beat_after`). Run in a row, the missed beats age
+    /// every feedback of the view and count the patience of a handover
+    /// with no read of the network between them.
+    #[test]
+    fn a_controller_that_stalled_skips_the_beats_that_it_missed() {
+        assert_eq!(beats_after_a_stall(false), 1, "the clock wakes it");
+        assert_eq!(beats_after_a_stall(true), 1, "a packet wakes it");
     }
 
     #[test]

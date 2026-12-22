@@ -413,11 +413,12 @@ impl Recorder {
         }
     }
 
-    /// The storage made a learned record durable at `slot`.
-    pub fn learned(&self, slot: u64) {
+    /// The storage made the learned record of `value` durable at `slot`.
+    pub fn learned(&self, slot: u64, value: u64) {
         self.record(Event::Learned {
             acceptor: self.acceptor,
             slot,
+            value,
         });
     }
 

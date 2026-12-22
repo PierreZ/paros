@@ -598,6 +598,45 @@ fn the_beats_repair_a_store_that_takes_no_write() {
     });
 }
 
+/// The scrubs of an idle store write nothing (#1953 (idle disk writes)): no
+/// file of it is touched, at the pace of a member and at the pace of a spare.
+#[test]
+fn the_scrubs_of_an_idle_store_write_nothing() {
+    let dir = Dir::new("node-scrub-idle");
+    run(async {
+        let mut store = formatted(&dir, JournalConfig::small()).await;
+        store.load().await.expect("load");
+        let writes = [
+            WriteOp::Acceptor(AcceptorWrite::SetPromise(ballot(1, 2))),
+            accept(0, ballot(1, 2), write(0, b"a")),
+        ];
+        store.persist(&writes).await.expect("persist");
+        // An old time on each file: a write moves it.
+        let old = std::time::UNIX_EPOCH + std::time::Duration::from_hours(1);
+        let files: Vec<PathBuf> = std::fs::read_dir(&dir.0)
+            .expect("the directory of the store")
+            .map(|entry| entry.expect("a file").path())
+            .collect();
+        assert!(files.len() >= 3, "the metainfo and a file pair: {files:?}");
+        for file in &files {
+            let opened = std::fs::File::options().write(true).open(file);
+            let aged = opened.and_then(|file| file.set_modified(old));
+            aged.expect("an old time on a file");
+        }
+        for soon in [true, false] {
+            let mut passes = 0;
+            for _ in 0..2 * crate::storage::SCRUB_EVERY {
+                passes += u32::from(store.scrub(soon).await.expect("a beat"));
+            }
+            assert!(passes >= 2, "each pace ends a pass over the whole store");
+        }
+        for file in &files {
+            let modified = std::fs::metadata(file).and_then(|meta| meta.modified());
+            assert_eq!(modified.expect("a time"), old, "a scrub wrote {file:?}");
+        }
+    });
+}
+
 /// A scrub reports the end of a pass over the whole store: never before
 /// the scrub of its beat, and at that beat on a small store.
 #[test]

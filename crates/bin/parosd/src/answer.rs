@@ -211,6 +211,8 @@ fn status(refusal: Refusal) -> Status {
         Refusal::BadBooking(_)
         | Refusal::UnknownMachine(_)
         | Refusal::Stale
+        | Refusal::UnknownJournal
+        | Refusal::Seated
         | Refusal::UsedId
         | Refusal::TooFewMachines => Status::NotReady,
     }
@@ -225,7 +227,7 @@ pub fn created(outcome: Result<Done, Refusal>) -> CreateReply {
         Ok(Done::CreatedTenant(new)) => (Status::Done, new.id.0, new.at.0),
         // The outcome of another command: a programmer error that promises
         // nothing to the caller.
-        Ok(Done::Registered) => (Status::NotReady, 0, 0),
+        Ok(Done::Registered | Done::Seated) => (Status::NotReady, 0, 0),
         Err(refusal) => (status(refusal), 0, 0),
     };
     CreateReply {

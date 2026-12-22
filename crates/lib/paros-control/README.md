@@ -12,8 +12,8 @@ above this one.
 
 1. `examples/cell.rs`: a cell of five machines from its birth to a new
    controller. Run it with `cargo run -p paros-control --example cell`.
-2. `src/cell/command.rs`: the three commands (`Register`, `CreateTenant`,
-   `Create`), their answers and refusals.
+2. `src/cell/command.rs`: the four commands (`Register`, `CreateTenant`,
+   `Create`, `Seat`), their answers and refusals.
 3. `src/cell/state.rs`: the state, and the rule of each command.
 4. `src/cell/placement.rs`, then `src/cell/team.rs`: which machines carry a
    new journal, and the copysets that the journals share.

@@ -2240,7 +2240,7 @@ fn a_first_seq_past_the_end_the_truncate_saw_is_red() {
 /// call to trim up to that end: the journal clamps each copy to it.
 #[test]
 fn a_truncate_that_names_an_end_past_the_log_permits_its_copy() {
-    let (mut h, _) = start();
+    let (mut h, [.., b3]) = start();
     h.call(
         OTHER,
         Operation::Truncate {
@@ -2248,9 +2248,21 @@ fn a_truncate_that_names_an_end_past_the_log_permits_its_copy() {
             up_to: Seq(u64::MAX),
             seen: Seq(u64::MAX),
         },
-        Answer::Trimmed(view(L1, 3, 2)),
+        Answer::Trimmed(view(L1, 3, 3)),
     );
-    tail(&mut h, 3, vec![], view(L1, 3, 3));
+    h.call(
+        WRITER,
+        Operation::Write {
+            leader: L1,
+            seq: Seq(3),
+            blocks: vec![fourth(b3)],
+        },
+        Answer::Written {
+            seq: Seq(3),
+            count: 1,
+        },
+    );
+    tail(&mut h, 4, vec![], view(L1, 4, 4));
     h.assert_green();
 }
 
@@ -4077,4 +4089,374 @@ fn a_journal_that_unsettles_while_it_waits_keeps_the_tail_open() {
         settled.len() + moving.events.len() + healed.events.len(),
         "the judges read what journal 1 did while it waited"
     );
+}
+
+fn vote(acceptor: u64, slot: u64, ballot: Ballot, value: u64) -> Event {
+    Event::Vote {
+        acceptor: AcceptorId(acceptor),
+        slot,
+        ballot,
+        value,
+    }
+}
+
+fn learned(acceptor: u64, slot: u64, value: u64) -> Event {
+    Event::Learned {
+        acceptor: AcceptorId(acceptor),
+        slot,
+        value,
+    }
+}
+
+fn set_chosen(matchmaker: u64, generation: u64, set: &[u64]) -> Event {
+    Event::SetChosen {
+        matchmaker: MatchmakerRef(matchmaker),
+        generation,
+        members: matchmakers(set),
+    }
+}
+
+const FIFTH: Ballot = Ballot {
+    round: 5,
+    node: 1,
+    step: 0,
+};
+
+const SIXTH: Ballot = Ballot { round: 6, ..FIFTH };
+
+#[test]
+fn tasks_that_hold_one_thing_agree() {
+    let mut h = correct();
+    for event in [
+        vote(2, 9, FIFTH, 7),
+        vote(3, 9, FIFTH, 7),
+        // Another ballot, or another slot, may carry another value.
+        vote(3, 9, SIXTH, 8),
+        vote(2, 10, FIFTH, 9),
+        learned(2, 9, 8),
+        learned(3, 9, 8),
+        learned(2, 10, 9),
+        // A set has no order, and each generation has its own.
+        set_chosen(10, 1, &[10, 11, 12]),
+        set_chosen(11, 1, &[12, 10, 11]),
+        set_chosen(11, 2, &[10, 11, 13]),
+    ] {
+        h.push(event);
+    }
+    assert_eq!(h.verdict("agreement"), Verdict::Green);
+}
+
+#[test]
+fn two_acceptors_that_vote_two_values_at_one_ballot_are_red() {
+    let mut h = correct();
+    h.push(vote(2, 9, FIFTH, 7));
+    let at = h.push(vote(3, 9, FIFTH, 8));
+    h.assert_red("agreement", at, "vote two values at slot 9");
+}
+
+#[test]
+fn a_boot_that_reads_another_value_than_a_peer_voted_is_red() {
+    let mut h = correct();
+    h.push(vote(2, 9, FIFTH, 7));
+    let at = h.push(Event::Boot {
+        acceptor: AcceptorId(3),
+        promise: FIFTH,
+        votes: vec![VoteRecord {
+            slot: 9,
+            ballot: FIFTH,
+            value: 8,
+        }],
+        damaged: vec![],
+    });
+    h.assert_red("agreement", at, "vote two values at slot 9");
+}
+
+#[test]
+fn two_nodes_that_learn_two_values_at_one_slot_are_red() {
+    let mut h = correct();
+    h.push(learned(2, 9, 7));
+    let at = h.push(learned(3, 9, 8));
+    h.assert_red("agreement", at, "learned two values at slot 9");
+}
+
+#[test]
+fn two_configurations_of_one_ballot_are_red() {
+    let mut h = correct();
+    let report = |acceptor, round, members: &[u64]| Event::NodeReport {
+        acceptor: AcceptorId(acceptor),
+        report: NodeReport {
+            since: Ballot { round, ..FIFTH },
+            ..follows(members)
+        },
+    };
+    // The first ballot binds no configuration.
+    h.push(report(1, 0, &[1, 2, 3]));
+    h.push(report(2, 0, &[2, 3, 4]));
+    h.push(report(1, 5, &[1, 2, 3]));
+    h.push(report(2, 5, &[3, 2, 1]));
+    assert_eq!(h.verdict("agreement"), Verdict::Green);
+    let at = h.push(report(3, 5, &[3, 4, 5]));
+    h.assert_red("agreement", at, "bind two configurations");
+}
+
+#[test]
+fn two_matchmaker_sets_of_one_generation_are_red() {
+    let mut h = correct();
+    h.push(set_chosen(10, 1, &[10, 11, 13]));
+    let at = h.push(set_chosen(12, 1, &[11, 12, 14]));
+    h.assert_red("agreement", at, "two sets of generation 1");
+}
+
+#[test]
+fn an_active_matchmaker_of_another_set_than_the_chosen_one_is_red() {
+    let mut h = correct();
+    h.push(set_chosen(10, 1, &[10, 11, 13]));
+    let report = |active| Event::MatchmakerReport {
+        matchmaker: MatchmakerRef(12),
+        report: MatchmakerReport {
+            generation: 1,
+            members: matchmakers(&[11, 12, 14]),
+            active,
+            ..MatchmakerReport::default()
+        },
+    };
+    // A matchmaker that does not serve holds a set that may lose.
+    h.push(report(false));
+    assert_eq!(h.verdict("agreement"), Verdict::Green);
+    let at = h.push(report(true));
+    h.assert_red("agreement", at, "two sets of generation 1");
+}
+
+#[test]
+fn a_truncate_that_trims_nothing_is_red() {
+    let (mut h, _) = start();
+    let at = h.call(
+        WRITER,
+        Operation::Truncate {
+            leader: L1,
+            up_to: Seq(2),
+            seen: Seq(3),
+        },
+        Answer::Trimmed(view(L1, 3, 1)),
+    );
+    h.assert_red("views", at, "below the 2 it asked for");
+}
+
+#[test]
+fn a_truncate_trims_no_further_than_its_caller_saw() {
+    let (mut h, _) = start();
+    h.call(
+        WRITER,
+        Operation::Truncate {
+            leader: L1,
+            up_to: Seq(9),
+            seen: Seq(2),
+        },
+        Answer::Trimmed(view(L1, 3, 2)),
+    );
+    assert_eq!(h.verdict("views"), Verdict::Green);
+}
+
+/// Each careful call is refused against a view that gives no reason.
+#[test]
+fn a_refusal_with_no_reason_is_red() {
+    let (start, [.., b3]) = start();
+    let now = view(L1, 3, 0);
+    for (op, answer) in [
+        (
+            Operation::Write {
+                leader: L1,
+                seq: Seq(3),
+                blocks: vec![fourth(b3)],
+            },
+            Answer::Refused(now),
+        ),
+        (
+            Operation::Truncate {
+                leader: L1,
+                up_to: Seq(1),
+                seen: Seq(3),
+            },
+            Answer::TruncateRefused(now),
+        ),
+        (
+            Operation::SetLeader {
+                new: L2,
+                old: Some(L1),
+            },
+            Answer::LeaderRefused(now),
+        ),
+    ] {
+        let mut h = History {
+            events: start.events.clone(),
+            calls: start.calls,
+        };
+        let at = h.call(WRITER, op.clone(), answer.clone());
+        h.assert_red("views", at, "refused with no reason");
+        // With many writers, no leader fences a call.
+        h.events[0].event = Event::Writers(Writers::Many);
+        assert_eq!(h.verdict("views"), Verdict::Green, "{op:?}");
+    }
+}
+
+#[test]
+fn a_refusal_that_its_view_explains_is_green() {
+    let (mut h, [.., b3]) = start();
+    for (leader, now) in [(L2, view(L1, 3, 0)), (L1, view(L1, 4, 0))] {
+        h.call(
+            WRITER,
+            Operation::Write {
+                leader,
+                seq: Seq(3),
+                blocks: vec![fourth(b3)],
+            },
+            Answer::Refused(now),
+        );
+    }
+    h.call(
+        OTHER,
+        Operation::SetLeader {
+            new: L2,
+            old: Some(L2),
+        },
+        Answer::LeaderRefused(view(L2, 4, 0)),
+    );
+    assert_eq!(h.verdict("views"), Verdict::Green);
+}
+
+/// A write of the fourth block at position 3, sent `sends` times and answered
+/// `answer`, and a read that holds the block, before or after the answer.
+fn landed_against(sends: usize, answer: Answer, read_first: bool) -> (History, u64) {
+    let (mut h, [b1, b2, b3]) = start();
+    let b4 = fourth(b3);
+    let op = Operation::Write {
+        leader: L2,
+        seq: Seq(3),
+        blocks: vec![b4],
+    };
+    let read = |h: &mut History| {
+        h.call(
+            OTHER,
+            Operation::Read {
+                from: Seq(0),
+                max: 16,
+            },
+            Answer::Records {
+                from: Seq(0),
+                blocks: vec![b1, b2, b3, b4],
+                view: view(L1, 4, 0),
+            },
+        )
+    };
+    let call = h.send(WRITER, op.clone());
+    for _ in 1..sends {
+        h.push(Event::Call {
+            client: WRITER,
+            call,
+            op: op.clone(),
+        });
+    }
+    if read_first {
+        read(&mut h);
+    }
+    let mut at = h.answer(WRITER, call, op, answer);
+    if !read_first {
+        at = read(&mut h);
+    }
+    (h, at)
+}
+
+#[test]
+fn a_refused_write_that_lands_is_red() {
+    let refused = Answer::Refused(view(L1, 3, 0));
+    let past = Answer::Refused(view(L1, 4, 0));
+    let truncated = Answer::Truncated(view(L1, 4, 4));
+    let wrong = Answer::WrongMode(view(L1, 3, 0));
+    for (sends, answer) in [
+        (1, refused),
+        (1, truncated),
+        // No send of it can land after this answer, and none landed before.
+        (2, past),
+        (2, wrong),
+        (2, Answer::TooLarge),
+    ] {
+        let (h, at) = landed_against(sends, answer.clone(), false);
+        h.assert_red("views", at, "holds a block of write");
+        let (h, at) = landed_against(sends, answer, true);
+        h.assert_red("views", at, "is refused, and the read of event");
+    }
+}
+
+#[test]
+fn a_refused_write_that_was_sent_twice_may_land() {
+    let refused = Answer::Refused(view(L1, 3, 0));
+    let truncated = Answer::Truncated(view(L1, 4, 4));
+    for answer in [refused, truncated] {
+        let (h, _) = landed_against(2, answer, false);
+        assert_eq!(h.verdict("views"), Verdict::Green);
+    }
+}
+
+#[test]
+fn a_call_that_applied_under_another_leader_is_red() {
+    let (mut h, _) = start();
+    let at = h.call(
+        OTHER,
+        Operation::SetLeader {
+            new: L2,
+            old: Some(L1),
+        },
+        Answer::Leader(view(L1, 3, 0)),
+    );
+    h.assert_red("views", at, "names another leader");
+    let (mut h, _) = start();
+    let at = h.call(
+        OTHER,
+        Operation::Truncate {
+            leader: L2,
+            up_to: Seq(1),
+            seen: Seq(3),
+        },
+        Answer::Trimmed(view(L1, 3, 1)),
+    );
+    h.assert_red("views", at, "trimmed under another leader");
+}
+
+#[test]
+fn a_refusal_that_forgets_the_leader_is_red() {
+    let (mut h, [.., b3]) = start();
+    let at = h.call(
+        WRITER,
+        Operation::Write {
+            leader: L1,
+            seq: Seq(3),
+            blocks: vec![fourth(b3)],
+        },
+        Answer::Refused(View {
+            leader: None,
+            ..view(L1, 3, 0)
+        }),
+    );
+    h.assert_red("views", at, "sees no leader");
+}
+
+#[test]
+fn a_journal_that_forgets_its_leader_is_red() {
+    let (mut h, blocks) = start();
+    let at = h.call(
+        OTHER,
+        Operation::Read {
+            from: Seq(0),
+            max: 16,
+        },
+        Answer::Records {
+            from: Seq(0),
+            blocks: blocks.to_vec(),
+            view: View {
+                leader: None,
+                ..view(L1, 3, 0)
+            },
+        },
+    );
+    h.assert_red("views", at, "sees no leader");
 }

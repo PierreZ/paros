@@ -763,6 +763,10 @@ fn a_chosen_successor_activates_its_pending_bootstrap() {
     let mut mm = fresh(0);
     mm.step(request(1, ballot(1, 1), &[0, 1, 2]));
     drain(&mut mm);
+    assert!(
+        mm.hard_state().members().is_empty(),
+        "no write named the set of generation 0"
+    );
     mm.step_reconfigure(ReconfigureRequest {
         from: NodeId(5),
         purpose: ReconfigurePurpose::Stop { generation: G0 },
@@ -828,6 +832,7 @@ fn a_chosen_successor_activates_its_pending_bootstrap() {
     );
     assert_eq!(mm.phase(), MatchmakerPhase::Active);
     assert_eq!(*mm.set(), successor);
+    assert_eq!(mm.hard_state().members(), successor.members());
     assert_eq!(mm.gc_watermark(), ballot(1, 1));
     assert!(mm.successor().is_none());
     assert_eq!(mm.hard_state().decree, DecreeRecord::default());
