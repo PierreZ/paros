@@ -82,7 +82,6 @@ impl Cluster {
             host
         };
         let basis = self.host_basis(host);
-        let basis_row = basis.clone();
         let ctx = self.next_ctx;
         self.next_ctx += 1;
         if self.flavor.mutant == Some(Mutant::LocalRead) {
@@ -109,7 +108,10 @@ impl Cluster {
             reader.read_at_least(ctx, target, asked);
             self.reads.started_at_least(ctx, seen);
         } else {
-            let row = self.unwarned_row(basis_row.as_ref());
+            // The reader keeps its own basis when it is newer than the
+            // host's: judge the row on the basis the read opens on.
+            let opens_on = reader.basis().cloned();
+            let row = self.unwarned_row(opens_on.as_ref());
             let later = self
                 .pool
                 .iter()
@@ -117,7 +119,7 @@ impl Cluster {
                 .map(|n| n.acceptor().promised())
                 .max();
             sometimes!(
-                row.is_some() && later > basis_row.as_ref().map(|b| b.since),
+                row.is_some() && later > opens_on.as_ref().map(|b| b.since),
                 reach::UNWARNED_ROW
             );
             let reader = self.readers.get_mut(&host).expect("inserted above");
@@ -133,8 +135,9 @@ impl Cluster {
     }
 
     /// [`Steer::LaggingReader`] on a grid: a row of the basis's
-    /// configuration of which no live member promised a ballot above the
-    /// basis, the first such row. A read on that row learns of no later
+    /// configuration of which every member is live and promised no ballot
+    /// above the basis, the first such row (a member that is down may hold
+    /// a later promise on its disk). A read on that row learns of no later
     /// leadership from its answers: only the seal of every row of a prior
     /// configuration (`AcceptorConfig::has_phase1_seal`) keeps it from
     /// missing what that leadership chose. `None` on another walk, or when
@@ -156,7 +159,7 @@ impl Cluster {
                     self.node(*member)
                         .live
                         .as_ref()
-                        .is_none_or(|n| n.acceptor().promised() <= basis.since)
+                        .is_some_and(|n| n.acceptor().promised() <= basis.since)
                 })
         })
     }

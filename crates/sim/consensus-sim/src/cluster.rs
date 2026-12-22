@@ -135,9 +135,11 @@ pub mod reach {
     /// reader)).
     pub const READ_SUPERSEDED: &str =
         "cluster: a reader saw an answer above its basis and read again";
-    /// A reader asked a row of its basis of which no member promised the
-    /// later ballot that a node holds: only the seal of that row keeps the
-    /// read from missing what the later leadership chose.
+    /// A reader opened a read on a row of its basis of which no member
+    /// promised the later ballot that a node holds: only the seal of that
+    /// row keeps the read from missing what the later leadership chose.
+    /// Judged when the read opens; a read that waits for its flush goes
+    /// out on the reader's basis at that time.
     pub const UNWARNED_ROW: &str = "cluster: a reader asked a row that missed a later ballot";
     /// A replica on a newer basis refused a read, and its reader learned
     /// that basis.
@@ -1180,8 +1182,10 @@ impl Cluster {
     }
 
     /// [`Steer::LaggingReader`] on a grid: the last row of the boot
-    /// configuration. No `Prepare` reaches its members before the settle
-    /// rounds, and a move leaves them out first, so that a move covers the
+    /// configuration. Before the settle rounds no `Prepare` from a moved
+    /// node reaches node 2, and no `Prepare` reaches node 3 while its pool
+    /// lags (`lost_to_a_lagging_pool`); a move leaves them out first, so
+    /// that a move covers the
     /// configuration it leaves with one promise of that row only through
     /// the seal (`AcceptorConfig::has_phase1_seal`), and a reader on that
     /// row learns of the move from no answer (`readers::unwarned_row`).

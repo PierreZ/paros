@@ -617,8 +617,9 @@ impl Flavor {
     }
 
     /// The lagging reader of [`Flavor::lagging_reads`] on a `2 × 2` grid:
-    /// no `Prepare` reaches the last row of the boot configuration before
-    /// the settle rounds, a move leaves that row out first, and a reader
+    /// before the settle rounds the last row of the boot configuration
+    /// loses most `Prepare`s (`Cluster::unwarned_members`), a move leaves
+    /// that row out first, and a reader
     /// asks that row on the basis the move left. Only the seal of every row
     /// of a prior configuration (`AcceptorConfig::has_phase1_seal`, D5)
     /// keeps such a read from missing what the moved leadership chose:
@@ -636,6 +637,7 @@ impl Flavor {
                 reach::ADMITTED,
                 reach::NODE_READ,
                 reach::READ_SUPERSEDED,
+                reach::READ_REFUSED,
                 reach::UNWARNED_ROW,
             ],
             ..Self::lagging_reads()
@@ -723,6 +725,7 @@ impl Flavor {
             // and an idle owner that sees it outside the set: about one
             // handover in a few. Four times the chaos gives each seed
             // several handovers.
+            chaos_steps: 4 * CHAOS_STEPS,
             ..Self::matchmakers()
         }
     }
