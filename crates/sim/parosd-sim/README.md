@@ -17,8 +17,10 @@ every write that it acknowledged.
 ## What turns a seed red
 
 - **One cell**: two machines hold two plans.
-- **Format**: the store of a matchmaker that was written is new again, or the
-  store of a node that ran is gone and its machine does not say so.
+- **Format**: the store of a matchmaker that was written is new again, or a
+  node finds its store gone and no fault took it.
+- **Ready**: `cell init` says that the cell is ready, but a journal lost most of
+  its first members with their disks, or the reverse.
 - **Lost task**: a task runs again after its machine lost its disk.
 - **Votes** (the judge of journal-sim): a node forgets a vote.
 - **Ledger**: a journal gives a record two times, gives one that nobody sent,

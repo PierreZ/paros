@@ -5,10 +5,9 @@
 //!
 //! - **One cell.** The machines that hold a plan hold the same one. Each
 //!   plan has a random cell tenant, and each task names it.
-//! - **A store is formatted once.** A store that the manifest calls
-//!   formatted is there, if no fault took it. The matchmaker of a store that was
-//!   written never reads a store that is new. (The judge of votes of
-//!   journal-sim says it for a node.)
+//! - **A store is formatted once.** A node never finds its store gone, if no
+//!   fault took it. The matchmaker of a store that was written never reads a
+//!   store that is new.
 //! - **A lost task never runs again.** After a machine lost its disk, no
 //!   task of its earlier life runs from a store.
 //!
@@ -44,6 +43,8 @@ struct Inner {
     machines: BTreeMap<String, Machine>,
     /// The tasks whose store is lost.
     lost: BTreeSet<Task>,
+    /// The tasks that a machine lost with its whole disk.
+    disks: BTreeSet<Task>,
     /// The matchmakers whose store was written.
     written: BTreeSet<Task>,
     /// The machines that run now.
@@ -242,8 +243,14 @@ impl Record {
             self.count("machine lost its disk");
         }
         for task in stores {
-            self.lose(task, ctx);
+            self.lose_with_disk(task, ctx);
         }
+    }
+
+    /// The store of `task` is lost with the whole disk of its machine.
+    pub fn lose_with_disk(&self, task: Task, ctx: &SimContext) {
+        self.lock().disks.insert(task);
+        self.lose(task, ctx);
     }
 
     /// The store of `task` is lost.
@@ -274,13 +281,14 @@ impl Record {
     }
 
     /// Whether a journal of `plan` lost most of its first nodes or most of
-    /// its first matchmakers.
+    /// its first matchmakers with the disks of their machines. `cell init`
+    /// sees only these: a machine that lost one store keeps its id.
     #[must_use]
     pub fn lost_majority(&self, plan: &Plan) -> bool {
         let inner = self.lock();
         [plan.control(), plan.election()].iter().any(|booking| {
             let lost = |role: Role| {
-                inner.lost.contains(&Task {
+                inner.disks.contains(&Task {
                     tenant: booking.tenant,
                     journal: booking.journal,
                     role,
@@ -311,7 +319,9 @@ impl Record {
     /// calls formatted. Only a store that is lost can be gone.
     pub fn finds_no_store(&self, task: Task) {
         let mut inner = self.lock();
-        if !inner.lost.contains(&task) {
+        if inner.lost.contains(&task) {
+            *inner.counts.entry("lost node found no store").or_default() += 1;
+        } else {
             let why = format!("format: the store of {} is gone", task.name());
             inner.reds.push(why);
         }

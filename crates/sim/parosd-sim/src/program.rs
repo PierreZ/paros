@@ -497,6 +497,9 @@ impl Runtime {
         }
         let formed = match self.client.init(LIMITS).await {
             Err(InitError::LostMajority) if self.record.lost_majority(plan) => return Ok(()),
+            Ok(_) if self.record.lost_majority(plan) => {
+                return Err(failed("cell init: ready, but a journal lost its majority"));
+            }
             formed => formed.map_err(failed)?,
         };
         let sockets: Vec<SocketAddr> = formed.iter().map(|(at, _)| *at).collect();

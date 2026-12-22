@@ -121,7 +121,7 @@ impl Watch for Watched {
                 // The machine is a new one at this address, so every task
                 // of the machine before it is lost.
                 self.record.lose_all(&self.ctx);
-                self.record.lose(task, &self.ctx);
+                self.record.lose_with_disk(task, &self.ctx);
             }
             self.record.count("lost node answers");
             return Seen::Lost(network);
@@ -178,7 +178,10 @@ pub struct Losing<S: Storage> {
 impl<S: Storage> Losing<S> {
     fn judge<T>(&self, result: io::Result<T>) -> io::Result<T> {
         if result.as_ref().is_err_and(storage::is_damage) {
-            self.record.count("store refused on damage");
+            self.record.count(match self.task.role {
+                Role::Node(_) => "node store refused on damage",
+                _ => "matchmaker store refused on damage",
+            });
             self.record.lose(self.task, &self.ctx);
             lock(&self.stores).insert(self.task, false);
         }

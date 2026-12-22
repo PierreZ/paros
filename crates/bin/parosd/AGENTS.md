@@ -17,5 +17,7 @@ paros-client, because a machine finds the controller as a client does.
 - `examples/cell_sim.rs` → real calls, a real client and real commands, with
   played machines. The `checks` job runs it.
 - `tests/answers.rs` → one test for each rule of the answers.
+- `tests/machine.rs` → real machines with no fault: what a machine and
+  `cell init` refuse. parosd-sim runs the machine under faults.
 
 Rules: the root `AGENTS.md`.
