@@ -21,7 +21,7 @@
 //! that leaves before it is durable turns the run red. The judge of the
 //! quiet tail reads the reports: the state that the journal settled in.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::io;
 use std::sync::Arc;
 
@@ -65,9 +65,6 @@ pub struct RecordedMatchmakerStorage<S> {
     recorder: Recorder,
     /// The generation of the last chosen set recorded since this boot.
     learned: Option<u64>,
-    /// The sets that the matchmaker holds a bootstrap for, by generation:
-    /// a member installs only the registry of one of them, once chosen.
-    bootstraps: BTreeMap<u64, Vec<MatchmakerRef>>,
     /// The judge of the store against the fault engine.
     agreement: Agreement,
 }
@@ -79,20 +76,12 @@ impl<S> RecordedMatchmakerStorage<S> {
             inner,
             recorder: recorder.clone(),
             learned: None,
-            bootstraps: BTreeMap::new(),
             agreement,
         }
     }
 
-    /// Remembers the bootstraps of `scalars` and records their successor
-    /// once.
+    /// Records the successor of `scalars` once.
     fn learn(&mut self, scalars: &MatchmakerHardState) {
-        for bootstrap in &scalars.pending {
-            self.bootstraps.insert(
-                bootstrap.set.generation.0,
-                matchmakers(bootstrap.set.members()),
-            );
-        }
         if let Some(successor) = &scalars.successor {
             self.chosen(successor.generation.0, matchmakers(successor.members()));
         }
@@ -132,10 +121,7 @@ where
             match write {
                 MatchmakerWriteOp::SetScalars(scalars) => self.learn(scalars),
                 MatchmakerWriteOp::InstallRegistry { scalars, .. } => {
-                    let generation = scalars.generation.0;
-                    if let Some(members) = self.bootstraps.get(&generation).cloned() {
-                        self.chosen(generation, members);
-                    }
+                    self.chosen(scalars.generation.0, matchmakers(scalars.members()));
                     self.learn(scalars);
                 }
                 _ => {}
@@ -264,7 +250,9 @@ where
                     self.recorder
                         .voted(slot.0, ballot(*at), command_fingerprint(value));
                 }
-                WriteOp::Learned { slot, .. } => self.recorder.learned(slot.0),
+                WriteOp::Learned { slot, command, .. } => {
+                    self.recorder.learned(slot.0, command_fingerprint(command));
+                }
                 WriteOp::Truncate { sealed: state, .. } | WriteOp::TrimmedTo { state, .. } => {
                     assert_sometimes!(
                         state.leader.is_some() && trims(state) >= CROWDED_TABLE,

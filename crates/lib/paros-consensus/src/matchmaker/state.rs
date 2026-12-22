@@ -163,10 +163,11 @@ pub struct JournalScalars {
 #[non_exhaustive]
 pub struct MatchmakerHardState {
     /// The generation `members` and `phase` describe. Generation 0's members
-    /// are the deployment's bootstrap set (configuration, never written).
+    /// are the deployment's bootstrap set (configuration, written at the
+    /// freeze).
     pub generation: MatchmakerGeneration,
-    /// The members of `generation` for a generation this matchmaker
-    /// activated (empty at generation 0, whose set is configuration).
+    /// The members of `generation`, once this matchmaker froze or activated
+    /// it (empty at generation 0 before that: its set is configuration).
     pub(crate) members: Vec<MatchmakerId>,
     /// The endpoint of each of `members`, in their order, or none: the
     /// endpoints the chosen set named (#1869 (pool refills)). Empty when
@@ -204,6 +205,13 @@ pub struct MatchmakerHardState {
 }
 
 impl MatchmakerHardState {
+    /// The members of `generation`, once this matchmaker froze or activated
+    /// it. Empty at generation 0 before that: its set is configuration.
+    #[must_use]
+    pub fn members(&self) -> &[MatchmakerId] {
+        &self.members
+    }
+
     /// The scalars of a new, empty store that the deployment's init
     /// formatted: nothing written yet, and the format marker on. A bootstrap
     /// member boots active for generation 0 from it; [`Default`] is a store

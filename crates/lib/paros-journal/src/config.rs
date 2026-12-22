@@ -197,6 +197,13 @@ pub struct Tunables {
     /// bounds a slot's value: a batch's writes carry at most one write's
     /// worth of records and bytes together. Floor: above zero.
     pub batch_requests: usize,
+    /// How long a batcher holds the first request of a lane at most before
+    /// it sends the lane, so that more requests can join the batch. A lone
+    /// request pays it. Apart from [`Tunables::tick`], which also sets the
+    /// elections and the re-sends of the nodes. A delay above
+    /// the tick acts as the tick, because a beat sends the lane too. Floor:
+    /// none; with zero a batcher waits for no other request.
+    pub batch_delay: Duration,
     /// How long a handle waits for the reply to a request before it sends
     /// the same request again: to another batcher, or, with no batcher, to
     /// every node of the journal. The client
@@ -221,7 +228,8 @@ impl Tunables {
     /// for 100 beats (5 s), at most 64 beats (3.2 s) between two re-sends
     /// of the open rounds, a controller that beats every 250 ms, a write
     /// of at most 1,024 records and 10 MB (10,000,000 bytes, the size limit
-    /// of a `FoundationDB` transaction), batches of at most 16 requests,
+    /// of a `FoundationDB` transaction), batches of at most 16 requests
+    /// that wait 1 ms for more,
     /// a re-send of a request after 500 ms with no reply, and a storage
     /// call that fails after 30 s.
     pub const DEFAULT: Self = Self {
@@ -235,6 +243,7 @@ impl Tunables {
         write_records: 1024,
         write_bytes: 10_000_000,
         batch_requests: 16,
+        batch_delay: Duration::from_millis(1),
         resend: Duration::from_millis(500),
         storage_timeout: Duration::from_secs(30),
     };
