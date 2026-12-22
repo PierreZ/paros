@@ -583,4 +583,17 @@ impl ColocatedNode {
             && self.proposer.probe().is_none()
             && self.proposer.fence().is_none()
     }
+
+    /// Whether this node leads, its own reconfiguration removed it, the
+    /// leadership is settled and no other move of it is open: only its open
+    /// rounds are left to decide. It admits no batch, so no new write holds
+    /// it (a read may still make it fill a slot), and it resigns on the tick
+    /// that finds no open round. A round that never decides ends the
+    /// leadership at the election timeout (`recover_by_new_round`).
+    pub(super) fn leaves_once_drained(&self) -> bool {
+        self.role == NodeRole::Leader
+            && !self.is_acceptor()
+            && self.leadership_settled()
+            && self.matchmaking.is_none()
+    }
 }

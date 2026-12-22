@@ -57,8 +57,10 @@
 //! took part in (its `on_prepare` guard is pool-based, never
 //! configuration-based) until GC retires those configurations (#123) —
 //! "removed" is not "shut down". A leader its own reconfiguration removed
-//! drives the change to completion and then resigns (`ColocatedNode::tick`), so an
-//! ordinary election lands leadership inside `C_new`.
+//! drives the change to completion, then refuses each new batch, waits for its
+//! open rounds and resigns (`ColocatedNode::tick`), so an ordinary election
+//! lands leadership inside `C_new`. Until then it may start another move, and
+//! it stays as long as that move is open.
 //!
 //! # Refusal, never quiet queuing
 //!

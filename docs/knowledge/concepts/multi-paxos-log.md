@@ -40,7 +40,8 @@ A component never reads another's state: the caller hands in what a tally needs 
 
 1. A batch of client requests reaches the leader: `ColocatedNode::propose` (each request a
    `Write`, a `Truncate` or a `SetLeader`). A non-leader answers `ProposeResult::NotLeader`
-   with a hint.
+   with a hint. A leader that its own reconfiguration removed answers it too, with no hint, while
+   it waits for its open rounds.
 2. The leader takes `next_slot`, records the round in its own log (`record_own_round`), opens
    a `Round` and sends `Accept { ballot, slot, command }` to the Phase-2 addressees
    (`start_accept_round`, `node/phase2.rs`).
