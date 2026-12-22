@@ -8,7 +8,10 @@
 //! The library holds the commands and runs them on a [`Client`]. It opens no
 //! socket: the program that does comes later. The output has the style of
 //! `fdbcli`: short sections, one `name - value` on each line, and addresses
-//! and names in place of ids.
+//! and names in place of ids. [`status`] holds the rules and the text of
+//! `status`; no command runs them yet.
+
+pub mod status;
 
 use std::fmt::{self, Write as _};
 use std::net::SocketAddr;
