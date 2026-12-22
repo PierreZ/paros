@@ -385,7 +385,7 @@ configuration"). A node also takes a configuration from a matchmaker's refusal: 
   chooses more slots. So such a spare stays not whole while the journal is idle, and a client
   write heals it. The quiet tail of journal-sim writes while a spare is not whole
   (`Settle::spares_not_whole`).
-- **M13. A Prepare of a node outside the configuration does not restart a member's election
+- **M14. A Prepare of a node outside the configuration does not restart a member's election
   clock.** Neither paper gives an election timer: both take the leader election from outside.
   paros: on a matchmaker deployment, a member restarts its election clock on a
   `Prepare` only when the candidate is a member of the configuration that the `Prepare` carries
