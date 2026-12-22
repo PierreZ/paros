@@ -82,7 +82,7 @@ The site states facts about the code, and a false sentence there is a bug
 - A comparison of ballots, a promise, a leader uuid fence, a generation fence, a retire leg or a
   quorum predicate: the description names the Paxos rule, and a unit test shows the bug with the
   rule off. A rule that the paper does not have needs a Specular verdict first (`docs/specular.md`;
-  `AGENTS.md`, "Follow the papers", names the exception of the parosd MVP), and a rule
+  `AGENTS.md`, "Follow the papers", names the two exceptions), and a rule
   that Compartmentalized Paxos does not give needs its entry in `docs/design/paper-departures.md`.
 - Every quorum question goes through `membership/`. A count compared with a threshold in
   another place is a finding.

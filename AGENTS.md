@@ -116,10 +116,10 @@ Each line points to the file that owns the detail.
   A change to a protocol needs a Specular verdict before it merges: the model of an
   on-demand run (`scripts/specular.sh`) has a check that passes with the rule and a control
   that fails without it, and no reproduced counterexample. When unsure about safety, ask
-  Specular a guidance question; do not argue it in prose (`docs/specular.md`). The rules of
-  the parosd MVP (the takeover of the cell controller, the format of a store) need no Specular
-  verdict (Pierre's choice): each has a simulation judge, and a control without the rule that
-  turns the judge red. A rule that
+  Specular a guidance question; do not argue it in prose (`docs/specular.md`). Two
+  rules of the parosd MVP, and no other, need no Specular verdict (Pierre's choice): when a
+  machine takes over as cell controller, and when a machine formats a store. Each merges only
+  with a simulation judge, and a control without the rule that turns the judge red. A rule that
   Compartmentalized Paxos does not give gets its entry in `docs/design/paper-departures.md`,
   in the PR that adds it.
 - **Sans-IO core.** `paros-consensus` is a pure state machine: no I/O, clock, RNG, buggify or
