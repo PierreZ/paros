@@ -117,10 +117,18 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23 and L28 ar
   - **A lost matchmaker store is not healed under its id.** A wiped node never runs again
     under its id, and the controller moves the journal onto a spare. A matchmaker store with
     no identity mark refuses every bootstrap, so it never serves again under its id, and item
-    M2 of `paros-controller` replaces it with a spare. The machine of a lost node can join
+    M2 of `paros-controller` replaces it with a spare. The machine of a lost node joins
     again as a new node under a new id: each configuration carries the address of each member,
-    and a new node announces itself to the controllers (#1869 (pool refills)). journal-sim does
-    not draw such a node yet. The machine of a lost matchmaker comes back with no matchmaker on
+    and a new node announces itself to the controllers and, while it knows no leader or is a
+    spare, to the nodes it knows, which admit it to their pool and pass it on to the leader
+    (#1869 (pool refills)). The pool that an
+    announcement grows lives in memory: a node that restarts forgets a new node that no
+    configuration it stores names, until the new node, which then hears no leader, announces
+    itself again. A spare announces itself to each node it knows at each announce period for as long as it
+    is a spare: a little traffic for each spare. journal-sim runs such a node on the machine of
+    each lost node, once no shard of the nodes names the lost node any more (moonpool counts the
+    copies of a shard by machine); a booking that keeps naming it keeps the machine out; the record
+    rot and the aimed rot strike only the first node of each machine. The machine of a lost matchmaker comes back with no matchmaker on
     it: the matchmaker pool of a `JournalConfig` is fixed, so it never joins again as a new
     spare under a new id. journal-sim wipes and damages matchmakers (#1770
     (matchmaker faults in journal-sim)); its fault engine never takes more matchmakers than

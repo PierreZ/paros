@@ -235,8 +235,8 @@ struct Pool {
     /// check or retired
     /// ([`retiring`]). Such a node never comes back, so a controller that
     /// restarts and does not know it yet adds no copy. The pool keeps it by
-    /// host: another node on that machine is no copy either, which counts
-    /// fewer copies, never more. A node that a reconfiguration refused as
+    /// host (`ip:port`): a later node on the same machine has a host of its
+    /// own. A node that a reconfiguration refused as
     /// retired is not reported here, since the refusal names every node
     /// that the order adds: its tomb comes from a check, which is gone
     /// already.

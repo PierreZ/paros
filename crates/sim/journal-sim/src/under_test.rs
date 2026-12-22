@@ -96,6 +96,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use futures::future::{self, Either};
+use futures::stream::{FuturesUnordered, StreamExt};
 use moonpool_rpc::{RpcConfig, RpcDriver};
 use moonpool_sim::Keep;
 use moonpool_sim::shard::Replica;
@@ -405,17 +406,23 @@ impl ParosJournal {
 
     /// The host of each node, as the journal declares it: the one host of
     /// [`ParosJournal::one_host`] in the planted break of a fault rule past
-    /// the edge, so the declared checks hold there too.
+    /// the edge, so the declared checks hold there too. Each later node of
+    /// a machine ([`incarnation`]) is at the address of its own task.
     fn declared_hosts(self, config: &JournalConfig) -> std::collections::BTreeMap<NodeId, String> {
         let one_host = self.one_host(config);
         config
             .nodes
             .iter()
-            .map(|(id, address)| {
-                let host = one_host
-                    .clone()
-                    .unwrap_or_else(|| paros_journal_moonpool::address::host(address));
-                (*id, host)
+            .flat_map(|(id, address)| {
+                let task = node_task(*id).0;
+                let one_host = one_host.clone();
+                let first = paros_journal_moonpool::address::host(address);
+                (0..INCARNATIONS).map(move |n| {
+                    let host = one_host
+                        .clone()
+                        .unwrap_or_else(|| incarnation_host(&first, n));
+                    (node_id(TaskId(task + n * STRIDE)), host)
+                })
             })
             .collect()
     }
@@ -487,9 +494,63 @@ fn node_id(task: TaskId) -> NodeId {
     NodeId(u64::from(task.0) + 1)
 }
 
-/// The task of node `id`.
+/// The task of node `id`: a task of the topology, or an incarnation of
+/// one ([`incarnation`]).
 fn node_task(id: NodeId) -> TaskId {
     TaskId(u16::try_from(id.0 - 1).expect("a node id of a task"))
+}
+
+/// The task ids of the incarnations of one machine are `STRIDE` apart:
+/// incarnation `n` of task `t` is task `t + n * STRIDE`, above every task
+/// of the topology.
+const STRIDE: u16 = 1024;
+
+/// How many nodes one machine runs at most in one iteration: the port of
+/// each one (`PORT + id` of the topology) must fit a `u16`.
+const INCARNATIONS: u16 = 50;
+
+/// The host, as the journal declares it, of incarnation `n` of the node
+/// whose first incarnation is at `host` (`ip:port`): the same ip, the port
+/// of the incarnation ([`incarnation`]).
+fn incarnation_host(host: &str, n: u16) -> String {
+    let socket: std::net::SocketAddr = host
+        .parse()
+        .expect("a node of the topology is at an ip:port");
+    let port = n
+        .checked_mul(STRIDE)
+        .and_then(|offset| socket.port().checked_add(offset))
+        .expect("the port of an incarnation fits a u16");
+    std::net::SocketAddr::new(socket.ip(), port).to_string()
+}
+
+/// Incarnation `n` of the machine of node task `task`: its node after the
+/// stores of `n` nodes of the machine were lost (#1869 (pool refills)). It
+/// is a task of its own, with its own id (so its own node id and acceptor
+/// id), the same role and process, and its own port. Incarnation 0 is the
+/// task itself.
+fn incarnation(task: &Task, n: u16) -> Task {
+    assert!(
+        task.id.0 < STRIDE,
+        "a task of the topology has an id below the stride of the incarnations"
+    );
+    let offset = n
+        .checked_mul(STRIDE)
+        .expect("the id of an incarnation fits a u16");
+    let (ip, port) = task
+        .address
+        .rsplit_once(':')
+        .expect("the topology gives each task an ip:port");
+    let port: u16 = port.parse().expect("a port of the topology");
+    Task {
+        id: TaskId(task.id.0 + offset),
+        role: task.role,
+        process: task.process,
+        address: format!(
+            "{ip}:{}",
+            port.checked_add(offset)
+                .expect("the port of an incarnation fits a u16")
+        ),
+    }
 }
 
 /// The nodes that retired in this iteration. A retired node never runs
@@ -505,6 +566,100 @@ impl Retired {
         let retired = Self::default();
         state.publish(RETIRED, retired.clone());
         retired
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, BTreeSet<TaskId>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// Runs matchmaker `task` on its store, beside the driver of its runtime,
+/// until it stops.
+///
+/// # Errors
+///
+/// The simulated disk failed when the store opened.
+async fn serve_matchmaker(
+    ctx: &SimContext,
+    config: &JournalConfig,
+    task: &Task,
+    disks: &Disks,
+    driver: RpcDriver<SimProviders>,
+    network: SimNetwork,
+    recorder: &Recorder,
+) -> Result<Result<Result<(), TaskError>, io::Error>, Stop> {
+    let inner = disks.matchmaker(ctx, task.id);
+    let storage = RecordedMatchmakerStorage::new(
+        inner.await.map_err(disk)?,
+        recorder,
+        Agreement::matchmaker(ctx, recorder),
+    );
+    let network = RecordedNetwork::new(network, recorder.clone(), Arc::new(|| {}));
+    // A large future: it lives on the heap.
+    let id = matchmaker_id(task.id);
+    let matchmaker = Box::pin(run_matchmaker(config, id, storage, network));
+    Ok(beside(driver, matchmaker).await)
+}
+
+/// How often a machine checks whether the journal still names its lost
+/// node ([`freed`]).
+const FREED_POLL: Duration = Duration::from_millis(500);
+
+/// Waits until no shard of the nodes of the journal names a node of
+/// `lost`, the earlier nodes of this machine whose stores are lost.
+/// moonpool counts the copies of a shard by machine: a new node on the
+/// machine of a lost member would count as that member's copy, and the
+/// fault engine would take one copy past what the configuration can lose.
+/// So the machine joins again only once the journal healed away from its
+/// lost nodes, as an operator hands a repaired machine back once the
+/// journal no longer needs it. A booking or a registration that keeps
+/// naming a lost node keeps the machine out until the iteration ends: the
+/// node pool still keeps a spare for each lost member. Returns early when
+/// the iteration ends.
+async fn freed(ctx: &SimContext, lost: &[Task]) {
+    let hosts: Vec<String> = lost
+        .iter()
+        .map(|task| paros_journal_moonpool::address::host(&task_address(task)))
+        .collect();
+    let prefix = format!("journal {} ", JOURNAL.0);
+    let matchmakers = paros_journal::shard::matchmaker_family(JOURNAL);
+    loop {
+        let shards = ctx.shards();
+        let named = shards.names().into_iter().any(|name| {
+            name.starts_with(&prefix)
+                && !name.starts_with(&matchmakers)
+                && shards.get(&name).is_some_and(|state| {
+                    state
+                        .sets
+                        .iter()
+                        .flatten()
+                        .any(|replica| hosts.iter().any(|host| replica.address() == host))
+                })
+        });
+        if !named || ctx.time().sleep(FREED_POLL).await.is_err() {
+            return;
+        }
+    }
+}
+
+/// The key of [`Joined`] in the state of the iteration.
+const JOINED: &str = "journal-sim joined";
+
+/// The later nodes of the machines ([`incarnation`]) that ran in this
+/// iteration, in the state of the iteration: each one is recorded as
+/// joined once, at its first boot, and not again after a restart of its
+/// process.
+#[derive(Clone, Default)]
+struct Joined(Arc<Mutex<BTreeSet<TaskId>>>);
+
+impl Joined {
+    fn of(state: &moonpool_sim::StateHandle) -> Self {
+        if let Some(joined) = state.get::<Joined>(JOINED) {
+            return joined;
+        }
+        let joined = Self::default();
+        state.publish(JOINED, joined.clone());
+        joined
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, BTreeSet<TaskId>> {
@@ -846,26 +1001,37 @@ fn task_stopped(error: TaskError) -> Stop {
 /// reaches their next boot), blank, with a store that refused on damage,
 /// ruined by the record rot (also before the node reads the damage), or
 /// whose copy of the node pool moonpool's fault engine counts as lost
-/// (damage that the node reads only at its next load). Empty before the
-/// topology is drawn.
+/// (damage that the node reads only at its next load). Each node of a
+/// machine counts, the first one and each later one that joined
+/// ([`incarnation`]). Empty before the topology is drawn.
 fn lost_nodes(ctx: &SimContext) -> BTreeSet<TaskId> {
     let Some(topology) = Topology::drawn(ctx.state()) else {
         return BTreeSet::new();
     };
     let disks = Disks::of(ctx.state());
+    let joined = Joined::of(ctx.state()).lock().clone();
     let damaged = ctx.shards().lost(&paros_journal::shard::node_pool(JOURNAL));
     topology
         .tasks
         .iter()
         .filter(|task| task.role == NODE || task.role == SPARE)
-        .filter(|task| {
+        .flat_map(|task| {
             let ip = &topology.processes[task.process];
-            disks.gone(ctx, task.id, ip)
+            let later = joined
+                .iter()
+                .copied()
+                .filter(move |id| id.0 % STRIDE == task.id.0);
+            std::iter::once(task.id)
+                .chain(later)
+                .map(move |id| (id, ip))
+        })
+        .filter(|(id, ip)| {
+            disks.gone(ctx, *id, ip)
                 || ip
                     .parse::<std::net::IpAddr>()
                     .is_ok_and(|ip| damaged.contains(&ip))
         })
-        .map(|task| task.id)
+        .map(|(id, _)| id)
         .collect()
 }
 
@@ -1097,14 +1263,55 @@ impl Tasks for ParosJournal {
         ctx: &SimContext,
         recorder: Recorder,
     ) -> Result<(), Stop> {
+        if task.role == NODE || task.role == SPARE {
+            return self.run_machine(task, topology, ctx, &recorder).await;
+        }
         let config = journal_config(ctx, topology, self.writers(ctx));
+        match self.run_one(task, topology, ctx, recorder, &config).await? {
+            Ended::Lost | Ended::Rests => {
+                ctx.shutdown().cancelled().await;
+                Ok(())
+            }
+        }
+    }
+}
+
+/// How a task of [`ParosJournal::run_one`] ended.
+enum Ended {
+    /// The node or the matchmaker lost its store for good: it checked that
+    /// its store refuses, and it never runs again under its id.
+    Lost,
+    /// The task retired, or stops for good in this iteration for another
+    /// reason.
+    Rests,
+}
+
+impl ParosJournal {
+    /// Runs `task` (a node of one incarnation of its machine, a
+    /// matchmaker or a stateless task) under `config`, until it ends: a
+    /// node or a matchmaker that lost its store for good ends
+    /// [`Ended::Lost`], once it checked that its store refuses; a task that
+    /// retired or stopped for good ends [`Ended::Rests`].
+    async fn run_one(
+        &self,
+        task: &Task,
+        topology: &Topology,
+        ctx: &SimContext,
+        recorder: Recorder,
+        config: &JournalConfig,
+    ) -> Result<Ended, Stop> {
+        let config = config.clone();
         let disks = Disks::of(ctx.state());
         let retired = Retired::of(ctx.state());
         let node = task.role == NODE || task.role == SPARE;
         let matchmaker = task.role == MATCHMAKER || task.role == SPARE_MATCHMAKER;
         if stays_down(task, ctx, &disks, &retired, &recorder) {
-            // A node whose store refused on damage answers that it is lost.
-            return rest(ctx, &config, task, node && disks.damaged(task.id)).await;
+            // A node whose store refused on damage is lost.
+            return Ok(if node && disks.damaged(task.id) {
+                Ended::Lost
+            } else {
+                Ended::Rests
+            });
         }
         // A node with no identity mark never runs under its id: `run_node`
         // refuses its blank disk (below), its machine is a new node now, and
@@ -1124,23 +1331,13 @@ impl Tasks for ParosJournal {
             beside(driver, stateless).await
         } else if matchmaker {
             let lost = disks.blank(task.id);
-            let inner = disks.matchmaker(ctx, task.id);
-            let storage = RecordedMatchmakerStorage::new(
-                inner.await.map_err(disk)?,
-                &recorder,
-                Agreement::matchmaker(ctx, &recorder),
-            );
-            let network = RecordedNetwork::new(network, recorder.clone(), Arc::new(|| {}));
-            // A large future: it lives on the heap.
-            let id = matchmaker_id(task.id);
-            let matchmaker = Box::pin(run_matchmaker(&config, id, storage, network));
-            let ran = beside(driver, matchmaker).await;
+            let ran =
+                serve_matchmaker(ctx, &config, task, &disks, driver, network, &recorder).await?;
             if lost {
                 // A matchmaker must refuse its blank disk, and nothing else:
                 // then it never runs again in this iteration.
                 refused_blank_store(ran.map_err(stopped)?, task)?;
-                ctx.shutdown().cancelled().await;
-                return Ok(());
+                return Ok(Ended::Rests);
             }
             ran
         } else {
@@ -1216,34 +1413,99 @@ impl Tasks for ParosJournal {
             // finding (`task_stopped`). A node then answers that it is lost.
             damaged(&disks, task, node, &recorder);
         } else {
-            return ran.map_err(task_stopped);
+            return ran.map_err(task_stopped).map(|()| Ended::Rests);
         }
-        rest(ctx, &config, task, node).await
+        Ok(if node { Ended::Lost } else { Ended::Rests })
     }
-}
 
-/// Waits until the iteration ends, for a task that never runs again under
-/// its id: a node whose store is `lost` answers that it is lost
-/// ([`serve_lost`]) meanwhile.
-async fn rest(
-    ctx: &SimContext,
-    config: &JournalConfig,
-    task: &Task,
-    lost: bool,
-) -> Result<(), Stop> {
-    if lost {
-        return serve_lost(ctx, config, task).await;
+    /// Runs the machine of node `task`: its node, and after each loss of
+    /// the store of a node, a new node under a new id
+    /// ([`incarnation`]), as an operator hands the machine to the journal
+    /// again (#1869 (pool refills)). The new node runs with the
+    /// `JournalConfig` of the journal and its own id and address, and
+    /// announces itself to the controllers, which offer it as a spare. Each
+    /// node that lost its store answers that it is lost ([`serve_lost`])
+    /// until the iteration ends. A node that retired ends the machine: an
+    /// operator took it out of the journal.
+    async fn run_machine(
+        &self,
+        task: &Task,
+        topology: &Topology,
+        ctx: &SimContext,
+        recorder: &Recorder,
+    ) -> Result<(), Stop> {
+        let base = journal_config(ctx, topology, self.writers(ctx));
+        let joined = Joined::of(ctx.state());
+        let mut lost = FuturesUnordered::new();
+        for n in 0.. {
+            assert!(
+                n < INCARNATIONS,
+                "the machine of task {} lost the stores of {INCARNATIONS} nodes in one iteration",
+                task.id.0
+            );
+            let node = incarnation(task, n);
+            let mut config = base.clone();
+            let recorder = recorder.incarnation(node.id);
+            if n > 0 {
+                config.nodes.insert(node_id(node.id), task_address(&node));
+            }
+            let previous: Vec<Task> = (0..n).map(|m| incarnation(task, m)).collect();
+            let ended = {
+                let run = std::pin::pin!(async {
+                    if n > 0 {
+                        freed(ctx, &previous).await;
+                        assert_sometimes!(
+                            true,
+                            "journal-sim: a lost node's machine joins under a new id"
+                        );
+                        if joined.lock().insert(node.id) {
+                            recorder.joined();
+                        }
+                    }
+                    self.run_one(&node, topology, ctx, recorder, &config).await
+                });
+                // The nodes that lost their store answer meanwhile; each one
+                // answers until the iteration ends, so one that ends first
+                // ended on an error.
+                let serving = std::pin::pin!(async {
+                    while let Some(served) = lost.next().await {
+                        served?;
+                    }
+                    future::pending::<Result<(), Stop>>().await
+                });
+                match future::select(run, serving).await {
+                    Either::Left((ended, _)) => ended?,
+                    Either::Right((error, _)) => return error,
+                }
+            };
+            match ended {
+                Ended::Lost if !self.rebook_wiped => {
+                    lost.push(serve_lost(ctx, config, node));
+                }
+                // The planted break formats the blank disk again under the
+                // old id, so the machine runs no new node; a node that
+                // retired ends the machine.
+                Ended::Lost => {
+                    lost.push(serve_lost(ctx, config, node));
+                    break;
+                }
+                Ended::Rests => break,
+            }
+        }
+        while let Some(served) = lost.next().await {
+            served?;
+        }
+        ctx.shutdown().cancelled().await;
+        Ok(())
     }
-    ctx.shutdown().cancelled().await;
-    Ok(())
 }
 
 /// Runs the answer of the node of `task` whose store is lost
 /// ([`run_lost_node`]) on a runtime of its own, until the iteration ends:
 /// the journal controllers learn at once that it is lost.
-async fn serve_lost(ctx: &SimContext, config: &JournalConfig, task: &Task) -> Result<(), Stop> {
-    let (driver, network) = runtime(ctx, config, &task.address, &task_address(task)).await?;
-    let lost = run_lost_node(config, node_id(task.id), network);
+async fn serve_lost(ctx: &SimContext, config: JournalConfig, task: Task) -> Result<(), Stop> {
+    let (driver, network) = runtime(ctx, &config, &task.address, &task_address(&task)).await?;
+    let lost = run_lost_node(&config, node_id(task.id), network);
     // The lost node answers until the iteration ends: a failure of its
     // runtime or of its network breaks its contract, as for every task.
     beside(driver, lost)

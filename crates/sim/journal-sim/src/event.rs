@@ -242,6 +242,14 @@ pub enum Event {
         /// The acceptor.
         acceptor: AcceptorId,
     },
+    /// A machine runs a new node under a new id, after the store of its
+    /// node was lost (#1869 (pool refills)): the node joins the pool of
+    /// the journal, beside the pool that the topology drew
+    /// ([`Event::Pool`]).
+    Joined {
+        /// The acceptor of the new node.
+        acceptor: AcceptorId,
+    },
     /// A store of an acceptor refused on evidence of damage (rot, a
     /// misdirected or phantom write, a latent sector error): it lost every
     /// promise and every vote, as a wiped disk does. The acceptor must
@@ -420,6 +428,7 @@ impl Event {
             Event::PromiseSent { .. } => Some("promise sent"),
             Event::VoteSent { .. } => Some("vote sent"),
             Event::Wiped { .. } => Some("wiped"),
+            Event::Joined { .. } => Some("joined"),
             Event::Damaged { .. } => Some("damaged"),
             Event::MatchmakerLost { .. } => Some("matchmaker lost"),
             Event::DiskFailed => Some("disk failed"),
