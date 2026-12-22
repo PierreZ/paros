@@ -314,9 +314,8 @@ pub struct ParosJournal {
     /// The planted break: a node whose disk was wiped runs again under its
     /// id, on a disk formatted again.
     rebook_wiped: bool,
-    /// The planted break of a stale accept that answers: each node takes an
-    /// accept below its durable promise, writes the vote and answers it
-    /// (`stale`).
+    /// The planted break of a stale accept: each node takes an accept below
+    /// its durable promise, writes the vote and answers it (`stale`).
     stale_accepts: bool,
     /// The planted break of a fault rule past the edge: the shards of the
     /// nodes need no copy ([`planted::need_no_copy`]), so the fault engine
@@ -559,9 +558,9 @@ impl ParosJournal {
         })
     }
 
-    /// The journal with the planted break of a stale accept that answers:
-    /// a node writes and answers an accept below its durable promise. The
-    /// judge of votes must turn red on it.
+    /// The journal with the planted break of a stale accept: a node writes
+    /// and answers an accept below its durable promise. The judge of votes
+    /// must turn red on it.
     #[must_use]
     pub fn stale_accepts() -> Self {
         Self {
