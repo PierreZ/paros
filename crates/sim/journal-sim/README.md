@@ -262,6 +262,8 @@ every node, and only majorities).
 | mark | `paros-journal: a node declares the shard of its registration` | each registered configuration keeps a majority, whoever leads next |
 | mark | `paros-journal: a floor at every matchmaker ends a registration` | a stale campaign's registration ends once every matchmaker holds a floor above its bound |
 | mark | `paros-journal: the node pool keeps a booked move's spare` | a move takes its spare from the node pool from its booking on, before its call leaves |
+| mark | `paros-journal: a deposed fence node ends a booked move` | a booking of a caller that never calls again ends once no node can start its move |
+| mark | `paros-journal: a node waits longer after a lost campaign` | nodes that hear no leader do not restart each other's election for ever |
 | mark | `paros-journal: a moving leader declares its target` | a leader's move keeps its target a majority if the move times out |
 | mark | `paros-journal: a node answers a move once it is registered` | the operator hears that a move started only after a matchmaker quorum registered it |
 | mark | `paros-journal: a deposed leader's view is dropped` | a deposed leader never replaces the view of the leader that deposed it |

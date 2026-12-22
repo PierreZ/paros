@@ -204,10 +204,10 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23 and L28 ar
     caller that ends with no answer (`Unknown`, or a dropped call) at the fence in force,
     stays declared until a later fence, which a steady journal never brings: the engine keeps
     a majority of its hosts: no fact of the run tells when no copy of the call can start the
-    move any more (#1853). The node of the fence ends every booking fenced at an earlier
-    ballot of its own once it leads at a later one (`Bookings::end_passed_by_owner`): only
-    that node at that ballot starts the move. A booking whose fence node never leads again
-    stays. A deposed leader
+    move any more (#1853). The node of the fence ends every booking fenced at a
+    ballot of its own once it promised a ballot above the fence, its own or that of another
+    node (`Bookings::end_passed_by_owner`): only that node at that ballot starts the move. A
+    booking whose fence node is lost before it promised such a ballot stays. A deposed leader
     still bound to the old fence can take a late copy of the call after the booking ended, or
     the first copy of a handle's call fenced below the latest fence that it read (no booking); it
     declares the target in the shard of its registration before it registers it, but a host
@@ -240,3 +240,13 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23 and L28 ar
   that restarts (a new handle) loses its tickets: its next try is a new request, and it writes
   the records two times when the first call lands. It must accept that, or read the journal to
   find its records first.
+- **L34. A long outage delays the next election** (the election wait of paros-journal). A node
+  doubles the range of its election timeout for each campaign that brought no leader
+  (`Tunables::election_doublings`, five by default), so that the nodes that a long campaign does
+  not ask leave it the time to end. Each campaign that matchmakers or acceptors refuse, or that
+  gets no quorum of acceptors, so makes the next wait longer. After such an outage the next
+  campaign can come up to 32 s after the quorum is back, and up to 64 s when only nodes outside
+  the configuration that they store can campaign: such a node waits two timeouts. A lost
+  `Prepare` or two campaigns at once can cost one more timeout. A campaign that takes longer than
+  the longest range can still be restarted by other nodes. The first range comes back once a
+  leader lasts.

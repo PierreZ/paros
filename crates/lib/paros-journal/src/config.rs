@@ -137,9 +137,18 @@ pub struct Tunables {
     /// its re-sends. Floor: above zero (a zero tick spins the loop).
     pub tick: Duration,
     /// The election timeout of a node, in ticks: a node draws a new one in
-    /// this range each time the core asks for one. Floor: the lower end is
+    /// this range each time the core asks for one, and doubles the range
+    /// for each campaign that brought no leader, until a leader lasts
+    /// ([`Tunables::election_doublings`]). Floor: the lower end is
     /// above zero and not above the upper end.
     pub election_ticks: (u64, u64),
+    /// How many times a node doubles [`Tunables::election_ticks`] at most.
+    /// A campaign over a long log needs the other nodes to stay quiet until
+    /// it ends, and a node that waits longer also finds a quorum later once
+    /// an outage ends (L34 of `docs/design/known-limits.md`). Floor: none.
+    /// With zero, nodes that a campaign does not ask can restart it for
+    /// ever.
+    pub election_doublings: u32,
     /// How long a handle waits for the answer to one call before it
     /// answers [`CallError::Unknown`](crate::handle::CallError::Unknown).
     /// Floor: above zero.
@@ -205,7 +214,7 @@ pub struct Tunables {
 
 impl Tunables {
     /// The default tunables: a beat every 50 ms, an election timeout of
-    /// 10 to 20 beats, a call timeout of 3 s, a handover that may stall
+    /// 10 to 20 beats, at most 32 times longer after lost campaigns, a call timeout of 3 s, a handover that may stall
     /// for 100 beats (5 s), at most 64 beats (3.2 s) between two re-sends
     /// of the open rounds, a controller that beats every 250 ms, a write
     /// of at most 1,024 records and 10 MB (10,000,000 bytes, the size limit
@@ -215,6 +224,7 @@ impl Tunables {
     pub const DEFAULT: Self = Self {
         tick: Duration::from_millis(50),
         election_ticks: (10, 20),
+        election_doublings: 5,
         call_timeout: Duration::from_secs(3),
         pending_ticks: 200,
         handover_stall_ticks: 100,

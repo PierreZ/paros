@@ -464,6 +464,14 @@ pub const MUST_REACH: &[Must] = &[
         "a move takes its spare from the node pool from its booking on, before its call leaves",
     ),
     mark(
+        "paros-journal: a deposed fence node ends a booked move",
+        "a booking of a caller that never calls again ends once no node can start its move",
+    ),
+    mark(
+        "paros-journal: a node waits longer after a lost campaign",
+        "nodes that hear no leader do not restart each other's election for ever",
+    ),
+    mark(
         "paros-journal: a moving leader declares its target",
         "a leader's move keeps its target a majority if the move times out",
     ),
