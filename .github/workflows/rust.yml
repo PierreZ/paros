@@ -10,8 +10,9 @@ on:
     paths-ignore: ['**.md', 'docs/**', 'website/site/**']
 
 # A new push cancels a pull request's older run, never a run on main
-# (#920 (sweep budget)): each merged commit gets its whole sweep, so a red on
-# main names the merge that brought it.
+# (#920 (sweep budget)): each merged commit gets its whole sweep (the
+# coverage gate only when main did not pass it yet on the same inputs), so a
+# red on main names the merge that brought it.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}-${{ github.ref == 'refs/heads/main' && github.sha || 'pr' }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
@@ -43,16 +44,21 @@ jobs:
   # false when every changed path is browser side or a document: website/**,
   # scripts/build-wasm.sh, scripts/specular.sh, Markdown and docs/. Then only
   # the `wasm` job runs (the bundle and the step-through traces). A push
-  # to main always runs everything. `consensus` is false when every changed
+  # to main runs everything, but the coverage gate only once for each state of
+  # its inputs. `consensus` is false when every changed
   # path is a file of a journal crate or Markdown: then the jobs of the
   # consensus core (`coverage-shard`, `coverage`,
   # `wasm`) do not run, and `test` runs only the journal tests. Those jobs
   # build only crates that depend on no journal crate (the layers forbid it).
+  # `coverage` is false too when the coverage gate already passed on the same
+  # inputs.
   scope:
     runs-on: ubuntu-latest
     outputs:
       rust: ${{ steps.scope.outputs.rust }}
       consensus: ${{ steps.scope.outputs.consensus }}
+      coverage: ${{ steps.scope.outputs.rust == 'true' && steps.scope.outputs.consensus == 'true' && steps.passed.outputs.cache-hit != 'true' }}
+      coverage-inputs: ${{ steps.inputs.outputs.inputs }}
       mutants: ${{ steps.mutants.outputs.any }}
       mutants-matrix: ${{ steps.mutants.outputs.matrix }}
     steps:
@@ -70,6 +76,21 @@ jobs:
           else
             scripts/ci-plan.py rust --all
           fi
+      # The coverage gate walks fixed root seeds, so it runs once for each
+      # state of its inputs: every file that the consensus jobs read, this
+      # workflow and the flake included (`scripts/ci-plan.py
+      # coverage-inputs`), in the checked-out merge. Only a green `coverage`
+      # job writes the marker of a hash. GitHub shows a cache of a pull
+      # request to that pull request alone, so a push to main trusts only a
+      # run of main.
+      - id: inputs
+        run: scripts/ci-plan.py coverage-inputs
+      - id: passed
+        uses: actions/cache/restore@v4
+        with:
+          path: coverage-passed
+          key: coverage-passed-${{ steps.inputs.outputs.inputs }}
+          lookup-only: true
       # The shards of the `mutants` job: only on a pull request that changes
       # `crates/lib/paros-consensus/src` (`scripts/mutants-plan.sh`).
       - id: mutants
@@ -291,7 +312,8 @@ jobs:
   # apart from the plain one. Every core probe must be reached: the gate has
   # no list of excused probes. Each walk runs in its own process, one per CPU,
   # at the gate's own budget (`tests/coverage.rs`). The `test` job leaves the
-  # gate out.
+  # gate out. The two jobs do not run when the gate already passed on the same
+  # inputs (`coverage` of the `scope` job names them).
   #
   # Each job has 30 minutes (Pierre, 2026-11-20), so the walks are split over
   # two shards (a shard took 6 to 7 minutes when there were four). A shard
@@ -301,7 +323,7 @@ jobs:
   # missing.
   coverage-shard:
     needs: scope
-    if: ${{ needs.scope.outputs.rust == 'true' && needs.scope.outputs.consensus == 'true' }}
+    if: ${{ needs.scope.outputs.coverage == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
@@ -333,7 +355,7 @@ jobs:
 
   coverage:
     needs: [scope, coverage-shard]
-    if: ${{ needs.scope.outputs.rust == 'true' && needs.scope.outputs.consensus == 'true' }}
+    if: ${{ needs.scope.outputs.coverage == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -351,6 +373,12 @@ jobs:
         run: >-
           nix develop --command cargo nextest run --profile ci --release
           -p consensus-sim --test coverage --no-capture
+      - name: Mark the inputs of the gate as passed
+        run: echo "${{ needs.scope.outputs.coverage-inputs }}" > coverage-passed
+      - uses: actions/cache/save@v4
+        with:
+          path: coverage-passed
+          key: coverage-passed-${{ needs.scope.outputs.coverage-inputs }}
 
   # The site's wasm tool (#540): `paros-wasm`, built for wasm32-unknown-unknown
   # (`paxos`: the step-through engine on paros-consensus). Then the step-through
