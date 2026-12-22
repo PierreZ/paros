@@ -305,8 +305,8 @@ fn a_win_above_its_prefix_fills_no_slot_below_the_acceptor_floor() {
 
 /// Five members, and the stores of two members lost: the only two learners
 /// of a chosen slot. Two reports of five give no floor point, so the votes
-/// stay. A journal declares "keep a
-/// majority" of its nodes, so a simulation may take two stores of five.
+/// stay. A journal declares "keep a majority" of its nodes, so a simulation
+/// may take two stores of five.
 #[test]
 fn a_chosen_slot_survives_the_loss_of_two_stores_of_five() {
     let mut nodes = cluster::<5>();
@@ -328,8 +328,9 @@ fn a_chosen_slot_survives_the_loss_of_two_stores_of_five() {
         "node 2 voted"
     );
     assert!(chosen_at(&nodes[2], 0).is_none(), "node 2 did not learn it");
-    // Two beats: node 1 reports its watermark, then the floor point passes
-    // slot 0 (f + 1 = 2 reports) and rides the next beat to every member.
+    // Two beats: node 1 reports its watermark, and the next beat carries the
+    // floor point to every member. Two reports are fewer than f + 1 = 3, so
+    // it does not pass slot 0.
     for _ in 0..2 {
         nodes[0].tick();
         let beats = drain(&mut nodes[0]);
