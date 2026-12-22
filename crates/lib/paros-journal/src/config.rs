@@ -42,7 +42,7 @@ pub use address_book::{AddressBook, address_of, endpoint_of};
 use paros_consensus::Config;
 use paros_consensus::journal::{ClientAddress, JournalId, Op, Request, WriterMode};
 use paros_consensus::matchmaker::MatchmakerConfig;
-use paros_consensus::membership::MatchmakerId;
+use paros_consensus::membership::{AcceptorConfig, MatchmakerId, QuorumSystem, ShapeError};
 use paros_consensus::{Limits, NodeId, Value};
 
 /// Where a task or a handle receives its packets. The network of the
@@ -353,7 +353,8 @@ impl Default for Tunables {
 /// handle.
 ///
 /// Every journal of this version has matchmakers (Matchmaker Paxos), runs
-/// on a majority, writes with one writer or many
+/// on the quorum system of [`JournalConfig::quorum`] (a majority or an
+/// acceptor grid), writes with one writer or many
 /// ([`JournalConfig::writer_mode`]), may hand Phase 2 to proxy leaders
 /// ([`JournalConfig::proxy_leaders`]), and has no replica. The nodes of a
 /// configuration are its acceptors.
@@ -402,6 +403,12 @@ pub struct JournalConfig {
     /// configuration of the journal names this many proxy leaders. Empty:
     /// the leader runs Phase 2 itself. A proxy leader keeps nothing on disk.
     pub proxy_leaders: Vec<Address>,
+    /// The quorum system of every configuration of the journal
+    /// ([`JournalConfig::with_quorum`]): [`QuorumSystem::Majority`] by
+    /// default, or an acceptor grid (Compartmentalized Paxos §3.2). It is
+    /// fixed for the life of the journal, so every configuration of a grid
+    /// journal names `rows * cols` nodes.
+    pub quorum: QuorumSystem,
     /// The limits of the core. The tasks run the core under
     /// [`JournalConfig::core_limits`]: these, with a page byte budget of
     /// at most one write.
@@ -471,6 +478,7 @@ impl JournalConfig {
             batchers: Vec::new(),
             unbatchers: Vec::new(),
             proxy_leaders: Vec::new(),
+            quorum: QuorumSystem::Majority,
             limits: Limits::DEFAULT,
             tunables: Tunables::DEFAULT,
             writer_mode: WriterMode::Single,
@@ -615,6 +623,40 @@ impl JournalConfig {
         self
     }
 
+    /// The same journal, with the quorum system `quorum` for every
+    /// configuration. Call it after [`JournalConfig::with_members`]; each
+    /// task checks the first configuration again when it builds its core
+    /// configuration ([`JournalConfig::node_config`]).
+    ///
+    /// # Panics
+    ///
+    /// If `quorum` does not admit the first configuration (a grid that does
+    /// not tile its members): a programmer error.
+    #[must_use]
+    pub fn with_quorum(mut self, quorum: QuorumSystem) -> Self {
+        assert!(
+            quorum.admits(self.members.len()),
+            "the quorum system admits the first configuration"
+        );
+        self.quorum = quorum;
+        self
+    }
+
+    /// The configuration of the journal over `members`: the quorum system
+    /// of the journal ([`JournalConfig::quorum`]) and its proxy leaders,
+    /// with no replica and no endpoint. Every place that builds a
+    /// configuration of the journal from its members builds it here, or
+    /// the error when `members` is no configuration of the journal (empty,
+    /// or a size that the grid does not tile).
+    ///
+    /// # Errors
+    ///
+    /// The [`ShapeError`] of the first rule that `members` breaks.
+    pub fn configuration(&self, members: Vec<NodeId>) -> Result<AcceptorConfig, ShapeError> {
+        AcceptorConfig::try_new(members, self.quorum)
+            .and_then(|config| config.try_with_counts(self.proxy_leaders.len(), 0))
+    }
+
     /// The same journal, with the writer mode `mode`.
     #[must_use]
     pub fn with_writer_mode(mut self, mode: WriterMode) -> Self {
@@ -706,6 +748,11 @@ impl JournalConfig {
     /// matchmaker is in its matchmaker pool. A storage of
     /// a node holds it from its creation, and gives it back at each boot
     /// (`paros_consensus::Storage::initial_state`).
+    ///
+    /// # Panics
+    ///
+    /// When the first configuration is no configuration of the journal
+    /// ([`JournalConfig::configuration`]): a programmer error.
     #[must_use]
     pub fn node_config(&self, id: NodeId) -> Config {
         let mut config = Config::new(id, self.journal).with_peers(self.members.iter().copied());
@@ -714,7 +761,13 @@ impl JournalConfig {
         config.matchmaker_pool = self.matchmakers.keys().copied().collect();
         config.unbatcher_count = self.unbatchers.len();
         config.proxy_count = self.proxy_leaders.len();
+        config.quorum_system = self.quorum;
         config.writer_mode = self.writer_mode;
+        assert!(
+            self.configuration(self.members.clone()).is_ok(),
+            "the first configuration is a configuration of the journal: its quorum system \
+             admits it, and its proxy leaders outnumber the failures that it tolerates"
+        );
         config.endpoints = self
             .members
             .iter()
@@ -779,6 +832,38 @@ mod tests {
             2,
             "a node delegates Phase 2 to the proxy leaders"
         );
+    }
+
+    #[test]
+    fn every_configuration_has_the_quorum_system_of_the_journal() {
+        let majority = journal();
+        assert_eq!(majority.quorum, QuorumSystem::Majority);
+        let three = majority.configuration(vec![NodeId(1), NodeId(2), NodeId(3)]);
+        assert_eq!(three.map(|c| c.quorum_system()), Ok(QuorumSystem::Majority));
+        let grid = QuorumSystem::Grid { rows: 2, cols: 2 };
+        let config = journal()
+            .with_proxy_leaders([Address::from("proxy-0"), Address::from("proxy-1")])
+            .with_quorum(grid);
+        assert_eq!(config.node_config(NodeId(1)).quorum_system, grid);
+        let four = config
+            .configuration([1, 2, 3, 4].map(NodeId).to_vec())
+            .expect("a 2 by 2 grid tiles four nodes");
+        assert_eq!(four.quorum_system(), grid);
+        assert_eq!(four.proxy_count(), 2, "and names the proxy leaders");
+        assert!(
+            config
+                .configuration(vec![NodeId(1), NodeId(2), NodeId(3)])
+                .is_err(),
+            "a grid journal has no configuration of three nodes"
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "the quorum system admits the first configuration")]
+    fn a_grid_tiles_the_first_configuration() {
+        let _ = journal()
+            .with_members([NodeId(1), NodeId(2), NodeId(3)])
+            .with_quorum(QuorumSystem::Grid { rows: 2, cols: 2 });
     }
 
     #[test]

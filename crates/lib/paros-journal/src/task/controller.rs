@@ -31,9 +31,7 @@ mod owners;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use paros_consensus::matchmaker::{FromMatchmaker, MatchmakerReconfigurer};
-use paros_consensus::membership::{
-    AcceptorConfig, MatchmakerGeneration, MatchmakerId, QuorumSystem,
-};
+use paros_consensus::membership::{AcceptorConfig, MatchmakerGeneration, MatchmakerId};
 use paros_consensus::{Ballot, NodeId};
 use paros_controller::{Decision, HoldReason, Learner, Order, Policy, Spares, View, evaluate};
 
@@ -628,9 +626,10 @@ impl<'a, N: Network> Controller<'a, N> {
 
     /// Sends the call that carries `order` to the node that carries it.
     ///
-    /// A node rebuilds the configuration of a reconfiguration call as a
-    /// majority of its members with the proxy leaders of the journal
-    /// ([`Self::configure`]), and `since` alone fences the call.
+    /// A node rebuilds the configuration of a reconfiguration call from its
+    /// members (`JournalConfig::configuration`: the quorum system and the
+    /// proxy leaders of the journal, [`Self::configure`]), and `since`
+    /// alone fences the call.
     async fn carry(&mut self, order: Order) {
         let id = self.next_call;
         let (to, call) = match order {
@@ -717,17 +716,17 @@ impl<'a, N: Network> Controller<'a, N> {
     /// later is judged against the target. An order of a target whose call
     /// left goes again at once, as each order does at every beat.
     ///
-    /// A node rebuilds the configuration of a reconfiguration call as a
-    /// majority of its members with the proxy leaders of the journal, and
-    /// `since` alone fences the call (the node refuses it when the
-    /// configuration in force moved). So the order must ask for a majority
-    /// with those proxy leaders and no replica: the journal of this version
-    /// has none.
+    /// A node rebuilds the configuration of a reconfiguration call from its
+    /// members (`JournalConfig::configuration`: the quorum system and the
+    /// proxy leaders of the journal), and `since` alone fences the call
+    /// (the node refuses it when the configuration in force moved). So the
+    /// order must ask for that quorum system with those proxy leaders and
+    /// no replica: the journal of this version has none.
     async fn configure(&mut self, leader: NodeId, since: Ballot, config: AcceptorConfig) {
         assert_eq!(
             config.quorum_system(),
-            QuorumSystem::Majority,
-            "the journal asks for majority configurations only"
+            self.config.quorum,
+            "every configuration of the journal has its quorum system"
         );
         assert_eq!(
             config.proxy_count(),
@@ -794,7 +793,8 @@ impl<'a, N: Network> Controller<'a, N> {
     }
 
     /// Books the move onto `members`, fenced by `since`, and declares it to
-    /// a simulation: the target keeps a majority from the moment this
+    /// a simulation: the target keeps what `shard::keep_of` asks from the
+    /// moment this
     /// controller books it, before the call reaches the leader
     /// ([`crate::shard`]). Returns false, and books nothing, when `since`
     /// is below a fence that this controller already ordered at or saw a
@@ -997,11 +997,21 @@ fn mark_decision(decision: &Decision) {
         Decision::Hold(HoldReason::NoSpare { .. }) => {
             probe!(reachable, "paros-journal: controller: hold, no spare");
         }
-        // Rules 11 and 13 never hold in this journal: every node has the
-        // one pool of the journal, so each spare is admitted; and a
+        // Rule 13 holds on a grid journal while a member of the new
+        // configuration other than the one it replaces is silent too: a
+        // column of it has no fresh Phase-2 quorum. It ends once that
+        // member answers again. On a majority journal it never holds: a
         // majority whose silent member a fresh spare replaces keeps the
-        // fresh majority that rule 4 found. The tests of paros-controller
-        // reach them with other pools and with grids.
+        // fresh majority that rule 4 found.
+        Decision::Hold(HoldReason::NewConfigurationLost { .. }) => {
+            probe!(
+                reachable,
+                "paros-journal: controller: hold, the new configuration loses a column"
+            );
+        }
+        // Rule 11 never holds in this journal: every node has the one pool
+        // of the journal, so each spare is admitted. The tests of
+        // paros-controller reach it with other pools.
         //
         // Item M2 holds only when no matchmaker outside the set in force
         // answers and every stuck member is silent or lost its store: a
@@ -1009,15 +1019,14 @@ fn mark_decision(decision: &Decision) {
         // to itself. The journal-sim seeds keep a spare matchmaker, so they
         // never hold there. The tests of paros-controller reach the hold.
         Decision::Hold(
-            HoldReason::SpareNotAdmitted { .. }
-            | HoldReason::NewConfigurationLost { .. }
-            | HoldReason::NoSpareMatchmaker { .. },
+            HoldReason::SpareNotAdmitted { .. } | HoldReason::NoSpareMatchmaker { .. },
         ) => {}
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use paros_consensus::membership::QuorumSystem;
     use std::cell::{Cell, RefCell};
     use std::future::Future;
     use std::io;

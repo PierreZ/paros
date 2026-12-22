@@ -7,9 +7,10 @@
 //! it drops, for good, the packets that one step of a change needs. The
 //! code of the task does not know it. So each break is a journal that
 //! never settles, and no other part of the journal changes. The break of a
-//! fault rule ([`need_no_copy`]) changes only what the fault engine
+//! fault rule ([`past_the_edge`]) changes only what the fault engine
 //! protects.
 
+use std::collections::BTreeMap;
 use std::io;
 use std::time::Duration;
 
@@ -80,23 +81,65 @@ impl<N: Network> Network for Planted<N> {
     }
 }
 
-/// The rule of [`need_no_copy`]: a shard needs none of its copies.
+/// The rule of [`Edge::NoCopy`]: a shard needs none of its copies.
 pub const NO_COPY: Keep = Keep::AtLeast(0);
 
-/// How often [`need_no_copy`] reads the shards. Each read copies the whole
+/// How often [`past_the_edge`] reads the shards. Each read copies the whole
 /// log of the declarations, so it is not short.
-const NEED_NO_COPY_POLL: Duration = Duration::from_millis(250);
+const PAST_THE_EDGE_POLL: Duration = Duration::from_millis(250);
+
+/// How far past the edge of its fault rules a planted break of a fault
+/// rule declares the shards of the nodes ([`past_the_edge`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Edge {
+    /// No break: the journal declares its shards as it does.
+    #[default]
+    Within,
+    /// Each shard needs no copy ([`NO_COPY`]): the fault engine may wipe
+    /// every node.
+    NoCopy,
+    /// Each shard needs one copy fewer than the journal declared: the fault
+    /// engine may take one store more than the quorum system of the journal
+    /// tolerates (`Keep::AllBut(f + 1)` of a grid).
+    OneMore,
+}
+
+impl Edge {
+    /// Whether `keep` may be a rule that this break declared over a shard
+    /// of the nodes.
+    #[must_use]
+    pub fn declares(self, keep: Keep) -> bool {
+        match self {
+            Edge::Within => false,
+            Edge::NoCopy => keep == NO_COPY,
+            Edge::OneMore => matches!(keep, Keep::AtLeast(_)),
+        }
+    }
+
+    /// The rule that this break declares in place of `keep`, the rule of the
+    /// journal over sets of at most `members` copies.
+    fn rule(self, keep: Keep, members: usize) -> Keep {
+        match self {
+            Edge::Within => keep,
+            Edge::NoCopy => NO_COPY,
+            Edge::OneMore => Keep::AtLeast(keep.needs(members).saturating_sub(1)),
+        }
+    }
+}
 
 /// The planted break of a fault rule past the edge: declares each shard of
-/// the nodes of `journal` that it declared again, with the same members and the
-/// rule that no copy is needed, so the fault engine may wipe a majority of
-/// a configuration, or every spare. The journal, its machines and the shards
-/// of the matchmakers do not change. Each controller process runs it until
-/// the iteration ends, so the rule still holds after the quiet tail, when
-/// the engine checks each shard.
-pub async fn need_no_copy(ctx: &SimContext, journal: JournalId) {
+/// the nodes of `journal` that it declared again, with the same members and
+/// the rule of `edge`, so the fault engine may take more stores of a
+/// configuration than the journal can heal. The journal, its machines and
+/// the shards of the matchmakers do not change. Each controller process
+/// runs it until the iteration ends, so the rule still holds after the
+/// quiet tail, when the engine checks each shard.
+pub async fn past_the_edge(ctx: &SimContext, journal: JournalId, edge: Edge) {
     let prefix = format!("journal {} ", journal.0);
     let matchmakers = paros_journal::shard::matchmaker_family(journal);
+    // The rule that this break last declared over each shard: a shard that
+    // holds another rule was declared again by the journal.
+    let mut declared: BTreeMap<String, Keep> = BTreeMap::new();
     loop {
         for name in ctx.shards().names() {
             if !name.starts_with(&prefix) || name.starts_with(&matchmakers) {
@@ -105,13 +148,16 @@ pub async fn need_no_copy(ctx: &SimContext, journal: JournalId) {
             let Some(state) = ctx
                 .shards()
                 .get(&name)
-                .filter(|state| state.keep != NO_COPY)
+                .filter(|state| declared.get(&name) != Some(&state.keep))
             else {
                 continue;
             };
-            shard!(name, keep = NO_COPY, sets = state.sets);
+            let members = state.sets.iter().map(Vec::len).max().unwrap_or(0);
+            let keep = edge.rule(state.keep, members);
+            shard!(name.clone(), keep = keep, sets = state.sets);
+            declared.insert(name, keep);
         }
-        if ctx.time().sleep(NEED_NO_COPY_POLL).await.is_err() {
+        if ctx.time().sleep(PAST_THE_EDGE_POLL).await.is_err() {
             return;
         }
     }
