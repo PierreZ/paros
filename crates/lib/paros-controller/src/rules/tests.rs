@@ -2323,7 +2323,9 @@ fn rule_2_orders_the_leader_down_when_a_member_is_stranded_above_it() {
     );
 }
 
-/// Rule 12 builds `C'` with the `f` of `C`. The promise: rule 12 of `rules.rs` ("`C'` is `C` with the spare in place
+/// Rule 12 builds `C'` with the `f` of `C`.
+///
+/// The promise: rule 12 of `rules.rs` ("`C'` is `C` with the spare in place
 /// of the silent member"), and departure D8 of
 /// `docs/design/paper-departures.md` ("A configuration names its f ... the
 /// floor point (D7) and the tier sizes read it"; `AcceptorConfig::with_failures`:
