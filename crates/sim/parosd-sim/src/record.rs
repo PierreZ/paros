@@ -7,8 +7,8 @@
 //!   plan has a random cell tenant, and each task names it.
 //! - **Only what is booked.** A machine runs a task of a tenant only when the
 //!   controller booked that task at its address.
-//! - **A store is formatted once.** A node never finds its store gone, if no
-//!   fault took it. A matchmaker reads the store that the format made, with
+//! - **A store is formatted once.** A node or a matchmaker never finds its
+//!   store gone, if no fault took it. A matchmaker reads the store that the format made, with
 //!   all that it wrote since: the writes that its store answered, with or
 //!   without the ones that a stop cut.
 //! - **A lost task never runs again.** After a machine lost its disk, no
@@ -422,7 +422,11 @@ impl Record {
     pub fn finds_no_store(&self, task: Task) {
         let mut inner = self.lock();
         if inner.lost.contains(&task) {
-            *inner.counts.entry("lost node found no store").or_default() += 1;
+            let what = match task.role {
+                Role::Node(_) => "lost node found no store",
+                _ => "lost matchmaker found no store",
+            };
+            *inner.counts.entry(what).or_default() += 1;
         } else {
             let why = format!("format: the store of {} is gone", task.name());
             inner.reds.push(why);

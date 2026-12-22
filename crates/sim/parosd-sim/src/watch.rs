@@ -186,6 +186,12 @@ pub struct Losing<S: Storage> {
 }
 
 impl<S: Storage> Losing<S> {
+    /// The disk holds no store of the task.
+    fn gone(&self) {
+        self.record.finds_no_store(self.task);
+        lock(&self.stores).insert(self.task, false);
+    }
+
     fn judge<T>(&self, result: io::Result<T>) -> io::Result<T> {
         if result.as_ref().is_err_and(storage::is_damage) {
             self.record.count(match self.task.role {
@@ -194,6 +200,9 @@ impl<S: Storage> Losing<S> {
             });
             self.record.lose(self.task, &self.ctx);
             lock(&self.stores).insert(self.task, false);
+        }
+        if result.as_ref().is_err_and(storage::is_gone) {
+            self.gone();
         }
         result
     }
@@ -207,8 +216,7 @@ impl<S: Storage> Storage for Losing<S> {
         let loaded = self.inner.load().await;
         let image = self.judge(loaded)?;
         if (self.blank)(&image) {
-            self.record.finds_no_store(self.task);
-            lock(&self.stores).insert(self.task, false);
+            self.gone();
         } else {
             self.record.runs_from_store(self.task, &self.ctx);
         }

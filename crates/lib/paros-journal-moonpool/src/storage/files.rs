@@ -99,6 +99,25 @@ pub(super) fn damaged(what: &str, error: impl Display) -> io::Error {
     )
 }
 
+/// The payload of a refusal of a store with no journal ([`gone`]).
+#[derive(Debug)]
+struct Gone(&'static str);
+
+impl Display for Gone {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: it was never formatted", self.0)
+    }
+}
+
+impl std::error::Error for Gone {}
+
+/// A refusal of the store `what`, which holds no journal: nothing formatted
+/// it, the disk was wiped, or a stop cut its [`clear`] after the metainfo and
+/// the last file pair. It [`refuses`], and it [`is_gone`].
+pub(super) fn gone(what: &'static str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, Gone(what))
+}
+
 /// The error of an open: a failure of the provider, a refusal on evidence
 /// of damage ([`OpenError::is_evidence`]), or a refusal for every other
 /// cause (another journal, another version, a bad configuration).
@@ -151,13 +170,24 @@ pub fn refuses(error: &io::Error) -> bool {
 
 /// Is `error` of a store of this crate a refusal on evidence of damage? The
 /// store then lost what it held, as a wiped disk does: the task does not
-/// run again under its id, and the journal heals onto a spare. Every other
-/// refusal ([`refuses`]) is a broken rule of the store: a bug.
+/// run again under its id, and the journal heals onto a spare. A store that
+/// [`is_gone`] is another refusal; every other one ([`refuses`]) is a broken
+/// rule of the store: a bug.
 #[must_use]
 pub fn is_damage(error: &io::Error) -> bool {
     error
         .get_ref()
         .is_some_and(<dyn std::error::Error + Send + Sync>::is::<Damage>)
+}
+
+/// Is `error` the refusal of the store of a matchmaker that holds no journal?
+/// To a program that formatted the store, it is lost as a damaged one is
+/// ([`is_damage`]). The store of a node says it with an image that is `None`.
+#[must_use]
+pub fn is_gone(error: &io::Error) -> bool {
+    error
+        .get_ref()
+        .is_some_and(<dyn std::error::Error + Send + Sync>::is::<Gone>)
 }
 
 /// The name of the shard of the simulation whose records the store of
