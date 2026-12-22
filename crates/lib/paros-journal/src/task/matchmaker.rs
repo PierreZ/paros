@@ -239,7 +239,7 @@ mod tests {
             std::future::pending()
         }
 
-        fn scrub(&mut self, _spare: bool) -> impl Future<Output = io::Result<bool>> {
+        fn scrub(&mut self, _soon: bool) -> impl Future<Output = io::Result<bool>> {
             std::future::pending()
         }
     }
@@ -362,7 +362,7 @@ mod tests {
             std::future::ready(Ok(()))
         }
 
-        fn scrub(&mut self, _spare: bool) -> impl Future<Output = io::Result<bool>> {
+        fn scrub(&mut self, _soon: bool) -> impl Future<Output = io::Result<bool>> {
             std::future::pending()
         }
     }

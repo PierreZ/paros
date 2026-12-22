@@ -152,14 +152,15 @@ impl ColocatedNode {
     /// durably, so every later campaign of this node registers it, after a
     /// restart too, until the node hears another configuration, or until a
     /// matchmaker quorum refuses it for a retired node and names a
-    /// configuration it keeps ([`OrderResult::Stored`]). The order is bound to no ballot
-    /// (`Ballot::zero()`): no round ran it yet, and a ballot binds the one
-    /// configuration its round ran, so a restart on an order takes the
-    /// first leadership it hears as newer. A leader also moves to it now, as frankenpaxos's
-    /// `ForceReconfiguration` does: a reconfiguration
-    /// ([`ColocatedNode::reconfigure`]); it stores the order only once the
-    /// move starts, so a move it refuses leaves nothing behind. The node
-    /// need not be a member of the configuration.
+    /// configuration it keeps ([`OrderResult::Stored`]). A stored order is
+    /// bound to no ballot (`Ballot::zero()`) until a round runs it: a ballot
+    /// binds the one configuration its round ran, so a restart on an order
+    /// takes the first leadership it hears as newer. A leader also moves to
+    /// it now, as frankenpaxos's `ForceReconfiguration` does: a
+    /// reconfiguration ([`ColocatedNode::reconfigure`]); it stores the order
+    /// only once the move starts, bound to the ballot of the move, so a move
+    /// it refuses leaves nothing behind. The node need not be a member of the
+    /// configuration.
     ///
     /// Refused on a deployment without matchmakers, for a configuration
     /// outside the pool, and for one that the matchmakers this node heard
@@ -206,8 +207,16 @@ impl ColocatedNode {
             .as_ref()
             .is_none_or(|stored| stored.config != *config)
         {
+            // A move that started registers the order at its own ballot. That
+            // is the one registration an order is exempt for, as in
+            // `bind_order`, so a restart takes the order for a belief that a
+            // GC floor can release.
+            let bound = match result {
+                OrderResult::Started(ballot) => Bound::Heard(ballot),
+                OrderResult::Stored | OrderResult::Refused(_) => Bound::Order,
+            };
             self.store_config(StoredConfig {
-                bound: Bound::Order,
+                bound,
                 config: config.clone(),
             });
         }

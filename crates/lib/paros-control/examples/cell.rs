@@ -13,8 +13,8 @@ use std::task::{Context, Poll, Waker};
 
 use paros_consensus::journal::{JournalId, LeaderUuid};
 use paros_control::cell::{
-    Cell, CellIds, Command, Creation, Done, JournalName, MachineId, Manifest, Plan, Refusal,
-    RequestId, Start, TenantId, TenantName, WriteLimits, work,
+    Cell, CellIds, Creation, Done, JournalName, MachineId, Manifest, Plan, Refusal, RequestId,
+    Start, TenantId, TenantName, WriteLimits, work,
 };
 use paros_replicated_state_machine::journal::mem::MemJournal;
 use paros_replicated_state_machine::journal::{Journal, WriterMode};
@@ -38,7 +38,7 @@ fn start(manifest: &mut Manifest, cell: Option<&Cell>) -> usize {
     let mut started = 0;
     for (task, work) in work(manifest, cell) {
         if work.start == Start::First {
-            manifest.started(task, work.config);
+            manifest.formatted(task.role, work.journal);
             started += 1;
         }
     }
@@ -132,10 +132,9 @@ async fn run<J: Journal + Copy>(journal: J) {
     // Machine 5 loses its disk: a new id, at the same address. The cell
     // books nothing on it for the old journals: their spares heal them.
     let mut blank = Manifest::new(MachineId(0xF6), socket(5));
-    let register = Command::Register {
-        machine: blank.machine(),
-        socket: blank.socket(),
-    };
+    let cell = controller.state().expect("the state is known");
+    let register = cell.join(blank.machine(), blank.socket());
+    let register = register.expect("a new id").expect("a record to write");
     let registered = controller.propose(&register).await.expect("a write");
     assert_eq!(registered.outcome, Ok(Done::Registered));
     blank.take(plan.clone()).expect("a machine without a cell");

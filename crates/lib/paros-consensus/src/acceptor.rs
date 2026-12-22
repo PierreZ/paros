@@ -1,7 +1,7 @@
 //! The **acceptor**: one node's Paxos voting state, and nothing else.
 //!
 //! An acceptor knows its durable promise, the per-slot records it accepted,
-//! the compaction floor below which those records are gone, and the CTRL
+//! the acceptor floor below which those records are gone, and the CTRL
 //! tri-state's third answer — the slots whose record it *had* but can no
 //! longer read (`faulty`: identity known, value lost). It answers two
 //! questions, both pure Paxos:
@@ -52,7 +52,7 @@ use crate::contract::limits::PROMISE_BATCH;
 /// What a `Prepare` did at this acceptor.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PrepareOutcome {
-    /// The requested range starts below the compaction floor: those slots are
+    /// The requested range starts below the acceptor floor: those slots are
     /// chosen and truncated, so no promise could report them — refused
     /// *without* moving the promise (a blind laggard never ratchets it).
     BelowFloor,
@@ -70,7 +70,7 @@ pub enum PrepareOutcome {
 /// Whether an `Accept` may land at this acceptor.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AcceptOutcome {
-    /// The slot is below the compaction floor: already chosen, ignore.
+    /// The slot is below the acceptor floor: already chosen, ignore.
     BelowFloor,
     /// The promise held dominates the ballot: refused.
     Refused,
@@ -100,7 +100,7 @@ pub struct Acceptor<V> {
     promised: Ballot,
     /// The working per-slot accepted log (rebuilt from durable storage on
     /// boot): the highest-ballot record per slot, retained above the
-    /// compaction floor. A learn never writes here (the module doc).
+    /// acceptor floor. A learn never writes here (the module doc).
     records: RetainedWindow<Slot, (Ballot, V)>,
     /// Slots this acceptor accepted but can no longer read, at the ballot
     /// the lost record carried — the tri-state's `faulty` answer. Retained
@@ -142,11 +142,11 @@ impl<V: Clone + PartialEq + Weigh> Acceptor<V> {
         // is what breaks it.
         assert!(
             records.keys().next().is_none_or(|s| *s >= first_slot),
-            "no accepted record survives below the compaction floor"
+            "no accepted record survives below the acceptor floor"
         );
         assert!(
             faulty.keys().next().is_none_or(|s| *s >= first_slot),
-            "no faulty entry survives below the compaction floor"
+            "no faulty entry survives below the acceptor floor"
         );
         // The boot seam scans once; every later check reads the bound.
         let ceiling = records
@@ -184,17 +184,17 @@ impl<V: Clone + PartialEq + Weigh> Acceptor<V> {
             self.records
                 .first_key()
                 .is_none_or(|s| s >= self.first_slot()),
-            "no accepted record survives below the compaction floor"
+            "no accepted record survives below the acceptor floor"
         );
         assert!(
             self.faulty
                 .first_key()
                 .is_none_or(|s| s >= self.first_slot()),
-            "no faulty entry survives below the compaction floor"
+            "no faulty entry survives below the acceptor floor"
         );
         assert!(
             self.records.floor() == self.faulty.floor(),
-            "the tri-state's two windows share one compaction floor"
+            "the tri-state's two windows share one acceptor floor"
         );
         // The tri-state is a partition: a slot is readable, faulty, or absent —
         // never two at once.
@@ -253,7 +253,7 @@ impl<V: Clone + PartialEq + Weigh> Acceptor<V> {
     }
 
     /// The bytes of the records this acceptor holds in memory, from the
-    /// compaction floor up: the sum of their [`Weigh::weight`]. A driver
+    /// acceptor floor up: the sum of their [`Weigh::weight`]. A driver
     /// reads it to bound the memory of the retained log: above a limit of
     /// its own, it refuses a client before it calls `propose`, and a
     /// `Truncate` brings the sum down (#1153 (retained log memory)).
@@ -307,7 +307,7 @@ impl<V: Clone + PartialEq + Weigh> Acceptor<V> {
                 .keys()
                 .next()
                 .is_none_or(|s| *s >= self.first_slot()),
-            "no accepted record survives below the compaction floor"
+            "no accepted record survives below the acceptor floor"
         );
         records
     }
@@ -340,7 +340,7 @@ impl<V: Clone + PartialEq + Weigh> Acceptor<V> {
         record
     }
 
-    /// The compaction floor: the first slot still retained.
+    /// The acceptor floor: the first slot still retained.
     ///
     /// # Panics
     ///
@@ -367,7 +367,7 @@ impl<V: Clone + PartialEq + Weigh> Acceptor<V> {
         let faulty = self.faulty.entries();
         assert!(
             faulty.keys().next().is_none_or(|s| *s >= self.first_slot()),
-            "no faulty entry survives below the compaction floor"
+            "no faulty entry survives below the acceptor floor"
         );
         faulty
     }
@@ -648,7 +648,7 @@ impl<V: Clone + PartialEq + Weigh> Acceptor<V> {
     ) -> bool {
         assert!(
             !self.records.below_floor(slot),
-            "never record an accept below the compaction floor"
+            "never record an accept below the acceptor floor"
         );
         assert!(
             ballot <= self.promised,

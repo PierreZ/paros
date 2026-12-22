@@ -31,7 +31,7 @@ use journal_sim::level::Level;
 
 /// What the members and the journal must do on some seed of a campaign, at
 /// every level.
-const MOVES: [&str; 27] = [
+const MOVES: [&str; 28] = [
     // The candidates.
     "won",
     "leader resigned",
@@ -42,6 +42,7 @@ const MOVES: [&str; 27] = [
     "term ended by another",
     "term lost by silence",
     "question with no answer",
+    candidate::STOPPED,
     // The records.
     "joined",
     "second join",
@@ -69,8 +70,10 @@ const MOVES: [&str; 27] = [
 /// no such move proves nothing about it.
 #[must_use]
 pub fn unreached(report: &Report) -> Vec<&'static str> {
-    // The level calm takes no process down.
-    let restarts = (report.level >= Level::Reboot).then_some("candidate restarted");
+    // From level longdown on, the power of a whole group goes too, so a fault
+    // restarts a candidate on most seeds. The faults of the levels below
+    // restart few.
+    let restarts = (report.level >= Level::LongDown).then_some("candidate restarted");
     MOVES
         .into_iter()
         .chain(restarts)

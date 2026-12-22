@@ -1,0 +1,542 @@
+//! Each rule of `parosctl status`, from facts made by hand, and its two
+//! texts.
+//!
+//! The cell has five machines, `10.0.0.1` to `10.0.0.5`, machine 2 is the
+//! controller, and every test starts from the same facts: all is well.
+
+use std::collections::BTreeMap;
+use std::net::SocketAddr;
+
+use paros_client::{JournalName, MachineId, TenantId, TenantName, WriteLimits};
+use paros_consensus::journal::{JournalId, WriterMode};
+use paros_consensus::membership::{MatchmakerGeneration, MatchmakerId, MatchmakerSet};
+use paros_consensus::{Ballot, NodeId};
+use paros_control::cell::{Booking, Cell, CellIds, Plan, Seats};
+use paros_journal::wire::Members;
+use paros_protocol::Health;
+use parosctl::status::{
+    Controller, ControllerFact, Facts, Healing, JournalFact, JournalLine, JournalState,
+    MachineFact, MachineState, Report, print, print_details, report,
+};
+
+fn socket(n: u8) -> SocketAddr {
+    SocketAddr::from(([10, 0, 0, n], 4500))
+}
+
+fn id(n: u8) -> MachineId {
+    MachineId(u64::from(n))
+}
+
+/// A journal with its members on `members` and its spares on `spares`. The
+/// task on machine `n` is node `n` and matchmaker `10 + n`.
+fn journal(members: [u8; 3], spares: [u8; 2]) -> JournalFact {
+    let node = |n: u8| (NodeId(u64::from(n)), id(n));
+    let matchmaker = |n: u8| (MatchmakerId(10 + u64::from(n)), id(n));
+    let booking = Booking {
+        tenant: TenantId(1),
+        journal: JournalId(9),
+        writers: WriterMode::Single,
+        nodes: Seats {
+            members: members.map(node).into(),
+            spares: spares.map(node).into(),
+        },
+        matchmakers: Seats {
+            members: members.map(matchmaker).into(),
+            spares: spares.map(matchmaker).into(),
+        },
+        controllers: members.map(|n| (NodeId(20 + u64::from(n)), id(n))).into(),
+    };
+    let ids = CellIds {
+        tenant: TenantId(1),
+        control: JournalId(2),
+        election: JournalId(3),
+    };
+    let machines = (1..=5).map(|n| (id(n), socket(n)));
+    let plan = Plan::new(ids, machines, WriteLimits::DEFAULT).expect("a plan");
+    let set = members.map(|n| matchmaker(n).0).to_vec();
+    JournalFact {
+        members: Some(Members {
+            since: Ballot::default(),
+            members: members.map(|n| node(n).0).to_vec(),
+            pool: (1..=5).map(NodeId).collect(),
+            moving: false,
+            matchmakers: MatchmakerSet::new(MatchmakerGeneration::default(), set),
+            addresses: BTreeMap::new(),
+        }),
+        description: Some(Cell::formed(&plan).describe(&booking)),
+    }
+}
+
+fn tenant(name: &str) -> TenantName {
+    TenantName::new(name).expect("a name")
+}
+
+fn name(name: &str) -> JournalName {
+    JournalName::new(name).expect("a name")
+}
+
+/// Everything answers.
+fn well() -> Facts {
+    let acme = BTreeMap::from([
+        (name("orders"), journal([1, 2, 3], [4, 5])),
+        (name("users"), journal([1, 4, 5], [2, 3])),
+    ]);
+    let bank = BTreeMap::from([(name("ledger"), journal([2, 3, 5], [1, 4]))]);
+    let machine = |n| {
+        let fact = MachineFact {
+            socket: socket(n),
+            in_service: true,
+        };
+        (id(n), fact)
+    };
+    Facts {
+        asked: (1..=5).map(|n| (socket(n), true)).collect(),
+        machines: Some((1..=5).map(machine).collect()),
+        controller: Some(ControllerFact {
+            socket: socket(2),
+            health: (1..=5).map(|n| (id(n), Health::Answers)).collect(),
+        }),
+        control: journal([1, 2, 3], [4, 5]),
+        election: journal([1, 2, 3], [4, 5]),
+        tenants: Some(BTreeMap::from([
+            (tenant("acme"), Some(acme)),
+            (tenant("bank"), Some(bank)),
+        ])),
+    }
+}
+
+/// Machine `n` died, and the controller knows it.
+fn kill(facts: &mut Facts, n: u8) {
+    facts.asked.insert(socket(n), false);
+    set_health(facts, n, Health::Silent);
+}
+
+fn set_health(facts: &mut Facts, n: u8, health: Health) {
+    let controller = facts.controller.as_mut().expect("a controller");
+    controller.health.insert(id(n), health);
+}
+
+fn users(facts: &mut Facts) -> &mut JournalFact {
+    let tenants = facts.tenants.as_mut().expect("the tenants");
+    let acme = tenants.get_mut(&tenant("acme")).expect("acme");
+    let journals = acme.as_mut().expect("its journals");
+    journals.get_mut(&name("users")).expect("users")
+}
+
+fn users_now(facts: &mut Facts) -> &mut Members {
+    users(facts).members.as_mut().expect("the members")
+}
+
+fn machine(report: &Report, n: u8) -> MachineState {
+    let machines = report.machines.as_ref().expect("the machines");
+    let mut at = machines.iter().filter(|line| line.socket == socket(n));
+    at.next().expect("a machine").state
+}
+
+fn line<'a>(report: &'a Report, name: &str) -> &'a JournalLine {
+    let mut lines = report.journals.iter();
+    lines.find(|line| line.name == name).expect("a journal")
+}
+
+fn state(facts: &Facts, name: &str) -> JournalState {
+    line(&report(facts), name).state
+}
+
+/// The text after the sections.
+fn ending(facts: &Facts) -> String {
+    let text = print(&report(facts));
+    text[text.find("The cell is").expect("a sentence")..].to_owned()
+}
+
+/// The value of a line of the sections.
+fn value(facts: &Facts, title: &str) -> String {
+    let text = print(&report(facts));
+    let mut lines = text.lines().filter_map(|line| line.split_once(" - "));
+    let line = lines.find(|(name, _)| name.trim() == title);
+    line.expect("a line").1.to_owned()
+}
+
+#[test]
+fn status_of_a_cell_with_one_dead_machine() {
+    let mut facts = well();
+    kill(&mut facts, 4);
+    let expected = "\
+Configuration:
+  Members per journal    - 3
+  Spares per journal     - 2
+
+Cell:
+  Machines               - 5 (1 does not answer)
+  Controller             - 10.0.0.2:4500
+  Fault tolerance        - 0 machines
+
+Journals:
+  Tenants                - 2
+  Count                  - 3
+  Health                 - Healing (1 journal has a member that does not answer)
+  Fewest spares left     - 1
+
+The cell is available. 1 machine needs attention:
+  10.0.0.4:4500 does not answer
+";
+    assert_eq!(print(&report(&facts)), expected);
+}
+
+#[test]
+fn details_of_a_cell_with_one_dead_machine() {
+    let mut facts = well();
+    kill(&mut facts, 4);
+    let text = print_details(&report(&facts));
+    let summary = print(&report(&facts));
+    let (sections, sentences) = summary.split_once("\nThe cell").expect("a sentence");
+    let expected = format!(
+        "{sections}
+Machines:
+  10.0.0.1:4500   answers           4 members   1 spare
+  10.0.0.2:4500   answers           4 members   1 spare    controller
+  10.0.0.3:4500   answers           4 members   1 spare
+  10.0.0.4:4500   does not answer   1 member    4 spares
+  10.0.0.5:4500   answers           2 members   3 spares
+
+Journals:
+  (cell)/control    healthy   members 10.0.0.1:4500, 10.0.0.2:4500, 10.0.0.3:4500   spares 1
+  (cell)/election   healthy   members 10.0.0.1:4500, 10.0.0.2:4500, 10.0.0.3:4500   spares 1
+  acme/orders       healthy   members 10.0.0.1:4500, 10.0.0.2:4500, 10.0.0.3:4500   spares 1
+  acme/users        healing   members 10.0.0.1:4500, 10.0.0.4:4500, 10.0.0.5:4500   spares 2
+  bank/ledger       healthy   members 10.0.0.2:4500, 10.0.0.3:4500, 10.0.0.5:4500   spares 1
+
+The cell{sentences}"
+    );
+    assert_eq!(text, expected);
+}
+
+#[test]
+fn a_cell_that_is_well() {
+    let facts = well();
+    assert_eq!(value(&facts, "Machines"), "5");
+    assert_eq!(value(&facts, "Health"), "Healthy");
+    assert_eq!(value(&facts, "Fault tolerance"), "1 machine");
+    assert_eq!(value(&facts, "Fewest spares left"), "2");
+    assert_eq!(ending(&facts), "The cell is available.\n");
+}
+
+#[test]
+fn the_controller_gives_the_state_of_a_machine() {
+    let mut facts = well();
+    set_health(&mut facts, 3, Health::Silent);
+    set_health(&mut facts, 4, Health::Unknown);
+    let controller = facts.controller.as_mut().expect("a controller");
+    controller.health.remove(&id(5));
+    let report = report(&facts);
+    assert_eq!(machine(&report, 1), MachineState::Answers);
+    assert_eq!(machine(&report, 3), MachineState::Silent);
+    // Control: the health "unknown" never prints as "answers".
+    assert_eq!(machine(&report, 4), MachineState::Unknown);
+    assert_eq!(machine(&report, 5), MachineState::Unknown);
+    assert_eq!(
+        value(&facts, "Machines"),
+        "5 (1 does not answer, 2 unknown)"
+    );
+    let text = print_details(&report);
+    assert!(text.contains("  10.0.0.4:4500   unknown "), "{text}");
+    assert!(text.contains("\n  10.0.0.4:4500 is unknown\n"), "{text}");
+}
+
+#[test]
+fn a_machine_that_did_not_answer_the_tool_never_answers() {
+    let mut facts = well();
+    facts.asked.insert(socket(4), false);
+    assert_eq!(machine(&report(&facts), 4), MachineState::Unknown);
+    assert_eq!(
+        state(&facts, "acme/users"),
+        JournalState::Healing(Healing::Unknown)
+    );
+}
+
+#[test]
+fn with_no_controller_the_call_of_the_tool_decides() {
+    let mut facts = well();
+    facts.controller = None;
+    facts.asked.insert(socket(4), false);
+    facts.asked.remove(&socket(5));
+    let now = report(&facts);
+    assert_eq!(now.controller, Controller::None);
+    assert_eq!(machine(&now, 1), MachineState::Answers);
+    assert_eq!(machine(&now, 4), MachineState::Silent);
+    assert_eq!(machine(&now, 5), MachineState::Unknown);
+
+    // The address answers, and nobody says which machine has it.
+    facts.machines = None;
+    assert_eq!(state(&facts, "(cell)/control"), JournalState::Unknown);
+}
+
+#[test]
+fn a_machine_that_lost_its_disk_counts_in_no_number() {
+    let mut facts = well();
+    let machines = facts.machines.as_mut().expect("the machines");
+    machines.get_mut(&id(4)).expect("machine 4").in_service = false;
+    let replacement = MachineFact {
+        socket: socket(4),
+        in_service: true,
+    };
+    machines.insert(id(6), replacement);
+    set_health(&mut facts, 6, Health::Answers);
+    facts.controller.as_mut().expect("a controller").socket = socket(4);
+    // The address answers: it is the replacement, and the old members are
+    // gone.
+    assert_eq!(value(&facts, "Machines"), "5");
+    assert_eq!(
+        state(&facts, "acme/users"),
+        JournalState::Healing(Healing::Silent)
+    );
+    assert_eq!(line(&report(&facts), "acme/orders").spares, Some(1));
+    let text = print_details(&report(&facts));
+    assert!(
+        text.contains("  10.0.0.4:4500   answers         0 members   0 spares   controller\n"),
+        "{text}"
+    );
+    assert!(text.contains("  10.0.0.4:4500   lost its disk\n"), "{text}");
+    assert!(
+        text.find("4:4500   answers") < text.find("4:4500   lost"),
+        "{text}"
+    );
+    assert_eq!(ending(&facts), "The cell is available.\n");
+}
+
+#[test]
+fn with_no_list_of_machines_the_silent_addresses_still_show() {
+    let mut facts = well();
+    facts.machines = None;
+    kill(&mut facts, 4);
+    assert_eq!(value(&facts, "Machines"), "unknown");
+    assert_eq!(
+        ending(&facts),
+        "The cell is available. The list of its machines is unknown. 1 machine needs attention:
+  10.0.0.4:4500 does not answer
+"
+    );
+    let text = print_details(&report(&facts));
+    assert!(text.contains("\nMachines:\n  unknown\n"), "{text}");
+}
+
+#[test]
+fn a_journal_that_gave_no_answer_is_never_healthy() {
+    // Control: no answer of `members()`, and every machine answers.
+    let mut facts = well();
+    users(&mut facts).members = None;
+    assert_eq!(state(&facts, "acme/users"), JournalState::NoAnswer);
+    assert_eq!(value(&facts, "Health"), "Unknown (the state of 1 journal)");
+    assert_eq!(value(&facts, "Fault tolerance"), "unknown");
+    assert_eq!(value(&facts, "Fewest spares left"), "unknown");
+    assert_eq!(
+        ending(&facts),
+        "The cell is degraded: 1 journal does not answer.\n"
+    );
+    let text = print_details(&report(&facts));
+    assert!(text.contains("members unknown   spares unknown"), "{text}");
+
+    let mut facts = well();
+    users(&mut facts).description = None;
+    assert_eq!(state(&facts, "acme/users"), JournalState::NoAnswer);
+}
+
+#[test]
+fn a_member_that_the_description_does_not_hold_is_unknown() {
+    let mut facts = well();
+    users_now(&mut facts).members[0] = NodeId(77);
+    assert_eq!(state(&facts, "acme/users"), JournalState::Unknown);
+
+    let mut facts = well();
+    users_now(&mut facts).pool.push(NodeId(77));
+    assert_eq!(state(&facts, "acme/users"), JournalState::Unknown);
+
+    let mut facts = well();
+    let set = vec![MatchmakerId(11), MatchmakerId(77), MatchmakerId(15)];
+    users_now(&mut facts).matchmakers = MatchmakerSet::new(MatchmakerGeneration::default(), set);
+    assert_eq!(state(&facts, "acme/users"), JournalState::Unknown);
+    assert_eq!(
+        ending(&facts),
+        "The cell is degraded: the state of 1 journal is unknown.\n"
+    );
+}
+
+#[test]
+fn a_journal_in_a_move_heals() {
+    let mut facts = well();
+    users_now(&mut facts).moving = true;
+    assert_eq!(
+        state(&facts, "acme/users"),
+        JournalState::Healing(Healing::Moving)
+    );
+    assert_eq!(
+        value(&facts, "Health"),
+        "Healing (1 journal changes its members)"
+    );
+}
+
+#[test]
+fn a_move_makes_the_fault_tolerance_unknown() {
+    // Machine 4 died, and `users` moves from 1, 4 and 5 to 1, 2 and 5. The
+    // old configuration still counts: one more stop of 1 or 5 breaks it.
+    let mut facts = well();
+    kill(&mut facts, 4);
+    *users(&mut facts) = journal([1, 2, 5], [3, 4]);
+    users_now(&mut facts).moving = true;
+    let report = report(&facts);
+    assert_eq!(line(&report, "acme/users").tolerance, None);
+    assert_eq!(value(&facts, "Fault tolerance"), "unknown");
+}
+
+#[test]
+fn a_journal_with_a_dead_matchmaker_heals() {
+    let mut facts = well();
+    // The nodes left machine 4, and the matchmakers did not yet.
+    users_now(&mut facts).members = vec![NodeId(1), NodeId(2), NodeId(5)];
+    kill(&mut facts, 4);
+    let report = report(&facts);
+    let users = line(&report, "acme/users");
+    assert_eq!(users.state, JournalState::Healing(Healing::Silent));
+    assert_eq!(
+        users.tolerance,
+        Some(0),
+        "the matchmakers are the weak half"
+    );
+    // Spare nodes: 3. Spare matchmakers: 2 and 3.
+    assert_eq!(users.spares, Some(1), "the nodes are the weak half");
+    // Machine 2 holds a node of `users` and a spare matchmaker: a member.
+    let machines = report.machines.as_ref().expect("the machines");
+    assert_eq!(machines[1].journals, Some((5, 0)));
+}
+
+#[test]
+fn a_journal_with_no_majority_is_unavailable() {
+    let mut facts = well();
+    kill(&mut facts, 4);
+    kill(&mut facts, 5);
+    let report = report(&facts);
+    assert_eq!(line(&report, "acme/users").state, JournalState::Unavailable);
+    assert_eq!(report.tolerance, Some(0));
+    assert_eq!(
+        value(&facts, "Health"),
+        "Unavailable (1 journal has no majority that answers)"
+    );
+    assert_eq!(
+        ending(&facts),
+        "The cell is degraded: 1 journal does not answer. 2 machines need attention:
+  10.0.0.4:4500 does not answer
+  10.0.0.5:4500 does not answer
+"
+    );
+}
+
+#[test]
+fn a_new_controller_makes_the_journals_unknown_not_unavailable() {
+    let mut facts = well();
+    for n in 1..=5 {
+        set_health(&mut facts, n, Health::Unknown);
+    }
+    let now = report(&facts);
+    let states = now.journals.iter().map(|line| line.state);
+    assert_eq!(states.collect::<Vec<_>>(), [JournalState::Unknown; 5]);
+    assert_eq!(now.tolerance, None);
+    assert_eq!(value(&facts, "Machines"), "5 (5 unknown)");
+}
+
+#[test]
+fn the_fault_tolerance_is_the_one_of_the_weakest_journal() {
+    // Control: machine 4 is in no journal of the cell, so the control
+    // journal alone would say one machine.
+    let mut facts = well();
+    kill(&mut facts, 4);
+    let report = report(&facts);
+    assert_eq!(line(&report, "(cell)/control").tolerance, Some(1));
+    assert_eq!(report.tolerance, Some(0));
+}
+
+#[test]
+fn a_journal_of_the_cell_counts_as_every_other_one() {
+    let mut facts = well();
+    facts.election.members = None;
+    assert_eq!(value(&facts, "Fault tolerance"), "unknown");
+    assert_eq!(value(&facts, "Count"), "3");
+    assert_eq!(
+        ending(&facts),
+        "The cell is degraded: 1 journal does not answer.\n"
+    );
+}
+
+#[test]
+fn a_list_that_no_machine_gave_is_never_an_available_cell() {
+    let mut no_tenants = well();
+    no_tenants.tenants = None;
+    assert_eq!(value(&no_tenants, "Tenants"), "unknown");
+    let mut no_journals = well();
+    let tenants = no_journals.tenants.as_mut().expect("the tenants");
+    tenants.insert(tenant("bank"), None);
+    assert_eq!(value(&no_journals, "Tenants"), "2");
+    for facts in [no_tenants, no_journals] {
+        for title in ["Count", "Fault tolerance", "Fewest spares left"] {
+            assert_eq!(value(&facts, title), "unknown", "{title}");
+        }
+        assert_eq!(value(&facts, "Health"), "Unknown");
+        assert_eq!(
+            ending(&facts),
+            "The cell is degraded: the list of its journals is unknown.\n"
+        );
+        let text = print_details(&report(&facts));
+        assert!(
+            text.contains("  the list of the journals is unknown\n"),
+            "{text}"
+        );
+        assert!(text.contains("members unknown   spares unknown"), "{text}");
+    }
+}
+
+#[test]
+fn a_cell_with_no_controller_says_what_still_works() {
+    let mut facts = well();
+    facts.controller = None;
+    assert_eq!(value(&facts, "Controller"), "none");
+    assert_eq!(
+        ending(&facts),
+        "The cell is available. The cell has no controller: the journals answer, and a create \
+         does not.\n"
+    );
+    users(&mut facts).members = None;
+    assert_eq!(
+        ending(&facts),
+        "The cell is degraded: 1 journal does not answer. The cell has no controller: a create \
+         does not answer.\n"
+    );
+}
+
+#[test]
+fn a_dead_cell_has_no_good_value() {
+    let nothing = || JournalFact {
+        description: None,
+        members: None,
+    };
+    let facts = Facts {
+        asked: (1..=2).map(|n| (socket(n), false)).collect(),
+        machines: None,
+        controller: None,
+        control: nothing(),
+        election: nothing(),
+        tenants: None,
+    };
+    for title in [
+        "Machines",
+        "Controller",
+        "Fault tolerance",
+        "Tenants",
+        "Count",
+        "Fewest spares left",
+    ] {
+        assert_eq!(value(&facts, title), "unknown", "{title}");
+    }
+    assert_eq!(value(&facts, "Health"), "Unknown (the state of 2 journals)");
+    assert_eq!(
+        ending(&facts),
+        "The cell is unavailable. No machine answered:\n  10.0.0.1:4500\n  10.0.0.2:4500\n"
+    );
+}

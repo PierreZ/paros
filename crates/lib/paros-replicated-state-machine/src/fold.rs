@@ -11,13 +11,17 @@
 //! 2. A command can land inside a run, when the journal has many writers. It
 //!    does not end the run: the fold applies it, and applies it once more to
 //!    the state of the run at its `End`. A new `Begin` at its own
-//!    `covers_up_to` drops the open run, and any other record is void.
+//!    `covers_up_to` drops the open run. A `Chunk` or an `End` that names
+//!    the open run counts as its own, also when another writer covers up to
+//!    the same position: its run is then not whole (rule 3). Any other
+//!    record is void.
 //! 3. A run whose `End` gives another count of chunks or another checksum,
 //!    or whose state does not restore, is never taken.
 //! 4. A fold that starts at the floor of a truncated journal holds no state
 //!    until it takes the run that begins at the floor. Only the state
 //!    machine truncates its journal, and only to a run that its fold took,
-//!    so the first record above the floor begins a whole run.
+//!    so the first record above the floor begins a whole run, and the run
+//!    ends before the journal takes the truncate.
 //!
 //! A fold that folded the whole journal and meets a run takes it too: the
 //! state of the run is the one it holds, when the state machine keeps its
@@ -49,11 +53,11 @@ pub enum Folded<O> {
 /// Why the fold cannot take a record.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FoldError {
-    /// The fold started at the floor of a truncated journal, and the record
-    /// at `at` is not part of a whole run that begins at the floor: the
+    /// The fold started at the floor of a truncated journal, and the records
+    /// up to `at` hold no whole run that begins at the floor: the
     /// journal was truncated to a position that no taken checkpoint covers.
     NoCheckpointAtFloor {
-        /// The position of the record.
+        /// The position that the fold did not pass.
         at: Seq,
     },
 }
@@ -75,6 +79,9 @@ pub struct Fold<S> {
     state: Option<S>,
     /// The next position to fold.
     next: Seq,
+    /// While the fold holds no state: the run at the floor ends below this
+    /// position.
+    run_below: Seq,
     run: Option<Run>,
     /// The `covers_up_to` of the last run that the fold took.
     checkpoint: Option<Seq>,
@@ -88,18 +95,22 @@ impl<S: StateMachine> Fold<S> {
         Self {
             state: Some(initial),
             next: Seq(0),
+            run_below: Seq(0),
             run: None,
             checkpoint: None,
         }
     }
 
     /// The fold of a journal whose first position is `first_seq`: it holds
-    /// no state until it takes the run that begins there.
+    /// no state until it takes the run that begins there. `next_seq` is the
+    /// end of the journal in a view that has this floor. The run was whole
+    /// before the truncate, so it ends below `next_seq`.
     #[must_use]
-    pub fn from_floor(first_seq: Seq) -> Self {
+    pub fn from_floor(first_seq: Seq, next_seq: Seq) -> Self {
         Self {
             state: None,
             next: first_seq,
+            run_below: next_seq,
             run: None,
             checkpoint: None,
         }
@@ -115,6 +126,14 @@ impl<S: StateMachine> Fold<S> {
     #[must_use]
     pub fn state(&self) -> Option<&S> {
         self.state.as_ref()
+    }
+
+    /// The end of the records that a fold with no state must read: it takes
+    /// the run at the floor below this position. `None` once it holds a
+    /// state.
+    #[must_use]
+    pub fn run_below(&self) -> Option<Seq> {
+        self.state.is_none().then_some(self.run_below)
     }
 
     /// The `covers_up_to` of the last run that the fold took: the one
@@ -136,8 +155,9 @@ impl<S: StateMachine> Fold<S> {
     /// # Errors
     ///
     /// [`FoldError::NoCheckpointAtFloor`] when the fold holds no state and
-    /// the record is not part of a run that begins at the floor. The fold
-    /// does not move.
+    /// the record is not part of a run that begins at the floor, or that run
+    /// does not end where it must ([`Fold::from_floor`]). The fold does not
+    /// move.
     ///
     /// # Panics
     ///
@@ -203,7 +223,8 @@ impl<S: StateMachine> Fold<S> {
         };
         // Rule 4: before its first run, a fold from a floor takes only the
         // records from the `Begin` to the `End` of the run at the floor.
-        if self.state.is_none() && self.run.is_none() {
+        if self.state.is_none() && (self.run.is_none() || at.0 + 1 >= self.run_below.0) {
+            self.run = None;
             return Err(FoldError::NoCheckpointAtFloor { at });
         }
         self.next = Seq(at.0 + 1);

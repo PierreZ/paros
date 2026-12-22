@@ -107,7 +107,17 @@ fn replay(
         if entry.taken != taken {
             return Err(format!("transfer {} has a wrong outcome", entry.id));
         }
-        if outcomes.insert(entry.id, Outcome { taken, nth }).is_some() {
+        if outcomes
+            .insert(
+                entry.id,
+                Outcome {
+                    taken,
+                    nth,
+                    at: entry.seq,
+                },
+            )
+            .is_some()
+        {
             return Err(format!("transfer {} applied two times", entry.id));
         }
     }

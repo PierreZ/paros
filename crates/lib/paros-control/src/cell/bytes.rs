@@ -67,6 +67,14 @@ impl Writer {
         self.0.extend_from_slice(&socket.port().to_le_bytes());
     }
 
+    /// A machine, or none.
+    pub(super) fn machine(&mut self, machine: Option<MachineId>) {
+        self.u8(u8::from(machine.is_some()));
+        if let Some(machine) = machine {
+            self.u64(machine.0);
+        }
+    }
+
     pub(super) fn text(&mut self, text: &str) {
         self.bytes(text.as_bytes());
     }

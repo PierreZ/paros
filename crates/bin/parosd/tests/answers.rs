@@ -10,8 +10,8 @@ use paros_control::cell::{
     RequestId, TenantId, TenantName, WriteLimits,
 };
 use paros_protocol::{
-    CatalogRef, CellControllerRef, CreateRequest, ListRequest, ListTenantsRequest, OpenRequest,
-    RegisterRequest, Status,
+    CatalogRef, CellControllerRef, CreateRequest, FormationRef, ListRequest, ListTenantsRequest,
+    OpenRequest, RegisterRequest, Status,
 };
 use paros_replicated_state_machine::StateMachine;
 use parosd::answer;
@@ -211,6 +211,7 @@ fn an_outcome_becomes_an_answer() {
     for (refusal, status) in [
         (Refusal::Moved, Status::Moved),
         (Refusal::Replaced, Status::Replaced),
+        (Refusal::Stale, Status::NotReady),
     ] {
         let refused = answer::registered(Err(refusal));
         assert_eq!(refused.status(), status);
@@ -260,11 +261,12 @@ fn a_machine_serves_the_plan_that_it_holds() {
 fn where_is_names_the_controller_of_the_election() {
     let catalog = CatalogRef::new(endpoint(1), AccessClass::Public);
     let controller = CellControllerRef::new(endpoint(2), AccessClass::Public);
-    let nobody = answer::where_is(&catalog, None);
+    let formation = FormationRef::new(endpoint(3), AccessClass::Public);
+    let nobody = answer::where_is(&catalog, &formation, None);
     assert_eq!(
         (nobody.catalog, nobody.controller),
         (Some(catalog.clone()), None)
     );
-    let elected = answer::where_is(&catalog, Some(&controller));
+    let elected = answer::where_is(&catalog, &formation, Some(&controller));
     assert_eq!(elected.controller, Some(controller));
 }

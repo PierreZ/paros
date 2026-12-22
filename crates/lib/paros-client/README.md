@@ -16,6 +16,10 @@ and opens one by name. The rules of a cell and the reading order are in
 
 What a `Client` created is in each of its later answers, from any machine.
 
+`Client::init(limits)` forms a cell from the machines of the client. It gives
+one plan to all of them. A run that stopped in the middle is finished by the
+next one. `src/init.rs` explains why two machines never keep two plans.
+
 The program owns the moonpool-rpc runtime. It runs with `rpc_config`, whose
 frame carries the largest write of the cell.
 
@@ -47,6 +51,9 @@ moonpool-sim: `cargo run -p paros-client --example election`.
   election needs a fence, such as `SetLeader` of a journal with one writer.
 - The client gives up after `Patience::rounds` rounds. A `create` may then
   have an effect: `create_as` with the same request id goes on.
-- Two clients do not share what they created: the second one can ask a machine
-  that did not read it yet. Each command of `parosctl` is a new client.
+- `Client::init` needs an answer from every machine. When a majority of the
+  first members of a journal lost their disks before it ended, it gives
+  `InitError::LostMajority`, and each later run gives it too. The journals can
+  still run, if they moved to their spares in time. Else the operator empties
+  the machines and starts again.
 - The cell has no access token: a tenant is a name space, not a wall.

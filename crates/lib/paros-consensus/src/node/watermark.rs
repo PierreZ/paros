@@ -81,11 +81,38 @@ impl ColocatedNode {
         }
     }
 
-    /// Raise the acceptor floor to `point`, a floor point a leader carried,
-    /// the acceptor floor a pooled peer's `Nack` carried, or the floor of
-    /// this node's own fold: drop the votes below it, and
-    /// the work of the proposer there (the slots are chosen, and `f + 1`
-    /// replicas hold them). A point at or below the floor moves nothing.
+    /// The floor of this node's leader work: the higher of the acceptor
+    /// floor and the floor of its own replica. Every slot below it is
+    /// chosen, and this node either holds what the slots folded to or knows
+    /// that `f + 1` learners hold them, so its leadership opens no round and
+    /// no repair there.
+    pub(super) fn settled_floor(&self) -> Slot {
+        self.acceptor.first_slot().max(self.learned.floor())
+    }
+
+    /// Drop the work of the proposer below `point`, where every slot is
+    /// chosen: its rounds, its blocked repairs, and the allocator frontier.
+    pub(super) fn drop_work_below(&mut self, point: Slot) {
+        self.proposer.rounds_mut().retain_from(point);
+        self.proposer.probe_retain_from(point);
+        self.proposer.raise_next_slot(point);
+        assert!(
+            self.proposer.next_slot() >= point,
+            "the allocator frontier is at or past the settled floor"
+        );
+    }
+
+    /// Raise the acceptor floor to `point`, a floor point a leader carried
+    /// or the acceptor floor a pooled peer's `Nack` carried: drop the votes
+    /// below it, and the work of the proposer there (the slots are chosen,
+    /// and `f + 1` replicas hold them). A point at or below the floor moves
+    /// nothing.
+    ///
+    /// The floor of this node's own replica never moves it. One replica is
+    /// not `f + 1`: were the votes dropped on its word, and were its sealed
+    /// state damaged later, a peer that took this floor from a `Nack` would
+    /// drop its votes too, and no copy of the slot would stay (the control
+    /// `floor_top` of `301b57d:specs/tla/replica-watermark/`).
     pub(super) fn raise_acceptor_floor(&mut self, point: Slot) {
         if point <= self.acceptor.first_slot() {
             return;
@@ -102,16 +129,10 @@ impl ColocatedNode {
             "watermark: a floor raise drops a repair probe's blocked slot"
         );
         self.acceptor.raise_floor(point, &mut self.pending_writes);
-        self.proposer.rounds_mut().retain_from(point);
-        self.proposer.probe_retain_from(point);
-        self.proposer.raise_next_slot(point);
+        self.drop_work_below(point);
         assert!(
             self.acceptor.first_slot() == point,
             "the acceptor floor lands on the point"
-        );
-        assert!(
-            self.proposer.next_slot() >= point,
-            "the allocator frontier is at or past the acceptor floor"
         );
     }
 

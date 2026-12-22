@@ -243,6 +243,7 @@ impl Process for MachineProcess {
         let at = WhereReply {
             catalog: Some(catalog.interface_ref()),
             controller: Some(controller.interface_ref()),
+            formation: None,
         };
         let known = rpc.register_well_known::<WhereIs>(WHERE_IS, public);
         let (_, mut asked) = known.map_err(failed)?;

@@ -4,12 +4,13 @@ paros builds each protocol as its paper gives it (the root `AGENTS.md`, "Follow 
 This page lists the rules of the code on `main` that Compartmentalized Paxos or Matchmaker Paxos
 does not give: a rule that replaces a rule of the paper, or a rule where the paper says nothing.
 Each entry gives the paper's text, the paros rule, the reason, and the check that decides it (a
-check that passes with the rule and a control that fails without it), or says that it has no
-control, and why. A check named `specs/tla/<folder>/` is a hand TLA+ model at commit
-`301b57d`; a new entry's check comes from a Specular run (`docs/specular.md`).
+check that passes with the rule and a control that fails without it), or, for an older entry, says that it
+has no control, and why. A check named `specs/tla/<folder>/` is a hand TLA+ model at commit
+`301b57d`; a new entry's check is a simulation judge while Specular
+runs are postponed (`docs/specular.md`), and the entry says that no Specular run checked it.
 
-A PR that adds a departure adds its entry here, with its Specular verdict. A PR that removes one removes
-its entry. A knowledge card (`docs/knowledge/concepts/`) points to
+A PR that adds a departure adds its entry here, with its check. A PR that removes one removes its
+entry. A knowledge card (`docs/knowledge/concepts/`) points to
 the entry and does not repeat it. Numbers are never used again.
 
 ## Compartmentalized Paxos
@@ -91,7 +92,12 @@ paros for a change of members, a disk fault or a compaction is paper-silent.
   Phase 1 from the acceptor floor, and a replica below the point heals from a peer replica or
   jumps to a peer's floor (`TrimmedTo`) (`node/watermark.rs`, `replica/report.rs`,
   `replica/catch_up/serve.rs`). Below its floor, an acceptor refuses a campaign, where
-  frankenpaxos answers "already chosen". Check: [`specs/tla/replica-watermark/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/replica-watermark/),
+  frankenpaxos answers "already chosen". Nothing else raises an acceptor floor: a node that
+  compacts its own log, or that jumps, is one learner, so its acceptor keeps its votes until the
+  floor point passes them (the control `floor_top`, a floor at the highest single report, fails).
+  A leader opens no round and no repair below the floor of its own replica
+  (`ColocatedNode::settled_floor`): those slots are chosen, and its replica holds only what they
+  folded to. This has no control, because it proposes less and changes no vote. Check: [`specs/tla/replica-watermark/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/replica-watermark/),
   `replica-watermark-ballots/` and `replica-watermark-live/` (the controls `live_top`, a
   campaign from the highest single report, and `report_before`, a report before the log is on
   disk, fail). The rule holds while at most f of the f + 1 learners that report a slot fail.
@@ -123,7 +129,11 @@ paros for a change of members, a disk fault or a compaction is paper-silent.
   land twice; the client table runs each request once, and answers a copy of the client's last
   request with the outcome of its first run. A copy to every node goes alone in its batch, so
   during a change of leader each client resend, and the next request after a silence, costs one
-  slot and one packet to each node. Check: [`specs/tla/batcher/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/batcher/)
+  slot and one packet to each node. A leader proposes no copy of a request that a slot it proposed
+  at its current ballot holds, above the first slot it knows chosen: that slot is chosen with the
+  request or the leader leaves the ballot, so the copy would only take a slot behind the writes of
+  other clients (`paros-journal/src/task/node.rs`, `not_in_flight`; check: the judge `answered`,
+  red on a slow disk with three writers without it). Check: [`specs/tla/batcher/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/batcher/)
   (`batch` passes; the control `table_none`, with no client table, fails), the judge `once` of
   journal-sim, and its judge `answered`: a write sent while the journal is settled in one
   leadership gets its answer within the call timeout of its handle.
@@ -359,9 +369,9 @@ configuration"). A node also takes a configuration from a matchmaker's refusal: 
   the rule, in which a membership probe gave the fallback; no model checks the fallback to the
   configuration that the refusal names. [`specs/tla/owner-config/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/owner-config/) shows that an owner that may
   order at any time always has a configuration that wins (`Orderable`), but no model checks an
-  owner that orders only through a leader. A removal of this rule needs that check first (a
-  liveness check of `owner-config/` with per-node stored configurations, beats and `Released`
-  refusals).
+  owner that orders only through a leader. A removal of this rule needs a simulation
+  judge with a red control first. The liveness check of `owner-config/` with per-node stored
+  configurations, beats and `Released` refusals is a question for a later Specular run (#1949).
 - **M12. A node is a spare only once a scrub read its whole store.** Neither paper says anything
   on it: both take stable storage that keeps what it wrote. MMP reuses a node that left (M3).
   paros: a node reports in its feedback that its store is whole (`Feedback::Node::whole`) once a
@@ -376,12 +386,40 @@ configuration"). A node also takes a configuration from a matchmaker's refusal: 
   its peers still hold the record; a spare's scrub must end before a move counts on it. Check:
   no model (the models take stable storage). journal-sim is the control: settle rule 5 asks every
   spare to report a whole store, and the fault engine's shard rule fails on that seed without the
-  rule. A spare scrubs at every beat with a larger budget (`SCRUB_EVERY` in
+  rule. A spare that still owes this pass scrubs at every beat with a larger budget (`SCRUB_EVERY` in
   `paros-journal-moonpool`), since it serves no traffic: at the pace of a member, a pass over a
-  busy store took longer than the quiet tail of journal-sim. Limit: a spare can hold a faulty
+  busy store took longer than the quiet tail of journal-sim. After the pass it
+  scrubs at the pace of a member: an idle spare does not read its disk at every beat for ever.
+  So rot that strikes a spare after its pass is found as late as rot that strikes a member. Limit: a spare can hold a faulty
   vote of a slot past the end of the log (a late vote of a deposed leader that no quorum took).
   Only an accept at the slot or an acceptor floor past it drops that vote. A spare gets no
   accept, and the floor (a leader's floor point, carried on its beats) moves only when the journal
   chooses more slots. So such a spare stays not whole while the journal is idle, and a client
   write heals it. The quiet tail of journal-sim writes while a spare is not whole
   (`Settle::spares_not_whole`).
+- **M13. A candidate passes a GC floor on.** MMP §3.4: the leader of ballot `b` sends
+  `GarbageA⟨b⟩` to the matchmakers, and waits for f + 1 `GarbageB⟨b⟩`. Neither the paper nor
+  frankenpaxos says what a matchmaker does that missed the message when that leader is gone.
+  paros: a candidate whose matchmaker quorum reports two floors sends the highest one to each
+  matchmaker that answered with a lower one (`ColocatedNode::pass_floor_on`), and a leader that
+  moves does the same. A leader's tally still takes only a matchmaker that holds the leader's own
+  floor. Why (#1917 (an old configuration registered again)): the matchmaker that missed the
+  floor goes on reporting a configuration that the floor collected, and it alone still registers
+  a stored configuration bound below that floor (M4). A candidate then finds the configuration
+  below the highest floor and in an abandoned ballot above it, so it may not drop it (M5). When
+  its members are gone, which the floor permits, no candidate wins, and only a leader sends a GC
+  request again. The rule is safe because it invents no floor: a matchmaker holds a floor only
+  because the leader of that floor could collect, and what may be forgotten is a fact about the
+  whole cell. So the floor is also true for a member of a later matchmaker set, which that leader
+  never asked: a handover keeps the highest floor for the same reason. Check: two TLC models, whose text and results are in the PR that
+  added this entry; no Specular run checked it yet. Safety: `Abandon.tla` of
+  [`specs/tla/abandoned-ballot/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/abandoned-ballot/)
+  with the new step passes, and each new step is a GC step of the old model; the control, a
+  candidate that sends its own ballot, breaks `Agreement`. Liveness: after the faults stop, one of
+  two campaigns wins (`live` passes; the control `live_none`, with no such step, ends with no
+  leader). The models leave these out or take them as given: the owner of an abandoned ballot still answers
+  (M5 needs its testimony, so an owner lost for good can still stop every election), a floor is
+  collected on a chosen value (scenario 1 of MMP §3.5), the matchmaker set does not change, no leader
+  moves, and answers come in one page. The liveness model also makes Phase 1 one step, loses no
+  passed request after the faults stop, and lets a campaign after the faults use only a
+  configuration bound at its own ballot, so M4 refuses none of those campaigns there.

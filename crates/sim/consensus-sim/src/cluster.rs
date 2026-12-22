@@ -80,6 +80,8 @@ pub mod reach {
     pub const CONTROL_STARTED: &str = "cluster: a leader started a controller's reconfiguration";
     /// A leader rebooted in the move a controller ordered.
     pub const ORDERED_RESTART: &str = "cluster: a leader rebooted in the move it was ordered";
+    /// A follower stored the order that a leader moves on.
+    pub const ORDERED_FOLLOWER: &str = "cluster: a follower stored a controller's order";
     /// A node retired on a controller's order.
     pub const CONTROL_RETIRED: &str = "cluster: a node retired on a controller's order";
     /// A node retired at its driver once the matchmakers checked it, with no
@@ -1626,7 +1628,7 @@ impl Cluster {
 
     /// Before node `id` persists `writes`: record the fold of the slots the
     /// batch applies, which comes before the floor it writes, and plant
-    /// [`Mutant::CompactPastFold`].
+    /// [`Mutant::CompactPastFold`] or [`Mutant::FloorOnCompaction`].
     fn fold_batch(
         &mut self,
         id: NodeId,
@@ -1643,6 +1645,18 @@ impl Cluster {
             && compact_past_fold(self.node(id).disk.hard_state().chosen_index, &mut writes)
         {
             cx.record(ClusterEvent::Planted);
+        }
+        if self.flavor.mutant == Some(Mutant::FloorOnCompaction) {
+            writes = writes
+                .into_iter()
+                .flat_map(|op| {
+                    let floor = match &op {
+                        WriteOp::Truncate { first, .. } => Some(WriteOp::AcceptorFloor(*first)),
+                        _ => None,
+                    };
+                    std::iter::once(op).chain(floor)
+                })
+                .collect();
         }
         writes
     }
@@ -1729,6 +1743,13 @@ impl Cluster {
     /// Persist `writes` on node `id`'s disk and feed the ledger.
     fn persist_node(&mut self, id: NodeId, writes: &[WriteOp]) {
         let name = format!("node {}", id.0);
+        let f = self.config.failures();
+        // The batch is atomic, so a report counts for a floor beside it.
+        for op in writes {
+            if let WriteOp::Report(watermark) = op {
+                self.ledger.reported(&name, *watermark);
+            }
+        }
         for op in writes {
             self.node_mut(id).persist(op);
             match op {
@@ -1747,6 +1768,7 @@ impl Cluster {
                         sometimes!(moved, reach::CHOSEN_RECONFIGURED);
                     }
                 }
+                WriteOp::AcceptorFloor(floor) => self.ledger.floor_raised(&name, *floor, f),
                 WriteOp::Truncate { .. } => sometimes!(true, reach::COMPACTED),
                 WriteOp::TrimmedTo { point, state } => {
                     sometimes!(true, reach::TRIM_JUMP);
@@ -2108,6 +2130,11 @@ impl Cluster {
             }
             let index = site.disk.hard_state().chosen_index;
             self.fold_digest(digest);
+            for op in &writes {
+                if let WriteOp::Report(watermark) = op {
+                    self.ledger.reported(&who, *watermark);
+                }
+            }
             self.ledger.disk_chosen(&who, index);
             if synced {
                 self.ledger.synced(&who, index);
@@ -3146,23 +3173,11 @@ fn compact_past_fold(chosen: Option<Slot>, writes: &mut [WriteOp]) -> bool {
         return false;
     };
     let past = Slot(top.0 + 1);
-    let compacts = writes
-        .iter()
-        .any(|op| matches!(op, WriteOp::Truncate { .. }));
-    // The acceptor floor of the compaction follows it, as the node's own
-    // compaction raises it in the same batch.
     let mut moved = false;
     for op in writes {
-        match op {
-            WriteOp::Truncate { first, .. } => {
-                moved |= *first < past;
-                *first = (*first).max(past);
-            }
-            WriteOp::AcceptorFloor(floor) if compacts => {
-                moved |= *floor < past;
-                *floor = (*floor).max(past);
-            }
-            _ => {}
+        if let WriteOp::Truncate { first, .. } = op {
+            moved |= *first < past;
+            *first = (*first).max(past);
         }
     }
     moved

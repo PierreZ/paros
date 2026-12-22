@@ -4,7 +4,7 @@ A state kept on a journal (step S1 of stage 2 of the journal plan:
 <https://claude.ai/artifact/QRgahNHBiDdKCCwMU9Y8U6>). Layer 2 of
 `scripts/layers.sh`: pure, no runtime, no clock, no random value. It reaches
 a journal only through `paros-journal-port::Journal`; it never depends on
-paros-journal (Pierre, 2026-12-12).
+paros-journal.
 
 - `src/machine.rs` → `StateMachine` (`Command`, `Outcome`, `encode`,
   `decode`, `apply`, `checkpoint`, `restore`). `apply` is deterministic and
@@ -24,6 +24,6 @@ paros-journal (Pierre, 2026-12-12).
   wrappers (`Lossy` loses write answers, `Busy` cuts a record in before a
   write, `Then` lets another member act just after a write).
 
-`crates/sim/replicated-state-machine-sim` runs the members with one writer on
+`crates/sim/replicated-state-machine-sim` runs the members in both writer modes on
 the whole journal of `journal-sim`, under its fault levels, with judges that
 share no code with this crate.

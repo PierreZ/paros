@@ -581,7 +581,7 @@ fn settle_under_c_old(nodes: &mut [ColocatedNode], mms: &mut [Matchmaker]) -> Ba
 fn a_promise_above_the_basis_ends_the_round_even_when_the_configuration_was_ignored() {
     let wide = [0, 1, 2, 3, 4];
     let lagging = [0, 1, 2];
-    let mut nodes = [
+    let mut nodes = vec![
         deployed_node(0, &[0, 1, 2], &wide, 1),
         deployed_node(1, &[0, 1, 2], &lagging, 1),
         deployed_node(2, &[0, 1, 2], &lagging, 1),

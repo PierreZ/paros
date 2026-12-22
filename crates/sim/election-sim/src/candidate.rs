@@ -4,7 +4,8 @@
 //! Until the quiet tail, the candidate waits for its turn, leads for a
 //! while, and then resigns, waits again with the same session, or forgets all
 //! it knew and starts again as a new candidate, as after a crash. It also
-//! gives up a wait. A leader is cut from the journal at times, for longer than
+//! gives up a wait, and its whole program stops at times and starts again. A
+//! leader is cut from the journal at times, for longer than
 //! the timeout too. On some seeds one member stops for good. The observer asks
 //! who leads, and writes what the fold must survive: it ends a session that is
 //! alive, copies old records, and writes garbage.
@@ -61,6 +62,15 @@ const ASK_MS: u64 = 600;
 /// The odds that another candidate, whose clock runs fast, ends a new leader
 /// that is cut from the journal.
 const ENDED_WHILE_CUT: f64 = 0.15;
+
+/// The odds that a program stops by itself some time after its start.
+const STOPS: f64 = 0.3;
+
+/// The longest life of such a program, in milliseconds.
+const LIFE_MS: u64 = 40_000;
+
+/// The move of a program that stops by itself and starts again.
+pub(crate) const STOPPED: &str = "candidate stopped by itself";
 
 /// The key of the pace of a seed in its state.
 const PACE: &str = "election-sim pace";
@@ -193,13 +203,14 @@ impl Process for CandidateProcess {
             let _ = ctx.time().sleep(LOOK).await;
         }
         registry.record(Event::Boot(me));
-        if !registry.gone(me) {
+        while !registry.gone(me) {
             let opened = self.journal.open(ctx, call_timeout(ctx)).await?;
             let pace = Pace::of(ctx, opened.config.tunables.write_bytes);
             moonpool_sim::select! {
                 () = ctx.shutdown().cancelled() => return Ok(()),
                 () = run(ctx, opened, self.planted, me) => {},
                 () = until_gone(ctx, &registry, pace, me) => registry.record(Event::Gone(me)),
+                () = life(ctx, &registry) => registry.record(Event::Count(STOPPED)),
             }
         }
         // The machine is up, and the program never runs again.
@@ -216,6 +227,21 @@ async fn until_gone(ctx: &SimContext, registry: &Registry, pace: Pace, me: Membe
     {
         let wait = Duration::from_millis(at.saturating_sub(registry.now()));
         let _ = ctx.time().sleep(wait).await;
+        if !registry.quiet() {
+            return;
+        }
+    }
+    std::future::pending::<()>().await;
+}
+
+/// The life of a program. It ends only before the quiet tail: the program
+/// then starts again with an empty memory and a new handle, as after a crash
+/// of its process. The faults of the low levels crash few processes.
+async fn life(ctx: &SimContext, registry: &Registry) {
+    let random = ctx.random();
+    if random.random_bool(STOPS) {
+        let life = Duration::from_millis(random.random_range(1_000..LIFE_MS));
+        let _ = ctx.time().sleep(life).await;
         if !registry.quiet() {
             return;
         }

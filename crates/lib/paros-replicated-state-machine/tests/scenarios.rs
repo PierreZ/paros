@@ -10,6 +10,7 @@ use std::task::{Context, Poll, Waker};
 
 use paros_consensus::Value;
 use paros_consensus::journal::{JournalView, LeaderUuid, Seq};
+use paros_replicated_state_machine::fold::FoldError;
 use paros_replicated_state_machine::journal::mem::{Limits, MemJournal};
 use paros_replicated_state_machine::journal::{CallError, Journal, Page, WriterMode, Written};
 use paros_replicated_state_machine::record::Record;
@@ -499,6 +500,28 @@ fn a_journal_truncated_to_no_checkpoint_stops_a_new_member() {
     now(journal.truncate(A, Seq(1), Seq(2))).unwrap();
     let mut late = member(&journal, WriterMode::Single);
     assert!(matches!(now(late.sync()), Err(Error::Fold(_))));
+    assert_eq!(late.state(), None);
+}
+
+#[test]
+fn a_journal_truncated_to_a_run_with_no_end_stops_a_new_member() {
+    let journal = MemJournal::new(WriterMode::Multi);
+    let mut writer = member(&journal, WriterMode::Multi);
+    now(writer.propose(&1)).unwrap();
+    // A run with no end, then commands. A client other than the state
+    // machine truncates to the run.
+    let begin = Record::Begin {
+        covers_up_to: Seq(1),
+    };
+    now(journal.write(LeaderUuid::UNSET, Seq(1), vec![begin.encode()])).unwrap();
+    now(writer.propose(&2)).unwrap();
+    now(journal.truncate(LeaderUuid::UNSET, Seq(1), Seq(3))).unwrap();
+    // Commands that land after the truncate do not hide the damage.
+    now(writer.propose(&3)).unwrap();
+    let mut late = member(&journal, WriterMode::Multi);
+    let damaged = Err(Error::Fold(FoldError::NoCheckpointAtFloor { at: Seq(3) }));
+    assert_eq!(now(late.sync()), damaged);
+    assert_eq!(now(late.sync()), damaged);
     assert_eq!(late.state(), None);
 }
 

@@ -83,6 +83,11 @@ sequenceDiagram
 ## 5. Recovery flow
 
 - **A lost request or ack.** The leader re-sends; a lost message only stalls GC.
+- **A matchmaker missed the floor and its leader is gone.** Only a leader asks for its floor, so
+  that matchmaker goes on reporting the collected configurations. A candidate that hears two floors
+  sends the highest one to each matchmaker that answered with a lower one
+  (`ColocatedNode::pass_floor_on`, departure M13); a leader that moves does the same. Without it, a collected configuration whose
+  members are gone can keep every candidate from winning, so no leader comes to raise the floor.
 - **The leader is deposed before the quorum.** It never reports the floor effective, so nothing
   is retired. The next leader collects at its own ballot.
 - **A new matchmaker generation.** The tally restarts for the new set
@@ -208,7 +213,7 @@ A node that stopped at the release instead left every later campaign short of a 
 | What | Where |
 |---|---|
 | The tally | `paros-consensus/src/collector.rs`: `Collector`, `covered`, `fold_ack`, `effective`, `GcStep` |
-| The wiring and retirement | `paros-consensus/src/node/gc.rs`: `resend_gc`, `gc_effective`, `may_retire`, `may_retire_heard`, `check_retirement`, `fence_registration` |
+| The wiring and retirement | `paros-consensus/src/node/gc.rs`: `resend_gc`, `pass_floor_on`, `gc_effective`, `may_retire`, `may_retire_heard`, `check_retirement`, `fence_registration` |
 | The registration check | `paros-consensus/src/matchmaker.rs`: `highest_naming`, `retire`; `paros-consensus/src/matchmaking/retire_check.rs`: `RetireCheck`; `paros-consensus/src/node/matchmaking.rs`: `hear_named`, `fold_retire_answer` |
 | The retired record and its handover | `paros-consensus/src/matchmaker/state.rs`: `JournalScalars::retired`, `retired_in`; `paros-consensus/src/matchmaker/reconfigurer.rs`: `close_stop`; `paros-consensus/src/matchmaker/generation.rs`: the activation |
 | The floor on the beat, and the fence at a campaign | `paros-consensus/src/node/replication.rs`: `broadcast_heartbeat`; `paros-consensus/src/node/election.rs`: `campaign` |
@@ -243,8 +248,8 @@ A node that stopped at the release instead left every later campaign short of a 
 
 The departures from Matchmaker Paxos that this card touches are entries of
 [`paper-departures.md`](../../design/paper-departures.md): M1 (every matchmaker checks a removed
-acceptor), M2 (the records cross a handover as a meet), M3 (a node that left is a spare again) and M11 (a node replaces a
-configuration held dead for a retired node).
+acceptor), M2 (the records cross a handover as a meet), M3 (a node that left is a spare again), M11 (a node replaces a
+configuration held dead for a retired node) and M13 (a candidate passes a GC floor on).
 
 ## 10. Pitfalls
 

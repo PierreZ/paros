@@ -81,6 +81,7 @@ pub mod agreement;
 pub mod aimed_rot;
 pub mod disks;
 pub mod full_disk;
+pub mod journals;
 pub mod owners;
 pub mod planted;
 pub mod record_rot;
@@ -119,7 +120,7 @@ use paros_journal::task::{
 use paros_journal::wire::{ChangeRefusal, ClientCall, Packet, RetireWait};
 use paros_journal_moonpool::{JournalRpc, MoonpoolClock, MoonpoolRandom, RpcNetwork, storage};
 
-use crate::event::Registry;
+use crate::event::{JournalRef, Registry, of_journal};
 use crate::judge::settle::SILENT_WINDOWS;
 use crate::level::Level;
 use crate::operation::{
@@ -128,7 +129,7 @@ use crate::operation::{
 };
 use crate::runner::{self, Recorder, Stop, Tasks};
 use crate::system::{Connection, Controllers, Driver, JournalClient, System};
-use crate::topology::{Group, Shape, Task, TaskId, Topology};
+use crate::topology::{Group, MOST_JOURNALS, Shape, Task, TaskId, Topology};
 use crate::workload::{controller_restarts_on, moves_on, wipes_on};
 use crate::writes::WriteLimits;
 use agreement::Agreement;
@@ -295,9 +296,6 @@ fn controller_pace(ctx: &SimContext, tunables_tick: Duration) -> (Policy, Durati
 // controllers act on it.
 const _: () = assert!(CONTROLLER_POLICY.silent_windows <= SILENT_WINDOWS);
 
-/// The id of the journal of every seed.
-pub(crate) const JOURNAL: JournalId = JournalId(1);
-
 /// The key of the count of connections, for a fresh address for each.
 const CONNECTIONS: &str = "journal-sim connections";
 
@@ -309,14 +307,15 @@ const CLIENT_PORT: u16 = 6000;
 /// One journal of `paros-journal` on moonpool-rpc and moonpool-journal.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ParosJournal {
+    /// Which journal of the run it is.
+    journal: JournalRef,
     /// The level that the campaign runs at.
     level: Level,
     /// The planted break: a node whose disk was wiped runs again under its
     /// id, on a disk formatted again.
     rebook_wiped: bool,
-    /// The planted break of a stale accept that answers: each node takes an
-    /// accept below its durable promise, writes the vote and answers it
-    /// (`stale`).
+    /// The planted break of a stale accept: each node takes an accept below
+    /// its durable promise, writes the vote and answers it (`stale`).
     stale_accepts: bool,
     /// The planted break of a fault rule past the edge: the shards of the
     /// nodes need no copy ([`planted::need_no_copy`]), so the fault engine
@@ -336,6 +335,17 @@ pub struct ParosJournal {
 }
 
 impl ParosJournal {
+    /// The same journal as journal `journal` of a run.
+    #[must_use]
+    fn numbered(self, journal: JournalRef) -> Self {
+        Self { journal, ..self }
+    }
+
+    /// The id of the journal.
+    fn id(self) -> JournalId {
+        JournalId(self.journal.0)
+    }
+
     /// Runs the stateless `task`: a journal controller, a batcher or an
     /// unbatcher. None keeps anything: a crash of its process loses only
     /// what it holds, the handles send their requests again, and a
@@ -430,8 +440,8 @@ impl ParosJournal {
 
     /// The journal with the planted break of a fault rule past the edge: the
     /// shards of the nodes need no copy, so the fault engine may wipe a
-    /// majority of a configuration. The journal itself does not change. A
-    /// judge of the chain or of liveness must turn red on it.
+    /// majority of a configuration, or every spare. The journal itself does
+    /// not change. A judge of the chain or of liveness must turn red on it.
     #[must_use]
     pub fn past_the_edge() -> Self {
         Self {
@@ -465,7 +475,7 @@ impl ParosJournal {
     /// break of a writer rule, else drawn once.
     fn writers(self, ctx: &SimContext) -> Writers {
         let forced = self.writer_break.map(|_| Writers::Many).or(self.writers);
-        writers::mode(ctx, forced)
+        writers::mode(ctx, self.journal, forced)
     }
 
     /// The journal of a program that needs the writer mode `writers`: every
@@ -483,7 +493,7 @@ impl ParosJournal {
     /// The configuration of the journal that `topology` runs, with the write
     /// limits of the seed raised to the least record.
     fn config(self, ctx: &SimContext, topology: &Topology) -> JournalConfig {
-        let mut config = journal_config(ctx, topology, self.writers(ctx));
+        let mut config = journal_config(ctx, self.id(), topology, self.writers(ctx));
         let floor = usize::try_from(self.record_floor).expect("a record of a few bytes");
         config.tunables.write_bytes = config.tunables.write_bytes.max(floor);
         config
@@ -502,19 +512,16 @@ impl ParosJournal {
         ctx: &SimContext,
         call_timeout: Option<Duration>,
     ) -> SimulationResult<Opened> {
-        let topology = runner::topology(ctx, &self);
-        let count = ctx
-            .state()
-            .get::<Arc<AtomicU64>>(CONNECTIONS)
-            .unwrap_or_else(|| {
-                let count = Arc::new(AtomicU64::new(0));
-                ctx.state().publish(CONNECTIONS, Arc::clone(&count));
-                count
-            });
-        let number = count.fetch_add(1, Ordering::Relaxed);
-        let port = u16::try_from(number)
-            .ok()
-            .and_then(|number| CLIENT_PORT.checked_add(number))
+        let topology = runner::topology(ctx, &self).of_journal(self.journal);
+        // The number of the connection for its journal, and a port that no
+        // connection of another journal takes.
+        let number = of_journal::<Arc<AtomicU64>>(ctx.state(), CONNECTIONS, self.journal)
+            .fetch_add(1, Ordering::Relaxed);
+        let port = number
+            .checked_mul(u64::from(MOST_JOURNALS))
+            .and_then(|port| port.checked_add(self.journal.0 - 1))
+            .and_then(|port| u16::try_from(port).ok())
+            .and_then(|port| CLIENT_PORT.checked_add(port))
             .ok_or_else(|| stopped("no client port is left on this machine"))?;
         let socket = format!("{}:{port}", ctx.my_ip());
         let address = paros_journal_moonpool::address(
@@ -531,7 +538,7 @@ impl ParosJournal {
             // simulation keeps the first one whole.
             paros_journal::shard::declare_first(&config, paros_journal_moonpool::address::host);
         }
-        let network = writers::Writers::new(network, self.writer_break, number, ctx);
+        let network = writers::Writers::new(network, self.writer_break, number, ctx, self.journal);
         let (handle, receiver) = Handle::new(
             config.clone(),
             address,
@@ -551,9 +558,9 @@ impl ParosJournal {
         })
     }
 
-    /// The journal with the planted break of a stale accept that answers:
-    /// a node writes and answers an accept below its durable promise. The
-    /// judge of votes must turn red on it.
+    /// The journal with the planted break of a stale accept: a node writes
+    /// and answers an accept below its durable promise. The judge of votes
+    /// must turn red on it.
     #[must_use]
     pub fn stale_accepts() -> Self {
         Self {
@@ -570,7 +577,12 @@ fn node_id(task: TaskId) -> NodeId {
 
 /// The task of node `id`: a task of the topology, or an incarnation of
 /// one ([`incarnation`]).
-fn node_task(id: NodeId) -> TaskId {
+///
+/// # Panics
+///
+/// When `id` is zero or above 65,536: no journal under test has one.
+#[must_use]
+pub fn node_task(id: NodeId) -> TaskId {
     TaskId(u16::try_from(id.0 - 1).expect("a node id of a task"))
 }
 
@@ -633,13 +645,8 @@ fn incarnation(task: &Task, n: u16) -> Task {
 struct Retired(Arc<Mutex<BTreeSet<TaskId>>>);
 
 impl Retired {
-    fn of(state: &moonpool_sim::StateHandle) -> Self {
-        if let Some(retired) = state.get::<Retired>(RETIRED) {
-            return retired;
-        }
-        let retired = Self::default();
-        state.publish(RETIRED, retired.clone());
-        retired
+    fn of(state: &moonpool_sim::StateHandle, journal: JournalRef) -> Self {
+        of_journal(state, RETIRED, journal)
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, BTreeSet<TaskId>> {
@@ -693,13 +700,13 @@ const FREED_POLL: Duration = Duration::from_millis(500);
 /// comes later names no lost node (`paros_journal::shard::lose_node`), so a
 /// machine that joined and restarts does not wait for its own. Returns early when
 /// the iteration ends.
-async fn freed(ctx: &SimContext, lost: &[Task]) {
+async fn freed(ctx: &SimContext, journal: JournalId, lost: &[Task]) {
     let hosts: Vec<String> = lost
         .iter()
         .map(|task| paros_journal_moonpool::address::host(&task_address(task)))
         .collect();
-    let prefix = format!("journal {} ", JOURNAL.0);
-    let matchmakers = paros_journal::shard::matchmaker_family(JOURNAL);
+    let prefix = format!("journal {} ", journal.0);
+    let matchmakers = paros_journal::shard::matchmaker_family(journal);
     loop {
         let shards = ctx.shards();
         let named = shards.names().into_iter().any(|name| {
@@ -730,13 +737,8 @@ const JOINED: &str = "journal-sim joined";
 struct Joined(Arc<Mutex<BTreeSet<TaskId>>>);
 
 impl Joined {
-    fn of(state: &moonpool_sim::StateHandle) -> Self {
-        if let Some(joined) = state.get::<Joined>(JOINED) {
-            return joined;
-        }
-        let joined = Self::default();
-        state.publish(JOINED, joined.clone());
-        joined
+    fn of(state: &moonpool_sim::StateHandle, journal: JournalRef) -> Self {
+        of_journal(state, JOINED, journal)
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, BTreeSet<TaskId>> {
@@ -771,13 +773,8 @@ struct ControllerRecords {
 }
 
 impl ControllerLog {
-    fn of(state: &moonpool_sim::StateHandle) -> Self {
-        if let Some(log) = state.get::<ControllerLog>(CONTROLLERS) {
-            return log;
-        }
-        let log = Self::default();
-        state.publish(CONTROLLERS, log.clone());
-        log
+    fn of(state: &moonpool_sim::StateHandle, journal: JournalRef) -> Self {
+        of_journal(state, CONTROLLERS, journal)
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, ControllerRecords> {
@@ -869,8 +866,9 @@ async fn controller<N: paros_journal::ports::Network>(
     let (policy, tick) = controller_pace(ctx, config.tunables.controller_tick);
     let mut config = config.clone();
     config.tunables.controller_tick = tick;
-    let log = ControllerLog::of(ctx.state());
-    let registry = Registry::of(ctx.state());
+    let journal = JournalRef(config.journal.0);
+    let log = ControllerLog::of(ctx.state(), journal);
+    let registry = Registry::of(ctx.state(), journal);
     let restarts = controller_restarts_on(level);
     let beat = u64::try_from(tick.as_millis()).unwrap_or(u64::MAX);
     let lifetimes = u64::try_from((2 * tick).as_millis()).unwrap_or(u64::MAX)
@@ -952,7 +950,12 @@ fn matchmaker_id(task: TaskId) -> MatchmakerId {
 }
 
 /// The task of matchmaker `id`.
-fn matchmaker_task(id: MatchmakerId) -> TaskId {
+///
+/// # Panics
+///
+/// When `id` is above 65,535: no journal under test has one.
+#[must_use]
+pub fn matchmaker_task(id: MatchmakerId) -> TaskId {
     TaskId(u16::try_from(id.0).expect("a matchmaker id of a task"))
 }
 
@@ -970,7 +973,12 @@ fn task_address(task: &Task) -> Address {
 /// the spares are the pool, the nodes the first configuration; the
 /// matchmakers and the spare matchmakers are the matchmaker pool, the
 /// matchmakers the first set.
-fn journal_config(ctx: &SimContext, topology: &Topology, writers: Writers) -> JournalConfig {
+fn journal_config(
+    ctx: &SimContext,
+    journal: JournalId,
+    topology: &Topology,
+    writers: Writers,
+) -> JournalConfig {
     let limits = WriteLimits::of(ctx);
     let tasks = |roles: &'static [&'static str]| {
         topology
@@ -980,7 +988,7 @@ fn journal_config(ctx: &SimContext, topology: &Topology, writers: Writers) -> Jo
             .map(|task| (task.id, task_address(task)))
     };
     let mut config = JournalConfig::new(
-        JOURNAL,
+        journal,
         tasks(&[NODE, SPARE]).map(|(id, address)| (node_id(id), address)),
         tasks(&[MATCHMAKER, SPARE_MATCHMAKER]).map(|(id, address)| (matchmaker_id(id), address)),
     )
@@ -1061,6 +1069,9 @@ fn disk(error: io::Error) -> Stop {
     } else if error.kind() == io::ErrorKind::TimedOut {
         Stop::Hung(error.to_string())
     } else {
+        if error.kind() == io::ErrorKind::StorageFull {
+            assert_sometimes!(true, "journal-sim: a task stops on a full disk");
+        }
         Stop::Disk(error.to_string())
     }
 }
@@ -1081,13 +1092,15 @@ fn task_stopped(error: TaskError) -> Stop {
 /// (damage that the node reads only at its next load). Each node of a
 /// machine counts, the first one and each later one that joined
 /// ([`incarnation`]). Empty before the topology is drawn.
-fn lost_nodes(ctx: &SimContext) -> BTreeSet<TaskId> {
+fn lost_nodes(ctx: &SimContext, journal: JournalRef) -> BTreeSet<TaskId> {
     let Some(topology) = Topology::drawn(ctx.state()) else {
         return BTreeSet::new();
     };
-    let disks = Disks::of(ctx.state());
-    let joined = Joined::of(ctx.state()).lock().clone();
-    let damaged = ctx.shards().lost(&paros_journal::shard::node_pool(JOURNAL));
+    let disks = Disks::of(ctx.state(), journal);
+    let joined = Joined::of(ctx.state(), journal).lock().clone();
+    let damaged = ctx
+        .shards()
+        .lost(&paros_journal::shard::node_pool(JournalId(journal.0)));
     topology
         .tasks
         .iter()
@@ -1117,14 +1130,14 @@ fn lost_nodes(ctx: &SimContext) -> BTreeSet<TaskId> {
 /// or whose copy of the matchmaker pool moonpool's fault engine counts as
 /// lost (damage that the store reads only at its next boot). Empty before
 /// the topology is drawn.
-fn lost_matchmakers(ctx: &SimContext) -> BTreeSet<TaskId> {
+fn lost_matchmakers(ctx: &SimContext, journal: JournalRef) -> BTreeSet<TaskId> {
     let Some(topology) = Topology::drawn(ctx.state()) else {
         return BTreeSet::new();
     };
-    let disks = Disks::of(ctx.state());
+    let disks = Disks::of(ctx.state(), journal);
     let damaged = ctx
         .shards()
-        .lost(&paros_journal::shard::matchmaker_pool(JOURNAL));
+        .lost(&paros_journal::shard::matchmaker_pool(JournalId(journal.0)));
     topology
         .tasks
         .iter()
@@ -1162,6 +1175,7 @@ fn stays_down(
     retired: &Retired,
     recorder: &Recorder,
 ) -> bool {
+    let journal = JournalId(recorder.journal().0);
     if retired.lock().contains(&task.id) {
         return true;
     }
@@ -1171,7 +1185,7 @@ fn stays_down(
             recorder.wiped();
             assert_sometimes!(
                 ctx.shards()
-                    .get(&paros_journal::shard::nodes(JOURNAL))
+                    .get(&paros_journal::shard::nodes(journal))
                     .is_some_and(|nodes| nodes.is_moving()),
                 "journal-sim: a wipe is seen during a move"
             );
@@ -1179,7 +1193,7 @@ fn stays_down(
             recorder.matchmaker_lost();
             assert_sometimes!(true, "journal-sim: a matchmaker loses its disk");
             let shards = ctx.shards();
-            let sets = paros_journal::shard::matchmaker_sets(JOURNAL);
+            let sets = paros_journal::shard::matchmaker_sets(journal);
             assert_sometimes!(
                 shards
                     .names()
@@ -1225,6 +1239,10 @@ fn most_failures(processes: usize) -> usize {
 
 #[async_trait]
 impl Tasks for ParosJournal {
+    fn journals(&self) -> Vec<JournalRef> {
+        vec![self.journal]
+    }
+
     /// Four groups of processes, each on machines of its own: the nodes
     /// and the spare nodes, which hold the data and declare it (`shard!`
     /// of the leader); the matchmakers and the spare matchmakers, whose set
@@ -1344,7 +1362,7 @@ impl Tasks for ParosJournal {
             return self.run_task(task, topology, ctx, recorder).await;
         }
         let served = pin!(self.run_task(task, topology, ctx, recorder));
-        let need_no_copy = pin!(planted::need_no_copy(ctx));
+        let need_no_copy = pin!(planted::need_no_copy(ctx, self.id()));
         match future::select(served, need_no_copy).await {
             Either::Left((ended, _)) => ended,
             Either::Right(((), served)) => served.await,
@@ -1399,8 +1417,8 @@ impl ParosJournal {
         config: &JournalConfig,
     ) -> Result<Ended, Stop> {
         let config = config.clone();
-        let disks = Disks::of(ctx.state());
-        let retired = Retired::of(ctx.state());
+        let disks = Disks::of(ctx.state(), self.journal);
+        let retired = Retired::of(ctx.state(), self.journal);
         let node = task.role == NODE || task.role == SPARE;
         let matchmaker = task.role == MATCHMAKER || task.role == SPARE_MATCHMAKER;
         if stays_down(task, ctx, &disks, &retired, &recorder) {
@@ -1534,7 +1552,7 @@ impl ParosJournal {
         recorder: &Recorder,
     ) -> Result<(), Stop> {
         let base = self.config(ctx, topology);
-        let joined = Joined::of(ctx.state());
+        let joined = Joined::of(ctx.state(), self.journal);
         let mut lost = FuturesUnordered::new();
         for n in 0.. {
             assert!(
@@ -1552,8 +1570,8 @@ impl ParosJournal {
             let ended = {
                 let run = std::pin::pin!(async {
                     if n > 0 {
-                        freed(ctx, &previous).await;
-                        let disks = Disks::of(ctx.state());
+                        freed(ctx, self.id(), &previous).await;
+                        let disks = Disks::of(ctx.state(), self.journal);
                         for lost in &previous {
                             disks.clear_node(ctx, lost.id).await.map_err(disk)?;
                         }
@@ -1680,8 +1698,36 @@ fn refused_blank(ran: Result<(), TaskError>, id: NodeId, task: &Task) -> Result<
     }
 }
 
+/// Adds the fault injectors of the system to `builder`. From the
+/// torn-write level on, a disk also fills for a while (`full_disk`). The
+/// rot levels also rot every location of one record of a node (the case
+/// where a node store refuses on damage), and aim rot at the records of a
+/// node in an order of crashes that reaches the rare heals of a faulty
+/// record (`aimed_rot`), in each of `journals`.
+fn nemeses(
+    mut builder: SimulationBuilder,
+    level: Level,
+    journals: &[JournalRef],
+) -> SimulationBuilder {
+    if level.damages_disks() {
+        builder = builder.fault_factory(|| Box::new(full_disk::FullDisk));
+    }
+    if level >= Level::Rot {
+        for &journal in journals {
+            builder = builder
+                .fault_factory(move || Box::new(record_rot::RecordRot { journal }))
+                .fault_factory(move || Box::new(aimed_rot::AimedRot { journal }));
+        }
+    }
+    builder
+}
+
 #[async_trait]
 impl System for ParosJournal {
+    fn journal(&self) -> JournalRef {
+        self.journal
+    }
+
     fn name(&self) -> &'static str {
         "paros-journal on moonpool-rpc and moonpool-journal"
     }
@@ -1699,7 +1745,7 @@ impl System for ParosJournal {
     }
 
     fn retired(&self, ctx: &SimContext) -> BTreeSet<TaskId> {
-        Retired::of(ctx.state()).lock().clone()
+        Retired::of(ctx.state(), self.journal).lock().clone()
     }
 
     /// The `CheckQuorum` window of a leader at the top of the range of
@@ -1735,13 +1781,13 @@ impl System for ParosJournal {
 
     fn stale_shards(&self, ctx: &SimContext) -> Vec<String> {
         let shards = ctx.shards();
-        let nodes = paros_journal::shard::nodes(JOURNAL);
+        let nodes = paros_journal::shard::nodes(self.id());
         let mut stale: Vec<String> = Vec::new();
         let in_force = shards.get(&nodes);
         // A registration that names another configuration than the one in
         // force: a later floor or a floor that every matchmaker took ends
         // each one (#1853 (stale registration shards)).
-        let registrations = format!("journal {} registration of node ", JOURNAL.0);
+        let registrations = format!("journal {} registration of node ", self.journal.0);
         for name in shards.names() {
             if !name.starts_with(&registrations) {
                 continue;
@@ -1803,7 +1849,7 @@ impl System for ParosJournal {
     /// rot ruined before its node read the damage. Yes in a seed that loses
     /// no node.
     fn may_book(&self, ctx: &SimContext, nodes: &[TaskId]) -> bool {
-        let lost = lost_nodes(ctx);
+        let lost = lost_nodes(ctx, self.journal);
         !nodes.iter().any(|node| lost.contains(node))
     }
 
@@ -1812,7 +1858,7 @@ impl System for ParosJournal {
     /// (`paros_journal::shard::HandOverBookings`). Yes before the topology
     /// is drawn.
     fn may_hand_over(&self, ctx: &SimContext, matchmakers: &[TaskId]) -> bool {
-        let lost = lost_matchmakers(ctx);
+        let lost = lost_matchmakers(ctx, self.journal);
         !matchmakers.iter().any(|id| lost.contains(id))
     }
 
@@ -1820,11 +1866,11 @@ impl System for ParosJournal {
     /// node counts once: the journal takes `[1, 3, 1]` as the target
     /// `{1, 3}`, which a lost node 3 leaves with no majority.
     fn keeps_majority(&self, ctx: &SimContext, nodes: &[TaskId]) -> bool {
-        majority_kept(&lost_nodes(ctx), nodes)
+        majority_kept(&lost_nodes(ctx, self.journal), nodes)
     }
 
     fn controllers(&self, ctx: &SimContext) -> Controllers {
-        let log = ControllerLog::of(ctx.state());
+        let log = ControllerLog::of(ctx.state(), self.journal);
         let records = log.lock();
         Controllers {
             starts: records.starts.clone(),
@@ -1834,24 +1880,7 @@ impl System for ParosJournal {
 
     fn processes(&self, builder: SimulationBuilder) -> SimulationBuilder {
         let builder = runner::processes(builder, &Arc::new(*self), self.level);
-        // The rot levels also rot every location of one record of a node
-        // (the case where a node store refuses on damage), and aim rot at
-        // the records of a node in an order of crashes that reaches the
-        // rare heals of a faulty record (`aimed_rot`).
-        // From the torn-write level on, a disk also fills for a while
-        // (`full_disk`).
-        let builder = if self.level.damages_disks() {
-            builder.fault_factory(|| Box::new(full_disk::FullDisk))
-        } else {
-            builder
-        };
-        if self.level >= Level::Rot {
-            builder
-                .fault_factory(|| Box::new(record_rot::RecordRot))
-                .fault_factory(|| Box::new(aimed_rot::AimedRot))
-        } else {
-            builder
-        }
+        nemeses(builder, self.level, &[self.journal])
     }
 
     async fn connect(&self, ctx: &SimContext) -> SimulationResult<Connection> {
@@ -1868,6 +1897,7 @@ impl System for ParosJournal {
             .collect();
         let hosts = Self::declared_hosts(&config);
         let client = ParosClient {
+            journal: self.id(),
             handle,
             matchmaker_pool,
             time: ctx.time().clone(),
@@ -1902,6 +1932,7 @@ const TWO_WAITS_ODDS: f64 = 0.25;
 
 /// The client of the workload: a handle of paros-journal.
 struct ParosClient {
+    journal: JournalId,
     handle: JournalHandle,
     /// Every matchmaker of the journal, by task.
     matchmaker_pool: Vec<TaskId>,
@@ -2164,7 +2195,7 @@ impl ParosClient {
             .collect();
         target.sort_unstable();
         target.dedup();
-        let name = paros_journal::shard::nodes(JOURNAL);
+        let name = paros_journal::shard::nodes(self.journal);
         let events = self.shards.events();
         let declared = events
             .iter()
@@ -2286,7 +2317,9 @@ impl<N> Declared<N> {
             });
             (sets, rule)
         };
-        let (declared, rule) = sets(&paros_journal::shard::nodes(JOURNAL));
+        let (declared, rule) = sets(&paros_journal::shard::nodes(JournalId(
+            self.recorder.journal().0,
+        )));
         assert!(
             rule,
             "the journal declares its nodes with a rule other than a majority"

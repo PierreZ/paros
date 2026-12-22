@@ -1,4 +1,4 @@
-# journal-sim every night, on many more seeds than a pull request runs, at
+# journal-sim and parosd-sim every night, on many more seeds than a pull request runs, at
 # each level that the `journal-sim` job of rust.yml judges: every level,
 # from calm to top, rot included.
 #
@@ -14,11 +14,17 @@
 # reached. The night records only what failed; nothing starts a fix by
 # itself.
 #
+# The same job then runs seeds of parosd-sim (a cell of five machines) at its
+# level, about 10 seconds of one core each.
+#
 # A seed takes about 0.6 to 2 seconds on one core (reboot is the slowest:
 # 100 seeds in 199 s), so 1200 seeds on four cores take at most about 10
 # minutes of runs. The members of `replicated-state-machine-sim` take 3 to 5
-# seconds a seed: 200 seeds take about 4 minutes more. The candidates of
-# `election-sim` take about as long. All fit with the build inside the 30 minutes of a job.
+# seconds a seed: 200 seeds (100 with one writer, 100 with many) take about
+# 4 minutes more. Two journals on the same machines take 5 to 15 seconds a
+# seed: 50 seeds take about 3 minutes more. The candidates of `election-sim`
+# take 2 minutes for 100 seeds. With the build,
+# the slowest level takes about 40 of the 50 minutes of a job.
 name: journal-sim nightly
 
 on:
@@ -29,6 +35,9 @@ on:
       seeds:
         description: Seeds of each level
         default: '1200'
+      cell_seeds:
+        description: Seeds of parosd-sim at each level
+        default: '100'
 
 permissions:
   contents: read
@@ -36,7 +45,7 @@ permissions:
 jobs:
   level:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 50
     strategy:
       fail-fast: false
       matrix:
@@ -50,12 +59,13 @@ jobs:
         with:
           key: journal-sim
           save-if: ${{ matrix.level == 'calm' }}
-      - name: Build the nightly run
-        run: nix develop --command cargo build --profile campaigns -p journal-sim --bin nightly -p replicated-state-machine-sim --bin campaign -p election-sim --bin election-campaign
+      - name: Build the nightly runs
+        run: nix develop --command cargo build --profile campaigns -p journal-sim --bin nightly -p parosd-sim --bin cell -p replicated-state-machine-sim --bin campaign -p election-sim --bin election-campaign
       - name: Run the level
         env:
           LEVEL: ${{ matrix.level }}
           SEEDS: ${{ inputs.seeds || '1200' }}
+          CELL_SEEDS: ${{ inputs.cell_seeds || '100' }}
         run: |
           mkdir -p target/nightly
           status=0
@@ -63,12 +73,17 @@ jobs:
           # The determinism canary: a share of seeds runs twice and must
           # draw the same both times.
           target/campaigns/nightly canary "$LEVEL" 20 > target/nightly/$LEVEL-canary.log 2>&1 || status=1
+          target/campaigns/cell run "$LEVEL" "$CELL_SEEDS" > "target/nightly/$LEVEL-cell.log" 2>&1 || status=1
           # The members of a replicated state machine on the same journal, at
-          # the same level: a sixth of the seeds, at about three times the
-          # time of a seed.
-          target/campaigns/campaign run "$LEVEL" "$((SEEDS / 6 + 1))" > "target/nightly/$LEVEL-members.log" 2>&1 || status=1
+          # the same level: a twelfth of the seeds in each writer mode, at
+          # about three times the time of a seed.
+          for writers in one many; do
+            target/campaigns/campaign run "$LEVEL" "$writers" "$((SEEDS / 12 + 1))" > "target/nightly/$LEVEL-members-$writers.log" 2>&1 || status=1
+          done
+          # Two journals on the same machines, each judged alone.
+          target/campaigns/nightly two "$LEVEL" "$((SEEDS / 24 + 1))" > "target/nightly/$LEVEL-two.log" 2>&1 || status=1
           # The election on the same journal, at the same level.
-          target/campaigns/election-campaign run "$LEVEL" "$((SEEDS / 6 + 1))" > "target/nightly/$LEVEL-election.log" 2>&1 || status=1
+          target/campaigns/election-campaign run "$LEVEL" "$((SEEDS / 12 + 1))" > "target/nightly/$LEVEL-election.log" 2>&1 || status=1
           cat target/nightly/*.log
           exit "$status"
       - name: Keep what the level reached

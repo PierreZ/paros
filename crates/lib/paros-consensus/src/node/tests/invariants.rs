@@ -741,17 +741,19 @@ fn a_late_accept_below_a_learned_ballot_lands_as_a_vote() {
     assert_eq!(chosen_at(&n, 0), Some(val(9)), "the chosen command stays");
 }
 
-/// The acceptor floor follows the fold of the node's own replica, so a
-/// store whose learned floor passed its acceptor floor fails the boot.
+/// A compaction raises the learned floor alone, so a store whose learned
+/// floor passed its acceptor floor boots, and the node keeps its votes.
 #[test]
-#[should_panic(expected = "the acceptor floor is at or above the learned floor")]
-fn a_learned_floor_above_the_acceptor_floor_fails_the_invariants() {
+fn a_learned_floor_above_the_acceptor_floor_boots() {
     let nodes = cluster_with_three_chosen();
     let mut storage = MemStorage::from_node(&nodes[1]);
     storage.learned_first = Slot(3);
     storage.learned.clear();
     storage.sealed = nodes[1].replica().journal();
-    let _ = ColocatedNode::new(&storage, Limits::DEFAULT);
+    let node = ColocatedNode::new(&storage, Limits::DEFAULT);
+    assert_eq!(node.learned().floor(), Slot(3));
+    assert_eq!(node.acceptor().first_slot(), Slot(0));
+    assert!(node.acceptor().record(Slot(0)).is_some());
 }
 
 /// A floor point may carry the acceptor floor past the node's own chosen

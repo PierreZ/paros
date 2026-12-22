@@ -15,8 +15,9 @@ a measure in the core and a refusal in the driver. The measure is in the tree
 
 A `ColocatedNode` keeps its learned log apart from the acceptor's records (#1791), so a node
 holds each retained command two times in memory: a vote and a learned record. The memory still grows with the log:
-every record from the compaction floor (`Acceptor::first_slot`) to the highest accepted slot
-stays in memory until a `Truncate` raises the floor. Nothing bounds it.
+every learned record stays in memory until a `Truncate` raises the compaction floor, and every
+vote until `f + 1` learners reported its slot and the acceptor floor (`Acceptor::first_slot`)
+passes it. Nothing bounds them.
 
 ## What FoundationDB does
 
@@ -89,7 +90,7 @@ forward, as a FoundationDB peek does.
 The simplest bound changes no protocol rule. The core counts, and the driver decides.
 
 1. **The measure.** The retained bytes: the sum of the weights of the records that a node's
-   acceptor (or a `ReplicaNode`) holds, from the compaction floor up. A value says its weight
+   acceptor (or a `ReplicaNode`) holds, from its floor up. A value says its weight
    through the trait `types::Weigh`: a client write weighs its records' bytes (the same
    measure as `max_bytes` of a read), a control command weighs nothing. The acceptor keeps the
    sum as it writes and drops records, so a read costs nothing per step.
@@ -99,7 +100,8 @@ The simplest bound changes no protocol rule. The core counts, and the driver dec
    refusal is the driver's answer to its client, as FoundationDB's Ratekeeper throttles the
    clients before a TLog reaches its hard limit. The core gets no new message, no new
    `Outcome` and no new step, so this needs no TLA+ model.
-3. **The client brings the measure down.** A `Truncate` raises the compaction floor, as today.
+3. **The client brings the measure down.** A `Truncate` raises the compaction floor, as today,
+   which frees the learned copy; the vote goes at the floor point.
    In the journal v1 the seal and the offload of a segment, and the acceptors' compaction at
    `F + 1` replicas, bound the retained log too.
 4. **The plain arm is unchanged.** A driver that reads no counter behaves as today. The
@@ -129,7 +131,7 @@ This is the shape of FoundationDB's spill. It is not proposed now.
   `Limits`.
 - **A refusal in the core at a hard limit.** `propose` answers a new `Outcome` (such as
   `Busy`) and opens no round.
-- **Checks.** A TLA+ model first (the window, the eviction, the read request and its answer, a
+- **Checks.** A simulation judge first (the window, the eviction, the read request and its answer, a
   crash between the two, the refusal), with a control that evicts a record that is not yet
   chosen and a control that answers a read with a record of another ballot; a consensus-sim
   flavor with a small window, so the cold readers run on evicted ranges.

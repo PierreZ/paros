@@ -156,6 +156,10 @@ pub const MUST_REACH: &[Must] = &[
         "a leader proposes a batch of requests as one slot (§4.1)",
     ),
     mark(
+        "paros-journal: a leader drops a copy of a request in flight",
+        "a leader proposes no copy of a request that a slot it proposed at its ballot holds",
+    ),
+    mark(
         "paros-journal: a node announces itself to the controllers",
         "a node tells each controller that did not ask it for feedback for two controller beats \
          where it is",
@@ -704,7 +708,11 @@ pub const MUST_REACH: &[Must] = &[
     ),
     count(
         "disk full under a task",
-        "a write finds the disk of a process that runs a task full (ENOSPC): the task stops, and its process crashes and restarts",
+        "a write finds the disk of a process that runs a task full (ENOSPC)",
+    ),
+    mark(
+        "journal-sim: a task stops on a full disk",
+        "a commit of a task finds no room on its disk: the task stops, and its process crashes and restarts",
     ),
     count(
         "seed with many wiped processes",

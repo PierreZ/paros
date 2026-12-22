@@ -21,7 +21,11 @@ fn applied(id: u64, seq: u64, taken: bool, nth: u64) -> Event {
         member: 0,
         id,
         seq,
-        outcome: Some(Outcome { taken, nth }),
+        outcome: Some(Outcome {
+            taken,
+            nth,
+            at: seq,
+        }),
     }
 }
 

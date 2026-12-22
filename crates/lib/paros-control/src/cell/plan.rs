@@ -227,6 +227,22 @@ impl Plan {
         self.next_id().expect("a plan was checked")
     }
 
+    /// Whether each journal of the cell keeps a majority of its first nodes
+    /// and of its first matchmakers, when only the machines that `keeps`
+    /// names still have their disks. Without one, the journal goes on only
+    /// if it moved to its spares before.
+    #[must_use]
+    pub fn keeps_majorities(&self, keeps: impl Fn(MachineId) -> bool) -> bool {
+        [&self.control, &self.election].into_iter().all(|booking| {
+            let most = |machines: Vec<&MachineId>| {
+                let left = machines.iter().filter(|id| keeps(***id)).count();
+                left > machines.len() / 2
+            };
+            most(booking.nodes.members.values().collect())
+                && most(booking.matchmakers.members.values().collect())
+        })
+    }
+
     /// The first machines, with their addresses.
     #[must_use]
     pub fn machines(&self) -> &BTreeMap<MachineId, SocketAddr> {

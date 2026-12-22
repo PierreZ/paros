@@ -95,7 +95,7 @@ manager; a missing tool goes in `flake.nix`. On Claude Code on the web, set Nix 
 - `cargo nextest run` (the whole suite; `scripts/check.sh` runs only the pure crates' units)
 - `cargo clippy --all-targets -- -D warnings`: pedantic is on for the workspace. Never
   `#[allow]`; a wrong lint on one item gets `#[expect(clippy::<lint>, reason = "..")]`.
-- `scripts/specular.sh` (Specular, on demand: `docs/specular.md`)
+- `scripts/specular.sh` (Specular, postponed: `docs/specular.md`)
 
 CI runs more (examples, doc tests, wasm, layers, coverage gate, the Specular trace harness,
 mutants of the changed lines, journal campaigns): read `.github/workflows/rust.yml` and
@@ -113,16 +113,14 @@ Each line points to the file that owns the detail.
 
 - **Follow the papers.** paros builds a protocol as its paper and reference implementation
   give it, and uses the paper's names (proxy leader, acceptor grid, matchmaker, batcher).
-  A change to a protocol needs a Specular verdict before it merges: the model of an
-  on-demand run (`scripts/specular.sh`) has a check that passes with the rule and a control
-  that fails without it, and no reproduced counterexample. When unsure about safety, ask
-  Specular a guidance question; do not argue it in prose (`docs/specular.md`). Three
-  parts of the parosd MVP, and no other, need no Specular verdict: when a machine takes over as
-  cell controller and when a machine formats a store (Pierre's choice), and the rules of the
-  election in `paros-client` (a reading of Pierre's go for the MVP, #1909). Each merges only
-  with a simulation judge, and a control without the rule that turns the judge red. A rule that
-  Compartmentalized Paxos does not give gets its entry in `docs/design/paper-departures.md`,
-  in the PR that adds it.
+  Specular runs are postponed until Pierre says otherwise: a run needs a bigger machine. No
+  pull request waits for a run, and nobody asks Pierre for one. Until then, a change to a
+  protocol merges on green CI, an independent review and a simulation judge, with a control
+  without the rule that turns the judge red. Its pull request says that no Specular run checked
+  the rule, and adds the question for the later run to #1949 (questions for Specular,
+  <https://github.com/PierreZ/paros/issues/1949>). Do not argue safety in prose: show it with the
+  judge. A rule that Compartmentalized Paxos does not give gets its entry in
+  `docs/design/paper-departures.md`, in the PR that adds it.
 - **Sans-IO core.** `paros-consensus` is a pure state machine: no I/O, clock, RNG, buggify or
   runtime. Persist before send. Hard `assert!` only, never on what a correct peer or client
   can send. Probes only observe (`crates/lib/paros-consensus/AGENTS.md`).

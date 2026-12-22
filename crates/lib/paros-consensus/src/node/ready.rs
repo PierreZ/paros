@@ -242,7 +242,7 @@ impl<'a> Ready<'a> {
     /// Every request to the matchmakers in this batch, each with the
     /// matchmaker it goes to: the matchmaking requests of a campaign or a
     /// probe ([`ToMatchmaker::Match`]) and the garbage-collection requests
-    /// of a leader ([`ToMatchmaker::Gc`]). The answers come back through
+    /// of a leader or a candidate ([`ToMatchmaker::Gc`]). The answers come back through
     /// [`ColocatedNode::step_matchmaker`]. Send them with the messages, in
     /// step 2. Always empty on plain Multi-Paxos.
     ///

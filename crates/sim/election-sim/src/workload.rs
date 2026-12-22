@@ -71,7 +71,7 @@ impl ElectionWorkload {
         end: u64,
     ) -> SimulationResult<()> {
         let Connection { client, driver } = self.journal.connect(ctx).await?;
-        let below = JournalRegistry::of(ctx.state());
+        let below = JournalRegistry::of(ctx.state(), self.journal.journal());
         let mut tail = Tail::default();
         let mut one = OneBlock {
             ctx,
@@ -188,7 +188,7 @@ impl Workload for ElectionWorkload {
 
     async fn check(&mut self, ctx: &SimContext) -> SimulationResult<()> {
         let registry = Registry::of(ctx.state());
-        let below = JournalRegistry::of(ctx.state());
+        let below = JournalRegistry::of(ctx.state(), self.journal.journal());
         record_quiet(ctx, &self.journal);
         let count = ctx.topology().ips_in_group(GROUP).len();
         let end = now_ms(ctx) + u64::try_from(QUIET_FOR.as_millis()).unwrap_or(u64::MAX);

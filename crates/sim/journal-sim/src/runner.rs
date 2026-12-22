@@ -40,14 +40,15 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
+use futures::stream::{FuturesUnordered, TryStreamExt as _};
 use moonpool_sim::{
     Keep, Process, RandomProvider, RebootKind, SimContext, SimFaultEvent, SimulationBuilder,
     SimulationError, SimulationResult, TimeProvider, shard,
 };
 
 use crate::event::{
-    AcceptorId, Ballot, DamagedRecord, Event, MatchmakerRef, MatchmakerReport, NodeReport,
-    Registry, VoteRecord,
+    AcceptorId, Ballot, DamagedRecord, Event, JournalRef, MatchmakerRef, MatchmakerReport,
+    NodeReport, Registry, VoteRecord,
 };
 use crate::level::Level;
 use crate::topology::{Group, PROCESSES, Shape, Task, TaskId, Topology};
@@ -170,9 +171,17 @@ pub trait Tasks: Send + Sync + 'static {
         vec![Group::all(self.process_count())]
     }
 
-    /// Runs `task` until it stops or the process reboots. The task finds
-    /// its peers in `topology`, and reports through `recorder` from the
-    /// wrappers around its storage and its network.
+    /// The journals of the run. The runner starts each task of the
+    /// topology once for each of them, in the same process: a machine
+    /// carries a node of every journal, as in a cell.
+    fn journals(&self) -> Vec<JournalRef> {
+        vec![JournalRef::default()]
+    }
+
+    /// Runs `task` for the journal of `recorder` ([`Recorder::journal`])
+    /// until it stops or the process reboots. The task finds its peers of
+    /// the same journal in `topology`, and reports through `recorder` from
+    /// the wrappers around its storage and its network.
     ///
     /// # Errors
     ///
@@ -265,14 +274,27 @@ impl<T: Tasks> Process for Runner<T> {
                 members = topology.holder_addresses()
             );
         }
-        let registry = Registry::of(ctx.state());
-        let tasks = topology.tasks_in(me).map(|task| {
-            let recorder = Recorder::new(registry.clone(), task.id, ctx);
-            self.tasks.run(task, &topology, ctx, recorder)
-        });
+        let journals: Vec<(JournalRef, Topology)> = self
+            .tasks
+            .journals()
+            .into_iter()
+            .map(|journal| (journal, topology.clone().of_journal(journal)))
+            .collect();
+        // The first stop of any task ends the process. `try_join_all` reads
+        // the results of a long or unsized list in order, so the stop of a
+        // later task would wait until every task before it ends.
+        let tasks: FuturesUnordered<_> = journals
+            .iter()
+            .flat_map(|(journal, topology)| {
+                topology.tasks_in(me).map(|task| {
+                    let recorder = Recorder::new(*journal, task.id, ctx);
+                    self.tasks.run(task, topology, ctx, recorder)
+                })
+            })
+            .collect();
         let stopped = moonpool_sim::select! {
             () = ctx.shutdown().cancelled() => Ok(()),
-            result = futures::future::try_join_all(tasks) => result.map(drop),
+            result = tasks.try_collect::<()>() => result,
         };
         match stopped {
             Ok(()) => Ok(()),
@@ -288,7 +310,10 @@ impl<T: Tasks> Process for Runner<T> {
                 // The process exits on the failure and its supervisor starts
                 // it again: a crash, so that the restart reads what the
                 // device holds and not what the page cache kept.
-                registry.record(now_ms(ctx), Event::DiskFailed);
+                // The process takes its task of every journal down.
+                for (journal, _) in &journals {
+                    Registry::of(ctx.state(), *journal).record(now_ms(ctx), Event::DiskFailed);
+                }
                 let down = ctx.random().random_range(RESTART_MS);
                 ctx.crash_self(RebootKind::Crash, Some(Duration::from_millis(down)))
                     .expect("a process of the runner crashes itself on a failed disk");
@@ -315,16 +340,21 @@ impl<T: Tasks> Process for Runner<T> {
 /// its wrappers call the recorder.
 #[derive(Clone)]
 pub struct Recorder {
+    journal: JournalRef,
     registry: Registry,
     acceptor: AcceptorId,
     now: Arc<dyn Fn() -> u64 + Send + Sync>,
 }
 
 impl Recorder {
-    fn new(registry: Registry, task: TaskId, ctx: &SimContext) -> Self {
+    /// The recorder of `task` into the registry of `journal`, on the clock
+    /// of `ctx`.
+    #[must_use]
+    pub fn new(journal: JournalRef, task: TaskId, ctx: &SimContext) -> Self {
         let time = ctx.time().clone();
         Self {
-            registry,
+            journal,
+            registry: Registry::of(ctx.state(), journal),
             acceptor: AcceptorId(u64::from(task.0)),
             now: Arc::new(move || u64::try_from(time.now().as_millis()).unwrap_or(u64::MAX)),
         }
@@ -332,6 +362,13 @@ impl Recorder {
 
     fn record(&self, event: Event) {
         self.registry.record((self.now)(), event);
+    }
+
+    /// The journal that the task serves: its events go to the stream of
+    /// this journal.
+    #[must_use]
+    pub fn journal(&self) -> JournalRef {
+        self.journal
     }
 
     /// The recorder of `task`, a task that runs in the process of this

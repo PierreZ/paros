@@ -25,6 +25,7 @@ paros-journal = { path = "../paros-journal" }
 paros-journal-moonpool = { path = "../paros-journal-moonpool" }
 paros-protocol = { path = "../paros-protocol" }
 paros-replicated-state-machine = { path = "../paros-replicated-state-machine" }
+moonpool-buggify = "0.9.0"
 moonpool-core = "0.9.0"
 moonpool-rpc = "0.9.0"
 

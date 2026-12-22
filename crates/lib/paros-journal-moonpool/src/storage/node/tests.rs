@@ -439,8 +439,8 @@ fn a_vote_whose_promise_was_lost_raises_the_promise() {
     });
 }
 
-/// A vote below the promise (a chosen value learned at its ballot) leaves
-/// the promise where it is.
+/// A batch that holds a vote below its promise leaves the promise where
+/// it is.
 #[test]
 fn a_vote_below_the_promise_keeps_the_promise() {
     let dir = Dir::new("node-low-vote");
@@ -584,16 +584,17 @@ fn the_beats_repair_a_store_that_takes_no_write() {
         let meta = dir.0.join("meta");
         let at = 3 * 4096;
         let mut bytes = std::fs::read(&meta).expect("the metainfo file");
-        assert_eq!(bytes[at], 0, "the gap holds zeros");
-        bytes[at] = 0xa5;
+        let filler = bytes[at];
+        let damaged = !filler;
+        bytes[at] = damaged;
         std::fs::write(&meta, &bytes).expect("write back");
         let gap = || std::fs::read(&meta).expect("the metainfo file")[at];
         for _ in 1..crate::storage::SCRUB_EVERY {
             store.scrub(false).await.expect("a beat");
         }
-        assert_eq!(gap(), 0xa5, "no scrub before its beat");
+        assert_eq!(gap(), damaged, "no scrub before its beat");
         store.scrub(false).await.expect("a beat");
-        assert_eq!(gap(), 0, "the scrub of the beat repairs the gap");
+        assert_eq!(gap(), filler, "the scrub of the beat repairs the gap");
     });
 }
 
@@ -617,7 +618,7 @@ fn a_scrub_reports_a_pass_over_the_whole_store() {
             store.scrub(false).await.expect("a beat"),
             "the scrub of the beat reads all of a small store"
         );
-        // The store of a spare scrubs at every beat.
+        // The store of a spare that still owes a pass scrubs at every beat.
         assert!(
             store.scrub(true).await.expect("a beat"),
             "a spare scrubs at once"
