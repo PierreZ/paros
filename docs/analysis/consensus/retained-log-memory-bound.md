@@ -131,7 +131,7 @@ This is the shape of FoundationDB's spill. It is not proposed now.
   `Limits`.
 - **A refusal in the core at a hard limit.** `propose` answers a new `Outcome` (such as
   `Busy`) and opens no round.
-- **Checks.** A TLA+ model first (the window, the eviction, the read request and its answer, a
+- **Checks.** A simulation judge first (the window, the eviction, the read request and its answer, a
   crash between the two, the refusal), with a control that evicts a record that is not yet
   chosen and a control that answers a read with a record of another ballot; a consensus-sim
   flavor with a small window, so the cold readers run on evicted ranges.
