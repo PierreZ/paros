@@ -436,3 +436,22 @@ configuration"). A node also takes a configuration from a matchmaker's refusal: 
   by the next: in journal-sim (top 16937844895035511969) no node led for the whole quiet tail.
   Check: the Specular verdict is pending (the run needs about 32 GB of memory). journal-sim is the
   control: the seed has no leader without the rule; `node/tests/election.rs` pins the rule.
+- **M15. A long campaign keeps the nodes outside its configurations quiet.** MMP §3: a candidate
+  sends Phase 1 to the acceptors of the configurations in `H_b`, and to no other node. A `Promise`
+  has no pages there. paros: while a candidate reads a paged `Promise` (M10), its keep-alive
+  `Prepare` also goes to each node of the pool outside its configurations
+  (`ColocatedNode::keep_paging_promisers`), and a `Nack` ends the work in flight only when it comes
+  from a node that this work asks (`ColocatedNode::nack_counts`): for a campaign a member, or the
+  owner of an abandoned ballot that did not testify yet (M5), and for a leader a member of its
+  configuration, or of a prior configuration that its open fence or repair probe asks. The acceptor
+  floor that a `Nack` carries is learned in each case. Why: any node of the pool may campaign, a
+  spare too. A spare that hears nothing campaigns at a higher ballot and ends the campaign, and the
+  next candidate reads the whole suffix again. The `Promise` of such a node counts toward no
+  quorum, and the keep-alive asks it from a slot past every vote, so its page is empty. Its first
+  keep-alive makes it promise the ballot and learn the configuration of the campaign, as a member
+  does. A removed member that checks its retirement then starts that check again, so it may retire
+  later. Check: the tests of `node/tests/matchmaking.rs` and `node/tests/reconfigure.rs` whose
+  names hold `keep_alive`, `keeps_a_spare_quiet` or `a_nack_of`,
+  `a_late_nack_of_a_spare_does_not_depose_the_leader`, and the journal simulation, whose settle
+  judge turns red without the keep-alive.
+  No Specular run checked it.

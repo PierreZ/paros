@@ -686,3 +686,32 @@ fn a_stalled_move_recovers_by_a_new_round() {
     assert!(nodes[0].ballot() > before.next_step());
     assert!(nodes[0].proposer().fence().is_none());
 }
+
+/// While the fence Phase 1 of a move is open, a member of the old
+/// configuration can still refuse the leader, although no round asks it. A
+/// node that neither the fence nor a round asks can not.
+#[test]
+fn a_nack_of_an_old_member_deposes_a_leader_with_an_open_fence() {
+    let (mut nodes, mut mms) = deployed_cluster();
+    let leader = &mut nodes[0];
+    let ReconfigureResult::Started(b) = leader.reconfigure(&cfg(&[0, 2, 3])) else {
+        panic!("the reconfiguration starts");
+    };
+    for reply in matchmake(&mut mms, drain_match_requests(leader)) {
+        let _ = leader.on_match_reply(reply);
+    }
+    assert!(leader.proposer().fence().is_some(), "the fence is open");
+    let ProposeResult::Accepted(slot) = leader.propose_entry(entry(1, 1, 1)) else {
+        panic!("a leader accepts a write during the fence");
+    };
+    let nack = |from: u64| Message::Nack {
+        from: NodeId(from),
+        ballot: b,
+        slot,
+        floor: Slot(0),
+    };
+    leader.step(nack(4));
+    assert!(leader.is_leader(), "node 4 is in no configuration");
+    leader.step(nack(1));
+    assert!(!leader.is_leader(), "the fence asks node 1");
+}
