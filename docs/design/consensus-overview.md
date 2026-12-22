@@ -27,7 +27,7 @@ a majority of all.
 Replicas learn chosen slots, walk the contiguous prefix and apply them; that apply is where the
 journal state machine judges each `Write`, `Truncate` and `SetLeader` of a slot's batch alone,
 through a client table that runs each client request once. The replica `slot % replicas`
-answers the clients of a slot. Batchers group many clients' requests into one slot, and
+answers the clients of a slot, and every replica answers a copy that a client sent again. Batchers group many clients' requests into one slot, and
 unbatchers fan the replica's results back out to the clients.
 
 ```

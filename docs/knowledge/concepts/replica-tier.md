@@ -7,7 +7,8 @@ replica adds read capacity and never a vote, so the replica tier scales apart fr
 ([SRSM §3.3]). In paros a replica is a `ReplicaNode` (#144): a `Replica` over a durable chosen
 log, with no `Acceptor` at all. It executes each chosen batch on the journal state, one request
 at a time through the client table, and the replica `slot % replicas` answers the clients of the
-slot (#1789 (C3)). It also serves journal reads from its own chosen prefix, so read load leaves
+slot (#1789 (C3)); every replica answers a copy of a request (#1990 (every replica answers a
+copy)). It also serves journal reads from its own chosen prefix, so read load leaves
 the acceptors.
 
 ## 1. Problem
@@ -60,8 +61,12 @@ point passes it (#1791 (C5 code) part 3).
 3. The replica `slot % replica_count` (`ReplicaId::replier_of`) sends the results of the slot
    to an unbatcher (`ReplicaReady::results`, a `ResultBatch`); the unbatcher answers each
    client. With no replica tier, the leader's own replica answers. The proposer holds no waiter for a
-   request of a client: only the replier answers it. A request of no client is answered by its
-   proposer from its outcome (paros-journal).
+   request of a client. A request of no client is answered by its proposer from its outcome
+   (paros-journal).
+   **Every** replica of the tier answers a copy of a client's last request
+   (`Outcome::Repeat`), in any slot, as frankenpaxos's `Replica.executeCommand` does. So a client
+   whose replier is down gets its answer at its first re-send. The client gets one answer from
+   each replica that runs, and keeps the first.
 4. A beat gives it the commit watermark and the leader hint. When the watermark is ahead of its
    prefix, it sends `CatchUpRequest` to the beat's sender.
 5. A client reads leaderless (§3.4): its reader asks a row of acceptors for their vote
@@ -139,10 +144,13 @@ replica waits until its prefix covers the maximum vote watermark of a row, and s
   (control: `Mutant::CorruptCommit`).
 - Core probes of `replica.rs`: "compaction: a retained retry holds the floor down", "apply: a walk
   yields with the next slot already chosen"; of the reply: "reply: the replica of a slot answers
-  its clients", "reply: a leader's colocated replica answers clients".
+  its clients", "reply: a replica answers a copy in a slot of another one", "reply: a leader's
+  colocated replica answers clients".
 - `consensus-sim`'s oracles "the replica of a slot answers its clients" and "a reply gives a
-  request the outcome it got when it ran", with the walk site "cluster: the replica of a slot
-  answered a client".
+  request the outcome it got when it ran", with the walk sites "cluster: the replica of a slot
+  answered a client" and "cluster: a replica answered a copy in another's slot". The first oracle
+  also judges the copies (control: `Mutant::SilentCopies`, a copy answered by its slot's replier
+  alone).
 
 **Divergences from the sources:**
 

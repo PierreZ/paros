@@ -8,7 +8,7 @@ use crate::contract::limits::{Limits, READ_TTL_TICKS};
 use crate::contract::mem_storage::MemStorage;
 use crate::contract::message::{Audience, Message, Party, ReadAt};
 use crate::contract::write::WriteOp;
-use crate::journal::state::{JournalState, WriterMode};
+use crate::journal::state::{JournalState, Outcome, WriterMode};
 use std::collections::BTreeMap;
 
 use crate::journal::{Command, Control, Entry, LeaderUuid, Seq};
@@ -46,6 +46,8 @@ struct Tier {
     applied: Vec<Vec<(Slot, Command)>>,
     /// The quorum reads each replica served, in order.
     served: Vec<Vec<crate::quorum_read::ReadState>>,
+    /// The result batches each replica sent, in order.
+    results: Vec<Vec<crate::contract::ResultBatch>>,
 }
 
 impl Tier {
@@ -73,6 +75,7 @@ impl Tier {
             disks,
             applied: vec![Vec::new(); REPLICAS.len()],
             served: vec![Vec::new(); REPLICAS.len()],
+            results: vec![Vec::new(); REPLICAS.len()],
         }
     }
 
@@ -117,6 +120,7 @@ impl Tier {
                 .map(|c| (c.slot, c.command.clone())),
         );
         self.served[r].extend(ready.read_states().iter().copied());
+        self.results[r].extend(ready.results().iter().cloned());
         let out = ready
             .messages()
             .iter()
@@ -1550,4 +1554,108 @@ fn a_replica_serves_a_peer_a_page_of_its_learned_log() {
     assert_eq!(sent_all(&mut replica), Vec::new());
     assert_eq!(replica.counters().ignored, ignored + 1);
     assert_eq!(replica.counters().served, 1);
+}
+
+/// The request `client` sends as its first: a write of one record at `seq`.
+fn first_request(client: u64, seq: u64) -> crate::journal::Request {
+    crate::journal::Request {
+        client: crate::journal::ClientId(client),
+        id: crate::journal::RequestId(1),
+        reply_to: crate::journal::ClientAddress::default(),
+        op: crate::journal::Op::Write(Entry {
+            leader: LeaderUuid(1),
+            seq: Seq(seq),
+            records: vec![Value::from(vec![u8::try_from(seq).expect("small seq")])],
+        }),
+    }
+}
+
+/// The clients that replica `r` answered in `slot`, in batch order.
+fn clients_answered(t: &Tier, r: usize, slot: u64) -> Vec<u64> {
+    t.results[r]
+        .iter()
+        .filter(|batch| batch.slot == Slot(slot))
+        .flat_map(|batch| batch.replies.iter().map(|reply| reply.client.0))
+        .collect()
+}
+
+/// Two replicas, and replica 0 is down for the whole run. The first run of
+/// a request is answered by the replica `slot % 2` alone; a copy is answered
+/// by every replica (frankenpaxos `Replica.executeCommand`), so one re-send
+/// of each client gets its answer from the replica that runs.
+#[test]
+fn one_resend_is_answered_while_one_of_two_replicas_is_down() {
+    let mut t = Tier::new();
+    t.elect();
+    let up = |to: NodeId, _: &Message| to != NodeId(REPLICAS[0]);
+    t.claim(up);
+    let send = |t: &mut Tier, k: u64| {
+        let sent = t.nodes[0].propose(vec![first_request(100 + k, k - 1)]);
+        assert!(
+            matches!(sent, crate::node::ProposeResult::Accepted(_)),
+            "{sent:?}"
+        );
+        let q = t.drain_node(0);
+        t.deliver(q, up);
+    };
+    let unanswered = |t: &Tier| -> Vec<u64> {
+        (1..=8)
+            .filter(|k| {
+                !t.results[1]
+                    .iter()
+                    .flat_map(|batch| &batch.replies)
+                    .any(|reply| reply.client.0 == 100 + k)
+            })
+            .collect()
+    };
+    for k in 1..=8 {
+        send(&mut t, k);
+    }
+    let first = unanswered(&t);
+    assert_eq!(first, [2, 4, 6, 8], "the slots of the replica that is down");
+    for k in first {
+        send(&mut t, k);
+    }
+    assert_eq!(unanswered(&t), Vec::<u64>::new(), "one re-send is enough");
+}
+
+/// A slot that holds a first run and a copy: its replier answers both, and
+/// the other replica answers the copy alone, with the outcome of the first
+/// run. A copy in the same batch as its first run is a copy too.
+#[test]
+fn a_replica_answers_only_the_copies_in_a_slot_of_another_one() {
+    let mut t = Tier::new();
+    t.elect();
+    t.claim(|_, _| true);
+    let mut send = |requests: Vec<crate::journal::Request>| {
+        let _ = t.nodes[0].propose(requests);
+        let q = t.drain_node(0);
+        t.deliver(q, |_, _| true);
+    };
+    send(vec![first_request(101, 0)]);
+    send(vec![first_request(101, 0), first_request(102, 1)]);
+    send(vec![first_request(103, 2), first_request(103, 2)]);
+    // Slot 1 is a first run: replica 1 alone.
+    assert_eq!(clients_answered(&t, 0, 1), Vec::<u64>::new());
+    assert_eq!(clients_answered(&t, 1, 1), [101]);
+    // Slot 2 is replica 0's, slot 3 is replica 1's.
+    assert_eq!(clients_answered(&t, 0, 2), [101, 102]);
+    assert_eq!(clients_answered(&t, 1, 2), [101]);
+    assert_eq!(clients_answered(&t, 0, 3), [103]);
+    assert_eq!(clients_answered(&t, 1, 3), [103, 103]);
+    // The copy carries the outcome of the first run.
+    let outcomes = |r: usize, slot: u64| -> Vec<_> {
+        t.results[r]
+            .iter()
+            .filter(|batch| batch.slot == Slot(slot))
+            .flat_map(|batch| batch.replies.iter().map(|reply| reply.outcome.clone()))
+            .collect()
+    };
+    let ran = outcomes(1, 1);
+    assert!(
+        matches!(ran[..], [Outcome::Accepted { count: 1, .. }]),
+        "{ran:?}"
+    );
+    assert_eq!(outcomes(1, 2), ran);
+    assert_eq!(outcomes(0, 2)[..1], ran[..]);
 }
