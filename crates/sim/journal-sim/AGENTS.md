@@ -163,7 +163,10 @@ journal plan: <https://claude.ai/artifact/MwHhXTvf22h5sRTFfnHhZS>, tab
   at every green level. A red seed or an unreached entry fails the night;
   nothing starts a fix by itself.
 - `src/system.rs`, `src/campaign.rs`: what a system under test gives, and
-  the run of many seeds at one level.
+  the run of many seeds at one level. `Campaign::workload` runs another
+  workload under the same levels, and `ParosJournal::one_writer` with
+  `ParosJournal::open` gives it a handle of the journal:
+  `replicated-state-machine-sim` builds on them.
 - `src/under_test.rs` and `src/under_test/`: the system under test, one
   journal of `paros-journal` (2F + 1 nodes, or one node in a single
   journal on `SINGLE_ODDS` of the seeds, 0 to 3 spare nodes, 2M + 1

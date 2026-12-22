@@ -101,8 +101,9 @@ appends and then plays the log until that entry and returns the result" ([LSP §
   `record.rs` (`Record`, `MAGIC`, `crc32c`).
 - `crates/lib/paros-journal-port`: the trait `Journal` of the four calls, which the `Handle` of
   paros-journal implements, and `MemJournal`.
-- Judges: `tests/scenarios.rs` of paros-replicated-state-machine on `MemJournal`. The simulation `replicated-state-machine-sim` on the whole
-  journal comes in step S2 of the journal plan.
+- Judges: `tests/scenarios.rs` of paros-replicated-state-machine on `MemJournal`. `crates/sim/replicated-state-machine-sim` runs members with
+  one writer on the whole journal under faults, with five judges: agreement, once, fresh,
+  contract and converge.
 - Divergence from Delos: no LocalStore and no playback cursor on disk. A member keeps its state
   in memory and rebuilds it from the journal, as a stateless coordinator does
   ([`docs/architecture/` at 7c5f3ab](https://github.com/PierreZ/paros/tree/7c5f3ab/docs/architecture) §3.9: local copies of a fold are caches only).

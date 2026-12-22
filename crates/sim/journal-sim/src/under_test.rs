@@ -90,6 +90,7 @@ pub mod writers;
 
 use std::collections::BTreeSet;
 use std::io;
+use std::pin::pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -101,8 +102,9 @@ use moonpool_rpc::{RpcConfig, RpcDriver};
 use moonpool_sim::Keep;
 use moonpool_sim::shard::Replica;
 use moonpool_sim::{
-    GroupFaults, RandomProvider, Shards, SimContext, SimProviders, SimTimeProvider,
-    SimulationBuilder, SimulationError, SimulationResult, TimeProvider, assert_sometimes,
+    GroupFaults, RandomProvider, Shards, SimContext, SimProviders, SimRandomProvider,
+    SimTimeProvider, SimulationBuilder, SimulationError, SimulationResult, TimeProvider,
+    assert_sometimes,
 };
 use paros_consensus::contract::Limits;
 use paros_consensus::journal::{JournalId, LeaderUuid, Seq as CoreSeq, WriterMode};
@@ -125,7 +127,7 @@ use crate::operation::{
     Writers,
 };
 use crate::runner::{self, Recorder, Stop, Tasks};
-use crate::system::{Connection, Controllers, JournalClient, System};
+use crate::system::{Connection, Controllers, Driver, JournalClient, System};
 use crate::topology::{Group, Shape, Task, TaskId, Topology};
 use crate::workload::{controller_restarts_on, moves_on, wipes_on};
 use crate::writes::WriteLimits;
@@ -316,16 +318,21 @@ pub struct ParosJournal {
     /// accept below its durable promise, writes the vote and answers it
     /// (`stale`).
     stale_accepts: bool,
-    /// The planted break of a fault rule past the edge: the network of each
-    /// node names one machine as the host of every node
-    /// ([`planted::Planted::one_host`]), so the journal declares that one
-    /// machine and the fault engine may wipe every other node.
+    /// The planted break of a fault rule past the edge: the shards of the
+    /// nodes need no copy ([`planted::need_no_copy`]), so the fault engine
+    /// may wipe every node.
     past_the_edge: bool,
     /// The planted break of a change of members ([`planted`]), if any.
     planted: Option<Break>,
     /// The planted break of a writer rule ([`writers`]), if any. Such a
     /// journal has many writers on every seed.
     writer_break: Option<WriterBreak>,
+    /// The writer mode of every seed ([`ParosJournal::one_writer`]). `None`:
+    /// each seed draws it.
+    writers: Option<Writers>,
+    /// The least size of a record that one write always holds, in bytes:
+    /// the write limits of a seed are raised to it.
+    record_floor: u64,
 }
 
 impl ParosJournal {
@@ -350,7 +357,6 @@ impl ParosJournal {
                 inner: Planted {
                     inner: network,
                     planted: self.planted,
-                    one_host: None,
                 },
             };
             // The controller holds the reconfigurer of the matchmaker set:
@@ -384,43 +390,27 @@ impl ParosJournal {
                 inner: Planted {
                     inner: network,
                     planted: self.planted,
-                    one_host: self.one_host(config),
                 },
                 shards: ctx.shards(),
-                hosts: self.declared_hosts(config),
+                hosts: Self::declared_hosts(config),
+                past_the_edge: self.past_the_edge,
             },
             recorder,
             retiring,
         )
     }
 
-    /// The one host that every node names in the planted break of a fault
-    /// rule past the edge: the host of the first member. `None` for the
-    /// journal as it is.
-    fn one_host(self, config: &JournalConfig) -> Option<String> {
-        self.past_the_edge
-            .then(|| config.members.first().and_then(|id| config.nodes.get(id)))
-            .flatten()
-            .map(paros_journal_moonpool::address::host)
-    }
-
-    /// The host of each node, as the journal declares it: the one host of
-    /// [`ParosJournal::one_host`] in the planted break of a fault rule past
-    /// the edge, so the declared checks hold there too. Each later node of
-    /// a machine ([`incarnation`]) is at the address of its own task.
-    fn declared_hosts(self, config: &JournalConfig) -> std::collections::BTreeMap<NodeId, String> {
-        let one_host = self.one_host(config);
+    /// The host of each node, as the journal declares it. Each later node
+    /// of a machine ([`incarnation`]) is at the address of its own task.
+    fn declared_hosts(config: &JournalConfig) -> std::collections::BTreeMap<NodeId, String> {
         config
             .nodes
             .iter()
             .flat_map(|(id, address)| {
                 let task = node_task(*id).0;
-                let one_host = one_host.clone();
                 let first = paros_journal_moonpool::address::host(address);
                 (0..INCARNATIONS).map(move |n| {
-                    let host = one_host
-                        .clone()
-                        .unwrap_or_else(|| incarnation_host(&first, n));
+                    let host = incarnation_host(&first, n);
                     (node_id(TaskId(task + n * STRIDE)), host)
                 })
             })
@@ -439,9 +429,9 @@ impl ParosJournal {
     }
 
     /// The journal with the planted break of a fault rule past the edge: the
-    /// journal declares one machine as the host of every node, so the
-    /// fault engine may wipe a majority of a configuration. A judge of the
-    /// chain or of liveness must turn red on it.
+    /// shards of the nodes need no copy, so the fault engine may wipe a
+    /// majority of a configuration. The journal itself does not change. A
+    /// judge of the chain or of liveness must turn red on it.
     #[must_use]
     pub fn past_the_edge() -> Self {
         Self {
@@ -474,7 +464,92 @@ impl ParosJournal {
     /// The writer mode of the seed: many writers on every seed of a planted
     /// break of a writer rule, else drawn once.
     fn writers(self, ctx: &SimContext) -> Writers {
-        writers::mode(ctx, self.writer_break.map(|_| Writers::Many))
+        let forced = self.writer_break.map(|_| Writers::Many).or(self.writers);
+        writers::mode(ctx, forced)
+    }
+
+    /// The journal with one writer on every seed: the mode of a program
+    /// that fences its writers by `SetLeader`. The write limits of every
+    /// seed hold a record of `record_floor` bytes: a program has a record
+    /// that it cannot split.
+    #[must_use]
+    pub fn one_writer(record_floor: u64) -> Self {
+        Self {
+            writers: Some(Writers::One),
+            record_floor,
+            ..Self::default()
+        }
+    }
+
+    /// The configuration of the journal that `topology` runs, with the write
+    /// limits of the seed raised to the least record.
+    fn config(self, ctx: &SimContext, topology: &Topology) -> JournalConfig {
+        let mut config = journal_config(ctx, topology, self.writers(ctx));
+        let floor = usize::try_from(self.record_floor).expect("a record of a few bytes");
+        config.tunables.write_bytes = config.tunables.write_bytes.max(floor);
+        config
+    }
+
+    /// Opens a handle of the journal on the machine of `ctx`, a process or a
+    /// workload, on a network runtime of its own. `call_timeout` replaces the
+    /// time that the handle waits for an answer. The first handle of a run
+    /// declares the first configuration to the fault engine.
+    ///
+    /// # Errors
+    ///
+    /// The network runtime of the handle does not start.
+    pub async fn open(
+        self,
+        ctx: &SimContext,
+        call_timeout: Option<Duration>,
+    ) -> SimulationResult<Opened> {
+        let topology = runner::topology(ctx, &self);
+        let count = ctx
+            .state()
+            .get::<Arc<AtomicU64>>(CONNECTIONS)
+            .unwrap_or_else(|| {
+                let count = Arc::new(AtomicU64::new(0));
+                ctx.state().publish(CONNECTIONS, Arc::clone(&count));
+                count
+            });
+        let number = count.fetch_add(1, Ordering::Relaxed);
+        let port = u16::try_from(number)
+            .ok()
+            .and_then(|number| CLIENT_PORT.checked_add(number))
+            .ok_or_else(|| stopped("no client port is left on this machine"))?;
+        let socket = format!("{}:{port}", ctx.my_ip());
+        let address = paros_journal_moonpool::address(
+            socket.parse().map_err(stopped)?,
+            &format!("client-{number}"),
+        );
+        let mut config = self.config(ctx, &topology);
+        if let Some(call_timeout) = call_timeout {
+            config.tunables.call_timeout = call_timeout;
+        }
+        let (driver, network) = runtime(ctx, &config, &socket, &address).await?;
+        if number == 0 {
+            // Until a leader declares the configurations in force, the
+            // simulation keeps the first one whole.
+            paros_journal::shard::declare_first(&config, paros_journal_moonpool::address::host);
+        }
+        let network = writers::Writers::new(network, self.writer_break, number, ctx);
+        let (handle, receiver) = Handle::new(
+            config.clone(),
+            address,
+            network,
+            MoonpoolClock(ctx.time().clone()),
+            &MoonpoolRandom(ctx.random().clone()),
+        );
+        // The connection ends when its network stops: the handle has no
+        // way to send or to hear an answer any more.
+        let driver = async move {
+            let _ = beside(driver, receiver.run()).await;
+        };
+        Ok(Opened {
+            handle,
+            config,
+            driver: Box::pin(driver),
+        })
     }
 
     /// The journal with the planted break of a stale accept that answers:
@@ -1266,10 +1341,31 @@ impl Tasks for ParosJournal {
         ctx: &SimContext,
         recorder: Recorder,
     ) -> Result<(), Stop> {
+        if !self.past_the_edge || task.role != CONTROLLER {
+            return self.run_task(task, topology, ctx, recorder).await;
+        }
+        let served = pin!(self.run_task(task, topology, ctx, recorder));
+        let need_no_copy = pin!(planted::need_no_copy(ctx));
+        match future::select(served, need_no_copy).await {
+            Either::Left((ended, _)) => ended,
+            Either::Right(((), served)) => served.await,
+        }
+    }
+}
+
+impl ParosJournal {
+    /// Runs `task` until it ends.
+    async fn run_task(
+        &self,
+        task: &Task,
+        topology: &Topology,
+        ctx: &SimContext,
+        recorder: Recorder,
+    ) -> Result<(), Stop> {
         if task.role == NODE || task.role == SPARE {
             return self.run_machine(task, topology, ctx, &recorder).await;
         }
-        let config = journal_config(ctx, topology, self.writers(ctx));
+        let config = self.config(ctx, topology);
         match self.run_one(task, topology, ctx, recorder, &config).await? {
             Ended::Lost | Ended::Rests => {
                 ctx.shutdown().cancelled().await;
@@ -1437,7 +1533,7 @@ impl ParosJournal {
         ctx: &SimContext,
         recorder: &Recorder,
     ) -> Result<(), Stop> {
-        let base = journal_config(ctx, topology, self.writers(ctx));
+        let base = self.config(ctx, topology);
         let joined = Joined::of(ctx.state());
         let mut lost = FuturesUnordered::new();
         for n in 0.. {
@@ -1759,79 +1855,58 @@ impl System for ParosJournal {
     }
 
     async fn connect(&self, ctx: &SimContext) -> SimulationResult<Connection> {
-        let topology = runner::topology(ctx, self);
-        let count = ctx
-            .state()
-            .get::<Arc<AtomicU64>>(CONNECTIONS)
-            .unwrap_or_else(|| {
-                let count = Arc::new(AtomicU64::new(0));
-                ctx.state().publish(CONNECTIONS, Arc::clone(&count));
-                count
-            });
-        let number = count.fetch_add(1, Ordering::Relaxed);
-        let port = u16::try_from(number)
-            .ok()
-            .and_then(|number| CLIENT_PORT.checked_add(number))
-            .ok_or_else(|| stopped("no client port is left on this machine"))?;
-        let socket = format!("{}:{port}", ctx.my_ip());
-        let address = paros_journal_moonpool::address(
-            socket.parse().map_err(stopped)?,
-            &format!("client-{number}"),
-        );
-        let config = journal_config(ctx, &topology, self.writers(ctx));
-        let (driver, network) = runtime(ctx, &config, &socket, &address).await?;
-        let clock = MoonpoolClock(ctx.time().clone());
-        if number == 0 {
-            // Until a leader declares the configurations in force, the
-            // simulation keeps the first one whole.
-            let one_host = self.one_host(&config);
-            paros_journal::shard::declare_first(&config, |address| {
-                one_host
-                    .clone()
-                    .unwrap_or_else(|| paros_journal_moonpool::address::host(address))
-            });
-        }
+        let Opened {
+            handle,
+            config,
+            driver,
+        } = self.open(ctx, None).await?;
         let matchmaker_pool = config
             .matchmakers
             .keys()
             .copied()
             .map(matchmaker_task)
             .collect();
-        let hosts = self.declared_hosts(&config);
-        let network = writers::Writers::new(network, self.writer_break, number, ctx);
-        let (handle, receiver) = Handle::new(
-            config,
-            address,
-            network,
-            clock,
-            &MoonpoolRandom(ctx.random().clone()),
-        );
+        let hosts = Self::declared_hosts(&config);
         let client = ParosClient {
             handle,
             matchmaker_pool,
             time: ctx.time().clone(),
+            random: ctx.random().clone(),
             shards: ctx.shards(),
             hosts,
             tickets: std::sync::Mutex::new(std::collections::BTreeMap::new()),
         };
-        // The connection ends when its network stops: the handle has no
-        // way to send or to hear an answer any more.
-        let driver = async move {
-            let _ = beside(driver, receiver.run()).await;
-        };
         Ok(Connection {
             client: Arc::new(client),
-            driver: Box::pin(driver),
+            driver,
         })
     }
 }
 
+/// The handle of paros-journal that a client of the simulation calls.
+pub type JournalHandle = Handle<WorkloadNetwork, WorkloadClock>;
+
+/// A handle of the journal ([`ParosJournal::open`]), and what it runs on.
+pub struct Opened {
+    /// The handle.
+    pub handle: JournalHandle,
+    /// The configuration of the journal.
+    pub config: JournalConfig,
+    /// The network runtime of the handle: the caller polls it beside its
+    /// calls. It ends when the network stops.
+    pub driver: Driver,
+}
+
+/// The odds that two clones of the ticket of a write wait at once.
+const TWO_WAITS_ODDS: f64 = 0.25;
+
 /// The client of the workload: a handle of paros-journal.
 struct ParosClient {
-    handle: Handle<WorkloadNetwork, WorkloadClock>,
+    handle: JournalHandle,
     /// Every matchmaker of the journal, by task.
     matchmaker_pool: Vec<TaskId>,
     time: SimTimeProvider,
+    random: SimRandomProvider,
     /// The shards of the run: a move that started is declared.
     shards: Shards,
     /// The host of each node, as the journal declares it.
@@ -1987,7 +2062,18 @@ impl ParosClient {
                 .insert(records.clone(), ticket.clone());
             ticket
         };
-        let result = ticket.wait().await;
+        let result = if self.random.random_bool(TWO_WAITS_ODDS) {
+            // Two clones of the ticket wait at once: one of them gets the
+            // reply, and the journal runs the request once.
+            let (one, two) = (ticket.clone(), ticket);
+            match future::select(pin!(one.wait()), pin!(two.wait())).await {
+                Either::Left((Err(CallError::Unknown), other))
+                | Either::Right((Err(CallError::Unknown), other)) => other.await,
+                Either::Left((result, _)) | Either::Right((result, _)) => result,
+            }
+        } else {
+            ticket.wait().await
+        };
         if result != Err(CallError::Unknown) {
             self.tickets
                 .lock()
@@ -2139,6 +2225,9 @@ struct Declared<N> {
     shards: Shards,
     /// The host of each node, as the journal declares it.
     hosts: std::collections::BTreeMap<NodeId, String>,
+    /// The planted break of a fault rule past the edge, which declares the
+    /// shards again under [`planted::NO_COPY`].
+    past_the_edge: bool,
 }
 
 impl<N> Declared<N> {
@@ -2176,8 +2265,8 @@ impl<N> Declared<N> {
             hosts.dedup();
             hosts
         };
-        // The sets of `shard` (sorted hosts), and whether its rule keeps a
-        // majority of each.
+        // The sets of `shard` (sorted hosts), and whether its rule is the one
+        // that the journal gives, or that the planted break put there.
         let sets = |shard: &str| {
             let state = self.shards.get(shard);
             let sets: Vec<Vec<String>> = state
@@ -2191,14 +2280,15 @@ impl<N> Declared<N> {
                     hosts
                 })
                 .collect();
-            let majority = state
-                .as_ref()
-                .is_none_or(|state| state.keep == Keep::Majority);
-            (sets, majority)
+            let rule = state.as_ref().is_none_or(|state| {
+                state.keep == Keep::Majority
+                    || (self.past_the_edge && state.keep == planted::NO_COPY)
+            });
+            (sets, rule)
         };
-        let (declared, majority) = sets(&paros_journal::shard::nodes(JOURNAL));
+        let (declared, rule) = sets(&paros_journal::shard::nodes(JOURNAL));
         assert!(
-            majority,
+            rule,
             "the journal declares its nodes with a rule other than a majority"
         );
         let config = hosts(feedback.acceptors.members());
