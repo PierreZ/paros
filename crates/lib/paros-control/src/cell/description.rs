@@ -24,7 +24,8 @@ pub struct Description {
 
 impl Description {
     /// The description, or `None` when `booking` has a wrong shape or a
-    /// machine with no address, or when `limits` are not valid.
+    /// machine with no address, when a task with an index has two addresses, or
+    /// when `limits` are not valid.
     pub(super) fn new(
         booking: Booking,
         sockets: BTreeMap<MachineId, SocketAddr>,
@@ -32,6 +33,13 @@ impl Description {
     ) -> Option<Self> {
         booking.check(|on| sockets.contains_key(&on)).ok()?;
         booking.ids_from(1).ok()?;
+        let one_address = |on: &Vec<MachineId>| {
+            let mut pairs = on.windows(2);
+            pairs.all(|pair| sockets.get(&pair[0]) == sockets.get(&pair[1]))
+        };
+        if !booking.places.values().all(one_address) {
+            return None;
+        }
         limits.valid().then_some(Self {
             booking,
             sockets,

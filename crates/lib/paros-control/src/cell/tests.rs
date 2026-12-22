@@ -108,6 +108,22 @@ fn a_grid_on_four_machines_has_no_spare_node() {
     assert_eq!(table(&booking), expected);
 }
 
+/// Machine 6 has no matchmaker, so it has one task with data and gets the first
+/// task without data.
+#[test]
+fn a_grid_on_six_machines_fills_the_quiet_one() {
+    let booking = placed(grid(), 6, &[], &[]).expect("six machines");
+    let expected = rows(&[
+        (1, &["node", "matchmaker", "controller"]),
+        (2, &["node", "matchmaker", "controller"]),
+        (3, &["node", "matchmaker", "batcher 0"]),
+        (4, &["node", "spare matchmaker", "batcher 1"]),
+        (5, &["spare node", "spare matchmaker", "unbatcher 0"]),
+        (6, &["spare node", "controller", "unbatcher 1"]),
+    ]);
+    assert_eq!(table(&booking), expected);
+}
+
 #[test]
 fn a_grid_needs_a_machine_that_answers_for_each_member() {
     assert_eq!(placed(grid(), 3, &[], &[]), None);
@@ -359,6 +375,32 @@ fn a_new_machine_takes_the_index_of_the_lost_one() {
         manifest.formatted(role, journal);
     }
     assert_eq!(Manifest::replay(entries), Some(manifest));
+}
+
+#[test]
+fn a_manifest_entry_of_each_role_reads_back() {
+    let cell = cell();
+    let journal = cell.describe(orders(&cell));
+    let mut read = BTreeSet::new();
+    for (role, _) in orders(&cell).tasks() {
+        let journal = journal.clone();
+        let entry = Entry::Formatted { role, journal };
+        assert_eq!(Entry::from_bytes(&entry.to_bytes()), Some(entry));
+        read.insert(role.name());
+    }
+    assert_eq!(read.len(), 5);
+}
+
+#[test]
+fn an_index_at_two_addresses_is_no_description() {
+    let cell = cell();
+    let mut booking = orders(&cell).clone();
+    let on = booking.places.values_mut().next().expect("batcher 0");
+    on.push(MachineId(1));
+    assert_eq!(booking.check(|_| true), Ok(()));
+    let sockets = (1..=5).map(|n| (MachineId(n), socket(n))).collect();
+    let described = Description::new(booking, sockets, WriteLimits::DEFAULT);
+    assert_eq!(described, None);
 }
 
 #[test]

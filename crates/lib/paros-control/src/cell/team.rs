@@ -40,7 +40,8 @@
 //! `FoundationDB` tries four random teams and keeps the best one. This module
 //! has no random value: it looks at every group with the first machine. For `N`
 //! machines, that is `N * N / 2` groups of three, and `N * N * N / 6` groups
-//! of four.
+//! of four. The number grows fast with the size: a grid of nine on 30 machines
+//! has four million groups, too many for this search.
 
 use std::collections::{BTreeMap, BTreeSet};
 
