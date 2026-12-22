@@ -109,8 +109,10 @@ pub enum Error {
     /// The fold took no checkpoint run yet: there is nothing to truncate to.
     NoCheckpoint,
     /// The run that [`Member::checkpoint`] wrote was not taken by the fold:
-    /// in the mode with many writers, another record landed before it or
-    /// inside it.
+    /// in the mode with many writers, another record landed before it, or
+    /// another run began inside it or covers up to the same position. Also
+    /// when the fold took a later run of another member before this call saw
+    /// its own: a checkpoint is then in the journal all the same.
     NotTaken,
     /// [`Member::lead`] on a journal with many writers.
     ManyWriters,
@@ -216,7 +218,11 @@ impl<J: Journal, S: StateMachine> Member<J, S> {
     /// Reads and folds every record up to the end of the journal at the
     /// first read, and returns the next position to fold. A member that
     /// meets the floor of a truncated journal starts again from the
-    /// checkpoint there.
+    /// checkpoint there, and reads on until its fold took it, also when the
+    /// floor passed that end while it read. That checkpoint ends below the
+    /// end of the journal at the refused read, so a `sync` ends under steady
+    /// writes too. Only a member that reads more slowly than the others
+    /// truncate goes on from floor to floor.
     ///
     /// # Errors
     ///
@@ -225,6 +231,19 @@ impl<J: Journal, S: StateMachine> Member<J, S> {
     pub async fn sync(&mut self) -> Result<Seq, Error> {
         let end = self.read_page().await?;
         self.fold_until(end, None).await?;
+        while let Some(below) = self.fold.run_below() {
+            let from = self.fold.next();
+            if from >= below {
+                // The truncate left no record of the journal.
+                return Err(FoldError::NoCheckpointAtFloor { at: from }.into());
+            }
+            self.fold_until(below, None).await?;
+            if self.fold.next() == from {
+                // A correct journal still holds the records below an end
+                // that it named.
+                return Err(Error::Journal(CallError::Unexpected));
+            }
+        }
         Ok(self.fold.next())
     }
 
@@ -555,7 +574,7 @@ impl<J: Journal, S: StateMachine> Member<J, S> {
             // A correct journal never refuses a read at or above its floor.
             return Err(Error::Journal(CallError::Unexpected));
         }
-        self.fold = Fold::from_floor(view.first_seq);
+        self.fold = Fold::from_floor(view.first_seq, view.next_seq);
         Ok(())
     }
 

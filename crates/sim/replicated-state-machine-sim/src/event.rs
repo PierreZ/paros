@@ -28,8 +28,10 @@ pub struct Transfer {
 pub struct Outcome {
     /// The transfer moved its amount. Else the ledger refused it.
     pub taken: bool,
-    /// The number of transfers in the history, this one included.
+    /// The number of transfers in the history up to this one.
     pub nth: u64,
+    /// The position where it applied.
+    pub at: u64,
 }
 
 /// One transfer in the history of a ledger.

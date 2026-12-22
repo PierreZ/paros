@@ -16,12 +16,18 @@ use super::placement::{Booking, Fault};
 /// A command of the cell.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Command {
-    /// A machine joins the cell at `socket`. Safe to repeat.
+    /// A machine joins the cell at `socket`. Safe to repeat. The controller
+    /// builds it with [`Cell::join`](super::Cell::join).
     Register {
         /// The id of the machine.
         machine: MachineId,
         /// The address of its one network runtime.
         socket: SocketAddr,
+        /// The machine in service at `socket` when the controller wrote the
+        /// record. The new machine takes its place. The fold refuses the
+        /// record when another one is there, so a late record never puts a
+        /// newer machine out of service.
+        replaces: Option<MachineId>,
     },
     /// The tenant `name` is born with the id that the controller drew. Safe
     /// to repeat under the same `request`.
@@ -93,6 +99,9 @@ pub enum Refusal {
     /// Another machine registered at the same address later: the machine
     /// lost its disk, and never comes back.
     Replaced,
+    /// The machine in service at the address is not the one that the record
+    /// replaces: another record landed before. Look at the cell again.
+    Stale,
 }
 
 impl fmt::Display for Refusal {
@@ -106,6 +115,7 @@ impl fmt::Display for Refusal {
             Self::UnknownMachine(machine) => write!(f, "the cell does not know {machine}"),
             Self::Moved => f.write_str("the machine registered at another address before"),
             Self::Replaced => f.write_str("another machine took the address of this one"),
+            Self::Stale => f.write_str("another machine took the address before this record"),
         }
     }
 }
@@ -122,10 +132,15 @@ impl Command {
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut out = Writer::new();
         match self {
-            Self::Register { machine, socket } => {
+            Self::Register {
+                machine,
+                socket,
+                replaces,
+            } => {
                 out.u8(REGISTER);
                 out.u64(machine.0);
                 out.socket(*socket);
+                out.machine(*replaces);
             }
             Self::CreateTenant {
                 name,
@@ -159,6 +174,11 @@ impl Command {
             REGISTER => Self::Register {
                 machine: MachineId(input.u64()?),
                 socket: input.socket()?,
+                replaces: if input.flag()? {
+                    Some(MachineId(input.u64()?))
+                } else {
+                    None
+                },
             },
             CREATE_TENANT => Self::CreateTenant {
                 name: TenantName::new(input.text()?)?,

@@ -5,19 +5,21 @@
 //! - [`answer`]: the answer to each call of `paros_protocol`, a pure
 //!   function of the cell.
 //! - [`join`]: the two calls that bring a machine in the cell.
-//! - [`watch`]: what a program sees of the tasks of its machine.
+//! - `follow`: the reader of the control journal.
+//! - [`watch`]: what a program sees of the disk and of the tasks of its
+//!   machine.
 //!
-//! The machine runs the two journals of the cell. It does not read the
-//! control journal yet, so it answers "not ready" to a call that needs the
-//! state of the cell.
+//! The machine runs the two journals of the cell and every journal that the
+//! control journal books on it. No machine is the controller yet.
 
 pub mod answer;
 mod disk;
 pub mod flags;
+mod follow;
 pub mod join;
 pub mod machine;
 mod tasks;
 pub mod watch;
 
 pub use machine::{MachineError, Settings, run};
-pub use watch::{Unwatched, Watch};
+pub use watch::{Found, Reports, Watch};

@@ -12,12 +12,12 @@ use journal_sim::under_test::recorded::{
 use moonpool_sim::SimContext;
 use paros_consensus::WriteOp;
 use paros_consensus::matchmaker::{MatchmakerHardState, MatchmakerWriteOp, RegistryStorage};
-use paros_control::cell::Task;
+use paros_control::cell::{MachineId, Task};
 use paros_journal::config::{Address, Role};
 use paros_journal::ports::{Network, Storage};
 use paros_journal::wire::Packet;
 use paros_journal_moonpool::storage::{self, NodeImage};
-use parosd::Watch;
+use parosd::{Found, Watch};
 
 use crate::record::Record;
 
@@ -82,6 +82,12 @@ impl Watch for Watched {
 
     type Network<N: Network> = Seen<N>;
 
+    fn opened(&self, machine: MachineId, found: Found) {
+        let what = format_args!("is {:x}, found {found:?}", machine.0);
+        self.record.note(&self.ctx, what);
+        self.record.finds(&self.ctx, machine, found);
+    }
+
     fn node<S>(&self, task: Task, store: S) -> Self::Node<S>
     where
         S: Storage<Image = Option<NodeImage>, Write = WriteOp>,
@@ -122,7 +128,12 @@ impl Watch for Watched {
                 self.record.lose_all(&self.ctx);
                 self.record.lose_with_disk(task, &self.ctx);
             }
-            self.record.count("lost node answers");
+            self.record
+                .count(if self.record.booked().contains(&task.journal) {
+                    "lost node of a created journal answers"
+                } else {
+                    "lost node answers"
+                });
             return Seen::Lost(network);
         }
         let recorder = self.record.recorder(task, &self.ctx);

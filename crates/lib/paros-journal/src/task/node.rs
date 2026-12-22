@@ -189,6 +189,10 @@ struct Node<'a, S, N> {
     /// Whether a leader lasted since the last draw of a timeout, after this
     /// node waited longer than the first range.
     lasts: bool,
+    /// Whether this node was outside the configuration of its next
+    /// campaign when it last drew a timeout ([`Node::outside`]); `None`
+    /// before the first draw.
+    drawn_outside: Option<bool>,
     /// Whether the node drained a batch since it last opened a page
     /// ([`Node::drain_and_open_page`]): the core may have one more.
     drained: bool,
@@ -314,6 +318,7 @@ where
         relayed_to: BTreeMap::new(),
         patience,
         lasts: false,
+        drawn_outside: None,
         drained: false,
     };
     // The configurations that the node stores name the nodes that joined
@@ -523,9 +528,21 @@ where
             && self.core.replica().fold_hole().is_none()
     }
 
+    /// Is this node outside the configuration of its next campaign? The
+    /// core asks the same to double its election window: the configuration
+    /// it stores, else the one it believes.
+    fn outside(&self) -> bool {
+        self.core.stored_config().map_or_else(
+            || !self.core.is_acceptor(),
+            |stored| !stored.config.contains(self.id),
+        )
+    }
+
     /// The range of the election timeout to draw now, in ticks: when the
-    /// core needs a new one, or when a leader lasted after this node waited
-    /// longer than the first range ([`Patience`]).
+    /// core needs a new one, when a leader lasted after this node waited
+    /// longer than the first range ([`Patience`]), or when this node went
+    /// into or out of the configuration of its next campaign since its last
+    /// draw (a spare that a move makes a member gives up the widest range).
     fn election_range(&mut self) -> Option<(u64, u64)> {
         let ballot = self.core.ballot();
         if ballot.node == self.id {
@@ -535,7 +552,18 @@ where
             self.lasts |= self.patience.led(ballot, self.core.ticks());
         }
         let lasts = std::mem::take(&mut self.lasts);
-        (lasts || self.core.needs_election_timeout()).then(|| self.patience.range())
+        let outside = self.outside();
+        let moved = self.drawn_outside.is_some_and(|drawn| drawn != outside);
+        if moved {
+            probe!(
+                reachable,
+                "paros-journal: a node draws a timeout as it joins or leaves"
+            );
+        }
+        (lasts || moved || self.core.needs_election_timeout()).then(|| {
+            self.drawn_outside = Some(outside);
+            self.patience.range(outside)
+        })
     }
 
     /// Declares to a simulation the configurations in force, when this

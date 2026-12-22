@@ -112,11 +112,10 @@ fn create(cell: &mut Cell, text: &str) -> JournalId {
 }
 
 fn register(cell: &mut Cell, machine: u64, n: u8) -> Result<Done, Refusal> {
-    let command = Command::Register {
-        machine: MachineId(machine),
-        socket: socket(n),
-    };
-    apply(cell, command)
+    match cell.join(MachineId(machine), socket(n))? {
+        Some(command) => apply(cell, command),
+        None => Ok(Done::Registered),
+    }
 }
 
 /// `create` with a booking that `change` spoils: the fold must refuse it
@@ -914,6 +913,22 @@ fn a_machine_runs_what_the_cell_books_on_it() {
 }
 
 #[test]
+fn a_journal_is_whole_once_each_of_its_tasks_here_is_formatted() {
+    let plan = plan(5);
+    let mut manifest = Manifest::new(MachineId(1), socket(1));
+    manifest.take(plan.clone()).expect("no plan before");
+    assert!(manifest.whole_journals().is_empty());
+    let mut left = work(&manifest, None);
+    while let Some((task, work)) = left.pop_first() {
+        manifest.formatted(task.role, work.journal);
+        let more = left.keys().any(|other| other.journal == task.journal);
+        let whole = manifest.whole_journals().contains(&task.journal);
+        assert_eq!(whole, !more, "after {}", task.name());
+    }
+    assert_eq!(manifest.whole_journals().len(), 2);
+}
+
+#[test]
 fn a_state_that_is_not_known_changes_nothing() {
     let plan = plan(5);
     let mut cell = formed(&plan);
@@ -1040,6 +1055,12 @@ fn a_command_reads_back_from_its_bytes() {
         Command::Register {
             machine: MachineId(7),
             socket: SocketAddrV6::new(Ipv6Addr::LOCALHOST, 4500, 3, 4).into(),
+            replaces: Some(MachineId(5)),
+        },
+        Command::Register {
+            machine: MachineId(8),
+            socket: socket(8),
+            replaces: None,
         },
         Command::CreateTenant {
             name: tenant("zeta"),

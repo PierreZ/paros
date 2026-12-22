@@ -350,7 +350,7 @@ pub struct ParosJournal {
     /// The planted break of a writer rule ([`writers`]), if any. Such a
     /// journal has many writers on every seed.
     writer_break: Option<WriterBreak>,
-    /// The writer mode of every seed ([`ParosJournal::one_writer`]). `None`:
+    /// The writer mode of every seed ([`ParosJournal::of_program`]). `None`:
     /// each seed draws it.
     writers: Option<Writers>,
     /// The least size of a record that one write always holds, in bytes:
@@ -464,8 +464,8 @@ impl ParosJournal {
 
     /// The journal with the planted break of a fault rule past the edge: the
     /// shards of the nodes need no copy, so the fault engine may wipe a
-    /// majority of a configuration. The journal itself does not change. A
-    /// judge of the chain or of liveness must turn red on it.
+    /// majority of a configuration, or every spare. The journal itself does
+    /// not change. A judge of the chain or of liveness must turn red on it.
     #[must_use]
     pub fn past_the_edge() -> Self {
         Self {
@@ -502,14 +502,13 @@ impl ParosJournal {
         writers::mode(ctx, self.journal, forced)
     }
 
-    /// The journal with one writer on every seed: the mode of a program
-    /// that fences its writers by `SetLeader`. The write limits of every
-    /// seed hold a record of `record_floor` bytes: a program has a record
-    /// that it cannot split.
+    /// The journal of a program that needs the writer mode `writers`: every
+    /// seed has it. The write limits of every seed hold a record of
+    /// `record_floor` bytes: a program has a record that it cannot split.
     #[must_use]
-    pub fn one_writer(record_floor: u64) -> Self {
+    pub fn of_program(writers: Writers, record_floor: u64) -> Self {
         Self {
-            writers: Some(Writers::One),
+            writers: Some(writers),
             record_floor,
             ..Self::default()
         }
