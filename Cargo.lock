@@ -477,6 +477,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "edd0f118536f44f5ccd48bcb8b111bdc3de888b58c74639dfb034a357d0f206d"
 
 [[package]]
+name = "errno"
+version = "0.3.15"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
+dependencies = [
+ "libc",
+ "windows-sys",
+]
+
+[[package]]
 name = "ff"
 version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1077,12 +1087,16 @@ name = "parosctl"
 version = "0.3.0"
 dependencies = [
  "clap",
+ "futures",
+ "moonpool-core",
  "moonpool-rpc",
  "paros-client",
  "paros-consensus",
  "paros-control",
  "paros-journal",
+ "paros-journal-moonpool",
  "paros-protocol",
+ "tokio",
 ]
 
 [[package]]
@@ -1103,6 +1117,7 @@ dependencies = [
  "paros-protocol",
  "paros-replicated-state-machine",
  "parosctl",
+ "tokio",
 ]
 
 [[package]]
@@ -1451,6 +1466,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "signal-hook-registry"
+version = "1.4.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e8688983a5d291cd2220e0f2823aa7b29a2c221ae7066b5815408ea3a3808a34"
+dependencies = [
+ "errno",
+ "libc",
+]
+
+[[package]]
 name = "signature"
 version = "3.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1595,6 +1620,7 @@ dependencies = [
  "libc",
  "mio",
  "pin-project-lite",
+ "signal-hook-registry",
  "socket2",
  "tokio-macros",
  "windows-sys",
