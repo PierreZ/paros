@@ -103,8 +103,9 @@ sequenceDiagram
   writer's checkpoint (#228). A multi-writer journal has no fence: anyone may truncate it.
 
 The compaction floor is per node and says "these slots are gone here"; the GC watermark is per
-matchmaker and says "these configurations are gone". A compaction raises the acceptor floor too,
-and a GC request waits for a Phase-2 quorum of `C_b` whose acceptor floor is above its fence
+matchmaker and says "these configurations are gone". A compaction
+does not move the acceptor floor: the votes stay until the floor point of `f + 1` learners passes
+them. A GC request waits for a Phase-2 quorum of `C_b` whose acceptor floor is above its fence
 ([configuration GC](configuration-gc.md)).
 
 ## 7. Liveness
@@ -137,14 +138,15 @@ and a GC request waits for a Phase-2 quorum of `C_b` whose acceptor floor is abo
 - The models [`specs/tla/truncation/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/truncation/) and [`specs/tla/truncation-reconfig/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/truncation-reconfig/), and the trace spec [`specs/tla/node/TruncationTrace.tla` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/node/TruncationTrace.tla).
 - [`specs/tla/replica-watermark/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/replica-watermark/), the acceptor floor on the watermark of `f + 1` learners when
   acceptors only vote (#1791): the acceptor floor is its own op, `WriteOp::AcceptorFloor`; it
-  follows the floor point that a leader's beat carries, the learned floor at a compaction or a
-  jump, and the acceptor floor that a peer's `Nack` carries. [`specs/tla/node/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/node/) traces it
+  follows the floor point that a leader's beat carries, and the acceptor floor that a peer's
+  `Nack` carries. [`specs/tla/node/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/node/) traces it
   (`RaiseFloor`, `TaughtFloor`, `Report`).
 - `consensus-sim`'s flavors `Flavor::compaction` and `Flavor::compartments_compacting`, with the
   sites "cluster: a node's disk dropped a truncated prefix", "cluster: a node jumped to a trim
   point" and "cluster: a truncate raised first_seq".
-- Controls: `Mutant::CompactPastFold` (refused by the trace check) and `Mutant::CorruptTrimJump`
-  (caught by `JOURNAL_FOLD`).
+- The oracle `FLOOR_HELD` of `consensus-sim`: `f + 1` learners reported each acceptor floor.
+- Controls: `Mutant::CompactPastFold` (refused by the trace check), `Mutant::CorruptTrimJump`
+  (caught by `JOURNAL_FOLD`) and `Mutant::FloorOnCompaction` (caught by `FLOOR_HELD`).
 
 **Divergences from the sources:**
 

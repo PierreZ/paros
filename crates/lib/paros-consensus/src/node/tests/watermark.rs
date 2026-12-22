@@ -114,6 +114,51 @@ fn the_leader_carries_the_floor_point_of_f_plus_one_members() {
     assert!(nodes[2].chosen_at(Slot(0)).is_some());
 }
 
+/// One learner is not `f + 1`: a node that compacts its own log, or jumps to
+/// a trim point, keeps its votes, and a campaign still reads them. Were they
+/// dropped, a damaged sealed state on this node would leave no copy of the
+/// slots.
+#[test]
+fn a_compaction_of_one_learner_drops_no_vote() {
+    let mut nodes = two_chosen();
+    nodes[0].compact(Slot(1));
+    let (_, writes) = batch(&mut nodes[0]);
+    assert_eq!(nodes[0].learned().floor(), Slot(2), "the learner compacted");
+    assert_eq!(nodes[0].acceptor().first_slot(), Slot(0));
+    assert!(
+        !writes
+            .iter()
+            .any(|w| matches!(w, WriteOp::AcceptorFloor(_))),
+        "no floor point, no acceptor floor: {writes:?}"
+    );
+    // A candidate that asks from slot 0 reads both votes; no `Nack` teaches
+    // it a floor that one learner holds.
+    campaign(&mut nodes[2]);
+    let asked = drain(&mut nodes[2]);
+    for (_, prepare) in asked.into_iter().filter(|(to, _)| *to == NodeId(0)) {
+        nodes[0].step(prepare);
+    }
+    let answers = drain(&mut nodes[0]);
+    let reported: Vec<Slot> = answers
+        .iter()
+        .find_map(|(_, m)| match m {
+            Message::Promise { accepted, .. } => Some(accepted.keys().copied().collect()),
+            _ => None,
+        })
+        .expect("the node that compacted promises");
+    assert_eq!(reported, vec![Slot(0), Slot(1)]);
+    // The jump of a learner that lagged drops no vote either.
+    let _ = nodes[1].catch_up_request(Slot(2));
+    nodes[1].step(Message::TrimmedTo {
+        from: NodeId(0),
+        point: Slot(5),
+        state: crate::journal::JournalState::default(),
+    });
+    assert_eq!(nodes[1].learned().floor(), Slot(5), "the learner jumped");
+    assert_eq!(nodes[1].acceptor().first_slot(), Slot(0));
+    assert!(nodes[1].acceptor().record(Slot(1)).is_some());
+}
+
 #[test]
 fn a_report_of_a_node_outside_the_configuration_moves_no_point() {
     let mut nodes = two_chosen();

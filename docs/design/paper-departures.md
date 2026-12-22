@@ -91,7 +91,9 @@ paros for a change of members, a disk fault or a compaction is paper-silent.
   Phase 1 from the acceptor floor, and a replica below the point heals from a peer replica or
   jumps to a peer's floor (`TrimmedTo`) (`node/watermark.rs`, `replica/report.rs`,
   `replica/catch_up/serve.rs`). Below its floor, an acceptor refuses a campaign, where
-  frankenpaxos answers "already chosen". Check: [`specs/tla/replica-watermark/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/replica-watermark/),
+  frankenpaxos answers "already chosen". Nothing else raises an acceptor floor: a node that
+  compacts its own log, or that jumps, is one learner, so its acceptor keeps its votes until the
+  floor point passes them (the control `floor_top`, a floor at the highest single report, fails). Check: [`specs/tla/replica-watermark/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/replica-watermark/),
   `replica-watermark-ballots/` and `replica-watermark-live/` (the controls `live_top`, a
   campaign from the highest single report, and `report_before`, a report before the log is on
   disk, fail). The rule holds while at most f of the f + 1 learners that report a slot fail.

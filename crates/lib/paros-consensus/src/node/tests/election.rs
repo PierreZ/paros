@@ -633,9 +633,12 @@ fn truncated_quorum_refuses_a_blind_candidate() {
         "node 2 missed slot 2"
     );
 
-    // The caught-up quorum {0, 1} compacts past slot 2, dropping the record.
-    nodes[0].compact(Slot(2));
-    nodes[1].compact(Slot(2));
+    // The caught-up quorum {0, 1} compacts past slot 2, and the floor point
+    // of the two learners (f + 1) drops its votes.
+    for node in &mut nodes[..2] {
+        node.compact(Slot(2));
+        node.raise_acceptor_floor(Slot(3));
+    }
     let _ = drain(&mut nodes[0]);
     let _ = drain(&mut nodes[1]);
     assert_eq!(nodes[0].acceptor().first_slot(), Slot(3));

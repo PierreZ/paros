@@ -310,8 +310,7 @@ pub enum ClusterEvent {
     /// (`WriteOp::TrimmedTo`, `TrimTo`).
     Trim { node: NodeId, floor: Slot },
     /// `node` raised its acceptor floor to `floor`, the floor point that
-    /// the learners reported (`WriteOp::AcceptorFloor` with no compaction
-    /// or jump in its batch, `RaiseFloor`).
+    /// the learners reported (`WriteOp::AcceptorFloor`, `RaiseFloor`).
     FloorRaise { node: NodeId, floor: Slot },
     /// `node` raised its acceptor floor to `floor`, the acceptor floor that
     /// a `Nack` of `from` carried (`on_nack`, `TaughtFloor`).

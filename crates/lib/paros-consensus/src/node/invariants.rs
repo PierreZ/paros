@@ -38,16 +38,11 @@ impl ColocatedNode {
 
     /// The durable watermarks as they stand: see [`DurableMarks`].
     pub(super) fn durable_marks(&self) -> DurableMarks {
-        let marks = (
+        (
             self.acceptor.promised(),
             self.replica.chosen_index(),
             self.acceptor.first_slot(),
-        );
-        assert!(
-            marks.2 >= self.learned.floor(),
-            "the acceptor floor is at or above the learned floor"
-        );
-        marks
+        )
     }
 
     /// Whether every member of `config` is in this node's pool, restated
@@ -125,18 +120,10 @@ impl ColocatedNode {
             );
         }
         self.assert_testimony_invariants();
-        // The acceptor floor is the higher of the floor point a leader
-        // carried (`raise_acceptor_floor`) and the fold of this node's own
-        // replica (`compact` and `on_trimmed_to` raise both in one batch): it
-        // may pass the chosen prefix of this node, never its learned floor.
-        assert!(
-            self.acceptor.first_slot() >= self.learned.floor(),
-            "node {}: the acceptor floor is at or above the learned floor \
-             (acceptor floor {}, learned floor {})",
-            self.config.id,
-            self.acceptor.first_slot(),
-            self.learned.floor()
-        );
+        // The acceptor floor and the learned floor are apart. A floor point
+        // raises the first (`raise_acceptor_floor`), and it may pass the
+        // chosen prefix of this node. A compaction or a trim-point jump
+        // raises the second, and it may pass the acceptor floor.
         assert!(
             self.learned.floor() <= self.first_unchosen(),
             "the learned floor never outruns the chosen prefix"
@@ -189,7 +176,7 @@ impl ColocatedNode {
                 .by_slot()
                 .keys()
                 .next()
-                .is_none_or(|s| *s >= self.acceptor.first_slot()),
+                .is_none_or(|s| *s >= self.settled_floor()),
             "no in-flight round survives below the compaction floor"
         );
         self.assert_hole_invariants();
@@ -783,7 +770,7 @@ impl ColocatedNode {
                 probe
                     .blocked()
                     .first()
-                    .is_none_or(|s| *s >= self.acceptor.first_slot()),
+                    .is_none_or(|s| *s >= self.settled_floor()),
                 "a repair probe blocks no slot below the compaction floor"
             );
         }

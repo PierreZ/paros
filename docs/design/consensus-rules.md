@@ -185,7 +185,9 @@ Depth: module docs of `matchmaking.rs`, `node/matchmaking.rs`, `node/reconfigure
 - **The acceptor floor follows the floor point** (Compartmentalized Paxos §3.3): each learner
   reports a watermark that an fsync covers (`WriteOp::Report`), the leader takes the `f + 1`-th
   highest report (`AcceptorConfig::floor_point`) and carries it on its beats, and an acceptor drops
-  its votes below it. Phase 1 asks from the acceptor floor; the learners serve the slots below it.
+  its votes below it. Nothing else raises an acceptor floor: a compaction or a trim-point jump
+  moves the floor of one learner, and one learner is not `f + 1`. Phase 1 asks from the acceptor
+  floor; the learners serve the slots below it.
   A `Nack` carries the sender's acceptor floor, and the receiver raises its own to it: a candidate
   whose floor lags asks again from a higher point (`AskAgain` of [`specs/tla/replica-watermark/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/replica-watermark/)).
 - **The allocator frontier is durable by construction**: a leader records every round it opens

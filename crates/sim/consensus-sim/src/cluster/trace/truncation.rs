@@ -56,17 +56,8 @@ impl Tracer {
                 });
             }
         }
-        let own = |floor: Slot| {
-            batch.writes.iter().any(|op| match op {
-                WriteOp::Truncate { first, .. } => *first == floor,
-                WriteOp::TrimmedTo { point, .. } => *point == floor,
-                _ => false,
-            })
-        };
         for op in batch.writes {
-            if let WriteOp::AcceptorFloor(floor) = op
-                && !own(*floor)
-            {
+            if let WriteOp::AcceptorFloor(floor) = op {
                 let event = match taught.iter().find(|(_, f)| f == floor) {
                     Some((from, _)) => ClusterEvent::FloorTaught {
                         node: batch.id,
