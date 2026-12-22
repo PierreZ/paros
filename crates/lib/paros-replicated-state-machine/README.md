@@ -45,14 +45,16 @@ memory of the tests, and a client of parosd later all fit.
 - The program decides when to write a checkpoint; there is no trigger in
   the library.
 - With many writers, a checkpoint can starve: a record that lands between
-  the read of the member and its run drops the run (`Error::NotTaken`).
+  the read of the member and its run drops the run (`Error::NotTaken`), and
+  so does a run that begins inside it or that covers up to the same
+  position. A command inside a run does not.
   It is an open point.
 - Only the state machine truncates its journal. A journal that another
   client truncated to a position that no run covers stops a new member
   (`Error::Fold`).
 - The fold puts no bound on the bytes of an open run: a writer that never
-  ends its run grows the memory of each member until another record drops
-  it.
+  ends its run grows the memory of each member until the next run begins:
+  by its chunks, and by the commands that land after it.
 - The format of the records is version 0.
 
 ## Reading order

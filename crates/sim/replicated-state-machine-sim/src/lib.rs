@@ -4,7 +4,7 @@
 //! Two to four members of `paros-replicated-state-machine` run on the whole
 //! journal of journal-sim (Paxos nodes, matchmakers, controllers, batchers,
 //! the simulated disk and network), under the fault levels of journal-sim.
-//! The journal has one writer. Each member runs in a process of its own and
+//! The journal has one writer, or many. Each member runs in a process of its own and
 //! keeps nothing on a disk: a crash loses it, and the next boot starts a new
 //! member from the journal.
 //!
@@ -33,33 +33,56 @@ pub mod workload;
 
 use journal_sim::campaign::Report;
 use journal_sim::level::Level;
+use journal_sim::operation::Writers;
 
-/// What the members must do on some seed of a campaign, at every level.
-const MOVES: [&str; 13] = [
+/// What the members must do on some seed of a campaign, at every level and
+/// in both writer modes.
+const MOVES: [&str; 8] = [
     "applied",
     "refused by the ledger",
-    "led",
-    "deposed",
     "checkpoint",
     "truncate",
     "new member from a checkpoint",
     "foreign records",
-    "proposal with no writer",
     "record too large",
-    "checkpoint cut by another writer",
-    "settled as refused",
     "outcome jumped",
 ];
 
+/// The same, on a journal with one writer.
+const ONE_MOVES: [&str; 5] = [
+    "led",
+    "deposed",
+    "proposal with no writer",
+    "checkpoint cut by another writer",
+    "settled as refused",
+];
+
+/// The same, on a journal with many writers.
+const MANY_MOVES: [&str; 4] = [
+    "command inside a checkpoint",
+    "checkpoint dropped",
+    "checkpoint taken after a dropped one",
+    "lead with many writers",
+];
+
 /// What the members must do on some seed, at every level that takes
-/// processes down.
-const FAULTY_MOVES: [&str; 6] = [
-    "write with no answer",
+/// processes down, in both writer modes.
+const FAULTY_MOVES: [&str; 1] = ["write with no answer"];
+
+/// The same, on a journal with one writer.
+const ONE_FAULTY_MOVES: [&str; 5] = [
     "settled",
     "settled a checkpoint write",
     "settled with no outcome",
     "proposal while a write waits",
     "checkpoint write with no answer",
+];
+
+/// The same, on a journal with many writers.
+const MANY_FAULTY_MOVES: [&str; 3] = [
+    "sent again, applied now",
+    "sent again, applied before",
+    "checkpoint with no answer",
 ];
 
 /// How a member restarts on some seed, at every level that takes processes
@@ -74,18 +97,20 @@ fn restart(level: Level) -> &'static str {
     }
 }
 
-/// The moves that no seed of the campaign `report` did: a judge that reads
-/// no such move proves nothing about it.
+/// The moves that no seed of the campaign `report` did, on a journal in the
+/// writer mode `writers`: a judge that reads no such move proves nothing
+/// about it.
 #[must_use]
-pub fn unreached(report: &Report) -> Vec<&'static str> {
-    let faulty = FAULTY_MOVES
-        .into_iter()
-        .filter(|_| report.level >= Level::Reboot);
-    let restart = (report.level >= Level::Reboot).then(|| restart(report.level));
-    MOVES
-        .into_iter()
-        .chain(faulty)
-        .chain(restart)
-        .filter(|kind| report.answered(kind) == 0)
-        .collect()
+pub fn unreached(report: &Report, writers: Writers) -> Vec<&'static str> {
+    let (moves, faulty): (&[_], &[_]) = match writers {
+        Writers::One => (&ONE_MOVES, &ONE_FAULTY_MOVES),
+        Writers::Many => (&MANY_MOVES, &MANY_FAULTY_MOVES),
+    };
+    let mut must = [&MOVES, moves].concat();
+    if report.level >= Level::Reboot {
+        must.extend(FAULTY_MOVES.iter().chain(faulty));
+        must.push(restart(report.level));
+    }
+    must.retain(|kind| report.answered(kind) == 0);
+    must
 }

@@ -10,6 +10,7 @@ use std::task::{Context, Poll, Waker};
 
 use paros_consensus::Value;
 use paros_consensus::journal::{JournalView, LeaderUuid, Seq};
+use paros_replicated_state_machine::fold::FoldError;
 use paros_replicated_state_machine::journal::mem::{Limits, MemJournal};
 use paros_replicated_state_machine::journal::{CallError, Journal, Page, WriterMode, Written};
 use paros_replicated_state_machine::record::Record;
@@ -121,11 +122,25 @@ impl Journal for Lossy<'_> {
     }
 }
 
-/// A journal where something happens just after the next write lands, before
-/// its writer reads the answer.
+/// What happens once, just after a call.
+type Hook<'a> = RefCell<Option<Box<dyn FnOnce() + 'a>>>;
+
+/// A journal where something happens just after the next write, or the next
+/// read, before its caller reads the answer.
 struct Then<'a> {
     inner: &'a MemJournal,
-    then: RefCell<Option<Box<dyn FnOnce() + 'a>>>,
+    after_write: Hook<'a>,
+    after_read: Hook<'a>,
+}
+
+impl<'a> Then<'a> {
+    fn new(inner: &'a MemJournal) -> Self {
+        Self {
+            inner,
+            after_write: RefCell::new(None),
+            after_read: RefCell::new(None),
+        }
+    }
 }
 
 impl Journal for Then<'_> {
@@ -136,14 +151,18 @@ impl Journal for Then<'_> {
         records: Vec<Value>,
     ) -> Result<Written, CallError> {
         let written = self.inner.write(leader, seq, records).await;
-        if let Some(then) = self.then.take() {
+        if let Some(then) = self.after_write.take() {
             then();
         }
         written
     }
 
     async fn read(&self, from: Seq, max: usize) -> Result<Page, CallError> {
-        self.inner.read(from, max).await
+        let page = self.inner.read(from, max).await;
+        if let Some(then) = self.after_read.take() {
+            then();
+        }
+        page
     }
 
     async fn set_leader(
@@ -299,13 +318,11 @@ fn a_deposed_writer_below_the_new_floor_learns_that_it_was_deposed() {
 #[test]
 fn a_checkpoint_of_a_writer_whose_fold_was_passed_says_that_it_was_deposed() {
     let journal = MemJournal::new(WriterMode::Single);
-    let then = Then {
-        inner: &journal,
-        then: RefCell::new(None),
-    };
+    let then = Then::new(&journal);
     let mut first = member(&then, WriterMode::Single);
     now(first.lead(A)).unwrap();
-    then.then.replace(Some(Box::new(|| take_over(&journal))));
+    then.after_write
+        .replace(Some(Box::new(|| take_over(&journal))));
     // The command landed, and the floor passed it before the member read it:
     // its fold holds no state now.
     assert_eq!(now(first.propose(&1)), Err(Error::Jumped { seq: Seq(0) }));
@@ -319,13 +336,11 @@ fn a_checkpoint_of_a_writer_whose_fold_was_passed_says_that_it_was_deposed() {
 #[test]
 fn a_truncate_of_a_writer_whose_fold_was_passed_says_that_it_was_deposed() {
     let journal = MemJournal::new(WriterMode::Single);
-    let then = Then {
-        inner: &journal,
-        then: RefCell::new(None),
-    };
+    let then = Then::new(&journal);
     let mut first = member(&then, WriterMode::Single);
     now(first.lead(A)).unwrap();
-    then.then.replace(Some(Box::new(|| take_over(&journal))));
+    then.after_write
+        .replace(Some(Box::new(|| take_over(&journal))));
     assert_eq!(now(first.propose(&1)), Err(Error::Jumped { seq: Seq(0) }));
     assert!(matches!(now(first.truncate()), Err(Error::Deposed(view)) if view.leader == Some(B)));
     assert_eq!(first.writer(), None);
@@ -334,14 +349,12 @@ fn a_truncate_of_a_writer_whose_fold_was_passed_says_that_it_was_deposed() {
 #[test]
 fn a_checkpoint_that_the_floor_passed_says_that_its_writer_was_deposed() {
     let journal = MemJournal::new(WriterMode::Single);
-    let then = Then {
-        inner: &journal,
-        then: RefCell::new(None),
-    };
+    let then = Then::new(&journal);
     let mut first = member(&then, WriterMode::Single);
     now(first.lead(A)).unwrap();
     now(first.propose(&1)).unwrap();
-    then.then.replace(Some(Box::new(|| take_over(&journal))));
+    then.after_write
+        .replace(Some(Box::new(|| take_over(&journal))));
     // The run landed whole, and the floor passed it before the member read
     // it.
     assert!(matches!(now(first.checkpoint()), Err(Error::Deposed(view)) if view.leader == Some(B)));
@@ -491,6 +504,28 @@ fn a_journal_truncated_to_no_checkpoint_stops_a_new_member() {
 }
 
 #[test]
+fn a_journal_truncated_to_a_run_with_no_end_stops_a_new_member() {
+    let journal = MemJournal::new(WriterMode::Multi);
+    let mut writer = member(&journal, WriterMode::Multi);
+    now(writer.propose(&1)).unwrap();
+    // A run with no end, then commands. A client other than the state
+    // machine truncates to the run.
+    let begin = Record::Begin {
+        covers_up_to: Seq(1),
+    };
+    now(journal.write(LeaderUuid::UNSET, Seq(1), vec![begin.encode()])).unwrap();
+    now(writer.propose(&2)).unwrap();
+    now(journal.truncate(LeaderUuid::UNSET, Seq(1), Seq(3))).unwrap();
+    // Commands that land after the truncate do not hide the damage.
+    now(writer.propose(&3)).unwrap();
+    let mut late = member(&journal, WriterMode::Multi);
+    let damaged = Err(Error::Fold(FoldError::NoCheckpointAtFloor { at: Seq(3) }));
+    assert_eq!(now(late.sync()), damaged);
+    assert_eq!(now(late.sync()), damaged);
+    assert_eq!(late.state(), None);
+}
+
+#[test]
 fn many_writers_see_one_order() {
     let journal = MemJournal::new(WriterMode::Multi);
     let mut one = member(&journal, WriterMode::Multi);
@@ -503,6 +538,30 @@ fn many_writers_see_one_order() {
     assert_eq!((a.outcome, b.outcome, c.outcome), (1, 3, 6));
     now(two.sync()).unwrap();
     assert_eq!((one.state(), one.position()), (two.state(), two.position()));
+}
+
+#[test]
+fn a_checkpoint_goes_on_when_another_member_truncates_while_it_reads() {
+    let journal = MemJournal::new(WriterMode::Multi);
+    let mut two = member(&journal, WriterMode::Multi);
+    let then = Then::new(&journal);
+    for n in [1, 2, 3] {
+        now(two.propose(&n)).unwrap();
+    }
+    let tunables = Tunables {
+        read_max: 1,
+        ..Tunables::DEFAULT
+    };
+    let mut one = Member::new(&then, WriterMode::Multi, Sum::default(), tunables);
+    // The first read of member one names the end 3; the floor then goes to
+    // the checkpoint at 3, and no record below it is left.
+    then.after_read.replace(Some(Box::new(|| {
+        now(two.checkpoint()).unwrap();
+        now(two.truncate()).unwrap();
+    })));
+    let taken = now(one.checkpoint()).unwrap();
+    assert!(taken > Seq(3));
+    assert_eq!(one.state(), Some(&Sum(6)));
 }
 
 /// A journal with many writers where another writer appends one command
