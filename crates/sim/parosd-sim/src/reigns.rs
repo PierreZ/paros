@@ -410,3 +410,49 @@ pub fn other_request(record: &[u8]) -> Option<Vec<u8>> {
     let record = Record::Command(Cell::encode(&command)).encode();
     Some(record.as_bytes().to_vec())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn view(leader: u128, next: u64) -> JournalView {
+        JournalView {
+            leader: Some(LeaderUuid(leader)),
+            next_seq: Seq(next),
+            first_seq: Seq(0),
+        }
+    }
+
+    fn taking(life: Life, new: u128, old: Option<u128>) -> Taking {
+        Taking {
+            life,
+            new: LeaderUuid(new),
+            old: old.map(LeaderUuid),
+        }
+    }
+
+    /// The answer to the call of the second writer is lost: a later read
+    /// shows that it took the journal.
+    #[test]
+    fn a_write_after_a_takeover_with_a_lost_answer_is_red() {
+        let reigns = Reigns::default();
+        reigns.sends(taking(1, 1, None));
+        assert_eq!(reigns.sees(&view(1, 0)), Ok(()));
+        assert_eq!(reigns.wrote(LeaderUuid(1), Seq(0)), Ok(()));
+        reigns.sends(taking(2, 2, Some(1)));
+        assert_eq!(reigns.wrote(LeaderUuid(1), Seq(1)), Ok(()));
+        assert_eq!(reigns.sees(&view(2, 2)), Ok(()));
+        assert_eq!(reigns.wins(), 2);
+        assert_eq!(reigns.wrote(LeaderUuid(2), Seq(2)), Ok(()));
+        assert!(reigns.wrote(LeaderUuid(1), Seq(3)).is_err());
+    }
+
+    #[test]
+    fn two_writers_that_replace_the_same_one_are_red() {
+        let reigns = Reigns::default();
+        reigns.sends(taking(1, 1, None));
+        reigns.sends(taking(2, 2, None));
+        assert_eq!(reigns.sees(&view(1, 0)), Ok(()));
+        assert!(reigns.sees(&view(2, 0)).is_err());
+    }
+}
