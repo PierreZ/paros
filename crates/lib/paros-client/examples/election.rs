@@ -171,8 +171,21 @@ impl Process for Machine {
         let clock = MoonpoolClock(ctx.time().clone());
         let random = MoonpoolRandom(ctx.random().clone());
         let tasks = future::join(
-            run_node(&config, node, node_disk, node_network, clock, random),
-            run_matchmaker(&config, matchmaker, matchmaker_disk, matchmaker_network),
+            run_node(
+                &config,
+                node,
+                node_disk,
+                node_network,
+                clock.clone(),
+                random,
+            ),
+            run_matchmaker(
+                &config,
+                matchmaker,
+                matchmaker_disk,
+                matchmaker_network,
+                clock,
+            ),
         );
 
         let (handle, receiver) = open(ctx, &journals, socket(n))?;
