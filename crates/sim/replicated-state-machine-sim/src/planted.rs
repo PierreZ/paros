@@ -2,6 +2,7 @@
 //! breaks one rule. A judge must turn red on each one. With no break, the
 //! wrapper passes every call on.
 
+use std::collections::BTreeSet;
 use std::sync::{Mutex, PoisonError};
 
 use moonpool_sim::{RandomProvider, SimContext, SimRandomProvider};
@@ -10,7 +11,7 @@ use paros_consensus::journal::{JournalView, LeaderUuid, Seq};
 use paros_replicated_state_machine::journal::{CallError, Journal, Page, Written};
 use paros_replicated_state_machine::record::Record;
 
-use crate::event::{Event, MemberId, Registry};
+use crate::event::{MemberId, Registry};
 use crate::foreign::NO_STATE;
 
 /// A planted break.
@@ -55,6 +56,8 @@ pub struct Planted<J> {
     /// The writes that [`Break::BlindResend`] took and answered unknown.
     lost: Mutex<Vec<(Seq, Vec<Value>)>>,
     reading: Mutex<Reading>,
+    /// The positions that the read runs with a command inside them cover.
+    mixed: Mutex<BTreeSet<Seq>>,
 }
 
 impl<J: Journal> Planted<J> {
@@ -68,12 +71,22 @@ impl<J: Journal> Planted<J> {
             registry: Registry::of(ctx.state()),
             lost: Mutex::new(Vec::new()),
             reading: Mutex::new(Reading::default()),
+            mixed: Mutex::new(BTreeSet::new()),
         }
     }
 
     /// The journal that the wrapper calls.
     pub fn inner(&self) -> &J {
         &self.inner
+    }
+
+    /// Did a command land inside the run that covers up to `covers_up_to`?
+    /// The answer for a run that the member read to its end.
+    pub fn is_mixed(&self, covers_up_to: Seq) -> bool {
+        self.mixed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains(&covers_up_to)
     }
 
     /// Is `planted` on, for member 0?
@@ -99,12 +112,13 @@ struct Reading {
 
 impl Reading {
     /// Reads `page`: the indexes of its commands inside a run of a member,
-    /// and whether a run with a command inside it ended.
-    fn page(&mut self, page: &Page) -> (Vec<usize>, bool) {
+    /// and the position that a run with a command inside it covers, for each
+    /// such run that ended.
+    fn page(&mut self, page: &Page) -> (Vec<usize>, Vec<Seq>) {
         if page.from.0 > self.next {
             self.open = None;
         }
-        let (mut inside, mut ended) = (Vec::new(), false);
+        let (mut inside, mut ended) = (Vec::new(), Vec::new());
         for (index, (at, record)) in (page.from.0..).zip(&page.records).enumerate() {
             if at < self.next {
                 continue;
@@ -124,7 +138,9 @@ impl Reading {
                     if let Some((covers, command)) = *open
                         && covers == covers_up_to
                     {
-                        ended |= command;
+                        if command {
+                            ended.push(covers);
+                        }
                         *open = None;
                     }
                 }
@@ -185,10 +201,10 @@ impl<J: Journal> Journal for Planted<J> {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .page(&page);
-        if ended {
-            self.registry
-                .record(Event::Count("command inside a checkpoint"));
-        }
+        self.mixed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .extend(ended);
         if self.on_first(Break::LostInRun) {
             for index in inside {
                 page.records[index] = Value::from(vec![0]);

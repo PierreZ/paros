@@ -277,6 +277,8 @@ pub struct Program<'a> {
     step: Step,
     /// The last position at which it recorded the digest of its state.
     recorded: Option<u64>,
+    /// The last checkpoint that its fold took, as it recorded it.
+    taken: Option<Seq>,
     /// It recorded its state at the tail.
     ended: bool,
 }
@@ -312,6 +314,7 @@ impl<'a> Program<'a> {
             many: many::Many::default(),
             step: Step::Propose,
             recorded: None,
+            taken: None,
             ended: false,
         }
     }
@@ -720,8 +723,16 @@ impl<'a> Program<'a> {
         false
     }
 
-    /// Records the digest of the state, once at each position.
+    /// Records the digest of the state, once at each position, and each
+    /// checkpoint with a command inside it that the fold took.
     fn record_state(&mut self) {
+        let taken = self.member.checkpoint_taken();
+        if taken != self.taken {
+            self.taken = taken;
+            if taken.is_some_and(|covers| self.journal.is_mixed(covers)) {
+                self.count("command inside a checkpoint");
+            }
+        }
         let position = self.position();
         if self.recorded == Some(position) {
             return;

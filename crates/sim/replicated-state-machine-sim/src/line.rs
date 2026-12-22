@@ -28,8 +28,9 @@ const HALT: u8 = 13;
 /// member writes few of them.
 const LOSE_CHECKPOINT: f64 = 0.3;
 
-/// The same for each write of a run before its last one: most of the runs
-/// that go in several writes end.
+/// The same on a journal with many writers, for each write of a run before
+/// its last one. A run goes in many writes there, and nothing sends a lost
+/// one again: with the odds above few runs would end.
 const LOSE_PART: f64 = 0.1;
 
 /// The longest stop of a member after a write. It ends before that when
@@ -38,7 +39,7 @@ const LOSE_PART: f64 = 0.1;
 const STOP: Duration = Duration::from_secs(8);
 
 /// The odds that a member waits between two writes of one checkpoint run,
-/// and the longest wait, in milliseconds: on a journal with many writers,
+/// and the longest wait, in milliseconds. On a journal with many writers,
 /// the records of the other members land inside the run then.
 const SPLIT: f64 = 0.8;
 const SPLIT_MS: u64 = 400;
@@ -58,6 +59,9 @@ pub struct Line<J> {
     /// The odds that the member stops before it reads the answer of a
     /// write.
     stop: f64,
+    /// The odds that the answer of a write of a run before its last one is
+    /// lost.
+    lose_part: f64,
     /// The most records of one write of a checkpoint run: a larger one is
     /// too large. `None` for the limit of the journal alone.
     part: Option<usize>,
@@ -80,6 +84,10 @@ impl<J: Journal> Line<J> {
         let (lose, stop) = (odds(LOSE, 0.6), odds(HALT, 0.6));
         let part = (writers == Writers::Many && random.random_bool(0.5))
             .then(|| random.random_range(1..4usize));
+        let lose_part = match writers {
+            Writers::One => LOSE_CHECKPOINT,
+            Writers::Many => LOSE_PART,
+        };
         Self {
             inner,
             me,
@@ -88,6 +96,7 @@ impl<J: Journal> Line<J> {
             registry: Registry::of(ctx.state()),
             lose,
             stop,
+            lose_part,
             part,
         }
     }
@@ -134,7 +143,7 @@ impl<J: Journal> Journal for Line<J> {
         let lose = if is_command {
             self.lose
         } else if run_goes_on {
-            LOSE_PART
+            self.lose_part
         } else {
             LOSE_CHECKPOINT
         };

@@ -87,9 +87,13 @@ appends and then plays the log until that entry and returns the result" ([LSP §
 
 ## 7. Liveness
 
-- A `sync` reads to the end of the journal at its first read, so it ends under steady writes.
+- A `sync` reads to the end of the journal at its first read, so it ends under steady writes. When
+  it meets a floor, it reads to the end that the refused read named: the run at the floor was whole
+  before the truncate, so it ends below that. If it does not, another client truncated the journal,
+  and the fold refuses it (`FoldError::NoCheckpointAtFloor`).
 - With many writers, a checkpoint can starve: a record that lands between the read and the run
-  drops the run, and one inside the run does not. This is an open point of the coordination store (§12, L14).
+  drops the run, and so does a run that covers up to the same position. A command inside the run
+  does not. This is an open point of the coordination store (§12, L14).
 
 ## 8. Costs
 
@@ -127,7 +131,7 @@ appends and then plays the log until that entry and returns the result" ([LSP §
 - With many writers, a write sent again can land two times: the member never sends it again, and a
   state machine whose program proposes again carries its own id (`Ledger::by_id` of the simulation).
 - A read from a new member can meet a truncate of another member: the fold then holds no state at
-  the end of the read, and `Member::sync` reads on from the new floor.
+  the end of the read, and `Member::sync` reads on until it took the run at the new floor.
 
 ## 11. Relatives
 

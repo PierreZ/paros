@@ -17,8 +17,8 @@
 # A seed takes about 0.6 to 2 seconds on one core (reboot is the slowest:
 # 100 seeds in 199 s), so 1200 seeds on four cores take at most about 10
 # minutes of runs. The members of `replicated-state-machine-sim` take 3 to 5
-# seconds a seed: 200 seeds (100 with one writer, 100 with many) take about 4 minutes more. Both fit with the
-# build inside the 30 minutes of a job.
+# seconds a seed: 200 seeds (100 with one writer, 100 with many) take about
+# 4 minutes more. Both fit with the build inside the 30 minutes of a job.
 name: journal-sim nightly
 
 on:
