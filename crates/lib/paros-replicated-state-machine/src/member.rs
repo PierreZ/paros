@@ -109,8 +109,8 @@ pub enum Error {
     /// The fold took no checkpoint run yet: there is nothing to truncate to.
     NoCheckpoint,
     /// The run that [`Member::checkpoint`] wrote was not taken by the fold:
-    /// in the mode with many writers, another record landed before it or
-    /// inside it.
+    /// in the mode with many writers, another record landed before it, or
+    /// another run began inside it.
     NotTaken,
     /// [`Member::lead`] on a journal with many writers.
     ManyWriters,

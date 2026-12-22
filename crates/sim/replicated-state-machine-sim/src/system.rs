@@ -34,7 +34,7 @@ impl Members {
     #[must_use]
     pub fn new(planted: Option<Break>) -> Self {
         Self {
-            journal: ParosJournal::one_writer(RECORD_FLOOR),
+            journal: ParosJournal::of_program(journal_sim::operation::Writers::One, RECORD_FLOOR),
             level: Level::default(),
             planted,
         }
