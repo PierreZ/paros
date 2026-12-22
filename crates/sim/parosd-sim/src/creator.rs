@@ -86,12 +86,13 @@ enum Ask {
 pub(crate) struct Creator {
     ctx: SimContext,
     record: Record,
-    /// It asks each machine one time in a call.
-    calls: Calls<SimProviders>,
+    /// For each machine, the calls that ask it alone, one time. So the
+    /// program sees each try that got no answer.
+    calls: Vec<Calls<SimProviders>>,
 }
 
 impl Creator {
-    pub(crate) fn new(ctx: &SimContext, calls: Calls<SimProviders>) -> Self {
+    pub(crate) fn new(ctx: &SimContext, calls: Vec<Calls<SimProviders>>) -> Self {
         Self {
             ctx: ctx.clone(),
             record: Record::of(ctx),
@@ -239,11 +240,11 @@ impl Creator {
         end: Duration,
     ) -> SimulationResult<Option<CreateReply>> {
         let mut lost = false;
-        loop {
+        for calls in self.calls.iter().cycle() {
             let held = self.record.reigns().holds(request);
             let answer = match ask {
-                Ask::Tenant(ask) => self.calls.controller(|at| at.create_tenant(), ask).await,
-                Ask::Journal(ask) => self.calls.controller(|at| at.create(), ask).await,
+                Ask::Tenant(ask) => calls.controller(|at| at.create_tenant(), ask).await,
+                Ask::Journal(ask) => calls.controller(|at| at.create(), ask).await,
             };
             match answer {
                 Ok(reply) => {
@@ -257,5 +258,6 @@ impl Creator {
                 Err(error) => return Err(failed(format!("create: {error}"))),
             }
         }
+        unreachable!("the cell has machines")
     }
 }

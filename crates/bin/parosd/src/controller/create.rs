@@ -14,7 +14,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use futures::future;
-use moonpool_buggify::{buggify_fault_with_prob, hint};
+use moonpool_buggify::{buggify_named, hint};
 use moonpool_core::RandomProvider;
 use moonpool_rpc::{IncomingRequest, ReplyHandle, RpcMethod, RpcProviders};
 use paros_client::forming;
@@ -191,7 +191,7 @@ impl<P: RpcProviders, W: Watch, J: Journal> Reigning<'_, P, W, J> {
         let written = self.member.propose(&command).await;
         hint!(
             "parosd: the cell controller wrote a record and did not answer",
-            0.2
+            0.5
         )
         .await;
         match self.ended(&written).await? {
@@ -204,7 +204,7 @@ impl<P: RpcProviders, W: Watch, J: Journal> Reigning<'_, P, W, J> {
                     declared.sent = outcome.is_ok();
                 }
                 // The answer can be lost on its way.
-                if !buggify_fault_with_prob!(0.2) {
+                if !buggify_named!("parosd: the answer of the cell controller is lost", 0.2) {
                     asked.answer(&answer::created(outcome));
                 }
             }

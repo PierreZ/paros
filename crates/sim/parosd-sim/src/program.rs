@@ -69,6 +69,9 @@ const QUIET_FOR: Duration = Duration::from_secs(180);
 const DIES_BEFORE_ITS_ANSWER: &str =
     "parosd: the cell controller wrote a record and did not answer";
 
+/// The point of parosd where the answer of a creation is lost.
+const LOSES_ITS_ANSWER: &str = "parosd: the answer of the cell controller is lost";
+
 /// The time between two looks of the quiet tail.
 const POLL: Duration = Duration::from_millis(500);
 
@@ -107,9 +110,11 @@ impl Workload for Program {
     }
 
     async fn setup(&mut self, ctx: &SimContext) -> SimulationResult<()> {
-        // The controller dies between its write and its answer. By chance alone,
-        // most campaigns miss this moment.
-        moonpool_sim::set_activation(DIES_BEFORE_ITS_ANSWER, ctx.random().random_bool(0.6));
+        // The controller dies between its write and its answer, or its answer is
+        // lost. By chance alone, most campaigns miss these moments.
+        for moment in [DIES_BEFORE_ITS_ANSWER, LOSES_ITS_ANSWER] {
+            moonpool_sim::set_activation(moment, ctx.random().random_bool(0.7));
+        }
         if ctx.random().random_bool(0.5) {
             return Ok(());
         }
@@ -368,8 +373,10 @@ impl Runtime {
             ..Patience::DEFAULT
         };
         let providers = self.ctx.providers().clone();
-        let calls = Calls::new(providers, self.rpc.clone(), self.machines(), patience);
-        Creator::new(&self.ctx, calls)
+        let calls = self.machines().into_iter().map(|machine| {
+            Calls::new(providers.clone(), self.rpc.clone(), vec![machine], patience)
+        });
+        Creator::new(&self.ctx, calls.collect())
     }
 
     /// Creates journals, writes to them, and reads every journal, until

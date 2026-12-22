@@ -51,15 +51,23 @@ impl Pace {
         let random = ctx.random();
         let millis = |range| Duration::from_millis(random.random_range(range));
         let (poll, heartbeat) = (millis(100..400), millis(300..1_000));
-        // Above the floor of `Config::lease`. On half of the seeds the lease
-        // is short, so that a cell whose machines crash often has a controller
-        // between two crashes. On the other half it lives through two calls
-        // with no answer.
-        let call = Tunables::DEFAULT.call_timeout;
+        // The floor of `Config::lease`: the time between two renewals with a
+        // checkpoint in between, which is six calls (read, write, read,
+        // truncate, then read and write). A call that the journal answers
+        // takes less than the re-send period. On half of the seeds the lease is
+        // just above it, so that a cell whose machines crash often has a
+        // controller between two crashes. On the other half it also lives
+        // through two calls with no answer.
+        let Tunables {
+            call_timeout: call,
+            resend,
+            ..
+        } = Tunables::DEFAULT;
+        let floor = 6 * resend;
         let more = if random.random_bool(0.5) {
-            millis(700..2_500)
+            floor + millis(0..1_000)
         } else {
-            2 * call + millis(0..2_000)
+            floor.max(2 * call) + millis(0..2_000)
         };
         let lease = heartbeat + 2 * poll + more;
         Self {
