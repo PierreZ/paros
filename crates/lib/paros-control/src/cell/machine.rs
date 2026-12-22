@@ -110,7 +110,9 @@ impl Entry {
                     Role::Node(id) => (0, id.0),
                     Role::Matchmaker(id) => (1, id.0),
                     Role::Controller(id) => (2, id.0),
-                    Role::Batcher(_) | Role::Unbatcher(_) => panic!("a cell books no batcher"),
+                    Role::Batcher(_) | Role::Unbatcher(_) | Role::ProxyLeader(_) => {
+                        panic!("a cell books no stateless task")
+                    }
                 };
                 out.u8(2);
                 out.u8(kind);

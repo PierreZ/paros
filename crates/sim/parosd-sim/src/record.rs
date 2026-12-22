@@ -77,7 +77,9 @@ fn task_id(task: Task) -> TaskId {
     match task.role {
         Role::Matchmaker(id) => matchmaker_task(id),
         Role::Node(id) | Role::Controller(id) => node_task(id),
-        Role::Batcher(_) | Role::Unbatcher(_) => unreachable!("a cell books no batcher"),
+        Role::Batcher(_) | Role::Unbatcher(_) | Role::ProxyLeader(_) => {
+            unreachable!("a cell books no stateless task")
+        }
     }
 }
 
