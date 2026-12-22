@@ -152,7 +152,7 @@ struct Node<'a, S, N> {
     /// node waited longer than the first range.
     lasts: bool,
     /// Whether the node drained a batch since it last opened a page
-    /// ([`Node::open_next_page`]): the core may have one more.
+    /// ([`Node::drain_and_open_page`]): the core may have one more.
     drained: bool,
 }
 
@@ -283,68 +283,7 @@ where
     // each boot (`ColocatedNode::restore_stored`), and the book learns
     // where they are.
     node.learn_from_core();
-    let tick = config.tunables.tick;
-    let mut next_beat = clock.now() + tick;
-    loop {
-        if let Some((low, high)) = node.election_range() {
-            node.core
-                .set_election_timeout(random.between(low, high.max(low + 1)));
-        }
-        node.drain().await?;
-        node.open_next_page();
-        node.drain().await?;
-        node.declare();
-        let wait = next_beat.saturating_sub(clock.now());
-        // A due beat goes first: `first` polls the network before the clock,
-        // so steady traffic would otherwise starve the beats (heartbeats,
-        // resends, election timeouts, the expiry of calls).
-        if wait.is_zero() {
-            node.beat();
-            node.announce().await;
-            node.scrub().await?;
-            next_beat = next_beat_after(next_beat, tick, clock.now());
-            if node.retires_on_its_own().await {
-                return Ok(());
-            }
-            // The packets that wait go before the next beat, also when each
-            // persist takes longer than a beat: the election clock must not
-            // run while the beats of a live leader stay unread.
-            if node.take_waiting().await? == Flow::Retired {
-                return Ok(());
-            }
-            continue;
-        }
-        // A long recovery runs over many pages: between two of them the node
-        // takes the packets that already wait, and it sleeps only once no
-        // page is left.
-        let more = node.drained;
-        let woken = if more {
-            first(node.network.receive(), std::future::ready(())).await
-        } else {
-            first(node.network.receive(), clock.sleep(wait)).await
-        };
-        match woken {
-            First::Left(packet) => {
-                let packet = packet.map_err(TaskError::Network)?;
-                if node.take(packet).await? == Flow::Retired {
-                    return Ok(());
-                }
-                if node.take_waiting().await? == Flow::Retired {
-                    return Ok(());
-                }
-            }
-            First::Right(()) if more => {}
-            First::Right(()) => {
-                node.beat();
-                node.announce().await;
-                node.scrub().await?;
-                next_beat = next_beat_after(next_beat, tick, clock.now());
-                if node.retires_on_its_own().await {
-                    return Ok(());
-                }
-            }
-        }
-    }
+    node.run(clock, random).await
 }
 
 /// Runs the answer of node `id` of the journal of `config` whose store is
@@ -783,6 +722,17 @@ where
         self.retiring
             .iter()
             .any(|floor| self.core.may_retire(*floor))
+    }
+
+    /// What each beat does, and whether the node retired at it.
+    async fn beat_and_scrub(&mut self) -> Result<Flow, TaskError> {
+        self.beat();
+        self.announce().await;
+        self.scrub().await?;
+        if self.retires_on_its_own().await {
+            return Ok(Flow::Retired);
+        }
+        Ok(Flow::Go)
     }
 
     /// After a beat: a node that a retirement asked to check retires once
@@ -1284,23 +1234,85 @@ where
         }
     }
 
-    /// Opens the next page of a recovery or of an apply walk, if one runs,
-    /// once [`Self::drain`] handled the page before it.
+    /// The main loop of [`run_node`]: drain the core, then a beat when one is
+    /// due, or the packets that wait, until the node retires or fails.
+    async fn run(&mut self, clock: impl Clock, random: impl Random) -> Result<(), TaskError> {
+        let tick = self.config.tunables.tick;
+        let mut next_beat = clock.now() + tick;
+        loop {
+            if let Some((low, high)) = self.election_range() {
+                self.core
+                    .set_election_timeout(random.between(low, high.max(low + 1)));
+            }
+            self.drain_and_open_page().await?;
+            self.declare();
+            let wait = next_beat.saturating_sub(clock.now());
+            // A due beat goes first: `first` polls the network before the clock,
+            // so steady traffic would otherwise starve the beats (heartbeats,
+            // resends, election timeouts, the expiry of calls).
+            if wait.is_zero() {
+                let flow = self.beat_and_scrub().await?;
+                next_beat = next_beat_after(next_beat, tick, clock.now());
+                if flow == Flow::Retired {
+                    return Ok(());
+                }
+                // The packets that wait go before the next beat, also when each
+                // persist takes longer than a beat: the election clock must not
+                // run while the beats of a live leader stay unread.
+                if self.take_waiting().await? == Flow::Retired {
+                    return Ok(());
+                }
+                continue;
+            }
+            // A long recovery runs over many pages: between two of them the node
+            // takes the packets that already wait, and it sleeps only once no
+            // page is left.
+            let more = self.drained;
+            let woken = if more {
+                first(self.network.receive(), std::future::ready(())).await
+            } else {
+                first(self.network.receive(), clock.sleep(wait)).await
+            };
+            match woken {
+                First::Left(packet) => {
+                    let packet = packet.map_err(TaskError::Network)?;
+                    if self.take(packet).await? == Flow::Retired {
+                        return Ok(());
+                    }
+                    if self.take_waiting().await? == Flow::Retired {
+                        return Ok(());
+                    }
+                }
+                First::Right(()) if more => {}
+                First::Right(()) => {
+                    let flow = self.beat_and_scrub().await?;
+                    next_beat = next_beat_after(next_beat, tick, clock.now());
+                    if flow == Flow::Retired {
+                        return Ok(());
+                    }
+                }
+            }
+        }
+    }
+
+    /// Drains the core, then opens the next page of a recovery or of an
+    /// apply walk, if one runs, and drains it.
     ///
-    /// It is a step of its own, not a part of the drain. A new leader
-    /// proposes the log that its Phase 1 found again, page by page, and each
-    /// page is a persist: a node that drains them all in one call sends no
-    /// beat and counts no vote until the last one. Its followers then see a
-    /// log that does not move, ask for a new round (`Recover`), and the
-    /// leader drops the round that was about to decide the log.
+    /// One page, not all of them: a new leader proposes the log that its
+    /// Phase 1 found again, page by page, and each page is a persist. A node
+    /// that drains them all in one call sends no beat and counts no vote
+    /// until the last one. Its followers then see a log that does not move,
+    /// ask for a new round (`Recover`), and the leader drops the round that
+    /// was about to decide the log.
     ///
-    /// The node opens a page once it drained what it took before, and drains
-    /// the page at once: a page never shares a batch with other work, and
-    /// what the node answers between two pages comes from a durable state.
-    fn open_next_page(&mut self) {
+    /// The page is drained at once, so what the node answers between two
+    /// pages comes from a durable state.
+    async fn drain_and_open_page(&mut self) -> Result<(), TaskError> {
+        self.drain().await?;
         if std::mem::take(&mut self.drained) {
             self.core.advance_recovery();
         }
+        self.drain().await
     }
 
     /// Drains the batches of the core until it has nothing more to do: for
