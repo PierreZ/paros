@@ -208,6 +208,22 @@ Steps 1 to 6 of #1564 (journal controller, version 1) built version 1. Each item
   a round above the stranded ballot (one election can open below it when the stranded campaign
   registered at no matchmaker, and rule 2 then orders again), its GC floor covers the stranded
   ballot, and rule 6 retires the node.
+  A registration can be stranded with no node at all (decided by Pierre on 2026-12-21, #1880
+  (registration above the leader)): a node registers its configuration at a ballot above the
+  leader's and then stops reporting (it loses its store, retires, or goes silent). Under
+  Matchmaker Paxos the registration is live, since a later campaign above it reads its
+  configuration, and only a GC floor above it collects it. A matchmaker reports the highest
+  ballot it keeps a registration of (`MatchmakerFeedback::registered`). When a fresh, active
+  member of the matchmaker set in force keeps one above the leader and no fresh node or proxy
+  above the leader may still campaign, rule 2 orders `StepDown` too, and names the registration
+  (`above`), but only while a campaign above it can win: the fresh nodes hold a Phase 1 quorum
+  of the leader's configuration and of the newest reconfiguration above the leader that each
+  fresh member of the set reports (`MatchmakerFeedback::reconfigured`). Else the leader stays,
+  and the journal goes on writing. The node campaigns above it at once (`ColocatedNode::campaign_above`), as a
+  frankenpaxos leader campaigns above the round of a `MatchmakerNack`. A later step of the
+  leader's own round is its own move and does not count. A campaign whose node feedback is late
+  is taken as stopped too, which costs at most one election. No Specular verdict yet (Pierre,
+  2026-12-21).
   A step-down changes no promise and no record, so it is safe at any time. The papers have no
   such node: Matchmaker Paxos and frankenpaxos run proposers apart from acceptors, and judge no
   configuration. FoundationDB has the same shape of answer: a recovery reads the generation

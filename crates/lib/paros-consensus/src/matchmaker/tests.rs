@@ -1152,6 +1152,7 @@ fn a_matchmaker_reports_its_identity_limits_and_newest_reconfiguration() {
     assert_eq!(mm.id(), MatchmakerId(1));
     assert_eq!(mm.limits(), limits);
     assert_eq!(mm.feedback().reconfigured, None);
+    assert_eq!(mm.feedback().registered, None);
     mm.step(MatchRequest::reconfigure(
         NodeId(1),
         ballot(1, 1),
@@ -1199,12 +1200,22 @@ fn the_reported_reconfiguration_follows_the_registry() {
         Some((ballot(2, 1), config(&[0, 1, 3]))),
         "the newest reconfiguration, not the newest belief"
     );
+    assert_eq!(
+        mm.feedback().registered,
+        Some(ballot(3, 2)),
+        "the newest registration of any kind"
+    );
     assert_eq!(mm.advance_gc_watermark(G0, ballot(3, 2)), GcOutcome::Raised);
     drain(&mut mm);
     assert_eq!(
         mm.feedback().reconfigured,
         None,
         "the floor collected every reconfiguration"
+    );
+    assert_eq!(
+        mm.feedback().registered,
+        Some(ballot(3, 2)),
+        "the floor keeps the registration at the watermark"
     );
 }
 

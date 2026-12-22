@@ -479,6 +479,7 @@ mod tests {
             lost: false,
             retired: Vec::new(),
             reconfigured: None,
+            registered: None,
         }
     }
 

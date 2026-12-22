@@ -115,6 +115,10 @@ pub struct MatchmakerFeedback {
     /// above every one. One answer can be stale, so a reader takes the
     /// maximum over the answers it holds.
     pub reconfigured: Option<(Ballot, AcceptorConfig)>,
+    /// The highest ballot of any registration this matchmaker keeps for
+    /// the journal: a campaign's or a reconfiguration's; `None` before the
+    /// first one. A GC floor keeps the registration at the floor.
+    pub registered: Option<Ballot>,
     /// The nodes this matchmaker holds retired: it refuses every
     /// registration that names one. A node that one matchmaker holds
     /// retired is no spare, whatever the node itself remembers.

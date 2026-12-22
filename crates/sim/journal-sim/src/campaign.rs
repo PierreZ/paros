@@ -13,7 +13,9 @@
 //! The runner draws the seeds. No campaign names a seed, and no test
 //! depends on one (Pierre, 2026-12-03: no pinned seed). A red seed is a
 //! finding: the report names it, so that a person can replay it with
-//! [`Campaign::replay`], and a campaign never runs it again.
+//! [`Campaign::replay`], and a campaign never runs it again. The CI of a
+//! pull request runs the pull request merged with `main`: a red seed of it
+//! replays on that merge.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;

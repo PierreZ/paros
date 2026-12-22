@@ -80,7 +80,12 @@ above the leader's), no Phase-1 quorum of fresh members. Two holds become orders
 nothing else ends them (#1711 (a retire stuck after a matchmaker handover)). Rule 2 orders the
 leader to step down (`StepDown`) when each fresh node and proxy above it is **stranded**: it does
 not lead, and both the leader's configuration and its own belief leave it outside, so it never
-campaigns again, and only a later round can make a GC floor above its ballot effective. A
+campaigns again, and only a later round can make a GC floor above its ballot effective. It
+orders the same when a member of the matchmaker set in force keeps a registration above the
+leader and no node above the leader reports (#1880 (registration above the leader)): the order
+names the registration, and the node campaigns above it at once, as a frankenpaxos leader
+campaigns above the round of a `MatchmakerNack`. A registration alone gives the order only while
+the fresh nodes hold a Phase 1 quorum of the configurations that such a campaign must cover. A
 step-down changes no promise and no record. The controller is also the one owner of the
 matchmaker set, as the `Reconfigurer` role of frankenpaxos (#1766 (matchmaker failure: one
 owner)): it runs each handover itself (`RunHandover`) and tells the set in force to a party

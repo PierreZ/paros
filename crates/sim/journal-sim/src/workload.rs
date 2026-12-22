@@ -945,7 +945,10 @@ impl Client<'_> {
     }
 
     /// The last reads of the quiet tail: the whole journal from its
-    /// `first_seq`, each read sent again until it is answered.
+    /// `first_seq`, each read sent again until it is answered. Each read
+    /// asks for a full page under the write limits of the run, the most
+    /// that a node returns: a client that reads a journal back reads it in
+    /// the largest pages it can.
     async fn read_all(&mut self, end: u64) -> SimulationResult<()> {
         let mut from = Seq(0);
         let mut call = self.new_call();
@@ -956,7 +959,10 @@ impl Client<'_> {
                     from.0
                 )));
             }
-            let op = Operation::Read { from, max: 64 };
+            let op = Operation::Read {
+                from,
+                max: u32::try_from(self.limits.page()).unwrap_or(u32::MAX),
+            };
             match self.send(call, &op, false).await {
                 Answer::Records { blocks, view, .. } => {
                     from = Seq(from.0 + blocks.len() as u64);
