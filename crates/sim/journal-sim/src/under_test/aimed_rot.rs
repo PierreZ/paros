@@ -49,11 +49,12 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use moonpool_sim::{FaultContext, FaultInjector, RandomProvider, SimulationResult};
+use paros_consensus::journal::JournalId;
 use paros_journal_moonpool::storage::NodeRecord;
 
 use super::disks::node_dir;
-use super::{JOURNAL, NODE, SPARE};
-use crate::event::{Ballot, Event, Registry};
+use super::{NODE, SPARE};
+use crate::event::{Ballot, Event, JournalRef, Registry};
 use crate::topology::{Task, TaskId, Topology};
 
 /// How many of the newest records of a kind a strike picks from.
@@ -71,7 +72,10 @@ const RECENT: usize = 40;
 type Entry<'a> = (u64, &'a String, &'a Range<u64>);
 
 /// The nemesis ([module docs](self)).
-pub struct AimedRot;
+pub struct AimedRot {
+    /// The journal whose records it aims at.
+    pub journal: JournalRef,
+}
 
 #[async_trait]
 impl FaultInjector for AimedRot {
@@ -80,6 +84,7 @@ impl FaultInjector for AimedRot {
     }
 
     async fn inject(&mut self, ctx: &FaultContext) -> SimulationResult<()> {
+        let journal = self.journal;
         // Swarm: half of the seeds have no aimed rot.
         if !ctx.random().random_bool(0.5) {
             return Ok(());
@@ -97,7 +102,7 @@ impl FaultInjector for AimedRot {
             match ctx.random().random_range(0..4u8) {
                 0 | 1 => {
                     for _ in 0..TRIES {
-                        if lagging_vote(ctx, &topology).await?
+                        if lagging_vote(ctx, journal, &topology).await?
                             || ctx.chaos_shutdown().is_cancelled()
                         {
                             break;
@@ -107,8 +112,8 @@ impl FaultInjector for AimedRot {
                 }
                 2 => {
                     for _ in 0..TRIES {
-                        let nodes = live_nodes(ctx, &topology)?;
-                        if learned(ctx, &topology, &nodes).await?
+                        let nodes = live_nodes(ctx, journal, &topology)?;
+                        if learned(ctx, journal, &topology, &nodes).await?
                             || ctx.chaos_shutdown().is_cancelled()
                         {
                             break;
@@ -116,7 +121,15 @@ impl FaultInjector for AimedRot {
                         ctx.sleep(Duration::from_millis(TRY_MS)).await?;
                     }
                 }
-                _ => helix(ctx, &topology, &live_nodes(ctx, &topology)?).await?,
+                _ => {
+                    helix(
+                        ctx,
+                        journal,
+                        &topology,
+                        &live_nodes(ctx, journal, &topology)?,
+                    )
+                    .await?;
+                }
             }
         }
         Ok(())
@@ -159,8 +172,12 @@ impl Node<'_> {
 }
 
 /// Each live node and spare node with a record on its disk.
-fn live_nodes<'a>(ctx: &FaultContext, topology: &'a Topology) -> SimulationResult<Vec<Node<'a>>> {
-    let shard = paros_journal::shard::nodes(JOURNAL);
+fn live_nodes<'a>(
+    ctx: &FaultContext,
+    journal: JournalRef,
+    topology: &'a Topology,
+) -> SimulationResult<Vec<Node<'a>>> {
+    let shard = paros_journal::shard::nodes(JournalId(journal.0));
     let mut nodes = Vec::new();
     for task in topology
         .tasks
@@ -171,7 +188,7 @@ fn live_nodes<'a>(ctx: &FaultContext, topology: &'a Topology) -> SimulationResul
         if ctx.is_dead(ip) {
             continue;
         }
-        let prefix = format!("{}/", node_dir(task.id));
+        let prefix = format!("{}/", node_dir(journal, task.id));
         let records: Vec<_> = ctx
             .record_copies(ip)?
             .into_iter()
@@ -195,8 +212,12 @@ fn live_nodes<'a>(ctx: &FaultContext, topology: &'a Topology) -> SimulationResul
 
 /// The case of a lagging vote ([module docs](self)): whether the moment
 /// let the strike start.
-async fn lagging_vote(ctx: &FaultContext, topology: &Topology) -> SimulationResult<bool> {
-    let Some((leader, members)) = last_leading(ctx) else {
+async fn lagging_vote(
+    ctx: &FaultContext,
+    journal: JournalRef,
+    topology: &Topology,
+) -> SimulationResult<bool> {
+    let Some((leader, members)) = last_leading(ctx, journal) else {
         return Ok(false);
     };
     let followers: Vec<TaskId> = members.into_iter().filter(|id| *id != leader).collect();
@@ -219,9 +240,16 @@ async fn lagging_vote(ctx: &FaultContext, topology: &Topology) -> SimulationResu
     }
     // The journal must write through the leader and the voter now; the
     // lagging node then misses the slots that they vote while it is down.
-    let started = Registry::of(ctx.state()).since(0).len();
+    let started = Registry::of(ctx.state(), journal).since(0).len();
     if ctx.is_dead(&topology.processes[voter.process])
-        || newest_shared_vote(ctx, started.saturating_sub(RECENT), voter.id, leader).is_none()
+        || newest_shared_vote(
+            ctx,
+            journal,
+            started.saturating_sub(RECENT),
+            voter.id,
+            leader,
+        )
+        .is_none()
     {
         return Ok(false);
     }
@@ -235,14 +263,14 @@ async fn lagging_vote(ctx: &FaultContext, topology: &Topology) -> SimulationResu
     let slot = loop {
         ctx.sleep(Duration::from_millis(100)).await?;
         waited += 100;
-        if let Some(slot) = newest_shared_vote(ctx, started, voter.id, leader) {
+        if let Some(slot) = newest_shared_vote(ctx, journal, started, voter.id, leader) {
             break slot;
         }
         if waited + 1_500 > down {
             return Ok(true);
         }
     };
-    let nodes = live_nodes(ctx, topology)?;
+    let nodes = live_nodes(ctx, journal, topology)?;
     let Some(node) = nodes.iter().find(|node| node.task.id == voter.id) else {
         return Ok(true);
     };
@@ -282,12 +310,17 @@ async fn lagging_vote(ctx: &FaultContext, topology: &Topology) -> SimulationResu
 /// events, at the ballot at which `leader` voted it.
 fn newest_shared_vote(
     ctx: &FaultContext,
+    journal: JournalRef,
     started: usize,
     voter: TaskId,
     leader: TaskId,
 ) -> Option<u64> {
     let mut by_slot: BTreeMap<u64, (Option<Ballot>, Option<Ballot>)> = BTreeMap::new();
-    for stamped in Registry::of(ctx.state()).since(0).iter().skip(started) {
+    for stamped in Registry::of(ctx.state(), journal)
+        .since(0)
+        .iter()
+        .skip(started)
+    {
         if let Event::Vote {
             acceptor,
             slot,
@@ -327,8 +360,8 @@ fn crash_gated(
 }
 
 /// The leader that the nodes reported last, and its configuration.
-fn last_leading(ctx: &FaultContext) -> Option<(TaskId, Vec<TaskId>)> {
-    Registry::of(ctx.state())
+fn last_leading(ctx: &FaultContext, journal: JournalRef) -> Option<(TaskId, Vec<TaskId>)> {
+    Registry::of(ctx.state(), journal)
         .since(0)
         .iter()
         .rev()
@@ -350,12 +383,13 @@ fn last_leading(ctx: &FaultContext) -> Option<(TaskId, Vec<TaskId>)> {
 /// let the strike start.
 async fn learned(
     ctx: &FaultContext,
+    journal: JournalRef,
     topology: &Topology,
     nodes: &[Node<'_>],
 ) -> SimulationResult<bool> {
     // The leader that the nodes reported last, when it runs: no node sends
     // it a learn, and it leads again unless another node wins first.
-    let leader = last_leader(ctx);
+    let leader = last_leader(ctx, journal);
     let Some(rotted) = nodes
         .iter()
         .find(|node| Some(node.task.id) == leader && !node.learned().is_empty())
@@ -378,17 +412,18 @@ async fn learned(
         .iter()
         .filter(|node| node.task.process != rotted.task.process)
         .collect();
-    stop_long(ctx, topology, &others, short).await?;
+    stop_long(ctx, journal, topology, &others, short).await?;
     Ok(true)
 }
 
 /// The case of a helix ([module docs](self)).
 async fn helix(
     ctx: &FaultContext,
+    journal: JournalRef,
     topology: &Topology,
     nodes: &[Node<'_>],
 ) -> SimulationResult<()> {
-    let leader = last_leader(ctx);
+    let leader = last_leader(ctx, journal);
     // The followers first, the leader last.
     let mut order: Vec<&Node<'_>> = nodes
         .iter()
@@ -463,6 +498,7 @@ fn crash_short(
 /// node is back.
 async fn stop_long(
     ctx: &FaultContext,
+    journal: JournalRef,
     topology: &Topology,
     others: &[&Node<'_>],
     short: u64,
@@ -470,7 +506,7 @@ async fn stop_long(
     if others.is_empty() {
         return Ok(());
     }
-    let leader = last_leader(ctx);
+    let leader = last_leader(ctx, journal);
     let stopped = others
         .iter()
         .find(|node| Some(node.task.id) == leader)
@@ -486,6 +522,6 @@ async fn stop_long(
 }
 
 /// The task of the node that reported last that it leads.
-fn last_leader(ctx: &FaultContext) -> Option<TaskId> {
-    last_leading(ctx).map(|(leader, _)| leader)
+fn last_leader(ctx: &FaultContext, journal: JournalRef) -> Option<TaskId> {
+    last_leading(ctx, journal).map(|(leader, _)| leader)
 }

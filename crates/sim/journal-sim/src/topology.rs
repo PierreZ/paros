@@ -23,6 +23,8 @@
 
 use moonpool_sim::{GroupFaults, RandomProvider, SimContext, StateHandle};
 
+use crate::event::JournalRef;
+
 /// The group of the runner's processes, as moonpool names it, for a
 /// system with one group ([`Group::all`]).
 pub const GROUP: &str = "journal";
@@ -88,6 +90,15 @@ const EDGE_SPREAD: f64 = 0.1;
 
 /// The first port of a task. Task `n` listens on `PORT + n` of its process.
 const PORT: u16 = 4500;
+
+/// The ports of two journals next to each other are this far apart
+/// ([`Topology::of_journal`]): more than the tasks of any seed.
+const JOURNAL_PORTS: u16 = 256;
+
+/// How many journals one run may have: the ports of all of them stay below
+/// the ports of the later nodes of a machine
+/// (`crate::under_test`, 1,024 above those of the first ones).
+pub const MOST_JOURNALS: u16 = 4;
 
 /// The key of the topology in the state of the iteration.
 const TOPOLOGY: &str = "journal-sim topology";
@@ -305,6 +316,33 @@ impl Topology {
             tasks,
             holders: shape.holders,
         }
+    }
+
+    /// The same tasks on the same processes, as `journal` runs them: each
+    /// task listens on a port of its journal. The tasks of two journals so
+    /// share their machines, their disks and their ids, and no socket.
+    ///
+    /// # Panics
+    ///
+    /// When the run has more than [`MOST_JOURNALS`] journals, or a seed
+    /// more tasks than a journal has ports.
+    #[must_use]
+    pub fn of_journal(mut self, journal: JournalRef) -> Self {
+        let index = journal
+            .0
+            .checked_sub(1)
+            .and_then(|index| u16::try_from(index).ok())
+            .filter(|index| *index < MOST_JOURNALS)
+            .expect("the journals of a run count up from one, to a few");
+        assert!(
+            self.tasks.len() <= usize::from(JOURNAL_PORTS),
+            "each task of a journal has a port of its own"
+        );
+        for task in &mut self.tasks {
+            let ip = &self.processes[task.process];
+            task.address = format!("{ip}:{}", PORT + index * JOURNAL_PORTS + task.id.0);
+        }
+        self
     }
 
     /// The index of the process at `ip`.
