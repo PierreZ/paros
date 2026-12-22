@@ -325,6 +325,45 @@ fn client_write(id: u64, seq: u64, records: &[&[u8]]) -> Command {
     })
 }
 
+/// The sealed base at each floor holds the client table of the slots below
+/// it, row by row: a request that ran (a refused one too) sets the row of
+/// its client, and a copy, an older request and a request of no client set
+/// none. A replica that folded only those slots holds the same state.
+#[test]
+fn the_base_at_each_floor_holds_the_table_of_the_slots_below_it() {
+    let of = |client: u64, command: &Command| {
+        let mut request = command.requests()[0].clone();
+        request.client = crate::journal::ClientId(client);
+        request
+    };
+    let first = client_write(5, 0, &[b"a"]);
+    let commands = [
+        claim(),
+        first.clone(),
+        // One batch: another client, then a write ahead of the journal.
+        Command::Batch(vec![
+            of(8, &client_write(1, 1, &[b"b"])),
+            of(9, &client_write(3, 7, &[b"x"])),
+        ]),
+        first,
+        client_write(6, 2, &[b"c"]),
+        client_write(5, 3, &[b"old"]),
+        write(3, &[b"d"]),
+    ];
+    let whole = replica(&commands);
+    let outcomes = |slot: u64| whole.outcomes_at(Slot(slot)).expect("a folded slot");
+    assert!(matches!(outcomes(2)[1], Outcome::Refused(_)));
+    assert!(matches!(outcomes(3), [Outcome::Repeat(_)]));
+    assert!(matches!(outcomes(5), [Outcome::Stale]));
+    assert_eq!(whole.journal().clients.len(), 3);
+    for floor in 1..=commands.len() {
+        let mut r = replica(&commands);
+        let base = r.trim_to(Slot(floor as u64), JournalState::default());
+        assert_eq!(base, replica(&commands[..floor]).journal(), "floor {floor}");
+        assert_eq!(r.journal(), whole.journal(), "floor {floor}: the head");
+    }
+}
+
 /// The client table crosses each drop of the prefix: a truncation seals
 /// it, a reboot from the sealed base and a trim-point jump to it take it.
 /// A copy of a request that ran below the floor then gets the first
