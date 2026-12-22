@@ -33,7 +33,7 @@ Each flavor of `for_each_flavor!` has its row, or the build fails.
 | Replicas and the read replica | `compartments` | `compartments_compacting` |
 | Leaderless reads | `reads` | `lagging_reads`; `lagging_grid_reads` (a reader on a grid row that missed a move, judged by the seal of each row; oracles only) |
 | Matchmaker Paxos | `matchmaker`, `matchmaker_grid` | `matchmakers`, `reconfiguring`; `reconfigured_compartments` (oracles and the early GC control only) |
-| Retirement | `retire` | `retiring`; `retirement` (oracles only) |
+| Retirement | `retire` | `retiring`; `retirement`, `slow_learners`, `old_leader`, `behind_replicas` (oracles only) |
 | Matchmaker set handover | `handover` | `handover`; `owner_heal` (a starved member healed by a handover of the set to itself); `later_wipe` (a lost disk at a later generation); `retiring_handover` (retirements across handovers, oracles only) |
 | Truncation | `truncation` | `compaction` |
 | Healing by the journal controller | `matchmaker` | `healing` |

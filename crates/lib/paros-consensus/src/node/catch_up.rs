@@ -128,6 +128,7 @@ impl ColocatedNode {
             self.send(from, request);
             return;
         }
+        self.end_past_floor(point);
         let promised = self.acceptor.promised();
         let old_floor = self.learned.floor();
         let old_chosen_index = self.replica.chosen_index();

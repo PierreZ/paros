@@ -332,6 +332,7 @@ mod catch_up;
 mod decide_apply;
 mod election;
 mod gc;
+mod gc_tier;
 mod invariants;
 mod matchmaking;
 mod phase2;

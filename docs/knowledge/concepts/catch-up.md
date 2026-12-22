@@ -73,11 +73,15 @@ leadership (the `on_heartbeat` comment).
   ballot**. The requester jumps (`on_trimmed_to`): it raises its floor to `point`, marks
   everything below chosen, takes the state if its own fold is behind. The walk and the next
   catch-up continue from `point`. **The promise does not move** (#180): a trim point says nothing about a ballot.
+  For the same reason a leader or candidate of a matchmaker deployment that jumps past its chosen
+  prefix and past its acceptor floor becomes a follower (`end_past_floor`, `node/learn.rs`).
 - **A stalled pull.** If the pulls at one chosen index outlast one election timeout (at least
   `PULL_FALLBACK_BEATS` = 3 beats), the follower broadcasts the request to the whole pool, and any
   holder serves it (#641, commit `c1df74f`).
 - **A leader with a stale chosen index.** A follower that is ahead replays the prefix to the
   leader. The leader then advertises the true prefix, and the followers that are behind pull.
+  A replica of the tier only reports its watermark, so on a matchmaker deployment
+  a leader that is behind it pulls one page for each report (`on_chosen_watermark`, `node/watermark.rs`).
 - **No leader.** A node whose election timer fires broadcasts a `CatchUpRequest` next to its
   `Prepare`s (`start_phase1`, `paros-consensus/src/node/election.rs`). It heals even if the election
   is lost.
