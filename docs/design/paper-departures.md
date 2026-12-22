@@ -313,8 +313,9 @@ configuration"). A node also takes a configuration from a matchmaker's refusal: 
   - The move timeout (`tick_move`, `node/reconfigure.rs`): a move whose matchmaking or fence
     Phase 1 stays open for an election timeout ends the leadership, and a fresh campaign covers
     every configuration with a full Phase 1 (M6).
-  - A leader that its own reconfiguration removed drives the move to the end, then refuses each
-    new batch, waits for its open rounds and resigns (#122 (removed leader), `ColocatedNode::tick`,
+  - A leader outside its configuration (its own reconfiguration removed it, or it won an election
+    from outside) ends its move and its recovery, then refuses each new batch, waits for its open
+    rounds and resigns (#122 (removed leader), `ColocatedNode::tick`,
     `ColocatedNode::propose_in`, `recover_by_new_round` in `node/recover.rs`), so that a member
     leads the new configuration. The refusal makes the wait end under a load that never
     stops; a round that never decides ends the leadership at the election timeout. Check: no

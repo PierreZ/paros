@@ -417,7 +417,7 @@ impl World {
                     ActionError::new(
                         ActionErrorCode::NotLeader,
                         format!(
-                            "node {} left the configuration by its own move: it takes no new \
+                            "node {} leads from outside the configuration: it takes no new \
                              write, waits for its open slots, then resigns",
                             id.0
                         ),

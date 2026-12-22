@@ -139,9 +139,9 @@ pub enum NodeRole {
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProposeResult {
-    /// This node is not the leader, or it is one that its own
-    /// reconfiguration removed and that is about to resign; the client should
-    /// retry the hinted node (`None` if no next leader is known).
+    /// This node is not the leader, or it leads from outside its
+    /// configuration and is about to resign; the client should retry the
+    /// hinted node (`None` if no next leader is known).
     NotLeader(Option<NodeId>),
     /// Admitted at this slot; answer from the slot's outcome once applied, when
     /// the command applied there is this one (else `Unknown`).
@@ -609,8 +609,8 @@ impl ColocatedNode {
 
     /// Client entry point (#204; Compartmentalized Paxos §4.1): get the
     /// `batch` of requests decided into the next slot, each request judged
-    /// alone at apply. Only the leader admits it, until its own
-    /// reconfiguration removed it and settled; any other node returns
+    /// alone at apply. Only the leader admits it, and not once it is
+    /// settled outside its configuration; any other node returns
     /// [`ProposeResult::NotLeader`] with a redirect hint, and a batcher sends
     /// the batch again to the next leader ([`crate::batcher`]). Nothing about
     /// a request is judged here — not its writer, not its position, not
@@ -672,7 +672,7 @@ impl ColocatedNode {
             self.assert_landed();
             probe!(
                 reachable,
-                "reconfiguration: a leader its own reconfiguration removed refuses a batch"
+                "reconfiguration: a leader outside its configuration refuses a batch"
             );
             // No hint: this node is the only leader it knows.
             return ProposeResult::NotLeader(None);

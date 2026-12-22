@@ -372,6 +372,26 @@ fn a_removed_leader_resigns_under_a_load_that_never_stops() {
     assert_eq!(nodes[0].hard_state().chosen_index, admitted);
 }
 
+/// A node outside the configuration may campaign and win. It leads as a
+/// removed leader does: it refuses each batch and resigns, so a member leads.
+#[test]
+fn an_outsider_that_wins_refuses_and_resigns() {
+    let (mut nodes, mut mms) = deployed_cluster();
+    nodes[3].campaign_above(Ballot::zero());
+    let requests = drain_match_requests(&mut nodes[3]);
+    for reply in matchmake(&mut mms, requests) {
+        nodes[3].on_match_reply(reply);
+    }
+    pump(&mut nodes, 3);
+    assert!(nodes[3].is_leader() && !nodes[3].is_acceptor());
+    assert_eq!(
+        nodes[3].propose_entry(entry(1, 1, 1)),
+        ProposeResult::NotLeader(None)
+    );
+    nodes[3].tick();
+    assert!(!nodes[3].is_leader(), "nothing is open: it resigns");
+}
+
 /// A leader that its own reconfiguration removed may move the configuration
 /// again before it resigns. The open move holds it: it admits batches and does
 /// not resign, and the move makes it a member again.
