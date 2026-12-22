@@ -12,6 +12,8 @@ paros-journal for `JournalConfig` and its types, never for a task.
   the fold judges the record again.
 - `src/cell/placement.rs` → `Booking`, `Seats`, `Fault`, `place`. A booking
   is never withdrawn. Every id comes from one counter of the cell.
+- `src/cell/team.rs` → `TEAMS_PER_MACHINE` and the choice of the team of a new
+  journal. A team is read back from the bookings, never stored.
 - `src/cell/machine.rs` → `Manifest`, `Task`, `Work`, `work`. `work` never
   leaves out a task of the manifest.
 - `src/cell/description.rs` → `Description`: `config` is the one place that

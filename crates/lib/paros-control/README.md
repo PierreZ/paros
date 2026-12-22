@@ -6,9 +6,18 @@ reads and writes it with no help from the cell.
 
 The crate is pure: no clock, no I/O, no random value. It holds the commands
 of a cell, the state that they build, the placement of a journal, and what
-each machine must run. `paros-control-moonpool` holds the calls on
-moonpool-rpc and the client. The program that runs a machine does not exist
-yet.
+each machine must run. The program
+that runs a machine does not exist yet.
+
+The crates of a cell have the shape of those of FoundationDB:
+
+| Crate | What it holds | In FoundationDB |
+|---|---|---|
+| `paros-control` | the rules of a cell, pure | the rules of data distribution |
+| `paros-protocol` | the calls of a cell and their messages | the interfaces in `fdbclient` |
+| `paros-client` | the client: create, list, open | `fdbclient` |
+| `parosd` | the machine: today only its answers | `fdbserver` |
+| `parosctl` | the commands and what they print | `fdbcli` |
 
 ## How a cell works
 
@@ -17,7 +26,9 @@ yet.
   this journal on its first machines.
 - **One controller at a time.** The writer of the control journal is the
   controller. It answers `create` and `register`, and writes a renewal at a
-  fixed interval. The renewal tells where it answers.
+  fixed interval. The renewal tells where it answers. How a machine becomes
+  the controller is provisional: #1909 (the election) decides it, and whether
+  the command `Renew` stays.
 - **No order to a machine.** A machine compares the state with its own
   manifest and starts what the state books on it.
 - **A machine starts from its own disk.** Its manifest names the tasks that
@@ -33,23 +44,25 @@ yet.
    controller. Run it with `cargo run -p paros-control --example cell`.
 2. `src/cell/command.rs`: the three commands, their answers and refusals.
 3. `src/cell/state.rs`: the state, and the rule of each command.
-4. `src/cell/placement.rs`: which machines carry a new journal.
+4. `src/cell/placement.rs`, then `src/cell/team.rs`: which machines carry a
+   new journal, and the copysets that the journals share.
 5. `src/cell/machine.rs`: the manifest, and `work`, what a machine runs.
 6. `src/cell/description.rs`: the one function that builds a `JournalConfig`.
 7. `tests/cell.rs`: one test for each rule.
-8. The calls, the client and their example:
-   `crates/lib/paros-control-moonpool/src/service.rs`,
-   `crates/lib/paros-control-moonpool/src/client.rs`, then
-   `crates/lib/paros-control-moonpool/examples/cell_sim.rs`.
+8. `crates/lib/paros-protocol/src/lib.rs`: the calls and their messages.
+9. `crates/lib/paros-client/examples/client.rs`: a program that uses a cell,
+   then `crates/lib/paros-client/src/client.rs`.
+10. `crates/bin/parosctl/src/lib.rs`: the commands and what they print.
+11. `crates/bin/parosd/examples/cell_sim.rs`: the commands against a cell
+    whose controller dies.
 
 `src/cell/plan.rs`, `src/cell/id.rs` and `src/cell/bytes.rs` hold small
 types and the bytes. They can wait.
 
-## Decisions to confirm
+## Decisions
 
-1. **Two crates.** `paros-control` stays pure, and `paros-control-moonpool`
-   holds the calls and the client, as for `paros-journal`. The name of the
-   control crate was open: this branch proposes `paros-control`.
+1. **The rules are pure.** The calls, the client and the machine are in the
+   crates above `paros-control`.
 2. **The record carries the placement.** The controller chooses the machines
    and writes them in the command. The state only checks them. A later
    version can place in another way, and old records keep their meaning.
@@ -59,10 +72,41 @@ types and the bytes. They can wait.
 4. **A new machine at a known address replaces the old one.** A machine that
    lost its disk comes back with a new id. The cell gives the old id no new
    journal. The old bookings stay, and the spares of each journal heal them.
-5. **Two services and one fixed call.** Every machine serves `open` and
-   `list`. Only the controller serves `create` and `register`. The fixed
+5. **Journals share copysets.** See the next section.
+6. **Two services and one fixed call.** Every machine serves `open` and
+   `list`. Only the controller serves `create`, `register` and `health`. The fixed
    call `WhereIs` gives a reference to both. The reference of the controller
    dies when its machine stops being the controller, or restarts.
+
+## Copysets
+
+A journal is lost when two of its three members lose their disks. With a free
+choice of machines, many journals use every group of three, and any two
+machines that fail together lose a journal. So the journals share a small
+number of groups, the **teams**, as the shards of FoundationDB do
+([Copysets](https://files.usenix.org/s3fs-public/cdn/atc13-cidon.pdf), Cidon
+et al., USENIX ATC 2013).
+
+- One journal is on one team: three members and up to two spares. Its nodes
+  and its matchmakers have the same machines.
+- The cell wants 5 teams for each machine, the default of FoundationDB
+  (`DESIRED_TEAMS_PER_SERVER`). Two teams share at most one machine when the
+  cell is large enough.
+- FoundationDB builds 5 teams for each machine in total, so one machine is in
+  about 15 of them. Here a machine is in about 5, as in the paper. A shard of
+  FoundationDB survives the loss of two machines of its team. A Paxos journal
+  does not, so it needs fewer teams.
+- A new team starts from the machine that is in the fewest teams, then takes
+  the pair that overlaps the least with the other teams. FoundationDB tries
+  random teams and keeps the best one. This crate has no random value, so it
+  looks at every pair.
+- When the cell has its teams, a new journal takes the team with the least
+  load. A team that lost a machine gets no new journal.
+- No record names a team: the bookings show them. So the number of teams can
+  change later.
+
+A cell of five machines has ten groups of three, and the rule wants nine of
+them. Copysets start to matter in a larger cell.
 
 ## Scenarios of the simulation
 
@@ -89,6 +133,9 @@ exists for them on this branch.
 
 ## Limits
 
+- No code elects a controller, and no code checks the health of a machine.
+  The rules on the health come with #1898 (the cell controller), as pure
+  rules in this crate and a loop in `parosd`.
 - The placement does not know which machine is dead. A new journal can get a
   dead member, and its spares then heal it.
 - A journal heals two times at most for its nodes and two times for its

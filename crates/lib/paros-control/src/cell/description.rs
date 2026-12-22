@@ -43,6 +43,12 @@ impl Description {
         &self.booking
     }
 
+    /// The address of each machine that carries the journal.
+    #[must_use]
+    pub fn machines(&self) -> &BTreeMap<MachineId, SocketAddr> {
+        &self.sockets
+    }
+
     /// The configuration of the journal. This is the one place that builds
     /// a configuration from the state of a cell.
     ///

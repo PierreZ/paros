@@ -3,15 +3,29 @@
 //! `cell` is `None` while the machine did not read the control journal: it
 //! then answers [`Status::NotReady`], never "no such journal".
 
-use paros_control::cell::{Cell, Done, JournalName, MachineId, Plan, Refusal, RequestId};
-
-use crate::service::{
-    CatalogRef, CreateReply, CreateRequest, ListReply, ListRequest, Listed, OpenReply, OpenRequest,
-    RegisterReply, RegisterRequest, Status, WhereReply, controller,
+use paros_control::cell::{
+    Cell, Done, JournalName, MachineId, Plan, Refusal, Renewal, RequestId, Service,
+};
+use paros_protocol::{
+    CatalogRef, CellControllerRef, CreateReply, CreateRequest, ListReply, ListRequest, Listed,
+    OpenReply, OpenRequest, RegisterReply, RegisterRequest, Status, WhereReply,
 };
 
 /// The most journals of one page of [`list`].
 pub const PAGE: usize = 1000;
+
+/// The reference of the controller, as its renewal carries it.
+#[must_use]
+pub fn service(controller: &CellControllerRef) -> Service {
+    Service(controller.to_bytes())
+}
+
+/// The reference that `renewal` carries, or `None` when its bytes hold no
+/// reference.
+#[must_use]
+pub fn controller(renewal: &Renewal) -> Option<CellControllerRef> {
+    CellControllerRef::from_bytes(&renewal.service.0).ok()
+}
 
 /// The answer to `WhereIs` of the machine that serves `catalog`.
 #[must_use]

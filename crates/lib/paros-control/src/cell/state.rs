@@ -126,7 +126,7 @@ impl Cell {
     }
 
     /// Every booking, the one of the control journal first.
-    pub fn bookings(&self) -> impl Iterator<Item = &Booking> {
+    pub fn bookings(&self) -> impl Iterator<Item = &Booking> + Clone {
         let journals = self.journals.values().map(|entry| &entry.booking);
         std::iter::once(&self.control).chain(journals)
     }

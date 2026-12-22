@@ -1,9 +1,16 @@
 //! The placement of a journal: which machine carries which of its tasks.
 //!
 //! A journal is born with [`MEMBERS`] nodes and up to [`SPARES`] spare
-//! nodes, on different machines, and the same for its matchmakers. A node
-//! and a matchmaker of one journal may share a machine. Its spares are all
-//! that it has to heal with.
+//! nodes, on different machines, and the same for its matchmakers. Its
+//! spares are all that it has to heal with.
+//!
+//! A journal lives on one team of machines, as a key range of
+//! `FoundationDB` lives on one server team. A team is a copyset: when enough
+//! machines of one team lose their disks at the same time, its journals are
+//! lost. So the cell keeps few teams, and many journals share each one
+//! ("Copysets: Reducing the Frequency of Data Loss in Cloud Storage", Cidon
+//! et al., 2013, and `DDTeamCollection` of `FoundationDB`). The module `team`
+//! holds the rules.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -14,6 +21,7 @@ use paros_consensus::membership::MatchmakerId;
 use paros_journal::config::Role;
 
 use super::id::{MachineId, TaskId};
+use super::team::{Loads, Team, choose};
 
 /// The members of a journal at its birth, for the nodes and for the
 /// matchmakers.
@@ -152,95 +160,54 @@ impl Booking {
     }
 }
 
-/// What a machine already carries. The order is the order of choice: the
-/// machine with the fewest members, then the fewest tasks, then the lowest
-/// id.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-struct Load {
-    members: usize,
-    tasks: usize,
-    machine: MachineId,
-}
-
-/// Books a journal on `machines`, next to the journals of `booked`, with
-/// ids from `next`.
+/// Books a journal on a team of `machines`, next to the journals of
+/// `booked`, with ids from `next`.
 ///
-/// The placement sees what each machine carries. It does not see whether a
-/// machine is alive.
+/// The nodes and the matchmakers have the same members and the same
+/// spares, so a journal has one copyset, not two. The controllers hold no
+/// data: they take the machines of the team with the fewest tasks.
+///
+/// The placement does not see whether a machine is alive.
 ///
 /// # Panics
 ///
 /// With fewer than [`MEMBERS`] machines: a cell always has them.
 pub(super) fn place<'a>(
     machines: impl Iterator<Item = MachineId>,
-    booked: impl Iterator<Item = &'a Booking>,
+    booked: impl Iterator<Item = &'a Booking> + Clone,
     next: u64,
 ) -> Booking {
-    let mut loads: BTreeMap<MachineId, Load> = machines
-        .map(|machine| {
-            let load = Load {
-                members: 0,
-                tasks: 0,
-                machine,
-            };
-            (machine, load)
-        })
-        .collect();
-    assert!(loads.len() >= MEMBERS, "a cell has {MEMBERS} machines");
-    for booking in booked {
-        for (_, machine) in booking.tasks() {
-            if let Some(load) = loads.get_mut(&machine) {
-                load.tasks += 1;
-            }
-        }
-        let members = booking.nodes.members.values();
-        for machine in members.chain(booking.matchmakers.members.values()) {
-            if let Some(load) = loads.get_mut(machine) {
-                load.members += 1;
-            }
-        }
-    }
+    let mut loads = Loads::new(machines, booked.clone());
+    let team = choose(&loads, booked);
     let mut ids = next..;
     let mut id = || ids.next().expect("a cell never uses every u64");
     let journal = JournalId(id());
-    let nodes = seats(&mut loads, || NodeId(id()));
-    let matchmakers = seats(&mut loads, || MatchmakerId(id()));
-    let controllers = ranked(&loads)
-        .into_iter()
-        .take(CONTROLLERS)
-        .map(|machine| (NodeId(id()), machine))
-        .collect();
+    let nodes = seats(&team, || NodeId(id()));
+    let matchmakers = seats(&team, || MatchmakerId(id()));
+    for machine in team.machines() {
+        loads.add_tasks(machine, 2);
+    }
+    let mut quiet: Vec<MachineId> = team.machines().collect();
+    quiet.sort_by_key(|machine| (loads.tasks(*machine), *machine));
+    let controllers = quiet.into_iter().take(CONTROLLERS);
     Booking {
         journal,
         nodes,
         matchmakers,
-        controllers,
+        controllers: controllers.map(|machine| (NodeId(id()), machine)).collect(),
     }
 }
 
-/// The machines, the one with the least load first.
-fn ranked(loads: &BTreeMap<MachineId, Load>) -> Vec<MachineId> {
-    let order: BTreeSet<Load> = loads.values().copied().collect();
-    order.into_iter().map(|load| load.machine).collect()
-}
-
-/// The members and the spares of one kind, added to `loads`.
-fn seats<I: Ord>(loads: &mut BTreeMap<MachineId, Load>, mut id: impl FnMut() -> I) -> Seats<I> {
-    let mut seats = Seats {
-        members: BTreeMap::new(),
-        spares: BTreeMap::new(),
+/// The seats of one kind on `team`. The spares keep the order of the team:
+/// the controller of a journal takes the first spare first, so the journals
+/// of a team heal on the same machine and stay one copyset.
+fn seats<I: Ord>(team: &Team, mut id: impl FnMut() -> I) -> Seats<I> {
+    let mut on = |machines: &[MachineId]| {
+        let seats = machines.iter().map(|machine| (id(), *machine));
+        seats.collect::<BTreeMap<I, MachineId>>()
     };
-    for (rank, machine) in ranked(loads).into_iter().take(MEMBERS + SPARES).enumerate() {
-        let load = loads
-            .get_mut(&machine)
-            .expect("a ranked machine has a load");
-        load.tasks += 1;
-        if rank < MEMBERS {
-            load.members += 1;
-            seats.members.insert(id(), machine);
-        } else {
-            seats.spares.insert(id(), machine);
-        }
+    Seats {
+        members: on(team.members()),
+        spares: on(team.spares()),
     }
-    seats
 }

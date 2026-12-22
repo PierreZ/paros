@@ -1,0 +1,38 @@
+[package]
+name = "parosd"
+description = "The machine of a parosd cell: today, its answers to the calls of the cell"
+version.workspace = true
+publish = false
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+homepage.workspace = true
+readme = "README.md"
+keywords.workspace = true
+categories.workspace = true
+# Agent notes stay in the repository, out of a packaged crate.
+exclude = ["AGENTS.md", "CLAUDE.md"]
+
+# Layer 9 of `scripts/layers.sh`: the server stands on paros-client, because a
+# machine finds the controller as a client does. Its example runs parosctl. No
+# main runs it yet.
+[dependencies]
+paros-client = { path = "../../lib/paros-client" }
+paros-control = { path = "../../lib/paros-control" }
+paros-protocol = { path = "../../lib/paros-protocol" }
+moonpool-rpc = "0.9.0"
+
+[dev-dependencies]
+paros-consensus.workspace = true
+paros-journal-moonpool = { path = "../../lib/paros-journal-moonpool" }
+paros-replicated-state-machine = { path = "../../lib/paros-replicated-state-machine" }
+parosctl = { path = "../parosctl" }
+moonpool-sim = "0.9.0"
+async-trait = "0.1"
+clap = "4"
+futures = "0.3"
+
+[lints]
+workspace = true

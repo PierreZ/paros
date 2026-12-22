@@ -1,25 +1,19 @@
-//! The answers of a machine and the values on the wire. The calls
-//! themselves run in the example `cell_sim`.
+//! The answers of a machine. The calls themselves run in the example
+//! `cell_sim`.
 
 use std::net::SocketAddr;
 
-use moonpool_rpc::{
-    AccessClass, Endpoint, EndpointToken, Incarnation, RpcConfig, RpcInterface, WellKnownId,
-};
+use moonpool_rpc::{AccessClass, Endpoint, EndpointToken, Incarnation};
 use paros_consensus::journal::{JournalId, Seq};
 use paros_control::cell::{
     Cell, Command, Creation, Description, JournalName, MachineId, Plan, Refusal, RequestId,
     Service, WriteLimits,
 };
-use paros_control_moonpool::service::{
-    CatalogInterface, CatalogRef, ControllerInterface, ControllerRef, CreateRequest, ListRequest,
-    OpenRequest, RegisterRequest, Status, service,
+use paros_protocol::{
+    CatalogRef, CellControllerRef, CreateRequest, ListRequest, OpenRequest, RegisterRequest, Status,
 };
-use paros_control_moonpool::{WHERE_IS, answer, rpc_config};
-use paros_journal::config::Role;
-use paros_journal_moonpool::methods::Kind;
-use paros_journal_moonpool::{address, frame_bytes};
 use paros_replicated_state_machine::StateMachine;
+use parosd::answer;
 
 fn socket(n: u8) -> SocketAddr {
     SocketAddr::from(([10, 0, 1, n], 4500))
@@ -49,41 +43,6 @@ fn cell(limits: WriteLimits, journals: impl IntoIterator<Item = String>) -> Cell
 fn endpoint(token: u64) -> Endpoint {
     let token = EndpointToken::from_parts(token, 0);
     Endpoint::new(socket(1), Incarnation::from_raw(7), token)
-}
-
-#[test]
-fn an_address_of_the_cell_is_an_address_of_the_network() {
-    let cell = cell(WriteLimits::DEFAULT, ["orders".to_owned()]);
-    let opened = cell.open(&name("orders")).expect("a known journal");
-    let config = opened.config();
-    for (role, machine) in opened.booking().tasks() {
-        let id = match role {
-            Role::Node(id) | Role::Controller(id) => id.0,
-            Role::Matchmaker(id) => id.0,
-            Role::Batcher(_) | Role::Unbatcher(_) => panic!("not booked"),
-        };
-        let at = cell.machines()[&machine].socket;
-        let expected = address(at, &format!("{}-{id}", role.name()));
-        assert_eq!(config.address(role), Some(&expected));
-    }
-}
-
-#[test]
-fn one_runtime_carries_every_journal_of_the_cell() {
-    for limits in [WriteLimits::DEFAULT, WriteLimits::MOST] {
-        let frame = rpc_config(limits, RpcConfig::default()).max_frame_bytes;
-        let cell = cell(limits, ["orders".to_owned()]);
-        for booking in cell.bookings() {
-            assert!(frame_bytes(&cell.describe(booking).config()) <= frame);
-        }
-    }
-}
-
-#[test]
-fn the_fixed_endpoint_is_not_one_of_the_journal() {
-    let journal: Vec<WellKnownId> = Kind::ALL.into_iter().map(Kind::well_known).collect();
-    assert!(!journal.contains(&WHERE_IS));
-    assert_ne!(CatalogInterface::INTERFACE, ControllerInterface::INTERFACE);
 }
 
 #[test]
@@ -175,7 +134,7 @@ fn an_outcome_becomes_an_answer() {
 #[test]
 fn a_renewal_carries_the_reference_of_the_controller() {
     let catalog = CatalogRef::new(endpoint(1), AccessClass::Public);
-    let controller = ControllerRef::new(endpoint(2), AccessClass::Public);
+    let controller = CellControllerRef::new(endpoint(2), AccessClass::Public);
     let mut cell = cell(WriteLimits::DEFAULT, []);
     let known = |cell: Option<&Cell>| answer::where_is(&catalog, cell).controller;
     assert_eq!(known(None), None);
@@ -188,6 +147,6 @@ fn a_renewal_carries_the_reference_of_the_controller() {
         );
         known(Some(&cell))
     };
-    assert_eq!(renew(service(&controller)), Some(controller));
+    assert_eq!(renew(answer::service(&controller)), Some(controller));
     assert_eq!(renew(Service(vec![0xFF; 5])), None);
 }

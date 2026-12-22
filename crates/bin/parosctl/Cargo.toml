@@ -1,0 +1,29 @@
+[package]
+name = "parosctl"
+description = "The command line of a parosd cell: create, list and show journals"
+version.workspace = true
+publish = false
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+homepage.workspace = true
+readme = "README.md"
+keywords.workspace = true
+categories.workspace = true
+# Agent notes stay in the repository, out of a packaged crate.
+exclude = ["AGENTS.md", "CLAUDE.md"]
+
+# Layer 8 of `scripts/layers.sh`: a program on top of paros-client. The
+# library holds the commands; no main runs them yet.
+[dependencies]
+paros-client = { path = "../../lib/paros-client" }
+moonpool-rpc = "0.9.0"
+clap = { version = "4", features = ["derive", "env"] }
+
+[dev-dependencies]
+paros-control = { path = "../../lib/paros-control" }
+
+[lints]
+workspace = true

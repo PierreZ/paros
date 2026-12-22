@@ -12,27 +12,20 @@
 
 use std::fmt;
 use std::net::SocketAddr;
-use std::time::Duration;
 
-use moonpool_core::{LocalProviders, LocalTimeProvider, RandomProvider};
-use moonpool_rpc::{
-    AccessClass, BootstrapAddress, RpcConfig, RpcHandle, RpcMethod, RpcProviders, ServiceClient,
-    WellKnownRef,
-};
+use moonpool_core::{LocalProviders, RandomProvider};
+use moonpool_rpc::{RpcConfig, RpcHandle, RpcProviders};
 use paros_consensus::NodeId;
 use paros_consensus::journal::JournalId;
 use paros_consensus::membership::MatchmakerId;
 use paros_control::cell::placement::{MEMBERS, SPARES};
-use paros_control::cell::{Description, JournalName, MachineId, Plan, RequestId, WriteLimits};
+use paros_control::cell::{Description, JournalName, RequestId, WriteLimits};
 use paros_journal::config::JournalConfig;
 use paros_journal::handle::{Handle, Receiver};
 use paros_journal_moonpool::{JournalRpc, MoonpoolClock, MoonpoolRandom, RpcNetwork, address};
+use paros_protocol::{CreateRequest, ListRequest, OpenRequest, Status};
 
-use crate::service::{
-    CatalogClient, ControllerClient, CreateReply, CreateRequest, ListReply, ListRequest, OpenReply,
-    OpenRequest, RegisterReply, RegisterRequest, Status, WHERE_IS, WhereIs, WhereReply,
-    WhereRequest,
-};
+use crate::calls::{CallError, Calls, Patience};
 
 /// The handle of a journal on the network of the client.
 pub type JournalHandle<P> = Handle<RpcNetwork<P>, MoonpoolClock<<P as LocalProviders>::Time>>;
@@ -62,41 +55,16 @@ pub fn rpc_config(limits: WriteLimits, base: RpcConfig) -> RpcConfig {
     paros_journal_moonpool::rpc_config(&largest, base)
 }
 
-/// How long a client tries.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Patience {
-    /// The longest wait for one answer.
-    pub call: Duration,
-    /// The shortest pause after every machine was asked. The pause is
-    /// random, up to two times this.
-    pub pause: Duration,
-    /// How many times every machine is asked.
-    pub rounds: u32,
-}
-
-impl Patience {
-    /// 3 seconds for a call, 250 ms between rounds, 20 rounds.
-    pub const DEFAULT: Self = Self {
-        call: Duration::from_secs(3),
-        pause: Duration::from_millis(250),
-        rounds: 20,
-    };
-}
-
 /// Why a call of the client failed.
 #[derive(Debug)]
 pub enum ClientError {
-    /// No machine answered in time. A `create` or a `register` may have an
-    /// effect: repeat it, a `create` under the same request id.
+    /// No machine answered in time. A `create` may have an effect:
+    /// repeat it under the same request id.
     NoAnswer,
     /// Another request created a journal with this name.
     NameTaken,
     /// No journal has this name.
     NotFound,
-    /// The machine registered at another address before.
-    Moved,
-    /// Another machine took the address of this one.
-    Replaced,
     /// The runtime of the client cannot carry the journal: its frame is too
     /// small ([`rpc_config`]).
     Runtime(std::io::Error),
@@ -111,8 +79,6 @@ impl fmt::Display for ClientError {
             Self::NoAnswer => f.write_str("no machine of the cell answered in time"),
             Self::NameTaken => f.write_str("another request created a journal with this name"),
             Self::NotFound => f.write_str("no journal has this name"),
-            Self::Moved => f.write_str("the machine registered at another address before"),
-            Self::Replaced => f.write_str("another machine took the address of this one"),
             Self::Runtime(error) => write!(f, "the runtime cannot carry the journal: {error}"),
             Self::Version => f.write_str("the client and the cell have different versions"),
         }
@@ -128,35 +94,25 @@ impl std::error::Error for ClientError {
     }
 }
 
-/// An answer that carries a [`Status`].
-trait Answer {
-    fn status(&self) -> i32;
+impl From<CallError> for ClientError {
+    fn from(error: CallError) -> Self {
+        match error {
+            CallError::NoAnswer => Self::NoAnswer,
+            CallError::Refused(Status::NameTaken) => Self::NameTaken,
+            CallError::Refused(Status::NotFound) => Self::NotFound,
+            // No other status answers a call of a client.
+            CallError::Refused(_) | CallError::Version => Self::Version,
+        }
+    }
 }
-
-macro_rules! answer {
-    ($($reply:ty),*) => {
-        $(impl Answer for $reply {
-            fn status(&self) -> i32 {
-                self.status
-            }
-        })*
-    };
-}
-
-answer!(OpenReply, ListReply, CreateReply, RegisterReply);
 
 /// A client of one cell.
 ///
-/// The program owns the moonpool-rpc runtime and polls its driver. The
-/// client keeps no reference: each call asks a machine where the service
-/// is, so a machine or a controller that changed costs one more try.
+/// The program owns the moonpool-rpc runtime and polls its driver.
 pub struct Client<P: RpcProviders> {
-    providers: P,
-    rpc: RpcHandle<P>,
+    calls: Calls<P>,
     journals: JournalRpc<P>,
     me: SocketAddr,
-    machines: Vec<SocketAddr>,
-    patience: Patience,
 }
 
 impl<P: RpcProviders> Client<P> {
@@ -175,12 +131,9 @@ impl<P: RpcProviders> Client<P> {
         patience: Patience,
     ) -> Self {
         Self {
-            providers,
-            rpc,
+            calls: Calls::new(providers, rpc, machines, patience),
             journals,
             me,
-            machines,
-            patience,
         }
     }
 
@@ -195,7 +148,7 @@ impl<P: RpcProviders> Client<P> {
     /// [`ClientError::NameTaken`] when the journal exists already, or
     /// another error of the call.
     pub async fn create(&self, name: &JournalName) -> Result<JournalId, ClientError> {
-        let request = RequestId(self.providers.random().random());
+        let request = RequestId(self.calls.providers().random().random());
         self.create_as(name, request).await
     }
 
@@ -214,9 +167,22 @@ impl<P: RpcProviders> Client<P> {
             name: name.to_string(),
             request: request.0.to_le_bytes().to_vec(),
         };
-        let route = |at: &WhereReply| Some(self.controller(at)?.create());
-        let reply = self.ask(route, &request).await?;
+        let reply = self.calls.controller(|at| at.create(), &request).await?;
         Ok(JournalId(reply.journal))
+    }
+
+    /// The machines that the cell booked for the journal `name`.
+    ///
+    /// # Errors
+    ///
+    /// [`ClientError::NotFound`] when the cell has no such journal, or
+    /// another error of the call.
+    pub async fn describe(&self, name: &JournalName) -> Result<Description, ClientError> {
+        let request = OpenRequest {
+            name: name.to_string(),
+        };
+        let reply = self.calls.catalog(|at| at.open(), &request).await?;
+        Description::from_bytes(&reply.description).ok_or(ClientError::Version)
     }
 
     /// Opens the journal `name`: a handle with the four calls of a journal,
@@ -230,24 +196,17 @@ impl<P: RpcProviders> Client<P> {
         &self,
         name: &JournalName,
     ) -> Result<(JournalHandle<P>, JournalReceiver<P>), ClientError> {
-        let request = OpenRequest {
-            name: name.to_string(),
-        };
-        let route = |at: &WhereReply| Some(self.catalog(at)?.open());
-        let reply = self.ask(route, &request).await?;
-        let description =
-            Description::from_bytes(&reply.description).ok_or(ClientError::Version)?;
-        let config = description.config();
+        let config = self.describe(name).await?.config();
         // Each handle has its own address: two handles on one journal never
         // take the answers of each other.
-        let draw: u64 = self.providers.random().random();
+        let draw: u64 = self.calls.providers().random().random();
         let me = address(self.me, &format!("client-{draw:016x}"));
         let network = self
             .journals
             .network(&config, &me)
             .map_err(ClientError::Runtime)?;
-        let clock = MoonpoolClock(self.providers.time().clone());
-        let random = MoonpoolRandom(self.providers.random().clone());
+        let clock = MoonpoolClock(self.calls.providers().time().clone());
+        let random = MoonpoolRandom(self.calls.providers().random().clone());
         Ok(Handle::new(config, me, network, clock, &random))
     }
 
@@ -266,8 +225,7 @@ impl<P: RpcProviders> Client<P> {
             let request = ListRequest {
                 after: last.unwrap_or_default(),
             };
-            let route = |at: &WhereReply| Some(self.catalog(at)?.list());
-            let reply = self.ask(route, &request).await?;
+            let reply = self.calls.catalog(|at| at.list(), &request).await?;
             for listed in &reply.journals {
                 let name = JournalName::new(&listed.name).ok_or(ClientError::Version)?;
                 // The names only go up, so the loop ends.
@@ -280,100 +238,5 @@ impl<P: RpcProviders> Client<P> {
                 return Ok(journals);
             }
         }
-    }
-
-    /// Brings a machine in the cell, and answers the plan of the cell. A
-    /// machine calls it at each start: the same machine gets the same
-    /// answer.
-    ///
-    /// # Errors
-    ///
-    /// [`ClientError::Moved`] or [`ClientError::Replaced`] when the cell
-    /// refuses the machine, or another error of the call.
-    pub async fn register(
-        &self,
-        machine: MachineId,
-        socket: SocketAddr,
-    ) -> Result<Plan, ClientError> {
-        let request = RegisterRequest {
-            machine: machine.0,
-            socket: socket.to_string(),
-        };
-        let route = |at: &WhereReply| Some(self.controller(at)?.register());
-        let reply = self.ask(route, &request).await?;
-        Plan::from_bytes(&reply.plan).ok_or(ClientError::Version)
-    }
-
-    fn catalog(&self, at: &WhereReply) -> Option<CatalogClient<P>> {
-        CatalogClient::bind(at.catalog.as_ref()?, &self.rpc).ok()
-    }
-
-    fn controller(&self, at: &WhereReply) -> Option<ControllerClient<P>> {
-        ControllerClient::bind(at.controller.as_ref()?, &self.rpc).ok()
-    }
-
-    /// Where `machine` says that the services are, or `None` without an
-    /// answer.
-    async fn where_is(&self, machine: SocketAddr) -> Option<WhereReply> {
-        let known = BootstrapAddress::Resolved(machine);
-        let target = WellKnownRef::<WhereIs>::new(known, WHERE_IS, AccessClass::Public);
-        let calls = target.at(machine).bind(&self.rpc);
-        let request = WhereRequest {};
-        calls
-            .try_get_reply_within(&request, self.patience.call)
-            .await
-            .ok()
-    }
-
-    /// Sends `request` to the service that `route` picks, until an answer
-    /// says more than "ask again". Every machine is asked in turn, each
-    /// with a new look at where the services are.
-    async fn ask<M>(
-        &self,
-        route: impl Fn(&WhereReply) -> Option<ServiceClient<P, M>>,
-        request: &M::Request,
-    ) -> Result<M::Reply, ClientError>
-    where
-        M: RpcMethod,
-        M::Reply: Answer,
-    {
-        for _ in 0..self.patience.rounds {
-            for machine in &self.machines {
-                let Some(at) = self.where_is(*machine).await else {
-                    continue;
-                };
-                let Some(service) = route(&at) else {
-                    continue;
-                };
-                let call = service.try_get_reply_within(request, self.patience.call);
-                // Every failure of the call asks again: the reference may
-                // be stale, and a call that did run is safe to repeat.
-                let Ok(reply) = call.await else {
-                    continue;
-                };
-                match Status::try_from(reply.status()) {
-                    Ok(Status::NotReady) => {}
-                    Ok(Status::Done) => return Ok(reply),
-                    Ok(Status::NameTaken) => return Err(ClientError::NameTaken),
-                    Ok(Status::NotFound) => return Err(ClientError::NotFound),
-                    Ok(Status::Moved) => return Err(ClientError::Moved),
-                    Ok(Status::Replaced) => return Err(ClientError::Replaced),
-                    Ok(Status::BadRequest) | Err(_) => return Err(ClientError::Version),
-                }
-            }
-            let pause = self.patience.pause;
-            let more = self.providers.random().random_ratio();
-            // The runtime shuts down: no answer comes any more.
-            if self
-                .providers
-                .time()
-                .sleep(pause + pause.mul_f64(more))
-                .await
-                .is_err()
-            {
-                break;
-            }
-        }
-        Err(ClientError::NoAnswer)
     }
 }

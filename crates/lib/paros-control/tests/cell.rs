@@ -7,6 +7,7 @@ use paros_consensus::NodeId;
 use paros_consensus::journal::{JournalId, Seq};
 use paros_control::cell::placement::Fault;
 use paros_control::cell::plan::PlanError;
+use paros_control::cell::team::TEAMS_PER_MACHINE;
 use paros_control::cell::{
     Booking, Cell, Command, Creation, Description, Done, JournalName, MachineId, Manifest, Plan,
     Refusal, RequestId, Service, Start, Task, WriteLimits, work,
@@ -198,24 +199,127 @@ fn a_journal_gets_three_members_and_the_spares_that_exist() {
     }
 }
 
-#[test]
-fn journals_spread_over_the_machines() {
-    let mut cell = Cell::formed(&plan(6));
-    for n in 0..30 {
-        create(&mut cell, &format!("journal-{n}"));
-    }
-    let members = |machine: MachineId| {
-        let of = |booking: &Booking| {
-            let nodes = booking.nodes.members.values();
-            let all = nodes.chain(booking.matchmakers.members.values());
-            all.filter(|on| **on == machine).count()
-        };
-        cell.bookings().map(of).sum::<usize>()
+/// The members of a journal, and its spares in their order.
+type Machines = (BTreeSet<MachineId>, Vec<MachineId>);
+
+/// The machines of each journal.
+fn teams(cell: &Cell) -> Vec<Machines> {
+    let of = |booking: &Booking| {
+        let members = booking.nodes.members.values().copied().collect();
+        (members, booking.nodes.spares.values().copied().collect())
     };
-    let counts: Vec<usize> = cell.machines().keys().map(|id| members(*id)).collect();
-    let (least, most) = (counts.iter().min(), counts.iter().max());
-    let (least, most) = (least.expect("a machine"), most.expect("a machine"));
-    assert!(most - least <= 2, "members per machine: {counts:?}");
+    cell.bookings().map(of).collect()
+}
+
+/// Creates `count` journals whose names start with `prefix`.
+fn create_many(cell: &mut Cell, prefix: &str, count: usize) {
+    for n in 0..count {
+        create(cell, &format!("{prefix}-{n}"));
+    }
+}
+
+#[test]
+fn a_journal_has_one_copyset() {
+    let mut cell = Cell::formed(&plan(12));
+    create_many(&mut cell, "journal", 40);
+    for booking in cell.bookings() {
+        let (nodes, matchmakers) = (&booking.nodes, &booking.matchmakers);
+        assert!(nodes.members.values().eq(matchmakers.members.values()));
+        assert!(nodes.spares.values().eq(matchmakers.spares.values()));
+        let team: BTreeSet<MachineId> = nodes.all().map(|(_, on)| on).collect();
+        assert!(booking.controllers.values().all(|on| team.contains(on)));
+    }
+}
+
+#[test]
+fn many_journals_share_few_teams() {
+    for machines in [6, 9, 20, 30] {
+        let mut cell = Cell::formed(&plan(machines));
+        create_many(&mut cell, "journal", 200);
+        let all = teams(&cell);
+        let distinct: BTreeSet<&Machines> = all.iter().collect();
+        let wanted = (TEAMS_PER_MACHINE * usize::from(machines)).div_ceil(3);
+        assert_eq!(distinct.len(), wanted, "{machines} machines");
+        // The journals of a team have the same spares too.
+        let members: BTreeSet<&BTreeSet<MachineId>> = all.iter().map(|(on, _)| on).collect();
+        assert_eq!(members.len(), wanted);
+        // The scatter width of the paper.
+        for id in cell.machines().keys() {
+            let with = members.iter().filter(|team| team.contains(id));
+            let near: BTreeSet<&MachineId> = with.copied().flatten().collect();
+            assert!(near.len() - 1 <= (TEAMS_PER_MACHINE + 1) * 2);
+        }
+    }
+}
+
+#[test]
+fn two_teams_share_one_machine_at_most() {
+    let mut cell = Cell::formed(&plan(30));
+    create_many(&mut cell, "journal", 60);
+    let members: BTreeSet<BTreeSet<MachineId>> = teams(&cell).into_iter().map(|t| t.0).collect();
+    let members: Vec<_> = members.into_iter().collect();
+    for (at, one) in members.iter().enumerate() {
+        for other in &members[at + 1..] {
+            assert!(one.intersection(other).count() <= 1, "{one:?} {other:?}");
+        }
+    }
+}
+
+#[test]
+fn teams_spread_the_journals_over_the_machines() {
+    for machines in [3, 5, 6, 12, 20] {
+        let mut cell = Cell::formed(&plan(machines));
+        create_many(&mut cell, "journal", 199);
+        let all = teams(&cell);
+        let carried = |id| all.iter().filter(|(on, _)| on.contains(id)).count();
+        let counts: Vec<usize> = cell.machines().keys().map(carried).collect();
+        let mean = 200 * 3 / usize::from(machines);
+        for count in &counts {
+            assert!(count.abs_diff(mean) <= mean / 4 + 1, "{counts:?}");
+        }
+    }
+}
+
+#[test]
+fn a_new_machine_gets_journals() {
+    let mut cell = Cell::formed(&plan(3));
+    create_many(&mut cell, "before", 20);
+    for n in 4..=8 {
+        assert!(register(&mut cell, u64::from(n), n).is_ok());
+    }
+    create_many(&mut cell, "after", 40);
+    // A team of the small cell has no spare: it gets no new journal.
+    let all = teams(&cell);
+    assert_eq!(
+        all.iter().skip(1).filter(|team| team.1.len() == 2).count(),
+        40
+    );
+    for n in 4..=8 {
+        assert!(all.iter().any(|(on, _)| on.contains(&MachineId(n))));
+    }
+}
+
+#[test]
+fn a_team_with_a_lost_machine_gets_no_new_journal() {
+    let mut cell = Cell::formed(&plan(9));
+    create_many(&mut cell, "before", 50);
+    let before = teams(&cell).len();
+    assert_eq!(register(&mut cell, 90, 9), Ok(Done::Registered));
+    create_many(&mut cell, "after", 50);
+    let lost = MachineId(9);
+    let carries = |(on, spares): &Machines| on.contains(&lost) || spares.contains(&lost);
+    let after = cell.journals().iter();
+    let after = after.filter(|(name, _)| name.as_str().starts_with("after"));
+    let mut teams_after = BTreeSet::new();
+    for (_, entry) in after {
+        assert!(entry.booking.tasks().all(|(_, on)| on != lost));
+        let on: BTreeSet<MachineId> = entry.booking.nodes.members.values().copied().collect();
+        teams_after.insert(on);
+    }
+    assert!(teams_after.iter().any(|on| on.contains(&MachineId(90))));
+    // The old bookings stay.
+    assert_eq!(teams(&cell).len(), before + 50);
+    assert!(teams(&cell).iter().any(carries));
 }
 
 #[test]

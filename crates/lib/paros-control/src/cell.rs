@@ -17,6 +17,7 @@
 //! - [`command`]: what the controller writes, and the answers.
 //! - [`state`]: the fold, [`Cell`].
 //! - [`placement`]: which machines carry a new journal, [`Booking`].
+//! - [`team`]: the copysets that the journals share.
 //! - [`machine`]: what one machine must run, [`work`].
 //! - [`description`]: how to reach a journal, and its configuration.
 //! - [`plan`]: what a cell is formed from, [`Plan`].
@@ -33,6 +34,7 @@ pub mod machine;
 pub mod placement;
 pub mod plan;
 pub mod state;
+pub mod team;
 
 pub use command::{Command, Done, Refusal};
 pub use description::Description;
