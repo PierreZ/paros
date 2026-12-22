@@ -639,6 +639,36 @@ fn a_new_machine_gets_journals() {
 }
 
 #[test]
+fn a_new_machine_gets_journals_after_a_silent_one() {
+    for machines in [9, 12, 30] {
+        let mut cell = formed(&plan(machines));
+        create_many(&mut cell, "before", 100);
+        for n in 0..10 {
+            let text = format!("silent-{n}");
+            let (acme, one) = (tenant("acme"), name(&text));
+            let answers = |id| id != MachineId(1);
+            let asked = cell.create(&acme, &one, RequestId(1), drawn(&text), answers);
+            let Ok(Creation::Write(record)) = asked else {
+                panic!("the other machines answer");
+            };
+            assert!(apply(&mut cell, record).is_ok());
+        }
+        let new = machines + 1;
+        assert!(register(&mut cell, u64::from(new), new).is_ok());
+        let before = teams(&cell).len();
+        create_many(&mut cell, "after", 300);
+        // The two journals of the cell come first, then the names in order:
+        // "after" sorts before the others.
+        let all = teams(&cell);
+        let after = &all[2..2 + all.len() - before];
+        let on = MachineId(u64::from(new));
+        let carried = after.iter().filter(|team| team.0.contains(&on)).count();
+        let mean = after.len() * 3 / usize::from(new);
+        assert!(carried >= mean / 2, "{machines}: {carried} of {mean}");
+    }
+}
+
+#[test]
 fn spares_and_controllers_go_to_quiet_machines() {
     let mut cell = formed(&plan(9));
     create_many(&mut cell, "journal", 200);
@@ -733,6 +763,17 @@ fn a_state_that_no_record_builds_is_refused() {
     assert_eq!(both[flag], 0);
     both[flag] = 1;
     assert_eq!(Cell::restore(&both), None);
+    // The two journals of the cell have one tenant, and it is not zero.
+    let tenant = CELL.0.to_le_bytes();
+    let is_tenant = |at: &usize| bytes[*at..*at + 8] == tenant;
+    let at: Vec<usize> = (0..bytes.len() - 8).filter(is_tenant).collect();
+    assert_eq!(at.len(), 2);
+    assert_eq!(with(at[1], CELL.0 + 1), None);
+    let mut zero = bytes.clone();
+    for at in at {
+        zero[at..at + 8].fill(0);
+    }
+    assert_eq!(Cell::restore(&zero), None);
     // One task id in two journals: the last controller of one becomes the
     // one of another.
     let id = |booking: &Booking| *booking.controllers.keys().next_back().expect("one");

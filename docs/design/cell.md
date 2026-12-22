@@ -98,9 +98,11 @@ et al., USENIX ATC 2013).
   random teams and keeps the best one. `paros-control` has no random value, so it
   looks at every pair.
 - When the cell has its teams, a new journal takes the team with the least
-  load. A team with a lost machine or a silent member gets no new
-  journal. The cell builds another one, so it can have more teams after some
-  machines were silent.
+  load. A machine that is in fewer than two teams gets a new team first.
+- A team gets no new journal while it has a lost machine, a silent member, a
+  silent spare that another machine can replace, or too few spares. The cell
+  builds another team, so it can have more teams after some machines were
+  silent.
 - No record names a team: the bookings show them. So the number of teams can
   change later.
 

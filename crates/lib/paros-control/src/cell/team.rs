@@ -12,9 +12,11 @@
 //!    are the pair that shares the fewest teams with it and with each other,
 //!    then the pair in the fewest teams. In a cell of 14 machines or more
 //!    that all answer, two teams share at most one machine.
-//! 3. After that, a new journal takes the team that has the least load.
-//! 4. A team with a lost machine, or with a silent member, gets no new
-//!    journal and is not one of the teams of rule 1: the cell builds another
+//! 3. After that, a new journal takes the team that has the least load, but a
+//!    machine that is in fewer than two teams gets a new one first.
+//! 4. A team gets no new journal while it has a lost machine, a silent member,
+//!    a silent spare that another machine can replace, or too few spares. It is
+//!    then not one of the teams of rule 1: the cell builds another
 //!    one, away from the pairs of every team that still carries a journal. So
 //!    a cell whose machines were silent has more teams, and some of them can
 //!    share two machines.
@@ -40,6 +42,11 @@ use super::placement::{Booking, MEMBERS, SPARES};
 /// machines fail together. A higher number spreads the work of a lost
 /// machine over more others.
 pub const TEAMS_PER_MACHINE: usize = 5;
+
+/// A machine in fewer teams than this gets a new one, also when the cell has
+/// all its teams. Machines that were silent leave more teams than the cell
+/// wants: without this rule, a machine that joins later is in none.
+const TEAMS_OF_A_NEW_MACHINE: usize = 2;
 
 /// The machines of a journal.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -208,7 +215,8 @@ pub(super) fn choose<'a>(loads: &Loads, booked: impl Iterator<Item = &'a Booking
     teams.retain(|team| loads.fits(team));
     let usage = Usage::new(&teams, &groups);
     let wanted = (TEAMS_PER_MACHINE * count).div_ceil(MEMBERS);
-    let new = (teams.len() < wanted)
+    let least = loads.answering().map(|machine| usage.teams(machine)).min();
+    let new = (teams.len() < wanted || least < Some(TEAMS_OF_A_NEW_MACHINE))
         .then(|| build(loads, &teams, &usage))
         .flatten();
     new.or_else(|| {

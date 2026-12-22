@@ -354,6 +354,9 @@ impl Cell {
         if self.next_id > LAST_ID + 1 || written.any(|at| !self.read(at)) {
             return Err(Fault::UsedId);
         }
+        if self.control.tenant == TenantId(0) || self.election.tenant != self.control.tenant {
+            return Err(Fault::UsedId);
+        }
         let mut tenants = BTreeSet::from([TenantId(0), self.control.tenant]);
         for tenant in self.tenants.values() {
             let mut journals = tenant.journals.values();
