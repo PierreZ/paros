@@ -92,7 +92,8 @@ messages, cuts, long down, wipe, torn write, rot, top). The night fails when a s
 or stalled, and when an entry of the list below held on no seed of any
 level. Each level also runs 20 seeds twice under moonpool's determinism
 canary (`nightly canary`): a seed that draws differently the second time
-fails the night. It records only what failed: each red seed is named in the
+fails the night. A share of the seeds runs two journals on the same machines
+(`nightly two`), and each journal is judged alone. It records only what failed: each red seed is named in the
 log, to replay with `Campaign::replay`. Nothing starts a fix by itself.
 
 To run it locally:
@@ -101,6 +102,7 @@ To run it locally:
 cargo build --profile campaigns -p journal-sim --bin nightly
 target/campaigns/nightly run calm 100 calm.hits
 target/campaigns/nightly canary calm 20
+target/campaigns/nightly two calm 50
 target/campaigns/nightly judge *.hits
 ```
 
