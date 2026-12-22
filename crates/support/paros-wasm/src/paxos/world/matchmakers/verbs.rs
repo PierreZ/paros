@@ -549,6 +549,10 @@ fn refusal_text(id: NodeId, refusal: ReconfigureRefusal, members: &str) -> Strin
         ReconfigureRefusal::RoundExhausted => {
             "there is no higher ballot left to move to.".to_string()
         }
+        ReconfigureRefusal::TierChange => format!(
+            "{members} changes the size of the replica tier in force. A tier, once deployed, \
+             keeps its size."
+        ),
         ReconfigureRefusal::Moving => format!(
             "{} is already moving to another acceptor set. Ask again once that move ends.",
             who(id)

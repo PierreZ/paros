@@ -103,6 +103,12 @@ pub enum ReconfigureRefusal {
     /// matchmaking of its next step is open. The caller asks again once
     /// the move ended.
     Moving,
+    /// The requested configuration changes the size of a replica tier that
+    /// the configuration in force has (L35 in `docs/design/known-limits.md`,
+    /// #1976 (a learner that leaves the replica tier)). The core has no rule
+    /// for a learner that leaves the tier, so a tier, once deployed, keeps
+    /// its size. A first tier on a configuration with none is allowed.
+    TierChange,
 }
 
 /// The outcome of [`ColocatedNode::reconfigure`].
@@ -182,6 +188,9 @@ impl ColocatedNode {
         if self.quorum_refuses(config) {
             return OrderResult::Refused(ReconfigureRefusal::Retired);
         }
+        if self.changes_the_tier(config) {
+            return OrderResult::Refused(ReconfigureRefusal::TierChange);
+        }
         let leads_elsewhere = self.role == NodeRole::Leader && config != self.belief.config();
         let result = if leads_elsewhere {
             // A leader stores the order only once its move starts: a move
@@ -229,6 +238,17 @@ impl ColocatedNode {
         result
     }
 
+    /// Whether `config` changes the size of the replica tier that the
+    /// configuration this node believes in force has
+    /// ([`ReconfigureRefusal::TierChange`]). A move that drops a tier
+    /// strands the slots that only its replicas hold below the acceptor
+    /// floor, and a shrink leaves the leader counting a learner that left
+    /// (#1976 (a learner that leaves the replica tier)).
+    fn changes_the_tier(&self, config: &AcceptorConfig) -> bool {
+        let tier = self.belief.config().replica_count();
+        tier > 0 && config.replica_count() != tier
+    }
+
     /// Leader entry point for an **online reconfiguration**: move this
     /// leadership to the next step of its ballot registered with `config` as
     /// its acceptor set (Phase 1 bypassing), or to a fresh ballot when it
@@ -256,6 +276,9 @@ impl ColocatedNode {
         }
         if self.quorum_refuses(config) {
             return ReconfigureResult::Refused(ReconfigureRefusal::Retired);
+        }
+        if self.changes_the_tier(config) {
+            return ReconfigureResult::Refused(ReconfigureRefusal::TierChange);
         }
         // The leader simply advances to a fresh ballot (MMP §4.3), settled or
         // not: an open recovery or repair probe dies with the old ballot, and
