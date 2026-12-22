@@ -14,17 +14,19 @@
 //! A leader lasts once its beats at one ballot span the high end of the
 //! first range. A leader that resigns at once does not count: a node
 //! outside its own configuration does that when it wins, so that a member
-//! campaigns next, and that member needs the other nodes to stay quiet.
-//! So a node outside the configuration it knows always waits the widest
-//! range, whatever its own campaigns were: a member that lost campaigns
-//! waits no longer than that, and campaigns before it. With its own
-//! doublings, a node outside the configuration that lost fewer campaigns
-//! than the members would win each election and resign each time, and the
-//! members would wait longer and longer. A
+//! campaigns next, and that member needs the other nodes to stay quiet. A
 //! resignation sends nothing, so a follower that still believes in a leader
 //! proves nothing: only a later beat does. A beat proves it also to a node
 //! that promised a higher ballot and refuses the beat: the leader works
 //! without that node, and only a new campaign brings the node back.
+//!
+//! Each timeout that a node outside the configuration of its next campaign
+//! draws is in the widest range, whatever its own campaigns were, and the
+//! node draws again when it goes into or out of that configuration. A
+//! member that lost campaigns waits no longer than that, and campaigns
+//! before it. With its own doublings, a node outside the configuration
+//! that lost fewer campaigns than the members would win each election and
+//! resign each time, and the members would wait longer and longer.
 
 use paros_consensus::Ballot;
 
