@@ -13,7 +13,7 @@
 //! routes its answers to the host's address ([`host_of`]).
 
 use moonpool_walk::{Cx, sometimes};
-use paros_consensus::membership::ReaderId;
+use paros_consensus::membership::{QuorumSystem, ReaderId};
 use paros_consensus::quorum_read::{ReadBasis, ReadOpen, ReadState};
 use paros_consensus::reader::Reader;
 use paros_consensus::{Ballot, Message, NodeId, Slot};
@@ -82,6 +82,7 @@ impl Cluster {
             host
         };
         let basis = self.host_basis(host);
+        let basis_row = basis.clone();
         let ctx = self.next_ctx;
         self.next_ctx += 1;
         if self.flavor.mutant == Some(Mutant::LocalRead) {
@@ -108,7 +109,19 @@ impl Cluster {
             reader.read_at_least(ctx, target, asked);
             self.reads.started_at_least(ctx, seen);
         } else {
-            let opened = reader.read(ctx, target, None);
+            let row = self.unwarned_row(basis_row.as_ref());
+            let later = self
+                .pool
+                .iter()
+                .filter_map(|id| self.node(*id).live.as_ref())
+                .map(|n| n.acceptor().promised())
+                .max();
+            sometimes!(
+                row.is_some() && later > basis_row.as_ref().map(|b| b.since),
+                reach::UNWARNED_ROW
+            );
+            let reader = self.readers.get_mut(&host).expect("inserted above");
+            let opened = reader.read(ctx, target, row);
             assert_ne!(
                 opened,
                 ReadOpen::TokenInUse,
@@ -117,6 +130,35 @@ impl Cluster {
             self.reads.started(ctx);
         }
         self.pump_reader(host, cx);
+    }
+
+    /// [`Steer::LaggingReader`] on a grid: a row of the basis's
+    /// configuration of which no live member promised a ballot above the
+    /// basis, the first such row. A read on that row learns of no later
+    /// leadership from its answers: only the seal of every row of a prior
+    /// configuration (`AcceptorConfig::has_phase1_seal`) keeps it from
+    /// missing what that leadership chose. `None` on another walk, or when
+    /// every row holds such a member.
+    fn unwarned_row(&self, basis: Option<&ReadBasis<NodeId>>) -> Option<usize> {
+        let basis = basis?;
+        let QuorumSystem::Grid { rows, .. } = basis.config().quorum_system() else {
+            return None;
+        };
+        if self.flavor.steer != Steer::LaggingReader {
+            return None;
+        }
+        (0..rows).find(|row| {
+            basis
+                .config()
+                .phase1_addressees(Some(*row))
+                .iter()
+                .all(|member| {
+                    self.node(*member)
+                        .live
+                        .as_ref()
+                        .is_none_or(|n| n.acceptor().promised() <= basis.since)
+                })
+        })
     }
 
     /// The read basis of the live host `host`, a node or a replica.

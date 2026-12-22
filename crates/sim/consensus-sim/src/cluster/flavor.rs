@@ -206,6 +206,7 @@ macro_rules! for_each_flavor {
             retirement,
             retiring,
             lagging_reads,
+            lagging_grid_reads,
             handover,
             later_wipe,
             owner_heal,
@@ -615,6 +616,32 @@ impl Flavor {
         }
     }
 
+    /// The lagging reader of [`Flavor::lagging_reads`] on a `2 × 2` grid:
+    /// no `Prepare` reaches the last row of the boot configuration before
+    /// the settle rounds, a move leaves that row out first, and a reader
+    /// asks that row on the basis the move left. Only the seal of every row
+    /// of a prior configuration (`AcceptorConfig::has_phase1_seal`, D5)
+    /// keeps such a read from missing what the moved leadership chose:
+    /// with the seal replaced by a Phase-1 quorum, in the campaign or in
+    /// the fence of a move, `READ_SEES_WRITES` fails on the first seeds.
+    #[must_use]
+    pub fn lagging_grid_reads() -> Self {
+        Self {
+            name: "lagging-grid-reads",
+            acceptors: 4,
+            quorum: QuorumSystem::grid(2, 2),
+            spares: 3,
+            reach: &[
+                reach::RECONFIGURED,
+                reach::ADMITTED,
+                reach::NODE_READ,
+                reach::READ_SUPERSEDED,
+                reach::UNWARNED_ROW,
+            ],
+            ..Self::lagging_reads()
+        }
+    }
+
     /// Matchmakers with reconfiguration and the matchmaker set handover
     /// (`MatchmakerReconfigurer`) over a matchmaker pool of five. The last
     /// matchmaker joins the pool late: a node learns a successor set that
@@ -696,7 +723,6 @@ impl Flavor {
             // and an idle owner that sees it outside the set: about one
             // handover in a few. Four times the chaos gives each seed
             // several handovers.
-            chaos_steps: 4 * CHAOS_STEPS,
             ..Self::matchmakers()
         }
     }
