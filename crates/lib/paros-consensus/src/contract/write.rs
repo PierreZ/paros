@@ -122,8 +122,8 @@ pub enum WriteOp {
     /// Raise the acceptor's floor to `slot`, and drop every accepted record
     /// and faulty entry below it. Monotonically non-decreasing. Emitted by
     /// the log's acceptor ([`crate::acceptor::Acceptor`]) only; the slot
-    /// comes from a replica's fold (Compartmentalized Paxos §3.3,
-    /// `301b57d:specs/tla/replica-watermark/`).
+    /// is a floor point, which `f + 1` learners reported durable
+    /// (Compartmentalized Paxos §3.3, `301b57d:specs/tla/replica-watermark/`).
     AcceptorFloor(Slot),
     /// Advance the durable chosen index (commit index) to `slot`.
     SetChosenIndex(Slot),
