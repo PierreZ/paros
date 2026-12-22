@@ -21,7 +21,7 @@ const ROUND: usize = 6;
 const ROUNDS: usize = 10;
 
 /// What every level must do.
-const ALWAYS: [&str; 15] = [
+const ALWAYS: [&str; 17] = [
     "cell formed",
     "journal created",
     "task of a created journal",
@@ -37,6 +37,8 @@ const ALWAYS: [&str; 15] = [
     "controller gave its turn up",
     "create during a takeover",
     "create sent again after a lost answer",
+    "health showed a silent machine",
+    "health showed a whole cell",
 ];
 
 /// Runs green rounds at `level` until each of [`ALWAYS`] and of `wanted`
@@ -177,6 +179,11 @@ fn a_machine_that_takes_the_control_journal_with_no_turn_turns_red() {
 #[test]
 fn a_controller_that_stops_on_a_refusal_turns_red() {
     turns_red(Level::Calm, Break::StopsOnRefusal, &["liveness:"]);
+}
+
+#[test]
+fn a_controller_that_never_says_silent_turns_red() {
+    turns_red(Level::Calm, Break::NeverSilent, &["health:"]);
 }
 
 #[test]

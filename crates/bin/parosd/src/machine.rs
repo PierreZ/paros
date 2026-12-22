@@ -48,7 +48,7 @@ use moonpool_core::{LocalStorageProvider, LocalTimeProvider, RandomProvider};
 use moonpool_rpc::{AccessClass, IncomingRequest, RpcConfig, RpcDriver, RpcError, RpcProviders};
 use paros_client::election::{self, Leader};
 use paros_client::{CallError, Calls, Patience, forming, rpc_config};
-use paros_control::cell::health::TaskHealth;
+use paros_control::cell::health::{SILENT_AFTER, TaskHealth};
 use paros_control::cell::reign::Rules;
 use paros_control::cell::{Cell, Description, Plan, Start, Task, WriteLimits, lost, work};
 use paros_journal::task::{Policy, TaskError};
@@ -104,9 +104,13 @@ pub struct Settings {
     pub election: election::Config,
     /// The times of a reign of the controller.
     pub reign: Rules,
-    /// How long a machine has to answer the controller. Floor: above two round
-    /// trips to a machine.
+    /// The time between two rounds of the health check of the controller, and
+    /// how long a machine has to answer one. Floor: above two round trips to a
+    /// machine.
     pub health: Duration,
+    /// A machine is silent after this many rounds with no answer. Floor:
+    /// above zero.
+    pub silent_after: u32,
 }
 
 impl Settings {
@@ -133,6 +137,7 @@ impl Settings {
             election: election::Config::DEFAULT,
             reign: Rules::DEFAULT,
             health: Duration::from_secs(1),
+            silent_after: SILENT_AFTER,
         }
     }
 }

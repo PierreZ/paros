@@ -9,17 +9,19 @@
 //! may have created the journal since the last read.
 
 use std::collections::BTreeMap;
+use std::net::SocketAddr;
 
 use moonpool_rpc::IncomingRequest;
 use paros_consensus::journal::Seq;
 use paros_control::cell::health::TaskHealth;
 use paros_control::cell::{
-    Cell, Done, JournalName, MachineId, Plan, Refusal, RequestId, Task, TenantName,
+    self, Cell, Done, JournalName, MachineId, Plan, Refusal, RequestId, Task, TenantName, View,
 };
 use paros_protocol::{
     CatalogRef, CatalogRequest, CellControllerRef, CreateReply, CreateRequest, CreateTenantRequest,
-    FormationRef, ListReply, ListRequest, ListTenantsRequest, Listed, OpenReply, OpenRequest,
-    PlanReply, RegisterReply, RegisterRequest, ReportReply, Status, TaskReport, WhereReply,
+    FormationRef, Health, HealthReply, ListReply, ListRequest, ListTenantsRequest, Listed,
+    MachineHealth, OpenReply, OpenRequest, PlanReply, RegisterReply, RegisterRequest, ReportReply,
+    Status, TaskReport, WhereReply,
 };
 
 /// The most names of one page of [`list`] and [`list_tenants`].
@@ -57,6 +59,41 @@ pub fn report(
         machine: machine.0,
         position: cell.map(|cell| cell.position().0),
         tasks,
+    }
+}
+
+/// The answer to `health`, from the view of the controller and the addresses
+/// of its machines. A view that did not ask every machine yet says nothing.
+#[must_use]
+pub fn health(seen: Option<(&View, &BTreeMap<MachineId, SocketAddr>)>) -> HealthReply {
+    let Some((view, sockets)) = seen.filter(|(view, _)| view.whole()) else {
+        return HealthReply::default();
+    };
+    let machine = |(id, socket): (&MachineId, &SocketAddr)| {
+        let seen = view.machines().get(id)?;
+        let health = match seen.health() {
+            cell::Health::Unknown => Health::Unknown,
+            cell::Health::Answers => Health::Answers,
+            cell::Health::Silent => Health::Silent,
+        };
+        let last = seen.last();
+        let tasks = last.into_iter().flat_map(|report| &report.tasks);
+        Some(MachineHealth {
+            machine: id.0,
+            socket: socket.to_string(),
+            health: health.into(),
+            position: last.and_then(|report| report.position).map(|at| at.0),
+            tasks: tasks
+                .map(|(name, health)| TaskReport {
+                    name: name.clone(),
+                    lost: *health == TaskHealth::Lost,
+                })
+                .collect(),
+        })
+    };
+    HealthReply {
+        status: Status::Done.into(),
+        machines: sockets.iter().filter_map(machine).collect(),
     }
 }
 

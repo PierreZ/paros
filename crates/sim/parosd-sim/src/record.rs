@@ -65,6 +65,8 @@ struct Inner {
     asks: Asks,
     pace: Option<Pace>,
     quiet: bool,
+    /// The machine that the quiet tail holds down.
+    held: Option<String>,
     counts: BTreeMap<&'static str, u64>,
     reds: Vec<String>,
     story: Vec<String>,
@@ -243,6 +245,17 @@ impl Record {
     pub(crate) fn pace(&self, ctx: &SimContext) -> Pace {
         let known = self.lock().pace;
         known.unwrap_or_else(|| *self.lock().pace.insert(Pace::draw(ctx)))
+    }
+
+    /// Must the machine at `ip` stay down?
+    #[must_use]
+    pub fn is_held(&self, ip: &str) -> bool {
+        self.lock().held.as_deref() == Some(ip)
+    }
+
+    /// Stops the machine at `ip` for the rest of the run.
+    pub fn hold(&self, ip: &str) {
+        self.lock().held = Some(ip.to_owned());
     }
 
     /// Did the faults stop?

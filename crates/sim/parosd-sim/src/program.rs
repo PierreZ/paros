@@ -16,9 +16,11 @@
 //! journal-sim), writes to each journal and reads it whole. It creates
 //! journals until there are one or two, as the seed draws. One controller must
 //! then stay. Each machine must then give the same plan and the same
-//! journals. A plan that the quiet tail itself forms gets
+//! journals. The health check of the controller must then say which machines
+//! answer, with one machine down on some seeds. A plan that the quiet tail itself forms gets
 //! no write before the tail, and the same checks.
 
+use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::pin::pin;
 use std::time::Duration;
@@ -48,7 +50,7 @@ use paros_journal::config::{JournalConfig, Role};
 use paros_journal::handle::{CallError, Handle};
 use paros_journal_moonpool::address::host;
 use paros_journal_moonpool::{JournalRpc, MoonpoolClock, MoonpoolRandom, address};
-use paros_protocol::OpenRequest;
+use paros_protocol::{Health, HealthRequest, OpenRequest};
 use paros_replicated_state_machine::journal::Page;
 use parosd::join;
 
@@ -71,6 +73,10 @@ const DIES_BEFORE_ITS_ANSWER: &str =
 
 /// The point of parosd where the answer of a creation is lost.
 const LOSES_ITS_ANSWER: &str = "parosd: the answer of the cell controller is lost";
+
+/// How long the controller has to see which machines answer. A new controller
+/// can come first.
+const HEALTH_FOR: Duration = Duration::from_secs(60);
 
 /// The time between two looks of the quiet tail.
 const POLL: Duration = Duration::from_millis(500);
@@ -659,7 +665,8 @@ impl Runtime {
         });
         future::try_join_all(created).await?;
         self.one_state(&cell, end).await?;
-        self.one_plan(&plan, end).await
+        self.one_plan(&plan, end).await?;
+        self.true_health(&cell).await
     }
 
     /// The state of the cell that is formed.
@@ -836,6 +843,57 @@ impl Runtime {
             return Err(failed(format!("cell init answers for {sockets:?}")));
         }
         Ok(())
+    }
+
+    /// The controller says of each machine in service whether it answers. On
+    /// half of the seeds one machine stops first, if no other one is lost.
+    async fn true_health(&self, cell: &Cell) -> SimulationResult<()> {
+        let mut truth = BTreeMap::new();
+        let end = self.ctx.time().now() + HEALTH_FOR;
+        for (id, machine) in cell.machines().iter().filter(|(_, one)| one.in_service) {
+            let runs = self.id_at(machine.socket, end).await? == *id;
+            truth.insert(
+                id.0,
+                if runs {
+                    Health::Answers
+                } else {
+                    Health::Silent
+                },
+            );
+        }
+        let whole = truth.values().all(|health| *health == Health::Answers);
+        if whole && self.ctx.random().random_bool(0.5) {
+            let pick = self.ctx.random().random_range(0..truth.len());
+            let id = *truth.keys().nth(pick).expect("a machine");
+            truth.insert(id, Health::Silent);
+            let at = cell.machines()[&MachineId(id)].socket;
+            self.record.hold(&at.ip().to_string());
+        }
+        let calls = self.calls(self.machines());
+        loop {
+            let asked = calls.controller(|at| at.health(), &HealthRequest {});
+            let said = match asked.await {
+                Ok(reply) => reply.machines,
+                Err(CallsError::NoController) => Vec::new(),
+                Err(error) => return Err(failed(format!("health: {error}"))),
+            };
+            let seen: BTreeMap<u64, Health> =
+                said.iter().map(|one| (one.machine, one.health())).collect();
+            if seen == truth {
+                let silent = truth.values().any(|health| *health == Health::Silent);
+                self.record.count(if silent {
+                    "health showed a silent machine"
+                } else {
+                    "health showed a whole cell"
+                });
+                return Ok(());
+            }
+            if self.over(end) {
+                let why = format!("health: the controller says {seen:?}, the truth is {truth:?}");
+                return Err(failed(why));
+            }
+            self.sleep_up_to(POLL).await?;
+        }
     }
 
     /// [`Runtime::settles`], through a handle of its own.

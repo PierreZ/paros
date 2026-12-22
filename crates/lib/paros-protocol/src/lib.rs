@@ -329,6 +329,13 @@ pub struct MachineHealth {
     /// What the controller knows of it.
     #[prost(enumeration = "Health", tag = "3")]
     pub health: i32,
+    /// The position of its last report ([`ReportReply::position`]). It stays
+    /// when the machine is silent.
+    #[prost(uint64, optional, tag = "4")]
+    pub position: Option<u64>,
+    /// The tasks of its last report.
+    #[prost(message, repeated, tag = "5")]
+    pub tasks: Vec<TaskReport>,
 }
 
 /// The answer to [`HealthRequest`].
