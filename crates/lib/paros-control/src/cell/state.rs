@@ -91,7 +91,7 @@ pub struct Missing {
 }
 
 impl Missing {
-    fn any(&self) -> bool {
+    pub(super) fn any(&self) -> bool {
         self.node || self.matchmaker || self.controller || !self.places.is_empty()
     }
 }

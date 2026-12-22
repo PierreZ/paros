@@ -265,6 +265,11 @@ fn a_booking_that_does_not_fit_its_shape_is_refused() {
 /// A cell of five machines with the journal `orders` of a grid, placed as in
 /// [`a_grid_on_five_machines_has_this_table`].
 fn cell() -> Cell {
+    cell_of(grid())
+}
+
+/// [`cell`], with `orders` of `shape`.
+fn cell_of(shape: Shape) -> Cell {
     let ids = CellIds {
         tenant: CELL,
         control: JournalId(0xC0),
@@ -279,7 +284,7 @@ fn cell() -> Cell {
         tenant: ACME,
     };
     assert!(cell.apply(Seq(0), tenant).is_ok());
-    let mut booking = placed_from(100, grid(), 5, &[], &[]).expect("five machines");
+    let mut booking = placed_from(100, shape, 5, &[], &[]).expect("five machines");
     booking.journal = ORDERS;
     let create = Command::Create {
         name: JournalName::new("orders").expect("a name"),
@@ -438,6 +443,59 @@ fn only_a_missed_index_is_given() {
     assert!(cell.apply(Seq(4), give(&[], Some(NodeId(1000)))).is_ok());
 }
 
+/// A journal that misses one seat only, whichever it is, is not whole.
+#[test]
+fn each_seat_alone_is_missed() {
+    let kinds: [fn(&mut Missing); 4] = [
+        |one| one.node = false,
+        |one| one.matchmaker = false,
+        |one| one.controller = false,
+        |one| one.places.clear(),
+    ];
+    let mut reached = [false; 4];
+    for (n, kind) in (1..=5).flat_map(|n| (0..kinds.len()).map(move |kind| (n, kind))) {
+        let mut cell = cell();
+        replace(&mut cell, n, 50);
+        let all = missing(&cell);
+        let mut given = all.clone();
+        kinds[kind](&mut given);
+        if given == all {
+            continue;
+        }
+        reached[kind] = true;
+        if given.any() {
+            assert_eq!(cell.apply(Seq(3), cell.seat(&given)), Ok(Done::Seated));
+        }
+        let mut left = missing(&cell);
+        assert!(left.any());
+        kinds[kind](&mut left);
+        assert!(!left.any(), "{left:?}");
+    }
+    assert_eq!(reached, [true; 4]);
+}
+
+#[test]
+fn each_index_role_has_its_own_count() {
+    let shape = Shape::new(QuorumSystem::grid(2, 2)).with(IndexRole::Batcher, 2);
+    let counts: Vec<_> = shape.counts().collect();
+    assert_eq!(counts, [(IndexRole::Batcher, 2)]);
+
+    let cell = cell_of(shape.with(IndexRole::Unbatcher, 3));
+    assert_eq!(Cell::restore(&cell.checkpoint()), Some(cell.clone()));
+    let names = index_addresses(&cell).map(|addresses| {
+        let name = |one: Address| one.0.rsplit('/').next().map(str::to_owned);
+        addresses.into_iter().filter_map(name).collect::<Vec<_>>()
+    });
+    let task = |role| Task {
+        tenant: ACME,
+        journal: ORDERS,
+        role,
+    };
+    let batchers = [0, 1].map(|index| task(Role::Batcher(index)).name());
+    let unbatchers = [0, 1, 2].map(|index| task(Role::Unbatcher(index)).name());
+    assert_eq!(names, [batchers.to_vec(), unbatchers.to_vec()]);
+}
+
 #[test]
 fn an_index_at_another_address_is_no_state() {
     let mut good = cell();
@@ -516,4 +574,17 @@ fn a_shape_has_one_form_in_bytes() {
     for changes in bad {
         assert_eq!(with(changes), None, "{changes:?}");
     }
+}
+
+#[test]
+fn a_journal_runs_with_the_limits_of_its_cell() {
+    let limits = WriteLimits {
+        records: 3,
+        bytes: 20_000,
+    };
+    let sockets = (1..=5).map(|n| (MachineId(n), socket(n))).collect();
+    let booking = placed(grid(), 5, &[], &[]).expect("five machines");
+    let described = Description::new(booking, sockets, limits).expect("a description");
+    let tunables = described.config().tunables;
+    assert_eq!((tunables.write_records, tunables.write_bytes), (3, 20_000));
 }
