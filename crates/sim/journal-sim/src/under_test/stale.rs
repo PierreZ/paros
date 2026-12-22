@@ -132,8 +132,8 @@ where
         Ok(())
     }
 
-    async fn scrub(&mut self, spare: bool) -> io::Result<bool> {
-        self.store.lock().await.scrub(spare).await
+    async fn scrub(&mut self, soon: bool) -> io::Result<bool> {
+        self.store.lock().await.scrub(soon).await
     }
 }
 
