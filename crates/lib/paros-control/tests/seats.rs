@@ -529,6 +529,6 @@ fn a_replacement_starts_its_new_tasks() {
     assert_eq!(work.len(), mine);
     assert!(work.values().all(|work| work.start == Start::First));
     for (task, work) in work {
-        assert!(work.config.address(task.role).is_some());
+        assert!(work.config().address(task.role).is_some());
     }
 }
