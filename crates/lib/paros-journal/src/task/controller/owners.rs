@@ -898,10 +898,7 @@ fn an_owner_tells_a_member_that_did_not_freeze_the_stopped_set_first() {
     world.boot(100, 1);
     world.run(100, &first_set(), [1, 2, 3]);
     while world.deliver(false) {}
-    let second = MatchmakerSet::new(
-        MatchmakerGeneration(1),
-        [1, 2, 3].map(MatchmakerId).to_vec(),
-    );
+    let second = handed_over(1, [1, 2, 3]);
     world.stop(100);
     world.lose = |to, packet| to.0 == "mm-2" || chosen_past_1(to, packet);
     world.boot(100, 500);
