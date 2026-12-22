@@ -139,3 +139,32 @@ fn an_idle_leader_behind_its_replica_tier_collects() {
         nodes[1].gc_fence(),
     );
 }
+
+/// A leader asks a replica only for what it misses, and only on a matchmaker
+/// deployment: a plain Multi-Paxos leader sends what it always sent.
+#[test]
+fn a_leader_pulls_only_from_a_replica_that_is_ahead() {
+    let pulls = |matchmakers: Vec<MatchmakerId>, ahead: u64| {
+        let mut storage = MemStorage::for_node(0, &[0]);
+        storage.config.matchmakers = matchmakers;
+        storage.config.replica_count = 2;
+        let mut n = ColocatedNode::new(&storage, Limits::DEFAULT);
+        campaign(&mut n);
+        for reply in matchmake(&mut registries(1), drain_match_requests(&mut n)) {
+            n.on_match_reply(reply);
+        }
+        assert!(n.is_leader());
+        let _ = drain_tier(&mut n);
+        n.step(Message::ChosenWatermark {
+            from: NodeId(10),
+            replica: crate::membership::ReplicaId(0),
+            watermark: Slot(n.first_unchosen().0 + ahead),
+        });
+        drain_tier(&mut n)
+            .iter()
+            .any(|(to, m)| to.0 == 10 && matches!(m, Message::CatchUpRequest { .. }))
+    };
+    assert!(pulls(vec![MatchmakerId(0)], 1));
+    assert!(!pulls(vec![MatchmakerId(0)], 0));
+    assert!(!pulls(Vec::new(), 1));
+}

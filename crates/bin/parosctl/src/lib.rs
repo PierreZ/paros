@@ -8,21 +8,24 @@
 //! The library holds the commands and runs them on a [`Client`]. [`program`]
 //! makes that client and runs one command. The output has the style of
 //! `fdbcli`: short sections, one `name - value` on each line, and addresses
-//! and names in place of ids. [`status`] holds the rules and the text of
-//! `status`; no command runs them yet.
+//! and names in place of ids. [`data`] writes a journal and reads it.
+//! [`status`] holds the rules and the text of `status`; no command runs them
+//! yet.
 
+pub mod data;
+pub mod program;
 pub mod status;
 
-pub mod program;
-
 use std::fmt::{self, Write as _};
+use std::io;
 use std::net::SocketAddr;
 use std::str::FromStr;
 
 use clap::{Args, Parser, Subcommand};
 use moonpool_rpc::RpcProviders;
 use paros_client::{
-    Client, ClientError, Description, Formed, JournalName, MachineId, TenantName, WriteLimits,
+    Client, ClientError, Description, Formed, InitError, JournalError, JournalName, MachineId,
+    TenantName, WriteLimits,
 };
 
 /// Works with the journals of a parosd cell.
@@ -110,6 +113,29 @@ pub enum Command {
         #[arg(value_name = "TENANT/JOURNAL")]
         journal: JournalPath,
     },
+    /// Write records at the end of a journal, all of them or none.
+    ///
+    /// The command takes the place of the writer of the journal: a program
+    /// that wrote it before is refused at its next write.
+    Write {
+        /// The journal, as in `acme/orders`.
+        #[arg(value_name = "TENANT/JOURNAL")]
+        journal: JournalPath,
+        /// The records, in order. Put `--` before one that starts with `-`.
+        #[arg(value_name = "RECORD", required = true)]
+        records: Vec<String>,
+    },
+    /// Print the records of a journal, one on each line. A byte that is not
+    /// printable ASCII is `\xNN`, and a backslash is `\\`.
+    Read {
+        /// The journal, as in `acme/orders`.
+        #[arg(value_name = "TENANT/JOURNAL")]
+        journal: JournalPath,
+        /// The position of the first record to print. The first record of a
+        /// new journal is at position 0.
+        #[arg(long, value_name = "POSITION")]
+        from: Option<u64>,
+    },
 }
 
 /// A command on the tenants.
@@ -125,13 +151,68 @@ pub enum TenantCommand {
     List,
 }
 
+/// Why a command failed. Its text is the one to print.
+#[derive(Debug)]
+pub enum CommandError {
+    /// A call of the cell failed.
+    Client(ClientError),
+    /// A call of a journal failed.
+    Journal(JournalError),
+    /// The write of [`Command::Write`] has no answer.
+    MaybeWritten,
+    /// The network of the program failed.
+    Network(io::Error),
+}
+
+impl fmt::Display for CommandError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Client(error) => error.fmt(f),
+            Self::Journal(error) => error.fmt(f),
+            Self::MaybeWritten => f.write_str(
+                "the journal did not say that it took the records: they can be in it, now or later",
+            ),
+            Self::Network(error) => write!(f, "the network failed: {error}"),
+        }
+    }
+}
+
+impl std::error::Error for CommandError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Client(error) => Some(error),
+            Self::Journal(error) => Some(error),
+            Self::MaybeWritten => None,
+            Self::Network(error) => Some(error),
+        }
+    }
+}
+
+impl From<ClientError> for CommandError {
+    fn from(error: ClientError) -> Self {
+        Self::Client(error)
+    }
+}
+
+impl From<InitError> for CommandError {
+    fn from(error: InitError) -> Self {
+        Self::Client(error.into())
+    }
+}
+
+impl From<JournalError> for CommandError {
+    fn from(error: JournalError) -> Self {
+        Self::Journal(error)
+    }
+}
+
 impl Command {
     /// Runs the command, and answers the text to print.
     ///
     /// # Errors
     ///
-    /// The error of the call.
-    pub async fn run<P: RpcProviders>(&self, client: &Client<P>) -> Result<String, ClientError> {
+    /// [`CommandError`]
+    pub async fn run<P: RpcProviders>(&self, client: &Client<P>) -> Result<String, CommandError> {
         Ok(match self {
             Self::Init => formed(&client.init(WriteLimits::DEFAULT).await?),
             Self::Tenant(TenantCommand::Create { name }) => {
@@ -157,6 +238,8 @@ impl Command {
                 let tenant = client.tenant(journal.tenant.clone());
                 show(journal, &tenant.describe(&journal.journal).await?)
             }
+            Self::Write { journal, records } => data::write(client, journal, records).await?,
+            Self::Read { journal, from } => data::read(client, journal, *from).await?,
         })
     }
 }

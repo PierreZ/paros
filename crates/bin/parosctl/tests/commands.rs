@@ -6,9 +6,10 @@ use std::net::SocketAddr;
 
 use clap::error::ErrorKind;
 use clap::{CommandFactory, Parser};
-use paros_client::{Formed, MachineId, TenantId, TenantName, WriteLimits};
+use paros_client::{Formed, MachineId, Seq, TenantId, TenantName, Value, WriteLimits};
 use paros_consensus::journal::JournalId;
 use paros_control::cell::{Cell, CellIds, Plan};
+use parosctl::data::{committed, escaped, lines};
 use parosctl::{Cli, Command, JournalPath, Reach, TenantCommand, formed, numbered, show};
 
 fn parse(line: &str) -> Result<Cli, ErrorKind> {
@@ -56,6 +57,27 @@ fn a_person_types_a_command() {
         ("create acme/orders", Command::Create { journal: journal() }),
         ("list acme", Command::List { tenant: acme() }),
         ("show acme/orders", Command::Show { journal: journal() }),
+        (
+            "write acme/orders one -- -two",
+            Command::Write {
+                journal: journal(),
+                records: vec!["one".to_owned(), "-two".to_owned()],
+            },
+        ),
+        (
+            "read acme/orders",
+            Command::Read {
+                journal: journal(),
+                from: None,
+            },
+        ),
+        (
+            "read acme/orders --from 4",
+            Command::Read {
+                journal: journal(),
+                from: Some(4),
+            },
+        ),
     ] {
         let line = format!("parosctl --cell 10.0.1.1:4500,10.0.1.2:4500 {line}");
         let machines = vec![socket(1), socket(2)];
@@ -80,6 +102,14 @@ fn a_bad_line_is_refused() {
         (
             "--cell 10.0.1.1:4500 create a/b/c",
             ErrorKind::ValueValidation,
+        ),
+        (
+            "--cell 10.0.1.1:4500 write acme/orders",
+            ErrorKind::MissingRequiredArgument,
+        ),
+        (
+            "--cell 10.0.1.1:4500 read acme/orders --from -1",
+            ErrorKind::UnknownArgument,
         ),
         (
             "--cell 10.0.1.1:4500 tenant create a/b",
@@ -134,4 +164,18 @@ The cell booked these machines when it created the journal.
     for line in spares {
         assert_eq!(line.matches(":4500").count(), 2, "{line}");
     }
+}
+
+#[test]
+fn write_prints_where_the_records_are() {
+    assert_eq!(committed(Seq(0), 1), "Committed (position 0)\n");
+    assert_eq!(committed(Seq(4), 3), "Committed (positions 4 to 6)\n");
+}
+
+#[test]
+fn read_prints_one_line_for_each_record() {
+    let records: [&[u8]; 4] = [b"one two", b"", b"a\nb\\n", b"\x00~\x7f\xff"];
+    let expected = "one two\n\na\\x0ab\\\\n\n\\x00~\\x7f\\xff\n";
+    assert_eq!(lines(&records.map(Value::from)), expected);
+    assert_eq!(escaped("é".as_bytes()), "\\xc3\\xa9");
 }

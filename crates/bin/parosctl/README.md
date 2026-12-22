@@ -33,6 +33,16 @@ Journal `acme/orders':
   Controllers            - 10.0.1.1:4500, 10.0.1.2:4500, 10.0.1.3:4500
 
 The cell booked these machines when it created the journal.
+
+$ parosctl --cell 10.0.1.1:4500 write acme/orders first second
+Committed (positions 0 to 1)
+
+$ parosctl --cell 10.0.1.1:4500 read acme/orders
+first
+second
+
+$ parosctl --cell 10.0.1.1:4500 read acme/orders --from 1
+second
 ```
 
 `--cell` takes several machines with commas between them. The variable
@@ -43,6 +53,23 @@ runs it one time. Name every machine. When the command stops in the middle, run
 it again with the same machines: it goes on with the plan that it gave.
 
 A journal is always `tenant/journal`.
+
+`write` writes its records in one write: all of them, or none. It prints the
+position of each one, and the first record of a journal is at position 0. **It
+takes the place of the writer of the journal.** A program that wrote the
+journal before is refused at its next write. When two `write` run at the same
+time, one can say that another program took the journal: its records are then
+not there.
+
+When no answer comes, `write` says that the records can be there, now or later.
+They can also be there when it says that the network failed. A `read` that
+shows them ends the doubt. A `read` that does not show them proves nothing
+until another `write` took the journal, because a late copy can still land. So
+a second `write` of the same records can put them there two times.
+
+`read` prints the records that the journal has when the command starts, one on
+each line. A byte that is not printable ASCII is `\xNN`, and a backslash is
+`\\`, as in `fdbcli`.
 
 The program prints the text on stdout, or `ERROR:` and the reason on stderr with
 code 1. It listens, because a journal sends its answers to the address of the
@@ -58,6 +85,12 @@ under moonpool-sim.
 
 - `show` prints what the cell booked at the birth of the journal. It does not
   know which spares replaced a member.
-- The commands `status`, `write` and `read` do not exist yet. The module
-  `status` holds the rules and the text of `status`, and no call fills its
-  facts.
+- The command `status` does not exist yet. The module `status` holds its rules
+  and its text, and no call fills its facts.
+- `write` takes the place of the writer before it looks at the size: records
+  that do not fit in one write are refused, and the old writer lost its place.
+- `read` ends with "the records below position N are gone" when the writer
+  trims the journal while the command runs. Run it again.
+- `write` takes its records from the command line, as text, and at most as many
+  as one write carries. `read` keeps the whole answer in memory before it
+  prints it.

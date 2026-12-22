@@ -869,7 +869,11 @@ fn a_leader_that_jumps_below_the_acceptor_floor_leads_on() {
 /// of a later ballot, so the leader leads on.
 #[test]
 fn a_leader_that_jumps_to_its_own_prefix_leads_on() {
-    let (mut nodes, _) = an_old_leader_beats_on();
+    let ids: [u64; 3] = [0, 1, 2];
+    let mut nodes = ids.map(|id| deployed_node(id, &ids, &ids, 1));
+    elect(&mut nodes, &mut registries(1), 0);
+    let _ = nodes[0].propose_entry(entry(1, 1, 7));
+    pump(&mut nodes, 0);
     let own = nodes[0].first_unchosen();
     assert!(own > nodes[0].acceptor().first_slot());
     nodes[0].end_past_floor(own);

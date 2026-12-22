@@ -252,6 +252,8 @@ pub enum Event {
         acceptor: AcceptorId,
         /// The slot of the log.
         slot: u64,
+        /// A fingerprint of the chosen value, as [`Event::Vote`] names it.
+        value: u64,
     },
     /// An acceptor hands a promise of `ballot` to its network. Recorded
     /// before the bytes leave, so that the judge of votes sees a promise
