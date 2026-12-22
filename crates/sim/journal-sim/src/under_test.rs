@@ -683,8 +683,9 @@ async fn serve_matchmaker(
 /// node ([`freed`]).
 const FREED_POLL: Duration = Duration::from_millis(500);
 
-/// Waits until no shard of the nodes of the journal names a node of
-/// `lost`, the earlier nodes of this machine whose stores are lost.
+/// Waits until no shard of `family` (the nodes or the matchmakers of the
+/// journal) names a task of `lost`, the earlier nodes or matchmakers of
+/// this machine whose stores are lost.
 /// moonpool counts the copies of a shard by machine: a new node on the
 /// machine of a lost member would count as that member's copy, and the
 /// fault engine would take one copy past what the configuration can lose.
@@ -694,9 +695,12 @@ const FREED_POLL: Duration = Duration::from_millis(500);
 /// naming a lost node keeps the machine out until the iteration ends: the
 /// node pool still keeps a spare for each lost member. A registration that
 /// comes later names no lost node (`paros_journal::shard::lose_node`), so a
-/// machine that joined and restarts does not wait for its own. Returns early when
-/// the iteration ends.
-async fn freed(ctx: &SimContext, journal: JournalId, lost: &[Task]) {
+/// machine that joined and restarts does not wait for its own. A lost
+/// matchmaker leaves the shards of the matchmakers once the owner replaced
+/// it: the set that names it ends, and the pool that the next handover
+/// declares names it no more (`paros_journal::shard::lose_matchmaker`).
+/// Returns early when the iteration ends.
+async fn freed(ctx: &SimContext, journal: JournalId, lost: &[Task], family: Family) {
     let hosts: Vec<String> = lost
         .iter()
         .map(|task| paros_journal_moonpool::address::host(&task_address(task)))
@@ -707,7 +711,7 @@ async fn freed(ctx: &SimContext, journal: JournalId, lost: &[Task]) {
         let shards = ctx.shards();
         let named = shards.names().into_iter().any(|name| {
             name.starts_with(&prefix)
-                && !name.starts_with(&matchmakers)
+                && name.starts_with(&matchmakers) == (family == Family::Matchmakers)
                 && shards.get(&name).is_some_and(|state| {
                     state
                         .sets
@@ -720,6 +724,14 @@ async fn freed(ctx: &SimContext, journal: JournalId, lost: &[Task]) {
             return;
         }
     }
+}
+
+/// The shards that [`freed`] reads: those of the nodes, or those of the
+/// matchmakers ([`paros_journal::shard::matchmaker_family`]).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Family {
+    Nodes,
+    Matchmakers,
 }
 
 /// The key of [`Joined`] in the state of the iteration.
@@ -1116,7 +1128,8 @@ fn lost_nodes(ctx: &SimContext, journal: JournalRef) -> BTreeSet<TaskId> {
         .collect()
 }
 
-/// The matchmakers lost for good in this run: wiped (also before the wipe
+/// The matchmakers lost for good in this run, each incarnation of a
+/// machine ([`incarnation`]) on its own: wiped (also before the wipe
 /// reaches their next boot), blank, with a store that refused on damage,
 /// or whose copy of the matchmaker pool moonpool's fault engine counts as
 /// lost (damage that the store reads only at its next boot). Empty before
@@ -1126,6 +1139,7 @@ fn lost_matchmakers(ctx: &SimContext, journal: JournalRef) -> BTreeSet<TaskId> {
         return BTreeSet::new();
     };
     let disks = Disks::of(ctx.state(), journal);
+    let joined = Joined::of(ctx.state(), journal).lock().clone();
     let damaged = ctx
         .shards()
         .lost(&paros_journal::shard::matchmaker_pool(JournalId(journal.0)));
@@ -1133,14 +1147,23 @@ fn lost_matchmakers(ctx: &SimContext, journal: JournalRef) -> BTreeSet<TaskId> {
         .tasks
         .iter()
         .filter(|task| task.role == MATCHMAKER || task.role == SPARE_MATCHMAKER)
-        .filter(|task| {
+        .flat_map(|task| {
             let ip = &topology.processes[task.process];
-            disks.gone(ctx, task.id, ip)
+            let later = joined
+                .iter()
+                .copied()
+                .filter(move |id| id.0 % STRIDE == task.id.0);
+            std::iter::once(task.id)
+                .chain(later)
+                .map(move |id| (id, ip))
+        })
+        .filter(|(id, ip)| {
+            disks.gone(ctx, *id, ip)
                 || ip
                     .parse::<std::net::IpAddr>()
                     .is_ok_and(|ip| damaged.contains(&ip))
         })
-        .map(|task| task.id)
+        .map(|(id, _)| id)
         .collect()
 }
 
@@ -1373,6 +1396,11 @@ impl ParosJournal {
         if task.role == NODE || task.role == SPARE {
             return self.run_machine(task, topology, ctx, &recorder).await;
         }
+        if task.role == MATCHMAKER || task.role == SPARE_MATCHMAKER {
+            return self
+                .run_matchmaker_machine(task, topology, ctx, &recorder)
+                .await;
+        }
         let config = self.config(ctx, topology);
         match self.run_one(task, topology, ctx, recorder, &config).await? {
             Ended::Lost | Ended::Rests => {
@@ -1391,6 +1419,13 @@ enum Ended {
     /// The task retired, or stops for good in this iteration for another
     /// reason.
     Rests,
+}
+
+impl Ended {
+    /// [`Ended::Lost`] when `lost`, else [`Ended::Rests`].
+    fn lost_if(lost: bool) -> Self {
+        if lost { Self::Lost } else { Self::Rests }
+    }
 }
 
 impl ParosJournal {
@@ -1413,12 +1448,10 @@ impl ParosJournal {
         let node = task.role == NODE || task.role == SPARE;
         let matchmaker = task.role == MATCHMAKER || task.role == SPARE_MATCHMAKER;
         if stays_down(task, ctx, &disks, &retired, &recorder) {
-            // A node whose store refused on damage is lost.
-            return Ok(if node && disks.damaged(task.id) {
-                Ended::Lost
-            } else {
-                Ended::Rests
-            });
+            // A node or a matchmaker whose store refused on damage is lost.
+            return Ok(Ended::lost_if(
+                (node || matchmaker) && disks.damaged(task.id),
+            ));
         }
         // A node with no identity mark never runs under its id: `run_node`
         // refuses its blank disk (below), its machine is a new node now, and
@@ -1442,9 +1475,9 @@ impl ParosJournal {
                 serve_matchmaker(ctx, &config, task, &disks, driver, network, &recorder).await?;
             if lost {
                 // A matchmaker must refuse its blank disk, and nothing else:
-                // then it never runs again in this iteration.
+                // then it never runs again under its id.
                 refused_blank_store(ran.map_err(stopped)?, task)?;
-                return Ok(Ended::Rests);
+                return Ok(Ended::Lost);
             }
             ran
         } else {
@@ -1523,7 +1556,7 @@ impl ParosJournal {
         } else {
             return ran.map_err(task_stopped).map(|()| Ended::Rests);
         }
-        Ok(if node { Ended::Lost } else { Ended::Rests })
+        Ok(Ended::lost_if(node || matchmaker))
     }
 
     /// Runs the machine of node `task`: its node, and after each loss of
@@ -1561,7 +1594,7 @@ impl ParosJournal {
             let ended = {
                 let run = std::pin::pin!(async {
                     if n > 0 {
-                        freed(ctx, self.id(), &previous).await;
+                        freed(ctx, self.id(), &previous, Family::Nodes).await;
                         let disks = Disks::of(ctx.state(), self.journal);
                         for lost in &previous {
                             disks.clear_node(ctx, lost.id).await.map_err(disk)?;
@@ -1609,6 +1642,64 @@ impl ParosJournal {
         }
         while let Some(served) = lost.next().await {
             served?;
+        }
+        ctx.shutdown().cancelled().await;
+        Ok(())
+    }
+}
+
+impl ParosJournal {
+    /// Runs the machine of matchmaker `task`: its matchmaker, and after
+    /// each loss of the store of a matchmaker, a new matchmaker under a new
+    /// id ([`incarnation`]), as an operator hands the machine to the journal
+    /// again (#1869 (pool refills)). The new matchmaker runs with the
+    /// `JournalConfig` of the journal and its own id and address, and
+    /// announces itself to the controllers, which offer it as a spare
+    /// matchmaker. A matchmaker that lost its store answers nothing.
+    async fn run_matchmaker_machine(
+        &self,
+        task: &Task,
+        topology: &Topology,
+        ctx: &SimContext,
+        recorder: &Recorder,
+    ) -> Result<(), Stop> {
+        let base = self.config(ctx, topology);
+        let joined = Joined::of(ctx.state(), self.journal);
+        for n in 0.. {
+            assert!(
+                n < INCARNATIONS,
+                "the machine of task {} lost the stores of {INCARNATIONS} matchmakers in one \
+                 iteration",
+                task.id.0
+            );
+            let matchmaker = incarnation(task, n);
+            let id = matchmaker_id(matchmaker.id);
+            let mut config = base.clone();
+            let recorder = recorder.incarnation(matchmaker.id);
+            if n > 0 {
+                config.matchmakers.insert(id, task_address(&matchmaker));
+                let previous: Vec<Task> = (0..n).map(|m| incarnation(task, m)).collect();
+                freed(ctx, self.id(), &previous, Family::Matchmakers).await;
+                let disks = Disks::of(ctx.state(), self.journal);
+                for lost in &previous {
+                    disks.clear_matchmaker(ctx, lost.id).await.map_err(disk)?;
+                }
+                assert_sometimes!(
+                    true,
+                    "journal-sim: a lost matchmaker's machine joins under a new id"
+                );
+                if joined.lock().insert(matchmaker.id) {
+                    recorder.matchmaker_joined();
+                }
+                paros_journal::shard::join_matchmaker(&config, id, task_address(&matchmaker));
+            }
+            match self
+                .run_one(&matchmaker, topology, ctx, recorder, &config)
+                .await?
+            {
+                Ended::Lost => paros_journal::shard::lose_matchmaker(&config, id),
+                Ended::Rests => break,
+            }
         }
         ctx.shutdown().cancelled().await;
         Ok(())

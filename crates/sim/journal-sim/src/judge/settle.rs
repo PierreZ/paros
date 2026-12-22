@@ -53,8 +53,9 @@
 //!    (item M3 of `paros_controller::rules`), so a member that stays frozen
 //!    with no known successor is a publication that did not end (L26,
 //!    closed). Each member of the set in force is in the pool of
-//!    matchmakers that the topology drew ([`Event::MatchmakerPool`]), not
-//!    only in the system's own reports.
+//!    matchmakers that the topology drew ([`Event::MatchmakerPool`]), or
+//!    joined it since under a new id ([`Event::MatchmakerJoined`], #1869
+//!    (pool refills)), not only in the system's own reports.
 //! 7. Each node that a matchmaker holds retired, or that the operator
 //!    asked to retire ([`Event::Decommissioned`]), and that is not a member
 //!    and not wiped is retired: the matchmaker refuses each registration
@@ -149,7 +150,8 @@ pub struct Settle {
     /// of the next one does not hide the next one.
     serving: BTreeMap<crate::topology::TaskId, u64>,
     /// The pool of matchmakers of the topology
-    /// ([`Event::MatchmakerPool`]), if the stream holds it.
+    /// ([`Event::MatchmakerPool`]), if the stream holds it, and each
+    /// matchmaker that joined since ([`Event::MatchmakerJoined`]).
     matchmaker_pool: Option<BTreeSet<MatchmakerRef>>,
     /// The window of beats, in milliseconds ([`Event::Pace`]).
     window_ms: Option<u64>,
@@ -504,7 +506,7 @@ impl Settle {
             if !outside.is_empty() {
                 why.push(format!(
                     "the matchmaker set in force (generation {}) names matchmakers {outside:?} \
-                     outside the pool of the topology",
+                     outside the pool of the topology and the matchmakers that joined since",
                     set.generation
                 ));
             }
@@ -631,6 +633,11 @@ impl Judge for Settle {
                         .map(|task| MatchmakerRef(u64::from(task.0)))
                         .collect(),
                 );
+            }
+            Event::MatchmakerJoined { matchmaker } => {
+                if let Some(pool) = &mut self.matchmaker_pool {
+                    pool.insert(*matchmaker);
+                }
             }
             Event::Wiped { acceptor } | Event::Damaged { acceptor } => {
                 self.wiped.insert(*acceptor);

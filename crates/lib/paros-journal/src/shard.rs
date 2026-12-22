@@ -200,6 +200,12 @@ pub(crate) struct Ledger {
     /// Each node whose store is lost: it never runs again under its id
     /// ([`lose_node`]).
     lost: BTreeSet<NodeId>,
+    /// Each matchmaker that joined under a new id, at its address
+    /// ([`join_matchmaker`]): it is in no `JournalConfig`.
+    joined_matchmakers: BTreeMap<MatchmakerId, Address>,
+    /// Each matchmaker whose store is lost: it never runs again under its
+    /// id ([`lose_matchmaker`]).
+    lost_matchmakers: BTreeSet<MatchmakerId>,
 }
 
 /// What the shard of the node pool ([`node_pool`]) stands on, in hosts:
@@ -1019,6 +1025,27 @@ pub fn lose_node(config: &JournalConfig, id: NodeId) {
     with_ledger(config.journal, |ledger| ledger.lost.insert(id));
 }
 
+/// Matchmaker `id` of the journal of `config` lost its store: it never runs
+/// again under its id, and its machine may run a new matchmaker of the
+/// journal ([`join_matchmaker`]). The matchmaker pool that a controller
+/// declares from now on counts no copy of it. It does nothing outside a
+/// simulation.
+pub fn lose_matchmaker(config: &JournalConfig, id: MatchmakerId) {
+    with_ledger(config.journal, |ledger| ledger.lost_matchmakers.insert(id));
+}
+
+/// Matchmaker `id` of the journal of `config` joined under a new id, at
+/// `address`: the shards of the matchmakers that name it count a copy on
+/// its host, and the matchmaker pool that a controller declares from now on
+/// counts it. The program calls it before it runs the new matchmaker, as an
+/// operator hands its machine to the journal again (#1869 (pool refills)).
+/// It does nothing outside a simulation.
+pub fn join_matchmaker(config: &JournalConfig, id: MatchmakerId, address: Address) {
+    with_ledger(config.journal, |ledger| {
+        ledger.joined_matchmakers.insert(id, address)
+    });
+}
+
 /// Declares the shard of the registration of `members` by `node`: it must
 /// keep as many copies as a majority of `members`, among the members whose
 /// store is not lost ([`lose_node`]), or every one of those when fewer are
@@ -1203,14 +1230,29 @@ pub fn matchmaker_pool(journal: JournalId) -> String {
 
 /// Declares the matchmaker pool of the journal of `config`: every
 /// matchmaker of the pool keeps at least `need` clean copies, the size of
-/// the set that the owner chose. `host` names the process of an
-/// address.
+/// the set that the owner chose. The pool is the matchmakers of `config`
+/// and each one that joined under a new id ([`join_matchmaker`]), less the
+/// ones whose store is lost ([`lose_matchmaker`]). `host` names the process
+/// of an address.
 pub(crate) fn declare_matchmaker_pool(
     config: &JournalConfig,
     need: usize,
     host: &impl Fn(&Address) -> String,
 ) {
-    let pool: Vec<MatchmakerId> = config.matchmakers.keys().copied().collect();
+    let (joined, lost) = with_ledger(config.journal, |ledger| {
+        (
+            ledger.joined_matchmakers.keys().copied().collect(),
+            ledger.lost_matchmakers.clone(),
+        )
+    })
+    .unwrap_or_default();
+    let pool: Vec<MatchmakerId> = config
+        .matchmakers
+        .keys()
+        .copied()
+        .chain::<Vec<MatchmakerId>>(joined)
+        .filter(|id| !lost.contains(id))
+        .collect();
     let hosts = matchmaker_hosts(config, &pool, host);
     shard!(
         matchmaker_pool(config.journal),
@@ -1573,15 +1615,18 @@ pub(crate) fn hosts(
         .collect()
 }
 
-/// The hosts of the matchmakers `members`, in their order.
+/// The hosts of the matchmakers `members`, in their order: a matchmaker of
+/// `config`, or one that joined under a new id ([`join_matchmaker`]).
 pub(crate) fn matchmaker_hosts(
     config: &JournalConfig,
     members: &[MatchmakerId],
     host: &impl Fn(&Address) -> String,
 ) -> Vec<String> {
+    let joined =
+        with_ledger(config.journal, |ledger| ledger.joined_matchmakers.clone()).unwrap_or_default();
     members
         .iter()
-        .filter_map(|id| config.matchmakers.get(id))
+        .filter_map(|id| config.matchmakers.get(id).or_else(|| joined.get(id)))
         .map(host)
         .collect()
 }

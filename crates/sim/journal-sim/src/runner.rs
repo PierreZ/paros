@@ -473,6 +473,14 @@ impl Recorder {
         });
     }
 
+    /// The task is a new matchmaker of its machine, under a new id
+    /// ([`Event::MatchmakerJoined`]).
+    pub fn matchmaker_joined(&self) {
+        self.record(Event::MatchmakerJoined {
+            matchmaker: MatchmakerRef(self.acceptor.0),
+        });
+    }
+
     /// The node of this acceptor reports its state.
     pub fn reports_node(&self, report: NodeReport) {
         self.record(Event::NodeReport {

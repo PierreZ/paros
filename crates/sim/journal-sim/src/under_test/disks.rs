@@ -191,15 +191,18 @@ impl Disks {
     ///
     /// The error of the disk when a list, a delete or a sync fails.
     pub async fn clear_node(&self, ctx: &SimContext, task: TaskId) -> io::Result<()> {
-        let provider = provider(ctx);
-        let dir = node_dir(self.journal, task);
-        if provider.exists(&dir).await? {
-            for name in provider.list_dir(&dir).await? {
-                provider.delete(&format!("{dir}/{name}")).await?;
-            }
-            provider.sync_dir(&dir).await?;
-        }
-        Ok(())
+        clear_dir(ctx, &node_dir(self.journal, task)).await
+    }
+
+    /// Deletes every file of the store of matchmaker `task`, whose store is
+    /// lost, before its machine runs a new matchmaker: moonpool reads the
+    /// copies of a machine from every file on its disk.
+    ///
+    /// # Errors
+    ///
+    /// The error of the disk when a list, a delete or a sync fails.
+    pub async fn clear_matchmaker(&self, ctx: &SimContext, task: TaskId) -> io::Result<()> {
+        clear_dir(ctx, &matchmaker_dir(self.journal, task)).await
     }
 
     async fn format_node(&self, ctx: &SimContext, task: TaskId, node: Config) -> io::Result<()> {
@@ -343,6 +346,18 @@ impl Disks {
             store_config(),
         ))
     }
+}
+
+/// Deletes every file of `dir`, if it exists, and syncs the directory.
+async fn clear_dir(ctx: &SimContext, dir: &str) -> io::Result<()> {
+    let provider = provider(ctx);
+    if provider.exists(dir).await? {
+        for name in provider.list_dir(dir).await? {
+            provider.delete(&format!("{dir}/{name}")).await?;
+        }
+        provider.sync_dir(dir).await?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

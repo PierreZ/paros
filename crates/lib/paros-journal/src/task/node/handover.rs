@@ -54,6 +54,11 @@ where
                         ..
                     },
                 ) => self.learn_addresses(config),
+                // A frozen matchmaker names the successor: a member that
+                // joined under a new id is in no `JournalConfig`.
+                MatchOutcome::Refused(MatchRefusal::Stopped {
+                    successor: Some(set),
+                }) => self.admit_matchmakers(&set.clone()),
                 MatchOutcome::Refused(_) | MatchOutcome::Probed { .. } => {}
             }
         }
@@ -77,6 +82,7 @@ where
     /// is later than the set it believes; the answer is the generation that
     /// the node believes after the call.
     pub(super) fn learn(&mut self, set: &MatchmakerSet) -> ClientAnswer {
+        self.admit_matchmakers(set);
         if self.core.learn_matchmakers(set) {
             probe!(
                 reachable,
@@ -88,5 +94,26 @@ where
             .matchmaker_set()
             .map_or(set.generation, |believed| believed.generation);
         ClientAnswer::HandingOver(believed)
+    }
+
+    /// Learns where the members of `set` are, and admits each one whose
+    /// address it knows to the matchmaker pool of the core: a matchmaker
+    /// that joined under a new id is in no `JournalConfig` (#1869 (pool
+    /// refills)), and the core ignores a set that names a matchmaker
+    /// outside its pool.
+    fn admit_matchmakers(&mut self, set: &MatchmakerSet) {
+        self.book.learn_matchmakers(set);
+        let known: Vec<_> = set
+            .members()
+            .iter()
+            .copied()
+            .filter(|id| self.book.matchmaker(*id).is_some())
+            .collect();
+        if self.core.extend_matchmaker_pool(&known) {
+            probe!(
+                reachable,
+                "paros-journal: a node admits a matchmaker that joined later"
+            );
+        }
     }
 }

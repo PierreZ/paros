@@ -304,6 +304,14 @@ pub enum Event {
         /// The matchmaker.
         matchmaker: MatchmakerRef,
     },
+    /// A machine runs a new matchmaker under a new id, after the store of
+    /// its matchmaker was lost (#1869 (pool refills)): the matchmaker joins
+    /// the matchmaker pool of the journal, beside the pool that the topology
+    /// drew ([`Event::MatchmakerPool`]).
+    MatchmakerJoined {
+        /// The new matchmaker.
+        matchmaker: MatchmakerRef,
+    },
     /// A store opened and read its state clean while the disk view of
     /// moonpool's fault engine priced its whole copy lost before the open:
     /// damage priced too high (`under_test::agreement`).
@@ -468,6 +476,7 @@ impl Event {
             Event::Joined { .. } => Some("joined"),
             Event::Damaged { .. } => Some("damaged"),
             Event::MatchmakerLost { .. } => Some("matchmaker lost"),
+            Event::MatchmakerJoined { .. } => Some("matchmaker joined"),
             Event::DiskFailed => Some("disk failed"),
             Event::PricedTooHigh => Some("copy priced lost, opened clean"),
             Event::Retired { .. } => Some("retired"),
