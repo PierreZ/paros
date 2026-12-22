@@ -269,7 +269,7 @@ pub enum Message {
     /// reporting all previously accepted `(ballot, entry)` in that suffix so the
     /// new leader can re-propose in-flight values (gap fill).
     ///
-    /// An acceptor whose compaction floor is above `from_slot` answers a `Nack`
+    /// An acceptor whose floor is above `from_slot` answers a `Nack`
     /// instead: it truncated the accepted entries for `[from_slot, first_slot)`, so
     /// a Promise could not report them, and the candidate would treat those
     /// already-chosen slots as free. A candidate that far behind must recover the
@@ -387,12 +387,11 @@ pub enum Message {
         /// The contested slot: the `Accept`'s slot, or the `Prepare`'s
         /// `from_slot` when a `Prepare` is refused.
         slot: Slot,
-        /// The sender's acceptor floor: a floor point it heard, or its own
-        /// fold floor at a compaction or a trim-point jump. Below it every
-        /// slot is chosen, and the learners serve it (catch-up or
-        /// `TrimmedTo`): a fact at any ballot. The receiver raises its own
-        /// acceptor floor to it, so a refused candidate asks its next Phase 1
-        /// from a higher point (`301b57d:specs/tla/replica-watermark/`, `AskAgain`).
+        /// The sender's acceptor floor: a floor point it heard. Below it every
+        /// slot is chosen, and `f + 1` learners hold it and serve it
+        /// (catch-up or `TrimmedTo`): a fact at any ballot. The receiver
+        /// raises its own acceptor floor to it, so a refused candidate asks
+        /// its next Phase 1 from a higher point (`301b57d:specs/tla/replica-watermark/`, `AskAgain`).
         /// Slot 0 teaches nothing. The wire formats are not frozen: peers
         /// run the same version (postcard is positional, so `serde(default)`
         /// serves only a self-describing format).

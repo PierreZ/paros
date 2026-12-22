@@ -154,14 +154,23 @@ impl Disk {
         &self.records
     }
 
+    /// The retained learned records.
+    #[must_use]
+    pub fn learned(&self) -> &BTreeMap<Slot, (Ballot, Command)> {
+        &self.learned
+    }
+
     /// The node's log on disk, in slot order: at each slot its newest
-    /// record, the vote or the learned record, the higher ballot first.
+    /// record, the vote or the learned record, the higher ballot first. It
+    /// starts at the compaction floor: the acceptor can keep votes below it
+    /// until `f + 1` nodes hold their slots.
     pub fn log(&self) -> impl Iterator<Item = (Slot, &(Ballot, Command))> + '_ {
         let slots: BTreeSet<Slot> = self
             .records
             .keys()
             .chain(self.learned.keys())
             .copied()
+            .filter(|slot| *slot >= self.learned_first)
             .collect();
         slots.into_iter().filter_map(|slot| {
             let record = match (self.records.get(&slot), self.learned.get(&slot)) {

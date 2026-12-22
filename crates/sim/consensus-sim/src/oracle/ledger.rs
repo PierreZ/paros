@@ -40,6 +40,11 @@
 //!    every reply answers a request of a chosen slot with the outcome the
 //!    journal rules gave that request when it ran; a copy of it gets that
 //!    same outcome.
+//! 9. **An acceptor floor rests on `f + 1` learners** ([`FLOOR_HELD`]):
+//!    when a disk drops its votes below a slot, at least `f + 1` learners
+//!    (nodes or replicas) reported a durable watermark at or above it (D7
+//!    of `docs/design/paper-departures.md`). Below the floor their logs are
+//!    the only copies of a slot.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -67,6 +72,8 @@ pub const PREFIX_SHRINKS: &str = "the durable chosen prefix never shrinks";
 pub const ONE_PROPOSAL: &str = "a ballot proposes one command per slot";
 /// Oracle 8.
 pub const REPLY_RAN: &str = "a reply gives a request the outcome it got when it ran";
+/// Oracle 9.
+pub const FLOOR_HELD: &str = "f + 1 learners hold every slot below an acceptor floor";
 
 /// The durable facts of one run.
 #[derive(Debug)]
@@ -95,6 +102,8 @@ pub struct Ledger {
     /// Per `(slot, ballot)`, the fingerprint of the command its first
     /// `Accept` carried, and the party that sent it. Never pruned.
     proposals: BTreeMap<(Slot, Ballot), (u64, String)>,
+    /// Per learner (by name), the highest watermark it reported durable.
+    reported: BTreeMap<String, Slot>,
 }
 
 impl Ledger {
@@ -113,6 +122,7 @@ impl Ledger {
             durable: BTreeMap::new(),
             journal: JournalSpec::new(mode),
             proposals: BTreeMap::new(),
+            reported: BTreeMap::new(),
         }
     }
 
@@ -463,6 +473,33 @@ impl Ledger {
         );
         *known = index;
     }
+
+    /// The learner `who` wrote a report of `watermark` (`WriteOp::Report`):
+    /// its disk holds every slot below it.
+    pub fn reported(&mut self, who: &str, watermark: Slot) {
+        let known = self.reported.entry(who.to_owned()).or_insert(watermark);
+        *known = (*known).max(watermark);
+    }
+
+    /// Oracle 9: the disk named `disk` drops its votes below `floor`, in a
+    /// deployment built to survive `f` failures.
+    ///
+    /// # Panics
+    ///
+    /// If fewer than `f + 1` learners reported `floor`.
+    pub fn floor_raised(&self, disk: &str, floor: Slot, f: usize) {
+        let holders: Vec<&String> = self
+            .reported
+            .iter()
+            .filter(|(_, watermark)| **watermark >= floor)
+            .map(|(who, _)| who)
+            .collect();
+        assert!(
+            holders.len() > f,
+            "{FLOOR_HELD}: {disk} raised its acceptor floor to {}, which only {holders:?} reported (f = {f})",
+            floor.0
+        );
+    }
 }
 
 #[cfg(test)]
@@ -630,6 +667,19 @@ mod tests {
         assert!(message.contains(PREFIX_SHRINKS), "{message}");
         let message = panics(|| ledger.crashed("node 0", None));
         assert!(message.contains(PREFIX_SHRINKS), "{message}");
+    }
+
+    #[test]
+    fn a_floor_needs_the_reports_of_f_plus_one_learners() {
+        let mut ledger = ledger();
+        ledger.reported("node 0", Slot(4));
+        ledger.reported("node 0", Slot(2));
+        let message = panics(|| ledger.floor_raised("node 0", Slot(4), 1));
+        assert!(message.contains(FLOOR_HELD), "{message}");
+        ledger.reported("node 1", Slot(3));
+        ledger.floor_raised("node 2", Slot(3), 1);
+        let message = panics(|| ledger.floor_raised("node 2", Slot(4), 1));
+        assert!(message.contains(FLOOR_HELD), "{message}");
     }
 
     #[test]

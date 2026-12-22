@@ -1070,6 +1070,9 @@ fn disk(error: io::Error) -> Stop {
     } else if error.kind() == io::ErrorKind::TimedOut {
         Stop::Hung(error.to_string())
     } else {
+        if error.kind() == io::ErrorKind::StorageFull {
+            assert_sometimes!(true, "journal-sim: a task stops on a full disk");
+        }
         Stop::Disk(error.to_string())
     }
 }
