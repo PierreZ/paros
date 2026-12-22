@@ -827,10 +827,11 @@ where
         self.declare();
     }
 
-    /// Does the node take the call `id` of `reply_to`? Only its first copy:
-    /// the network may deliver a packet two times (the contract of
-    /// [`Network`]), and a handle never sends a call again under the same
-    /// id. The calls are reads and operator calls (writes, set leaders and
+    /// Does the node take the call `id` of `reply_to`? Only its first copy.
+    /// The network delivers a packet at most once (the contract of
+    /// [`Network`]) and a handle never sends a call again under the same id,
+    /// so a second copy does not come; the check keeps the node safe if one
+    /// does. The calls are reads and operator calls (writes, set leaders and
     /// truncates are requests of the client table, which runs each once). A
     /// read changes nothing; an operator call is a compare-and-set (a
     /// reconfigure on its `since`, a step down on its ballot). But a copy
@@ -1817,7 +1818,7 @@ mod tests {
             id: 7,
             call: ClientCall::Members,
         };
-        // The network delivers the call two times, then one more call.
+        // The same call comes two times, then one more call.
         let next = Packet::Call {
             reply_to: handle.clone(),
             id: 8,

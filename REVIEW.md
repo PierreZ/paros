@@ -2,7 +2,25 @@
 
 What a reviewer checks on a paros pull request, by the kind of diff. The doctrine is in
 `AGENTS.md` and `crates/lib/paros-consensus/AGENTS.md`; this file only says where to look first. A reviewer is an agent or a person who did
-not write the change. Report a finding with its file and line, and say which rule it breaks.
+not write the change.
+
+Failure in paros means a broken Paxos guarantee: two values chosen for one slot, an
+acknowledged write lost, a journal that cannot heal or advance after the faults stop, or a
+judge that passes a broken run. Such a finding is always Important.
+
+## How to report
+
+- Give each finding its file and line, and the rule it breaks. A claim about behaviour with
+  no file and line is not a finding.
+- When a finding is one case of a pattern, say so and name the other cases, so that all of
+  them get fixed.
+- Skip what CI already checks: formatting, clippy, the layers, the module style, dead paths
+  in Markdown, lockfiles and generated files.
+- Style and naming are a Nit. Report five Nits at most: each one costs a commit and another
+  round of review.
+- A second review reads only what changed since the first one. After two rounds, list the
+  Nits that are left in the PR description. An Important finding that is still open blocks the
+  merge: take it to Pierre.
 
 ## On every pull request
 
@@ -33,7 +51,7 @@ These paths are judges. Read each change to them line by line.
 | `crates/sim/consensus-sim/src/specular.rs`, `cluster/trace/rules.rs` | a rule or a control deleted; a smaller search; a step that a view no longer keeps |
 | `docs/specular-guidance.md` | a priority question or an assumption removed with no reason named |
 | `crates/lib/paros-consensus/src/models/` (the model checkers) | a property deleted; fewer seeds or a shorter schedule |
-| `.github/workflows/`, `scripts/check-*.sh`, `scripts/ci-plan.py` | a job or a step removed; a new `paths-ignore` or plan rule that skips a job when one of its inputs changed (`AGENTS.md`, "A job runs only when it can find something"); `continue-on-error`; a retry |
+| `.github/workflows/`, `scripts/check.sh`, `scripts/check-*.sh`, `scripts/ci-plan.py`, `.claude/settings.json`, `.claude/hooks/` | a job or a step removed; a new `paths-ignore` or plan rule that skips a job when one of its inputs changed (`AGENTS.md`, "A job runs only when it can find something"); `continue-on-error`; a retry; a deny rule or a step of the Stop hook removed |
 | `clippy.toml`, `[workspace.lints]`, a new `#[allow]` | a lint turned off |
 | a test | `#[ignore]`, a deleted test, a retry loop, a longer timeout, a weaker assertion |
 

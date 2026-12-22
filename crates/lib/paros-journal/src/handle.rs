@@ -488,8 +488,8 @@ impl<N: Network, C: Clock> Handle<N, C> {
 
     /// Lets every record below `up_to` go, under the writer `leader`, but
     /// none at or above `seen`: the `next_seq` of the latest view the caller
-    /// saw (an answer to a write, a read or an earlier call). The network
-    /// may deliver the call two times, and the journal clamps each copy to
+    /// saw (an answer to a write, a read or an earlier call). A handle
+    /// that hears no answer sends the call again, and the journal clamps each copy to
     /// `seen`, so a copy that comes after more writes trims none of them.
     /// A `seen` past the true end gives that up: a copy may then trim up to
     /// it.
@@ -834,7 +834,7 @@ impl<N: Network, C: Clock> Handle<N, C> {
                         }
                     }
                     // A refusal that a node other than the target sent: a
-                    // copy that the network repeated or brought late. The
+                    // copy that the network brought late. The
                     // target may still take this copy.
                     First::Left(Heard::NotLeader { from, .. }) if from != target => {
                         probe!(reachable, "paros-journal: a client ignores a stale refusal");
@@ -966,7 +966,7 @@ impl<N: Network, C: Clock> Handle<N, C> {
             match answer {
                 // This copy was not proposed: ask the node that the hint
                 // names, or the next node after a beat. A copy that the
-                // network repeats can still reach that node later; it
+                // network brings late can still reach that node; it
                 // changes no record (known limit L25).
                 ClientAnswer::NotLeader(Some(hint)) if hint != target => {
                     *inner.first_mut() = Some(hint);

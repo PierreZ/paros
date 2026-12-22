@@ -1,0 +1,51 @@
+---
+name: verify
+description: Check a paros change by running it the way a user or the simulation runs it - the examples of the touched crate, consensus-sim walks, journal-sim levels and seeds, and the website build - from a fresh clone in a cloud session. Use before you say a change is done, before a commit, and when asked to show that a change works.
+---
+
+# Verify a change
+
+`scripts/check.sh` proves that the change builds, lints and passes the unit tests of the
+pure crates. This skill proves that it does what it claims: run the part that changed,
+try one thing that must fail, and put the output in the report or the PR description.
+
+Every command runs in the Nix dev shell. On Claude Code on the web, set Nix up first
+(`docs/dev-setup.md`); `scripts/check.sh` also does it. All data is made by the runs
+themselves: no step needs a secret, a screen or a network host other than the flake's.
+
+## 1. Run the part that changed
+
+| The change touches | Run |
+|---|---|
+| `paros-consensus` | `cargo run -p paros-consensus --example single_decree` and `--example grow`; then the walks: `cargo nextest run --release -p consensus-sim` (more seeds: `MOONPOOL_WALK_SEEDS=1500`) |
+| a protocol rule | the above, then a Specular run (`docs/specular.md`, `scripts/specular.sh`) |
+| `paros-controller` | `cargo run -p paros-controller --example heal` |
+| `paros-journal`, `-port`, `-moonpool` | `cargo run -p paros-journal --example journal` and `--example many_writers`; `cargo run -p paros-journal-moonpool --example journal_sim` and `--example journal_tokio`; `cargo run -p paros-journal-port --example calls` |
+| `paros-replicated-state-machine` | `cargo run -p paros-replicated-state-machine --example kv` |
+| `journal-sim`, or the journal under faults | one level (seconds per seed): `cargo build --profile campaigns -p journal-sim --bin nightly`, then `target/campaigns/nightly run <level> 50 /tmp/<level>.hits` (levels: calm, reboot, messages, cuts, longdown, wipe, tornwrite, rot, top). The campaigns of CI: `cargo nextest run --cargo-profile campaigns -p journal-sim -E 'binary(paros_journal)'` (about 25 minutes on four cores; leave it to CI unless the change needs it) |
+| the facade `paros` | `cargo run -p paros --example consensus` |
+| `website/` or `paros-wasm` | the `update-the-site` skill: `scripts/build-wasm.sh`, then `npm ci && npm run build` in `website/site` (`nix develop .#site`), and the 390 px and 1280 px check |
+
+A run prints what it checked: the example's assertions, the walk's seeds and oracles, the
+level's red and stalled seeds (the must-reach marks go to the hits file, and `nightly judge`
+reads them over all levels). Read that output; a green exit alone shows only that
+nothing panicked.
+
+## 2. Try something that must fail
+
+A check that cannot fail proves nothing. Pick the one that fits:
+
+- A fix: take the fix out of the working tree with an edit and keep the test, run the test
+  that the PR names as red first, see it fail, then put the fix back.
+- A new judge, oracle or probe: break the rule it judges in one line, run, see the judge
+  name the break, then restore.
+- A refusal (a fence, a ballot check, a bad input): run an example or a unit test that
+  sends the input which must be refused.
+
+## 3. Report
+
+Put in the report, for each run: the command, the last lines it printed (the summary, the
+seeds, the judges), and the exit code. Name what you did not run and why (for example, a
+Specular run that the change does not need). A red seed is a finding: replay it alone
+(`target/campaigns/nightly replay <level> <seed>`, or `MOONPOOL_WALK_SEED=<seed>`), never
+run it again until it is green.

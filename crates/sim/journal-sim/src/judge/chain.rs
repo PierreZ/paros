@@ -329,7 +329,7 @@ impl Chain {
             && self.open_truncates.remove(&call).is_some()
         {
             // The journal never trims past the end the caller saw, and a
-            // copy of the call (the network may repeat a packet) can apply
+            // copy of the call (a resend of the handle) can apply
             // after the answer, on a longer log: so an applied truncate
             // permits first_seq up to `min(up_to, seen)`, never more.
             let raised = match answer {

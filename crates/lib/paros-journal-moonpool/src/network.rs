@@ -13,11 +13,12 @@
 //! task restarts at the same address. The endpoints are public: stage 1 has
 //! one journal, no tenant and no token.
 //!
-//! The simulated network of moonpool keeps the order on a connection and
-//! never repeats a packet. The journal must survive both, so [`RpcNetwork`]
-//! has two fault points of its own, which fire only in a simulation: a
-//! packet sent two times, and a packet held back and sent after the next
-//! one.
+//! Each packet leaves as a one-way moonpool-rpc request, which keeps the
+//! contract of the `RequestStream::send` of `FoundationDB`: delivered zero or one
+//! time, in order on its connection. Order breaks across a new connection,
+//! and across packet kinds: `Router::pump` empties the endpoint of each
+//! kind in turn. The journal resends on its own timeouts, so it sees its
+//! own repeats.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::future::Future;
@@ -26,7 +27,6 @@ use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll, Wake, Waker};
 
-use moonpool_buggify::buggify;
 use moonpool_rpc::protocol::request_envelope_len;
 use moonpool_rpc::{
     AccessClass, IncomingRequest, RequestStream, RpcConfig, RpcError, RpcHandle, RpcMethod,
@@ -170,7 +170,6 @@ impl<P: RpcProviders> JournalRpc<P> {
             owner,
             rpc: self.rpc.clone(),
             shared: Arc::clone(&self.shared),
-            held: Mutex::new(None),
         })
     }
 }
@@ -389,16 +388,6 @@ pub struct RpcNetwork<P: RpcProviders> {
     owner: u64,
     rpc: RpcHandle<P>,
     shared: Arc<Shared>,
-    /// A packet held back by the reorder fault point, sent after the next
-    /// one.
-    held: Mutex<Option<Outgoing>>,
-}
-
-/// A packet ready to leave: its socket, its envelope and its kind.
-struct Outgoing {
-    socket: SocketAddr,
-    envelope: Envelope,
-    kind: Kind,
 }
 
 /// The error of [`Network::send`] for a packet larger than one frame of
@@ -431,14 +420,15 @@ impl std::fmt::Display for PacketTooLarge {
 impl std::error::Error for PacketTooLarge {}
 
 impl<P: RpcProviders> RpcNetwork<P> {
-    /// The envelope of `packet` for `to`.
+    /// Sends `packet` to `to` as a one-way request.
     ///
     /// # Errors
     ///
     /// [`io::ErrorKind::InvalidInput`] for an address of another crate, and
     /// [`io::ErrorKind::InvalidData`] with a [`PacketTooLarge`] for a packet
-    /// larger than a frame of the runtime.
-    fn outgoing(&self, to: &Address, packet: &Packet) -> io::Result<Outgoing> {
+    /// larger than a frame of the runtime; the error of moonpool-rpc for a
+    /// request it does not queue.
+    fn send_packet(&self, to: &Address, packet: &Packet) -> io::Result<()> {
         let (socket, task) = address::parse(to)?;
         let kind = Kind::of(packet);
         let envelope = Envelope {
@@ -457,17 +447,8 @@ impl<P: RpcProviders> RpcNetwork<P> {
                 },
             ));
         }
-        Ok(Outgoing {
-            socket,
-            envelope,
-            kind,
-        })
-    }
-
-    /// Sends `out` once, with no fault point.
-    fn send_once(&self, out: &Outgoing) -> io::Result<()> {
-        let (socket, envelope) = (out.socket, &out.envelope);
-        let sent = match out.kind {
+        let envelope = &envelope;
+        let sent = match kind {
             kind @ Kind::Peer => self.send_as::<PeerMethod>(kind, socket, envelope),
             kind @ Kind::Match => self.send_as::<MatchMethod>(kind, socket, envelope),
             kind @ Kind::CleanUp => self.send_as::<CleanUpMethod>(kind, socket, envelope),
@@ -504,25 +485,12 @@ impl<P: RpcProviders> RpcNetwork<P> {
         );
         self.rpc.client(&endpoint.at(socket)).send(envelope)
     }
-
-    /// Sends the packet that the reorder fault point held back, if any.
-    fn release_held(&self) {
-        let held = self
-            .held
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take();
-        if let Some(out) = held {
-            // The held packet already counts as sent: an error loses it.
-            let _ = self.send_once(&out);
-        }
-    }
 }
 
 impl<P: RpcProviders> Network for RpcNetwork<P> {
     fn send(&self, to: &Address, packet: Packet) -> impl Future<Output = io::Result<()>> {
         // moonpool-rpc queues a one-way request at once: nothing to wait for.
-        std::future::ready(self.send_now(to, &packet))
+        std::future::ready(self.send_packet(to, &packet))
     }
 
     /// The socket of `address`: the process that serves it, as moonpool
@@ -532,52 +500,12 @@ impl<P: RpcProviders> Network for RpcNetwork<P> {
     }
 
     async fn receive(&self) -> io::Result<Packet> {
-        self.receive_now().await
-    }
-}
-
-impl<P: RpcProviders> RpcNetwork<P> {
-    /// [`Network::send`], with the two fault points.
-    fn send_now(&self, to: &Address, packet: &Packet) -> io::Result<()> {
-        // A packet that cannot leave is refused before a fault point can
-        // hold it.
-        let out = self.outgoing(to, packet)?;
-        // Reorder: hold this packet back, and send it after the next one.
-        // It also leaves when the task waits for a packet again, or when
-        // its network is dropped. A handle whose last call is held sends
-        // it only at its next call: the packet is late, as the contract of
-        // the network allows.
-        if buggify!() {
-            let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
-            if held.is_none() {
-                *held = Some(out);
-                return Ok(());
-            }
-        }
-        let sent = self.send_once(&out);
-        // Repeat: the same packet a second time.
-        if sent.is_ok() && buggify!() {
-            let _ = self.send_once(&out);
-        }
-        self.release_held();
-        sent
-    }
-
-    /// [`Network::receive`].
-    async fn receive_now(&self) -> io::Result<Packet> {
-        std::future::poll_fn(|cx| {
-            // A held packet leaves at the latest when its task waits again.
-            self.release_held();
-            self.shared.poll_receive(&self.key, self.owner, cx)
-        })
-        .await
+        std::future::poll_fn(|cx| self.shared.poll_receive(&self.key, self.owner, cx)).await
     }
 }
 
 impl<P: RpcProviders> Drop for RpcNetwork<P> {
     fn drop(&mut self) {
-        // The held packet already counts as sent: it leaves now.
-        self.release_held();
         let mut router = self.shared.router();
         // A network that replaced this one keeps its mailbox and its waker.
         if router

@@ -156,8 +156,8 @@ control `table_none`, a replica without the table runs a write two times) and th
   below the last one that ran is dropped as stale and gets no reply. A client has one request in
   flight, as in the paper. The handle of paros-journal runs many calls at once, so it speaks as
   one pseudonym for each call in flight, like a frankenpaxos client.
-- **A refusal that the network repeats.** A batcher that sends a refused batch again for each
-  refusal it hears doubles the copies at each hop when the network repeats packets: the copies
+- **A refusal that comes many times.** A batcher that sends a refused batch again for each
+  refusal it hears doubles the copies at each hop when many nodes refuse one batch: the copies
   fill the inboxes of the nodes, the votes come late, and the leader opens round after round. A
   refusal names its node, and the batcher holds only the requests that it sent to that node and
   still waits for.

@@ -46,8 +46,8 @@ floor**. A node whose catch-up asks below a peer's floor gets a **trim-point jum
    caller is refused in place (`Outcome::TruncateRefused`). On a multi-writer journal it carries
    the unset uuid, and anyone may send it (`WriterMode::Multi`). Accepted, `first_seq` rises to
    `up_to_seq`, clamped to `seen` and to `next_seq`, and never goes down (`Outcome::Trimmed`).
-   The clamp to `seen` makes a copy of the call harmless: a network may deliver it two times,
-   and a copy decided after more writes trims none of them (#1731 (repeated client call),
+   The clamp to `seen` makes a copy of the call harmless: a handle that hears no answer sends
+   it again, and a copy decided after more writes trims none of them (#1731 (repeated client call),
    decided by Pierre on 2026-12-12; [`docs/architecture/02-data-plane.md` at 7c5f3ab](https://github.com/PierreZ/paros/blob/7c5f3ab/docs/architecture/02-data-plane.md) §2.6).
 4. After the walk, the node compacts: it drops every record up to the compaction target and
    emits `WriteOp::Truncate` with the sealed journal state, ordered after the walk's
