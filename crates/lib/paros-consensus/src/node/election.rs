@@ -484,6 +484,14 @@ impl ColocatedNode {
     /// ballot fell below this node's own promise (it can no longer win, and
     /// a keep-alive would only delay the next campaign).
     ///
+    /// The nodes of the pool that Phase 1 does not ask get it too: on a
+    /// matchmaker deployment a spare or a removed member may campaign, and
+    /// its higher ballot ends this campaign. The next candidate then reads
+    /// the whole suffix again, so two such nodes can keep the cell without a
+    /// leader for as long as one read takes longer than their election
+    /// clocks. The tally ignores their `Promise`, and
+    /// [`ColocatedNode::on_nack`] ignores their `Nack`.
+    ///
     /// The keep-alive asks from [`Election::keep_alive_from`], one past
     /// everything the tally merged, never from the campaign's first slot: an
     /// acceptor answers a `Prepare` with its suffix from the asked slot, and
@@ -513,27 +521,17 @@ impl ColocatedNode {
             from_slot >= election.first_slot(),
             "a keep-alive asks from the campaign's first slot or past it"
         );
-        // Only a member of the campaign's configuration or of a prior one
-        // is asked: Phase 1 reaches nothing else. A promise can come from a
-        // pool node outside them, and the tally ignores it, so the
-        // keep-alive does too (witness: sweep recipe 10352207508829728857
-        // 579175:6364853693681497294 on 5042e11, a keep-alive reached a
-        // pool node outside the campaign's one configuration).
-        let audience = |peer: &NodeId| {
-            election.config().contains(*peer) || election.prior().iter().any(|c| c.contains(*peer))
-        };
-        let answered: Vec<NodeId> = election
-            .promised()
+        // The members that answered, and each node of the pool that Phase 1
+        // does not ask. Such a node (a spare, a removed member) campaigns
+        // too, and it hears nothing of this campaign otherwise.
+        let quiet: Vec<NodeId> = self
+            .pool
             .iter()
             .copied()
             .filter(|peer| *peer != me)
-            .filter(|peer| audience(peer))
+            .filter(|peer| election.promised().contains(peer) || !election.asks(*peer))
             .collect();
-        assert!(
-            answered.iter().all(audience),
-            "a keep-alive asks only the campaign's configurations"
-        );
-        if answered.is_empty() {
+        if quiet.is_empty() {
             return;
         }
         // The campaign is this node's own, at the ballot it minted.
@@ -549,9 +547,14 @@ impl ColocatedNode {
             reachable,
             "phase1: a paging candidate re-sends its Prepare to the peers that answered"
         );
+        probe!(
+            sometimes,
+            quiet.iter().any(|peer| !election.asks(*peer)),
+            "phase1: a paging candidate keeps a node that Phase 1 does not ask quiet"
+        );
         let writes = self.pending_writes.len();
         let config = self.phase1_wire_config();
-        self.send_prepare(answered, ballot, from_slot, config);
+        self.send_prepare(quiet, ballot, from_slot, config);
         // Negative space: a keep-alive is a pure re-send. It moves no
         // durable state and leaves the campaign where it was.
         assert!(
@@ -1206,6 +1209,20 @@ impl ColocatedNode {
     #[cfg_attr(feature = "tracing", tracing::instrument(level = "trace", skip_all, fields(node = self.config.id.0, from = from.0, round = ballot.round, slot = slot.0)))]
     pub(super) fn on_nack(&mut self, from: NodeId, ballot: Ballot, slot: Slot, floor: Slot) {
         if !self.in_pool(from) {
+            return;
+        }
+        // The keep-alive of a paging campaign reaches nodes that Phase 1 does
+        // not ask (`keep_paging_promisers`). The win needs none of them, so
+        // their refusal does not end the campaign.
+        if self
+            .proposer
+            .election()
+            .is_some_and(|e| e.ballot() == ballot && !e.asks(from))
+        {
+            probe!(
+                reachable,
+                "phase1: a Nack of a node that Phase 1 does not ask is ignored"
+            );
             return;
         }
         // The work in flight the Nack answers, restated apart from

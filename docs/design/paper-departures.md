@@ -416,3 +416,15 @@ configuration"). A node also takes a configuration from a matchmaker's refusal: 
   moves, and answers come in one page. The liveness model also makes Phase 1 one step, loses no
   passed request after the faults stop, and lets a campaign after the faults use only a
   configuration bound at its own ballot, so M4 refuses none of those campaigns there.
+- **M15. A long campaign keeps the nodes that it does not ask quiet.** MMP §3: a candidate sends
+  Phase 1 to the acceptors of the configurations in `H_b`, and to no other node. A `Promise` has
+  no pages there. paros: while a candidate reads a paged `Promise` (M10), its keep-alive
+  `Prepare` also goes to each node of the pool that Phase 1 does not ask
+  (`ColocatedNode::keep_paging_promisers`), and the candidate ignores the `Nack` of such a node
+  (`ColocatedNode::on_nack`). Why: any node of the pool may campaign, a spare too. A spare that
+  hears nothing campaigns at a higher ballot and ends the campaign, and the next candidate reads
+  the whole suffix again. The rule is safe because it moves only election clocks and promises: the
+  tally counts no answer of such a node, a promise only refuses lower ballots, and a candidate
+  that ignores a `Nack` still needs a Phase-1 quorum of each configuration. Check: the tests
+  `a_paging_campaign_keeps_a_spare_quiet` and `a_nack_of_a_spare_does_not_end_a_campaign`, and the
+  journal simulation. No Specular run checked it.

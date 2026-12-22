@@ -135,18 +135,21 @@ keep-alive adds no entry to the merge and removes none.
 - The keep-alive resets the election clocks of the peers that answered, so they do not start a
   rival campaign while the candidate pages one slow peer (#428). A campaign whose ballot fell
   below the node's own promise sends no keep-alive: it can no longer win.
-- The keep-alive reaches only the acceptors that the campaign asks. Another node of the pool (a
-  spare, or a node with an older configuration) hears nothing and campaigns after its own
-  timeout. The driver must make that timeout grow: a node of paros-journal doubles its range for
-  each campaign that brought no leader, until the beats of one leader last
-  (`paros-journal/src/task/node/patience.rs`).
+- The keep-alive also reaches each node of the pool that the campaign does not ask (a spare, or a
+  removed member), so that it does not campaign and end this campaign. Its answer counts for
+  nothing: the tally ignores its `Promise`, and the candidate ignores its `Nack` (departure M15 of
+  `docs/design/paper-departures.md`). Such a node still campaigns when it promised a higher ballot,
+  when its acceptor floor lies above the asked slot, or when the messages are lost. So the driver
+  makes its timeout grow: a node of paros-journal doubles its range for each campaign that brought
+  no leader, until the beats of one leader last (`paros-journal/src/task/node/patience.rs`).
 
 ## 8. Costs
 
 - A suffix of `n` entries from one acceptor costs `⌈n / promise_page⌉` round trips, one after
   the other (pages are not pipelined).
 - A keep-alive costs one `Prepare` and one empty `Promise` per answered peer per beat, and no
-  disk write (the acceptor re-affirms the same ballot).
+  disk write (the acceptor re-affirms the same ballot). A node that the campaign does not ask
+  costs the same, plus one write for its first promise at the ballot.
 - A campaign that does not page sends nothing more: the plain path is unchanged.
 
 ## 9. In paros
@@ -216,10 +219,11 @@ lowest registration).
   28-entry page each, 196 MB on one link and 38 M simulated events (witness seed
   1245551733207877429 on `d813220`). Asking from `keep_alive_from` makes the answer an empty
   page (`Election::keep_alive_from` doc).
-- **A keep-alive to a pool node outside the campaign.** Phase 1 reaches only the members of the
-  campaign's configuration and its prior ones; a keep-alive to another pool node was a message
-  the tally ignores (witness recipe `10352207508829728857 579175:6364853693681497294` on
-  `5042e11`). The keep-alive now asks only that audience.
+- **A pool node outside the campaign hears nothing.** On a matchmaker deployment such a node
+  campaigns too. When one read of the suffix takes longer than its election clock, its higher
+  ballot ends the campaign, and the next candidate reads the whole suffix again. Two spares can
+  so keep the cell without a leader. The keep-alive reaches them for that reason, and a `Nack` of
+  such a node must not end the campaign: the win needs no answer of it.
 - **A partial page must not count.** A sender that owes a page has not answered; counting it
   would let the candidate merge a cut suffix and miss a value that could be chosen. The
   invariant is an assertion: "a paging sender has not answered completely" (`Election::paging`).

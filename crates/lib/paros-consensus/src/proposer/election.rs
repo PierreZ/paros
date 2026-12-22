@@ -170,6 +170,13 @@ impl<Id: Copy + Ord, V> Election<Id, V> {
         &self.prior
     }
 
+    /// Whether Phase 1 asks `id`: a member of `C_b` or of a prior
+    /// configuration. The answer of any other node counts for nothing.
+    #[must_use]
+    pub(crate) fn asks(&self, id: Id) -> bool {
+        self.config.contains(id) || self.prior.iter().any(|c| c.contains(id))
+    }
+
     /// Whether every prior configuration holds a Phase-1 quorum of promises —
     /// the completion predicate, in one readable place (see the type doc).
     /// A prior configuration other than `C_b` must also be **sealed**
@@ -512,7 +519,7 @@ impl<Id: Copy + Ord, V: Clone + PartialEq> Proposer<Id, V> {
         // merged or paged. A machine that answers in a new identity at the
         // address a member had (a wiped machine, re-placed) is such a
         // sender: it is in the pool, but in no configuration of this ballot.
-        if !e.config.contains(from) && !e.prior.iter().any(|c| c.contains(from)) {
+        if !e.asks(from) {
             return PromiseFold::Ignored;
         }
         if !e

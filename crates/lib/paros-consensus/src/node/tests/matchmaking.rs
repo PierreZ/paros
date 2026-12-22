@@ -433,29 +433,64 @@ fn open_phase1(n: &mut ColocatedNode, prior: &[AcceptorConfig]) -> Vec<NodeId> {
     targets
 }
 
-/// A paging campaign's keep-alive asks only the members of its
-/// configurations. A pool node outside them can still promise: the tally
-/// ignores it, and the keep-alive never reaches it.
-#[test]
-fn a_keep_alive_skips_a_promiser_outside_the_configurations() {
+/// A campaign of node 0 in `{0, 1, 2}` with the spare node 3, that pages
+/// the suffix of node 1.
+fn paging_with_a_spare() -> ColocatedNode {
     let mut n = deployed_node(0, &[0, 1, 2], &[0, 1, 2, 3], 1);
     let targets = open_phase1(&mut n, &[cfg(&[0, 1, 2])]);
     assert!(!targets.contains(&NodeId(3)), "Phase 1 skips the spare");
     n.set_election_timeout(1_000);
-    let camp = n.ballot();
-    n.step(promise(3, camp));
-    assert!(!n.is_leader(), "the spare's promise counts for nothing");
-    // Node 1 answers one page of a longer suffix: the campaign pages it.
     let page = BTreeMap::from([(Slot(0), (ballot(0, 2), ucmd(9, 0, 1)))]);
-    n.step(promise(1, camp).accepted(page).next(Some(Slot(1))));
+    n.step(promise(1, n.ballot()).accepted(page).next(Some(Slot(1))));
     assert!(!n.is_leader(), "a paged answer is not complete yet");
     let _ = drain(&mut n);
+    n
+}
+
+/// A paging campaign keeps a spare quiet: the spare may campaign, and its
+/// higher ballot would end a campaign that reads a long suffix. Its promise
+/// still counts for nothing.
+#[test]
+fn a_paging_campaign_keeps_a_spare_quiet() {
+    let mut n = paging_with_a_spare();
+    let camp = n.ballot();
     n.tick();
-    let keep_alive = sent_to(&drain(&mut n), "Prepare");
-    assert!(
-        !keep_alive.contains(&NodeId(3)),
-        "a keep-alive never reaches a node outside the configurations: {keep_alive:?}"
-    );
+    let sent = drain(&mut n);
+    let keep_alive: Vec<Message> = sent
+        .into_iter()
+        .filter(|(to, m)| *to == NodeId(3) && matches!(m, Message::Prepare { .. }))
+        .map(|(_, m)| m)
+        .collect();
+    assert_eq!(keep_alive.len(), 1, "one keep-alive: {keep_alive:?}");
+
+    let mut spare = deployed_node(3, &[0, 1, 2], &[0, 1, 2, 3], 1);
+    spare.set_election_timeout(1_000);
+    spare.tick();
+    spare.tick();
+    assert_eq!(spare.election_elapsed(), 2);
+    spare.step(keep_alive[0].clone());
+    assert_eq!(spare.election_elapsed(), 0, "the spare's clock restarts");
+
+    n.step(promise(3, camp));
+    assert!(!n.is_leader(), "the spare's promise counts for nothing");
+}
+
+/// The `Nack` of a node that Phase 1 does not ask leaves the campaign open:
+/// the win needs no answer of that node. The `Nack` of a member ends it.
+#[test]
+fn a_nack_of_a_spare_does_not_end_a_campaign() {
+    let mut n = paging_with_a_spare();
+    let camp = n.ballot();
+    let nack = |from: u64| Message::Nack {
+        from: NodeId(from),
+        ballot: camp,
+        slot: Slot(1),
+        floor: Slot(0),
+    };
+    n.step(nack(3));
+    assert_eq!(n.role(), NodeRole::Candidate, "a spare's Nack is ignored");
+    n.step(nack(2));
+    assert_eq!(n.role(), NodeRole::Follower, "a member's Nack ends it");
 }
 
 /// A keep-alive asks a peer that answered and is a member of the campaign's
