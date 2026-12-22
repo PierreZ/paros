@@ -83,6 +83,7 @@ impl ColocatedNode {
             // slot already present in `chosen`, and a catch-up replay of that
             // slot is then the only message this node keeps receiving. Skipping
             // the walk here wedged that node in a forever catch-up loop.
+            self.end_below(ballot);
             self.close_chosen_round(slot, ballot, command);
             self.advance_chosen_index();
             return;
@@ -111,20 +112,7 @@ impl ColocatedNode {
         // only vote, a replica learns). Below the acceptor floor `f + 1`
         // learners hold the slot, and the matchmaker GC fence counts the
         // acceptor floors of a Phase-2 quorum of `C_b` (`node/gc.rs`).
-        // A slot chosen above this node's ballot means a Phase-1 quorum
-        // promised that higher ballot, so its campaign, its move or its
-        // leadership is over, as a higher `Prepare` ends it in
-        // `on_prepare`. A learn writes no vote and raises no promise, so a
-        // leader that went on would allocate inside the chosen prefix
-        // (`301b57d:specs/tla/node/`, `LeaderFrontier`).
-        let active = self.role != NodeRole::Follower || self.matchmaking.is_some();
-        if active && ballot > self.ballot {
-            probe!(
-                reachable,
-                "learn: a slot chosen above a campaign's ballot closes it"
-            );
-            self.become_follower(None);
-        }
+        self.end_below(ballot);
         assert!(
             self.role != NodeRole::Candidate || self.acceptor.promised() == self.ballot,
             "a learned slot leaves a live campaign's promise at its ballot"
@@ -144,6 +132,26 @@ impl ColocatedNode {
             "a learned slot holds the chosen command in the learned log"
         );
         self.advance_chosen_index();
+    }
+
+    /// End the campaign, the move or the leadership of this node when it runs
+    /// below `choosing`, the ballot of a chosen slot. A Phase-1 quorum
+    /// promised that higher ballot, so the work of this node is over, as a
+    /// higher `Prepare` ends it in `on_prepare`. A learn writes no vote and
+    /// raises no promise, so a leader that went on would allocate inside the
+    /// chosen prefix (`301b57d:specs/tla/node/`, `LeaderFrontier`). A slot
+    /// that the replica knows already ends it too: the repair probe reads
+    /// votes, so a leader can hold a round at such a slot, and a `Commit` can
+    /// overtake the `Prepare` of the ballot that it names.
+    fn end_below(&mut self, choosing: Ballot) {
+        let active = self.role != NodeRole::Follower || self.matchmaking.is_some();
+        if active && choosing > self.ballot {
+            probe!(
+                reachable,
+                "learn: a slot chosen above a campaign's ballot closes it"
+            );
+            self.become_follower(None);
+        }
     }
 
     /// Close the round this node holds open at `slot`, which is known chosen,

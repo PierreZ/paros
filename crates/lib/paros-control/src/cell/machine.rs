@@ -8,7 +8,7 @@
 //! this order:
 //!
 //! 1. [`Start::First`]: format the store of the task, then write the task
-//!    in the manifest ([`Manifest::started`]), then run it. A crash before
+//!    in the manifest ([`Manifest::formatted`]), then run it. A crash before
 //!    the manifest is written starts again from the format: the task never
 //!    ran, so it promised nothing.
 //! 2. [`Start::Again`]: run the task from its store, never format it. When
@@ -19,9 +19,13 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::net::SocketAddr;
 
+use paros_consensus::NodeId;
 use paros_consensus::journal::JournalId;
+use paros_consensus::membership::MatchmakerId;
 use paros_journal::config::{JournalConfig, Role};
 
+use super::bytes::{Reader, Writer};
+use super::description::Description;
 use super::id::{MachineId, TenantId};
 use super::plan::Plan;
 use super::state::Cell;
@@ -61,6 +65,90 @@ impl Task {
     }
 }
 
+/// One change of a [`Manifest`], as the disk of the machine keeps it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Entry {
+    /// The machine is new. Always the first entry, and only the first.
+    New {
+        /// The random id that the machine drew.
+        machine: MachineId,
+        /// The address of its one network runtime.
+        socket: SocketAddr,
+    },
+    /// The machine took the plan of a cell.
+    Plan(Plan),
+    /// The store of a task is formatted.
+    Formatted {
+        /// The role of the task.
+        role: Role,
+        /// Its journal.
+        journal: Description,
+    },
+}
+
+impl Entry {
+    /// The entry in bytes.
+    ///
+    /// # Panics
+    ///
+    /// When a cell books no task of the role: a programmer error.
+    #[must_use]
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let mut out = Writer::new();
+        match self {
+            Self::New { machine, socket } => {
+                out.u8(0);
+                out.u64(machine.0);
+                out.socket(*socket);
+            }
+            Self::Plan(plan) => {
+                out.u8(1);
+                out.bytes(&plan.to_bytes());
+            }
+            Self::Formatted { role, journal } => {
+                let (kind, id) = match role {
+                    Role::Node(id) => (0, id.0),
+                    Role::Matchmaker(id) => (1, id.0),
+                    Role::Controller(id) => (2, id.0),
+                    Role::Batcher(_) | Role::Unbatcher(_) => panic!("a cell books no batcher"),
+                };
+                out.u8(2);
+                out.u8(kind);
+                out.u64(id);
+                out.bytes(&journal.to_bytes());
+            }
+        }
+        out.finish()
+    }
+
+    /// The entry in `bytes`, or `None` when they hold none.
+    #[must_use]
+    pub fn from_bytes(bytes: &[u8]) -> Option<Self> {
+        let mut input = Reader::new(bytes)?;
+        let entry = match input.u8()? {
+            0 => Self::New {
+                machine: MachineId(input.u64()?),
+                socket: input.socket()?,
+            },
+            1 => Self::Plan(Plan::from_bytes(input.bytes()?)?),
+            2 => {
+                let (kind, id) = (input.u8()?, input.u64()?);
+                let role = match kind {
+                    0 => Role::Node(NodeId(id)),
+                    1 => Role::Matchmaker(MatchmakerId(id)),
+                    2 => Role::Controller(NodeId(id)),
+                    _ => return None,
+                };
+                let journal = Description::from_bytes(input.bytes()?)?;
+                Self::Formatted { role, journal }
+            }
+            _ => return None,
+        };
+        input.end()?;
+        Some(entry)
+    }
+}
+
 /// What a machine keeps on its disk, in the same place as its random id:
 /// it loses both or none.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -68,7 +156,7 @@ pub struct Manifest {
     machine: MachineId,
     socket: SocketAddr,
     plan: Option<Plan>,
-    tasks: BTreeMap<Task, JournalConfig>,
+    tasks: BTreeMap<Task, Description>,
 }
 
 /// The machine already holds another plan: it belongs to another cell.
@@ -84,7 +172,8 @@ impl fmt::Display for OtherPlan {
 impl std::error::Error for OtherPlan {}
 
 impl Manifest {
-    /// The manifest of a new machine, which belongs to no cell.
+    /// The manifest of a new machine, which belongs to no cell. Its one
+    /// entry is [`Entry::New`].
     #[must_use]
     pub fn new(machine: MachineId, socket: SocketAddr) -> Self {
         Self {
@@ -95,8 +184,33 @@ impl Manifest {
         }
     }
 
+    /// The manifest that `entries` give, or `None` when they are not the
+    /// entries of one machine in their order.
+    #[must_use]
+    pub fn replay(entries: impl IntoIterator<Item = Entry>) -> Option<Self> {
+        let mut entries = entries.into_iter();
+        let Some(Entry::New { machine, socket }) = entries.next() else {
+            return None;
+        };
+        let mut manifest = Self::new(machine, socket);
+        for entry in entries {
+            match entry {
+                Entry::New { .. } => return None,
+                Entry::Plan(plan) => manifest.take(plan).ok()?,
+                Entry::Formatted { role, journal } => {
+                    let here = (role, machine);
+                    if !journal.booking().tasks().any(|task| task == here) {
+                        return None;
+                    }
+                    manifest.formatted(role, journal);
+                }
+            }
+        }
+        Some(manifest)
+    }
+
     /// Takes the plan of a cell, for ever. The same plan again changes
-    /// nothing.
+    /// nothing. The caller writes [`Entry::Plan`] first.
     ///
     /// # Errors
     ///
@@ -111,11 +225,18 @@ impl Manifest {
         }
     }
 
-    /// Records that the store of `task` is formatted: from here on the
-    /// task starts from its store, with this configuration. The first
-    /// configuration stays.
-    pub fn started(&mut self, task: Task, config: JournalConfig) {
-        self.tasks.entry(task).or_insert(config);
+    /// Records that the store of the task `role` of `journal` is formatted:
+    /// from here on the task starts from its store, with this description.
+    /// The first description stays. The caller writes [`Entry::Formatted`]
+    /// first.
+    pub fn formatted(&mut self, role: Role, journal: Description) {
+        let booking = journal.booking();
+        let task = Task {
+            tenant: booking.tenant,
+            journal: booking.journal,
+            role,
+        };
+        self.tasks.entry(task).or_insert(journal);
     }
 
     /// The id of the machine.
@@ -136,9 +257,9 @@ impl Manifest {
         self.plan.as_ref()
     }
 
-    /// The tasks that started, with their configurations.
+    /// The tasks whose stores are formatted, each with its journal.
     #[must_use]
-    pub fn tasks(&self) -> &BTreeMap<Task, JournalConfig> {
+    pub fn tasks(&self) -> &BTreeMap<Task, Description> {
         &self.tasks
     }
 }
@@ -155,10 +276,18 @@ pub enum Start {
 /// A task that the machine must run.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Work {
-    /// The configuration that the task runs with.
-    pub config: JournalConfig,
+    /// The journal of the task.
+    pub journal: Description,
     /// How it starts.
     pub start: Start,
+}
+
+impl Work {
+    /// The configuration that the task runs with.
+    #[must_use]
+    pub fn config(&self) -> JournalConfig {
+        self.journal.config()
+    }
 }
 
 /// Every task that the machine of `manifest` must run.
@@ -166,13 +295,13 @@ pub struct Work {
 /// `cell` is the fold of the control journal, or `None` when the machine
 /// did not read it yet: the machine then runs what its own disk names, so
 /// a cell that restarts as a whole comes back. A task that the manifest
-/// names is always in the answer, with its stored configuration.
+/// names is always in the answer, with its stored description.
 #[must_use]
 pub fn work(manifest: &Manifest, cell: Option<&Cell>) -> BTreeMap<Task, Work> {
     let mut work: BTreeMap<Task, Work> = BTreeMap::new();
-    for (task, config) in &manifest.tasks {
+    for (task, journal) in &manifest.tasks {
         let again = Work {
-            config: config.clone(),
+            journal: journal.clone(),
             start: Start::Again,
         };
         work.insert(*task, again);
@@ -190,7 +319,7 @@ pub fn work(manifest: &Manifest, cell: Option<&Cell>) -> BTreeMap<Task, Work> {
                     role,
                 };
                 let first = || Work {
-                    config: cell.describe(booking).config(),
+                    journal: cell.describe(booking),
                     start: Start::First,
                 };
                 work.entry(task).or_insert_with(first);
@@ -198,4 +327,34 @@ pub fn work(manifest: &Manifest, cell: Option<&Cell>) -> BTreeMap<Task, Work> {
         }
     }
     work
+}
+
+/// The nodes of the earlier lives of the machine of `manifest`: `cell`, or
+/// the plan when `cell` is `None`, books them on another id at the address
+/// of this machine. That id lost its disk, so its nodes vote no more. The
+/// machine answers that they are lost, and their journals heal at once.
+///
+/// A matchmaker of an earlier life has no such answer: it stays silent.
+#[must_use]
+pub fn lost(manifest: &Manifest, cell: Option<&Cell>) -> BTreeMap<Task, Description> {
+    let mut lost = BTreeMap::new();
+    let formed = manifest.plan.as_ref().map(Cell::formed);
+    for cell in formed.iter().chain(cell) {
+        for booking in cell.bookings() {
+            let nodes = booking.tasks();
+            let nodes = nodes.filter(|(role, _)| matches!(role, Role::Node(_)));
+            for (role, machine) in nodes {
+                let here = cell.machines()[&machine].socket == manifest.socket;
+                if here && machine != manifest.machine {
+                    let task = Task {
+                        tenant: booking.tenant,
+                        journal: booking.journal,
+                        role,
+                    };
+                    lost.insert(task, cell.describe(booking));
+                }
+            }
+        }
+    }
+    lost
 }

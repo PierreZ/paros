@@ -11,9 +11,9 @@ use paros_control::cell::placement::Fault;
 use paros_control::cell::plan::PlanError;
 use paros_control::cell::team::TEAMS_PER_MACHINE;
 use paros_control::cell::{
-    Booking, Cell, CellIds, Command, Created, Creation, Description, Done, JournalEntry,
+    Booking, Cell, CellIds, Command, Created, Creation, Description, Done, Entry, JournalEntry,
     JournalName, MachineId, Manifest, Plan, Refusal, RequestId, Start, Task, TenantId, TenantName,
-    WriteLimits, work,
+    WriteLimits, lost, work,
 };
 use paros_journal::config::Role;
 use paros_replicated_state_machine::StateMachine;
@@ -208,6 +208,23 @@ fn a_plan_books_the_two_journals_of_the_cell() {
         let machines = (1..=3).map(|n| (MachineId(u64::from(n)), socket(n)));
         let refused = Plan::new(ids, machines, WriteLimits::DEFAULT);
         assert_eq!(refused, Err(PlanError::BadIds));
+    }
+}
+
+#[test]
+fn a_cell_that_lost_two_first_members_of_a_journal_keeps_no_majority() {
+    let plan = plan(5);
+    assert!(plan.keeps_majorities(|_| true));
+    for booking in [plan.control(), plan.election()] {
+        let nodes: Vec<MachineId> = booking.nodes.members.values().copied().collect();
+        let matchmakers: Vec<MachineId> = booking.matchmakers.members.values().copied().collect();
+        for members in [nodes, matchmakers] {
+            assert!(!plan.keeps_majorities(|id| !members[..2].contains(&id)));
+        }
+    }
+    for n in 1..=5 {
+        let one = MachineId(n);
+        assert!(plan.keeps_majorities(|id| id != one), "one loss is healed");
     }
 }
 
@@ -873,7 +890,7 @@ fn running(plan: &Plan, n: u8, cell: Option<&Cell>) -> Manifest {
     manifest.take(plan.clone()).expect("no plan before");
     for (task, work) in work(&manifest, cell) {
         assert_eq!(work.start, Start::First);
-        manifest.started(task, work.config);
+        manifest.formatted(task.role, work.journal);
     }
     manifest
 }
@@ -886,7 +903,8 @@ fn a_machine_runs_what_the_cell_books_on_it() {
     let mut booked = 0;
     for n in 1..=5 {
         let manifest = running(&plan, n, Some(&cell));
-        for (Task { journal, role, .. }, config) in manifest.tasks() {
+        for (Task { journal, role, .. }, described) in manifest.tasks() {
+            let config = described.config();
             assert_eq!(config.journal, *journal);
             let address = config.address(*role).expect("a task of the journal");
             assert!(address.0.starts_with(&socket(n).to_string()));
@@ -936,15 +954,75 @@ fn a_machine_takes_one_plan() {
 }
 
 #[test]
-fn the_first_configuration_of_a_task_stays() {
-    let plan = plan(5);
-    let mut manifest = running(&plan, 1, None);
+fn the_first_description_of_a_task_stays() {
+    let small = plan(5);
+    let mut manifest = running(&small, 1, None);
     let (task, first) = manifest.tasks().iter().next().expect("a task");
     let (task, first) = (*task, first.clone());
-    let mut other = first.clone();
-    other.journal = JournalId(99);
-    manifest.started(task, other);
+    // The same journal and the same ids, on fewer machines.
+    let fewer = Cell::formed(&plan(4));
+    let mut others = fewer
+        .bookings()
+        .map(|booking| fewer.describe(booking))
+        .filter(|other| other.booking().journal == task.journal);
+    let other = others.next().expect("the same journal");
+    assert_ne!(other.machines(), first.machines());
+    manifest.formatted(task.role, other);
     assert_eq!(manifest.tasks()[&task], first);
+}
+
+/// The entries that the disk of the machine of `manifest` holds.
+fn entries(manifest: &Manifest) -> Vec<Entry> {
+    let new = Entry::New {
+        machine: manifest.machine(),
+        socket: manifest.socket(),
+    };
+    let plan = manifest.plan().cloned().map(Entry::Plan);
+    let formatted = manifest.tasks().iter().map(|(task, journal)| {
+        let (role, journal) = (task.role, journal.clone());
+        Entry::Formatted { role, journal }
+    });
+    [new].into_iter().chain(plan).chain(formatted).collect()
+}
+
+#[test]
+fn a_manifest_comes_back_from_its_entries() {
+    let manifest = running(&plan(5), 1, None);
+    let entries = entries(&manifest);
+    assert_eq!(entries.len(), 2 + manifest.tasks().len());
+    let read = entries.iter().map(|entry| {
+        let bytes = entry.to_bytes();
+        for short in 0..bytes.len() {
+            assert_eq!(Entry::from_bytes(&bytes[..short]), None);
+        }
+        Entry::from_bytes(&bytes).expect("an entry")
+    });
+    assert_eq!(Manifest::replay(read), Some(manifest));
+}
+
+#[test]
+fn entries_of_no_machine_give_no_manifest() {
+    let good = entries(&running(&plan(5), 1, None));
+    let theirs = entries(&running(&plan(5), 2, None));
+    let twice = [good[0].clone(), good[0].clone()];
+    let other_plan = [good[0].clone(), good[1].clone(), Entry::Plan(plan(4))];
+    let other_machine = [good[0].clone(), theirs[2].clone()];
+    for bad in [&[][..], &good[1..], &twice, &other_plan, &other_machine] {
+        assert_eq!(Manifest::replay(bad.iter().cloned()), None);
+    }
+}
+
+#[test]
+fn a_new_machine_answers_for_the_nodes_of_the_one_before() {
+    let plan = plan(5);
+    let gone = running(&plan, 1, None);
+    assert!(lost(&gone, None).is_empty(), "it lost nothing");
+    let mut new = Manifest::new(MachineId(10), socket(1));
+    assert!(lost(&new, None).is_empty(), "it knows no cell yet");
+    new.take(plan).expect("no plan before");
+    let nodes = gone.tasks().iter();
+    let nodes = nodes.filter(|(task, _)| matches!(task.role, Role::Node(_)));
+    assert!(lost(&new, None).iter().eq(nodes));
 }
 
 /// A cell with one of everything.

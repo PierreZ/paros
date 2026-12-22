@@ -168,7 +168,10 @@ pub enum Steer {
     /// ordered: before the settle rounds, half the orders that start a move
     /// reboot the leader at once, so it boots with the order as its stored
     /// configuration and campaigns with it. The crash keeps what an fsync
-    /// covered, and the node boots again at once.
+    /// covered, and the node boots again at once. Half those orders go to a
+    /// member of the new configuration that does not lead too, as an owner may
+    /// order any node of the pool: it campaigns with the order, or reboots on
+    /// it first.
     OrderedRestart,
 }
 
@@ -745,7 +748,8 @@ impl Flavor {
     /// retirement check ends before the replacement (#1589). The operator makes no move:
     /// each reconfiguration and each retirement is a controller's order.
     /// Steered ([`Steer::OrderedRestart`]): before the settle rounds, half
-    /// the orders that start a move reboot the leader at once.
+    /// the orders that start a move reboot the leader at once, and half go to
+    /// a follower too.
     #[must_use]
     pub fn healing() -> Self {
         Self {
@@ -758,6 +762,7 @@ impl Flavor {
                 reach::CONTROL_RECONFIGURE,
                 reach::CONTROL_STARTED,
                 reach::ORDERED_RESTART,
+                reach::ORDERED_FOLLOWER,
                 reach::CONTROL_STALE_ORDER,
                 reach::CONTROL_RETIRE,
                 reach::CONTROL_RETIRED,

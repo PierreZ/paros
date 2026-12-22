@@ -588,7 +588,12 @@ fn node_id(task: TaskId) -> NodeId {
 
 /// The task of node `id`: a task of the topology, or an incarnation of
 /// one ([`incarnation`]).
-fn node_task(id: NodeId) -> TaskId {
+///
+/// # Panics
+///
+/// When `id` is zero or above 65,536: no journal under test has one.
+#[must_use]
+pub fn node_task(id: NodeId) -> TaskId {
     TaskId(u16::try_from(id.0 - 1).expect("a node id of a task"))
 }
 
@@ -956,7 +961,12 @@ fn matchmaker_id(task: TaskId) -> MatchmakerId {
 }
 
 /// The task of matchmaker `id`.
-fn matchmaker_task(id: MatchmakerId) -> TaskId {
+///
+/// # Panics
+///
+/// When `id` is above 65,535: no journal under test has one.
+#[must_use]
+pub fn matchmaker_task(id: MatchmakerId) -> TaskId {
     TaskId(u16::try_from(id.0).expect("a matchmaker id of a task"))
 }
 
