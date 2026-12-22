@@ -434,8 +434,11 @@ configuration"). A node also takes a configuration from a matchmaker's refusal: 
   a member campaigns first (`election_window`). With several such nodes, each one's `Prepare`
   restarted the clock of every member, no member campaigned again, and each campaign was nacked
   by the next: in journal-sim (top 16937844895035511969) no node led for the whole quiet tail.
-  Check: the Specular verdict is pending (the run needs about 32 GB of memory). journal-sim is the
-  control: the seed has no leader without the rule; `node/tests/election.rs` pins the rule.
+  Liveness rests on a driver whose election timeout grows after each lost campaign (the
+  `Patience` of paros-journal, L34) and on M15: with a fixed timeout range and a paged campaign, the
+  nodes outside the configuration end the members' campaigns, because no `Prepare` of a member
+  reaches them. Check: no Specular run checked the rule (Specular is postponed). journal-sim is
+  the control: the seed has no leader without the rule; `node/tests/election.rs` pins the rule.
 - **M15. A long campaign keeps the nodes outside its configurations quiet.** MMP §3: a candidate
   sends Phase 1 to the acceptors of the configurations in `H_b`, and to no other node. A `Promise`
   has no pages there. paros: while a candidate reads a paged `Promise` (M10), its keep-alive
