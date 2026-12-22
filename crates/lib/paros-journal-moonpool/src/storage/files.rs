@@ -183,9 +183,12 @@ pub(super) fn shard_of(id: JournalId) -> Option<String> {
 /// that each one names. moonpool claims the meta file of the store for the
 /// family (`moonpool_buggify::record::claim_family`), when the store is
 /// created and each time it opens. So a wiped matchmaker holds no copy
-/// until its store is created again, which never happens under its id
-/// (#1766 (matchmaker failure: one owner), rule 1): a declaration that
-/// names it again does not count it as a copy. A damage of any byte of the
+/// until a store is created again on its machine, which never happens
+/// under its id (#1766 (matchmaker failure: one owner), rule 1). Its
+/// machine can run a matchmaker under a new id (#1869 (pool refills)),
+/// whose store moonpool would count for a declaration that names the lost
+/// one: so a declaration names no lost matchmaker
+/// (`paros_journal::shard::lose_matchmaker`). A damage of any byte of the
 /// store costs every copy. The store of a node is a copy of every shard
 /// of the nodes of its journal that holds no record
 /// ([`paros_journal::shard::node_families`]: the registrations, the

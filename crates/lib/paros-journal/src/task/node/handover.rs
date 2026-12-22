@@ -37,6 +37,14 @@ where
         // learns only there whom to announce itself to
         // ([`Node::announce`]), and the core campaigns with that
         // configuration only once each member is in its pool.
+        // Every answer that names a later matchmaker set (a frozen
+        // generation's successor, the generation in force, a GC answer's
+        // newer set) admits its members first: a member that joined under
+        // a new id is in no `JournalConfig`, and the core ignores a set
+        // that names a matchmaker outside its pool.
+        if let Some(set) = later_set(&reply) {
+            self.admit_matchmakers(&set);
+        }
         if let FromMatchmaker::Match(MatchReply { outcome, .. }) = &reply {
             match outcome {
                 MatchOutcome::Registered { history, .. } => {
@@ -54,11 +62,6 @@ where
                         ..
                     },
                 ) => self.learn_addresses(config),
-                // A frozen matchmaker names the successor: a member that
-                // joined under a new id is in no `JournalConfig`.
-                MatchOutcome::Refused(MatchRefusal::Stopped {
-                    successor: Some(set),
-                }) => self.admit_matchmakers(&set.clone()),
                 MatchOutcome::Refused(_) | MatchOutcome::Probed { .. } => {}
             }
         }
@@ -115,5 +118,25 @@ where
                 "paros-journal: a node admits a matchmaker that joined later"
             );
         }
+    }
+}
+
+/// The later matchmaker set that `reply` names, if any: the successor of a
+/// frozen generation, the generation in force that refused an older one, or
+/// the newer set of a GC answer.
+fn later_set(reply: &FromMatchmaker) -> Option<MatchmakerSet> {
+    match reply {
+        FromMatchmaker::Match(MatchReply {
+            outcome:
+                MatchOutcome::Refused(
+                    MatchRefusal::Stopped {
+                        successor: Some(set),
+                    }
+                    | MatchRefusal::Generation { current: set },
+                ),
+            ..
+        }) => Some(set.clone()),
+        FromMatchmaker::Gc(ack) => ack.newer.clone(),
+        FromMatchmaker::Match(_) | FromMatchmaker::Reconfigure(_) => None,
     }
 }

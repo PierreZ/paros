@@ -1239,20 +1239,12 @@ pub(crate) fn declare_matchmaker_pool(
     need: usize,
     host: &impl Fn(&Address) -> String,
 ) {
-    let (joined, lost) = with_ledger(config.journal, |ledger| {
-        (
-            ledger.joined_matchmakers.keys().copied().collect(),
-            ledger.lost_matchmakers.clone(),
-        )
+    let joined: Vec<MatchmakerId> = with_ledger(config.journal, |ledger| {
+        ledger.joined_matchmakers.keys().copied().collect()
     })
     .unwrap_or_default();
-    let pool: Vec<MatchmakerId> = config
-        .matchmakers
-        .keys()
-        .copied()
-        .chain::<Vec<MatchmakerId>>(joined)
-        .filter(|id| !lost.contains(id))
-        .collect();
+    let pool: Vec<MatchmakerId> = config.matchmakers.keys().copied().chain(joined).collect();
+    // `matchmaker_hosts` leaves out each matchmaker whose store is lost.
     let hosts = matchmaker_hosts(config, &pool, host);
     shard!(
         matchmaker_pool(config.journal),
@@ -1616,16 +1608,25 @@ pub(crate) fn hosts(
 }
 
 /// The hosts of the matchmakers `members`, in their order: a matchmaker of
-/// `config`, or one that joined under a new id ([`join_matchmaker`]).
+/// `config`, or one that joined under a new id ([`join_matchmaker`]). A
+/// matchmaker whose store is lost ([`lose_matchmaker`]) names no host: its
+/// machine can run a matchmaker under a new id, whose store would count as
+/// a copy for a declaration that names the lost one.
 pub(crate) fn matchmaker_hosts(
     config: &JournalConfig,
     members: &[MatchmakerId],
     host: &impl Fn(&Address) -> String,
 ) -> Vec<String> {
-    let joined =
-        with_ledger(config.journal, |ledger| ledger.joined_matchmakers.clone()).unwrap_or_default();
+    let (joined, lost) = with_ledger(config.journal, |ledger| {
+        (
+            ledger.joined_matchmakers.clone(),
+            ledger.lost_matchmakers.clone(),
+        )
+    })
+    .unwrap_or_default();
     members
         .iter()
+        .filter(|id| !lost.contains(id))
         .filter_map(|id| config.matchmakers.get(id).or_else(|| joined.get(id)))
         .map(host)
         .collect()
@@ -2455,6 +2456,46 @@ mod tests {
         let last = names(&["machine-1"]);
         assert_eq!(declare(1026, &book), (Some(Keep::AtLeast(2)), last));
         assert_eq!(Keep::AtLeast(2).needs(1), 1);
+    }
+
+    /// Matchmaker 0 lost its store, and matchmaker 1024 runs on its
+    /// machine. A shard that names matchmaker 0 counts no copy on that
+    /// machine; one that names matchmaker 1024 does; and the pool counts
+    /// matchmaker 1024, not matchmaker 0.
+    #[test]
+    fn a_matchmaker_shard_counts_a_joined_matchmaker_and_no_lost_one() {
+        let calls = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let _clear = ClearSink::install(Box::new(Whole(std::rc::Rc::clone(&calls))));
+        let nodes = [1, 2, 3].map(|n| (NodeId(n), Address(format!("node-{n}"))));
+        let matchmakers = [0, 1, 2].map(|m| (MatchmakerId(m), Address(format!("mm-{m}"))));
+        let config = JournalConfig::new(JournalId(1), nodes, matchmakers);
+        let host = |address: &Address| address.0.clone();
+        let ids =
+            |ids: &[u64]| -> Vec<MatchmakerId> { ids.iter().map(|&id| MatchmakerId(id)).collect() };
+        let every = names(&["mm-0", "mm-1", "mm-2"]);
+        assert_eq!(matchmaker_hosts(&config, &ids(&[0, 1, 2]), &host), every);
+
+        lose_matchmaker(&config, MatchmakerId(0));
+        join_matchmaker(&config, MatchmakerId(1024), Address("mm-0".to_owned()));
+        let left = names(&["mm-1", "mm-2"]);
+        assert_eq!(matchmaker_hosts(&config, &ids(&[0, 1, 2]), &host), left);
+        let joined = names(&["mm-1", "mm-2", "mm-0"]);
+        assert_eq!(
+            matchmaker_hosts(&config, &ids(&[1, 2, 1024]), &host),
+            joined
+        );
+
+        declare_matchmaker_pool(&config, 3, &host);
+        let call = calls.borrow_mut().pop().expect("the call of the pool");
+        let mut pool: Vec<String> = call.sets.expect("its members")[0]
+            .iter()
+            .map(|replica| replica.address().to_owned())
+            .collect();
+        pool.sort();
+        assert_eq!(pool, names(&["mm-0", "mm-1", "mm-2"]));
+        // A joined matchmaker that loses its store leaves the pool too.
+        lose_matchmaker(&config, MatchmakerId(1024));
+        assert_eq!(matchmaker_hosts(&config, &ids(&[1, 2, 1024]), &host), left);
     }
 
     #[test]

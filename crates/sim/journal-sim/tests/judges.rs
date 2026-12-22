@@ -2714,6 +2714,26 @@ fn a_matchmaker_set_outside_the_pool_of_the_topology_is_red() {
 }
 
 #[test]
+fn a_matchmaker_set_with_a_matchmaker_that_joined_is_green() {
+    // The topology drew matchmakers 10 and 11; matchmaker 12 joined later.
+    quiet(&Journal::new(), &Journal::new(), |h| {
+        h.push(Event::MatchmakerPool(vec![TaskId(10), TaskId(11)]));
+        h.push(Event::MatchmakerJoined {
+            matchmaker: MatchmakerRef(12),
+        });
+    })
+    .assert_green();
+    // Matchmaker 13 joined, not 12: the set still names 12 from nowhere.
+    let h = quiet(&Journal::new(), &Journal::new(), |h| {
+        h.push(Event::MatchmakerPool(vec![TaskId(10), TaskId(11)]));
+        h.push(Event::MatchmakerJoined {
+            matchmaker: MatchmakerRef(13),
+        });
+    });
+    h.assert_unsettled("names matchmakers [12] outside the pool of the topology");
+}
+
+#[test]
 fn a_journal_that_does_not_stay_settled_is_red() {
     // The leader takes a new ballot between each two polls: every poll
     // finds the journal settled, and it never stays so.

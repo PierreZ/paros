@@ -587,7 +587,8 @@ fn node_task(id: NodeId) -> TaskId {
 /// of the topology.
 const STRIDE: u16 = 1024;
 
-/// How many nodes one machine runs at most in one iteration: the port of
+/// How many nodes, or matchmakers, one machine runs at most in one
+/// iteration: the port of
 /// each one (`PORT + id` of the topology) must fit a `u16`.
 const INCARNATIONS: u16 = 50;
 
@@ -605,8 +606,9 @@ fn incarnation_host(host: &str, n: u16) -> String {
     std::net::SocketAddr::new(socket.ip(), port).to_string()
 }
 
-/// Incarnation `n` of the machine of node task `task`: its node after the
-/// stores of `n` nodes of the machine were lost (#1869 (pool refills)). It
+/// Incarnation `n` of the machine of node or matchmaker task `task`: its
+/// node or matchmaker after the stores of `n` of them on the machine were
+/// lost (#1869 (pool refills)). It
 /// is a task of its own, with its own id (so its own node id and acceptor
 /// id), the same role and process, and its own port. Incarnation 0 is the
 /// task itself.
@@ -699,8 +701,10 @@ const FREED_POLL: Duration = Duration::from_millis(500);
 /// matchmaker leaves the shards of the matchmakers once the owner replaced
 /// it: the set that names it ends, and the pool that the next handover
 /// declares names it no more (`paros_journal::shard::lose_matchmaker`).
-/// Returns early when the iteration ends.
-async fn freed(ctx: &SimContext, journal: JournalId, lost: &[Task], family: Family) {
+/// Returns `false` when the iteration ends first. A machine waits only
+/// before the first boot of a new node or matchmaker ([`Joined`]): after a
+/// restart, the shards name the task that joined, on the same machine.
+async fn freed(ctx: &SimContext, journal: JournalId, lost: &[Task], family: Family) -> bool {
     let hosts: Vec<String> = lost
         .iter()
         .map(|task| paros_journal_moonpool::address::host(&task_address(task)))
@@ -720,8 +724,11 @@ async fn freed(ctx: &SimContext, journal: JournalId, lost: &[Task], family: Fami
                         .any(|replica| hosts.iter().any(|host| replica.address() == host))
                 })
         });
-        if !named || ctx.time().sleep(FREED_POLL).await.is_err() {
-            return;
+        if !named {
+            return true;
+        }
+        if ctx.time().sleep(FREED_POLL).await.is_err() {
+            return false;
         }
     }
 }
@@ -737,8 +744,8 @@ enum Family {
 /// The key of [`Joined`] in the state of the iteration.
 const JOINED: &str = "journal-sim joined";
 
-/// The later nodes of the machines ([`incarnation`]) that ran in this
-/// iteration, in the state of the iteration: each one is recorded as
+/// The later nodes and matchmakers of the machines ([`incarnation`]) that
+/// ran in this iteration, in the state of the iteration: each one is recorded as
 /// joined once, at its first boot, and not again after a restart of its
 /// process.
 #[derive(Clone, Default)]
@@ -1593,8 +1600,11 @@ impl ParosJournal {
             let previous: Vec<Task> = (0..n).map(|m| incarnation(task, m)).collect();
             let ended = {
                 let run = std::pin::pin!(async {
-                    if n > 0 {
-                        freed(ctx, self.id(), &previous, Family::Nodes).await;
+                    if n > 0 && !joined.lock().contains(&node.id) {
+                        if !freed(ctx, self.id(), &previous, Family::Nodes).await {
+                            ctx.shutdown().cancelled().await;
+                            return Ok(Ended::Rests);
+                        }
                         let disks = Disks::of(ctx.state(), self.journal);
                         for lost in &previous {
                             disks.clear_node(ctx, lost.id).await.map_err(disk)?;
@@ -1603,9 +1613,8 @@ impl ParosJournal {
                             true,
                             "journal-sim: a lost node's machine joins under a new id"
                         );
-                        if joined.lock().insert(node.id) {
-                            recorder.joined();
-                        }
+                        joined.lock().insert(node.id);
+                        recorder.joined();
                     }
                     self.run_one(&node, topology, ctx, recorder, &config).await
                 });
@@ -1678,17 +1687,20 @@ impl ParosJournal {
             let recorder = recorder.incarnation(matchmaker.id);
             if n > 0 {
                 config.matchmakers.insert(id, task_address(&matchmaker));
-                let previous: Vec<Task> = (0..n).map(|m| incarnation(task, m)).collect();
-                freed(ctx, self.id(), &previous, Family::Matchmakers).await;
-                let disks = Disks::of(ctx.state(), self.journal);
-                for lost in &previous {
-                    disks.clear_matchmaker(ctx, lost.id).await.map_err(disk)?;
-                }
-                assert_sometimes!(
-                    true,
-                    "journal-sim: a lost matchmaker's machine joins under a new id"
-                );
-                if joined.lock().insert(matchmaker.id) {
+                if !joined.lock().contains(&matchmaker.id) {
+                    let previous: Vec<Task> = (0..n).map(|m| incarnation(task, m)).collect();
+                    if !freed(ctx, self.id(), &previous, Family::Matchmakers).await {
+                        break;
+                    }
+                    let disks = Disks::of(ctx.state(), self.journal);
+                    for lost in &previous {
+                        disks.clear_matchmaker(ctx, lost.id).await.map_err(disk)?;
+                    }
+                    assert_sometimes!(
+                        true,
+                        "journal-sim: a lost matchmaker's machine joins under a new id"
+                    );
+                    joined.lock().insert(matchmaker.id);
                     recorder.matchmaker_joined();
                 }
                 paros_journal::shard::join_matchmaker(&config, id, task_address(&matchmaker));
