@@ -389,6 +389,29 @@ pub(crate) struct Registered {
     bound: Option<Ballot>,
 }
 
+/// What every matchmaker refuses. A matchmaker refuses a belief bound below
+/// its floor when it keeps no registration of its configuration
+/// (`MatchRefusal::Released`, departure M4). So once every matchmaker of the
+/// latest set holds a floor above the bound of a registration, and none
+/// keeps its configuration, no copy of its campaign lands anywhere, and
+/// nothing can bind a later campaign to it (`Released` in
+/// `301b57d:specs/tla/owner-config/`, the configuration `stale`).
+struct Refusal<'a> {
+    /// The lowest floor of the matchmakers.
+    floor: Ballot,
+    /// Each configuration that one of them keeps.
+    kept: BTreeSet<&'a Vec<NodeId>>,
+}
+
+impl Refusal<'_> {
+    /// Whether every matchmaker refuses `registered`, a registration of
+    /// `members`.
+    fn covers(&self, members: &[NodeId], registered: &Registered) -> bool {
+        registered.bound.is_some_and(|bound| bound < self.floor)
+            && !self.kept.iter().any(|kept| kept.as_slice() == members)
+    }
+}
+
 /// What a matchmaker reported to the [`Ledger`] after a durable batch.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Reported {
@@ -421,8 +444,10 @@ impl Ledger {
 
     /// Whether the registration of `members` by `node` at `ballot` needs a
     /// new shard. A floor above `ballot` hides it from every later campaign
-    /// already (MMP §3.4), and a shard that stands for it takes the higher
-    /// ballot.
+    /// already (MMP §3.4), a shard that stands for it takes the higher
+    /// ballot, and a registration that every matchmaker refuses already
+    /// needs none ([`Refusal`]): its campaign can stay open behind a cut
+    /// after its shard ended, and no later report would end a new one.
     pub(crate) fn register(
         &mut self,
         node: NodeId,
@@ -438,8 +463,14 @@ impl Ledger {
             registered.bound = registered.bound.zip(bound).map(|(a, b)| a.max(b));
             return false;
         }
-        self.registered
-            .insert((node, members.to_vec()), Registered { ballot, bound });
+        let registered = Registered { ballot, bound };
+        if self
+            .refusal()
+            .is_some_and(|refusal| refusal.covers(members, &registered))
+        {
+            return false;
+        }
+        self.registered.insert((node, members.to_vec()), registered);
         true
     }
 
@@ -478,64 +509,51 @@ impl Ledger {
     }
 
     /// Returns each registration that no matchmaker can take any more, to
-    /// end. A matchmaker refuses a belief bound below its floor when it
-    /// keeps no registration of its configuration
-    /// (`MatchRefusal::Released`, departure M4). So once every matchmaker
-    /// of the latest set that one of them serves holds a floor above the
-    /// bound of a registration, and none keeps its configuration, no copy
-    /// of its campaign lands anywhere, and nothing can bind a later
-    /// campaign to it (`Released` in `301b57d:specs/tla/owner-config/`, the
-    /// configuration `stale`). The leader asks every matchmaker to take its
+    /// end ([`Refusal`]). The leader asks every matchmaker to take its
     /// floor (frankenpaxos), so this comes in a steady journal (#1853
     /// (stale registration shards)).
-    fn release(&mut self) -> Vec<(NodeId, Vec<NodeId>)> {
-        let Some(generation) = self
-            .matchmakers
-            .values()
-            .filter(|reported| reported.active)
-            .map(|reported| reported.set.0)
-            .max()
-        else {
+    fn release(&mut self) -> Vec<RegistrationKey> {
+        let Some(refusal) = self.refusal() else {
             return Vec::new();
         };
-        let Some(set) = self
-            .matchmakers
-            .values()
-            .find(|reported| reported.active && reported.set.0 == generation)
-            .map(|reported| reported.set.1.clone())
-        else {
-            return Vec::new();
-        };
-        let mut floor = None::<Ballot>;
-        for id in &set {
-            match self.matchmakers.get(id) {
-                Some(reported) if reported.set.0 == generation => {
-                    floor = Some(floor.map_or(reported.watermark, |f| f.min(reported.watermark)));
-                }
-                _ => return Vec::new(),
-            }
-        }
-        let Some(floor) = floor else {
-            return Vec::new();
-        };
-        let kept: BTreeSet<&Vec<NodeId>> = self
-            .matchmakers
-            .values()
-            .filter(|reported| reported.set.0 == generation)
-            .flat_map(|reported| reported.kept.values())
-            .collect();
-        let released: Vec<(NodeId, Vec<NodeId>)> = self
+        let released: Vec<RegistrationKey> = self
             .registered
             .iter()
-            .filter(|((_, members), registered)| {
-                registered.bound.is_some_and(|bound| bound < floor) && !kept.contains(members)
-            })
+            .filter(|((_, members), registered)| refusal.covers(members, registered))
             .map(|(key, _)| key.clone())
             .collect();
         for key in &released {
             self.registered.remove(key);
         }
         released
+    }
+
+    /// What every matchmaker refuses now, by the last report of each member
+    /// of the latest set that one of them serves. `None` when a member of
+    /// that set did not report yet.
+    fn refusal(&self) -> Option<Refusal<'_>> {
+        let (generation, set) = self
+            .matchmakers
+            .values()
+            .filter(|reported| reported.active)
+            .map(|reported| (reported.set.0, &reported.set.1))
+            .max_by_key(|(generation, _)| *generation)?;
+        let floor = set
+            .iter()
+            .map(|id| {
+                let reported = self.matchmakers.get(id)?;
+                (reported.set.0 == generation).then_some(reported.watermark)
+            })
+            .collect::<Option<Vec<Ballot>>>()?
+            .into_iter()
+            .min()?;
+        let kept = self
+            .matchmakers
+            .values()
+            .filter(|reported| reported.set.0 == generation)
+            .flat_map(|reported| reported.kept.values())
+            .collect();
+        Some(Refusal { floor, kept })
     }
 
     /// A node knows that the garbage-collection floor `floor` is effective:
@@ -2015,6 +2033,27 @@ mod tests {
         assert!(ledger.register(NodeId(2), ballot(7, 2), None, &stale));
         let (_, released) = ledger.report(MatchmakerId(2), reported(0, floor, &[]));
         assert_eq!(released, Vec::new());
+    }
+
+    /// A campaign behind a cut stays open after its shard ended, and its
+    /// node declares the campaign again at each beat: the matchmakers may
+    /// report nothing after that, so a new shard would stand for good.
+    #[test]
+    fn a_campaign_that_every_matchmaker_refuses_gets_no_shard_again() {
+        let floor = ballot(3, 3);
+        let members = [NodeId(2), NodeId(3), NodeId(5)];
+        let mut ledger = Ledger::default();
+        assert!(ledger.register(NodeId(2), ballot(4, 2), Some(ballot(2, 2)), &members));
+        for id in 0..3 {
+            ledger.report(MatchmakerId(id), reported(0, floor, &[]));
+        }
+        assert!(ledger.registered.is_empty(), "the last report ends it");
+        assert!(!ledger.register(NodeId(2), ballot(4, 2), Some(ballot(2, 2)), &members));
+        assert!(ledger.registered.is_empty());
+        // A campaign that the matchmakers can still take keeps its copies: a
+        // belief at the floor, and an order.
+        assert!(ledger.register(NodeId(2), ballot(4, 2), Some(floor), &members));
+        assert!(ledger.register(NodeId(3), ballot(4, 3), None, &members));
     }
 
     #[test]
