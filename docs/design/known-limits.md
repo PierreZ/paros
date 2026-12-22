@@ -243,6 +243,5 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23, L24 and L
   campaign can come up to 32 s after the quorum is back, and up to 64 s when only nodes outside
   the configuration that they store can campaign: such a node waits two timeouts. A lost
   `Prepare` or two campaigns at once can cost one more timeout. A campaign that takes longer than
-  the longest range can still be restarted by the campaigns of other members (a `Prepare` of a
-  node outside the configuration does not restart a member's clock). The first range comes back once a
+  the longest range can still be restarted by other nodes. The first range comes back once a
   leader lasts.
