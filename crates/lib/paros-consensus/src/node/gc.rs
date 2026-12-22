@@ -73,17 +73,18 @@
 //!
 //! Only the leader of a floor asks for it, so a matchmaker that missed the
 //! request keeps its old floor once that leader is gone. It goes on
-//! reporting the configurations that the floor collected, and a registration
-//! at or below the *reported* maximum keeps its configuration in every later
-//! `H_b` ([`crate::matchmaking::Matchmaking::abandonable`]). When such a
-//! configuration also sits in an abandoned registration above the floor and
-//! its members are gone, no candidate wins, and so no leader raises the
+//! reporting the configurations that the floor collected. A candidate that
+//! hears such a registration, at or below the *reported* maximum, may not
+//! drop its configuration when an abandoned registration above the floor
+//! names it too ([`crate::matchmaking::Matchmaking::abandonable`]). When the
+//! members of that configuration are gone, no candidate wins, and so no leader raises the
 //! floor. So a candidate whose answers disagree on the floor sends the
 //! highest one to the matchmakers below it (`pass_floor_on`), and so does a
 //! leader that moves, whose matchmaking hears the same answers. It decides
 //! nothing: a matchmaker holds a floor only because a covered leader asked
-//! for it, and that request is for every matchmaker of the generation (MMP
-//! §3.4). The papers do not have this step (departure M13).
+//! for it (MMP §3.4), itself or through a handover, and what may be
+//! forgotten is a fact about the whole cell, not about the matchmaker that
+//! heard it first. The papers do not have this step (departure M13).
 //!
 //! # GC collects every record below the floor
 //!
