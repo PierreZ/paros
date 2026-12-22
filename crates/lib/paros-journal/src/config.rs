@@ -225,7 +225,7 @@ pub struct Tunables {
 impl Tunables {
     /// The default tunables: a beat every 50 ms, an election timeout of
     /// 10 to 20 beats, at most 32 times longer after lost campaigns, a call timeout of 3 s, a handover that may stall
-    /// for 100 beats (5 s), at most 64 beats (3.2 s) between two re-sends
+    /// for 100 beats of its controller (25 s), at most 64 beats (3.2 s) between two re-sends
     /// of the open rounds, a controller that beats every 250 ms, a write
     /// of at most 1,024 records and 10 MB (10,000,000 bytes, the size limit
     /// of a `FoundationDB` transaction), batches of at most 16 requests

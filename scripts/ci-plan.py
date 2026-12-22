@@ -7,6 +7,8 @@ always run. This script is the one place that decides it:
 
     scripts/ci-plan.py rust --base <sha>   # rust, consensus = true|false
     scripts/ci-plan.py rust --all          # every job
+    scripts/ci-plan.py coverage-inputs     # inputs = the hash of the files
+    scripts/ci-plan.py self-test           # the plans of a scratch repository
 
 With `--base`, the changed files are `git diff --name-only <base> HEAD`. An
 unknown or empty base (the first push of a branch) plans everything. The
@@ -26,16 +28,25 @@ the site) then have nothing to find: their crates (`consensus-sim`,
 so no file of a journal crate is an input of their builds. The `test` job
 then runs only the tests of the journal crates (`JOURNAL` of the workflow's
 `env`). A change of a shared file (`Cargo.toml`, `Cargo.lock`, a script, a
-workflow, the flake) runs everything.
+workflow, the flake) runs everything. A moved file counts at both its paths:
+a file that leaves the core changes the core.
+
+**Coverage inputs.** The coverage gate of the consensus core walks fixed root
+seeds, so its result is a function of the files that it builds from.
+`coverage-inputs` hashes every tracked file of the checkout that is an input
+of the consensus jobs by the rule above, the workflow and the flake included.
+The workflow runs the gate once for each hash.
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import os
 import re
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -53,12 +64,12 @@ NOT_RUST = re.compile(r"^(website/|docs/|scripts/build-wasm\.sh$|scripts/specula
 JOURNAL = re.compile(r"^crates/(sim/journal-sim|sim/parosd-sim|sim/replicated-state-machine-sim|bin/parosctl|bin/parosd|lib/paros-client|lib/paros-control|lib/paros-journal|lib/paros-journal-moonpool|lib/paros-journal-port|lib/paros-protocol|lib/paros-replicated-state-machine)/(?!Cargo\.toml$)")
 
 
-def changed_files(base: str | None) -> list[str] | None:
+def changed_files(base: str | None, root: Path = ROOT) -> list[str] | None:
     """The files that the change touches, or None when everything must run."""
     if not base or set(base) == {"0"}:
         return None
     try:
-        out = subprocess.run(["git", "diff", "--name-only", base, "HEAD"], cwd=ROOT,
+        out = subprocess.run(["git", "diff", "--name-only", "--no-renames", base, "HEAD"], cwd=root,
                              check=True, capture_output=True, text=True).stdout
     except subprocess.CalledProcessError as err:
         print(f"no diff from {base} ({err.stderr.strip()}): plan everything", file=sys.stderr)
@@ -76,23 +87,93 @@ def needs_consensus(changed: list[str] | None) -> bool:
     )
 
 
-def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__,
-                                 formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("workflow", choices=["rust"])
-    ap.add_argument("--base", help="the commit that the change is compared with")
-    ap.add_argument("--all", action="store_true", help="plan every job")
-    args = ap.parse_args()
-    changed = None if args.all else changed_files(args.base)
-    result = {
-        "rust": str(needs_rust(changed)).lower(),
-        "consensus": str(needs_consensus(changed)).lower(),
-    }
+def coverage_inputs(root: Path = ROOT) -> str:
+    """The hash of the tracked files that the consensus jobs read."""
+    files = subprocess.run(["git", "ls-tree", "-r", "-z", "HEAD"], cwd=root,
+                           check=True, capture_output=True, text=True).stdout.split("\0")
+    # One line is `<mode> <type> <object>\t<path>`.
+    inputs = [f for f in files if f and needs_rust([p := f.split("\t", 1)[1]])
+              and needs_consensus([p])]
+    assert inputs, "the consensus jobs read a file"
+    return hashlib.sha256("\0".join(inputs).encode()).hexdigest()
+
+
+def self_test() -> None:
+    """Plans changes of a scratch repository, and fails on a wrong plan."""
+    # A git hook sets `GIT_DIR` and more: the scratch repository must not
+    # become the caller's.
+    for name in [name for name in os.environ if name.startswith("GIT_")]:
+        del os.environ[name]
+    core = "crates/lib/paros-consensus/src/a.rs"
+    journal = "crates/lib/paros-journal/src/a.rs"
+    # Each case: the files before, the files after, and the plan.
+    cases = [
+        ("a journal file", {journal: "1"}, {journal: "2"}, (True, False)),
+        ("a journal manifest", {}, {"crates/lib/paros-journal/Cargo.toml": "1"}, (True, True)),
+        ("a document", {}, {"docs/a.md": "1"}, (False, False)),
+        ("the workflow", {}, {".github/workflows/rust.yml": "1"}, (True, True)),
+        ("a core file", {core: "1"}, {core: "2"}, (True, True)),
+        ("a core file moved to a journal crate", {core: "same"}, {journal: "same"}, (True, True)),
+        ("a core file moved to docs", {core: "same"}, {"docs/a.rs": "same"}, (True, True)),
+    ]
+    for name, before, after, plan in cases:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+
+            def git(*command: str, root: Path = root) -> None:
+                subprocess.run(["git", *command], cwd=root, check=True)
+
+            def commit(files: dict[str, str], root: Path = root) -> None:
+                for old in root.glob("[!.]*"):
+                    git("rm", "-rqf", old.name)
+                for path, text in {"Cargo.toml": "", **files}.items():
+                    (root / path).parent.mkdir(parents=True, exist_ok=True)
+                    (root / path).write_text(text, encoding="utf-8")
+                git("add", "-A")
+                git("-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false",
+                    "commit", "-qm", "t")
+
+            git("init", "-q")
+            commit(before)
+            hashed = coverage_inputs(root)
+            commit(after)
+            changed = changed_files("HEAD^", root)
+            got = (needs_rust(changed), needs_consensus(changed))
+            if got[0] is False:
+                got = (False, False)
+            assert got == plan, f"{name}: planned {got}, not {plan}"
+            again = coverage_inputs(root)
+            assert (again != hashed) == plan[1], f"{name}: the hash of the inputs is wrong"
+    print(f"ci-plan: {len(cases)} plans are right")
+
+
+def write(result: dict[str, str]) -> None:
+    """Writes `key=value` lines to stdout, and to `$GITHUB_OUTPUT` if set."""
     text = "".join(f"{k}={v}\n" for k, v in result.items())
     sys.stdout.write(text)
     if out := os.environ.get("GITHUB_OUTPUT"):
         with open(out, "a", encoding="utf-8") as fh:
             fh.write(text)
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("workflow", choices=["rust", "coverage-inputs", "self-test"])
+    ap.add_argument("--base", help="the commit that the change is compared with")
+    ap.add_argument("--all", action="store_true", help="plan every job")
+    args = ap.parse_args()
+    if args.workflow == "self-test":
+        self_test()
+        return
+    if args.workflow == "coverage-inputs":
+        write({"inputs": coverage_inputs()})
+        return
+    changed = None if args.all else changed_files(args.base)
+    write({
+        "rust": str(needs_rust(changed)).lower(),
+        "consensus": str(needs_consensus(changed)).lower(),
+    })
 
 
 if __name__ == "__main__":
