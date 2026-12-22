@@ -217,7 +217,10 @@ Steps 1 to 6 of #1564 (journal controller, version 1) built version 1. Each item
   it refuses what the leader sends and never learns that configuration. [`specs/tla/stranded/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/stranded/)
   checks the rule, with the control `outside` that also asks the node to be outside the
   leader's configuration. When each fresh node and proxy above the leader is stranded, rule 2
-  orders `StepDown` of the leader in place of the hold `LeadershipMoves`. A later election opens
+  orders `StepDown` of the leader in place of the hold `LeadershipMoves`, but only while an
+  election can follow: a matchmaker set is in force and the fresh nodes hold a Phase 1 quorum of
+  the configurations that a campaign must cover. Else the leader stays and the journal goes on
+  writing (decided by Pierre on 2026-12-22). A later election opens
   a round above the stranded ballot (one election can open below it when the stranded campaign
   registered at no matchmaker, and rule 2 then orders again), its GC floor covers the stranded
   ballot, and rule 6 retires the node.

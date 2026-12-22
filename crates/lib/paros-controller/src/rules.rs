@@ -10,7 +10,7 @@
 //! | M1 | A fresh matchmaker of the latest generation that the fresh matchmakers report, a member of its set, reports its set stopped with no successor; read first | Order: [`Order::RunHandover`] of that set toward the controller's own target (below) |
 //! | M1b | `S` is the chosen set of item M3 (below), no majority of its members sends a fresh feedback that it serves `S`, `S` was first reported at least [`Policy::install_ticks`] ticks ago ([`View::known_for`]), and a fresh member of the set before `S` reports that set stopped; read after item M1 | Order: [`Order::RunHandover`] of the set before `S` toward `S` |
 //! | 1 | No fresh feedback of a leader | Hold: [`HoldReason::NoLeader`] |
-//! | 2 | A fresh node or proxy reports a ballot above the ballot of `L`, or a fresh, active member of the matchmaker set in force keeps a registration above it ([`MatchmakerFeedback::registered`]; a later step of the round of `L` is its own move and does not count) while a campaign above it can win: the fresh nodes hold a Phase 1 quorum of the configuration of `L` and of the newest reconfiguration above `L` that each such member reports ([`MatchmakerFeedback::reconfigured`]) | Order: [`Order::StepDown`] of `L` when each such node is **stranded** above `L` and no such proxy reports (the controller takes a registration with no node above `L` as stranded), with the highest such registration as `above`; else hold: [`HoldReason::LeadershipMoves`] |
+//! | 2 | A fresh node or proxy reports a ballot above the ballot of `L`, or a fresh, active member of the matchmaker set in force keeps a registration above it ([`MatchmakerFeedback::registered`]; a later step of the round of `L` is its own move and does not count) while a campaign above it can win: the fresh nodes hold a Phase 1 quorum of the configuration of `L` and of the newest reconfiguration above `L` that each such member reports ([`MatchmakerFeedback::reconfigured`]) | Order: [`Order::StepDown`] of `L` when each such node is **stranded** above `L` and no such proxy reports (the controller takes a registration with no node above `L` as stranded), with the highest such registration as `above`, when a matchmaker set is in force and the fresh nodes hold that Phase 1 quorum (else rule 2 gives nothing: rules 3 to 14); else hold: [`HoldReason::LeadershipMoves`] |
 //! | 3 | No set of the latest generation that the fresh, active matchmakers report has a majority of its own members that report it, or one of them reports a configuration in force above the one `L` believes | Hold: [`HoldReason::Matchmakers`] |
 //! | M2 | A member of the set in force `S` of rule 3 sends a fresh feedback that it does not serve `S`, or sent no feedback for more than [`Policy::install_ticks`] ticks (silent), and `S` served for at least [`Policy::install_ticks`] ticks ([`View::serving_for`]); read after rules 7 to 14, before rule 6 | Order: [`Order::RunHandover`] of `S` to `S` with the first spare matchmaker outside `S` that answers in place of the lowest such member; else, when a member that does not serve `S` sends a fresh feedback and its store is not lost ([`MatchmakerFeedback::lost`]), [`Order::RunHandover`] of `S` to `S` itself; else the order of rule 6, if any; else the hold of rules 7 to 13, if any; else hold: [`HoldReason::NoSpareMatchmaker`] |
 //! | 4 | The fresh members of `C` are not a Phase-1 quorum of `C` | Hold: [`HoldReason::Phase1Lost`] |
@@ -43,7 +43,12 @@
 //! the stranded round (one election can open below it when the stranded
 //! campaign registered at no matchmaker; rule 2 then orders again) (#1711 (a retire stuck after a
 //! matchmaker handover)). A step-down changes no promise and no
-//! record, so it is safe at any time; it costs one election.
+//! record, so it is safe at any time. Rule 2 orders it only while an
+//! election can follow: a matchmaker set is in force (a majority of its
+//! members answer) and the fresh nodes hold a Phase 1 quorum of the
+//! leader's configuration and of the newest reconfiguration above it.
+//! Else the leader stays and the journal goes on writing, and rule 2
+//! orders once they answer.
 //!
 //! A registration above `L` with no node above `L` is stranded too
 //! (#1880 (registration above the leader)). A node registered its
@@ -250,8 +255,9 @@ fn fresh_nodes(view: &View, policy: &Policy) -> BTreeSet<NodeId> {
 ///
 /// - `None` when none does.
 /// - `Some(Moves::Stranded(above))` when each such node is a node stranded
-///   above the leader (the table of this module) and no proxy works above
-///   it. `above` is the highest registration above the leader that a
+///   above the leader (the table of this module), no proxy works above
+///   it, and a campaign above it can win (else `None`: the leader stays).
+///   `above` is the highest registration above the leader that a
 ///   fresh, active member of the matchmaker set in force keeps, if any: the
 ///   controller takes its proposer as stopped (it reports no ballot above
 ///   the leader), and the leader that steps down campaigns above it. A
@@ -303,16 +309,19 @@ fn leadership_moves(view: &View, policy: &Policy, leader: &NodeFeedback) -> Opti
                     .all(|(_, config)| config.has_phase1_quorum(&fresh))
             })
     };
-    if nodes_above.is_empty() && !proxy_above && !(registered_above.is_some() && can_win()) {
-        return None;
-    }
     let stranded =
         |node: &NodeFeedback| node.leading.is_none() && !node.acceptors.contains(node.id);
-    if !proxy_above && nodes_above.iter().all(|node| stranded(node)) {
-        Some(Moves::Stranded(registered_above))
-    } else {
-        Some(Moves::Live)
+    if proxy_above || !nodes_above.iter().all(|node| stranded(node)) {
+        return Some(Moves::Live);
     }
+    // Only stranded nodes, if any, and registrations are above the leader.
+    // No election can follow a step-down while no matchmaker set is in
+    // force or the fresh nodes hold no Phase 1 quorum: the leader stays,
+    // and rule 2 orders once they answer.
+    if (nodes_above.is_empty() && registered_above.is_none()) || !can_win() {
+        return None;
+    }
+    Some(Moves::Stranded(registered_above))
 }
 
 /// What rule 2 found above the leader ([`leadership_moves`]).
