@@ -25,21 +25,29 @@ not publish yet.
    as `ip:port/task` (`address(socket, "node-1")`). One runtime can carry
    many tasks: the name after the socket picks the task.
 4. It gives each task, and each handle, its network:
-   `JournalRpc::network(journal, &address)`.
+   `JournalRpc::network(&config, &address)`.
 
 The endpoints are well-known, so a task keeps its address across a
-restart. They are public: stage 1 has one journal, no tenant and no token.
+restart. They are public: there is no tenant and no token.
+
+One runtime can carry many journals. The journal id and the task name pick
+the mailbox together, so two journals may use the same task names on the
+same socket. A runtime fixes its frame when it starts, and
+`JournalRpc::network` refuses a journal whose largest packet is above it.
+So **a cell fixes the write limits once, for all its journals**, and sizes
+the frame for the largest pool of a journal.
 
 ## The protocol
 
 Each packet is one protobuf `Envelope`: the journal id, the task that the
 packet goes to, and the packet in the encoding of the core (`postcard` over
-the `serde` derives of `paros-consensus`). The ten calls of the journal
-(a message between nodes; match, clean up and reconfigure to a matchmaker;
-write, read, set leader and truncate of a handle; one for the calls of an
-operator: read the members, reconfigure, retire; the question of a journal
-controller for the feedback of a task) and the three answers are
-thirteen one-way methods. A full protobuf description of each field waits for
+the `serde` derives of `paros-consensus`). The packets are fifteen
+one-way methods: a message between nodes; match, clean up and reconfigure to
+a matchmaker, and its answer; the read of a handle; the call of an operator
+(read the members, reconfigure, retire); the answer of a node to a handle;
+the question of a journal controller and the feedback of a task; and the
+request path (a request to a batcher, a batch to the leader, a batch given
+back, the results of a slot, the reply to a client). A full protobuf description of each field waits for
 the freeze of the formats.
 
 ## Faults
@@ -75,6 +83,7 @@ does not keep up loses packets, never memory: its mailbox holds at most
 3. `src/methods.rs`: the envelope and the methods.
 4. `src/storage.rs` and its modules: the three stores and the crash rule.
 5. `src/address.rs` and `src/time.rs`.
+6. `tests/two_journals.rs`: two journals on the same machines, with a crash.
 
 The simulation that judges this crate with the journal is
 `crates/sim/journal-sim`.

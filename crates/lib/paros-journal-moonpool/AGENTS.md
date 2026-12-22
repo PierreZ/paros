@@ -23,9 +23,11 @@ moonpool line of the workspace, until moonpool publishes it.
   be; journal-sim fails the seed on it).
 - `src/frame.rs` → `frame_bytes` (an upper bound of the largest packet of
   a journal, from its write limits and its page sizes) and `rpc_config`
-  (the frame and queue sizes of moonpool-rpc for a journal). The
+  (the frame and queue sizes of moonpool-rpc for a journal). A runtime
+  fixes its frame when it starts, so a cell fixes the write limits once,
+  for all its journals. The
   addresses have a byte limit too (`TASK_NAME_BYTES`, `ADDRESS_BYTES`).
-- `src/methods.rs` → `Envelope` (protobuf), `Kind`, the thirteen one-way
+- `src/methods.rs` → `Envelope` (protobuf), `Kind`, the fifteen one-way
   methods, `encode`/`decode` (postcard of `paros_journal::wire::Packet`; a
   packet of another kind than its method is dropped).
 - `src/storage.rs` + `src/storage/` → `NodeStore` and `MatchmakerStore`
@@ -69,6 +71,9 @@ moonpool line of the workspace, until moonpool publishes it.
   `examples/journal_tokio.rs` → the same program on the tokio providers
   (real sockets on `127.0.0.1`, a temporary directory). The `checks` job
   runs both.
+- `tests/two_journals.rs` → two journals with the same task names on the
+  runtimes and disks of three machines, one crash on each seed. Each judge
+  (routing, records, crash, settled) has a control that must turn red.
 
 Rules: the root `AGENTS.md`. If moonpool-rpc lacks something, fix it in
 its own moonpool pull request.
