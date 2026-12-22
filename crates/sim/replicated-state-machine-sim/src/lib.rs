@@ -70,11 +70,12 @@ const MANY_MOVES: [&str; 4] = [
 const FAULTY_MOVES: [&str; 1] = ["write with no answer"];
 
 /// The same, on a journal with one writer.
-const ONE_FAULTY_MOVES: [&str; 5] = [
+const ONE_FAULTY_MOVES: [&str; 6] = [
     "settled",
     "settled a checkpoint write",
     "settled with no outcome",
     "proposal while a write waits",
+    "truncate while a write waits",
     "checkpoint write with no answer",
 ];
 

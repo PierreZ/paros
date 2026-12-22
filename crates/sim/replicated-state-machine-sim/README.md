@@ -54,7 +54,7 @@ Each judge is a pure function of one event stream, and uses no paros crate.
 | agreement | every member holds the same state at the same position | a member reads some commands as garbage; a member loses the commands inside a checkpoint (many writers) |
 | once | the final history holds each answered transfer once, at its place and with its outcome, and no refused or unknown one | a write with no answer goes again at the end; a checkpoint forgets the last transfer; the ledger does not know a transfer by its id (many writers) |
 | fresh | a read to the end, or a won writer, holds every transfer answered before the call | a read says that the journal ends too early |
-| contract | no call ends in a way that its contract excludes | a truncate goes one record into the checkpoint run |
+| contract | no call ends in a way that its contract excludes | a truncate goes one record into the checkpoint run; a member whose truncate is refused forgets a write that waits |
 | converge | after the faults stop, each member does its turn, and every member and a new one reach the end | a member gets no answer to its reads |
 
 The judges of votes and of the client table of `journal-sim` run on the

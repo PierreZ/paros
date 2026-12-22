@@ -26,7 +26,7 @@ use moonpool_sim::{
     Process, RandomProvider, SimContext, SimulationResult, TimeProvider, swarm_op_enabled,
 };
 use paros_consensus::journal::{JournalView, LeaderUuid, Seq, WriterMode};
-use paros_replicated_state_machine::journal::CallError;
+use paros_replicated_state_machine::journal::{CallError, Journal};
 use paros_replicated_state_machine::record::Record;
 use paros_replicated_state_machine::{Applied, Error, Member, Settled, StateMachine, Tunables};
 
@@ -265,6 +265,7 @@ pub struct Program<'a> {
     limits: Limits,
     pace: Pace,
     writers: Writers,
+    planted: Option<Break>,
     member: Member<&'a Planted<Line<JournalHandle>>, Ledger>,
     /// The write with no answer: the end of the journal where it goes, and
     /// the transfer that it carries (none for a checkpoint run).
@@ -283,6 +284,22 @@ pub struct Program<'a> {
     ended: bool,
 }
 
+/// An empty member on `journal`, in the writer mode `writers`.
+fn member_of<J: Journal>(
+    journal: J,
+    writers: Writers,
+    planted: Option<Break>,
+    pace: Pace,
+) -> Member<J, Ledger> {
+    let ledger = Ledger::new(planted == Some(Break::LossyCheckpoint));
+    let (mode, ledger) = match writers {
+        Writers::One => (WriterMode::Single, ledger),
+        Writers::Many if planted == Some(Break::ForgetsIds) => (WriterMode::Multi, ledger),
+        Writers::Many => (WriterMode::Multi, ledger.by_id()),
+    };
+    Member::new(journal, mode, ledger, pace.tunables)
+}
+
 impl<'a> Program<'a> {
     /// Member `me` on `journal`, in the writer mode `writers`, at position 0.
     pub fn new(
@@ -294,12 +311,6 @@ impl<'a> Program<'a> {
         me: MemberId,
     ) -> Self {
         let pace = Pace::of(ctx, limits.bytes);
-        let ledger = Ledger::new(planted == Some(Break::LossyCheckpoint));
-        let (mode, ledger) = match writers {
-            Writers::One => (WriterMode::Single, ledger),
-            Writers::Many if planted == Some(Break::ForgetsIds) => (WriterMode::Multi, ledger),
-            Writers::Many => (WriterMode::Multi, ledger.by_id()),
-        };
         Self {
             ctx,
             registry: Registry::of(ctx.state()),
@@ -308,7 +319,8 @@ impl<'a> Program<'a> {
             limits,
             pace,
             writers,
-            member: Member::new(journal, mode, ledger, pace.tunables),
+            planted,
+            member: member_of(journal, writers, planted, pace),
             waits: None,
             leading: None,
             many: many::Many::default(),
@@ -378,13 +390,16 @@ impl<'a> Program<'a> {
             self.odd().await;
         } else if self.waits.is_some() {
             match self.ctx.random().random_range(0..10u8) {
-                0..6 => self.settle().await,
-                6..9 => {
+                0..5 => self.settle().await,
+                5..8 => {
                     self.sync().await;
                 }
                 // Refused: the write that waits comes first.
-                _ => {
+                8 => {
                     self.propose(0).await;
+                }
+                _ => {
+                    self.truncate().await;
                 }
             }
         } else if self.another_stopped() && self.draws(0.5) {
@@ -709,11 +724,18 @@ impl<'a> Program<'a> {
     async fn truncate(&mut self) -> bool {
         let taken = self.member.checkpoint_taken();
         let held = self.member.writer();
+        if self.planted == Some(Break::ForgetsWaiting) && self.waits.is_some() {
+            self.forget_if_refused(held, taken).await;
+            return false;
+        }
         match self.member.truncate().await {
             Ok(_) => {
                 self.count("truncate");
                 self.registry.record(Event::Truncated(self.me));
                 return true;
+            }
+            Err(Error::Unsettled { .. }) if self.waits.is_some() => {
+                self.count("truncate while a write waits");
             }
             Err(Error::NoCheckpoint) if taken.is_none() => {}
             Err(Error::Deposed(view)) => self.deposed(held, &view),
@@ -721,6 +743,20 @@ impl<'a> Program<'a> {
             Err(error) => self.broken("a truncate", &error),
         }
         false
+    }
+
+    /// [`Break::ForgetsWaiting`]: the truncate goes to the journal while a
+    /// write waits, and the refusal of another writer empties the member.
+    async fn forget_if_refused(&mut self, held: Option<LeaderUuid>, taken: Option<Seq>) {
+        let (Some(held), Some(up_to)) = (held, taken) else {
+            return;
+        };
+        let end = Seq(self.position());
+        if let Err(CallError::TruncateRefused(view)) = self.journal.truncate(held, up_to, end).await
+            && view.leader != Some(held)
+        {
+            self.member = member_of(self.journal, self.writers, self.planted, self.pace);
+        }
     }
 
     /// Records the digest of the state, once at each position, and each
