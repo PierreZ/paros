@@ -1,4 +1,4 @@
-//! What a program sees of the tasks of its machine.
+//! What a program sees of the disk and of the tasks of its machine.
 
 use paros_consensus::WriteOp;
 use paros_consensus::matchmaker::{MatchmakerWriteOp, RegistryStorage};

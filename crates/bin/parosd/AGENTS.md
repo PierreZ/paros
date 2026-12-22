@@ -6,7 +6,8 @@ paros-client, because a machine finds the controller as a client does.
 - `src/machine.rs` → `run`, `Settings`, `MachineError`. `Failed` asks for a
   restart of the whole process, `Broken` is a bug.
 - `src/flags.rs` → `Flags`, the command line, and what it refuses. `src/main.rs`
-  → the lock, the runtime, the signals and the exit codes, and nothing else.
+  → the lock, the runtime, the signals, the exit codes and the lines on stderr,
+  and nothing else.
 - `src/disk.rs` → the manifest (`EntryList` of paros-journal-moonpool) and the
   stores. The order never changes: format the store, write "formatted", run the
   task. A lost manifest makes a new machine, and its stores are deleted first.

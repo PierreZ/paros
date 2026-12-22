@@ -66,13 +66,13 @@ fn found(machine: MachineId, found: Found) {
             damaged: true,
             stores,
         } => say(format_args!(
-            "WARNING: the manifest is damaged. This is now the new machine {id:x}, \
-             and it deletes the {stores} stores of the old one"
+            "WARNING: the manifest is damaged. This is now the new machine {id:x}. \
+             Stores of the old one that it deletes: {stores}"
         )),
         Found::New { stores: 0, .. } => say(format_args!("new machine {id:x}")),
         Found::New { stores, .. } => say(format_args!(
-            "WARNING: no manifest. This is the new machine {id:x}, and it deletes \
-             the {stores} stores that another one left"
+            "WARNING: no manifest. This is the new machine {id:x}. \
+             Stores of an old one that it deletes: {stores}"
         )),
     }
 }
