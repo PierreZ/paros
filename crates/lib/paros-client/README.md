@@ -2,7 +2,7 @@
 
 The client of a parosd cell. It creates a tenant and its journals, lists them
 and opens one by name. The rules of a cell and the reading order are in
-`crates/lib/paros-control`.
+`crates/lib/paros-control`, and the design is in `docs/design/cell.md`.
 
 - `Client::create_tenant(name)` creates a tenant, and `Client::tenants()`
   lists them. `Client::tenant(name)` gives a `Tenant`, with the calls below.
