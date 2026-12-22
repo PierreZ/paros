@@ -28,8 +28,8 @@ these rules updates this page.
   `ColocatedNode::order_configuration`), and a boot campaigns with it: no probe, and its
   members join the pool again. Any node of the pool campaigns with its stored configuration,
   a member or not; a node outside it waits two election timeouts, so a member wins first. A
-  node whose retirement was checked never campaigns. An order is bound to no ballot, and the
-  next configuration the node hears (a beat) replaces it, as does the configuration a
+  node whose retirement was checked never campaigns. An order is bound to no ballot until a
+  campaign or a move registers it, and the next configuration the node hears (a beat) replaces it, as does the configuration a
   matchmaker quorum names when it refuses the order for a retired node, so the owner sends it
   again until it is in force. An order that no matchmaker quorum can take is refused (#1692). A node that
   stores no configuration campaigns with the bootstrap configuration, with no probe first
@@ -63,7 +63,8 @@ these rules updates this page.
   refusal counts for nothing, whatever floor it reports, because a majority of the refuser's
   later generation can still hold a lower floor ([`specs/tla/handover-gc/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/handover-gc/), #1666 (count only
   applied acks)). A refusal that names a later set teaches it, and the tally starts over there.
-  The leader keeps sending the request after the floor is effective, until every matchmaker of
+  A candidate that hears two floors passes the highest one on to the matchmakers below it
+  (departure M13). The leader keeps sending the request after the floor is effective, until every matchmaker of
   the set in force acked it (frankenpaxos; #1853 (stale registrations)).
   The GC request waits for a Phase-2 quorum of `C_b` whose acceptor floor is above the election
   fence `F` (MMP §3.5 scenario 3, #1781): below an acceptor floor `f + 1` learners hold every

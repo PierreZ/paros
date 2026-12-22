@@ -1,7 +1,7 @@
 # paros-journal-port
 
-The trait of the four journal calls (Pierre, 2026-12-12: the libraries above
-a journal depend on a small trait, not on the handle of paros-journal).
+The trait of the four journal calls: the libraries above a journal depend on
+this small trait, not on the handle of paros-journal.
 Layer 1 of `scripts/layers.sh`: pure, `paros-consensus` only.
 
 - `src/lib.rs` → `Journal` (write, read, set_leader, truncate; async, no

@@ -638,12 +638,12 @@ impl<P: LocalStorageProvider> Storage for NodeStore<P> {
         }
     }
 
-    async fn scrub(&mut self, spare: bool) -> io::Result<bool> {
+    async fn scrub(&mut self, soon: bool) -> io::Result<bool> {
         self.beats += 1;
-        if !spare && !self.beats.is_multiple_of(SCRUB_EVERY) {
+        if !soon && !self.beats.is_multiple_of(SCRUB_EVERY) {
             return Ok(false);
         }
-        let budget = if spare {
+        let budget = if soon {
             SCRUB_BUDGET * SCRUB_EVERY
         } else {
             SCRUB_BUDGET

@@ -1,0 +1,55 @@
+//! Runs seeds of the cell by hand and in the nightly.
+//!
+//! - `cell run <level> <seeds>`: new seeds at one level (`calm`, `reboot`,
+//!   `messages`, `cuts`, `longdown`, `wipe`, `tornwrite`, `rot`, `top`).
+//! - `cell canary <level> <seeds>`: each seed two times, to see that a seed
+//!   replays.
+//! - `cell replay <level> <seed>`: one seed that a report named.
+//! - `cell format-again|older-manifest|loses-manifest|stops-reading <level>
+//!   <seeds>`: machines that break a rule. A red seed is expected.
+
+use std::process::ExitCode;
+
+use journal_sim::level::Level;
+use parosd_sim::campaign::Campaign;
+use parosd_sim::planted::Break;
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let campaign = match args.as_slice() {
+        [command, level, number] => campaign(command, level, number),
+        _ => None,
+    };
+    let Some(campaign) = campaign else {
+        eprintln!(
+            "usage: cell run|canary|format-again|older-manifest|loses-manifest|stops-reading \
+             <level> <seeds> \
+             | cell replay <level> <seed>"
+        );
+        return ExitCode::FAILURE;
+    };
+    let report = campaign.run();
+    print!("{}", report.text());
+    if report.is_green() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}
+
+fn campaign(command: &str, level: &str, number: &str) -> Option<Campaign> {
+    let named = |known: &Level| format!("{known:?}").to_lowercase() == level;
+    let level = Level::ALL.into_iter().find(named)?;
+    let number: u64 = number.parse().ok()?;
+    let seeds = usize::try_from(number).unwrap_or(usize::MAX);
+    match command {
+        "run" => Some(Campaign::new(level, seeds)),
+        "canary" => Some(Campaign::new(level, seeds).check_determinism()),
+        "replay" => Some(Campaign::new(level, 1).replay(number)),
+        "format-again" => Some(Campaign::new(level, seeds).plant(Break::FormatAgain)),
+        "older-manifest" => Some(Campaign::new(level, seeds).plant(Break::OlderManifest)),
+        "loses-manifest" => Some(Campaign::new(level, seeds).plant(Break::LosesManifest)),
+        "stops-reading" => Some(Campaign::new(level, seeds).plant(Break::StopsReading)),
+        _ => None,
+    }
+}

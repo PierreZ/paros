@@ -38,7 +38,7 @@ fn start(manifest: &mut Manifest, cell: Option<&Cell>) -> usize {
     let mut started = 0;
     for (task, work) in work(manifest, cell) {
         if work.start == Start::First {
-            manifest.started(task, work.config);
+            manifest.formatted(task.role, work.journal);
             started += 1;
         }
     }

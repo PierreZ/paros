@@ -38,8 +38,8 @@ use paros_control::cell::{
 use paros_journal_moonpool::JournalRpc;
 use paros_protocol::{
     Catalog, CatalogServer, CellController, CellControllerRef, CellControllerServer, CreateReply,
-    CreateRequest, CreateTenantRequest, HealthReply, HealthRequest, ListReply, ListRequest,
-    ListTenantsRequest, OpenReply, OpenRequest, PlanReply, PlanRequest, RegisterReply,
+    CreateRequest, CreateTenantRequest, FormationServer, HealthReply, HealthRequest, ListReply,
+    ListRequest, ListTenantsRequest, OpenReply, OpenRequest, PlanReply, PlanRequest, RegisterReply,
     RegisterRequest, Status, WHERE_IS, WhereIs, WhereRequest,
 };
 use paros_replicated_state_machine::StateMachine;
@@ -209,6 +209,9 @@ async fn listen(
 async fn serve(machine: &Machine, n: u8, rpc: &RpcHandle<SimProviders>) -> SimulationResult<()> {
     let catalog = CatalogServer::register(rpc, AccessClass::Public).map_err(failed)?;
     let here = catalog.interface_ref();
+    // The plan is there from the start: nobody forms this cell.
+    let form = FormationServer::register(rpc, AccessClass::Public).map_err(failed)?;
+    let form = form.interface_ref();
     let (_, mut asked) = rpc
         .register_well_known::<WhereIs>(WHERE_IS, AccessClass::Public)
         .map_err(failed)?;
@@ -216,7 +219,7 @@ async fn serve(machine: &Machine, n: u8, rpc: &RpcHandle<SimProviders>) -> Simul
         while let Some(IncomingRequest { reply, .. }) = asked.recv().await {
             let controller = machine.journals.controller.lock().await.clone();
             // A caller that left does not read its answer.
-            let _ = reply.send(&answer::where_is(&here, controller.as_ref()));
+            let _ = reply.send(&answer::where_is(&here, &form, controller.as_ref()));
         }
     };
     let controller = async {

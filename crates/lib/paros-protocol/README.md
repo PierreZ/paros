@@ -5,13 +5,17 @@ crate has no rule and depends on no other crate of paros.
 
 | Service | Where | Calls |
 |---|---|---|
-| `WhereIs` | a fixed endpoint, on every machine | where the two others are |
+| `WhereIs` | a fixed endpoint, on every machine | where the others are |
 | `Catalog` | every machine | `open`, `list`, `list_tenants`, `plan` |
+| `Formation` | every machine | `identify`, `form` |
 | `CellController` | the machine of the controller | `create_tenant`, `create`, `register`, `health` |
 
-`Catalog` and `CellController` are typed interfaces with dynamic references. A
+`Catalog`, `Formation` and `CellController` are typed interfaces with dynamic references. A
 reference carries the identity of the process that made it, so it never
 reaches a later process at the same address.
+
+`identify` and `form` are the calls of `cell init`. A machine takes one plan in
+its life, under the ticket of its last `identify` answer.
 
 `plan` gives a new machine the plan of the cell. It needs no controller.
 

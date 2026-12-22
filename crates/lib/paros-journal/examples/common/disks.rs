@@ -72,7 +72,7 @@ impl Storage for NodeDisk {
         };
         std::future::ready(written)
     }
-    fn scrub(&mut self, _spare: bool) -> impl Future<Output = io::Result<bool>> {
+    fn scrub(&mut self, _soon: bool) -> impl Future<Output = io::Result<bool>> {
         std::future::ready(Ok(true))
     }
 }
@@ -95,7 +95,7 @@ impl Storage for MatchmakerDisk {
         }
         std::future::ready(Ok(()))
     }
-    fn scrub(&mut self, _spare: bool) -> impl Future<Output = io::Result<bool>> {
+    fn scrub(&mut self, _soon: bool) -> impl Future<Output = io::Result<bool>> {
         std::future::ready(Ok(true))
     }
 }

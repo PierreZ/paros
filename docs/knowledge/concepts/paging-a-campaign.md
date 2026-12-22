@@ -106,7 +106,9 @@ sequenceDiagram
   at a higher ballot and pages from the start.
 - **A leader's repair probe** pages the same way: a leader folds a late `Promise` page of its
   probe (`on_probe_promise`) and asks for the next one (probe "repair: a leader's probe pages a
-  straggler's late Promise").
+  straggler's late Promise"). A raise of the leader's floor moves the first slot that the probe
+  asks (`PromiseTally::raise_from`): an acceptor refuses a `Prepare` below its own floor. A
+  straggler whose cursor lies at or below the new first slot starts again there.
 
 ## 6. Why it is safe
 
