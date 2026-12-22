@@ -25,7 +25,7 @@ use paros_consensus::{Ballot, Matchmaker, NodeId, journal::JournalId};
 use moonpool_buggify::shard::{Declaration, Keep};
 
 use super::{Controller, Policy};
-use crate::config::{Address, JournalConfig};
+use crate::config::{Address, JournalConfig, endpoint_of};
 use crate::ports::{Network, Random};
 use crate::shard;
 use crate::wire::{ChangeRefusal, ClientAnswer, Feedback, Packet};
@@ -173,6 +173,17 @@ fn journal() -> JournalConfig {
         .with_members([1, 2, 3].map(NodeId))
         .with_matchmaker_members([0, 1, 2].map(MatchmakerId))
         .with_controllers([100, 101].map(|c| (NodeId(c), Address(format!("controller-{c}")))))
+}
+
+/// The set of `generation` that a handover chose, with the address of each
+/// member (#1869 (pool refills)).
+fn handed_over<const N: usize>(generation: u64, members: [u64; N]) -> MatchmakerSet {
+    let members = members.map(MatchmakerId).to_vec();
+    let endpoints = members
+        .iter()
+        .map(|id| (*id, endpoint_of(&Address(format!("mm-{}", id.0)))))
+        .collect();
+    MatchmakerSet::new(MatchmakerGeneration(generation), members).with_endpoints(endpoints)
 }
 
 fn first_set() -> MatchmakerSet {
@@ -633,10 +644,7 @@ fn a_member_that_missed_its_chosen_does_not_block_the_next_stop() {
     world.run(100, &first_set(), [0, 1, 3]);
     while world.deliver(false) {}
     world.stop(100);
-    let next = MatchmakerSet::new(
-        MatchmakerGeneration(1),
-        [0, 1, 3].map(MatchmakerId).to_vec(),
-    );
+    let next = handed_over(1, [0, 1, 3]);
     assert!(
         !world.matchmakers[&MatchmakerId(3)].feedback().active,
         "3 missed it"
@@ -678,10 +686,7 @@ fn a_member_whose_chosen_is_lost_learns_the_set_at_the_next_resend() {
     world.run(100, &first_set(), [0, 1, 3]);
     while world.deliver(false) {}
     world.stop(100);
-    let next = MatchmakerSet::new(
-        MatchmakerGeneration(1),
-        [0, 1, 3].map(MatchmakerId).to_vec(),
-    );
+    let next = handed_over(1, [0, 1, 3]);
     // Matchmaker 1 is down, so the stop of {0, 1, 3} by the next owner
     // waits for 3. The first `Chosen` that this owner sends to 3 is lost
     // too: the owner tells 3 again at its next re-send, and the stop
@@ -709,10 +714,7 @@ fn a_member_with_no_bootstrap_does_not_trade_chosen_and_refusal_for_ever() {
     world.run(100, &first_set(), [0, 1, 3]);
     while world.deliver(false) {}
     world.stop(100);
-    let next = MatchmakerSet::new(
-        MatchmakerGeneration(1),
-        [0, 1, 3].map(MatchmakerId).to_vec(),
-    );
+    let next = handed_over(1, [0, 1, 3]);
     // Then matchmaker 1 is down, and the next owner stops {0, 1, 3}: the
     // stop waits for 3. Member 3 refuses with an older set, and refuses
     // each `Chosen` of {0, 1, 3} in the same way: the owner tells it once

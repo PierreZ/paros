@@ -1390,11 +1390,7 @@ impl MatchmakerReconfigurer {
             "a decree opens above the stop quorum's promises"
         );
         assert!(ballot.node == run, "a decree runs at a ballot of this run");
-        let decree = Box::new(successor_decree(
-            ballot,
-            old,
-            bootstrap.set.clone(),
-        ));
+        let decree = Box::new(successor_decree(ballot, old, bootstrap.set.clone()));
         self.phase = ReconfigurerPhase::Deciding {
             old: old.clone(),
             bootstrap: bootstrap.clone(),

@@ -141,7 +141,10 @@ fn a_later_proposal_adopts_the_highest_prior_vote() {
     );
     assert!(d.adopted_prior_vote());
     // R1's lower ballot is refused everywhere R2 reached.
-    assert_eq!(voters[1].accept(ballot(1, 1), value(&[9])), Err(ballot(2, 2)));
+    assert_eq!(
+        voters[1].accept(ballot(1, 1), value(&[9])),
+        Err(ballot(2, 2))
+    );
 }
 
 #[test]

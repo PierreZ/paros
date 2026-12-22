@@ -47,7 +47,10 @@ data; both do nothing outside a simulation. With the `assertions` feature
   the `JournalConfig` and each node learned since from the endpoints of a
   configuration, an announcement, a hint or a call (#1869 (pool refills)).
   Every task and the handle resolve a node through one; never read
-  `JournalConfig::nodes` to reach a node.
+  `JournalConfig::nodes` to reach a node. It also holds where each
+  matchmaker is: those of the `JournalConfig` and each one learned from the
+  endpoints of a matchmaker set (a handover names them in the decree). A
+  node reaches a matchmaker through it.
 - `src/ports.rs` → the four traits: `Storage` (one trait for the shapes of
   storage, `Image` + `Write`), `Network` (`receive` is cancel safe),
   `Clock`, `Random`. No `Send` bound: a future is `Send` when the program's

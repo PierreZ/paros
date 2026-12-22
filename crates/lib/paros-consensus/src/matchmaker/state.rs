@@ -171,7 +171,7 @@ pub struct MatchmakerHardState {
     /// The endpoint of each of `members`, in their order, or none: the
     /// endpoints the chosen set named (#1869 (pool refills)). Empty when
     /// `members` is, and when the set named no endpoint.
-    #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "Vec::is_empty"))]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub(crate) endpoints: Vec<Endpoint>,
     /// Where this matchmaker stands in `generation`.
     pub phase: MatchmakerPhase,

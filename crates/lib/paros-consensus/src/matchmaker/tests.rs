@@ -1507,7 +1507,10 @@ fn the_stored_set_keeps_its_endpoints() {
     };
     let resolved = resolved_set(&scalars, &[MatchmakerId(0)]);
     assert_eq!(resolved.members(), [4, 5].map(MatchmakerId));
-    assert_eq!(resolved.endpoint(MatchmakerId(5)), Some(&Endpoint::from("e")));
+    assert_eq!(
+        resolved.endpoint(MatchmakerId(5)),
+        Some(&Endpoint::from("e"))
+    );
 }
 
 /// A watermark write that raises nothing leaves the store as it was: no

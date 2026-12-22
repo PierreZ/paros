@@ -40,7 +40,7 @@ use paros_controller::matchmakers_in_force;
 use paros_controller::view::Aged;
 
 use super::Controller;
-use crate::config::Address;
+use crate::config::{Address, endpoint_of};
 use crate::ports::{Network, Random};
 use crate::shard;
 use crate::wire::{ChangeRefusal, ClientAnswer, Packet};
@@ -99,7 +99,13 @@ impl<N: Network> Controller<'_, N> {
         {
             return Err(StartRefusal::Empty);
         }
-        self.handover.start(set, target)?;
+        // The decree chooses the target with the address of each member,
+        // so that a task that learns the successor can reach it.
+        let endpoints = target
+            .iter()
+            .map(|id| (*id, endpoint_of(&self.config.matchmakers[id])))
+            .collect();
+        self.handover.start_naming(set, target, endpoints)?;
         self.saw_vote = false;
         self.resend_in = 0;
         self.told.clear();

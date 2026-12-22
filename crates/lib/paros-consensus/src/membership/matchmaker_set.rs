@@ -59,7 +59,6 @@ pub struct MatchmakerSet {
     /// reach its members. The core never decides on an endpoint: it
     /// stores, compares and carries it. Empty in a deployment that
     /// resolves ids itself.
-    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Vec::is_empty"))]
     endpoints: Vec<Endpoint>,
 }
 
@@ -378,9 +377,10 @@ impl Fingerprint for MatchmakerSet {
     /// its content.
     fn fingerprint(&self) -> u64 {
         let hash = fnv1a(FNV_OFFSET, &self.generation.0.to_le_bytes());
-        let hash = self.members.iter().fold(hash, |hash, member| {
-            fnv1a(hash, &member.0.to_le_bytes())
-        });
+        let hash = self
+            .members
+            .iter()
+            .fold(hash, |hash, member| fnv1a(hash, &member.0.to_le_bytes()));
         self.endpoints.iter().fold(hash, |hash, endpoint| {
             let len = u64::try_from(endpoint.0.len()).expect("an endpoint fits in u64");
             fnv1a(fnv1a(hash, &len.to_le_bytes()), &endpoint.0)
@@ -501,21 +501,24 @@ mod tests {
         use super::Endpoint;
         use crate::types::{FNV_OFFSET, Fingerprint, fnv1a};
         let set = |members: &[u64]| {
-            MatchmakerSet::new(MatchmakerGeneration(1), members.iter().copied().map(MatchmakerId).collect())
+            MatchmakerSet::new(
+                MatchmakerGeneration(1),
+                members.iter().copied().map(MatchmakerId).collect(),
+            )
         };
-        let alone = fnv1a(
-            fnv1a(FNV_OFFSET, &1u64.to_le_bytes()),
-            &7u64.to_le_bytes(),
-        );
+        let alone = fnv1a(fnv1a(FNV_OFFSET, &1u64.to_le_bytes()), &7u64.to_le_bytes());
         assert_eq!(set(&[7]).fingerprint(), alone);
         assert_ne!(set(&[1, 2]).fingerprint(), set(&[1, 3]).fingerprint());
         assert_ne!(
             set(&[1, 2]).fingerprint(),
-            MatchmakerSet::new(MatchmakerGeneration(2), vec![MatchmakerId(1), MatchmakerId(2)]).fingerprint()
+            MatchmakerSet::new(
+                MatchmakerGeneration(2),
+                vec![MatchmakerId(1), MatchmakerId(2)]
+            )
+            .fingerprint()
         );
-        let named = |a: &str| {
-            set(&[1]).with_endpoints([(MatchmakerId(1), Endpoint::from(a))].into())
-        };
+        let named =
+            |a: &str| set(&[1]).with_endpoints([(MatchmakerId(1), Endpoint::from(a))].into());
         assert_ne!(named("a").fingerprint(), named("b").fingerprint());
         assert_ne!(named("a").fingerprint(), set(&[1]).fingerprint());
     }
@@ -527,7 +530,11 @@ mod tests {
         use crate::types::Weigh;
         let set = MatchmakerSet::new(MatchmakerGeneration(1), (1..=3).map(MatchmakerId).collect());
         assert_eq!(set.weight(), 24);
-        let named = set.with_endpoints((1..=3).map(|id| (MatchmakerId(id), Endpoint::from("ab"))).collect());
+        let named = set.with_endpoints(
+            (1..=3)
+                .map(|id| (MatchmakerId(id), Endpoint::from("ab")))
+                .collect(),
+        );
         assert_eq!(named.weight(), 30);
     }
 
@@ -536,7 +543,10 @@ mod tests {
     #[test]
     fn a_set_names_one_endpoint_for_each_member_or_none() {
         use super::{Endpoint, ShapeError};
-        let set = MatchmakerSet::new(MatchmakerGeneration(0), vec![MatchmakerId(2), MatchmakerId(1)]);
+        let set = MatchmakerSet::new(
+            MatchmakerGeneration(0),
+            vec![MatchmakerId(2), MatchmakerId(1)],
+        );
         assert_eq!(set.endpoint(MatchmakerId(1)), None);
         assert_eq!(set.endpoints().count(), 0);
         let one = [(MatchmakerId(1), Endpoint::from("a"))].into();
@@ -544,13 +554,23 @@ mod tests {
             set.clone().try_with_endpoints(one),
             Err(ShapeError::EndpointsNotOnePerMember)
         );
-        let named = set
-            .clone()
-            .with_endpoints([(MatchmakerId(1), Endpoint::from("a")), (MatchmakerId(2), Endpoint::from("b"))].into());
+        let named = set.clone().with_endpoints(
+            [
+                (MatchmakerId(1), Endpoint::from("a")),
+                (MatchmakerId(2), Endpoint::from("b")),
+            ]
+            .into(),
+        );
         assert_eq!(named.endpoint(MatchmakerId(2)), Some(&Endpoint::from("b")));
         assert_eq!(named.endpoint(MatchmakerId(3)), None);
-        assert_ne!(named, set, "two sets that differ in an endpoint are two sets");
-        assert_eq!(format!("{set:?}"), "MatchmakerSet { generation: MatchmakerGeneration(0), members: [MatchmakerId(1), MatchmakerId(2)] }");
+        assert_ne!(
+            named, set,
+            "two sets that differ in an endpoint are two sets"
+        );
+        assert_eq!(
+            format!("{set:?}"),
+            "MatchmakerSet { generation: MatchmakerGeneration(0), members: [MatchmakerId(1), MatchmakerId(2)] }"
+        );
         assert!(format!("{named:?}").contains("endpoints"));
     }
 
