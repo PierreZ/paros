@@ -617,7 +617,7 @@ fn a_scrub_reports_a_pass_over_the_whole_store() {
             store.scrub(false).await.expect("a beat"),
             "the scrub of the beat reads all of a small store"
         );
-        // The store of a spare scrubs at every beat.
+        // The store of a spare that still owes a pass scrubs at every beat.
         assert!(
             store.scrub(true).await.expect("a beat"),
             "a spare scrubs at once"
