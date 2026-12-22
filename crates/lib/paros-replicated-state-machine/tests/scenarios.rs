@@ -317,6 +317,21 @@ fn a_checkpoint_of_a_writer_whose_fold_was_passed_says_that_it_was_deposed() {
 }
 
 #[test]
+fn a_truncate_of_a_writer_whose_fold_was_passed_says_that_it_was_deposed() {
+    let journal = MemJournal::new(WriterMode::Single);
+    let then = Then {
+        inner: &journal,
+        then: RefCell::new(None),
+    };
+    let mut first = member(&then, WriterMode::Single);
+    now(first.lead(A)).unwrap();
+    then.then.replace(Some(Box::new(|| take_over(&journal))));
+    assert_eq!(now(first.propose(&1)), Err(Error::Jumped { seq: Seq(0) }));
+    assert!(matches!(now(first.truncate()), Err(Error::Deposed(view)) if view.leader == Some(B)));
+    assert_eq!(first.writer(), None);
+}
+
+#[test]
 fn a_checkpoint_that_the_floor_passed_says_that_its_writer_was_deposed() {
     let journal = MemJournal::new(WriterMode::Single);
     let then = Then {

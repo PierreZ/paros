@@ -61,7 +61,7 @@
 
 use std::collections::BTreeMap;
 use std::io;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -168,6 +168,9 @@ struct Inner<N, C> {
     requests: Mutex<BTreeMap<(ClientId, RequestId), Mailbox<Heard>>>,
     /// The pseudonyms that no request uses now.
     idle: Mutex<Vec<Pseudonym>>,
+    /// The last request of the handle that ended, ended with no reply: the
+    /// node that the handle or its batchers believe leads may be gone.
+    silent: AtomicBool,
     /// The state of the generator that draws a batcher for each copy of a
     /// request and the client id of each new pseudonym (splitmix64, seeded
     /// from the `Random` of [`Handle::new`]).
@@ -247,6 +250,7 @@ impl<N: Network, C: Clock> Handle<N, C> {
             handovers: Mutex::new(shard::HandOverBookings::default()),
             requests: Mutex::new(BTreeMap::new()),
             idle: Mutex::new(Vec::new()),
+            silent: AtomicBool::new(false),
             draws: Mutex::new(random.between(0, u64::MAX)),
             reader: Mutex::new((reader, started)),
             pages: Mutex::new(BTreeMap::new()),
@@ -801,17 +805,18 @@ impl<N: Network, C: Clock> Handle<N, C> {
     async fn request(&self, op: Op) -> Result<Outcome, CallError> {
         let speaking = Speaking::new(&self.inner);
         let request = speaking.request(op, &self.inner.me);
-        self.send_until_reply(&request, &speaking.mailbox).await
+        self.send_until_reply(&request, &speaking).await
     }
 
-    /// Sends `request` and its copies, and waits for its reply in
-    /// `mailbox`, until the call timeout ([`Handle::request`]).
+    /// Sends `request` and its copies, and waits for its reply in the
+    /// mailbox of `speaking`, until the call timeout ([`Handle::request`]).
     async fn send_until_reply(
         &self,
         request: &Request,
-        mailbox: &Mailbox<Heard>,
+        speaking: &Speaking<N, C>,
     ) -> Result<Outcome, CallError> {
         let inner = &self.inner;
+        let mailbox = &speaking.mailbox;
         let tunables = inner.config.tunables;
         let deadline = inner.clock.now() + tunables.call_timeout;
         let nodes = inner.nodes();
@@ -819,10 +824,21 @@ impl<N: Network, C: Clock> Handle<N, C> {
         // refuses no copy of this wait; a reply stays, it ends the request.
         mailbox.drop_if(|heard| matches!(heard, Heard::NotLeader { .. }));
         let mut target = inner.first().unwrap_or(nodes[0]);
-        let mut copies = 0_u32;
+        // After a request that ended with no reply, this one asks every
+        // node at once, with or without a batcher: a batcher asks every
+        // node on a copy above the first. So a caller that gives up before
+        // a re-send still finds a new leader.
+        let after_silence = inner.silent.load(Ordering::Relaxed);
+        let mut asking = Asking::new(&inner.silent);
+        let copies = &speaking.copies;
+        if after_silence {
+            copies.fetch_max(1, Ordering::Relaxed);
+        }
         // Whether the last copy went to every node: a copy to one node that
-        // heard no reply asks every node next.
-        let mut every = false;
+        // heard no reply asks every node next, also over two waits of a
+        // ticket.
+        let mut every = copies.load(Ordering::Relaxed) > 0;
+        let mut again = false;
         loop {
             let left = deadline.saturating_sub(inner.clock.now());
             if left.is_zero() {
@@ -834,13 +850,14 @@ impl<N: Network, C: Clock> Handle<N, C> {
                 *inner.first_mut() = None;
                 target = nodes[0];
             }
-            if copies > 0 {
+            if again {
                 probe!(reachable, "paros-journal: a client sends a request again");
             }
-            copies += 1;
+            again = true;
+            let copy = copies.fetch_add(1, Ordering::Relaxed) + 1;
             self.send_copy(
                 request,
-                copies,
+                copy,
                 if every { To::Every } else { To::One(target) },
             )
             .await;
@@ -862,17 +879,19 @@ impl<N: Network, C: Clock> Handle<N, C> {
                             inner.move_first(hint);
                         }
                     }
-                    // A refusal that a node other than the target sent: a
-                    // copy that the network brought late. The
-                    // target may still take this copy.
-                    First::Left(Heard::NotLeader { from, .. }) if from != target => {
-                        probe!(reachable, "paros-journal: a client ignores a stale refusal");
-                    }
+                    // A refusal that a node other than the target sent. On a
+                    // network that delivers a packet at most once none
+                    // comes: a node gets one copy alone, and the handle
+                    // waits for its refusal before it asks the next one.
+                    // Defence in depth: the target may still take this
+                    // copy.
+                    First::Left(Heard::NotLeader { from, .. }) if from != target => {}
                     heard => break heard,
                 }
             };
             match heard {
                 First::Left(Heard::Reply(outcome)) => {
+                    asking.answered();
                     mark_outcome(&outcome);
                     if inner.config.batchers.is_empty() && !every {
                         // Only the leader proposes a request: the next
@@ -1037,6 +1056,33 @@ impl<N: Network, C: Clock> Handle<N, C> {
     }
 }
 
+/// A request that waits for its reply. When it ends with none (the call
+/// timeout, or a caller that drops the call), the next request of the
+/// handle asks every node.
+struct Asking<'a> {
+    silent: &'a AtomicBool,
+    answered: bool,
+}
+
+impl<'a> Asking<'a> {
+    fn new(silent: &'a AtomicBool) -> Self {
+        Self {
+            silent,
+            answered: false,
+        }
+    }
+
+    fn answered(&mut self) {
+        self.answered = true;
+    }
+}
+
+impl Drop for Asking<'_> {
+    fn drop(&mut self) {
+        self.silent.store(!self.answered, Ordering::Relaxed);
+    }
+}
+
 /// A call that left for `target` and waits for its answer. When it is
 /// dropped with no answer, the next call of the handle asks the node after
 /// `target`, unless another call already moved the handle on. It always
@@ -1149,6 +1195,10 @@ struct Speaking<N, C> {
     client: ClientId,
     id: RequestId,
     mailbox: Mailbox<Heard>,
+    /// The number of the last copy of the request that left, over every
+    /// wait of its ticket. A request after silence counts from 1: its first
+    /// copy is copy 2.
+    copies: AtomicU32,
 }
 
 impl<N, C> Speaking<N, C> {
@@ -1167,6 +1217,7 @@ impl<N, C> Speaking<N, C> {
             client: pseudonym.client,
             id: pseudonym.next,
             mailbox,
+            copies: AtomicU32::new(0),
         }
     }
 
@@ -1232,7 +1283,7 @@ impl<N: Network, C: Clock> Ticket<N, C> {
         let held = &self.held;
         let outcome = self
             .handle
-            .send_until_reply(&held.request, &held.speaking.mailbox)
+            .send_until_reply(&held.request, &held.speaking)
             .await?;
         written(outcome, held.leader, held.seq)
     }
@@ -2192,6 +2243,42 @@ mod tests {
         // The silent node is no longer first: the next call asks node 2.
         assert_eq!(handle.inner.first(), Some(NodeId(2)));
         close(&handle);
+    }
+
+    #[test]
+    fn a_call_after_a_dropped_one_asks_every_node_at_once() {
+        for batchers in [0, 1] {
+            // Nothing answers: the leader that everyone believes in is gone.
+            let handle = path(batchers, Box::new(|_, _| None));
+            handle.inner.clock.frozen.store(true, Ordering::Relaxed);
+            let copies = |handle: &Handle<Path, Ticking>| -> Vec<(String, u32)> {
+                std::mem::take(&mut *handle.inner.network.sent.lock().unwrap())
+                    .into_iter()
+                    .map(|(to, packet)| match packet {
+                        Packet::Submit { copy, .. } => (to.0, copy),
+                        _ => (to.0, 0),
+                    })
+                    .collect()
+            };
+            let sent = |names: &[(&str, u32)]| -> Vec<(String, u32)> {
+                names.iter().map(|(to, n)| ((*to).to_owned(), *n)).collect()
+            };
+            // The caller drops the call before the handle sends it again.
+            let dropped = poll_once(handle.write(LeaderUuid(1), Seq(0), one_write()));
+            assert!(dropped.is_pending());
+            let first = copies(&handle);
+            let dropped = poll_once(handle.write(LeaderUuid(1), Seq(0), one_write()));
+            assert!(dropped.is_pending());
+            let second = copies(&handle);
+            if batchers == 0 {
+                assert_eq!(first, sent(&[("node-1", 0)]));
+                assert_eq!(second, sent(&[("node-1", 0), ("node-2", 0), ("node-3", 0)]));
+            } else {
+                assert_eq!(first, sent(&[("batcher-0", 1)]));
+                assert_eq!(second, sent(&[("batcher-0", 2)]));
+            }
+            close(&handle);
+        }
     }
 
     #[test]

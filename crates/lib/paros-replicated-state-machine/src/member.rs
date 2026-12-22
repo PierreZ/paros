@@ -402,7 +402,11 @@ impl<J: Journal, S: StateMachine> Member<J, S> {
     /// [`Error::NoCheckpoint`], [`Error::NotWriter`], [`Error::Deposed`] or
     /// [`Error::Journal`].
     pub async fn truncate(&mut self) -> Result<JournalView, Error> {
-        let up_to = self.fold.checkpoint().ok_or(Error::NoCheckpoint)?;
+        let Some(up_to) = self.fold.checkpoint() else {
+            // A new writer may have truncated above the last run that this
+            // member took.
+            return Err(self.replaced_or(Error::NoCheckpoint));
+        };
         let leader = match self.mode {
             WriterMode::Single => self.writer.ok_or(Error::NotWriter)?,
             WriterMode::Multi => LeaderUuid::UNSET,

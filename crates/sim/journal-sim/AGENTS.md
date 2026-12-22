@@ -222,6 +222,10 @@ journal plan: <https://claude.ai/artifact/MwHhXTvf22h5sRTFfnHhZS>, tab
   and records `Event::Joined` once. The machine starts it only once no
   shard of the nodes names a lost node of the machine (`freed`): moonpool counts the copies of a shard by machine, so a new
   node on the machine of a lost member would count as that member's copy.
+  It then deletes the files of each lost store of the machine
+  (`Disks::clear_node`): moonpool reads the copies of a machine from every
+  file on its disk, and damaged files left there would keep the new node's
+  copy damaged.
   The new node announces itself to the controllers and, while it knows no
   leader or is a spare, to the nodes it knows, which admit it to their pool
   and pass it on to the leader; the controllers offer it as a spare. The judges

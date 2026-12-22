@@ -28,7 +28,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use moonpool_sim::{SimContext, SimStorageProvider, SimTimeProvider, StateHandle};
+use moonpool_sim::{
+    LocalStorageProvider, SimContext, SimStorageProvider, SimTimeProvider, StateHandle,
+};
 use paros_consensus::Config;
 use paros_journal_moonpool::storage::{JournalConfig, StoreKind, journal_id};
 use paros_journal_moonpool::{Bounded, MatchmakerStore, NodeStore};
@@ -166,6 +168,26 @@ impl Disks {
             node,
             store_config(),
         ))
+    }
+
+    /// Deletes the files of the lost store of `task`, as an operator
+    /// clears a machine before it runs a new node there. moonpool reads the
+    /// copies of a machine from every file on its disk: the damaged files
+    /// of the lost store would keep the copy of the new node damaged.
+    ///
+    /// # Errors
+    ///
+    /// The error of the disk when a list, a delete or a sync fails.
+    pub async fn clear_node(&self, ctx: &SimContext, task: TaskId) -> io::Result<()> {
+        let provider = provider(ctx);
+        let dir = node_dir(task);
+        if provider.exists(&dir).await? {
+            for name in provider.list_dir(&dir).await? {
+                provider.delete(&format!("{dir}/{name}")).await?;
+            }
+            provider.sync_dir(&dir).await?;
+        }
+        Ok(())
     }
 
     async fn format_node(&self, ctx: &SimContext, task: TaskId, node: Config) -> io::Result<()> {

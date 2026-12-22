@@ -4,7 +4,8 @@
 //! - **once**: the final history holds each transfer once at most. It holds
 //!   each transfer that a member learned the place of, at that place and
 //!   with that outcome. It holds no transfer that nobody proposed, and none
-//!   that a member learned never applies. A second ledger, written here,
+//!   that a member learned never applies. It holds each transfer that the
+//!   journal took, also when its member could not read the outcome. A second ledger, written here,
 //!   replays the history and gets the same accounts and outcomes.
 //! - **fresh**: a member that read to the end of the journal, or won the
 //!   writer, holds every transfer whose place a member learned before the
@@ -158,6 +159,11 @@ fn once(events: &[Event]) -> Result<(), String> {
                             outcomes.get(id)
                         ));
                     }
+                }
+                Event::Landed(_, id) if !places.contains_key(id) => {
+                    return Err(format!(
+                        "the journal took transfer {id}, and member {member} ends without it"
+                    ));
                 }
                 Event::NeverApplies(_, id) if places.contains_key(id) => {
                     return Err(format!(

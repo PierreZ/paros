@@ -30,8 +30,8 @@ env:
   # request changes only journal crates (`consensus` of `scope`). Keep in step
   # with `JOURNAL` of `scripts/ci-plan.py`.
   JOURNAL: package(journal-sim) | package(paros-journal) | package(paros-journal-moonpool) | package(paros-journal-port) | package(paros-replicated-state-machine) | package(replicated-state-machine-sim)
-  # The campaigns of journal-sim and of replicated-state-machine-sim: many seeds of the whole journal on the
-  # simulated disk and network, too slow in debug for the `test` job. They
+  # The campaigns of journal-sim and of replicated-state-machine-sim: many
+  # seeds of the whole journal on the simulated disk and network, too slow in debug for the `test` job. They
   # run in the `journal-sim` job, in the `campaigns` profile of Cargo.toml:
   # release code with debug assertions and overflow checks on.
   CAMPAIGNS: (package(journal-sim) & binary(paros_journal)) | (package(replicated-state-machine-sim) & binary(campaigns))
@@ -187,8 +187,8 @@ jobs:
           fi
           nix develop --command cargo nextest run --profile ci -E "$filter"
 
-  # The campaigns of journal-sim and replicated-state-machine-sim (`CAMPAIGNS`), in the `campaigns` profile
-  # (release with debug assertions and overflow checks): each runs dozens
+  # The campaigns of journal-sim and replicated-state-machine-sim
+  # (`CAMPAIGNS`), in the `campaigns` profile (release with debug assertions and overflow checks): each runs dozens
   # of seeds of the whole journal, and in debug they took most of the 30
   # minutes of the `test` job. Its inputs are those of `test` (every crate
   # the journal builds on, the consensus core included), so it runs when

@@ -77,6 +77,9 @@ pub enum Event {
         /// The outcome, when the member learned it too.
         outcome: Option<Outcome>,
     },
+    /// The journal took the transfer of the member, and the member could
+    /// not read where it landed or what it did.
+    Landed(MemberId, u64),
     /// The member learned that its transfer never applies: the journal
     /// refused its write, or the member never sent it.
     NeverApplies(MemberId, u64),

@@ -142,9 +142,10 @@ pub struct Tunables {
     pub election_ticks: (u64, u64),
     /// How long a handle waits for the answer to one call before it
     /// answers [`CallError::Unknown`](crate::handle::CallError::Unknown).
-    /// Floor: above [`Tunables::resend`]. A batcher asks every node who
-    /// leads only when a handle sends a request again: a handle that ends
-    /// its call before that stays with a leader that is gone for good.
+    /// Floor: above [`Tunables::resend`], so that a call sends its request
+    /// again before it ends. Keep it well above the time that the network
+    /// and the disks need for one commit: below that time, every call ends
+    /// unknown.
     pub call_timeout: Duration,
     /// How long a node keeps a call that waits for its slot, its read or
     /// the registration of its move, in ticks. A call that waits longer is dropped: its handle answers

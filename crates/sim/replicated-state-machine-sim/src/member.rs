@@ -20,7 +20,7 @@ use journal_sim::under_test::{JournalHandle, Opened, ParosJournal};
 use moonpool_sim::{
     Process, RandomProvider, SimContext, SimulationResult, TimeProvider, swarm_op_enabled,
 };
-use paros_consensus::journal::{JournalView, LeaderUuid, WriterMode};
+use paros_consensus::journal::{JournalView, LeaderUuid, Seq, WriterMode};
 use paros_replicated_state_machine::journal::CallError;
 use paros_replicated_state_machine::record::Record;
 use paros_replicated_state_machine::{Applied, Error, Member, Settled, StateMachine, Tunables};
@@ -94,10 +94,10 @@ impl Pace {
             },
             // Most seeds let a writer reign for a while.
             lead: 0.01 + 0.3 * random.random::<f64>() * random.random::<f64>(),
-            checkpoint: odds(CHECKPOINT, 0.3),
+            checkpoint: 0.05 + odds(CHECKPOINT, 0.3),
             truncate: odds(TRUNCATE, 0.3),
             foreign: odds(FOREIGN, 0.1),
-            odd: odds(ODD, 0.4),
+            odd: 0.05 + odds(ODD, 0.3),
         };
         ctx.state().publish(PACE, pace);
         pace
@@ -108,11 +108,9 @@ impl Pace {
 const CALL_TIMEOUT: &str = "replicated-state-machine-sim call timeout";
 
 /// How long the handle of a member waits for an answer: the default of the
-/// journal on half of the seeds, and less on the others, so that more calls
-/// end with no answer. The least is two re-send periods: the first try can
-/// go to a node that is gone, and the copy that asks every node then has a
-/// whole period for its answer. A handle with less time than a settled
-/// journal needs can end every call with no answer, for ever.
+/// journal on half of the seeds, and on the others from the floor of
+/// `Tunables::call_timeout` (just above the re-send period) to twice that,
+/// so that more calls end with no answer.
 #[must_use]
 pub fn call_timeout(ctx: &SimContext) -> Option<Duration> {
     if let Some(timeout) = ctx.state().get::<Option<Duration>>(CALL_TIMEOUT) {
@@ -121,7 +119,8 @@ pub fn call_timeout(ctx: &SimContext) -> Option<Duration> {
     let random = ctx.random();
     let timeout = random.random_bool(0.5).then(|| {
         let resend = paros_journal::config::Tunables::DEFAULT.resend;
-        resend * 2 + resend.mul_f64(random.random::<f64>())
+        let above = u64::try_from(resend.as_millis()).unwrap_or(u64::MAX);
+        resend + Duration::from_millis(random.random_range(1..above))
     });
     ctx.state().publish(CALL_TIMEOUT, timeout);
     timeout
@@ -361,14 +360,21 @@ impl<'a> Program<'a> {
     /// writer or while a write waits, a record around the write limit, and
     /// a lead by the member that holds the writer.
     async fn odd(&mut self) {
-        let small = self.limits.bytes <= 64 * 1024;
         match self.ctx.random().random_range(0..4u8) {
-            0 | 1 if small => {
-                // From one byte below the limit to one above it.
+            0 | 1 => {
+                // From one byte below the limit to one above it. A record
+                // at a large limit is a load on the network that proves no
+                // more, so there it goes above only: the handle refuses it
+                // and sends nothing.
+                let small = self.limits.bytes <= 64 * 1024;
                 let plain = Record::Command(Ledger::encode(&self.command(0))).encode();
-                let edge = self.limits.bytes - plain.len() - 1;
-                let pad = edge + self.ctx.random().random_range(0..3usize);
-                self.propose(pad).await;
+                let edge = self.limits.bytes - plain.len() + 1;
+                let under = if small {
+                    self.ctx.random().random_range(0..3usize)
+                } else {
+                    0
+                };
+                self.propose(edge - under).await;
             }
             2 => self.lead().await,
             _ => {
@@ -451,6 +457,7 @@ impl<'a> Program<'a> {
             .leading
             .take()
             .unwrap_or_else(|| LeaderUuid(self.ctx.random().random::<u128>().max(1)));
+        let held = self.member.writer();
         match self.member.lead(new).await {
             Ok(_) => {
                 self.count("led");
@@ -462,15 +469,17 @@ impl<'a> Program<'a> {
             }
             Err(Error::Journal(CallError::Unknown)) => self.leading = Some(new),
             Err(Error::Journal(CallError::LeaderRefused(_))) => self.count("lead refused"),
-            Err(Error::Deposed(view)) => self.deposed(&view),
+            Err(Error::Deposed(view)) => self.deposed(held, &view),
             Err(Error::Unsettled { .. }) if self.waits.is_some() => {}
             Err(error) => self.broken("a lead", &error),
         }
     }
 
-    fn deposed(&mut self, view: &JournalView) {
+    /// Checks a `Deposed` answer: the member held the writer `held`, `view`
+    /// names another one, and the member let the writer go.
+    fn deposed(&mut self, held: Option<LeaderUuid>, view: &JournalView) {
         self.count("deposed");
-        if self.member.writer().is_some() || self.member.view().is_none() {
+        if held.is_none() || view.leader == held || self.member.writer().is_some() {
             self.broken("a call of a deposed member", view);
         }
     }
@@ -489,8 +498,8 @@ impl<'a> Program<'a> {
     /// position `at` or above learned from the refusal of another writer.
     /// A refusal says that the write never lands, unless the floor of the
     /// journal passed its position: then nobody can know.
-    fn refused(&mut self, id: Option<u64>, at: u64, view: &JournalView) {
-        self.deposed(view);
+    fn refused(&mut self, held: Option<LeaderUuid>, id: Option<u64>, at: u64, view: &JournalView) {
+        self.deposed(held, view);
         if let Some(id) = id
             && view.first_seq.0 <= at
         {
@@ -505,7 +514,7 @@ impl<'a> Program<'a> {
         let id = command.transfer.id;
         self.registry
             .record(Event::Proposed(self.me, command.transfer));
-        let held = self.member.writer().is_some();
+        let held = self.member.writer();
         let at = self.member.position().0;
         match self.member.propose(&command).await {
             Ok(Applied { seq, outcome }) => {
@@ -523,7 +532,7 @@ impl<'a> Program<'a> {
                 );
                 return true;
             }
-            Err(Error::NotWriter) if !held => {
+            Err(Error::NotWriter) if held.is_none() => {
                 self.count("proposal with no writer");
                 self.registry.record(Event::NeverApplies(self.me, id));
             }
@@ -536,7 +545,7 @@ impl<'a> Program<'a> {
                     self.waits = Some((seq.0, Some(id)));
                 }
             }
-            Err(Error::Deposed(view)) => self.refused(Some(id), at, &view),
+            Err(Error::Deposed(view)) => self.refused(held, Some(id), at, &view),
             // The write landed, and a checkpoint above it came first.
             Err(Error::Jumped { seq }) => {
                 self.count("outcome jumped");
@@ -544,7 +553,10 @@ impl<'a> Program<'a> {
             }
             // The write landed, and the read of its outcome got no answer:
             // the member does not say where.
-            Err(Error::Journal(CallError::Unknown)) => self.count("outcome not read"),
+            Err(Error::Journal(CallError::Unknown)) => {
+                self.count("outcome not read");
+                self.registry.record(Event::Landed(self.me, id));
+            }
             Err(Error::Journal(CallError::TooLarge))
                 if Record::Command(Ledger::encode(&command)).encode().len() > self.limits.bytes =>
             {
@@ -560,6 +572,7 @@ impl<'a> Program<'a> {
         let Some((at, id)) = self.waits.take() else {
             return;
         };
+        let held = self.member.writer();
         match (self.member.settle().await, id) {
             (Ok(Some(settled)), Some(id)) if settled.outcome.is_some() => {
                 self.count("settled");
@@ -571,20 +584,30 @@ impl<'a> Program<'a> {
             (Err(Error::Unsettled { .. }), id) => self.waits = Some((at, id)),
             (Err(Error::Deposed(view)), id) => {
                 self.count("settled as refused");
-                self.refused(id, at, &view);
+                self.refused(held, id, at, &view);
             }
             // The write landed, and a read of another call folded it.
             (Err(Error::Jumped { seq }), Some(id)) => {
                 self.count("settled with no outcome");
                 self.applied(id, &Settled { seq, outcome: None });
             }
-            (Err(Error::Journal(CallError::Unknown)), Some(_)) => self.count("outcome not read"),
+            // The write landed at its first position, and the read of its
+            // outcome got no answer.
+            (Err(Error::Journal(CallError::Unknown)), Some(id)) => {
+                self.count("outcome not read");
+                let landed = Settled {
+                    seq: Seq(at),
+                    outcome: None,
+                };
+                self.applied(id, &landed);
+            }
             (other, _) => self.broken("a settle", &other),
         }
     }
 
     /// Writes a checkpoint. True when the fold took it.
     async fn checkpoint(&mut self) -> bool {
+        let held = self.member.writer();
         match self.member.checkpoint().await {
             Ok(_) => {
                 self.count("checkpoint");
@@ -596,7 +619,7 @@ impl<'a> Program<'a> {
             }
             Err(Error::Deposed(view)) => {
                 self.count("checkpoint cut by another writer");
-                self.deposed(&view);
+                self.deposed(held, &view);
             }
             Err(Error::Journal(CallError::Unknown)) => {}
             Err(error) => self.broken("a checkpoint", &error),
@@ -607,6 +630,7 @@ impl<'a> Program<'a> {
     /// Truncates to the last checkpoint. True when the journal did.
     async fn truncate(&mut self) -> bool {
         let taken = self.member.checkpoint_taken();
+        let held = self.member.writer();
         match self.member.truncate().await {
             Ok(_) => {
                 self.count("truncate");
@@ -614,7 +638,7 @@ impl<'a> Program<'a> {
                 return true;
             }
             Err(Error::NoCheckpoint) if taken.is_none() => {}
-            Err(Error::Deposed(view)) => self.deposed(&view),
+            Err(Error::Deposed(view)) => self.deposed(held, &view),
             Err(Error::Journal(CallError::Unknown)) => {}
             Err(error) => self.broken("a truncate", &error),
         }

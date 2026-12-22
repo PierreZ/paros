@@ -14,6 +14,7 @@ use moonpool_sim::{
 use paros_consensus::Value;
 use paros_consensus::journal::{JournalView, LeaderUuid, Seq};
 use paros_replicated_state_machine::journal::{CallError, Journal, Page, Written};
+use paros_replicated_state_machine::record::Record;
 
 use crate::event::{Event, MemberId, Registry};
 
@@ -21,6 +22,10 @@ use crate::event::{Event, MemberId, Registry};
 /// ([`crate::member`]).
 const LOSE: u8 = 12;
 const HALT: u8 = 13;
+
+/// The odds that the answer of a write of a checkpoint run is lost: a
+/// member writes few of them.
+const LOSE_CHECKPOINT: f64 = 0.3;
 
 /// The longest stop of a member after a write. It ends before that when
 /// another member took the writer, wrote a checkpoint and truncated
@@ -37,7 +42,7 @@ pub struct Line<J> {
     random: SimRandomProvider,
     time: SimTimeProvider,
     registry: Registry,
-    /// The odds that the answer of a write is lost.
+    /// The odds that the answer of the write of a command is lost.
     lose: f64,
     /// The odds that the member stops before it reads the answer of a
     /// write.
@@ -82,10 +87,19 @@ impl<J: Journal> Journal for Line<J> {
         seq: Seq,
         records: Vec<Value>,
     ) -> Result<Written, CallError> {
+        let is_command = matches!(
+            records.first().and_then(|record| Record::decode(record)),
+            Some(Record::Command(_))
+        );
         let answer = self.inner.write(leader, seq, records).await;
         // A handle refuses a record above its limit itself: no answer of the
         // journal is lost.
-        if !matches!(answer, Err(CallError::TooLarge)) && self.strikes(self.lose) {
+        let lose = if is_command {
+            self.lose
+        } else {
+            LOSE_CHECKPOINT
+        };
+        if !matches!(answer, Err(CallError::TooLarge)) && self.strikes(lose) {
             return Err(CallError::Unknown);
         }
         if self.strikes(self.stop) {

@@ -15,8 +15,7 @@ red seed is a finding.
 - `src/member.rs`: the program of a member (`Program`): `any_move` until the
   quiet tail, `turn` in it. Every answer of a call has an arm: one that the
   contract excludes becomes `Event::Broken`. `Pace` and `call_timeout` are
-  drawn once per seed. The call timeout is two re-send periods at least: a
-  handle needs a whole period for the copy that asks every node.
+  drawn once per seed.
 - `src/line.rs`: the faults between a member and its handle: a lost answer,
   and a stop after a write. While a member is stopped, another one takes the
   writer, checkpoints and truncates (`Program::any_move`), so the floor

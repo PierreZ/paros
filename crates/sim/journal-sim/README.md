@@ -172,7 +172,6 @@ every node, and only majorities).
 | mark | `paros-journal: a batcher follows the first hint it asked for` | a batcher follows the first hint of a refusal of a copy sent to every node |
 | mark | `paros-journal: a batcher drops a repeated copy` | a batcher sends a repeated copy of a request no second time |
 | mark | `paros-journal: a batcher ignores a stale refusal` | a batcher holds no batch again for a repeated or late refusal |
-| mark | `paros-journal: a client ignores a stale refusal` | a client follows only the refusal of the node it sent its last copy to |
 | mark | `paros-journal: an unbatcher scatters the results of a slot` | an unbatcher sends each result of a slot to its client (§4.2) |
 | mark | `paros-journal: a client sends a request again` | a client with no reply sends the same request again, to another batcher or node |
 | mark | `paros-journal: a client asks every node on a resend` | a client with no batcher and no reply sends the request again to every node |

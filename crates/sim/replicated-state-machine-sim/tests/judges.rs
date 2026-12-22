@@ -142,6 +142,14 @@ fn an_answered_transfer_that_is_gone_is_red() {
 }
 
 #[test]
+fn a_transfer_that_the_journal_took_and_lost_is_red() {
+    let mut events = good();
+    events.insert(1, proposed(3, 1));
+    events.insert(2, Event::Landed(0, 3));
+    assert_eq!(red(&events), "once");
+}
+
+#[test]
 fn a_refused_transfer_that_applied_is_red() {
     assert_eq!(red(&with(7, Event::NeverApplies(0, 2))), "once");
 }

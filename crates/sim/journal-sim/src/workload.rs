@@ -2216,12 +2216,22 @@ pub async fn settle(
         }
         // A node that the operator asked to retire is asked again: a
         // restart forgets the check of a node.
+        let mut unknown = false;
         for node in judge.to_retire() {
             if let Ok(node) = u16::try_from(node.0) {
                 let change = Change::Retire(TaskId(node));
                 let answer = journal.change(&change, CALL_TIMEOUT).await;
+                unknown |= answer == ChangeAnswer::Refused("unknown member");
                 registry.record(now_ms(ctx), Event::Change { change, answer });
             }
+        }
+        // A handle knows a node that joined after its `JournalConfig` only
+        // once it read the pool from the leader (`Handle::members`): the
+        // operator reads it, and asks again at the next poll.
+        if unknown {
+            let change = Change::Members;
+            let answer = journal.change(&change, CALL_TIMEOUT).await;
+            registry.record(now_ms(ctx), Event::Change { change, answer });
         }
         // A move names a spare only once it reports a whole store
         // (departure M12); rule 5 waits for each spare to report one.
