@@ -1149,6 +1149,7 @@ fn a_known_slot_chosen_above_an_open_repair_round_ends_the_leadership() {
             nodes[2].step(Message::CatchUpRequest {
                 from: NodeId(0),
                 from_slot: Slot(0),
+                table_from: None,
             });
             let queue = drain(&mut nodes[2]);
             assert!(!queue.is_empty(), "node 2 serves the pull");
