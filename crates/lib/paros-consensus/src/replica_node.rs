@@ -899,8 +899,8 @@ impl ReplicaNode {
             return;
         }
         let old_chosen_index = self.replica.chosen_index();
-        self.log.drop_below(point);
         let sealed = self.replica.trim_to(&self.log, point, state);
+        self.log.drop_below(point);
         self.pending_writes.push(WriteOp::TrimmedTo {
             point,
             state: sealed,
@@ -1116,7 +1116,7 @@ impl ReplicaNode {
         let read = self.replica.read(&self.log, from, limit, max_bytes);
         if let crate::replica::LogRead::Page(page) = &read {
             assert!(
-                page.state == self.replica.journal().view(),
+                page.state == self.replica.journal_view(),
                 "a page names the fold's head"
             );
             assert!(page.from == from, "a page starts where the read asked");

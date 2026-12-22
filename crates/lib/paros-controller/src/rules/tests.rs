@@ -102,7 +102,7 @@ fn matchmaker(id: u64, config: &AcceptorConfig) -> MatchmakerFeedback {
         lost: false,
         retired: Vec::new(),
         reconfigured: Some((SINCE, config.clone())),
-        registered: Some(SINCE),
+        registered: Some((SINCE, config.clone())),
     }
 }
 
@@ -285,7 +285,7 @@ fn rule_2_keeps_the_leader_while_a_reconfiguration_above_it_has_no_quorum() {
 /// Matchmaker `id`, keeping a registration at `registered` as well.
 fn registers(id: u64, config: &AcceptorConfig, registered: Ballot) -> MatchmakerFeedback {
     MatchmakerFeedback {
-        registered: Some(registered),
+        registered: Some((registered, config.clone())),
         ..matchmaker(id, config)
     }
 }
@@ -530,14 +530,14 @@ fn rule_3_holds_when_a_matchmaker_holds_a_later_configuration() {
         // Above the configuration the leader believes, below its ballot:
         // a registration above the ballot is rule 2's.
         reconfigured: Some((ballot(4, 2), majority(&[1, 2, 4]))),
-        registered: Some(ballot(4, 2)),
+        registered: Some((ballot(4, 2), majority(&[1, 2, 4]))),
         ..matchmaker(2, &config)
     });
     assert_eq!(decide(&view), Decision::Hold(HoldReason::Matchmakers));
     // Above the leader's ballot, rule 2 comes first.
     view.observe_matchmaker(MatchmakerFeedback {
         reconfigured: Some((ballot(5, 2), majority(&[1, 2, 4]))),
-        registered: Some(ballot(5, 2)),
+        registered: Some((ballot(5, 2), majority(&[1, 2, 4]))),
         ..matchmaker(2, &config)
     });
     assert_eq!(

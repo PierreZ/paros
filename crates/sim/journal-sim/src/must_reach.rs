@@ -161,6 +161,11 @@ pub const MUST_REACH: &[Must] = &[
          where it is",
     ),
     mark(
+        "paros-journal: a matchmaker announces itself to the controllers",
+        "a matchmaker tells each controller that did not ask it for feedback for two controller \
+         beats where it is",
+    ),
+    mark(
         "paros-journal: a node gives a batch back",
         "a node that does not lead gives a batch back to its sender, with a hint",
     ),
@@ -464,6 +469,14 @@ pub const MUST_REACH: &[Must] = &[
         "a move takes its spare from the node pool from its booking on, before its call leaves",
     ),
     mark(
+        "paros-journal: a deposed fence node ends a booked move",
+        "a booking of a caller that never calls again ends once no node can start its move",
+    ),
+    mark(
+        "paros-journal: a node waits longer after a lost campaign",
+        "nodes that hear no leader do not restart each other's election for ever",
+    ),
+    mark(
         "paros-journal: a moving leader declares its target",
         "a leader's move keeps its target a majority if the move times out",
     ),
@@ -510,6 +523,10 @@ pub const MUST_REACH: &[Must] = &[
     mark(
         "paros-journal: handover: a stale member learns the set",
         "a member that missed a publication learns the set when it refuses a stop, so the stop can close",
+    ),
+    mark(
+        "paros-journal: handover: a stop tells the set a member serves",
+        "a stop that meets a member of the chosen set tells the other members of that set",
     ),
     mark(
         "paros-journal: handover: a frozen gc answer waits",
@@ -646,6 +663,14 @@ pub const MUST_REACH: &[Must] = &[
         "a node that does not lead passes a new node's announcement on to the leader it knows",
     ),
     mark(
+        "paros-journal: a task that hears no node asks the matchmakers",
+        "a client or a batcher that hears no node asks the matchmakers where the members are",
+    ),
+    mark(
+        "paros-journal: a matchmaker tells a task where a member is",
+        "a client or a batcher learns a member that joined later from a matchmaker",
+    ),
+    mark(
         "journal-sim: the operator names no lost matchmaker",
         "the operator gives up a handover whose target names a lost matchmaker",
     ),
@@ -717,6 +742,18 @@ pub const MUST_REACH: &[Must] = &[
     mark(
         "learn: a learn heals a faulty learned record",
         "a faulty learned record is written again by a later learn (catch-up, a Chosen or a Phase 1 heal)",
+    ),
+    mark(
+        "journal-sim: a sealed state outgrows the metainfo",
+        "the client table of a journal has no bound: a truncation seals a table larger than a metainfo block, and the node store keeps it",
+    ),
+    mark(
+        "journal-sim: a node boots with a damaged sealed state",
+        "rot of the sealed state loses the base of a replica and no vote: the node boots with no floor",
+    ),
+    mark(
+        "journal-sim: a peer heals a damaged sealed state",
+        "a node that lost its sealed state takes it again from the trim point of a peer",
     ),
     mark(
         "journal-sim: the journal healed after a damage",

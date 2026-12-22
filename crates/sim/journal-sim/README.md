@@ -164,6 +164,7 @@ every node, and only majorities).
 | mark | `paros-journal: a write is applied across a move` | a write proposed before a move is acknowledged after it |
 | mark | `paros-journal: a leader proposes a batch` | a leader proposes a batch of requests as one slot (§4.1) |
 | mark | `paros-journal: a node announces itself to the controllers` | a node tells each controller that did not ask it for feedback for two controller beats where it is |
+| mark | `paros-journal: a matchmaker announces itself to the controllers` | a matchmaker tells each controller that did not ask it for feedback for two controller beats where it is |
 | mark | `paros-journal: a node gives a batch back` | a node that does not lead gives a batch back to its sender, with a hint |
 | mark | `paros-journal: a node persists the packets that wait at once` | a node steps the packets that wait behind its input, and persists them once (group commit) |
 | mark | `paros-journal: a batcher sends a batch` | a batcher sends a lane to the node it believes leads (§4.1) |
@@ -262,6 +263,8 @@ every node, and only majorities).
 | mark | `paros-journal: a node declares the shard of its registration` | each registered configuration keeps a majority, whoever leads next |
 | mark | `paros-journal: a floor at every matchmaker ends a registration` | a stale campaign's registration ends once every matchmaker holds a floor above its bound |
 | mark | `paros-journal: the node pool keeps a booked move's spare` | a move takes its spare from the node pool from its booking on, before its call leaves |
+| mark | `paros-journal: a deposed fence node ends a booked move` | a booking of a caller that never calls again ends once no node can start its move |
+| mark | `paros-journal: a node waits longer after a lost campaign` | nodes that hear no leader do not restart each other's election for ever |
 | mark | `paros-journal: a moving leader declares its target` | a leader's move keeps its target a majority if the move times out |
 | mark | `paros-journal: a node answers a move once it is registered` | the operator hears that a move started only after a matchmaker quorum registered it |
 | mark | `paros-journal: a deposed leader's view is dropped` | a deposed leader never replaces the view of the leader that deposed it |
@@ -274,6 +277,7 @@ every node, and only majorities).
 | mark | `paros-journal: handover: a reply of another phase is ignored` | a late reply changes nothing |
 | mark | `paros-journal: handover: a stalled handover is given up` | a handover with no progress is given up |
 | mark | `paros-journal: handover: a stale member learns the set` | a member that missed a publication learns the set when it refuses a stop, so the stop can close |
+| mark | `paros-journal: handover: a stop tells the set a member serves` | a stop that meets a member of the chosen set tells the other members of that set |
 | mark | `paros-journal: handover: a frozen gc answer waits` | a node whose gc meets a frozen set waits for the controller |
 | mark | `journal-sim: the operator hands the matchmakers over` | the operator asks for a handover |
 | mark | `journal-sim: the matchmakers handed over` | the leader reaches the new set |
@@ -318,6 +322,8 @@ every node, and only majorities).
 | count | `joined` | a new node joins the pool of the journal |
 | mark | `paros-journal: a node admits a node that announced itself` | a node that knows no leader, or a spare, tells the nodes it knows where it is, and they admit it to their pool |
 | mark | `paros-journal: a node passes an announcement on to the leader` | a node that does not lead passes a new node's announcement on to the leader it knows |
+| mark | `paros-journal: a task that hears no node asks the matchmakers` | a client or a batcher that hears no node asks the matchmakers where the members are |
+| mark | `paros-journal: a matchmaker tells a task where a member is` | a client or a batcher learns a member that joined later from a matchmaker |
 | mark | `journal-sim: the operator names no lost matchmaker` | the operator gives up a handover whose target names a lost matchmaker |
 | mark | `journal-sim: a matchmaker loses its disk` | moonpool wipes a matchmaker, and the owner replaces it with a spare |
 | mark | `journal-sim: a matchmaker is wiped while a set is published` | the fault engine wipes a matchmaker while the old and the new set are both declared |
@@ -337,6 +343,9 @@ every node, and only majorities).
 | mark | `journal-sim: every node holds a faulty slot at once` | helical damage: each node of the configuration in force holds a faulty slot at the same time, each slot keeps a majority of clean copies, and the journal heals after the faults stop (#1765) |
 | mark | `phase1: a fresh leader heals a faulty chosen slot from its promise quorum` | a faulty entry is repaired in place by a new leader (rule 8) |
 | mark | `learn: a learn heals a faulty learned record` | a faulty learned record is written again by a later learn (catch-up, a Chosen or a Phase 1 heal) |
+| mark | `journal-sim: a sealed state outgrows the metainfo` | the client table of a journal has no bound: a truncation seals a table larger than a metainfo block, and the node store keeps it |
+| mark | `journal-sim: a node boots with a damaged sealed state` | rot of the sealed state loses the base of a replica and no vote: the node boots with no floor |
+| mark | `journal-sim: a peer heals a damaged sealed state` | a node that lost its sealed state takes it again from the trim point of a peer |
 | mark | `journal-sim: the journal healed after a damage` | the journal settles after rot lost the state of a node |
 | count | `damaged` | a node that lost its state to rot never runs again under its id |
 

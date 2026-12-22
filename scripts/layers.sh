@@ -10,7 +10,7 @@
 # holds the facade and the client of a cell. Layers 8 and 9 hold the programs:
 # parosctl, then parosd, whose example runs parosctl. Layer 10 holds the crates
 # that only test or show the others (the walks and the site's wasm tool), and
-# layer 11 the walks that run on top of another walk.
+# layer 11 the walk that runs on top of another walk.
 #
 # The table is the one of #1409 with today's crates. A crate of the workspace
 # that is not here fails `scripts/check-layers.sh`, and so does a row whose

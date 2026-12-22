@@ -318,10 +318,9 @@ pub struct ParosJournal {
     /// accept below its durable promise, writes the vote and answers it
     /// (`stale`).
     stale_accepts: bool,
-    /// The planted break of a fault rule past the edge: the network of each
-    /// node names one machine as the host of every node
-    /// ([`planted::Planted::one_host`]), so the journal declares that one
-    /// machine and the fault engine may wipe every other node.
+    /// The planted break of a fault rule past the edge: the shards of the
+    /// nodes need no copy ([`planted::need_no_copy`]), so the fault engine
+    /// may wipe every node.
     past_the_edge: bool,
     /// The planted break of a change of members ([`planted`]), if any.
     planted: Option<Break>,
@@ -358,7 +357,6 @@ impl ParosJournal {
                 inner: Planted {
                     inner: network,
                     planted: self.planted,
-                    one_host: None,
                 },
             };
             // The controller holds the reconfigurer of the matchmaker set:
@@ -392,43 +390,27 @@ impl ParosJournal {
                 inner: Planted {
                     inner: network,
                     planted: self.planted,
-                    one_host: self.one_host(config),
                 },
                 shards: ctx.shards(),
-                hosts: self.declared_hosts(config),
+                hosts: Self::declared_hosts(config),
+                past_the_edge: self.past_the_edge,
             },
             recorder,
             retiring,
         )
     }
 
-    /// The one host that every node names in the planted break of a fault
-    /// rule past the edge: the host of the first member. `None` for the
-    /// journal as it is.
-    fn one_host(self, config: &JournalConfig) -> Option<String> {
-        self.past_the_edge
-            .then(|| config.members.first().and_then(|id| config.nodes.get(id)))
-            .flatten()
-            .map(paros_journal_moonpool::address::host)
-    }
-
-    /// The host of each node, as the journal declares it: the one host of
-    /// [`ParosJournal::one_host`] in the planted break of a fault rule past
-    /// the edge, so the declared checks hold there too. Each later node of
-    /// a machine ([`incarnation`]) is at the address of its own task.
-    fn declared_hosts(self, config: &JournalConfig) -> std::collections::BTreeMap<NodeId, String> {
-        let one_host = self.one_host(config);
+    /// The host of each node, as the journal declares it. Each later node
+    /// of a machine ([`incarnation`]) is at the address of its own task.
+    fn declared_hosts(config: &JournalConfig) -> std::collections::BTreeMap<NodeId, String> {
         config
             .nodes
             .iter()
             .flat_map(|(id, address)| {
                 let task = node_task(*id).0;
-                let one_host = one_host.clone();
                 let first = paros_journal_moonpool::address::host(address);
                 (0..INCARNATIONS).map(move |n| {
-                    let host = one_host
-                        .clone()
-                        .unwrap_or_else(|| incarnation_host(&first, n));
+                    let host = incarnation_host(&first, n);
                     (node_id(TaskId(task + n * STRIDE)), host)
                 })
             })
@@ -447,9 +429,9 @@ impl ParosJournal {
     }
 
     /// The journal with the planted break of a fault rule past the edge: the
-    /// journal declares one machine as the host of every node, so the
-    /// fault engine may wipe a majority of a configuration. A judge of the
-    /// chain or of liveness must turn red on it.
+    /// shards of the nodes need no copy, so the fault engine may wipe a
+    /// majority of a configuration. The journal itself does not change. A
+    /// judge of the chain or of liveness must turn red on it.
     #[must_use]
     pub fn past_the_edge() -> Self {
         Self {
@@ -547,12 +529,7 @@ impl ParosJournal {
         if number == 0 {
             // Until a leader declares the configurations in force, the
             // simulation keeps the first one whole.
-            let one_host = self.one_host(&config);
-            paros_journal::shard::declare_first(&config, |address| {
-                one_host
-                    .clone()
-                    .unwrap_or_else(|| paros_journal_moonpool::address::host(address))
-            });
+            paros_journal::shard::declare_first(&config, paros_journal_moonpool::address::host);
         }
         let network = writers::Writers::new(network, self.writer_break, number, ctx);
         let (handle, receiver) = Handle::new(
@@ -694,7 +671,8 @@ async fn serve_matchmaker(
     let network = RecordedNetwork::new(network, recorder.clone(), Arc::new(|| {}));
     // A large future: it lives on the heap.
     let id = matchmaker_id(task.id);
-    let matchmaker = Box::pin(run_matchmaker(config, id, storage, network));
+    let clock = MoonpoolClock(ctx.time().clone());
+    let matchmaker = Box::pin(run_matchmaker(config, id, storage, network, clock));
     Ok(beside(driver, matchmaker).await)
 }
 
@@ -711,7 +689,9 @@ const FREED_POLL: Duration = Duration::from_millis(500);
 /// lost nodes, as an operator hands a repaired machine back once the
 /// journal no longer needs it. A booking or a registration that keeps
 /// naming a lost node keeps the machine out until the iteration ends: the
-/// node pool still keeps a spare for each lost member. Returns early when
+/// node pool still keeps a spare for each lost member. A registration that
+/// comes later names no lost node (`paros_journal::shard::lose_node`), so a
+/// machine that joined and restarts does not wait for its own. Returns early when
 /// the iteration ends.
 async fn freed(ctx: &SimContext, lost: &[Task]) {
     let hosts: Vec<String> = lost
@@ -1360,6 +1340,27 @@ impl Tasks for ParosJournal {
         ctx: &SimContext,
         recorder: Recorder,
     ) -> Result<(), Stop> {
+        if !self.past_the_edge || task.role != CONTROLLER {
+            return self.run_task(task, topology, ctx, recorder).await;
+        }
+        let served = pin!(self.run_task(task, topology, ctx, recorder));
+        let need_no_copy = pin!(planted::need_no_copy(ctx));
+        match future::select(served, need_no_copy).await {
+            Either::Left((ended, _)) => ended,
+            Either::Right(((), served)) => served.await,
+        }
+    }
+}
+
+impl ParosJournal {
+    /// Runs `task` until it ends.
+    async fn run_task(
+        &self,
+        task: &Task,
+        topology: &Topology,
+        ctx: &SimContext,
+        recorder: Recorder,
+    ) -> Result<(), Stop> {
         if task.role == NODE || task.role == SPARE {
             return self.run_machine(task, topology, ctx, &recorder).await;
         }
@@ -1447,6 +1448,7 @@ impl ParosJournal {
                 inner,
                 recorder: recorder.clone(),
                 agreement: Agreement::node(ctx, &recorder),
+                sealed_damaged: false,
             };
             // The node is retired once its answer `Retired` leaves: a crash
             // of the process right after it boots the node no more (the
@@ -1581,6 +1583,9 @@ impl ParosJournal {
             };
             match ended {
                 Ended::Lost if !self.rebook_wiped => {
+                    // Before the machine can join again: from now on no
+                    // registration counts a copy of this node.
+                    paros_journal::shard::lose_node(&config, node_id(node.id));
                     lost.push(serve_lost(ctx, config, node));
                 }
                 // The planted break formats the blank disk again under the
@@ -1861,7 +1866,7 @@ impl System for ParosJournal {
             .copied()
             .map(matchmaker_task)
             .collect();
-        let hosts = self.declared_hosts(&config);
+        let hosts = Self::declared_hosts(&config);
         let client = ParosClient {
             handle,
             matchmaker_pool,
@@ -2220,6 +2225,9 @@ struct Declared<N> {
     shards: Shards,
     /// The host of each node, as the journal declares it.
     hosts: std::collections::BTreeMap<NodeId, String>,
+    /// The planted break of a fault rule past the edge, which declares the
+    /// shards again under [`planted::NO_COPY`].
+    past_the_edge: bool,
 }
 
 impl<N> Declared<N> {
@@ -2257,8 +2265,8 @@ impl<N> Declared<N> {
             hosts.dedup();
             hosts
         };
-        // The sets of `shard` (sorted hosts), and whether its rule keeps a
-        // majority of each.
+        // The sets of `shard` (sorted hosts), and whether its rule is the one
+        // that the journal gives, or that the planted break put there.
         let sets = |shard: &str| {
             let state = self.shards.get(shard);
             let sets: Vec<Vec<String>> = state
@@ -2272,14 +2280,15 @@ impl<N> Declared<N> {
                     hosts
                 })
                 .collect();
-            let majority = state
-                .as_ref()
-                .is_none_or(|state| state.keep == Keep::Majority);
-            (sets, majority)
+            let rule = state.as_ref().is_none_or(|state| {
+                state.keep == Keep::Majority
+                    || (self.past_the_edge && state.keep == planted::NO_COPY)
+            });
+            (sets, rule)
         };
-        let (declared, majority) = sets(&paros_journal::shard::nodes(JOURNAL));
+        let (declared, rule) = sets(&paros_journal::shard::nodes(JOURNAL));
         assert!(
-            majority,
+            rule,
             "the journal declares its nodes with a rule other than a majority"
         );
         let config = hosts(feedback.acceptors.members());

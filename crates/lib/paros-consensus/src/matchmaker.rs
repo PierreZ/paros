@@ -122,7 +122,7 @@ use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
 /// The handover's decree: the successor set, over the matchmakers of `M_g`.
-pub(crate) type SuccessorDecree = crate::decree::Decree<MatchmakerId, Vec<MatchmakerId>>;
+pub(crate) type SuccessorDecree = crate::decree::Decree<MatchmakerId, MatchmakerSet>;
 pub use self::message::{
     Bound, FromMatchmaker, GcAck, GcRequest, MatchOutcome, MatchPurpose, MatchRefusal, MatchReply,
     MatchRequest, ReconfigureOutcome, ReconfigurePurpose, ReconfigureReply, ReconfigureRequest,
@@ -482,7 +482,10 @@ impl Matchmaker {
             successor: self.successor().cloned(),
             lost: !self.hard_state.formatted,
             reconfigured: self.newest_reconfiguration(),
-            registered: self.registry().keys().next_back().copied(),
+            registered: self
+                .registry()
+                .last_key_value()
+                .map(|(ballot, kept)| (*ballot, kept.config.clone())),
             retired: self.hard_state.journal.retired.iter().copied().collect(),
         };
         if feedback.active {

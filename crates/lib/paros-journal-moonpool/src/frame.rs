@@ -173,8 +173,8 @@ pub fn body_bytes(config: &JournalConfig) -> usize {
         .saturating_mul(ENTRY_FIXED + configuration);
     // Beside its pages, a packet carries at most a few configurations (an
     // `Accept` with its configuration, a matchmaker answer with its set, a
-    // feedback with the configuration in
-    // force), a list of the pool with a count each (a feedback), two
+    // matchmaker's feedback with its set, the successor, the newest
+    // registration and the newest reconfiguration), a list of the pool with a count each (a feedback), two
     // addresses and its fixed fields.
     let beside =
         4 * configuration + pool * 2 * VARINT + 2 * (VARINT + ADDRESS_BYTES) + PACKET_FIXED;

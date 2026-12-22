@@ -99,9 +99,9 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23 and L28 ar
   - A moonpool-journal batch holds at most 65,535 writes. A matchmaker installs a registry
     in one batch, so a registry above about 65,000 registrations is refused at every load, and
     the matchmaker stops. L21 stops the run before: such a registry does not fit one frame.
-  - The metainfo of a node store (its configuration and its sealed state) must fit one
-    metainfo block of moonpool-journal (about 4 KB). A pool of about a hundred nodes with large
-    ids does not fit, and the node does not format.
+  - The metainfo of a node store (its configuration and its scalars) must fit one metainfo
+    block of moonpool-journal (about 4 KB). A pool of about a hundred nodes with large ids does
+    not fit, and the node does not format.
   - `rpc_config` gives the frame of one journal. Every runtime that carries a task of the
     journal must use it: a runtime with a smaller frame drops a large packet with no error at
     the sender. The journals of a cell share the runtime of each machine, and a runtime fixes its
@@ -183,7 +183,10 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23 and L28 ar
     wipe erased counts as no copy, also when a later call names it, and a damage of the store's
     bytes that hold no record costs each copy, since the store then refuses its whole disk
     (#1839 (damage in a node store does not cost its registration shards)). A host counts once
-    any node store of the journal on it holds the claim, also a store of another node. A host
+    any node store of the journal on it holds the claim, also a store of another node. So a
+    registration does not name a member whose store is lost (`paros_journal::shard::lose_node`):
+    its machine can run a new node by then, whose store is no copy of the lost one (#1917 (old
+    configuration registered again)). A booking names no lost node. A host
     whose wipe is decided but not landed at the call counts as lost, and stays lost.
   - A caller books only a call fenced by the latest configuration that it read in force, and
     sends no call fenced below it: every leader that knows a later fence refuses such a call.
@@ -201,10 +204,10 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23 and L28 ar
     caller that ends with no answer (`Unknown`, or a dropped call) at the fence in force,
     stays declared until a later fence, which a steady journal never brings: the engine keeps
     a majority of its hosts: no fact of the run tells when no copy of the call can start the
-    move any more (#1853). The node of the fence ends every booking fenced at an earlier
-    ballot of its own once it leads at a later one (`Bookings::end_passed_by_owner`): only
-    that node at that ballot starts the move. A booking whose fence node never leads again
-    stays. A deposed leader
+    move any more (#1853). The node of the fence ends every booking fenced at a
+    ballot of its own once it promised a ballot above the fence, its own or that of another
+    node (`Bookings::end_passed_by_owner`): only that node at that ballot starts the move. A
+    booking whose fence node is lost before it promised such a ballot stays. A deposed leader
     still bound to the old fence can take a late copy of the call after the booking ended, or
     the first copy of a handle's call fenced below the latest fence that it read (no booking); it
     declares the target in the shard of its registration before it registers it, but a host
@@ -224,9 +227,10 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23 and L28 ar
   each `ClientId` that ever sent one, as the frankenpaxos replica does, and no rule removes an
   entry. A handle speaks as one pseudonym for each request it has in flight at one time and uses
   its pseudonyms again, but each new handle (a restart of its process) draws new ones. So the
-  table grows with the handles that ever ran. It lives in the sealed state of each node store and
-  in each `TrimmedTo`; no frame or storage bound counts it, and a table larger than a frame stops
-  the catch-up of a node that is below the floor. Forgetting a client is a rule that the papers
+  table grows with the handles that ever ran. It lives in the sealed state of each node store,
+  one entry that each truncation writes whole, and in each `TrimmedTo`. The entry has no local
+  twin: a node that loses it to rot needs a peer, and a journal of one node does not heal it. No frame bound counts it,
+  and a table larger than a frame stops the catch-up of a node that is below the floor. Forgetting a client is a rule that the papers
   do not give (a late copy of a forgotten client's request would run again), so it needs a
   model first.
 - **L33. A ticket lives in the memory of its handle** (#1872 (resume a request after
@@ -236,3 +240,13 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23 and L28 ar
   that restarts (a new handle) loses its tickets: its next try is a new request, and it writes
   the records two times when the first call lands. It must accept that, or read the journal to
   find its records first.
+- **L34. A long outage delays the next election** (the election wait of paros-journal). A node
+  doubles the range of its election timeout for each campaign that brought no leader
+  (`Tunables::election_doublings`, five by default), so that the nodes that a long campaign does
+  not ask leave it the time to end. Each campaign that matchmakers or acceptors refuse, or that
+  gets no quorum of acceptors, so makes the next wait longer. After such an outage the next
+  campaign can come up to 32 s after the quorum is back, and up to 64 s when only nodes outside
+  the configuration that they store can campaign: such a node waits two timeouts. A lost
+  `Prepare` or two campaigns at once can cost one more timeout. A campaign that takes longer than
+  the longest range can still be restarted by other nodes. The first range comes back once a
+  leader lasts.
