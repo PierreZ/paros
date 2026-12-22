@@ -51,13 +51,13 @@ fn shrunk_cluster_after(proposed: u64) -> ([ColocatedNode; 3], Vec<Matchmaker>) 
 
 /// The GC requests the leader has out now (a delivery above may have drained
 /// earlier copies: the driver's re-send cadence queues them again).
-fn gc_requests(n: &mut ColocatedNode) -> Vec<(MatchmakerId, GcRequest)> {
+pub(super) fn gc_requests(n: &mut ColocatedNode) -> Vec<(MatchmakerId, GcRequest)> {
     n.resend_gc();
     drain_with(n, |ready| ready.gc_requests().to_vec()).1
 }
 
 /// Each addressed matchmaker answers its request as a driver does.
-fn answer(mms: &mut [Matchmaker], requests: &[(MatchmakerId, GcRequest)]) -> Vec<GcAck> {
+pub(super) fn answer(mms: &mut [Matchmaker], requests: &[(MatchmakerId, GcRequest)]) -> Vec<GcAck> {
     requests
         .iter()
         .map(|(id, request)| {
@@ -863,4 +863,17 @@ fn a_leader_that_jumps_below_the_acceptor_floor_leads_on() {
     });
     assert!(nodes[0].first_unchosen() >= point, "the jump is taken");
     assert!(nodes[0].is_leader());
+}
+
+/// A jump to the leader's own prefix, over a hole of its fold, skips no slot
+/// of a later ballot, so the leader leads on.
+#[test]
+fn a_leader_that_jumps_to_its_own_prefix_leads_on() {
+    let (mut nodes, _) = an_old_leader_beats_on();
+    let own = nodes[0].first_unchosen();
+    assert!(own > nodes[0].acceptor().first_slot());
+    nodes[0].end_past_floor(own);
+    assert!(nodes[0].is_leader());
+    nodes[0].end_past_floor(Slot(own.0 + 1));
+    assert!(!nodes[0].is_leader(), "one slot more ends the leadership");
 }

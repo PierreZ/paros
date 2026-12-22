@@ -127,6 +127,13 @@ pub enum Steer {
     /// (`cluster/old_leader.rs`). The operator moves as in a
     /// [`Steer::Retiring`] walk.
     OldLeader,
+    /// Steered toward a leader that is behind its replica tier: the network
+    /// loses every `Commit`, catch-up page and trim jump to each member but
+    /// node 0, until the settle rounds, and node 0 stops for good there. No
+    /// client writes after the chaos, so the acceptor floor passes the whole
+    /// log first. Then only the replicas hold the slots that a new leader
+    /// misses, and no vote or open round tells it about them.
+    BehindReplicas,
     /// Steered toward reconfigurations: a quarter of the client moves are
     /// reconfigurations. A proxy's `Commit` under a configuration that a
     /// reconfiguration selected needs a reconfiguration that a matchmaker
@@ -220,6 +227,7 @@ macro_rules! for_each_flavor {
             retiring,
             slow_learners,
             old_leader,
+            behind_replicas,
             lagging_reads,
             handover,
             later_wipe,
@@ -649,6 +657,28 @@ impl Flavor {
         }
     }
 
+    /// A leader that is behind its replica tier while no client writes
+    /// ([`Steer::BehindReplicas`]): it pulls what it misses, page after
+    /// page, else its log stalls and its GC never ends. Each page holds one
+    /// entry, so a few slots are more than a page.
+    #[must_use]
+    pub fn behind_replicas() -> Self {
+        Self {
+            name: "behind-replicas",
+            replicas: 2,
+            spares: 0,
+            late: 0,
+            steer: Steer::BehindReplicas,
+            options: &[],
+            limits: Limits {
+                page_bytes: 1,
+                ..Limits::DEFAULT
+            },
+            reach: &[reach::GC_ACKED, reach::BEHIND_REPLICAS],
+            ..Self::matchmakers()
+        }
+    }
+
     /// Leaderless reads on matchmakers whose pools lag (#1228 (stale read
     /// by a lagging reader)): the last spare joins the pool late, so a node
     /// that has not admitted it ignores a configuration that names it while
@@ -943,6 +973,10 @@ pub enum Mutant {
     /// `Recover`, so no new round heals a round whose messages were lost.
     /// Caught by the liveness judge ([`Cluster::converged`](super::Cluster)).
     NoRecover,
+    /// The driver drops every catch-up request of a leader, so a leader
+    /// that is behind its replica tier stays there. Caught by the liveness
+    /// judge.
+    NoPull,
     /// A proxy leader crashes and the driver keeps it running with its
     /// rounds. Its later `Commit`s are backed, so the oracles pass; the
     /// model checked against the trace refuses the `Commit` of a round the crash lost

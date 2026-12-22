@@ -98,16 +98,18 @@ paros for a change of members, a disk fault or a compaction is paper-silent.
   A leader opens no round and no repair below the floor of its own replica
   (`ColocatedNode::settled_floor`): those slots are chosen, and its replica holds only what they
   folded to. This has no control, because it proposes less and changes no vote.
-  The floor point never passes the leader's own chosen prefix (`ColocatedNode::floor_point`), and
-  on a matchmaker deployment a leader that jumps past its prefix and past its acceptor floor stops
-  leading (`end_past_floor`), because a trim point names no ballot. Why: a leader that a later
+  On a matchmaker deployment the floor point never passes the leader's own chosen prefix
+  (`ColocatedNode::floor_point`), and a leader that jumps past its prefix and past its acceptor
+  floor stops leading (`end_past_floor`), because a trim point names no ballot. Why: a leader that a later
   ballot deposed may not know it, and its members learn slots of the later ballot from the
   `Commit`s. A floor point there makes the later configuration drop its votes for learners that
   retire, and GC (M9) covers only the slots below the fence. The own prefix of a leader is chosen
-  at or below its ballot, so the Phase 1 of each later ballot found it, below that fence. Check of
+  at or below its ballot, so the Phase 1 of each later ballot found it, below that fence. So GC also
+  waits for the leader's own prefix, and a leader that a replica of its tier passes pulls the slots
+  that it misses, also when no client writes (`on_chosen_watermark`). Check of
   this part: the three tests of `node/tests/gc.rs` over `an_old_leader_beats_on`, and the walk
   `old_leader` of consensus-sim, where the oracle `FLOOR_HELD` turns red without the bound on the
-  floor point. No Specular run checked it. Check of the rest: [`specs/tla/replica-watermark/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/replica-watermark/),
+  floor point. Check of the pull: `node/tests/gc_tier.rs`. No Specular run checked it. Check of the rest: [`specs/tla/replica-watermark/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/replica-watermark/),
   `replica-watermark-ballots/` and `replica-watermark-live/` (the controls `live_top`, a
   campaign from the highest single report, and `report_before`, a report before the log is on
   disk, fail). The rule holds while at most f of the f + 1 learners that report a slot fail. A

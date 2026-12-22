@@ -206,6 +206,9 @@ pub mod reach {
     /// A deposed leader beat on while the later configuration, whose GC
     /// floor was effective, chose slots ([`super::Steer::OldLeader`]).
     pub const OLD_SIDE: &str = "cluster: an old leader beats on after a later GC floor";
+    /// A leader misses more than one slot that its replicas hold, once the
+    /// faults stopped ([`super::Steer::BehindReplicas`]).
+    pub const BEHIND_REPLICAS: &str = "cluster: a leader is behind its replicas in the calm";
     /// A member with a vote above its chosen prefix rebooted as the
     /// operator moved the journal.
     pub const VOTER_REBOOTED: &str = "cluster: a member with an open vote rebooted in a move";
@@ -602,6 +605,10 @@ impl Model for Cluster {
             {
                 self.reconfigure(cx);
             }
+            // The clients are silent, so the acceptor floor covers the log
+            // before node 0 stops.
+            Action::Propose
+                if self.flavor.steer == Steer::BehindReplicas && cx.phase() == Phase::Quiet => {}
             Action::Propose if self.flavor.writers == WriterMode::Multi => self.write_many(cx),
             Action::Propose => self.propose(cx),
             Action::Claim => self.claim(cx),
@@ -982,6 +989,12 @@ impl Model for Cluster {
                     .collect::<Vec<_>>()
             ));
         }
+        if self.flavor.matchmakers > 0 && node.gc_effective().is_none() {
+            return Err(format!(
+                "leader {} did not collect the configurations below its ballot",
+                leader.0
+            ));
+        }
         for site in &self.proxies {
             if site
                 .live
@@ -1088,13 +1101,12 @@ impl Cluster {
         } else {
             CRASH_ODDS_DENSE + cx.rng().below(CRASH_ODDS_DENSE_MAX - CRASH_ODDS_DENSE)
         };
-        let slow_learners = if flavor.steer == Steer::SlowLearners {
-            (flavor.acceptors..flavor.acceptors + flavor.spares)
-                .map(|id| (NodeId(id), None))
-                .collect()
-        } else {
-            BTreeMap::new()
+        let slow = match flavor.steer {
+            Steer::SlowLearners => flavor.acceptors..flavor.acceptors + flavor.spares,
+            Steer::BehindReplicas => 1..flavor.acceptors,
+            _ => 0..0,
         };
+        let slow_learners = slow.map(|id| (NodeId(id), None)).collect();
         let proxy_answers = if flavor.steer == Steer::StalledProxyRounds {
             ProxyAnswers::Lost
         } else {
@@ -2239,11 +2251,28 @@ impl Cluster {
 
     // ---- the clock and the clients ------------------------------------
 
+    /// Mark a leader that misses more than one slot of every replica.
+    fn sees_a_leader_behind(&self) {
+        let held = self.replicas.iter().filter_map(|site| site.live.as_ref());
+        let held = held.map(|r| r.replica().first_unchosen()).min();
+        let behind = self.leaders().into_iter().any(|id| {
+            let node = self.node(id).live.as_ref().expect("a leader is up");
+            held.is_some_and(|held| node.replica().first_unchosen().0 + 1 < held.0)
+        });
+        sometimes!(behind, reach::BEHIND_REPLICAS);
+    }
+
     fn tick_all(&mut self, cx: &mut Cx<'_, Self>) {
         if cx.phase() == Phase::Settle {
             self.admit_all();
             self.held_back = None;
             self.slow_learners.clear();
+            if self.flavor.steer == Steer::BehindReplicas {
+                if self.control.dead.is_none() {
+                    self.stop_node(NodeId(0), cx);
+                }
+                self.sees_a_leader_behind();
+            }
         }
         self.slow_learners.retain(|_, left| {
             *left = left.map(|ticks| ticks.saturating_sub(1));
@@ -2707,7 +2736,8 @@ impl Cluster {
     }
 
     /// Whether the network loses `envelope`, which would teach a chosen
-    /// slot to a slow learner ([`Steer::SlowLearners`]).
+    /// slot to a slow learner ([`Steer::SlowLearners`],
+    /// [`Steer::BehindReplicas`]).
     fn learns_slowly(&self, envelope: &Envelope) -> bool {
         matches!(envelope.to, Party::Node(id) if self.slow_learners.contains_key(&id))
             && matches!(
@@ -3097,21 +3127,35 @@ fn plant(mutant: Option<Mutant>, batch: &mut Vec<(Audience, Message)>) -> bool {
 struct Known {
     /// The ballot of the node's belief.
     belief: Ballot,
+    leads: bool,
 }
 
 impl Known {
     fn of(node: &paros_consensus::ColocatedNode) -> Self {
         Self {
             belief: node.acceptors_since(),
+            leads: node.is_leader(),
         }
     }
 }
 
 /// The bug a node's driver plants on a batch from what the node knows:
-/// [`Mutant::BeliefFence`] from its belief.
+/// [`Mutant::BeliefFence`] from its belief, [`Mutant::NoPull`] when it leads.
 /// Returns whether the bug changed the batch.
-fn plant_driver(mutant: Option<Mutant>, known: &Known, batch: &mut [(Audience, Message)]) -> bool {
-    mutant == Some(Mutant::BeliefFence) && belief_fences(known.belief, batch)
+fn plant_driver(
+    mutant: Option<Mutant>,
+    known: &Known,
+    batch: &mut Vec<(Audience, Message)>,
+) -> bool {
+    match mutant {
+        Some(Mutant::BeliefFence) => belief_fences(known.belief, batch),
+        Some(Mutant::NoPull) if known.leads => {
+            let before = batch.len();
+            batch.retain(|(_, m)| !matches!(m, Message::CatchUpRequest { .. }));
+            batch.len() < before
+        }
+        _ => false,
+    }
 }
 
 /// The envelopes of a node's requests to the matchmakers.

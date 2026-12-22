@@ -174,7 +174,9 @@ Depth: module docs of `matchmaking.rs`, `node/matchmaking.rs`, `node/reconfigure
   `Write` and `Truncate` carry the uuid, and the core's term counter never reaches a data-plane
   reply (a client sees `JournalView`; an operator's `Inspect` shows the term). The journal trusts its clients to draw fresh uuids: a reinstated uuid wins.
 - **A trim-point jump** (`Message::TrimmedTo`) recovers a below-floor node: it carries a floor
-  and the journal state, no bytes and **no ballot**; the promise never moves.
+  and the journal state, no bytes and **no ballot**; the promise never moves. On a matchmaker
+  deployment, a leader or candidate that jumps past its chosen prefix and past its acceptor floor
+  becomes a follower (`end_past_floor`).
 - **One ballot, one leader**: only the node that a ballot names leads at it, so a leader moves
   only by an election.
 - **Election gap fill**: a new leader re-proposes every reported slot *and* fills every
@@ -188,7 +190,8 @@ Depth: module docs of `matchmaking.rs`, `node/matchmaking.rs`, `node/reconfigure
 - **The acceptor floor follows the floor point** (Compartmentalized Paxos §3.3): each learner
   reports a watermark that an fsync covers (`WriteOp::Report`), the leader takes the `f + 1`-th
   highest report (`AcceptorConfig::floor_point`) and carries it on its beats, and an acceptor drops
-  its votes below it. Nothing else raises an acceptor floor: a compaction or a trim-point jump
+  its votes below it. On a matchmaker deployment the floor point stops at the leader's own chosen
+  prefix. Nothing else raises an acceptor floor: a compaction or a trim-point jump
   moves the floor of one learner, and one learner is not `f + 1`. Phase 1 asks from the acceptor
   floor; the learners serve the slots below it.
   A `Nack` carries the sender's acceptor floor, and the receiver raises its own to it: a candidate

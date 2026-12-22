@@ -15,7 +15,7 @@
 //! ([`ColocatedNode::floor_point`]): above it, a later ballot may have chosen
 //! the slots, and the learners that hold them may retire.
 
-use super::{ColocatedNode, NodeId, Slot};
+use super::{ColocatedNode, NodeId, NodeRole, Slot};
 use crate::contract::write::WriteOp;
 use crate::membership::{MAX_ROLE_COUNT, ReplicaId};
 use crate::replica::report::Reporter;
@@ -70,7 +70,8 @@ impl ColocatedNode {
     /// replica tier of the configuration in force, or of its members when
     /// it has no tier. Zero until `f + 1` of them reported.
     ///
-    /// Never above this leader's own chosen prefix. A leader that a later
+    /// On a matchmaker deployment it is never above this leader's own chosen
+    /// prefix (on plain Multi-Paxos no learner retires). A leader that a later
     /// ballot deposed may not know it yet, and its members may learn slots
     /// that the later ballot chose, from its `Commit`s. A floor point there
     /// makes the later configuration drop votes for learners that are not in
@@ -91,6 +92,9 @@ impl ColocatedNode {
             let members = config.members().iter().map(|m| Reporter::Node(*m));
             config.floor_point(self.reports.of_all(members))
         };
+        if !self.config.has_matchmakers() {
+            return held;
+        }
         let own = self.first_unchosen();
         probe!(
             sometimes,
@@ -177,6 +181,16 @@ impl ColocatedNode {
             return;
         }
         self.hear_report(Reporter::Replica(replica), watermark);
+        // A member that is ahead of a leader's beat pushes what the leader
+        // misses (`on_heartbeat`), and a replica only reports. So the
+        // leader pulls: the log of an idle leader does not stall, and its GC
+        // waits for its own prefix (`floor_point`). On plain Multi-Paxos
+        // nothing waits for it, and the next write makes the log stall.
+        let behind = watermark > self.first_unchosen();
+        if behind && self.role == NodeRole::Leader && self.config.has_matchmakers() {
+            let request = self.catch_up_request(self.catch_up_need());
+            self.send(from, request);
+        }
         // GC waits for the floor point of the tier (`gc_covered`).
         self.try_gc();
     }

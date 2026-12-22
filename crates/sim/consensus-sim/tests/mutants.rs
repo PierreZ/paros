@@ -149,6 +149,15 @@ fn no_recover_is_caught_by_the_liveness_judge() {
 }
 
 #[test]
+fn a_leader_that_does_not_pull_is_caught_by_the_liveness_judge() {
+    caught(
+        Flavor::behind_replicas(),
+        Mutant::NoPull,
+        "the model did not converge",
+    );
+}
+
+#[test]
 fn a_resend_under_a_new_id_is_caught_by_once_in_journal() {
     caught(Flavor::many_writers(), Mutant::ResendNewId, ONCE_IN_JOURNAL);
 }
