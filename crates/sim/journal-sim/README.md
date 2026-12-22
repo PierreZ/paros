@@ -28,9 +28,8 @@ rule.
   uuid, an empty write, a change outside the pool, a forged tag, and more)
   gets exactly the refusal that the journal promises.
 - **votes**: an acceptor never takes back what it promised or voted, and
-  never sends a vote that it wrote below its promise. Known limit: a stale
-  accept below the promise that the acceptor writes and never sends stays
-  green (L24 of `docs/design/known-limits.md`).
+  never writes a vote below its promise, except a rewrite of the vote that
+  it holds (a scrub). A stale accept is red at its write, sent or not.
 - **writers**: on a journal with many writers, each write lands once and
   whole, at the position that its answer names, and after every write that
   was acknowledged before it was sent; a refused write never shows; no
@@ -92,7 +91,8 @@ messages, cuts, long down, wipe, torn write, rot, top). The night fails when a s
 or stalled, and when an entry of the list below held on no seed of any
 level. Each level also runs 20 seeds twice under moonpool's determinism
 canary (`nightly canary`): a seed that draws differently the second time
-fails the night. It records only what failed: each red seed is named in the
+fails the night. A share of the seeds runs two journals on the same machines
+(`nightly two`), and each journal is judged alone. It records only what failed: each red seed is named in the
 log, to replay with `Campaign::replay`. Nothing starts a fix by itself.
 
 To run it locally:
@@ -101,6 +101,7 @@ To run it locally:
 cargo build --profile campaigns -p journal-sim --bin nightly
 target/campaigns/nightly run calm 100 calm.hits
 target/campaigns/nightly canary calm 20
+target/campaigns/nightly two calm 50
 target/campaigns/nightly judge *.hits
 ```
 
@@ -263,6 +264,8 @@ every node, and only majorities).
 | mark | `paros-journal: a node declares the shard of its registration` | each registered configuration keeps a majority, whoever leads next |
 | mark | `paros-journal: a floor at every matchmaker ends a registration` | a stale campaign's registration ends once every matchmaker holds a floor above its bound |
 | mark | `paros-journal: the node pool keeps a booked move's spare` | a move takes its spare from the node pool from its booking on, before its call leaves |
+| mark | `paros-journal: a deposed fence node ends a booked move` | a booking of a caller that never calls again ends once no node can start its move |
+| mark | `paros-journal: a node waits longer after a lost campaign` | nodes that hear no leader do not restart each other's election for ever |
 | mark | `paros-journal: a moving leader declares its target` | a leader's move keeps its target a majority if the move times out |
 | mark | `paros-journal: a node answers a move once it is registered` | the operator hears that a move started only after a matchmaker quorum registered it |
 | mark | `paros-journal: a deposed leader's view is dropped` | a deposed leader never replaces the view of the leader that deposed it |
@@ -330,7 +333,8 @@ every node, and only majorities).
 | count | `disk failed` | a task whose disk fails a call stops, and its process crashes and restarts (fsyncgate) |
 | mark | `journal-sim: a failed disk hangs past the I/O time limit` | a task whose disk hangs stops at the time limit of one storage I/O, and its process restarts onto a replacement disk |
 | count | `disk failed under a task` | moonpool fails the disk of a process that runs a task: its calls park until the process reboots onto a replacement disk |
-| count | `disk full under a task` | a write finds the disk of a process that runs a task full (ENOSPC): the task stops, and its process crashes and restarts |
+| count | `disk full under a task` | a write finds the disk of a process that runs a task full (ENOSPC) |
+| mark | `journal-sim: a task stops on a full disk` | a commit of a task finds no room on its disk: the task stops, and its process crashes and restarts |
 | count | `seed with many wiped processes` | a seed loses more than one process |
 | count | `shard move started` | a move reaches the simulation as a shard move |
 | count | `shard move done` | a shard move ends |
@@ -341,6 +345,9 @@ every node, and only majorities).
 | mark | `journal-sim: every node holds a faulty slot at once` | helical damage: each node of the configuration in force holds a faulty slot at the same time, each slot keeps a majority of clean copies, and the journal heals after the faults stop (#1765) |
 | mark | `phase1: a fresh leader heals a faulty chosen slot from its promise quorum` | a faulty entry is repaired in place by a new leader (rule 8) |
 | mark | `learn: a learn heals a faulty learned record` | a faulty learned record is written again by a later learn (catch-up, a Chosen or a Phase 1 heal) |
+| mark | `journal-sim: a sealed state outgrows the metainfo` | the client table of a journal has no bound: a truncation seals a table larger than a metainfo block, and the node store keeps it |
+| mark | `journal-sim: a node boots with a damaged sealed state` | rot of the sealed state loses the base of a replica and no vote: the node boots with no floor |
+| mark | `journal-sim: a peer heals a damaged sealed state` | a node that lost its sealed state takes it again from the trim point of a peer |
 | mark | `journal-sim: the journal healed after a damage` | the journal settles after rot lost the state of a node |
 | count | `damaged` | a node that lost its state to rot never runs again under its id |
 

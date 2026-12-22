@@ -4,6 +4,7 @@ use paros_consensus::WriteOp;
 use paros_consensus::matchmaker::{MatchmakerWriteOp, RegistryStorage};
 use paros_control::cell::Task;
 use paros_journal::ports::{Network, Storage};
+use paros_journal_moonpool::storage::NodeImage;
 
 /// Stands between each task of a machine and its ports, to count, to log or
 /// to judge what passes. It changes nothing.
@@ -12,10 +13,9 @@ use paros_journal::ports::{Network, Storage};
 /// its futures can move between threads.
 pub trait Watch {
     /// The store of a node.
-    type Node<S, I>: Storage<Image = Option<I>, Write = WriteOp>
+    type Node<S>: Storage<Image = Option<NodeImage>, Write = WriteOp>
     where
-        S: Storage<Image = Option<I>, Write = WriteOp>,
-        I: paros_consensus::Storage;
+        S: Storage<Image = Option<NodeImage>, Write = WriteOp>;
 
     /// The store of a matchmaker.
     type Matchmaker<S>: Storage<Image = S::Image, Write = MatchmakerWriteOp>
@@ -28,10 +28,9 @@ pub trait Watch {
 
     /// `task` runs from its `store`. The machine calls it before
     /// [`Watch::network`].
-    fn node<S, I>(&self, task: Task, store: S) -> Self::Node<S, I>
+    fn node<S>(&self, task: Task, store: S) -> Self::Node<S>
     where
-        S: Storage<Image = Option<I>, Write = WriteOp>,
-        I: paros_consensus::Storage;
+        S: Storage<Image = Option<NodeImage>, Write = WriteOp>;
 
     /// `task` runs from its `store`. The machine calls it before
     /// [`Watch::network`].
@@ -50,11 +49,10 @@ pub trait Watch {
 pub struct Unwatched;
 
 impl Watch for Unwatched {
-    type Node<S, I>
+    type Node<S>
         = S
     where
-        S: Storage<Image = Option<I>, Write = WriteOp>,
-        I: paros_consensus::Storage;
+        S: Storage<Image = Option<NodeImage>, Write = WriteOp>;
 
     type Matchmaker<S>
         = S
@@ -64,10 +62,9 @@ impl Watch for Unwatched {
 
     type Network<N: Network> = N;
 
-    fn node<S, I>(&self, _: Task, store: S) -> S
+    fn node<S>(&self, _: Task, store: S) -> S
     where
-        S: Storage<Image = Option<I>, Write = WriteOp>,
-        I: paros_consensus::Storage,
+        S: Storage<Image = Option<NodeImage>, Write = WriteOp>,
     {
         store
     }

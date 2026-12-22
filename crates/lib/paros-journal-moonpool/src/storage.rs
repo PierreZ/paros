@@ -3,9 +3,12 @@
 //!
 //! - [`NodeStore`]: the store of a node. A slot is a position, its ballot
 //!   is the entry's id, its command is the payload. The scalars (the
-//!   promise, the chosen index, the floor and the sealed state, the
-//!   registration fence, the retire mark) and the identity mark are the
-//!   metainfo, which moonpool keeps in two copies.
+//!   promise, the chosen index, the floors, the registration fence, the
+//!   retire mark) and the identity mark are the metainfo, which moonpool
+//!   keeps in two copies. The sealed state (what the slots below the
+//!   replica's floor folded to) is one more entry, beside the two floors:
+//!   it holds the client table, which has no bound, and a metainfo holds
+//!   4,004 bytes.
 //! - [`MatchmakerStore`]: the store of a matchmaker. One registration is
 //!   one position, its ballot is the id, and the scalars are one more entry
 //!   at [`SCALARS`], written in the same batch as the registrations.
@@ -20,13 +23,19 @@
 //! matchmaker:
 //!
 //! - **A vote proves its promise.** At a boot, the promise of a node is the
-//!   highest of the promise in the metainfo and the ballot of each record
-//!   it holds, a damaged one included. The other scalars of a lost
+//!   highest of the promise in the metainfo, the ballot of each vote it
+//!   reads and the promise in the id of the sealed state, a damaged one
+//!   included. The other scalars of a lost
 //!   metainfo are the ones of the batch before, which a node may boot from:
-//!   a lower chosen index, a lower floor with its sealed state (the records
-//!   above it are still there), a lower registration fence and a retire
-//!   mark not yet written each describe a node that did not take the step
-//!   yet, and nothing of the step left.
+//!   a lower chosen index, a lower acceptor's floor (the votes above it are
+//!   still there), a lower registration fence and a retire mark not yet
+//!   written each describe a node that did not take the step yet, and
+//!   nothing of the step left.
+//! - **A sealed state proves its floors.** Its entry survives a crash that
+//!   loses the metainfo of its batch, so at a boot the replica's floor is
+//!   the one in the entry, every slot below it is chosen, and the acceptor's
+//!   floor is at least the one in the entry. Its id holds the promise of its
+//!   batch, because the votes below its floor are no longer read.
 //! - The scalars of a matchmaker are an entry, not the metainfo, so they
 //!   stay whole with the registrations of their batch: an `InstallRegistry`
 //!   replaces the records and the scalars at once, or not at all.
@@ -39,7 +48,10 @@
 //!
 //! **Damage.** A record of a node whose bytes are damaged while its ballot
 //! survived is a faulty entry of the core (CTRL): the node reports it in its
-//! promises and repairs it from its peers. Every other damage loses the
+//! promises and repairs it from its peers. A damaged sealed state is lost
+//! too, and nothing of the acceptor with it: the node boots with no floor
+//! and no chosen index, folds the learned records it still holds, and takes
+//! the rest from the trim point of a peer. Every other damage loses the
 //! state of the task: a damaged record of a matchmaker, and any evidence
 //! that moonpool refuses to open on (both copies of a header or of the
 //! metainfo, a lost batch, a hint and its entry both damaged). The store

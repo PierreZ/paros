@@ -3,6 +3,7 @@
 //! set, which a journal controller owns ([`handover`]).
 
 mod handover;
+mod patience;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -16,6 +17,7 @@ use paros_consensus::node::{OrderResult, ProposeResult, ReconfigureRefusal};
 use paros_consensus::replica::LogRead;
 use paros_consensus::{Ballot, ColocatedNode, Message, NodeId, Slot, WriteOp};
 
+use self::patience::Patience;
 use crate::config::{Address, AddressBook, JournalConfig, Replication, Role};
 use crate::ports::{Clock, Network, Random, Storage};
 use crate::race::{First, first};
@@ -144,6 +146,14 @@ struct Node<'a, S, N> {
     /// node followed then ([`Node::admit`]). A node that the journal took
     /// into a configuration leaves it ([`Node::learn_addresses`]).
     relayed_to: BTreeMap<NodeId, (Address, Ballot)>,
+    /// How long this node waits for a leader before it campaigns.
+    patience: Patience,
+    /// Whether a leader lasted since the last draw of a timeout, after this
+    /// node waited longer than the first range.
+    lasts: bool,
+    /// Whether the node drained a batch since it last opened a page
+    /// ([`Node::drain_and_open_page`]): the core may have one more.
+    drained: bool,
 }
 
 /// What the loop does after an input.
@@ -240,6 +250,11 @@ where
         .with_unbatcher_count(config.unbatchers.len());
     drop(image);
     let spare = !core.is_acceptor();
+    let patience = Patience::new(
+        config.tunables.election_ticks,
+        config.tunables.election_doublings,
+        core.ballot(),
+    );
     let mut node = Node {
         id,
         config,
@@ -259,57 +274,16 @@ where
         asked: BTreeMap::new(),
         learned: None,
         relayed_to: BTreeMap::new(),
+        patience,
+        lasts: false,
+        drained: false,
     };
     // The configurations that the node stores name the nodes that joined
     // after the journal started: the pool of the core admits them again at
     // each boot (`ColocatedNode::restore_stored`), and the book learns
     // where they are.
     node.learn_from_core();
-    let tick = config.tunables.tick;
-    let mut next_beat = clock.now() + tick;
-    loop {
-        if node.core.needs_election_timeout() {
-            let (low, high) = config.tunables.election_ticks;
-            node.core
-                .set_election_timeout(random.between(low, high.max(low + 1)));
-        }
-        node.drain().await?;
-        node.declare();
-        let wait = next_beat.saturating_sub(clock.now());
-        // A due beat goes first: `first` polls the network before the clock,
-        // so steady traffic would otherwise starve the beats (heartbeats,
-        // resends, election timeouts, the expiry of calls).
-        if wait.is_zero() {
-            node.beat();
-            node.announce().await;
-            node.scrub().await?;
-            next_beat = next_beat_after(next_beat, tick, clock.now());
-            if node.retires_on_its_own().await {
-                return Ok(());
-            }
-            continue;
-        }
-        match first(node.network.receive(), clock.sleep(wait)).await {
-            First::Left(packet) => {
-                let packet = packet.map_err(TaskError::Network)?;
-                if node.take(packet).await? == Flow::Retired {
-                    return Ok(());
-                }
-                if node.take_waiting().await? == Flow::Retired {
-                    return Ok(());
-                }
-            }
-            First::Right(()) => {
-                node.beat();
-                node.announce().await;
-                node.scrub().await?;
-                next_beat = next_beat_after(next_beat, tick, clock.now());
-                if node.retires_on_its_own().await {
-                    return Ok(());
-                }
-            }
-        }
-    }
+    node.run(clock, random).await
 }
 
 /// Runs the answer of node `id` of the journal of `config` whose store is
@@ -395,7 +369,20 @@ where
                 if let Some(config) = message.config() {
                     self.learn_addresses(config);
                 }
+                let beat = match &message {
+                    Message::Heartbeat { from, ballot, .. } => Some((*from, *ballot)),
+                    _ => None,
+                };
                 self.core.step(message);
+                // A beat below the ballot of this node counts too. It comes
+                // from a leader that the campaign of this node did not
+                // reach: this node refuses that leader until it campaigns
+                // again, so it must not wait long.
+                if let Some((from, ballot)) = beat
+                    && (self.core.leader() == Some(from) || ballot < self.core.ballot())
+                {
+                    self.lasts |= self.patience.led(ballot, self.core.ticks());
+                }
                 // A node learns the configuration in force from messages
                 // that carry no configuration too (a spare from the beats
                 // of the leader): it learns where the members are, so that
@@ -491,6 +478,21 @@ where
             && self.core.replica().fold_hole().is_none()
     }
 
+    /// The range of the election timeout to draw now, in ticks: when the
+    /// core needs a new one, or when a leader lasted after this node waited
+    /// longer than the first range ([`Patience`]).
+    fn election_range(&mut self) -> Option<(u64, u64)> {
+        let ballot = self.core.ballot();
+        if ballot.node == self.id {
+            self.patience.campaigned(ballot);
+        }
+        if self.core.is_leader() {
+            self.lasts |= self.patience.led(ballot, self.core.ticks());
+        }
+        let lasts = std::mem::take(&mut self.lasts);
+        (lasts || self.core.needs_election_timeout()).then(|| self.patience.range())
+    }
+
     /// Declares to a simulation the configurations in force, when this
     /// node leads and they changed since its last declaration
     /// ([`crate::shard`]); and the configuration of its campaign, if it has
@@ -499,8 +501,17 @@ where
     /// leads again.
     fn declare(&mut self) {
         self.end_passed_registrations();
+        self.end_passed_bookings();
         self.declare_view();
         self.declare_campaign();
+    }
+
+    /// Ends the shard of each call that only this node could start and that
+    /// it never starts now: a call fenced at a ballot of its own below its
+    /// promise ([`shard::Bookings::end_passed_by_owner`]). A node that does
+    /// not lead ends them too: it may never lead again.
+    fn end_passed_bookings(&self) {
+        shard::Bookings::end_passed_by_owner(self.config, self.id, self.core.acceptor().promised());
     }
 
     /// Declares the view of this leader when it changed. The simulation
@@ -518,11 +529,6 @@ where
         let Some(leading) = self.core.feedback().leading else {
             return;
         };
-        // This node promised the round of each earlier ballot of its own
-        // durably at its campaign, and every later leadership is above it.
-        // A leader's configuration is bound to its own ballot, so a call
-        // fenced at an earlier ballot of this node never starts a move.
-        shard::Bookings::end_passed_by_owner(self.config, self.core.ballot());
         let host = |address: &Address| self.network.host(address);
         // Every configuration in force is a set of the shard of the nodes,
         // oldest first ([`crate::shard`]).
@@ -617,7 +623,8 @@ where
     /// Declares the configuration of the campaign of this node, if it has
     /// one ([`Self::declare_registration`]). The loop declares after the
     /// persist of a batch and before its send, so the registration of the
-    /// campaign leaves only once the simulation holds on it.
+    /// campaign leaves only once the simulation holds on it, or once every
+    /// matchmaker refuses it.
     fn declare_campaign(&mut self) {
         if !moonpool_buggify::shard::is_active() {
             return;
@@ -636,7 +643,8 @@ where
     /// Declares the configuration `members` that this node registers at
     /// `ballot`, in a shard of its own, until a garbage-collection floor
     /// above the highest ballot that registered it is effective
-    /// ([`Self::end_passed_registrations`]). Until then each later campaign
+    /// ([`Self::end_passed_registrations`]), or until every matchmaker
+    /// refuses it. Until then each later campaign
     /// that meets the registration at one matchmaker needs a majority of
     /// `members` (MMP §3.2), whoever leads: the shard of the nodes names
     /// only what the leader knows is in force. A stale campaign (a node
@@ -716,6 +724,17 @@ where
         self.retiring
             .iter()
             .any(|floor| self.core.may_retire(*floor))
+    }
+
+    /// What each beat does, and whether the node retired at it.
+    async fn beat_and_scrub(&mut self) -> Result<Flow, TaskError> {
+        self.beat();
+        self.announce().await;
+        self.scrub().await?;
+        if self.retires_on_its_own().await {
+            return Ok(Flow::Retired);
+        }
+        Ok(Flow::Go)
     }
 
     /// After a beat: a node that a retirement asked to check retires once
@@ -1217,6 +1236,87 @@ where
         }
     }
 
+    /// The main loop of [`run_node`]: drain the core, then a beat when one is
+    /// due, or the packets that wait, until the node retires or fails.
+    async fn run(&mut self, clock: impl Clock, random: impl Random) -> Result<(), TaskError> {
+        let tick = self.config.tunables.tick;
+        let mut next_beat = clock.now() + tick;
+        loop {
+            if let Some((low, high)) = self.election_range() {
+                self.core
+                    .set_election_timeout(random.between(low, high.max(low + 1)));
+            }
+            self.drain_and_open_page().await?;
+            self.declare();
+            let wait = next_beat.saturating_sub(clock.now());
+            // A due beat goes first: `first` polls the network before the clock,
+            // so steady traffic would otherwise starve the beats (heartbeats,
+            // resends, election timeouts, the expiry of calls).
+            if wait.is_zero() {
+                let flow = self.beat_and_scrub().await?;
+                next_beat = next_beat_after(next_beat, tick, clock.now());
+                if flow == Flow::Retired {
+                    return Ok(());
+                }
+                // The packets that wait go before the next beat, also when each
+                // persist takes longer than a beat: the election clock must not
+                // run while the beats of a live leader stay unread.
+                if self.take_waiting().await? == Flow::Retired {
+                    return Ok(());
+                }
+                continue;
+            }
+            // A long recovery runs over many pages: between two of them the node
+            // takes the packets that already wait, and it sleeps only once no
+            // page is left.
+            let more = self.drained;
+            let woken = if more {
+                first(self.network.receive(), std::future::ready(())).await
+            } else {
+                first(self.network.receive(), clock.sleep(wait)).await
+            };
+            match woken {
+                First::Left(packet) => {
+                    let packet = packet.map_err(TaskError::Network)?;
+                    if self.take(packet).await? == Flow::Retired {
+                        return Ok(());
+                    }
+                    if self.take_waiting().await? == Flow::Retired {
+                        return Ok(());
+                    }
+                }
+                First::Right(()) if more => {}
+                First::Right(()) => {
+                    let flow = self.beat_and_scrub().await?;
+                    next_beat = next_beat_after(next_beat, tick, clock.now());
+                    if flow == Flow::Retired {
+                        return Ok(());
+                    }
+                }
+            }
+        }
+    }
+
+    /// Drains the core, then opens the next page of a recovery or of an
+    /// apply walk, if one runs, and drains it.
+    ///
+    /// One page, not all of them: a new leader proposes the log that its
+    /// Phase 1 found again, page by page, and each page is a persist. A node
+    /// that drains them all in one call sends no beat and counts no vote
+    /// until the last one. Its followers then see a log that does not move,
+    /// ask for a new round (`Recover`), and the leader drops the round that
+    /// was about to decide the log.
+    ///
+    /// The page is drained at once, so what the node answers between two
+    /// pages comes from a durable state.
+    async fn drain_and_open_page(&mut self) -> Result<(), TaskError> {
+        self.drain().await?;
+        if std::mem::take(&mut self.drained) {
+            self.core.advance_recovery();
+        }
+        self.drain().await
+    }
+
     /// Drains the batches of the core until it has nothing more to do: for
     /// each batch, persist, then send, then answer.
     ///
@@ -1239,6 +1339,7 @@ where
                 ready.advance();
                 return Ok(());
             }
+            self.drained = true;
             let writes = ready.writes().to_vec();
             let messages = ready.messages().to_vec();
             let to_matchmakers = ready.to_matchmakers();
@@ -1315,7 +1416,6 @@ where
             for batch in results {
                 self.send_results(batch).await;
             }
-            self.core.advance_recovery();
             let mut answers = Vec::new();
             for read in served {
                 if let Some(reading) = self.reading.remove(&read) {
@@ -1577,7 +1677,7 @@ mod tests {
     use std::time::Duration;
 
     use paros_consensus::Value;
-    use paros_consensus::contract::MemStorage;
+    use paros_consensus::contract::{MemStorage, Party};
     use paros_consensus::journal::{ClientAddress, Entry, JournalId, LeaderUuid, Seq};
     use paros_consensus::matchmaker::{FromMatchmaker, MatchOutcome, MatchRefusal, MatchReply};
     use paros_consensus::membership::{MatchmakerGeneration, MatchmakerId, MatchmakerSet};
@@ -1740,9 +1840,10 @@ mod tests {
 
     /// A network that hands out its packets once, then waits for ever, and
     /// keeps every packet that the node sends, with the persists of its
-    /// [`Sink`] done before it.
+    /// [`Sink`] done before it. A packet arrives only after as many persists
+    /// as its number says.
     struct Script<'a> {
-        inbox: Mutex<VecDeque<Packet>>,
+        inbox: Mutex<VecDeque<(usize, Packet)>>,
         sent: Mutex<Vec<Sent>>,
         persists: &'a Cell<usize>,
     }
@@ -1755,9 +1856,14 @@ mod tests {
         }
 
         async fn receive(&self) -> io::Result<Packet> {
-            let next = self.inbox.lock().unwrap().pop_front();
+            let done = self.persists.get();
+            let next = self
+                .inbox
+                .lock()
+                .unwrap()
+                .pop_front_if(|(after, _)| *after <= done);
             match next {
-                Some(packet) => Ok(packet),
+                Some((_, packet)) => Ok(packet),
                 None => std::future::pending().await,
             }
         }
@@ -1770,9 +1876,36 @@ mod tests {
     /// Node 1 of `config` takes `packets`, which all wait when it starts:
     /// the number of its persists, and the packets that it sent.
     fn run_on(config: &JournalConfig, packets: Vec<Packet>) -> (usize, Vec<Sent>) {
+        let packets = packets.into_iter().map(|packet| (0, packet));
+        run_script(config, Duration::ZERO, packets)
+    }
+
+    /// A clock that only a persist moves, by the time that one takes.
+    struct Working<'a> {
+        persists: &'a Cell<usize>,
+        persist: Duration,
+    }
+
+    impl Clock for Working<'_> {
+        fn now(&self) -> Duration {
+            self.persist * u32::try_from(self.persists.get()).expect("few persists")
+        }
+
+        fn sleep(&self, _duration: Duration) -> impl Future<Output = ()> {
+            std::future::pending()
+        }
+    }
+
+    /// Like [`run_on`], where each packet arrives after its number of
+    /// persists, and each persist takes `persist`.
+    fn run_script(
+        config: &JournalConfig,
+        persist: Duration,
+        packets: impl IntoIterator<Item = (usize, Packet)>,
+    ) -> (usize, Vec<Sent>) {
         let persists = Cell::new(0);
         let script = Script {
-            inbox: Mutex::new(packets.into()),
+            inbox: Mutex::new(packets.into_iter().collect()),
             sent: Mutex::default(),
             persists: &persists,
         };
@@ -1780,7 +1913,11 @@ mod tests {
             image: Some(MemStorage::new(config.node_config(NodeId(1)))),
             persists: &persists,
         };
-        let run = run_node(config, NodeId(1), storage, &script, Unused, Unused);
+        let clock = Working {
+            persists: &persists,
+            persist,
+        };
+        let run = run_node(config, NodeId(1), storage, &script, clock, Unused);
         let mut run = pin!(run);
         let mut cx = Context::from_waker(Waker::noop());
         for _ in 0..8 {
@@ -1859,6 +1996,101 @@ mod tests {
             .map(|(_, _, done)| *done)
             .collect();
         assert_eq!(promises, [1, 1, 1]);
+    }
+
+    /// The decision of `slot`, from node 2 at round 1.
+    fn decided(slot: u64) -> Packet {
+        Packet::Peer {
+            from: NodeId(2),
+            message: Message::Commit {
+                from: Party::Node(NodeId(2)),
+                ballot: LED,
+                slot: Slot(slot),
+                command: Command::Noop,
+            },
+        }
+    }
+
+    /// The ballot that node 2 leads at.
+    const LED: Ballot = Ballot {
+        round: 1,
+        node: NodeId(2),
+        step: 0,
+    };
+
+    /// A walk over many pages, here the apply of 200 slots that the decision
+    /// of the first one releases, does not keep a packet waiting until its
+    /// last page.
+    #[test]
+    fn a_packet_goes_between_two_pages_of_a_recovery() {
+        let packets = (0..200).rev().map(|slot| (0, decided(slot)));
+        let (persists, sent) = run_script(
+            &journal(1),
+            Duration::ZERO,
+            packets.chain([(5, prepare(3))]),
+        );
+        let promised = sent
+            .iter()
+            .find(|(_, packet, _)| {
+                matches!(
+                    packet,
+                    Packet::Peer {
+                        message: Message::Promise { .. },
+                        ..
+                    }
+                )
+            })
+            .map(|(_, _, done)| *done)
+            .expect("the node promises");
+        assert!(
+            promised < persists,
+            "the promise left after persist {promised} of {persists}"
+        );
+    }
+
+    /// A persist that takes longer than a beat makes a beat due after each
+    /// page. The node still reads the beats of its leader between two pages:
+    /// it does not campaign against it.
+    #[test]
+    fn a_long_walk_on_a_slow_disk_does_not_campaign() {
+        const BEATS: usize = 58;
+        let config = journal(1);
+        let beat = || Packet::Peer {
+            from: NodeId(2),
+            message: Message::Heartbeat {
+                from: NodeId(2),
+                ballot: LED,
+                commit: None,
+                config: None,
+                fence: None,
+                gc_floor: None,
+                floor: Slot(0),
+            },
+        };
+        // The node stores the decisions in about 30 persists, then applies
+        // them in 30 pages and more. The leader beats once in each of the
+        // first `BEATS` persists, so until then the node may not campaign.
+        let slots = 30 * 64;
+        let packets = (0..slots).rev().flat_map(|slot| {
+            let beat = (slot % 32 == 0).then(|| (0, beat()));
+            std::iter::once((0, decided(slot))).chain(beat)
+        });
+        let beats = (0..BEATS).map(|persists| (persists, beat()));
+        let slow = config.tunables.tick + Duration::from_millis(10);
+        let (persists, sent) = run_script(&config, slow, packets.chain(beats));
+        assert!(persists > BEATS, "only {persists} persists");
+        let campaign = sent.iter().find(|(_, packet, done)| {
+            *done <= BEATS
+                && matches!(
+                    packet,
+                    Packet::ToMatchmaker { .. }
+                        | Packet::Peer {
+                            message: Message::Prepare { .. },
+                            ..
+                        }
+                )
+        });
+        assert!(campaign.is_none(), "the node campaigned: {campaign:?}");
     }
 
     /// A node learns a node of no `JournalConfig` of its own from a

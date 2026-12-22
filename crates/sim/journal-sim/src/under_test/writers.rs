@@ -34,7 +34,7 @@ use paros_journal::config::Address;
 use paros_journal::ports::Network;
 use paros_journal::wire::Packet;
 
-use crate::event::{Event, Registry};
+use crate::event::{Event, JournalRef, Registry, journal_key};
 use crate::operation::Writers as Mode;
 
 /// The share of the seeds that run a many-writer journal.
@@ -43,14 +43,15 @@ const MANY_ODDS: f64 = 0.375;
 /// The key of the writer mode of a seed in its state.
 const WRITERS: &str = "journal-sim writers";
 
-/// The writer mode of the seed: drawn once, from [`MANY_ODDS`], unless
+/// The writer mode of `journal` in this seed: drawn once, from [`MANY_ODDS`], unless
 /// `forced` names one.
 #[must_use]
-pub fn mode(ctx: &SimContext, forced: Option<Mode>) -> Mode {
+pub fn mode(ctx: &SimContext, journal: JournalRef, forced: Option<Mode>) -> Mode {
     if let Some(mode) = forced {
         return mode;
     }
-    if let Some(mode) = ctx.state().get::<Mode>(WRITERS) {
+    let key = journal_key(WRITERS, journal);
+    if let Some(mode) = ctx.state().get::<Mode>(&key) {
         return mode;
     }
     let mode = if ctx.random().random_bool(MANY_ODDS) {
@@ -58,7 +59,7 @@ pub fn mode(ctx: &SimContext, forced: Option<Mode>) -> Mode {
     } else {
         Mode::One
     };
-    ctx.state().publish(WRITERS, mode);
+    ctx.state().publish(&key, mode);
     mode
 }
 
@@ -105,15 +106,21 @@ pub struct Writers<N> {
 const MADE_UP: u64 = 0xb0ba << 48;
 
 impl<N> Writers<N> {
-    /// The network `inner` of a handle of connection `connection`, with the
-    /// break `planted`.
-    pub fn new(inner: N, planted: Option<WriterBreak>, connection: u64, ctx: &SimContext) -> Self {
+    /// The network `inner` of a handle of `journal` on connection
+    /// `connection`, with the break `planted`.
+    pub fn new(
+        inner: N,
+        planted: Option<WriterBreak>,
+        connection: u64,
+        ctx: &SimContext,
+        journal: JournalRef,
+    ) -> Self {
         Self {
             inner,
             planted,
             connection,
             ids: Mutex::new(Ids::default()),
-            registry: Registry::of(ctx.state()),
+            registry: Registry::of(ctx.state(), journal),
             time: ctx.time().clone(),
         }
     }

@@ -56,7 +56,8 @@ impl Agreement {
     ///
     /// When the process of the task has no ip: moonpool gives each one.
     #[must_use]
-    pub fn node(ctx: &SimContext, recorder: &Recorder, journal: JournalId) -> Self {
+    pub fn node(ctx: &SimContext, recorder: &Recorder) -> Self {
+        let journal = JournalId(recorder.journal().0);
         Self::new(
             ctx,
             recorder,
@@ -72,7 +73,8 @@ impl Agreement {
     ///
     /// When the process of the task has no ip: moonpool gives each one.
     #[must_use]
-    pub fn matchmaker(ctx: &SimContext, recorder: &Recorder, journal: JournalId) -> Self {
+    pub fn matchmaker(ctx: &SimContext, recorder: &Recorder) -> Self {
+        let journal = JournalId(recorder.journal().0);
         Self::new(
             ctx,
             recorder,

@@ -6,10 +6,15 @@
 //! ([`Planted`]):
 //! it drops, for good, the packets that one step of a change needs. The
 //! code of the task does not know it. So each break is a journal that
-//! never settles, and no other part of the journal changes.
+//! never settles, and no other part of the journal changes. The break of a
+//! fault rule ([`need_no_copy`]) changes only what the fault engine
+//! protects.
 
 use std::io;
+use std::time::Duration;
 
+use moonpool_sim::{Keep, SimContext, TimeProvider, shard};
+use paros_consensus::journal::JournalId;
 use paros_consensus::matchmaker::{MatchPurpose, ReconfigurePurpose, ToMatchmaker};
 use paros_journal::config::Address;
 use paros_journal::ports::Network;
@@ -56,11 +61,6 @@ pub struct Planted<N> {
     pub inner: N,
     /// The break, `None` for the journal as it is.
     pub planted: Option<Break>,
-    /// The planted break of a fault rule past the edge: the host that
-    /// [`Network::host`] names for every address, so that the journal
-    /// declares one machine and the simulation protects no other. `None`
-    /// for the journal as it is.
-    pub one_host: Option<String>,
 }
 
 impl<N: Network> Network for Planted<N> {
@@ -76,9 +76,43 @@ impl<N: Network> Network for Planted<N> {
     }
 
     fn host(&self, address: &Address) -> String {
-        match &self.one_host {
-            Some(host) => host.clone(),
-            None => self.inner.host(address),
+        self.inner.host(address)
+    }
+}
+
+/// The rule of [`need_no_copy`]: a shard needs none of its copies.
+pub const NO_COPY: Keep = Keep::AtLeast(0);
+
+/// How often [`need_no_copy`] reads the shards. Each read copies the whole
+/// log of the declarations, so it is not short.
+const NEED_NO_COPY_POLL: Duration = Duration::from_millis(250);
+
+/// The planted break of a fault rule past the edge: declares each shard of
+/// the nodes of `journal` that it declared again, with the same members and the
+/// rule that no copy is needed, so the fault engine may wipe a majority of
+/// a configuration. The journal, its machines and the shards of the
+/// matchmakers do not change. Each controller process runs it until the
+/// iteration ends, so the rule still holds after the quiet tail, when
+/// the engine checks each shard.
+pub async fn need_no_copy(ctx: &SimContext, journal: JournalId) {
+    let prefix = format!("journal {} ", journal.0);
+    let matchmakers = paros_journal::shard::matchmaker_family(journal);
+    loop {
+        for name in ctx.shards().names() {
+            if !name.starts_with(&prefix) || name.starts_with(&matchmakers) {
+                continue;
+            }
+            let Some(state) = ctx
+                .shards()
+                .get(&name)
+                .filter(|state| state.keep != NO_COPY)
+            else {
+                continue;
+            };
+            shard!(name, keep = NO_COPY, sets = state.sets);
+        }
+        if ctx.time().sleep(NEED_NO_COPY_POLL).await.is_err() {
+            return;
         }
     }
 }

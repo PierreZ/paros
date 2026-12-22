@@ -21,7 +21,7 @@ The one table is `scripts/layers.sh`; read the layers there. In short: layers 0 
 `wasm32-unknown-unknown`); layer 6 holds the adapters, the only crates that depend on a crate
 outside the workspace for what they do; layer 7 holds the facade and the client of a
 cell; layers 8 and 9 hold the programs, parosctl and then parosd; layer 10 holds the crates
-that only test or show the others.
+that only test or show the others, and layer 11 the walk that runs on top of another walk.
 
 ## How CI holds the layers
 

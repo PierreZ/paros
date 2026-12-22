@@ -19,7 +19,10 @@
 #
 # A seed takes about 0.6 to 2 seconds on one core (reboot is the slowest:
 # 100 seeds in 199 s), so 1200 seeds on four cores take at most about 10
-# minutes of runs, with the build, inside the 30 minutes of a job.
+# minutes of runs. The members of `replicated-state-machine-sim` take 3 to 5
+# seconds a seed: 200 seeds take about 4 minutes more. Two journals on the
+# same machines take 5 to 15 seconds a seed: 50 seeds take about 3 minutes
+# more. All of it fits with the build inside the 30 minutes of a job.
 name: journal-sim nightly
 
 on:
@@ -55,7 +58,7 @@ jobs:
           key: journal-sim
           save-if: ${{ matrix.level == 'calm' }}
       - name: Build the nightly runs
-        run: nix develop --command cargo build --profile campaigns -p journal-sim -p parosd-sim --bin nightly --bin cell
+        run: nix develop --command cargo build --profile campaigns -p journal-sim --bin nightly -p parosd-sim --bin cell -p replicated-state-machine-sim --bin campaign
       - name: Run the level
         env:
           LEVEL: ${{ matrix.level }}
@@ -69,6 +72,12 @@ jobs:
           # draw the same both times.
           target/campaigns/nightly canary "$LEVEL" 20 > target/nightly/$LEVEL-canary.log 2>&1 || status=1
           target/campaigns/cell run "$LEVEL" "$CELL_SEEDS" > "target/nightly/$LEVEL-cell.log" 2>&1 || status=1
+          # The members of a replicated state machine on the same journal, at
+          # the same level: a sixth of the seeds, at about three times the
+          # time of a seed.
+          target/campaigns/campaign run "$LEVEL" "$((SEEDS / 6 + 1))" > "target/nightly/$LEVEL-members.log" 2>&1 || status=1
+          # Two journals on the same machines, each judged alone.
+          target/campaigns/nightly two "$LEVEL" "$((SEEDS / 24 + 1))" > "target/nightly/$LEVEL-two.log" 2>&1 || status=1
           cat target/nightly/*.log
           exit "$status"
       - name: Keep what the level reached

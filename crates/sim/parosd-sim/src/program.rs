@@ -116,7 +116,7 @@ impl Workload for Program {
         // The judges of safety run also when the cell did not settle: a
         // broken rule must not hide behind it.
         let mut reds = record.reds();
-        for (journal, registry) in record.journals() {
+        for (journal, registry) in Registry::all(ctx.state()) {
             for (name, verdict) in
                 judge::judge(vec![Box::new(Votes::default())], &registry.since(0))
             {
@@ -324,8 +324,8 @@ impl Runtime {
             let read = self.read_often(&many, &many_ledger, end);
             future::try_join3(write(), write(), read).await
         };
-        let control = receiving(control, control_receiver);
-        let election = receiving(election, election_receiver);
+        let control = Box::pin(receiving(control, control_receiver));
+        let election = Box::pin(receiving(election, election_receiver));
         future::try_join(control, election).await.map(|_| ())
     }
 

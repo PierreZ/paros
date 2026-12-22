@@ -4,8 +4,8 @@
 //! A campaign builds the simulation of a system:
 //!
 //! - the processes of the system;
-//! - the workload ([`crate::workload::JournalWorkload`]), with swarm testing
-//!   of its kinds of call;
+//! - the workload ([`crate::workload::JournalWorkload`], or the one of
+//!   [`Campaign::workload`]), with swarm testing of its kinds of call;
 //! - the faults of the level ([`Level::apply`]), on while the workload
 //!   runs, then a quiet tail on the live processes, where the workload
 //!   reads the journal back and the judges decide.
@@ -21,7 +21,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 
-use moonpool_sim::SimulationBuilder;
+use moonpool_sim::{SimulationBuilder, Workload};
 
 use crate::level::Level;
 use crate::system::System;
@@ -34,7 +34,12 @@ pub struct Campaign {
     seeds: usize,
     replay: Option<u64>,
     canary: bool,
+    workload: Factory,
 }
+
+/// What makes the workload of a seed: the system, the level, and the tally
+/// that the workload adds the counts of the seed to.
+type Factory = Arc<dyn Fn(Arc<dyn System>, Level, Tally) -> Box<dyn Workload> + Send + Sync>;
 
 impl Campaign {
     /// A campaign of `system` at `level`, with 20 seeds.
@@ -47,7 +52,22 @@ impl Campaign {
             seeds: 20,
             replay: None,
             canary: false,
+            workload: Arc::new(|system, level, tally| {
+                Box::new(JournalWorkload::new(system, level, tally))
+            }),
         }
+    }
+
+    /// Runs the workload that `workload` makes, in place of the
+    /// [`JournalWorkload`]: the simulation of a library above the journal
+    /// keeps the levels, the faults and the report of this crate.
+    #[must_use]
+    pub fn workload(
+        mut self,
+        workload: impl Fn(Arc<dyn System>, Level, Tally) -> Box<dyn Workload> + Send + Sync + 'static,
+    ) -> Self {
+        self.workload = Arc::new(workload);
+        self
     }
 
     /// Runs `seeds` seeds. The runner draws them.
@@ -118,16 +138,11 @@ impl Campaign {
     fn run_part(&self, seeds: usize, base: u64, tally: Tally) -> Part {
         let system = Arc::clone(&self.system);
         let level = self.level;
+        let workload = Arc::clone(&self.workload);
         let builder = self.system.processes(SimulationBuilder::new());
         let builder = level
             .apply(self.system.as_ref(), builder)
-            .workload_factory(move || {
-                Box::new(JournalWorkload::new(
-                    Arc::clone(&system),
-                    level,
-                    tally.clone(),
-                ))
-            })
+            .workload_factory(move || workload(Arc::clone(&system), level, tally.clone()))
             .swarm_operations()
             .chaos_duration(RUN_FOR + Duration::from_secs(10))
             .chaos_until_run_ends();

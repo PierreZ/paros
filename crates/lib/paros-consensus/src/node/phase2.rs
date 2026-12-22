@@ -188,7 +188,7 @@ impl ColocatedNode {
             "only a leader starts an accept round"
         );
         assert!(
-            slot >= self.acceptor.first_slot(),
+            slot >= self.settled_floor(),
             "an accept round never starts below the compaction floor"
         );
         // Every slot a round opens at was handed out by the allocator, or
@@ -256,7 +256,7 @@ impl ColocatedNode {
         // compacted away with its prefix).
         assert!(
             self.proposer.rounds().is_open_at(slot, ballot)
-                || slot < self.acceptor.first_slot()
+                || slot < self.settled_floor()
                 || self.replica.is_chosen(slot),
             "a closed fresh round decided its slot"
         );

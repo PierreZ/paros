@@ -451,7 +451,7 @@ fn a_replica_below_the_floor_jumps_to_the_trim_point() {
     });
     let q = tier.drain_node(0);
     tier.deliver(q, away);
-    assert_eq!(tier.nodes[0].acceptor().first_slot(), Slot(3));
+    assert_eq!(tier.nodes[0].learned().floor(), Slot(3));
     // Healed: its catch-up from slot 0 is below the leader's floor, so the
     // leader answers its trim point; the replica jumps there and catches up
     // the retained log from it.

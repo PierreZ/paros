@@ -131,8 +131,8 @@ impl ColocatedNode {
         let promised = self.acceptor.promised();
         let old_floor = self.learned.floor();
         let old_chosen_index = self.replica.chosen_index();
-        self.learned.drop_below(point);
         let sealed = self.replica.trim_to(&self.learned, point, state);
+        self.learned.drop_below(point);
         self.pending_writes.push(WriteOp::TrimmedTo {
             point,
             state: sealed,
@@ -147,9 +147,9 @@ impl ColocatedNode {
                 .is_some_and(|probe| probe.blocked().first().is_some_and(|s| *s < point)),
             "catch-up: a trim-point jump resolves a repair probe's blocked slot"
         );
-        // The acceptor floor follows the fold of this node's replica too,
-        // unless a floor point already carried it higher.
-        self.raise_acceptor_floor(point);
+        // The acceptor floor stays, as at a compaction: only a floor point
+        // moves it.
+        self.drop_work_below(point);
         // The jump answers every request open below the point.
         self.catch_up.answered();
         // Postconditions: the floor lands exactly on the point and never
@@ -180,7 +180,7 @@ impl ColocatedNode {
             "a trim-point jump never moves the promise"
         );
         assert!(
-            self.proposer.next_slot() >= self.acceptor.first_slot(),
+            self.proposer.next_slot() >= point,
             "a trim-point jump carries the allocator past the dropped prefix"
         );
         assert!(

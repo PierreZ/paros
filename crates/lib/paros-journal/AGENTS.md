@@ -79,7 +79,8 @@ data; both do nothing outside a simulation. With the `assertions` feature
   node and configuration), which ends once a garbage-collection floor
   above the highest ballot that registered it is effective: a floor that
   any node knows ends every registration below it, whoever declared it
-  (`pass_floor`, `Ledger`), since a later leader that never heard the
+  (`pass_floor`, `Ledger`). It also ends once every matchmaker refuses the
+  registration, and a node then opens no new one. The shard is needed, since a later leader that never heard the
   registration replaces the shard of the nodes. The caller that books a
   move (`Handle::reconfigure`, the controller's `Configure` order)
   declares the target first (`booking`, one for each fence and target,
@@ -90,10 +91,11 @@ data; both do nothing outside a simulation. With the `assertions` feature
   fence passes it (the next `members()` read of the handle that finds a
   later configuration in force, a leader bound to a later configuration
   in the controller's view), also a booking of an earlier run at the same
-  address, or once the node of the fence leads at a later ballot of its
-  own (`Bookings::end_passed_by_owner`): only a leader bound to the
-  fence, that node at that ballot, starts the move. The `Ledger` orders
-  the calls of the caller and of the node on a booking shard. A caller books only a call fenced by the latest fence it read,
+  address, or once the node of the fence promised a ballot above it, its
+  own or that of another node (`Bookings::end_passed_by_owner`): only a
+  leader bound to the fence, that node at that ballot, starts the move.
+  The `Ledger` orders the calls of the caller and of the node on a booking
+  shard. A caller books only a call fenced by the latest fence it read,
   and the controller sends no call fenced below a fence it read. Each matchmaker set has a shard of its own,
   under its generation, which keeps a quorum of the set. The owner of the
   matchmaker set (a journal controller) declares it once its decree chose
@@ -128,7 +130,9 @@ data; both do nothing outside a simulation. With the `assertions` feature
   it took: it drops a copy that it holds or whose number is not above the
   highest, and a refusal (`NotLeader` names its node) counts only for the
   requests it sent to that node and still waits for. A handle with no
-  batcher sends a resend to every node, and otherwise follows only the
+  batcher sends a resend to every node, and so does the first copy of
+  one request after one that ended with no reply (`Inner::silent`; a batcher
+  gets it as copy 2, and asks every node on a first copy above 1); it otherwise follows only the
   refusal of the node it sent its last copy to.
   `task/unbatcher.rs` scatters. Neither keeps anything on disk. A node storage loads as
   `Option<Image>`: `None` (no identity mark: wiped, or never formatted)

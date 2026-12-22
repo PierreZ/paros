@@ -16,12 +16,17 @@
 //! a matchmaker whose store refuses on damage never runs again under its
 //! id, and the journal heals without it.
 
+use std::sync::Arc;
+
 use journal_sim::campaign::{Campaign, Report};
 use journal_sim::inputs::{CLASSES, OUTSIDE_THE_CONTRACT};
 use journal_sim::level::Level;
+use journal_sim::system::System as _;
 use journal_sim::under_test::ParosJournal;
+use journal_sim::under_test::journals::ParosJournals;
 use journal_sim::under_test::planted::Break;
 use journal_sim::under_test::writers::WriterBreak;
+use journal_sim::workload::JournalWorkload;
 
 /// The seeds of each level.
 const SEEDS: usize = 20;
@@ -241,12 +246,11 @@ fn the_journal_heals_a_wiped_node() {
     }
 }
 
-/// The planted break of a fault rule past the edge: the network of each
-/// node names one machine as the host of every node, so the journal
-/// declares that one machine and the fault engine may wipe a majority of a
-/// configuration. A seed turns red in the judge of the chain
-/// (acknowledged blocks lost) or in liveness (the journal stops for good).
-/// The same seeds with the journal's declarations stay green
+/// The planted break of a fault rule past the edge: the shards of the nodes
+/// need no copy, so the fault engine may wipe a majority of a configuration.
+/// The journal itself does not change. A seed turns red in the judge of the
+/// chain (acknowledged blocks lost) or in liveness (the journal stops for
+/// good). The same seeds with the journal's declarations stay green
 /// (`the_journal_heals_a_wiped_node`), so the reds come from the rule.
 #[test]
 fn a_wipe_past_the_edge_turns_red() {
@@ -357,40 +361,31 @@ fn disks_failed(report: &Report) {
 }
 
 /// The seeds of the planted stale accept: about one seed in three takes a
-/// stale accept at the reboot level (31 of 100 seeds when measured, each red
-/// at the send), so 60 seeds miss it about one run in five billion.
+/// stale accept at the reboot level (31 of 100 seeds when measured), so 60
+/// seeds miss it about one run in five billion.
 const STALE_SEEDS: usize = 60;
 
-/// The planted break of a stale accept that answers: a node holds back one
-/// accept in two from its core, and takes it late, once its durable promise
-/// is above it: it writes the vote and answers it. The reboot level gives
-/// the elections that raise the promise. The judge of votes turns red, and
-/// for no other reason. At least one seed is red at the send of the vote:
-/// the vote is most often one that a peer accepted at that ballot, so its
-/// write looks like a catch-up, and only the rule on what leaves the
-/// acceptor sees it.
+/// The planted break of a stale accept: a node holds back one accept in two
+/// from its core, and takes it late, once its durable promise is above it:
+/// it writes the vote and answers it. The reboot level gives the elections
+/// that raise the promise. The judge of votes turns red at the write, and
+/// for no other reason.
 #[test]
-fn a_stale_accept_that_answers_turns_red() {
+fn a_stale_accept_turns_red() {
     let report = Campaign::new(ParosJournal::stale_accepts(), Level::Reboot)
         .seeds(STALE_SEEDS)
         .run();
     for red in &report.red {
         assert!(
-            red.cause.contains("judge votes:")
-                && (red.cause.contains("a stale accept")
-                    || red.cause.contains("below its promise")),
+            red.cause.contains("judge votes:") && red.cause.contains("a stale accept"),
             "red for another reason, seed {} (replay it with Campaign::replay): {}",
             red.seed,
             red.cause
         );
     }
     assert!(
-        report
-            .red
-            .iter()
-            .any(|red| red.cause.contains("a stale accept")),
-        "no seed turned red at the send of a stale accept: {:?}",
-        report.red
+        !report.red.is_empty(),
+        "no seed turned red at a stale accept"
     );
 }
 
@@ -479,7 +474,7 @@ fn a_write_sent_again_under_a_new_id_turns_red() {
         let stalled = red.cause.contains("liveness:");
         for line in red
             .cause
-            .split("; judge ")
+            .split("; journal ")
             .filter(|line| line.contains("chain:"))
         {
             assert!(
@@ -525,6 +520,112 @@ fn two_requests_in_flight_turn_red() {
             red.cause.contains(rule),
             "red for another reason, seed {}: {}",
             red.seed,
+            red.cause
+        );
+    }
+}
+
+/// The seeds of a control where the break turns every seed red (20 of 20
+/// measured), with a margin.
+const CERTAIN_SEEDS: usize = 4;
+
+/// The seeds of the control of a move that never ends: more than half of the
+/// seeds are red (12 of 20 measured), so all of these are green in about one
+/// run of 60,000.
+const STUCK_SEEDS: usize = 12;
+
+/// Two journals on the same machines, with every fault: one wipe, one crash
+/// or one failed disk hits both. Each one heals, and the judges of each one
+/// stay green.
+#[test]
+fn two_journals_on_the_same_machines_are_green() {
+    let report = ParosJournals::two().campaign(Level::Top).seeds(SEEDS).run();
+    assert!(report.is_green(), "{}\n{report:#?}", report.red_lines());
+    disks_failed(&report);
+}
+
+/// Runs a correct journal beside `broken`, on the same machines, and checks
+/// that a seed turns red for `rule` in the second journal, and that no line
+/// of a red seed names the first one.
+fn only_the_broken_journal_turns_red(broken: ParosJournal, level: Level, seeds: usize, rule: &str) {
+    let report = ParosJournals::new([ParosJournal::default(), broken])
+        .campaign(level)
+        .seeds(seeds)
+        .run();
+    assert!(
+        report
+            .red
+            .iter()
+            .any(|red| red.cause.contains("journal 2: judge ") && red.cause.contains(rule)),
+        "no seed turned red for {rule:?} in the second journal: {:?}",
+        report.red
+    );
+    for red in &report.red {
+        assert!(
+            red.cause.contains("journal 2: ") && !red.cause.contains("journal 1: "),
+            "red for the correct journal, seed {}: {}",
+            red.seed,
+            red.cause
+        );
+    }
+}
+
+/// The planted break of two requests in flight, in the second journal only:
+/// the judge of the writers.
+#[test]
+fn two_requests_in_flight_in_the_second_journal_turn_it_red() {
+    only_the_broken_journal_turns_red(
+        ParosJournal::writer_break(WriterBreak::Pipeline),
+        Level::Calm,
+        CERTAIN_SEEDS,
+        "one request in flight for each client",
+    );
+}
+
+/// The planted break of a stale accept that answers, in the second journal
+/// only: the judge of votes. The acceptors of both journals have the same
+/// ids.
+#[test]
+fn a_stale_accept_in_the_second_journal_turns_it_red() {
+    only_the_broken_journal_turns_red(
+        ParosJournal::stale_accepts(),
+        Level::Reboot,
+        CERTAIN_SEEDS,
+        "judge votes:",
+    );
+}
+
+/// The planted break of a move that never ends, in the second journal only:
+/// the judge of the quiet tail.
+#[test]
+fn a_move_that_never_ends_in_the_second_journal_turns_it_red() {
+    only_the_broken_journal_turns_red(
+        ParosJournal::planted(Break::StuckMove),
+        Level::Calm,
+        STUCK_SEEDS,
+        "a move did not end",
+    );
+}
+
+/// The control of "every journal of a run is judged": the workload of one
+/// journal, on processes that run two. Every seed is red for the second
+/// one.
+#[test]
+fn a_journal_that_no_workload_judges_turns_red() {
+    let report = Campaign::new(ParosJournals::two(), Level::Calm)
+        .workload(|_, level, tally| {
+            let mut first = ParosJournal::default();
+            first.at_level(level);
+            Box::new(JournalWorkload::new(Arc::new(first), level, tally))
+        })
+        .seeds(CERTAIN_SEEDS)
+        .run();
+    assert_eq!(report.red.len(), report.seeds, "{:?}", report.red);
+    for red in &report.red {
+        assert_eq!(red.cause.matches("journal 1: ").count(), 0, "{}", red.cause);
+        assert!(
+            red.cause.contains("journal 2: no workload judges it"),
+            "{}",
             red.cause
         );
     }

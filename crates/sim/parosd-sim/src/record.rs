@@ -17,7 +17,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use journal_sim::event::{Event, Registry};
+use journal_sim::event::{Event, JournalRef, Registry};
 use journal_sim::runner::Recorder;
 use journal_sim::topology::TaskId;
 use journal_sim::under_test::{matchmaker_task, node_task};
@@ -38,7 +38,6 @@ pub struct Record {
 
 #[derive(Default)]
 struct Inner {
-    journals: BTreeMap<JournalId, Registry>,
     ledgers: BTreeMap<JournalId, Ledger>,
     machines: BTreeMap<String, Machine>,
     /// The tasks whose store is lost.
@@ -149,29 +148,18 @@ impl Record {
     /// The event stream of `journal`.
     #[must_use]
     pub fn journal(&self, journal: JournalId, ctx: &SimContext) -> Registry {
-        let mut inner = self.lock();
-        let quiet = inner.quiet;
-        let new = || {
-            let registry = Registry::default();
-            if quiet {
-                registry.record(now_ms(ctx), Event::Quiet);
-            }
-            registry
-        };
-        inner.journals.entry(journal).or_insert_with(new).clone()
-    }
-
-    /// The event stream of every journal.
-    #[must_use]
-    pub fn journals(&self) -> BTreeMap<JournalId, Registry> {
-        self.lock().journals.clone()
+        let registry = Registry::of(ctx.state(), JournalRef(journal.0));
+        // A journal that starts after the faults stopped.
+        if self.lock().quiet && !registry.quiet() {
+            registry.record(now_ms(ctx), Event::Quiet);
+        }
+        registry
     }
 
     /// The faults stopped.
     pub fn quiet(&self, ctx: &SimContext) {
-        let mut inner = self.lock();
-        inner.quiet = true;
-        for registry in inner.journals.values() {
+        self.lock().quiet = true;
+        for registry in Registry::all(ctx.state()).values() {
             registry.record(now_ms(ctx), Event::Quiet);
         }
     }
@@ -196,7 +184,9 @@ impl Record {
     /// The recorder of `task`.
     #[must_use]
     pub fn recorder(&self, task: Task, ctx: &SimContext) -> Recorder {
-        Recorder::new(self.journal(task.journal, ctx), task_id(task), ctx)
+        // It exists, and knows whether the faults stopped.
+        let _ = self.journal(task.journal, ctx);
+        Recorder::new(JournalRef(task.journal.0), task_id(task), ctx)
     }
 
     /// The machine of `ctx` starts. When its disk was wiped since its last

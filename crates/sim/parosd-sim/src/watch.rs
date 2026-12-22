@@ -16,7 +16,7 @@ use paros_control::cell::Task;
 use paros_journal::config::{Address, Role};
 use paros_journal::ports::{Network, Storage};
 use paros_journal::wire::Packet;
-use paros_journal_moonpool::storage;
+use paros_journal_moonpool::storage::{self, NodeImage};
 use parosd::Watch;
 
 use crate::record::Record;
@@ -69,11 +69,10 @@ impl Drop for Watched {
 }
 
 impl Watch for Watched {
-    type Node<S, I>
+    type Node<S>
         = Losing<RecordedStorage<S>>
     where
-        S: Storage<Image = Option<I>, Write = WriteOp>,
-        I: paros_consensus::Storage;
+        S: Storage<Image = Option<NodeImage>, Write = WriteOp>;
 
     type Matchmaker<S>
         = Losing<Formats<RecordedMatchmakerStorage<S>>>
@@ -83,17 +82,17 @@ impl Watch for Watched {
 
     type Network<N: Network> = Seen<N>;
 
-    fn node<S, I>(&self, task: Task, store: S) -> Self::Node<S, I>
+    fn node<S>(&self, task: Task, store: S) -> Self::Node<S>
     where
-        S: Storage<Image = Option<I>, Write = WriteOp>,
-        I: paros_consensus::Storage,
+        S: Storage<Image = Option<NodeImage>, Write = WriteOp>,
     {
         let recorder = self.record.recorder(task, &self.ctx);
-        let agreement = Agreement::node(&self.ctx, &recorder, task.journal);
+        let agreement = Agreement::node(&self.ctx, &recorder);
         let store = RecordedStorage {
             inner: store,
             recorder,
             agreement,
+            sealed_damaged: false,
         };
         self.losing(task, store, Option::is_none)
     }
@@ -104,7 +103,7 @@ impl Watch for Watched {
         S::Image: RegistryStorage,
     {
         let recorder = self.record.recorder(task, &self.ctx);
-        let agreement = Agreement::matchmaker(&self.ctx, &recorder, task.journal);
+        let agreement = Agreement::matchmaker(&self.ctx, &recorder);
         let store = Formats {
             inner: RecordedMatchmakerStorage::new(store, &recorder, agreement),
             task,
