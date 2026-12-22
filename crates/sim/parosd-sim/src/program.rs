@@ -29,7 +29,7 @@ use futures::future::{self, Either};
 use futures::stream::{FuturesUnordered, StreamExt};
 use journal_sim::event::{Event, Registry};
 use journal_sim::judge::settle::Settle;
-use journal_sim::judge::{self, Judge, Verdict, votes::Votes};
+use journal_sim::judge::{self, Judge, Verdict, stores::Stores, votes::Votes};
 use journal_sim::under_test::{matchmaker_task, node_task};
 use moonpool_rpc::{RpcConfig, RpcDriver, RpcHandle};
 use moonpool_sim::{
@@ -137,9 +137,7 @@ impl Workload for Program {
         // broken rule must not hide behind it.
         let mut reds = record.reds();
         for (journal, registry) in Registry::all(ctx.state()) {
-            for (name, verdict) in
-                judge::judge(vec![Box::new(Votes::default())], &registry.since(0))
-            {
+            for (name, verdict) in judge::judge(safety(), &registry.since(0)) {
                 if let Verdict::Red { at, why } = verdict {
                     reds.push(format!(
                         "{name}: journal {:x}, event {at}: {why}",
@@ -155,6 +153,11 @@ impl Workload for Program {
             Err(SimulationError::InvalidState(reds.join("; ")))
         }
     }
+}
+
+/// The judges of the nodes and the matchmakers of a journal.
+fn safety() -> Vec<Box<dyn Judge>> {
+    vec![Box::new(Votes::default()), Box::new(Stores::default())]
 }
 
 /// Runs `work` on the runtime of `driver`.

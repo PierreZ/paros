@@ -46,6 +46,7 @@ use moonpool_sim::{
     SimulationError, SimulationResult, TimeProvider, shard,
 };
 
+use crate::event::store::{MatchmakerImage, MatchmakerWrite, NodeImage, NodeWrite};
 use crate::event::{
     AcceptorId, Ballot, DamagedRecord, Event, JournalRef, MatchmakerRef, MatchmakerReport,
     NodeReport, Registry, VoteRecord,
@@ -411,6 +412,54 @@ impl Recorder {
                 slots: learned_faulty,
             });
         }
+    }
+
+    /// The node hands `writes` to its store ([`Event::Persists`]).
+    pub fn persists(&self, writes: Vec<NodeWrite>) {
+        self.record(Event::Persists {
+            acceptor: self.acceptor,
+            writes,
+        });
+    }
+
+    /// The store of the node made its last batch durable.
+    pub fn persisted(&self) {
+        self.record(Event::Persisted {
+            acceptor: self.acceptor,
+        });
+    }
+
+    /// The node read `image` back from its store at a boot.
+    pub fn read_store(&self, image: NodeImage) {
+        self.record(Event::StoreRead {
+            acceptor: self.acceptor,
+            image: Box::new(image),
+        });
+    }
+
+    /// The matchmaker hands `writes` to its store.
+    pub fn matchmaker_persists(&self, writes: Vec<MatchmakerWrite>) {
+        self.record(Event::MatchmakerPersists {
+            matchmaker: MatchmakerRef(self.acceptor.0),
+            writes,
+        });
+    }
+
+    /// The store of the matchmaker made its last batch durable.
+    pub fn matchmaker_persisted(&self) {
+        self.record(Event::MatchmakerPersisted {
+            matchmaker: MatchmakerRef(self.acceptor.0),
+        });
+    }
+
+    /// The matchmaker read `image` back from its store at a boot, with the
+    /// scalars of a store just `formatted` or not.
+    pub fn read_matchmaker_store(&self, image: MatchmakerImage, formatted: bool) {
+        self.record(Event::MatchmakerStoreRead {
+            matchmaker: MatchmakerRef(self.acceptor.0),
+            image: Box::new(image),
+            formatted,
+        });
     }
 
     /// The storage made the learned record of `value` durable at `slot`.
