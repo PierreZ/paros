@@ -360,10 +360,10 @@ impl<N: Network> Controller<'_, N> {
             return;
         }
         // A member that moved on made the run take the set it serves as its
-        // target (`MatchmakerReconfigurer::on_reply`).
-        let generation = MatchmakerGeneration(old.generation.0 + 1);
-        let chosen = MatchmakerSet::new(generation, target.clone());
-        let missing: Vec<MatchmakerId> = target
+        // target, with its endpoints (`MatchmakerReconfigurer::on_reply`).
+        let chosen = target.clone();
+        let missing: Vec<MatchmakerId> = chosen
+            .members()
             .iter()
             .copied()
             .filter(|member| !old.contains(*member) || acks.contains_key(member))
