@@ -5,12 +5,12 @@
 //! client.create_tenant(&acme).await?;
 //! let tenant = client.tenant(acme);
 //! tenant.create(&orders).await?;
-//! let (handle, receiver) = tenant.open(&orders).await?;
-//! // run `receiver.run()` beside the calls of `handle`
+//! let (journal, receiving) = tenant.journal(&orders).await?;
+//! // run `receiving.run()` beside the calls of `journal`
 //! ```
 //!
-//! After `open`, the reads and the writes go from the handle to the tasks of
-//! the journal. They never pass through the cell.
+//! After `journal`, the reads and the writes go from the program to the tasks
+//! of the journal. They never pass through the cell.
 
 use std::fmt;
 use std::net::SocketAddr;
@@ -33,6 +33,7 @@ use paros_protocol::{
 
 use crate::calls::{CallError, Calls, Patience};
 use crate::init::{Formed, InitError, init};
+use crate::journal::{Journal, Receiving};
 
 /// The handle of a journal on the network of the client.
 pub type JournalHandle<P> = Handle<RpcNetwork<P>, MoonpoolClock<<P as LocalProviders>::Time>>;
@@ -262,7 +263,11 @@ pub struct Tenant<'a, P: RpcProviders> {
     name: TenantName,
 }
 
-impl<P: RpcProviders> Tenant<'_, P> {
+impl<'a, P: RpcProviders> Tenant<'a, P> {
+    pub(crate) fn calls(&self) -> &'a Calls<P> {
+        &self.client.calls
+    }
+
     /// Creates the journal `name`, and answers its id. It draws one request
     /// id, as [`Client::create_tenant`].
     ///
@@ -334,6 +339,19 @@ impl<P: RpcProviders> Tenant<'_, P> {
         };
         let reply = self.client.calls.catalog(|at| at.open(), &request).await?;
         Description::from_bytes(&reply.description).ok_or(ClientError::Version)
+    }
+
+    /// Opens the journal `name` to write it and to read it. The program runs
+    /// [`Receiving::run`] beside the calls of the [`Journal`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Tenant::open`].
+    pub async fn journal(
+        &self,
+        name: &JournalName,
+    ) -> Result<(Journal<'a, P>, Receiving<P>), ClientError> {
+        Journal::open(self.client.tenant(self.name.clone()), name.clone()).await
     }
 
     /// Opens the journal `name`: a handle with the four calls of a journal,

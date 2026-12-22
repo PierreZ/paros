@@ -32,5 +32,8 @@ paros-client, because a machine finds the controller as a client does.
   runs it.
 - `tests/machine.rs` → real machines with no fault: what a machine and
   `cell init` refuse, and what a machine says of its disk. parosd-sim runs the machine under faults.
+- `tests/journal_calls.rs` → two clients that write and read one journal of a
+  cell of real machines, with cuts. The test plays the controller. It runs in
+  the campaigns profile. A client that breaks a rule must turn its judge red.
 
 Rules: the root `AGENTS.md`.

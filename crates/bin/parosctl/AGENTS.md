@@ -8,11 +8,13 @@ paros-client and the crates below it, never on parosd.
 - `src/program.rs` → `program::run`: the network runtime, the client and one
   command, on any providers. `src/main.rs` → tokio, the two outputs and the
   exit code, and nothing else.
+- `src/data.rs` → `write` and `read`: the calls and their text.
 - `src/status.rs` → what `status` says: `Facts`, `report`, `print`,
   `print_details`. It is pure: a call never goes in this file.
 - `tests/status.rs` → each rule of `status` from facts made by hand, and its
   two texts.
 - `tests/commands.rs` → the grammar and the text of each command.
+  `crates/bin/parosd/tests/journal_calls.rs` runs `write` and `read` on machines.
 
 The output has the style of `fdbcli`: short sections, one `name - value` on
 each line, addresses and names in place of ids. A fact that a command could
