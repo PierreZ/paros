@@ -1909,10 +1909,11 @@ impl Workload for JournalWorkload {
         reader.classify = false;
         // The last reads run also when the journal did not settle, so that
         // the judge of the chain still reads every acknowledged block. The
-        // tail settles once more at the end: the judge reads the last
-        // reports, and a report that came after the first settle (a member
-        // that misses a window after a cut heals) must settle again, so the
-        // run ends in a state that stays.
+        // tail settles once more at the end, and again after the last reads
+        // for as long as a report that came meanwhile unsettles it: the
+        // judge reads the last reports, and a report that came after a
+        // settle (a member that misses a window after a cut heals) must
+        // settle again, so the run ends in a state that stays.
         let quiet = async {
             // One tail for both waits: a node that served as a member after
             // the faults stopped stays proven, so the second wait books it
@@ -1941,7 +1942,7 @@ impl Workload for JournalWorkload {
             // The second settle can write too (a spare that is not whole
             // again), so the last reads come after it: they read every
             // block that the tail wrote.
-            let settled = match settled {
+            let mut settled = match settled {
                 Ok(()) => {
                     settle(
                         ctx,
@@ -1956,7 +1957,27 @@ impl Workload for JournalWorkload {
                 }
                 failed => failed,
             };
-            let read = reader.read_all(end).await;
+            let mut read = reader.read_all(end).await;
+            // A report that came during the last reads (a late message of
+            // the faults, as a `Stop` that freezes a matchmaker of the old
+            // set) unsettles the journal again: the tail settles and reads
+            // once more, so the judges read a state that stays.
+            while settled.is_ok()
+                && read.is_ok()
+                && !Settle::of(&registry.since(0)).unsettled().is_empty()
+            {
+                settled = settle(
+                    ctx,
+                    &registry,
+                    self.system.as_ref(),
+                    connection.client.as_ref(),
+                    &mut reader,
+                    &mut tail,
+                    end,
+                )
+                .await;
+                read = reader.read_all(end).await;
+            }
             settled.and(read)
         };
         let liveness = moonpool_sim::select! {
