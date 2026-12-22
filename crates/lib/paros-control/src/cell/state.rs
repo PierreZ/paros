@@ -135,6 +135,34 @@ impl Cell {
         [&self.control, &self.election].into_iter().chain(journals)
     }
 
+    /// The machine in service at `socket`.
+    fn serving(&self, socket: SocketAddr) -> Option<MachineId> {
+        let mut machines = self.machines.iter();
+        let there = machines.find(|(_, one)| one.in_service && one.socket == socket);
+        there.map(|(id, _)| *id)
+    }
+
+    /// What the call `register` of `machine` at `socket` asks the controller
+    /// to write, or `None` when the machine is in service already.
+    ///
+    /// # Errors
+    ///
+    /// - [`Refusal::Moved`]: the machine registered at another address.
+    /// - [`Refusal::Replaced`]: another machine took its address.
+    pub fn join(&self, machine: MachineId, socket: SocketAddr) -> Result<Option<Command>, Refusal> {
+        if let Some(known) = self.machines.get(&machine) {
+            if known.socket != socket {
+                return Err(Refusal::Moved);
+            }
+            return self.in_service(machine).map(|()| None);
+        }
+        Ok(Some(Command::Register {
+            machine,
+            socket,
+            replaces: self.serving(socket),
+        }))
+    }
+
     /// What `create_tenant(name)` under `request` asks the controller to do.
     /// `drawn` is a random id for a new tenant.
     ///
@@ -240,17 +268,21 @@ impl Cell {
         }
     }
 
-    fn register(&mut self, machine: MachineId, socket: SocketAddr) -> Result<Done, Refusal> {
-        if let Some(known) = self.machines.get(&machine) {
-            if known.socket != socket {
-                return Err(Refusal::Moved);
-            }
-            return self.in_service(machine).map(|()| Done::Registered);
+    fn register(
+        &mut self,
+        machine: MachineId,
+        socket: SocketAddr,
+        replaces: Option<MachineId>,
+    ) -> Result<Done, Refusal> {
+        if self.join(machine, socket)?.is_none() {
+            return Ok(Done::Registered);
         }
-        for other in self.machines.values_mut() {
-            if other.socket == socket {
-                other.in_service = false;
-            }
+        let there = self.serving(socket);
+        if there != replaces {
+            return Err(Refusal::Stale);
+        }
+        if let Some(old) = there.and_then(|old| self.machines.get_mut(&old)) {
+            old.in_service = false;
         }
         let new = Machine {
             socket,
@@ -406,7 +438,11 @@ impl StateMachine for Cell {
 
     fn apply(&mut self, at: Seq, command: Command) -> Self::Outcome {
         let done = match command {
-            Command::Register { machine, socket } => self.register(machine, socket),
+            Command::Register {
+                machine,
+                socket,
+                replaces,
+            } => self.register(machine, socket, replaces),
             Command::CreateTenant {
                 name,
                 request,

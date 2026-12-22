@@ -112,11 +112,10 @@ fn create(cell: &mut Cell, text: &str) -> JournalId {
 }
 
 fn register(cell: &mut Cell, machine: u64, n: u8) -> Result<Done, Refusal> {
-    let command = Command::Register {
-        machine: MachineId(machine),
-        socket: socket(n),
-    };
-    apply(cell, command)
+    match cell.join(MachineId(machine), socket(n))? {
+        Some(command) => apply(cell, command),
+        None => Ok(Done::Registered),
+    }
 }
 
 /// `create` with a booking that `change` spoils: the fold must refuse it
@@ -1056,6 +1055,12 @@ fn a_command_reads_back_from_its_bytes() {
         Command::Register {
             machine: MachineId(7),
             socket: SocketAddrV6::new(Ipv6Addr::LOCALHOST, 4500, 3, 4).into(),
+            replaces: Some(MachineId(5)),
+        },
+        Command::Register {
+            machine: MachineId(8),
+            socket: socket(8),
+            replaces: None,
         },
         Command::CreateTenant {
             name: tenant("zeta"),
