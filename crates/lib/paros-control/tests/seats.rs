@@ -411,6 +411,42 @@ fn a_state_with_a_seat_at_a_new_address_is_refused() {
 }
 
 #[test]
+fn a_lost_machine_with_no_replacement_is_no_state() {
+    let bytes = cell(5, 1).checkpoint();
+    // The flag "in service" is the byte before the next machine.
+    let mut next = 5_u64.to_le_bytes().to_vec();
+    next.push(4);
+    let next = bytes.windows(9).position(|window| window == next);
+    let flag = next.expect("machine 5") - 1;
+    let mut lost = bytes;
+    assert_eq!(lost[flag], 1);
+    lost[flag] = 0;
+    assert_eq!(Cell::restore(&lost), None);
+}
+
+#[test]
+fn a_state_with_two_members_at_one_address_is_refused() {
+    let control = booking(&cell(5, 0), CONTROL).clone();
+    let nodes = control.nodes.members.iter();
+    let nodes: Vec<_> = nodes.map(|(id, on)| (id.0, on.0)).collect();
+    let matchmakers = control.matchmakers.members.iter();
+    let matchmakers: Vec<_> = matchmakers.map(|(id, on)| (id.0, on.0)).collect();
+    for members in [nodes, matchmakers] {
+        let [(_, lost), (id, on), ..] = members[..] else {
+            panic!("three members: {members:?}");
+        };
+        let mut cell = cell(5, 0);
+        replace(&mut cell, u8::try_from(lost).expect("small"), 50);
+        let mut bytes = cell.checkpoint();
+        assert_eq!(Cell::restore(&bytes).as_ref(), Some(&cell));
+        // The second member moves to the replacement of the first one.
+        let at = seat_at(&bytes, id, on);
+        bytes[at..at + 16].copy_from_slice(&seat_bytes(id, 50));
+        assert_eq!(Cell::restore(&bytes), None);
+    }
+}
+
+#[test]
 fn a_description_has_three_controllers_or_more() {
     let mut cell = cell(3, 0);
     replace(&mut cell, 3, 30);

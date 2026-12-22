@@ -25,7 +25,8 @@
 //!
 //! A team is a set of **addresses**. When a machine loses its disk, the
 //! machine that replaces it at the same address takes its seats, so the team
-//! stays the same one, and so does the copyset.
+//! stays the same one. A journal that healed on a spare does not move back: its
+//! members in force can then differ from the ones of its team.
 //!
 //! No command and no state names a team. The bookings are the teams, as the
 //! key ranges of `FoundationDB` are its teams after a restart. So the rules
@@ -188,8 +189,9 @@ impl Loads {
         SPARES.min(self.0.len() - MEMBERS)
     }
 
-    /// Whether a new journal can go on `team`: every member answers, and the team has all the spares that the cell can
-    /// give, silent ones only when too few machines answer.
+    /// Whether a new journal can go on `team`: every member answers, and the
+    /// team has all the spares that the cell can give, silent ones only when
+    /// too few machines answer.
     fn fits(&self, team: &Team) -> bool {
         let spares = self.spares();
         let answering = self.answering().count().saturating_sub(MEMBERS);

@@ -59,8 +59,7 @@ test them.
    lost its disk comes back with a new id. The cell gives the old id no new
    journal. The old bookings stay, and the new machine takes the seats of the
    old one: a new spare node, a new spare matchmaker and a new controller, with
-   new ids. So a journal stays on the addresses of its birth, and it always has
-   spares to heal on.
+   new ids. So a journal stays on the addresses of its birth.
    The record names the machine that it replaces, and the state refuses it
    when another one is there by then.
 5. **Journals share copysets.** See the next section.
@@ -106,10 +105,9 @@ et al., USENIX ATC 2013).
   load. A machine that is in fewer than two teams gets a new team first.
 - A team is a set of addresses: the replacement of a lost machine is in the
   same teams.
-- A team gets no new journal while it has a silent member, a
-  silent spare that another machine can replace, or too few spares. The cell
-  builds another team, so it can have more teams after some machines were
-  silent.
+- A team gets no new journal while it has a silent member, a silent spare that
+  another machine can replace, or too few spares. The cell builds another team,
+  so it can have more teams after some machines were silent.
 - No record names a team: the bookings show them. So the number of teams can
   change later.
 
@@ -159,8 +157,11 @@ exists for them yet.
   spares), inside the MVP.
 - A machine that is gone and never comes back gets no replacement: its journals
   heal on the spares that are left.
-- A booking grows by three ids for each machine that loses its disk, with no
-  bound.
+- A booking grows by two or three ids each time that one of its machines loses
+  its disk, with no bound.
+- A journal that healed on a spare stays there when the replacement comes. So
+  its members in force can differ from the ones of its team, and the journals
+  of one team can be on more than one copyset.
 - The address of a machine never changes.
 - A machine that joins and loses its disk before its first call lands can
   put its replacement out of service: the controller takes the late call for

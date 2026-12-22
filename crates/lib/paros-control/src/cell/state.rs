@@ -515,8 +515,9 @@ impl Cell {
         Ok(Done::Seated)
     }
 
-    /// Whether `booking` is on the addresses of its birth: each seat that came
-    /// later is at the address of an older one.
+    /// Whether the addresses of `booking` are the ones of a birth: three for
+    /// the first members, five at most with the spares, three for the
+    /// controllers. A seat that comes later adds no address.
     fn on_its_addresses(&self, booking: &Booking) -> bool {
         let count = |seats: &mut dyn Iterator<Item = MachineId>| {
             let sockets: BTreeSet<SocketAddr> = seats
@@ -525,7 +526,9 @@ impl Cell {
             sockets.len()
         };
         let most = MEMBERS + SPARES;
-        count(&mut booking.nodes.all().map(|(_, on)| on)) <= most
+        count(&mut booking.nodes.members.values().copied()) == MEMBERS
+            && count(&mut booking.matchmakers.members.values().copied()) == MEMBERS
+            && count(&mut booking.nodes.all().map(|(_, on)| on)) <= most
             && count(&mut booking.matchmakers.all().map(|(_, on)| on)) <= most
             && count(&mut booking.controllers.values().copied()) == CONTROLLERS
     }
@@ -541,6 +544,10 @@ impl Cell {
         }
         if sockets.len() < in_service.count() {
             return Err(Fault::SharedMachine);
+        }
+        let mut machines = self.machines.iter();
+        if let Some((lost, _)) = machines.find(|(_, one)| !sockets.contains(&one.socket)) {
+            return Err(Fault::NotInService(*lost));
         }
         let writers = (self.control.writers, self.election.writers);
         if writers != (WriterMode::Single, WriterMode::Multi) {
