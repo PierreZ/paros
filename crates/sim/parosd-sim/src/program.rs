@@ -324,8 +324,8 @@ impl Runtime {
             let read = self.read_often(&many, &many_ledger, end);
             future::try_join3(write(), write(), read).await
         };
-        let control = receiving(control, control_receiver);
-        let election = receiving(election, election_receiver);
+        let control = Box::pin(receiving(control, control_receiver));
+        let election = Box::pin(receiving(election, election_receiver));
         future::try_join(control, election).await.map(|_| ())
     }
 

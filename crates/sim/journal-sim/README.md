@@ -263,6 +263,8 @@ every node, and only majorities).
 | mark | `paros-journal: a node declares the shard of its registration` | each registered configuration keeps a majority, whoever leads next |
 | mark | `paros-journal: a floor at every matchmaker ends a registration` | a stale campaign's registration ends once every matchmaker holds a floor above its bound |
 | mark | `paros-journal: the node pool keeps a booked move's spare` | a move takes its spare from the node pool from its booking on, before its call leaves |
+| mark | `paros-journal: a deposed fence node ends a booked move` | a booking of a caller that never calls again ends once no node can start its move |
+| mark | `paros-journal: a node waits longer after a lost campaign` | nodes that hear no leader do not restart each other's election for ever |
 | mark | `paros-journal: a moving leader declares its target` | a leader's move keeps its target a majority if the move times out |
 | mark | `paros-journal: a node answers a move once it is registered` | the operator hears that a move started only after a matchmaker quorum registered it |
 | mark | `paros-journal: a deposed leader's view is dropped` | a deposed leader never replaces the view of the leader that deposed it |
@@ -341,6 +343,9 @@ every node, and only majorities).
 | mark | `journal-sim: every node holds a faulty slot at once` | helical damage: each node of the configuration in force holds a faulty slot at the same time, each slot keeps a majority of clean copies, and the journal heals after the faults stop (#1765) |
 | mark | `phase1: a fresh leader heals a faulty chosen slot from its promise quorum` | a faulty entry is repaired in place by a new leader (rule 8) |
 | mark | `learn: a learn heals a faulty learned record` | a faulty learned record is written again by a later learn (catch-up, a Chosen or a Phase 1 heal) |
+| mark | `journal-sim: a sealed state outgrows the metainfo` | the client table of a journal has no bound: a truncation seals a table larger than a metainfo block, and the node store keeps it |
+| mark | `journal-sim: a node boots with a damaged sealed state` | rot of the sealed state loses the base of a replica and no vote: the node boots with no floor |
+| mark | `journal-sim: a peer heals a damaged sealed state` | a node that lost its sealed state takes it again from the trim point of a peer |
 | mark | `journal-sim: the journal healed after a damage` | the journal settles after rot lost the state of a node |
 | count | `damaged` | a node that lost its state to rot never runs again under its id |
 

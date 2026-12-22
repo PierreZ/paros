@@ -131,8 +131,8 @@ impl ColocatedNode {
         let promised = self.acceptor.promised();
         let old_floor = self.learned.floor();
         let old_chosen_index = self.replica.chosen_index();
-        self.learned.drop_below(point);
         let sealed = self.replica.trim_to(&self.learned, point, state);
+        self.learned.drop_below(point);
         self.pending_writes.push(WriteOp::TrimmedTo {
             point,
             state: sealed,

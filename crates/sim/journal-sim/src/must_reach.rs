@@ -469,6 +469,14 @@ pub const MUST_REACH: &[Must] = &[
         "a move takes its spare from the node pool from its booking on, before its call leaves",
     ),
     mark(
+        "paros-journal: a deposed fence node ends a booked move",
+        "a booking of a caller that never calls again ends once no node can start its move",
+    ),
+    mark(
+        "paros-journal: a node waits longer after a lost campaign",
+        "nodes that hear no leader do not restart each other's election for ever",
+    ),
+    mark(
         "paros-journal: a moving leader declares its target",
         "a leader's move keeps its target a majority if the move times out",
     ),
@@ -734,6 +742,18 @@ pub const MUST_REACH: &[Must] = &[
     mark(
         "learn: a learn heals a faulty learned record",
         "a faulty learned record is written again by a later learn (catch-up, a Chosen or a Phase 1 heal)",
+    ),
+    mark(
+        "journal-sim: a sealed state outgrows the metainfo",
+        "the client table of a journal has no bound: a truncation seals a table larger than a metainfo block, and the node store keeps it",
+    ),
+    mark(
+        "journal-sim: a node boots with a damaged sealed state",
+        "rot of the sealed state loses the base of a replica and no vote: the node boots with no floor",
+    ),
+    mark(
+        "journal-sim: a peer heals a damaged sealed state",
+        "a node that lost its sealed state takes it again from the trim point of a peer",
     ),
     mark(
         "journal-sim: the journal healed after a damage",

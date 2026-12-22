@@ -42,6 +42,13 @@
 //! while the faults run, and the clients keep writing across it: the chain
 //! must stay unbroken across every change.
 //!
+//! **The crowd.** The journal remembers the last request of every client
+//! that ever sent one, and seals that table with each truncation. On a seed
+//! whose swarm turns the crowd on, 100 to 250 clients each make one call at
+//! the same time, so the table of the journal is larger than a metainfo
+//! block (4,004 bytes) when a later truncation, a trim point or a restart
+//! carries it.
+//!
 //! **Wipes.** From [`Level::Wipe`] on, a seed whose swarm turns wipes on
 //! ([`wipes_on`]) lets moonpool wipe the disk of a process that runs Paxos
 //! nodes, and the journal controller replaces a wiped node with a spare.
@@ -126,7 +133,7 @@ pub const RUN_FOR: Duration = Duration::from_secs(30);
 const CALL_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// How long the quiet tail may take to read the whole journal back.
-const QUIET_FOR: Duration = Duration::from_secs(120);
+pub const QUIET_FOR: Duration = Duration::from_secs(120);
 
 /// The pause of the quiet tail before it tries again: a call that ended
 /// unknown, or a change that cannot start yet. It is the default resend
@@ -211,6 +218,20 @@ impl Tally {
             .lock()
             .expect("the tally lock: a prior task panicked")
             .clone()
+    }
+
+    /// Adds `n` to the count of `kind`: for a workload of another crate
+    /// ([`Campaign::workload`](crate::campaign::Campaign::workload)).
+    ///
+    /// # Panics
+    ///
+    /// A task panicked while it held the tally.
+    pub fn count(&self, kind: &'static str, n: u64) {
+        let mut counts = self
+            .0
+            .lock()
+            .expect("the tally lock: a prior task panicked");
+        *counts.entry(kind).or_default() += n;
     }
 
     /// Counts what the system declared with `shard!` in one seed: the
@@ -1057,6 +1078,12 @@ const CONTROLLER_RESTART: u8 = 5;
 /// The swarm id of the wipes of a disk.
 const WIPE: u8 = 7;
 
+/// The swarm id of the crowd ([`crowd`]).
+const CROWD: u8 = 8;
+
+/// The first id of the clients of the crowd, above every other client.
+const FIRST_OF_CROWD: u32 = 1_000;
+
 /// Does this seed wipe disks at `level`? From [`Level::Wipe`] on, the swarm
 /// of each seed decides. A system reads it to run its controller, and to
 /// tell moonpool which wipes it survives.
@@ -1824,6 +1851,49 @@ impl Operator<'_> {
     }
 }
 
+/// The crowd ([module docs](self)): at a random moment of the faulty phase,
+/// 100 to 250 clients each truncate the journal at its first position, all
+/// at once. Such a call lets no record go, and the client table gets a row
+/// for each one that runs (about 40 bytes), on a journal with one writer or
+/// many.
+async fn crowd(
+    ctx: &SimContext,
+    registry: &Registry,
+    journal: &dyn JournalClient,
+    calls: &AtomicU64,
+    writers: Writers,
+) {
+    let wait = Duration::from_millis(ctx.random().random_range(1_000..15_000u64));
+    if ctx.time().sleep(wait).await.is_err() {
+        return;
+    }
+    let member = |n: u32| {
+        let id = ClientId(FIRST_OF_CROWD + n);
+        Client::new(id, ctx, registry, journal, calls, writers)
+    };
+    let mut first = member(0);
+    let look = Operation::Read {
+        from: Seq(0),
+        max: 1,
+    };
+    first.send(first.new_call(), &look, false).await;
+    let view = first.view;
+    let size = ctx.random().random_range(100..251u32);
+    futures::future::join_all((1..=size).map(|n| {
+        let mut client = member(n);
+        client.view = view;
+        async move {
+            let op = Operation::Truncate {
+                leader: view.leader.unwrap_or(LeaderUuid(0)),
+                up_to: view.first_seq,
+                seen: view.next_seq,
+            };
+            client.send(client.new_call(), &op, false).await;
+        }
+    }))
+    .await;
+}
+
 #[async_trait]
 impl Workload for JournalWorkload {
     fn name(&self) -> &'static str {
@@ -1832,22 +1902,8 @@ impl Workload for JournalWorkload {
 
     async fn run(&mut self, ctx: &SimContext) -> SimulationResult<()> {
         let registry = Registry::of(ctx.state());
-        let limits = WriteLimits::of(ctx);
-        registry.record(now_ms(ctx), Event::Limits(limits));
-        if let Some(pool) = self.system.pool(ctx) {
-            registry.record(now_ms(ctx), Event::Pool(pool));
-        }
-        if let Some(tasks) = self.system.write_path(ctx) {
-            registry.record(now_ms(ctx), Event::WritePath(tasks));
-        }
-        if let Some(pool) = self.system.matchmaker_pool(ctx) {
-            registry.record(now_ms(ctx), Event::MatchmakerPool(pool));
-        }
-        if let Some(members) = self.system.first_members(ctx) {
-            registry.record(now_ms(ctx), Event::FirstMembers(members));
-        }
+        record_drawn(ctx, self.system.as_ref());
         let writers = self.system.writers(ctx);
-        registry.record(now_ms(ctx), Event::Writers(writers));
         let connection = self.system.connect(ctx).await?;
         let calls = AtomicU64::new(0);
         let edges = Edges::draw(ctx.random(), &Kind::enabled());
@@ -1877,7 +1933,12 @@ impl Workload for JournalWorkload {
                 operator.run(end).await;
             }
         };
-        let clients = futures::future::join(futures::future::join_all(clients), operator);
+        let crowd = async {
+            if swarm_op_enabled(CROWD) {
+                crowd(ctx, &registry, connection.client.as_ref(), &calls, writers).await;
+            }
+        };
+        let clients = futures::future::join3(futures::future::join_all(clients), operator, crowd);
         moonpool_sim::select! {
             () = connection.driver => Err(SimulationError::IoError(
                 "the network runtime of the client stopped".into(),
@@ -1891,9 +1952,7 @@ impl Workload for JournalWorkload {
 
     async fn check(&mut self, ctx: &SimContext) -> SimulationResult<()> {
         let registry = Registry::of(ctx.state());
-        let window_ms = u64::try_from(self.system.window().as_millis()).unwrap_or(u64::MAX);
-        registry.record(now_ms(ctx), Event::Pace { window_ms });
-        registry.record(now_ms(ctx), Event::Quiet);
+        record_quiet(ctx, self.system.as_ref());
         let connection = self.system.connect(ctx).await?;
         let calls = AtomicU64::new(ctx.state().get::<u64>(CALLS).unwrap_or(1 << 32));
         let end = now_ms(ctx) + u64::try_from(QUIET_FOR.as_millis()).unwrap_or(u64::MAX);
@@ -2006,6 +2065,50 @@ impl Workload for JournalWorkload {
     }
 }
 
+/// Records what the seed drew for `system`: the first events of a run,
+/// which the judges read.
+pub fn record_drawn(ctx: &SimContext, system: &dyn System) {
+    let registry = Registry::of(ctx.state());
+    let record = |event| registry.record(now_ms(ctx), event);
+    record(Event::Limits(WriteLimits::of(ctx)));
+    if let Some(pool) = system.pool(ctx) {
+        record(Event::Pool(pool));
+    }
+    if let Some(tasks) = system.write_path(ctx) {
+        record(Event::WritePath(tasks));
+    }
+    if let Some(pool) = system.matchmaker_pool(ctx) {
+        record(Event::MatchmakerPool(pool));
+    }
+    if let Some(members) = system.first_members(ctx) {
+        record(Event::FirstMembers(members));
+    }
+    record(Event::Writers(system.writers(ctx)));
+}
+
+/// Records that the faults stopped: the quiet tail starts.
+pub fn record_quiet(ctx: &SimContext, system: &dyn System) {
+    let registry = Registry::of(ctx.state());
+    let window_ms = u64::try_from(system.window().as_millis()).unwrap_or(u64::MAX);
+    registry.record(now_ms(ctx), Event::Pace { window_ms });
+    registry.record(now_ms(ctx), Event::Quiet);
+}
+
+/// The one write that [`settle`] asks for while a spare is not whole.
+#[async_trait]
+pub trait OneWrite: Send {
+    /// Tries to write to the journal until `end`, in milliseconds of
+    /// simulated time. A write that gets no answer fails nothing.
+    async fn try_write(&mut self, end: u64);
+}
+
+#[async_trait]
+impl OneWrite for Client<'_> {
+    async fn try_write(&mut self, end: u64) {
+        let _ = self.write_once(end).await;
+    }
+}
+
 /// The coverage marks of a journal that settled: what it healed from.
 fn settled_marks(ctx: &SimContext, system: &dyn System, events: &[Stamped], judge: &Settle) {
     // The place in the stream of the last wipe of a node or a
@@ -2115,12 +2218,17 @@ fn down_processes(ctx: &SimContext) -> Vec<String> {
 /// and crashes itself onto a replacement disk. A node that a wipe
 /// left blank answers that it is lost only once its process runs, and the
 /// journal controllers count it as gone only once they hear that.
-async fn settle(
+///
+/// # Errors
+///
+/// The journal did not settle before `end`: the error names what is still
+/// open.
+pub async fn settle(
     ctx: &SimContext,
     registry: &Registry,
     system: &dyn System,
     journal: &dyn JournalClient,
-    reader: &mut Client<'_>,
+    writer: &mut dyn OneWrite,
     tail: &mut Tail,
     end: u64,
 ) -> SimulationResult<()> {
@@ -2224,7 +2332,7 @@ async fn settle(
         // write after the settle must be acknowledged.
         if !judge.spares_not_whole().is_empty() {
             let call = u64::try_from(CALL_TIMEOUT.as_millis()).unwrap_or(u64::MAX);
-            let _ = reader.write_once(end.min(now_ms(ctx) + call)).await;
+            writer.try_write(end.min(now_ms(ctx) + call)).await;
         }
         let _ = ctx.time().sleep(PAUSE).await;
     }
@@ -2289,7 +2397,7 @@ async fn book_again(
 
 /// What the quiet tail booked ([`settle`]).
 #[derive(Default)]
-struct Tail {
+pub struct Tail {
     /// The nodes that served as members of a settled configuration since
     /// the faults stopped: each one is a usable spare once it leaves.
     proven: BTreeSet<TaskId>,

@@ -58,6 +58,7 @@ is being built on the journal:
 | [`crates/sim/consensus-sim`](crates/sim/consensus-sim) | the random walks, the Specular trace harness and the coverage gate of the core |
 | [`crates/sim/journal-sim`](crates/sim/journal-sim) | the journal under deterministic simulation, with its judges |
 | [`crates/sim/parosd-sim`](crates/sim/parosd-sim) | a cell of five machines under deterministic simulation: `cell init`, restarts, lost disks |
+| [`crates/sim/replicated-state-machine-sim`](crates/sim/replicated-state-machine-sim) | a replicated state machine on that journal, under the same faults, with its judges |
 | [`crates/support/paros-wasm`](crates/support/paros-wasm) | the engine of the step-through diagrams of the site's Paxos pages |
 | [`crates/support/paros-authz-biscuit`](crates/support/paros-authz-biscuit) | Biscuit tokens: root keys, offline mint and derive, the verifier of a request |
 | [`website`](website) | the site |

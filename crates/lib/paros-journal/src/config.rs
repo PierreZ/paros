@@ -137,12 +137,24 @@ pub struct Tunables {
     /// its re-sends. Floor: above zero (a zero tick spins the loop).
     pub tick: Duration,
     /// The election timeout of a node, in ticks: a node draws a new one in
-    /// this range each time the core asks for one. Floor: the lower end is
+    /// this range each time the core asks for one, and doubles the range
+    /// for each campaign that brought no leader, until a leader lasts
+    /// ([`Tunables::election_doublings`]). Floor: the lower end is
     /// above zero and not above the upper end.
     pub election_ticks: (u64, u64),
+    /// How many times a node doubles [`Tunables::election_ticks`] at most.
+    /// A campaign over a long log needs the other nodes to stay quiet until
+    /// it ends, and a node that waits longer also finds a quorum later once
+    /// an outage ends (L34 of `docs/design/known-limits.md`). Floor: none.
+    /// With zero, nodes that a campaign does not ask can restart it for
+    /// ever.
+    pub election_doublings: u32,
     /// How long a handle waits for the answer to one call before it
     /// answers [`CallError::Unknown`](crate::handle::CallError::Unknown).
-    /// Floor: above zero.
+    /// Floor: above [`Tunables::resend`], so that a call has room for a
+    /// re-send. Keep it well above the time that the network
+    /// and the disks need for one commit: below that time, every call ends
+    /// unknown.
     pub call_timeout: Duration,
     /// How long a node keeps a call that waits for its slot, its read or
     /// the registration of its move, in ticks. A call that waits longer is dropped: its handle answers
@@ -189,7 +201,7 @@ pub struct Tunables {
     /// the same request again: to another batcher, or, with no batcher, to
     /// every node of the journal. The client
     /// table runs a request once, however many copies reach the leader.
-    /// Floor: above zero.
+    /// Floor: above zero, and below [`Tunables::call_timeout`].
     pub resend: Duration,
     /// The time limit of one I/O of the storage of a node or a matchmaker
     /// (one read, one write, one sync), which the storage applies
@@ -205,7 +217,7 @@ pub struct Tunables {
 
 impl Tunables {
     /// The default tunables: a beat every 50 ms, an election timeout of
-    /// 10 to 20 beats, a call timeout of 3 s, a handover that may stall
+    /// 10 to 20 beats, at most 32 times longer after lost campaigns, a call timeout of 3 s, a handover that may stall
     /// for 100 beats (5 s), at most 64 beats (3.2 s) between two re-sends
     /// of the open rounds, a controller that beats every 250 ms, a write
     /// of at most 1,024 records and 10 MB (10,000,000 bytes, the size limit
@@ -215,6 +227,7 @@ impl Tunables {
     pub const DEFAULT: Self = Self {
         tick: Duration::from_millis(50),
         election_ticks: (10, 20),
+        election_doublings: 5,
         call_timeout: Duration::from_secs(3),
         pending_ticks: 200,
         handover_stall_ticks: 100,
@@ -289,7 +302,6 @@ impl Tunables {
             self.election_ticks.0 <= self.election_ticks.1,
             "the election range is not empty"
         );
-        assert!(!self.call_timeout.is_zero(), "a call timeout is above zero");
         assert!(self.pending_ticks > 0, "a node keeps a call for a tick");
         assert!(
             self.handover_stall_ticks > 0,
@@ -307,6 +319,10 @@ impl Tunables {
         );
         assert!(self.batch_requests > 0, "a batch carries a request");
         assert!(!self.resend.is_zero(), "a re-send waits above zero");
+        assert!(
+            self.resend < self.call_timeout,
+            "a call has room for a re-send"
+        );
     }
 }
 
@@ -751,6 +767,16 @@ mod tests {
     fn a_handover_stall_is_above_zero() {
         Tunables {
             handover_stall_ticks: 0,
+            ..Tunables::DEFAULT
+        }
+        .assert_valid();
+    }
+
+    #[test]
+    #[should_panic(expected = "a call has room for a re-send")]
+    fn a_call_shorter_than_a_resend_is_refused() {
+        Tunables {
+            call_timeout: Tunables::DEFAULT.resend,
             ..Tunables::DEFAULT
         }
         .assert_valid();
