@@ -9,9 +9,11 @@ use moonpool_core::{LocalTimeProvider, RandomProvider};
 use moonpool_rpc::{
     AccessClass, BootstrapAddress, RpcHandle, RpcMethod, RpcProviders, ServiceClient, WellKnownRef,
 };
+use paros_control::cell::MachineId;
 use paros_protocol::{
-    CatalogClient, CellControllerClient, CreateReply, FormationClient, HealthReply, ListReply,
-    OpenReply, PlanReply, RegisterReply, Status, WHERE_IS, WhereIs, WhereReply, WhereRequest,
+    CatalogClient, CellControllerClient, CreateReply, FormationClient, HealthReply,
+    IdentifyRequest, ListReply, OpenReply, PlanReply, RegisterReply, Status, WHERE_IS, WhereIs,
+    WhereReply, WhereRequest,
 };
 
 /// How long a call is tried.
@@ -160,6 +162,13 @@ impl<P: RpcProviders> Calls<P> {
             }
         }
         None
+    }
+
+    /// The id of the machine at `socket`, or `None` when it did not answer in
+    /// time. A machine that lost its disk has a new id.
+    pub async fn machine(&self, socket: SocketAddr) -> Option<MachineId> {
+        let asked = self.formation(socket, |at| at.identify(), &IdentifyRequest {});
+        Some(MachineId(asked.await?.machine))
     }
 
     /// Sends `request` to a call of the catalog of a machine.

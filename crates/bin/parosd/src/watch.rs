@@ -2,9 +2,24 @@
 
 use paros_consensus::WriteOp;
 use paros_consensus::matchmaker::{MatchmakerWriteOp, RegistryStorage};
-use paros_control::cell::Task;
+use paros_control::cell::{MachineId, Task};
 use paros_journal::ports::{Network, Storage};
 use paros_journal_moonpool::storage::NodeImage;
+
+/// What a machine found on its disk when it started.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Found {
+    /// Its manifest: it is the machine that it was before.
+    Manifest,
+    /// No manifest, or a damaged one: it is a new machine, and it deletes
+    /// what the machine before it left.
+    New {
+        /// The disk held a manifest, and it is damaged.
+        damaged: bool,
+        /// The stores that the machine deletes next.
+        stores: usize,
+    },
+}
 
 /// Stands between each task of a machine and its ports, to count, to log or
 /// to judge what passes. It changes nothing.
@@ -12,6 +27,10 @@ use paros_journal_moonpool::storage::NodeImage;
 /// Each port has a type of its own, so the caller of a machine sees whether
 /// its futures can move between threads.
 pub trait Watch {
+    /// The machine starts as `machine`, from what it `found` on its disk.
+    /// It calls this before it deletes a store and before it runs a task.
+    fn opened(&self, machine: MachineId, found: Found);
+
     /// The store of a node.
     type Node<S>: Storage<Image = Option<NodeImage>, Write = WriteOp>
     where
@@ -61,6 +80,8 @@ impl Watch for Unwatched {
         S::Image: RegistryStorage;
 
     type Network<N: Network> = N;
+
+    fn opened(&self, _: MachineId, _: Found) {}
 
     fn node<S>(&self, _: Task, store: S) -> S
     where

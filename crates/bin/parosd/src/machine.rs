@@ -4,6 +4,8 @@
 //! open the manifest  -->  run the tasks that it names
 //!                    -->  answer the calls of the cell
 //!                    -->  no plan? ask the other machines for it
+//!                    -->  read the control journal again and again, and run
+//!                         the tasks that it books here
 //! ```
 //!
 //! A machine starts what its own disk names, before it reads anything from
@@ -18,7 +20,12 @@
 //! **A machine that lost its disk** has a new id. It asks the other machines
 //! for the plan, finds an older id at its own address, and answers that the
 //! nodes of that id are lost. The controllers of the journals replace them
-//! at once.
+//! at once. The same holds for the journals that it finds booked on that id
+//! in the control journal.
+//!
+//! **Nothing stops a task.** A read of the control journal that fails changes
+//! nothing: the machine keeps the state that it has, and reads again
+//! ([`crate::follow`]).
 
 use std::collections::BTreeSet;
 use std::convert::Infallible;
@@ -30,22 +37,24 @@ use std::time::Duration;
 
 use futures::FutureExt;
 use futures::channel::mpsc::{UnboundedSender, unbounded};
+use futures::future::Fuse;
 use futures::stream::{FuturesUnordered, StreamExt};
 use moonpool_core::{LocalStorageProvider, LocalTimeProvider, RandomProvider};
 use moonpool_rpc::{
     AccessClass, IncomingRequest, RpcConfig, RpcDriver, RpcError, RpcHandle, RpcProviders,
 };
 use paros_client::{CallError, Calls, Patience, forming, rpc_config};
-use paros_control::cell::{Description, Plan, Start, Task, WriteLimits, lost, work};
+use paros_control::cell::{Cell, Description, Plan, Start, Task, WriteLimits, lost, work};
 use paros_journal::task::{Policy, TaskError};
 use paros_journal_moonpool::storage::{self, JournalConfig};
 use paros_journal_moonpool::{Bounded, JournalRpc};
 use paros_protocol::{
-    CatalogRequest, CatalogServer, FormReply, FormRequest, FormationRequest, FormationServer,
-    IdentifyReply, Status, WHERE_IS, WhereIs,
+    CatalogServer, FormReply, FormRequest, FormationRequest, FormationServer, IdentifyReply,
+    Status, WHERE_IS, WhereIs,
 };
 
 use crate::disk::Disk;
+use crate::follow::follow;
 use crate::tasks::{Job, Runner};
 use crate::watch::Watch;
 use crate::{answer, join};
@@ -73,6 +82,14 @@ pub struct Settings {
     pub policy: Policy,
     /// The time between two checks of the manifest. Floor: above zero.
     pub scrub: Duration,
+    /// The time between two reads of the control journal. Floor: above zero.
+    pub follow: Duration,
+    /// How long a request waits for one read of the control journal before
+    /// the machine answers "not ready". Floor: above the round trip to a
+    /// majority of that journal, else a machine never says that a journal is
+    /// not there. A request waits for two reads at most, so two times this
+    /// stays below the longest wait of a client ([`Patience::call`]).
+    pub slow_read: Duration,
 }
 
 impl Settings {
@@ -94,6 +111,8 @@ impl Settings {
                 install_ticks: 20,
             },
             scrub: Duration::from_secs(10),
+            follow: Duration::from_millis(500),
+            slow_read: Patience::DEFAULT.call / 3,
         }
     }
 }
@@ -167,13 +186,15 @@ async fn life<P: RpcProviders, W: Watch>(
     let limit = settings.limits.tunables().storage_timeout;
     let time = providers.time().clone();
     let storage = Bounded::new(providers.storage().clone(), time.clone(), limit);
-    let disk = Disk::open(storage.clone(), settings, providers.random()).await?;
+    let opened = |machine, found| watch.opened(machine, found);
+    let disk = Disk::open(storage.clone(), settings, providers.random(), opened).await?;
     let config = rpc_config(settings.limits, settings.rpc.clone());
     let at = settings.socket.to_string();
     let (driver, rpc) = RpcDriver::listen(providers.clone(), &at, config.clone()).await?;
+    let journals = JournalRpc::register(&rpc, &config)?;
     let runner = Runner {
         providers: providers.clone(),
-        journals: JournalRpc::register(&rpc, &config)?,
+        journals: journals.clone(),
         storage,
         dir: settings.dir.clone(),
         store: settings.store.clone(),
@@ -189,17 +210,14 @@ async fn life<P: RpcProviders, W: Watch>(
     );
     let machine = Machine {
         disk,
-        limits: settings.limits,
+        settings,
+        cell: None,
         jobs,
         running: BTreeSet::new(),
         ticket: None,
     };
     let (driver, tasks) = (pin!(driver.run().fuse()), pin!(runner.run(started).fuse()));
-    let served = pin!(
-        machine
-            .serve(&rpc, &calls, &providers, settings.scrub)
-            .fuse()
-    );
+    let served = pin!(machine.serve(&rpc, &calls, &providers, &journals).fuse());
     let (mut driver, mut tasks, mut served) = (driver, tasks, served);
     futures::select_biased! {
         error = driver => Err(MachineError::Failed(error)),
@@ -209,9 +227,11 @@ async fn life<P: RpcProviders, W: Watch>(
 }
 
 /// The part of a machine that owns its manifest.
-struct Machine<S: LocalStorageProvider> {
+struct Machine<'a, S: LocalStorageProvider> {
     disk: Disk<S>,
-    limits: WriteLimits,
+    settings: &'a Settings,
+    /// The state of the cell at the last whole read of the control journal.
+    cell: Option<Cell>,
     jobs: UnboundedSender<Job>,
     /// The tasks that run, and the lost nodes that this machine answers for.
     running: BTreeSet<Task>,
@@ -219,13 +239,13 @@ struct Machine<S: LocalStorageProvider> {
     ticket: Option<u64>,
 }
 
-impl<S: LocalStorageProvider> Machine<S> {
+impl<S: LocalStorageProvider> Machine<'_, S> {
     async fn serve<P: RpcProviders>(
         mut self,
         rpc: &RpcHandle<P>,
         calls: &Calls<P>,
         providers: &P,
-        scrub: Duration,
+        journals: &JournalRpc<P>,
     ) -> Result<Infallible, MachineError> {
         self.start().await?;
         let public = AccessClass::Public;
@@ -235,8 +255,27 @@ impl<S: LocalStorageProvider> Machine<S> {
         let (_, mut asked) = rpc.register_well_known::<WhereIs>(WHERE_IS, public)?;
         let gone = || MachineError::Failed(io::Error::other("the network stopped"));
         let mut learning = FuturesUnordered::new();
+        let scrub = self.settings.scrub;
         let mut checked = pin!(providers.time().sleep(scrub).fuse());
+        let (tell, mut read) = unbounded();
+        // The requests that wait for a new read. The reader takes them.
+        let (ask, requests) = unbounded();
+        let mut to_reader = Some(requests);
+        let mut following = Fuse::terminated();
         loop {
+            if let Some(plan) = self.disk.manifest().plan()
+                && let Some(requests) = to_reader.take()
+            {
+                let follow = follow(
+                    providers,
+                    journals,
+                    Cell::formed(plan),
+                    self.settings,
+                    tell.clone(),
+                    requests,
+                );
+                following = Box::pin(follow).fuse();
+            }
             if self.disk.manifest().plan().is_none() && learning.is_empty() {
                 learning.push(learn(calls, self.ticket));
             }
@@ -264,25 +303,26 @@ impl<S: LocalStorageProvider> Machine<S> {
                         let _ = reply.send(&FormReply { status });
                     }
                 },
-                request = catalog.next().fuse() => match request.ok_or_else(gone)? {
-                    CatalogRequest::Plan(IncomingRequest { reply, .. }) => {
-                        let _ = reply.send(&answer::plan(self.disk.manifest().plan()));
+                request = catalog.next().fuse() => {
+                    let request = request.ok_or_else(gone)?;
+                    match self.cell.as_ref() {
+                        // The reader runs as long as the machine.
+                        Some(cell) if !answer::is_enough(cell, &request) => {
+                            let _ = ask.unbounded_send(request);
+                        }
+                        cell => answer::catalog(cell, self.disk.manifest().plan(), request),
                     }
-                    CatalogRequest::Open(IncomingRequest { request, reply }) => {
-                        let _ = reply.send(&answer::open(None, &request));
-                    }
-                    CatalogRequest::List(IncomingRequest { request, reply }) => {
-                        let _ = reply.send(&answer::list(None, &request));
-                    }
-                    CatalogRequest::ListTenants(IncomingRequest { request, reply }) => {
-                        let _ = reply.send(&answer::list_tenants(None, &request));
-                    }
-                },
+                }
                 (ticket, plan) = learning.select_next_some() => {
                     if let Ok(plan) = plan {
                         self.join(ticket, plan).await?;
                     }
                 }
+                cell = read.select_next_some() => {
+                    self.cell = Some(cell);
+                    self.start().await?;
+                }
+                error = following => return Err(error),
                 _ = checked => {
                     self.disk.scrub().await?;
                     checked.set(providers.time().sleep(scrub).fuse());
@@ -295,7 +335,7 @@ impl<S: LocalStorageProvider> Machine<S> {
     /// before the answer leaves.
     async fn form(&mut self, request: &FormRequest) -> Result<Status, MachineError> {
         let plan = Plan::from_bytes(&request.plan);
-        let Some(plan) = plan.filter(|plan| plan.limits() == self.limits) else {
+        let Some(plan) = plan.filter(|plan| plan.limits() == self.settings.limits) else {
             return Ok(Status::BadRequest);
         };
         let manifest = self.disk.manifest();
@@ -332,7 +372,7 @@ impl<S: LocalStorageProvider> Machine<S> {
 
     /// The network of the machine carries the writes of a cell with `plan`.
     fn fits(&self, plan: &Plan) -> Result<(), MachineError> {
-        if plan.limits() == self.limits {
+        if plan.limits() == self.settings.limits {
             return Ok(());
         }
         let what = "the machine runs with other write limits than its cell";
@@ -352,7 +392,7 @@ impl<S: LocalStorageProvider> Machine<S> {
             self.fits(plan)?;
             forming::took(plan, manifest.socket());
         }
-        for (task, work) in work(self.disk.manifest(), None) {
+        for (task, work) in work(self.disk.manifest(), self.cell.as_ref()) {
             if self.running.contains(&task) {
                 continue;
             }
@@ -361,7 +401,11 @@ impl<S: LocalStorageProvider> Machine<S> {
             }
             self.run(task, work.journal, false);
         }
-        for (task, journal) in lost(self.disk.manifest(), None) {
+        let manifest = self.disk.manifest();
+        for journal in manifest.whole_journals() {
+            forming::formatted(journal, manifest.socket());
+        }
+        for (task, journal) in lost(self.disk.manifest(), self.cell.as_ref()) {
             if !self.running.contains(&task) {
                 self.run(task, journal, true);
             }

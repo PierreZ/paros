@@ -8,16 +8,21 @@ paros-client, because a machine finds the controller as a client does.
 - `src/disk.rs` → the manifest (`EntryList` of paros-journal-moonpool) and the
   stores. The order never changes: format the store, write "formatted", run the
   task. A lost manifest makes a new machine, and its stores are deleted first.
+  `Watch::opened` hears of it before that.
+- `src/follow.rs` → the reader of the control journal. It gives a state only
+  after a whole read, and a failed read gives none. A request that waits for a
+  read gets one that began after it.
 - `src/tasks.rs` → one future for each task. `src/watch.rs` → `Watch`, the
   place where a simulation sees the ports of each task.
 - `src/answer.rs` → the answers, pure functions of `Option<&Cell>`. `None`, or a
   copy below the position of the request, is `NotReady`, never `NotFound`.
+  `is_enough` names the only answers that an old state may give.
   `where_is` takes the controller from its caller: the election knows it.
 - `src/join.rs` → `plan`, `register`, `JoinError`.
 - `examples/cell_sim.rs` → real calls, a real client and real commands, with
   played machines. The `checks` job runs it.
 - `tests/answers.rs` → one test for each rule of the answers.
 - `tests/machine.rs` → real machines with no fault: what a machine and
-  `cell init` refuse. parosd-sim runs the machine under faults.
+  `cell init` refuse, and what a machine says of its disk. parosd-sim runs the machine under faults.
 
 Rules: the root `AGENTS.md`.
