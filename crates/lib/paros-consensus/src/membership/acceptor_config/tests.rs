@@ -235,8 +235,8 @@ fn a_role_count_of_one_is_refused() {
     assert!(plain.try_with_counts(2, 2).is_ok());
 }
 
-/// `f` (Compartmentalized Paxos §3.1, §3.2): by default the smaller of one
-/// and what the quorum system tolerates; a grid needs `rows, cols >= f + 1`,
+/// `f` (Compartmentalized Paxos §3.1, §3.2): by default what the quorum
+/// system tolerates; a grid needs `rows, cols >= f + 1`,
 /// a majority `2f + 1` members, and each tier `f + 1` members or none. Two
 /// configurations that differ only in `f` are two configurations.
 #[test]
@@ -244,10 +244,10 @@ fn f_bounds_the_grid_the_majority_and_the_tiers() {
     let one = AcceptorConfig::new(nodes(1..=1), QuorumSystem::Majority);
     assert_eq!(one.failures(), 0, "one acceptor survives no failure");
     let five = AcceptorConfig::new(nodes(1..=5), QuorumSystem::Majority);
-    assert_eq!(five.failures(), 1, "the default is one");
-    let two = five.clone().with_failures(2);
-    assert_eq!(two.failures(), 2);
-    assert_ne!(two, five);
+    assert_eq!(five.failures(), 2, "the default is what the size tolerates");
+    let less = five.clone().with_failures(1);
+    assert_eq!(less.failures(), 1);
+    assert_ne!(less, five);
     assert_eq!(
         five.clone().try_with_failures(3),
         Err(ShapeError::FailuresNotTolerated),
@@ -255,21 +255,21 @@ fn f_bounds_the_grid_the_majority_and_the_tiers() {
     );
     // A 3 x 3 grid survives two failures, a 2 x 3 grid one.
     let wide = AcceptorConfig::new(nodes(1..=9), QuorumSystem::grid(3, 3));
-    assert!(wide.clone().try_with_failures(2).is_ok());
+    assert_eq!(wide.failures(), 2);
     assert_eq!(
         AcceptorConfig::new(nodes(1..=6), QuorumSystem::grid(2, 3)).try_with_failures(2),
         Err(ShapeError::FailuresNotTolerated)
     );
     // A tier of f members is refused, in either order of the calls.
     assert_eq!(
-        two.clone().try_with_counts(2, 0),
+        five.clone().try_with_counts(2, 0),
         Err(ShapeError::RoleCountBelowFailures)
     );
     assert_eq!(
-        five.clone().with_counts(2, 2).try_with_failures(2),
+        less.with_counts(2, 2).try_with_failures(2),
         Err(ShapeError::RoleCountBelowFailures)
     );
-    assert!(two.try_with_counts(3, 0).is_ok());
+    assert!(five.try_with_counts(3, 0).is_ok());
 }
 
 /// The panicking form names the rule.
@@ -460,8 +460,8 @@ fn the_fallible_constructors_match_the_panicking_ones() {
 fn the_floor_point_is_the_f_plus_one_th_highest_report() {
     let reports = [Slot(9), Slot(4), Slot(7)];
     let five = AcceptorConfig::new(nodes(1..=5), QuorumSystem::Majority);
-    assert_eq!(five.floor_point(reports), Slot(7), "f = 1 keeps two");
-    assert_eq!(five.clone().with_failures(2).floor_point(reports), Slot(4));
+    assert_eq!(five.floor_point(reports), Slot(4), "f = 2 keeps three");
+    assert_eq!(five.with_failures(1).floor_point(reports), Slot(7));
     let one = AcceptorConfig::new(nodes(1..=1), QuorumSystem::Majority);
     assert_eq!(one.floor_point(reports), Slot(9), "f = 0 keeps one");
 }
@@ -469,7 +469,7 @@ fn the_floor_point_is_the_f_plus_one_th_highest_report() {
 /// Fewer than `f + 1` reports give no point.
 #[test]
 fn fewer_than_f_plus_one_reports_give_no_floor_point() {
-    let five = AcceptorConfig::new(nodes(1..=5), QuorumSystem::Majority).with_failures(2);
+    let five = AcceptorConfig::new(nodes(1..=5), QuorumSystem::Majority);
     assert_eq!(five.floor_point([Slot(9), Slot(8)]), Slot(0));
     assert_eq!(five.floor_point([]), Slot(0));
 }

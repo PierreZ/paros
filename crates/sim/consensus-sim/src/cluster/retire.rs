@@ -196,7 +196,7 @@ impl Cluster {
         sometimes!(true, reach::RETIRED);
         cx.record(ClusterEvent::Retire { node: id });
         self.retired.insert(id);
-        let f = self.config.failures();
+        let f = self.flavor.failures_of(self.config.members().len());
         self.ledger.retired(&format!("node {}", id.0), f);
         self.crash_node(id, cx);
         cx.crashed(&super::Party::Node(id));
