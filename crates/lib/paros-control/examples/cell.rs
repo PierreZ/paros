@@ -45,6 +45,30 @@ fn start(manifest: &mut Manifest, cell: Option<&Cell>) -> usize {
     started
 }
 
+/// The controller sees which seats the journals miss, and gives them to the
+/// new machine `blank`, one record for each journal. The journals of the cell
+/// come first. The new machine reads the records and starts the tasks.
+async fn give_seats<J: Journal>(controller: &mut Member<J, Cell>, blank: &mut Manifest) {
+    loop {
+        let cell = controller.state().expect("the state is known");
+        let Some(missing) = cell.missing().first().copied() else {
+            break;
+        };
+        let seat = cell.seat(&missing);
+        let seated = controller.propose(&seat).await.expect("a write");
+        assert_eq!(seated.outcome, Ok(Done::Seated));
+        let started = start(blank, controller.state());
+        let journal = missing.journal.0;
+        println!("{} starts {started} tasks of {journal:x}", blank.machine());
+    }
+    let cell = controller.state().expect("the state is known");
+    for booking in cell.bookings() {
+        let nodes = booking.nodes.all();
+        let live = nodes.filter(|(_, on)| cell.machines()[on].in_service);
+        assert_eq!(live.count(), 5, "the journal is on five machines again");
+    }
+}
+
 async fn run<J: Journal + Copy>(journal: J) {
     // `cell init`: five machines, each with the id it drew, get one plan.
     let ids = [0xA1, 0xB2, 0xC3, 0xD4, 0xE5].map(MachineId);
@@ -129,8 +153,7 @@ async fn run<J: Journal + Copy>(journal: J) {
         assert_eq!(again.len(), manifest.tasks().len());
     }
 
-    // Machine 5 loses its disk: a new id, at the same address. The cell
-    // books nothing on it for the old journals: their spares heal them.
+    // Machine 5 loses its disk: a new id, at the same address.
     let mut blank = Manifest::new(MachineId(0xF6), socket(5));
     let cell = controller.state().expect("the state is known");
     let register = cell.join(blank.machine(), blank.socket());
@@ -140,6 +163,8 @@ async fn run<J: Journal + Copy>(journal: J) {
     blank.take(plan.clone()).expect("a machine without a cell");
     assert_eq!(start(&mut blank, controller.state()), 0);
     println!("{} replaces {} and starts empty", blank.machine(), ids[4]);
+
+    give_seats(&mut controller, &mut blank).await;
 
     // Machine 2 takes the control journal over. The old controller learns
     // it at its next write, and stops.

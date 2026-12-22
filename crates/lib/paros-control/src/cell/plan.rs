@@ -10,6 +10,7 @@ use paros_journal::config::Tunables;
 use super::bytes::{Reader, Writer};
 use super::id::{MachineId, TenantId};
 use super::placement::{self, Booking, MEMBERS, Wanted};
+use super::team::Now;
 
 /// The size of the largest write, the same for every journal of the cell.
 ///
@@ -168,6 +169,7 @@ impl Plan {
                 wanted,
                 machines.keys().map(|id| (*id, true)),
                 booked.iter(),
+                &Now::default(),
                 next,
             )
             .ok_or(PlanError::TooFewMachines)
@@ -214,7 +216,7 @@ impl Plan {
         let mut next = FIRST_ID;
         for booking in [&self.control, &self.election] {
             next = booking
-                .check(|machine| self.machines.contains_key(&machine))
+                .check_birth(|machine| self.machines.contains_key(&machine))
                 .and_then(|()| booking.ids_from(next))
                 .map_err(|_| PlanError::BadBooking)?;
         }

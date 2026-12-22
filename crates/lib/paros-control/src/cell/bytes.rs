@@ -67,11 +67,11 @@ impl Writer {
         self.0.extend_from_slice(&socket.port().to_le_bytes());
     }
 
-    /// A machine, or none.
-    pub(super) fn machine(&mut self, machine: Option<MachineId>) {
-        self.u8(u8::from(machine.is_some()));
-        if let Some(machine) = machine {
-            self.u64(machine.0);
+    /// An id, or none.
+    pub(super) fn optional(&mut self, id: Option<u64>) {
+        self.u8(u8::from(id.is_some()));
+        if let Some(id) = id {
+            self.u64(id);
         }
     }
 
@@ -181,6 +181,19 @@ impl<'a> Reader<'a> {
                 Some(SocketAddrV6::new(ip, port(self)?, flow, scope).into())
             }
             _ => None,
+        }
+    }
+
+    /// An id, or none.
+    #[expect(
+        clippy::option_option,
+        reason = "as in every reader, the outer option says whether the bytes hold a value"
+    )]
+    pub(super) fn optional<I>(&mut self, id: impl Fn(u64) -> I) -> Option<Option<I>> {
+        if self.flag()? {
+            Some(Some(id(self.u64()?)))
+        } else {
+            Some(None)
         }
     }
 

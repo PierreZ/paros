@@ -49,4 +49,4 @@ pub use machine::{Manifest, Start, Task, Work, work};
 pub use placement::{Booking, Seats};
 pub use plan::{CellIds, Plan, WriteLimits};
 pub use reign::{Answer, Reign, Step, Turn};
-pub use state::{Cell, Creation, JournalEntry, Machine, Tenant};
+pub use state::{Cell, Creation, JournalEntry, Machine, Missing, Tenant};
