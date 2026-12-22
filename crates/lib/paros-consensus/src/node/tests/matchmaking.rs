@@ -475,22 +475,59 @@ fn a_paging_campaign_keeps_a_spare_quiet() {
     assert!(!n.is_leader(), "the spare's promise counts for nothing");
 }
 
-/// The `Nack` of a node that Phase 1 does not ask leaves the campaign open:
-/// the win needs no answer of that node. The `Nack` of a member ends it.
+/// A `Nack` of `camp` at slot 1, where the keep-alive of
+/// [`paging_with_a_spare`] asks from.
+fn nack_at_one(from: u64, camp: Ballot, floor: u64) -> Message {
+    Message::Nack {
+        from: NodeId(from),
+        ballot: camp,
+        slot: Slot(1),
+        floor: Slot(floor),
+    }
+}
+
+/// The `Nack` of a spare leaves the campaign open: the win needs no answer
+/// of it. The `Nack` of a member ends the campaign.
 #[test]
 fn a_nack_of_a_spare_does_not_end_a_campaign() {
     let mut n = paging_with_a_spare();
     let camp = n.ballot();
-    let nack = |from: u64| Message::Nack {
-        from: NodeId(from),
-        ballot: camp,
-        slot: Slot(1),
-        floor: Slot(0),
-    };
-    n.step(nack(3));
+    n.step(nack_at_one(3, camp, 0));
     assert_eq!(n.role(), NodeRole::Candidate, "a spare's Nack is ignored");
-    n.step(nack(2));
+    n.step(nack_at_one(2, camp, 0));
     assert_eq!(n.role(), NodeRole::Follower, "a member's Nack ends it");
+}
+
+/// The answer of a spare to a keep-alive can come after the win, at a slot
+/// where the new leader has a round open. It does not end the leadership:
+/// the round asks only members. The `Nack` of a member ends it.
+#[test]
+fn a_late_nack_of_a_spare_does_not_depose_the_leader() {
+    let mut n = paging_with_a_spare();
+    let camp = n.ballot();
+    let page = BTreeMap::from([(Slot(1), (ballot(0, 2), ucmd(9, 1, 1)))]);
+    n.step(promise(1, camp).first_slot(Slot(1)).accepted(page));
+    assert!(n.is_leader(), "the last page wins");
+    let _ = drain(&mut n);
+    assert!(
+        n.proposer().rounds().is_open_at(Slot(1), camp),
+        "the leader recovers slot 1"
+    );
+    n.step(nack_at_one(3, camp, 0));
+    assert!(n.is_leader(), "a spare's Nack does not depose the leader");
+    n.step(nack_at_one(2, camp, 0));
+    assert!(!n.is_leader(), "a member's Nack deposes it");
+}
+
+/// The acceptor floor that a `Nack` carries is a fact about chosen slots, so
+/// a candidate learns it from a spare too, and its campaign stays open.
+#[test]
+fn a_nack_of_a_spare_still_teaches_its_floor() {
+    let mut n = paging_with_a_spare();
+    let camp = n.ballot();
+    n.step(nack_at_one(3, camp, 5));
+    assert_eq!(n.acceptor().first_slot(), Slot(5), "the floor is learned");
+    assert_eq!(n.role(), NodeRole::Candidate, "the campaign stays open");
 }
 
 /// A keep-alive asks a peer that answered and is a member of the campaign's
@@ -1788,6 +1825,48 @@ fn a_candidate_asks_the_owner_of_an_abandoned_ballot() {
     assert!(!n.is_leader(), "ballot 13 may hold a vote");
     n.step(testifying_promise(4, b, Some(ballot(11, 4))));
     assert!(n.is_leader(), "the owner's testimony drops {{0,1,2,3}}");
+}
+
+/// The campaign needs the testimony of the owner of an abandoned ballot, a
+/// node outside its configurations: the owner's `Nack` ends the campaign, and
+/// the floor that it carries is where the next one asks from. Once the owner
+/// testified, its `Nack` ends nothing.
+#[test]
+fn a_nack_of_an_owner_ends_a_campaign_that_waits_for_its_testimony() {
+    let new = cfg(&[0, 1, 2, 3, 5]);
+    let old = cfg(&[0, 1, 2, 3]);
+    let open = || {
+        let mut n = deployed_node(2, &[0, 1, 2, 3, 5], &[0, 1, 2, 3, 4, 5], 1);
+        let floor = ballot(12, 0);
+        let stale = ballot(13, 4);
+        n.step(prepare(4, stale));
+        let _ = drain(&mut n);
+        campaign(&mut n);
+        let b = n.ballot();
+        drain_match_requests(&mut n);
+        let history = [(floor, new.clone()), (stale, old.clone())];
+        let step = n.on_match_reply(registered(0, b, &history, floor));
+        assert!(matches!(step, MatchStep::Completed { .. }), "{step:?}");
+        let _ = drain(&mut n);
+        n
+    };
+    let nack = |ballot: Ballot| Message::Nack {
+        from: NodeId(4),
+        ballot,
+        slot: Slot(0),
+        floor: Slot(5),
+    };
+
+    let mut n = open();
+    n.step(nack(n.ballot()));
+    assert_eq!(n.role(), NodeRole::Follower, "the owner's Nack ends it");
+    assert_eq!(n.acceptor().first_slot(), Slot(5), "the floor is learned");
+
+    let mut n = open();
+    n.step(testifying_promise(4, n.ballot(), Some(ballot(13, 4))));
+    assert_eq!(n.role(), NodeRole::Candidate, "the quorums are missing");
+    n.step(nack(n.ballot()));
+    assert_eq!(n.role(), NodeRole::Candidate, "its testimony is in already");
 }
 
 /// An owner outside the pool is never asked: no message leaves the pool.

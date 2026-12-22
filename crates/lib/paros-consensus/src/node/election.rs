@@ -484,13 +484,13 @@ impl ColocatedNode {
     /// ballot fell below this node's own promise (it can no longer win, and
     /// a keep-alive would only delay the next campaign).
     ///
-    /// The nodes of the pool that Phase 1 does not ask get it too: on a
+    /// The nodes of the pool outside the configurations get it too: on a
     /// matchmaker deployment a spare or a removed member may campaign, and
     /// its higher ballot ends this campaign. The next candidate then reads
     /// the whole suffix again, so two such nodes can keep the cell without a
     /// leader for as long as one read takes longer than their election
-    /// clocks. The tally ignores their `Promise`, and
-    /// [`ColocatedNode::on_nack`] ignores their `Nack`.
+    /// clocks. Their `Promise` counts toward no quorum, and their `Nack`
+    /// ends nothing (`ColocatedNode::nack_counts`).
     ///
     /// The keep-alive asks from [`Election::keep_alive_from`], one past
     /// everything the tally merged, never from the campaign's first slot: an
@@ -521,15 +521,15 @@ impl ColocatedNode {
             from_slot >= election.first_slot(),
             "a keep-alive asks from the campaign's first slot or past it"
         );
-        // The members that answered, and each node of the pool that Phase 1
-        // does not ask. Such a node (a spare, a removed member) campaigns
-        // too, and it hears nothing of this campaign otherwise.
+        // The members that answered, and each node of the pool that is no
+        // member. Such a node (a spare, a removed member) campaigns too, and
+        // it hears nothing of this campaign otherwise.
         let quiet: Vec<NodeId> = self
             .pool
             .iter()
             .copied()
             .filter(|peer| *peer != me)
-            .filter(|peer| election.promised().contains(peer) || !election.asks(*peer))
+            .filter(|peer| election.promised().contains(peer) || !election.is_member(*peer))
             .collect();
         if quiet.is_empty() {
             return;
@@ -549,8 +549,8 @@ impl ColocatedNode {
         );
         probe!(
             sometimes,
-            quiet.iter().any(|peer| !election.asks(*peer)),
-            "phase1: a paging candidate keeps a node that Phase 1 does not ask quiet"
+            quiet.iter().any(|peer| !election.is_member(*peer)),
+            "phase1: a paging candidate keeps a node outside its configurations quiet"
         );
         let writes = self.pending_writes.len();
         let config = self.phase1_wire_config();
@@ -1213,6 +1213,25 @@ impl ColocatedNode {
         }
     }
 
+    /// Whether a `Nack` of `from` at `ballot` can end the work in flight.
+    ///
+    /// The keep-alive of a paging campaign also reaches nodes that the
+    /// campaign does not need ([`ColocatedNode::keep_paging_promisers`]). Such
+    /// a node may refuse it, and its `Nack` may come after the win, at a slot
+    /// where the new leader has a round open. An `Accept` goes only to the
+    /// members of the leader's configuration, and the `Prepare` of a fence
+    /// only to its prior configurations, so a refusal of any other node says
+    /// nothing about a quorum that the work needs.
+    fn nack_counts(&self, from: NodeId, ballot: Ballot) -> bool {
+        match self.proposer.election() {
+            Some(election) => election.ballot() != ballot || election.needs(from),
+            None => {
+                self.belief.config().contains(from)
+                    || self.proposer.fence().is_some_and(|f| f.asks(from))
+            }
+        }
+    }
+
     /// A rejection of an in-flight ballot. Step down to Follower and let the
     /// randomized election timeout reschedule us. We do **not** immediately
     /// re-prepare: that (with the randomized timeout) is the dueling-proposer
@@ -1226,30 +1245,24 @@ impl ColocatedNode {
         if !self.in_pool(from) {
             return;
         }
-        // The keep-alive of a paging campaign reaches nodes that Phase 1 does
-        // not ask (`keep_paging_promisers`). The win needs none of them, so
-        // their refusal does not end the campaign.
-        if self
-            .proposer
-            .election()
-            .is_some_and(|e| e.ballot() == ballot && !e.asks(from))
-        {
-            probe!(
-                reachable,
-                "phase1: a Nack of a node that Phase 1 does not ask is ignored"
-            );
-            return;
-        }
+        // Only a node that the work in flight asks can refuse it.
+        let counts = self.nack_counts(from, ballot);
+        probe!(
+            sometimes,
+            !counts && self.proposer.supersedes(ballot, slot),
+            "phase1: a Nack of a node that the work in flight does not ask leaves it open"
+        );
         // The work in flight the Nack answers, restated apart from
         // `supersedes` (#269): a campaign at its ballot, or a round at its
         // slot and ballot.
-        let in_flight = self
-            .proposer
-            .election()
-            .is_some_and(|e| e.ballot() == ballot)
-            || self.proposer.rounds().is_open_at(slot, ballot);
+        let in_flight = counts
+            && (self
+                .proposer
+                .election()
+                .is_some_and(|e| e.ballot() == ballot)
+                || self.proposer.rounds().is_open_at(slot, ballot));
         let role_before = self.role;
-        if self.proposer.supersedes(ballot, slot) {
+        if counts && self.proposer.supersedes(ballot, slot) {
             self.become_follower(None);
             // A superseded leadership or campaign dies whole.
             assert!(

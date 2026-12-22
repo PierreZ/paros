@@ -170,11 +170,24 @@ impl<Id: Copy + Ord, V> Election<Id, V> {
         &self.prior
     }
 
-    /// Whether Phase 1 asks `id`: a member of `C_b` or of a prior
-    /// configuration. The answer of any other node counts for nothing.
+    /// Whether `id` is a member of `C_b` or of a prior configuration: only
+    /// such a node's `Promise` counts toward a quorum.
     #[must_use]
-    pub(crate) fn asks(&self, id: Id) -> bool {
+    pub(crate) fn is_member(&self, id: Id) -> bool {
         self.config.contains(id) || self.prior.iter().any(|c| c.contains(id))
+    }
+
+    /// Whether the win can still depend on an answer of `id`: a member, or
+    /// the owner of an abandoned ballot that did not testify yet (the
+    /// gone-node gap, PR #1064).
+    #[must_use]
+    pub(crate) fn needs(&self, id: Id) -> bool {
+        self.is_member(id)
+            || (!self.testimony.contains_key(&id)
+                && self
+                    .abandonable
+                    .iter()
+                    .any(|(_, owned)| owned.iter().any(|(owner, _)| *owner == id)))
     }
 
     /// Whether every prior configuration holds a Phase-1 quorum of promises —
@@ -519,7 +532,7 @@ impl<Id: Copy + Ord, V: Clone + PartialEq> Proposer<Id, V> {
         // merged or paged. A machine that answers in a new identity at the
         // address a member had (a wiped machine, re-placed) is such a
         // sender: it is in the pool, but in no configuration of this ballot.
-        if !e.asks(from) {
+        if !e.is_member(from) {
             return PromiseFold::Ignored;
         }
         if !e

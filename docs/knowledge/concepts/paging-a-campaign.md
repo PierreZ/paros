@@ -71,7 +71,8 @@ append is empty when the follower's inflight window is full, so the exchange goe
    count this acceptor in its Phase-1 quorum").
 5. On every tick while the campaign pages, the candidate re-sends its `Prepare` to every peer
    that answered completely, from `keep_alive_from` (one past every slot it merged). Such a peer
-   has nothing there, so it answers with an empty page, and its election clock resets
+   has nothing there, so it answers with an empty page, and its election clock resets. Each node
+   of the pool outside the configurations of the campaign gets the same `Prepare`
    (`ColocatedNode::keep_paging_promisers`).
 
 ```mermaid
@@ -94,7 +95,7 @@ sequenceDiagram
 ## 5. Recovery flow
 
 - **A lost page.** The candidate asks for the next page only when a page arrives, and the
-  keep-alive goes only to the peers that answered completely. So a lost page or a lost request
+  keep-alive goes to no member that still owes a page. So a lost page or a lost request
   leaves its sender incomplete for the rest of the campaign; the candidate's election clock,
   which only a valid page resets, runs out, and the tick hands the node to `on_check_leader`
   for its next campaign. A page that arrives out of order is folded
@@ -138,11 +139,11 @@ keep-alive adds no entry to the merge and removes none.
   rival campaign while the candidate pages one slow peer (#428). A campaign whose ballot fell
   below the node's own promise sends no keep-alive: it can no longer win.
 - The keep-alive also reaches each node of the pool that the campaign does not ask (a spare, or a
-  removed member), so that it does not campaign and end this campaign. Its answer counts for
-  nothing: the tally ignores its `Promise`, and the candidate ignores its `Nack` (departure M15 of
-  `docs/design/paper-departures.md`). Such a node still campaigns when it promised a higher ballot,
-  when its acceptor floor lies above the asked slot, or when the messages are lost. So the driver
-  makes its timeout grow: a node of paros-journal doubles its range for each campaign that brought
+  removed member), so that it does not campaign and end this campaign. Its `Promise` counts toward
+  no quorum, and its `Nack` ends nothing, except for an owner of an abandoned ballot that did not
+  testify yet (departure M15 of `docs/design/paper-departures.md`). Such a node still campaigns
+  when it promised a higher ballot, when its acceptor floor lies above the asked slot, or when
+  the messages are lost. So the driver makes its timeout grow: a node of paros-journal doubles its range for each campaign that brought
   no leader, until the beats of one leader last (`paros-journal/src/task/node/patience.rs`).
 
 ## 8. Costs
@@ -151,7 +152,8 @@ keep-alive adds no entry to the merge and removes none.
   the other (pages are not pipelined).
 - A keep-alive costs one `Prepare` and one empty `Promise` per answered peer per beat, and no
   disk write (the acceptor re-affirms the same ballot). A node that the campaign does not ask
-  costs the same, plus one write for its first promise at the ballot.
+  costs the same, plus the writes of its first promise at the ballot (the promise, and the
+  configuration of the campaign).
 - A campaign that does not page sends nothing more: the plain path is unchanged.
 
 ## 9. In paros
@@ -225,7 +227,8 @@ lowest registration).
   campaigns too. When one read of the suffix takes longer than its election clock, its higher
   ballot ends the campaign, and the next candidate reads the whole suffix again. Two spares can
   so keep the cell without a leader. The keep-alive reaches them for that reason, and a `Nack` of
-  such a node must not end the campaign: the win needs no answer of it.
+  such a node must not end the campaign, nor the leadership that follows it: the answer can come
+  after the win, at a slot where the new leader has a round open.
 - **A partial page must not count.** A sender that owes a page has not answered; counting it
   would let the candidate merge a cut suffix and miss a value that could be chosen. The
   invariant is an assertion: "a paging sender has not answered completely" (`Election::paging`).

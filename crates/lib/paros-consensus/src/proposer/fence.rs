@@ -43,6 +43,12 @@ pub struct Fence<Id> {
 }
 
 impl<Id: Copy + Ord> Fence<Id> {
+    /// Whether the fence asks `id`: a member of a prior configuration.
+    #[must_use]
+    pub(crate) fn asks(&self, id: Id) -> bool {
+        self.prior.iter().any(|c| c.contains(id))
+    }
+
     /// Open the fence of `ballot` over the configurations of `prior` other
     /// than `own`, with the promise of `me` when it is an acceptor. `None`
     /// when no configuration needs a promise: the fence is covered at once.
