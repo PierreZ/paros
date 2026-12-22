@@ -7,8 +7,8 @@ The goal now: make the consensus core as faithful as possible to the Matchmaker 
 Compartmentalized Paxos papers, and make the journal better (fault tolerance, no excuse in
 simulation, many writers). Beside it, build the parosd MVP: one cell that heals itself, in
 simulation first (<https://github.com/PierreZ/paros/milestone/1>). The milestone is its whole
-scope. The election, tenants, the frontend and the universe are parked: do not extend them
-unless Pierre asks.
+scope. It includes the election and tenants, only as its issues describe them. The frontend and
+the universe are parked: do not extend them unless Pierre asks.
 
 ## ABSOLUTE RULE: no exception in simulation
 
