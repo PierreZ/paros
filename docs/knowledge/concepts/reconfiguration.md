@@ -108,7 +108,8 @@ and `TrimmedTo` ([MMP §4.3]).
   later generation. The node then learns that set.
 - **Outside the stored configuration.** A node of the pool that its stored configuration leaves
   out still campaigns with it, as any proposer of the paper can. It waits two election timeouts,
-  so that a member campaigns first.
+  so that a member campaigns first, and a `Prepare` of its campaign does not restart the
+  election clock of a member.
 
 ## 6. Why it is safe
 
