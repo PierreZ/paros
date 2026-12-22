@@ -59,7 +59,12 @@ impl Cluster {
 
     /// What an election timeout drawn now grows by.
     pub(super) fn old_side_patience(&self) -> u64 {
-        if self.old_side.is_some() { CALM } else { 0 }
+        let seats = self.flavor.steer == Steer::SeatedAgain && !self.calmed;
+        if self.old_side.is_some() || seats {
+            CALM
+        } else {
+            0
+        }
     }
 
     /// Whether node `id` is on the old side.

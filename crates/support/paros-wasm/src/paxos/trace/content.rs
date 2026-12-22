@@ -1003,6 +1003,7 @@ mod tests {
                 fence: None,
                 gc_floor: None,
                 floor: Slot(0),
+                beat: 1,
             },
             true,
         );
@@ -1017,6 +1018,7 @@ mod tests {
                 fence: None,
                 gc_floor: None,
                 floor: Slot(0),
+                beat: 1,
             },
             true,
         );

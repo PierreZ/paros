@@ -483,6 +483,13 @@ impl Ledger {
         }
     }
 
+    /// The disk named `disk` is lost, and an empty one takes its place: oracle
+    /// 6 judges the new disk from its start.
+    pub fn wiped(&mut self, disk: &str) {
+        self.chosen_index.remove(disk);
+        self.durable.remove(disk);
+    }
+
     /// Oracle 6 while the disk's node runs: the disk named `disk` now holds
     /// `index` as its chosen index.
     ///

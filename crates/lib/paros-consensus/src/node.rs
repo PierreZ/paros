@@ -57,7 +57,7 @@ use crate::proposer::Proposer;
 use crate::quorum_read::{HeldReads, ReadBasis, ReadState};
 use crate::replica::catch_up::CatchUp;
 use crate::replica::learned::LearnedLog;
-use crate::replica::report::Reports;
+use crate::replica::report::{Reports, TierReport};
 use crate::replica::{ChosenLog, Replica, UnbatcherTurn};
 use crate::types::{Ballot, NodeId, Slot};
 
@@ -418,9 +418,13 @@ pub struct ColocatedNode {
     /// incarnation, synced before it left (`WriteOp::Report`). Volatile: a
     /// restart reports again, with a sync.
     reported: Slot,
-    /// The highest report of each replica this node heard
-    /// ([`Reports`]): what its floor point counts while it leads.
+    /// The reports of the learners this node heard ([`Reports`]): what its
+    /// floor point counts while it leads.
     reports: Reports,
+    /// How many beats this node broadcast since it booted: the number of its
+    /// last one. A node that restarts leads again only at a new ballot, so
+    /// `(ballot, number)` names one beat. Volatile.
+    beats: u64,
     /// Driver-supplied randomized election timeout, in ticks. `0` disables the
     /// election clock (the sentinel until the driver seeds one).
     election_timeout: u64,
@@ -574,6 +578,7 @@ impl ColocatedNode {
                 fence,
                 gc_floor,
                 floor,
+                beat: _,
             } => {
                 self.hear_floor_point(from, floor);
                 self.on_heartbeat(from, ballot, commit, config, fence, gc_floor);
@@ -590,8 +595,17 @@ impl ColocatedNode {
             Message::ChosenWatermark {
                 from,
                 replica,
+                ballot,
+                beat,
                 watermark,
-            } => self.on_chosen_watermark(from, replica, watermark),
+            } => {
+                let report = TierReport {
+                    ballot,
+                    beat,
+                    watermark,
+                };
+                self.on_chosen_watermark(from, replica, report);
+            }
             Message::PreRead { reply_to, ctx } => self.on_pre_read(reply_to, ctx),
             Message::Read { reply_to, ctxs, at } => self.on_read(reply_to, &ctxs, at),
             // A reader's answers go to the reader, never to a node.

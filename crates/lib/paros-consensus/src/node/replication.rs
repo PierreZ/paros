@@ -1,7 +1,6 @@
 use super::{Ballot, ColocatedNode, Message, NodeId, NodeRole, PULL_FALLBACK_BEATS, Slot};
 use crate::contract::message::Audience;
 use crate::membership::{AcceptorConfig, ProxyId};
-use crate::replica::report::Reporter;
 
 /// The leader's heartbeat cadence, in ticks: a leader beats on **every**
 /// tick ([`ColocatedNode::tick`] broadcasts unconditionally), so this is
@@ -50,7 +49,7 @@ impl ColocatedNode {
         // reports first, and its own acceptor takes the point too, as each
         // follower's does.
         let own = self.report_watermark();
-        self.hear_report(Reporter::Node(self.config.id), own);
+        self.hear_report(self.config.id, own);
         let floor = self.floor_point();
         self.raise_acceptor_floor(floor);
         if gc_floor.is_some() {
@@ -59,6 +58,7 @@ impl ColocatedNode {
                 "only a matchmaker deployment's beat carries a floor"
             );
         }
+        self.beats += 1;
         let beat = Message::Heartbeat {
             from: self.config.id,
             ballot: self.ballot,
@@ -67,6 +67,7 @@ impl ColocatedNode {
             fence,
             gc_floor,
             floor,
+            beat: self.beats,
         };
         // The beat also reaches each proxy of the configuration: a proxy
         // forgets its rounds below the chosen watermark, and a round whose
@@ -275,7 +276,7 @@ impl ColocatedNode {
     ) {
         // A report is a fact, at any ballot: keep it before the gates of
         // the window below.
-        self.hear_report(Reporter::Node(from), chosen_watermark);
+        self.hear_report(from, chosen_watermark);
         // Quorum sets are keyed by NodeId, over the **active configuration**:
         // a beat reaches the whole pool, but only a member's ack may count
         // toward the `CheckQuorum` window (a joining acceptor

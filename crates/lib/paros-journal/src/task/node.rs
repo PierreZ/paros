@@ -2225,6 +2225,7 @@ mod tests {
                 fence: None,
                 gc_floor: None,
                 floor: Slot(0),
+                beat: 1,
             },
         };
         // The node stores the decisions in about 30 persists, then applies
@@ -2425,6 +2426,7 @@ mod tests {
                     node: NodeId(leader),
                     step: 0,
                 },
+                beat: 1,
                 commit: None,
                 config: Some(AcceptorConfig::new(
                     nodes(&[1, 2, 3]),

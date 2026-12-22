@@ -301,6 +301,14 @@ impl ReplicaSite {
         self.disk = disk;
     }
 
+    /// The replica crashes and loses its disk: an empty one takes its place.
+    pub(super) fn wipe(&mut self) {
+        self.live = None;
+        self.history.clear();
+        self.synced = 0;
+        self.disk = MemStorage::new(self.config.clone());
+    }
+
     /// Whether the learned record at `slot` survives any crash.
     pub(super) fn durable_learned(&self, slot: paros_consensus::Slot) -> bool {
         use paros_consensus::Storage;

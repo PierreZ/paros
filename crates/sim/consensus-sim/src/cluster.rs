@@ -28,6 +28,7 @@ mod handover;
 mod old_leader;
 mod readers;
 mod retire;
+mod seats;
 mod sites;
 pub mod trace;
 mod writers;
@@ -63,6 +64,7 @@ use crate::cluster::sites::{MatchmakerSite, NodeSite, ProxySite, ReplicaSite};
 use crate::oracle::ledger::Ledger;
 use crate::oracle::quorum::Phase2Rule;
 use crate::oracle::reads::Reads;
+use crate::oracle::seats::Seats;
 
 pub use flavor::{Flavor, Mutant, SEEDS, Steer};
 pub use trace::{ClusterEvent, Cmd, Rule, Spec, TAUGHT};
@@ -193,6 +195,11 @@ pub mod reach {
     pub const REPLICA_REPLIED: &str = "cluster: the replica of a slot answered a client";
     /// A replica answered a copy of a request in a slot of another replier.
     pub const REPLICA_REPLIED_COPY: &str = "cluster: a replica answered a copy in another's slot";
+    /// A replica lost its disk.
+    pub const REPLICA_WIPED: &str = "cluster: a replica lost its disk";
+    /// A leader heard less from a replica seated again than its lost store
+    /// reported.
+    pub const SEATED_REPORTS_LESS: &str = "cluster: a replica seated again reported less";
     /// A result batch named an unbatcher after the first: the turn moved.
     pub const LATER_UNBATCHER: &str = "cluster: a result batch went to a later unbatcher";
     /// A disk lost the value of a chosen record.
@@ -472,6 +479,10 @@ pub struct Cluster {
     replicas: Vec<ReplicaSite>,
     matchmakers: Vec<MatchmakerSite>,
     ledger: Ledger,
+    /// The stores of the replica tier ([`crate::oracle::seats`]).
+    seats: Seats,
+    /// The replica that a [`Steer::SeatedAgain`] walk is about to wipe.
+    next_loss: Option<seats::NextLoss>,
     reads: Reads,
     /// The next read token.
     next_ctx: u64,
@@ -610,6 +621,9 @@ impl Model for Cluster {
         if !self.flavor.allows(action) {
             return;
         }
+        if self.a_loss_runs() && matches!(action, Action::StepDown | Action::Usurp) {
+            return;
+        }
         match action {
             Action::Tick => self.tick_all(cx),
             Action::Propose if self.flavor.steer == Steer::Compacting => {
@@ -695,6 +709,7 @@ impl Model for Cluster {
                             *floor = point.max(*floor);
                             cx.record(ClusterEvent::Planted);
                         }
+                        self.hears_a_replica(id, &mut msg, cx);
                         self.judge_jump(id, &msg);
                         if let Message::Nack { from, floor, .. } = &msg {
                             self.tracer.taught(id, *from, *floor);
@@ -774,6 +789,9 @@ impl Model for Cluster {
     /// for the next fsync.
     fn node_weight(&self, party: &Party) -> u32 {
         match *party {
+            // A new leader hears every report again, so a leader that still
+            // counts a lost store is one that led before the loss.
+            Party::Node(_) if self.a_loss_runs() => 0,
             Party::Node(id) if self.node(id).live.is_some() && self.node(id).unsynced() > 0 => 3,
             Party::Matchmaker(id)
                 if self.flavor.steer == Steer::StarvedMember
@@ -814,6 +832,9 @@ impl Model for Cluster {
                 }
                 let event = trace::Tracer::proxy_crash(id);
                 cx.record(event);
+            }
+            Party::Replica(id) if self.may_wipe_replica(id) && cx.rng().chance(1, 3) => {
+                self.wipe_replica(id);
             }
             Party::Replica(id) => {
                 let unsynced = self.replica(id).unsynced();
@@ -1144,6 +1165,8 @@ impl Cluster {
             replicas: Vec::new(),
             matchmakers: Vec::new(),
             ledger: Ledger::new(rule, flavor.writers),
+            seats: Seats::default(),
+            next_loss: None,
             reads: Reads::default(),
             next_ctx: 1,
             readers: BTreeMap::new(),
@@ -1549,7 +1572,7 @@ impl Cluster {
     fn drain_node(&mut self, id: NodeId, cx: &mut Cx<'_, Self>) {
         let replicas = self.replica_ids();
         for _ in 0..DRAIN_LIMIT {
-            let chaos = cx.phase() == Phase::Chaos;
+            let chaos = cx.phase() == Phase::Chaos && !self.a_loss_runs();
             let crash_before = chaos && cx.rng().chance(1, self.crash_odds);
             let crash_between = chaos && cx.rng().chance(1, CRASH_ODDS);
             let mutant = self.flavor.mutant;
@@ -1944,6 +1967,7 @@ impl Cluster {
                 command,
                 ..
             } => self.ledger.proposed(who, *slot, *ballot, command),
+            Message::Heartbeat { .. } => self.beat_sent(msg),
             _ => {}
         }
     }
@@ -2269,6 +2293,7 @@ impl Cluster {
             for op in &writes {
                 if let WriteOp::Report(watermark) = op {
                     self.ledger.reported(&who, *watermark);
+                    self.seats.reported(id, *watermark);
                 }
             }
             self.ledger.disk_chosen(&who, index);
@@ -2276,6 +2301,7 @@ impl Cluster {
                 self.ledger.synced(&who, index);
             }
             for envelope in out {
+                self.replica_sent(id, &envelope);
                 cx.send(envelope);
             }
             for c in &committed {
@@ -2345,6 +2371,7 @@ impl Cluster {
         });
         self.release_held_check(cx.phase() == Phase::Settle);
         self.tick_old_side(cx);
+        self.tick_seats(cx);
         self.step_down_after_compaction(cx);
         for i in 0..self.proxies.len() {
             let id = ProxyId(i as u64);
@@ -2803,9 +2830,9 @@ impl Cluster {
 
     /// Whether the network loses `envelope`, which would teach a chosen
     /// slot to a slow learner ([`Steer::SlowLearners`],
-    /// [`Steer::BehindReplicas`]).
+    /// [`Steer::BehindReplicas`], [`Steer::SeatedAgain`]).
     fn learns_slowly(&self, envelope: &Envelope) -> bool {
-        matches!(envelope.to, Party::Node(id) if self.slow_learners.contains_key(&id))
+        matches!(envelope.to, Party::Node(id) | Party::Replica(id) if self.slow_learners.contains_key(&id))
             && matches!(
                 envelope.msg,
                 Wire::Paxos(

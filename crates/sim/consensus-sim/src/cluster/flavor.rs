@@ -59,6 +59,10 @@ pub struct Flavor {
     /// matchmaker boots inactive (its store has no format marker) and waits
     /// for a handover to bring it back.
     pub matchmaker_wipes: bool,
+    /// A crash of a replica of the tier may wipe its disk while the faults
+    /// are on, once each replica wiped before holds the log again. The
+    /// replica is seated again, empty, under its id (`cluster/seats.rs`).
+    pub replica_wipes: bool,
     /// Who may write the journal: one leader, or many writers
     /// (`cluster/writers.rs`).
     pub writers: WriterMode,
@@ -134,6 +138,10 @@ pub enum Steer {
     /// log first. Then only the replicas hold the slots that a new leader
     /// misses, and no vote or open round tells it about them.
     BehindReplicas,
+    /// Steered toward a replica that reports past the others of its tier,
+    /// loses its disk and is seated again, empty, under its id
+    /// (`cluster/seats.rs`).
+    SeatedAgain,
     /// Steered toward reconfigurations: a quarter of the client moves are
     /// reconfigurations. A proxy's `Commit` under a configuration that a
     /// reconfiguration selected needs a reconfiguration that a matchmaker
@@ -215,6 +223,7 @@ macro_rules! for_each_flavor {
             proxies,
             compartments,
             many_writers,
+            seated_again,
             compaction,
             compartments_compacting,
             disk_faults,
@@ -269,6 +278,7 @@ impl Flavor {
             matchmaker_spares: 0,
             late_matchmakers: 0,
             matchmaker_wipes: false,
+            replica_wipes: false,
             writers: WriterMode::Single,
             limits: Limits::DEFAULT,
             mutant: None,
@@ -412,6 +422,33 @@ impl Flavor {
                 reach::LOST_UNSYNCED,
             ],
             ..Self::multi_paxos()
+        }
+    }
+
+    /// A replica that loses its disk is seated again, empty, under its id
+    /// ([`Steer::SeatedAgain`]), again and again. Three replicas on three
+    /// acceptors: the floor point needs two of them, so it goes on while
+    /// one is lost.
+    #[must_use]
+    pub fn seated_again() -> Self {
+        Self {
+            name: "seated-again",
+            acceptors: 3,
+            quorum: QuorumSystem::Majority,
+            proxies: 0,
+            replicas: 3,
+            replica_wipes: true,
+            steer: Steer::SeatedAgain,
+            // A loss, its heal and the next one take longer than the default
+            // chaos.
+            chaos_steps: 4 * CHAOS_STEPS,
+            reach: &[
+                reach::REPLICA_APPLIED,
+                reach::REPLICA_READ,
+                reach::REPLICA_WIPED,
+                reach::SEATED_REPORTS_LESS,
+            ],
+            ..Self::compartments()
         }
     }
 
@@ -1131,6 +1168,11 @@ pub enum Mutant {
     /// against the trace refuses the bootstrap (a Specular control; hand trace spec
     /// `301b57d:specs/tla/generations/HandoverTrace.tla`).
     ShrinkBootstrap,
+    /// The network raises each report of a replica that was seated again to
+    /// the report of the store it lost, as if a leader kept the highest
+    /// report of each replica. Caught by
+    /// [`FLOOR_SEATED`](crate::oracle::seats::FLOOR_SEATED).
+    LostStoreCounts,
     /// The beats of a deposed leader carry the highest slot that `f + 1`
     /// members of its side hold, also past its own prefix: slots that a later
     /// ballot chose. Caught by

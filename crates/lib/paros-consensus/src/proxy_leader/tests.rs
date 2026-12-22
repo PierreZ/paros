@@ -84,6 +84,7 @@ fn beat(from: u64, b: Ballot, commit: Option<Slot>) -> Message {
         fence: None,
         gc_floor: None,
         floor: Slot(0),
+        beat: 1,
     }
 }
 
