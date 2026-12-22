@@ -15,7 +15,7 @@
 
 use paros_consensus::WriteOp;
 use paros_consensus::collector::GcStep;
-use paros_consensus::matchmaker::{FromMatchmaker, MatchOutcome, MatchReply};
+use paros_consensus::matchmaker::{FromMatchmaker, MatchOutcome, MatchRefusal, MatchReply};
 use paros_consensus::membership::MatchmakerSet;
 use paros_consensus::node::MatchmakerStep;
 
@@ -31,14 +31,30 @@ where
     /// Steps one answer of a matchmaker into the core.
     pub(super) fn take_matchmaker_answer(&mut self, reply: FromMatchmaker) {
         // The registrations of a match answer name the nodes of the prior
-        // configurations, which the campaign's Phase 1 addresses.
-        if let FromMatchmaker::Match(MatchReply {
-            outcome: MatchOutcome::Registered { history, .. },
-            ..
-        }) = &reply
-        {
-            for registration in history.values() {
-                self.learn_addresses(&registration.config);
+        // configurations, which the campaign's Phase 1 addresses. A refusal
+        // can carry the newest registration that names no node retired
+        // there: a node that joined after every node of its `JournalConfig` was lost
+        // learns only there whom to announce itself to
+        // ([`Node::announce`]), and the core campaigns with that
+        // configuration only once each member is in its pool.
+        if let FromMatchmaker::Match(MatchReply { outcome, .. }) = &reply {
+            match outcome {
+                MatchOutcome::Registered { history, .. } => {
+                    for registration in history.values() {
+                        self.learn_addresses(&registration.config);
+                    }
+                }
+                MatchOutcome::Refused(
+                    MatchRefusal::Released {
+                        newest: Some((_, config)),
+                        ..
+                    }
+                    | MatchRefusal::Retired {
+                        newest: Some((_, config)),
+                        ..
+                    },
+                ) => self.learn_addresses(config),
+                MatchOutcome::Refused(_) | MatchOutcome::Probed { .. } => {}
             }
         }
         match self.core.step_matchmaker(reply) {

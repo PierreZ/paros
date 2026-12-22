@@ -121,7 +121,8 @@ data; both do nothing outside a simulation. With the `assertions` feature
   flushes it at `batch_requests` or at its beat, follows hints, holds a
   refused batch until its next beat, and sends a copy to every node when
   a client sends again a request that it already sent (D9 of
-  `docs/design/paper-departures.md`). A handle numbers the copies of a
+  `docs/design/paper-departures.md`). It then asks the matchmakers too,
+  and learns from their feedback where the members are. A handle numbers the copies of a
   request from 1 (`Packet::Submit`), and an older copy may come late,
   so the batcher keeps where each request is and the highest copy number
   it took: it drops a copy that it holds or whose number is not above the
@@ -204,7 +205,8 @@ data; both do nothing outside a simulation. With the `assertions` feature
   and while a read waits): a node keeps the address of each reader that asked it and the
   page of each held read, and answers the page under the read's token;
   with no page within one read window the handle reads again at the
-  next node. An operator call that got no answer is `Unknown` and is
+  next node, and asks the matchmakers where the members are, as it does
+  when it resends a request and when a call times out. An operator call that got no answer is `Unknown` and is
   never sent again by the handle. `reconfigure` is a compare-and-set on the `since` of
   the configuration in force; `retire` goes to the node itself, which
   retires on the floor that a leader's beat carried (`may_retire_heard`),

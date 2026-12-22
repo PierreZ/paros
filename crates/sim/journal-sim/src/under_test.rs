@@ -319,9 +319,10 @@ pub struct ParosJournal {
     /// (`stale`).
     stale_accepts: bool,
     /// The planted break of a fault rule past the edge: the network of each
-    /// node names one machine as the host of every node
-    /// ([`planted::Planted::one_host`]), so the journal declares that one
-    /// machine and the fault engine may wipe every other node.
+    /// node and controller names a machine that does not exist as the host
+    /// of every node ([`planted::Planted::one_host`]), and the group of the
+    /// nodes holds nothing to protect, so the fault engine may wipe every
+    /// node.
     past_the_edge: bool,
     /// The planted break of a change of members ([`planted`]), if any.
     planted: Option<Break>,
@@ -358,7 +359,7 @@ impl ParosJournal {
                 inner: Planted {
                     inner: network,
                     planted: self.planted,
-                    one_host: None,
+                    one_host: self.one_host(),
                 },
             };
             // The controller holds the reconfigurer of the matchmaker set:
@@ -392,7 +393,7 @@ impl ParosJournal {
                 inner: Planted {
                     inner: network,
                     planted: self.planted,
-                    one_host: self.one_host(config),
+                    one_host: self.one_host(),
                 },
                 shards: ctx.shards(),
                 hosts: self.declared_hosts(config),
@@ -403,13 +404,10 @@ impl ParosJournal {
     }
 
     /// The one host that every node names in the planted break of a fault
-    /// rule past the edge: the host of the first member. `None` for the
+    /// rule past the edge: a machine that does not exist. `None` for the
     /// journal as it is.
-    fn one_host(self, config: &JournalConfig) -> Option<String> {
-        self.past_the_edge
-            .then(|| config.members.first().and_then(|id| config.nodes.get(id)))
-            .flatten()
-            .map(paros_journal_moonpool::address::host)
+    fn one_host(self) -> Option<String> {
+        self.past_the_edge.then(|| NO_MACHINE.to_owned())
     }
 
     /// The host of each node, as the journal declares it: the one host of
@@ -417,7 +415,7 @@ impl ParosJournal {
     /// the edge, so the declared checks hold there too. Each later node of
     /// a machine ([`incarnation`]) is at the address of its own task.
     fn declared_hosts(self, config: &JournalConfig) -> std::collections::BTreeMap<NodeId, String> {
-        let one_host = self.one_host(config);
+        let one_host = self.one_host();
         config
             .nodes
             .iter()
@@ -447,9 +445,10 @@ impl ParosJournal {
     }
 
     /// The journal with the planted break of a fault rule past the edge: the
-    /// journal declares one machine as the host of every node, so the
-    /// fault engine may wipe a majority of a configuration. A judge of the
-    /// chain or of liveness must turn red on it.
+    /// journal declares a machine that does not exist as the host of every
+    /// node, so the fault engine protects no node and may wipe a majority of
+    /// a configuration. A judge of the chain or of liveness must turn red on
+    /// it.
     #[must_use]
     pub fn past_the_edge() -> Self {
         Self {
@@ -548,7 +547,7 @@ impl ParosJournal {
         if number == 0 {
             // Until a leader declares the configurations in force, the
             // simulation keeps the first one whole.
-            let one_host = self.one_host(&config);
+            let one_host = self.one_host();
             paros_journal::shard::declare_first(&config, |address| {
                 one_host
                     .clone()
@@ -597,6 +596,11 @@ fn node_id(task: TaskId) -> NodeId {
 fn node_task(id: NodeId) -> TaskId {
     TaskId(u16::try_from(id.0 - 1).expect("a node id of a task"))
 }
+
+/// The host that every task names for every node in the planted break of a
+/// fault rule past the edge: no process of the simulation runs there, so no
+/// fault strikes it.
+const NO_MACHINE: &str = "192.0.2.1:1";
 
 /// The task ids of the incarnations of one machine are `STRIDE` apart:
 /// incarnation `n` of task `t` is task `t + n * STRIDE`, above every task
@@ -1264,7 +1268,11 @@ impl Tasks for ParosJournal {
                 name: "nodes",
                 roles: &[NODE, SPARE],
                 processes: NODE_PROCESSES,
-                faults: GroupFaults::Dynamic,
+                faults: if self.past_the_edge {
+                    GroupFaults::Random
+                } else {
+                    GroupFaults::Dynamic
+                },
                 spread: true,
             },
             Group {

@@ -1,0 +1,225 @@
+//! The calls of a cell, repeated until a machine answers. A client and a
+//! machine that joins use the same ones.
+
+use std::fmt;
+use std::net::SocketAddr;
+use std::time::Duration;
+
+use moonpool_core::{LocalTimeProvider, RandomProvider};
+use moonpool_rpc::{
+    AccessClass, BootstrapAddress, RpcHandle, RpcMethod, RpcProviders, ServiceClient, WellKnownRef,
+};
+use paros_protocol::{
+    CatalogClient, CellControllerClient, CreateReply, HealthReply, ListReply, OpenReply, PlanReply,
+    RegisterReply, Status, WHERE_IS, WhereIs, WhereReply, WhereRequest,
+};
+
+/// How long a call is tried.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Patience {
+    /// The longest wait for one answer. Floor: above zero, and above the
+    /// round trip to a machine: a shorter one never gets an answer.
+    pub call: Duration,
+    /// The shortest pause after every machine was asked. The pause is
+    /// random, up to two times this. Floor: above zero.
+    pub pause: Duration,
+    /// How many times every machine is asked. Floor: 1.
+    pub rounds: u32,
+}
+
+impl Patience {
+    /// 3 seconds for a call, 250 ms between rounds, 20 rounds.
+    pub const DEFAULT: Self = Self {
+        call: Duration::from_secs(3),
+        pause: Duration::from_millis(250),
+        rounds: 20,
+    };
+}
+
+/// Why a call has no answer to use.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CallError {
+    /// No machine answered in time. The call may have an effect.
+    NoAnswer,
+    /// The cell refused the call.
+    Refused(Status),
+    /// The answer has no meaning: the two sides have different versions.
+    Version,
+}
+
+impl fmt::Display for CallError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NoAnswer => f.write_str("no machine of the cell answered in time"),
+            Self::Refused(status) => write!(f, "the cell refused the call: {status:?}"),
+            Self::Version => f.write_str("this program and the cell have different versions"),
+        }
+    }
+}
+
+impl std::error::Error for CallError {}
+
+/// An answer that carries a [`Status`].
+pub trait Answer {
+    /// The [`Status`] on the wire.
+    fn status(&self) -> i32;
+}
+
+macro_rules! answer {
+    ($($reply:ty),*) => {
+        $(impl Answer for $reply {
+            fn status(&self) -> i32 {
+                self.status
+            }
+        })*
+    };
+}
+
+answer!(
+    OpenReply,
+    ListReply,
+    CreateReply,
+    RegisterReply,
+    HealthReply,
+    PlanReply
+);
+
+/// The calls of one cell, through any of its machines.
+///
+/// It keeps no reference: each call asks a machine where the service is, so
+/// a machine or a controller that changed costs one more try.
+pub struct Calls<P: RpcProviders> {
+    providers: P,
+    rpc: RpcHandle<P>,
+    machines: Vec<SocketAddr>,
+    patience: Patience,
+}
+
+impl<P: RpcProviders> Calls<P> {
+    /// The calls of the cell that has `machines`, on the runtime `rpc`.
+    ///
+    /// # Panics
+    ///
+    /// When a field of `patience` is zero: a programmer error.
+    #[must_use]
+    pub fn new(
+        providers: P,
+        rpc: RpcHandle<P>,
+        machines: Vec<SocketAddr>,
+        patience: Patience,
+    ) -> Self {
+        assert!(
+            !patience.call.is_zero() && !patience.pause.is_zero() && patience.rounds > 0,
+            "a call is tried once, waits for its answer, and pauses"
+        );
+        Self {
+            providers,
+            rpc,
+            machines,
+            patience,
+        }
+    }
+
+    pub(crate) fn providers(&self) -> &P {
+        &self.providers
+    }
+
+    /// Sends `request` to a call of the catalog of a machine.
+    ///
+    /// # Errors
+    ///
+    /// [`CallError`]
+    pub async fn catalog<M>(
+        &self,
+        call: impl Fn(CatalogClient<P>) -> ServiceClient<P, M>,
+        request: &M::Request,
+    ) -> Result<M::Reply, CallError>
+    where
+        M: RpcMethod,
+        M::Reply: Answer,
+    {
+        let bind = |at: &WhereReply| CatalogClient::bind(at.catalog.as_ref()?, &self.rpc).ok();
+        self.ask(|at| bind(at).map(&call), request).await
+    }
+
+    /// Sends `request` to a call of the controller.
+    ///
+    /// # Errors
+    ///
+    /// [`CallError`]
+    pub async fn controller<M>(
+        &self,
+        call: impl Fn(CellControllerClient<P>) -> ServiceClient<P, M>,
+        request: &M::Request,
+    ) -> Result<M::Reply, CallError>
+    where
+        M: RpcMethod,
+        M::Reply: Answer,
+    {
+        let bind =
+            |at: &WhereReply| CellControllerClient::bind(at.controller.as_ref()?, &self.rpc).ok();
+        self.ask(|at| bind(at).map(&call), request).await
+    }
+
+    /// Where `machine` says that the services are, or `None` without an
+    /// answer.
+    async fn where_is(&self, machine: SocketAddr) -> Option<WhereReply> {
+        let known = BootstrapAddress::Resolved(machine);
+        let target = WellKnownRef::<WhereIs>::new(known, WHERE_IS, AccessClass::Public);
+        let calls = target.at(machine).bind(&self.rpc);
+        let request = WhereRequest {};
+        calls
+            .try_get_reply_within(&request, self.patience.call)
+            .await
+            .ok()
+    }
+
+    /// Sends `request` to the service that `route` picks, until an answer
+    /// says more than "ask again". Every machine is asked in turn, each
+    /// with a new look at where the services are.
+    async fn ask<M>(
+        &self,
+        route: impl Fn(&WhereReply) -> Option<ServiceClient<P, M>>,
+        request: &M::Request,
+    ) -> Result<M::Reply, CallError>
+    where
+        M: RpcMethod,
+        M::Reply: Answer,
+    {
+        for _ in 0..self.patience.rounds {
+            for machine in &self.machines {
+                let Some(at) = self.where_is(*machine).await else {
+                    continue;
+                };
+                let Some(service) = route(&at) else {
+                    continue;
+                };
+                let call = service.try_get_reply_within(request, self.patience.call);
+                // Every failure of the call asks again: the reference may
+                // be stale, and a call that did run is safe to repeat.
+                let Ok(reply) = call.await else {
+                    continue;
+                };
+                match Status::try_from(reply.status()) {
+                    Ok(Status::NotReady) => {}
+                    Ok(Status::Done) => return Ok(reply),
+                    Ok(status) => return Err(CallError::Refused(status)),
+                    Err(_) => return Err(CallError::Version),
+                }
+            }
+            let pause = self.patience.pause;
+            let more = self.providers.random().random_ratio();
+            // The runtime shuts down: no answer comes any more.
+            if self
+                .providers
+                .time()
+                .sleep(pause + pause.mul_f64(more))
+                .await
+                .is_err()
+            {
+                break;
+            }
+        }
+        Err(CallError::NoAnswer)
+    }
+}
