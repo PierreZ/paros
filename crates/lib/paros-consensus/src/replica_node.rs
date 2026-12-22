@@ -86,15 +86,14 @@
 //!
 //! **Still load-bearing:**
 //!
-//! 1. **A compaction and a trim jump raise the acceptor floor too.** A
-//!    decided `Truncate` is executed when the contiguous walk *applies* it
+//! 1. **A leader does no work below the floor of its own replica**
+//!    (`ColocatedNode::settled_floor`, `node/watermark.rs`). A decided
+//!    `Truncate` is executed when the contiguous walk *applies* it
 //!    (`ColocatedNode::compact`, "compaction never drops an undecided
-//!    slot"), and the node's acceptor floor follows its learned floor up in
-//!    the same batch ([`WriteOp::AcceptorFloor`]): a node that dropped its
-//!    learned records below a point must refuse a Phase 1 below it. The
-//!    acceptor floor is
-//!    the higher of the floor point and this floor; it is never below the
-//!    learned floor.
+//!    slot"), and a trim-point jump takes the floor of a peer. Below it the
+//!    replica holds what the slots folded to, so its leadership proposes
+//!    and repairs nothing there. The acceptor floor stays: one replica is
+//!    not `f + 1`, so the votes stay until the floor point passes them.
 //! 2. **The recovery pump skips a slot chosen underneath a page**
 //!    (`pump_leader_recovery`, `node/election.rs`): a recovered slot that
 //!    its replica learned is not proposed again. A move's Phase 1 bypass
