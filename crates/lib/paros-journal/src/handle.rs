@@ -2328,7 +2328,9 @@ mod tests {
             let second = copies(&handle);
             if batchers == 0 {
                 assert_eq!(first, sent(&[("node-1", 0)]));
-                assert_eq!(second, sent(&[("node-1", 0), ("node-2", 0), ("node-3", 0)]));
+                // Every node may be lost, so the matchmaker is asked too.
+                let every = ["node-1", "node-2", "node-3", "matchmaker-0"];
+                assert_eq!(second, sent(&every.map(|to| (to, 0))));
             } else {
                 assert_eq!(first, sent(&[("batcher-0", 1)]));
                 assert_eq!(second, sent(&[("batcher-0", 2)]));
