@@ -1,0 +1,132 @@
+//! The campaigns of the cell: five machines, level by level, and the machines
+//! that break the format rule.
+//!
+//! The seeds are new at each run. A level draws them in rounds of
+//! [`ROUND`], until its runs did what the level is for, at most [`ROUNDS`]
+//! rounds. A red seed of any round fails the test.
+
+use std::collections::BTreeMap;
+
+use journal_sim::level::Level;
+use parosd_sim::campaign::Campaign;
+use parosd_sim::planted::Break;
+
+/// The seeds of one round.
+const ROUND: usize = 6;
+
+/// The most rounds of a test. The rarest thing that a test waits for (a
+/// power loss of the whole cell, a machine that loses its disk after the
+/// cell formed) happens in about one seed in eight: 60 seeds miss it about
+/// one run in three thousand.
+const ROUNDS: usize = 10;
+
+/// What every level must do.
+const ALWAYS: [&str; 5] = [
+    "cell formed",
+    "control write",
+    "election write",
+    "whole read",
+    "two inits at the same time",
+];
+
+/// Runs green rounds at `level` until each of [`ALWAYS`] and of `wanted`
+/// happened.
+fn holds(level: Level, wanted: &[&'static str]) {
+    let mut seen = BTreeMap::new();
+    for _ in 0..ROUNDS {
+        let report = Campaign::new(level, ROUND).run();
+        println!("{}", report.text());
+        assert!(report.is_green(), "{}", report.text());
+        for (what, count) in report.counts {
+            *seen.entry(what).or_insert(0) += count;
+        }
+        if ALWAYS.iter().chain(wanted).all(|w| seen.contains_key(w)) {
+            return;
+        }
+    }
+    panic!("{level:?}: the runs did not do all of {ALWAYS:?} and {wanted:?}: {seen:?}");
+}
+
+/// Runs rounds at `level` with machines that break the format rule, until a
+/// seed is red with a cause that names each of `rules`.
+fn turns_red(level: Level, planted: Break, rules: &[&str]) {
+    let mut red = Vec::new();
+    for _ in 0..ROUNDS {
+        let report = Campaign::new(level, ROUND).plant(planted).run();
+        println!("{}", report.text());
+        red.extend(report.red);
+        let named = |rule: &&str| red.iter().any(|(_, cause)| cause.contains(*rule));
+        if rules.iter().all(named) {
+            return;
+        }
+    }
+    panic!("{planted:?} at {level:?} did not turn {rules:?} red: {red:?}");
+}
+
+#[test]
+fn a_cell_holds_on_a_calm_network() {
+    holds(Level::Calm, &["init stopped in the middle"]);
+}
+
+#[test]
+fn a_cell_comes_back_when_every_machine_restarts() {
+    holds(Level::Reboot, &["whole cell restarted"]);
+}
+
+#[test]
+fn a_cell_holds_under_message_faults() {
+    holds(Level::Messages, &["init stopped in the middle"]);
+}
+
+#[test]
+fn a_cell_holds_under_partitions() {
+    holds(Level::Cuts, &["init stopped in the middle"]);
+}
+
+#[test]
+fn a_cell_holds_with_long_down_times() {
+    holds(Level::LongDown, &["init gave up"]);
+}
+
+#[test]
+fn a_cell_heals_from_a_lost_disk() {
+    holds(Level::Wipe, &["machine lost its disk", "lost node answers"]);
+}
+
+#[test]
+fn a_cell_holds_on_failing_disks() {
+    holds(Level::TornWrite, &["machine asked for a restart"]);
+}
+
+#[test]
+fn a_cell_holds_on_rotting_disks() {
+    holds(
+        Level::Rot,
+        &[
+            "machine lost its disk",
+            "node store refused on damage",
+            "lost node found no store",
+        ],
+    );
+}
+
+#[test]
+fn a_cell_holds_under_every_fault() {
+    holds(Level::Top, &["machine asked for a restart"]);
+}
+
+#[test]
+fn a_seed_replays() {
+    let report = Campaign::new(Level::Top, 4).check_determinism().run();
+    assert!(report.is_green(), "{}", report.text());
+}
+
+#[test]
+fn a_machine_that_formats_again_after_a_wipe_turns_red() {
+    turns_red(Level::Wipe, Break::FormatAgain, &["lost task"]);
+}
+
+#[test]
+fn a_manifest_that_lost_its_last_record_turns_red() {
+    turns_red(Level::Reboot, Break::OlderManifest, &["format:", "votes:"]);
+}

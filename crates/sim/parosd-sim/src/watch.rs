@@ -1,0 +1,253 @@
+//! The [`Watch`] of a machine under test: it records what the tasks write,
+//! send and lose, and changes nothing.
+
+use std::collections::BTreeMap;
+use std::io;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use journal_sim::under_test::agreement::Agreement;
+use journal_sim::under_test::recorded::{
+    RecordedMatchmakerStorage, RecordedNetwork, RecordedStorage,
+};
+use moonpool_sim::SimContext;
+use paros_consensus::WriteOp;
+use paros_consensus::matchmaker::{MatchmakerHardState, MatchmakerWriteOp, RegistryStorage};
+use paros_control::cell::Task;
+use paros_journal::config::{Address, Role};
+use paros_journal::ports::{Network, Storage};
+use paros_journal::wire::Packet;
+use paros_journal_moonpool::storage::{self, NodeImage};
+use parosd::Watch;
+
+use crate::record::Record;
+
+/// What the harness sees of one start of a machine.
+pub struct Watched {
+    ctx: SimContext,
+    record: Record,
+    /// The tasks that this start began from a store.
+    stores: Stores,
+}
+
+/// The stores that a start of a machine opened, by their task: `false`
+/// once the store is lost.
+type Stores = Arc<Mutex<BTreeMap<Task, bool>>>;
+
+fn lock(stores: &Stores) -> MutexGuard<'_, BTreeMap<Task, bool>> {
+    stores.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl Watched {
+    /// The machine of `ctx` starts.
+    #[must_use]
+    pub fn new(ctx: &SimContext, record: &Record) -> Self {
+        record.starts(ctx);
+        Self {
+            ctx: ctx.clone(),
+            record: record.clone(),
+            stores: Stores::default(),
+        }
+    }
+
+    fn losing<S: Storage>(&self, task: Task, inner: S, blank: fn(&S::Image) -> bool) -> Losing<S> {
+        lock(&self.stores).insert(task, true);
+        Losing {
+            inner,
+            blank,
+            task,
+            ctx: self.ctx.clone(),
+            record: self.record.clone(),
+            stores: Arc::clone(&self.stores),
+        }
+    }
+}
+
+impl Drop for Watched {
+    fn drop(&mut self) {
+        self.record.stops(self.ctx.my_ip());
+    }
+}
+
+impl Watch for Watched {
+    type Node<S>
+        = Losing<RecordedStorage<S>>
+    where
+        S: Storage<Image = Option<NodeImage>, Write = WriteOp>;
+
+    type Matchmaker<S>
+        = Losing<Formats<RecordedMatchmakerStorage<S>>>
+    where
+        S: Storage<Write = MatchmakerWriteOp>,
+        S::Image: RegistryStorage;
+
+    type Network<N: Network> = Seen<N>;
+
+    fn node<S>(&self, task: Task, store: S) -> Self::Node<S>
+    where
+        S: Storage<Image = Option<NodeImage>, Write = WriteOp>,
+    {
+        let recorder = self.record.recorder(task, &self.ctx);
+        let agreement = Agreement::node(&self.ctx, &recorder);
+        let store = RecordedStorage {
+            inner: store,
+            recorder,
+            agreement,
+            sealed_damaged: false,
+        };
+        self.losing(task, store, Option::is_none)
+    }
+
+    fn matchmaker<S>(&self, task: Task, store: S) -> Self::Matchmaker<S>
+    where
+        S: Storage<Write = MatchmakerWriteOp>,
+        S::Image: RegistryStorage,
+    {
+        let recorder = self.record.recorder(task, &self.ctx);
+        let agreement = Agreement::matchmaker(&self.ctx, &recorder);
+        let store = Formats {
+            inner: RecordedMatchmakerStorage::new(store, &recorder, agreement),
+            task,
+            record: self.record.clone(),
+        };
+        self.losing(task, store, |_| false)
+    }
+
+    fn network<N: Network>(&self, task: Task, network: N) -> Seen<N> {
+        self.record.runs(task, &self.ctx);
+        let store = lock(&self.stores).get(&task).copied();
+        if matches!(task.role, Role::Node(_)) && store != Some(true) {
+            if store.is_none() {
+                // The machine is a new one at this address, so every task
+                // of the machine before it is lost.
+                self.record.lose_all(&self.ctx);
+                self.record.lose_with_disk(task, &self.ctx);
+            }
+            self.record.count("lost node answers");
+            return Seen::Lost(network);
+        }
+        let recorder = self.record.recorder(task, &self.ctx);
+        let retired = recorder.clone();
+        let retiring = Arc::new(move || retired.retired());
+        Seen::Runs(Box::new(RecordedNetwork::new(network, recorder, retiring)))
+    }
+}
+
+/// The network of a task.
+pub enum Seen<N> {
+    /// The task runs from its store.
+    Runs(Box<RecordedNetwork<N>>),
+    /// The task only answers that its store is lost.
+    Lost(N),
+}
+
+impl<N: Network> Network for Seen<N> {
+    async fn send(&self, to: &Address, packet: Packet) -> io::Result<()> {
+        match self {
+            Self::Runs(network) => network.send(to, packet).await,
+            Self::Lost(network) => network.send(to, packet).await,
+        }
+    }
+
+    async fn receive(&self) -> io::Result<Packet> {
+        match self {
+            Self::Runs(network) => network.receive().await,
+            Self::Lost(network) => network.receive().await,
+        }
+    }
+
+    fn host(&self, address: &Address) -> String {
+        match self {
+            Self::Runs(network) => network.host(address),
+            Self::Lost(network) => network.host(address),
+        }
+    }
+}
+
+/// A store whose refusal on damage loses its task.
+pub struct Losing<S: Storage> {
+    inner: S,
+    /// Whether an image says that there is no store.
+    blank: fn(&S::Image) -> bool,
+    task: Task,
+    ctx: SimContext,
+    record: Record,
+    stores: Stores,
+}
+
+impl<S: Storage> Losing<S> {
+    fn judge<T>(&self, result: io::Result<T>) -> io::Result<T> {
+        if result.as_ref().is_err_and(storage::is_damage) {
+            self.record.count(match self.task.role {
+                Role::Node(_) => "node store refused on damage",
+                _ => "matchmaker store refused on damage",
+            });
+            self.record.lose(self.task, &self.ctx);
+            lock(&self.stores).insert(self.task, false);
+        }
+        result
+    }
+}
+
+impl<S: Storage> Storage for Losing<S> {
+    type Image = S::Image;
+    type Write = S::Write;
+
+    async fn load(&mut self) -> io::Result<S::Image> {
+        let loaded = self.inner.load().await;
+        let image = self.judge(loaded)?;
+        if (self.blank)(&image) {
+            self.record.finds_no_store(self.task);
+            lock(&self.stores).insert(self.task, false);
+        } else {
+            self.record.runs_from_store(self.task, &self.ctx);
+        }
+        Ok(image)
+    }
+
+    async fn persist(&mut self, writes: &[S::Write]) -> io::Result<()> {
+        let persisted = self.inner.persist(writes).await;
+        self.judge(persisted)
+    }
+
+    async fn scrub(&mut self, spare: bool) -> io::Result<bool> {
+        let scrubbed = self.inner.scrub(spare).await;
+        self.judge(scrubbed)
+    }
+}
+
+/// The store of a matchmaker, judged: once it was written, it is never new
+/// again.
+pub struct Formats<S> {
+    inner: S,
+    task: Task,
+    record: Record,
+}
+
+impl<S> Storage for Formats<S>
+where
+    S: Storage<Write = MatchmakerWriteOp>,
+    S::Image: RegistryStorage,
+{
+    type Image = S::Image;
+    type Write = MatchmakerWriteOp;
+
+    async fn load(&mut self) -> io::Result<S::Image> {
+        let image = self.inner.load().await?;
+        let new = image.initial_state() == MatchmakerHardState::formatted()
+            && image.registrations().is_empty();
+        self.record.read(self.task, new);
+        Ok(image)
+    }
+
+    async fn persist(&mut self, writes: &[MatchmakerWriteOp]) -> io::Result<()> {
+        self.inner.persist(writes).await?;
+        if !writes.is_empty() {
+            self.record.wrote(self.task);
+        }
+        Ok(())
+    }
+
+    async fn scrub(&mut self, spare: bool) -> io::Result<bool> {
+        self.inner.scrub(spare).await
+    }
+}

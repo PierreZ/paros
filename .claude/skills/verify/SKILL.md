@@ -18,12 +18,13 @@ themselves: no step needs a secret, a screen or a network host other than the fl
 | The change touches | Run |
 |---|---|
 | `paros-consensus` | `cargo run -p paros-consensus --example single_decree` and `--example grow`; then the walks: `cargo nextest run --release -p consensus-sim` (more seeds: `MOONPOOL_WALK_SEEDS=1500`) |
-| a protocol rule | the above, then a Specular run (`docs/specular.md`, `scripts/specular.sh`) |
+| a protocol rule | the above, then its simulation judge with the rule (green) and without it (red). Specular runs are postponed (`docs/specular.md`) |
 | `paros-controller` | `cargo run -p paros-controller --example heal` |
 | `paros-journal`, `-port`, `-moonpool` | `cargo run -p paros-journal --example journal` and `--example many_writers`; `cargo run -p paros-journal-moonpool --example journal_sim` and `--example journal_tokio`; `cargo run -p paros-journal-port --example calls` |
 | `paros-replicated-state-machine` | `cargo run -p paros-replicated-state-machine --example kv` |
 | `paros-control`, `paros-protocol`, `paros-client`, `parosctl`, `parosd` | `cargo run -p paros-control --example cell`; `cargo run -p paros-client --example client`; `cargo run -p parosd --example cell_sim` |
 | `journal-sim`, or the journal under faults | one level (seconds per seed): `cargo build --profile campaigns -p journal-sim --bin nightly`, then `target/campaigns/nightly run <level> 50 /tmp/<level>.hits` (levels: calm, reboot, messages, cuts, longdown, wipe, tornwrite, rot, top). The campaigns of CI: `cargo nextest run --cargo-profile campaigns -p journal-sim -E 'binary(paros_journal)'` (about 25 minutes on four cores; leave it to CI unless the change needs it) |
+| `parosd-sim`, or the machine under faults | one level (about 10 seconds of one core per seed): `cargo build --profile campaigns -p parosd-sim --bin cell`, then `target/campaigns/cell run <level> 12` (the levels of journal-sim), and a machine that breaks the format rule, which must turn red: `target/campaigns/cell older-manifest reboot 8` |
 | `replicated-state-machine-sim`, or a member on the journal | one level: `cargo build --profile campaigns -p replicated-state-machine-sim`, then `target/campaigns/campaign run <level> <one\|many> 30` (the levels of `journal-sim`, one writer or many; one minute on four cores); replay a red seed with `campaign replay <level> <one\|many> <seed>`. The planted breaks: `cargo nextest run --cargo-profile campaigns -p replicated-state-machine-sim -E 'binary(campaigns) & test(red)'` |
 | the facade `paros` | `cargo run -p paros --example consensus` |
 | `website/` or `paros-wasm` | the `update-the-site` skill: `scripts/build-wasm.sh`, then `npm ci && npm run build` in `website/site` (`nix develop .#site`), and the 390 px and 1280 px check |
@@ -48,6 +49,6 @@ A check that cannot fail proves nothing. Pick the one that fits:
 
 Put in the report, for each run: the command, the last lines it printed (the summary, the
 seeds, the judges), and the exit code. Name what you did not run and why (for example, a
-Specular run that the change does not need). A red seed is a finding: replay it alone
+level that the change does not touch). A red seed is a finding: replay it alone
 (`target/campaigns/nightly replay <level> <seed>`, or `MOONPOOL_WALK_SEED=<seed>`), never
 run it again until it is green.

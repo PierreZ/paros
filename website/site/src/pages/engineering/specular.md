@@ -18,9 +18,9 @@ code.
 of what it does, and validate the model against traces of real runs. TLC searches the model,
 and each counterexample goes back to the code as a test that must fail.
 
-**No rule of the core merges before its check.** A change to a protocol rule of
-`paros-consensus` needs a Specular verdict: a check that passes with the rule, a control that
-fails without it, and no reproduced counterexample.
+**A verdict needs three things:** a check that passes with the rule, a control that fails
+without it, and no reproduced counterexample. Runs are postponed until a bigger machine
+is there. Until then a simulation judge decides: it passes with the rule and fails without it.
 
 ## The traces come from the walks
 
@@ -43,7 +43,7 @@ start from them.
 
 <aside class="callout" data-tag="What it does not do">
 <ul>
-<li>Specular runs on demand, not on each pull request: a run takes hours and costs agent tokens.</li>
+<li>No run checked the newest rules. Specular runs on demand: a run takes hours and costs agent tokens.</li>
 <li>TLC checks a small instance of each model. No invariant is proved at every size.</li>
 <li>A model checks what the agents understood of the code, and the walks run the core alone.</li>
 </ul>

@@ -969,6 +969,7 @@ version = "0.3.0"
 dependencies = [
  "async-trait",
  "futures",
+ "moonpool-buggify",
  "moonpool-core",
  "moonpool-rpc",
  "moonpool-sim",
@@ -1080,6 +1081,8 @@ dependencies = [
  "paros-client",
  "paros-consensus",
  "paros-control",
+ "paros-journal",
+ "paros-protocol",
 ]
 
 [[package]]
@@ -1095,10 +1098,28 @@ dependencies = [
  "paros-client",
  "paros-consensus",
  "paros-control",
+ "paros-journal",
  "paros-journal-moonpool",
  "paros-protocol",
  "paros-replicated-state-machine",
  "parosctl",
+]
+
+[[package]]
+name = "parosd-sim"
+version = "0.3.0"
+dependencies = [
+ "async-trait",
+ "futures",
+ "journal-sim",
+ "moonpool-rpc",
+ "moonpool-sim",
+ "paros-client",
+ "paros-consensus",
+ "paros-control",
+ "paros-journal",
+ "paros-journal-moonpool",
+ "parosd",
 ]
 
 [[package]]

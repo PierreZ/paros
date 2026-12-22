@@ -3,7 +3,7 @@
 One **card** per concept that paros uses. A card explains its concept in depth (the problem,
 the protocol, why it is safe) and maps it onto the paros code. Every card is backed by at least
 one real source outside paros: a paper transcript in `../references/papers/` or an analysis of
-a real implementation in `../references/<repo>/`. Decided in #745 (Paxos knowledge base).
+a real implementation in `../references/<repo>/`.
 
 Read this file first. The index of every concept, its card and its sources is
 [`concepts.md`](concepts.md).

@@ -15,13 +15,11 @@
 //! program may run: it asks each node and each matchmaker for its
 //! feedback, and replaces a node that stays silent with a spare.
 //!
-//! A node also runs the handover of the matchmaker set when an operator or
-//! a journal controller orders one, toward the target of the order. The
-//! handover keeps nothing on disk: each run draws a new run id, which its
-//! decree ballots carry, so a restart never reuses a decree ballot
-//! (`301b57d:specs/tla/decree-restart/`, `Bind = "run"`). A node never finishes a
-//! stopped set on its own: the controller orders the finish toward its own
-//! target.
+//! The controller also runs the handover of the matchmaker set, toward its
+//! own target; a node never does. The handover keeps nothing on disk: each
+//! run draws a new run id, which its decree ballots carry, so a restart
+//! never reuses a decree ballot
+//! (`301b57d:specs/tla/decree-restart/`, `Bind = "run"`).
 //!
 //! A batcher ([`run_batcher`]) and an unbatcher ([`run_unbatcher`]) are
 //! the stateless tasks of the request path of Compartmentalized Paxos

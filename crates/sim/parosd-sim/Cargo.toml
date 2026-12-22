@@ -1,0 +1,29 @@
+[package]
+name = "parosd-sim"
+description = "The simulation of a parosd cell under moonpool-sim: five machines, cell init, restarts and lost disks, with judges of the format rule"
+version.workspace = true
+publish = false
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+readme = "README.md"
+
+# Test only. The machines are the ones of `parosd`. The fault levels, the
+# recorders of a store and the judges of a journal are the ones of
+# journal-sim.
+[dependencies]
+moonpool-sim = "0.9.0"
+moonpool-rpc = "0.9.0"
+journal-sim = { path = "../journal-sim" }
+paros-client = { path = "../../lib/paros-client" }
+paros-consensus.workspace = true
+paros-control = { path = "../../lib/paros-control" }
+paros-journal = { path = "../../lib/paros-journal" }
+paros-journal-moonpool = { path = "../../lib/paros-journal-moonpool" }
+parosd = { path = "../../bin/parosd" }
+async-trait = "0.1"
+futures = "0.3"
+
+[lints]
+workspace = true

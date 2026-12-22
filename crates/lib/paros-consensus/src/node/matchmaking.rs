@@ -743,6 +743,7 @@ impl ColocatedNode {
         let quorum = m.quorum_held(matchmakers);
         let (prior, abandonable) = (m.prior(), m.abandonable());
         let watermark = m.watermark();
+        let behind: Vec<MatchmakerId> = m.behind().collect();
         let disagreements = m.disagreements();
         let config = m.config().clone();
         // The matchmaking → Phase 1 boundary. The registered quorum is
@@ -773,6 +774,7 @@ impl ColocatedNode {
             "every prior configuration is drawn from the node pool"
         );
         self.matchmaking = None;
+        self.pass_floor_on(watermark, &behind);
         if self.role == NodeRole::Leader {
             // A leader's move (MMP §4.4): the next step of its ballot is
             // registered, and no ballot lies between them. Its promise still

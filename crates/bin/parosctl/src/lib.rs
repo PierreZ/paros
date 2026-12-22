@@ -8,7 +8,10 @@
 //! The library holds the commands and runs them on a [`Client`]. It opens no
 //! socket: the program that does comes later. The output has the style of
 //! `fdbcli`: short sections, one `name - value` on each line, and addresses
-//! and names in place of ids.
+//! and names in place of ids. [`status`] holds the rules and the text of
+//! `status`; no command runs them yet.
+
+pub mod status;
 
 use std::fmt::{self, Write as _};
 use std::net::SocketAddr;
@@ -16,7 +19,9 @@ use std::str::FromStr;
 
 use clap::{Args, Parser, Subcommand};
 use moonpool_rpc::RpcProviders;
-use paros_client::{Client, ClientError, Description, JournalName, MachineId, TenantName};
+use paros_client::{
+    Client, ClientError, Description, Formed, JournalName, MachineId, TenantName, WriteLimits,
+};
 
 /// Works with the journals of a parosd cell.
 #[derive(Clone, Debug, PartialEq, Eq, Parser)]
@@ -75,6 +80,9 @@ impl FromStr for JournalPath {
 /// A command.
 #[derive(Clone, Debug, PartialEq, Eq, Subcommand)]
 pub enum Command {
+    /// Form a cell from new machines. Name every machine of it. Run the
+    /// command again when it stopped in the middle.
+    Init,
     /// Create or list the tenants.
     #[command(subcommand)]
     Tenant(TenantCommand),
@@ -119,6 +127,7 @@ impl Command {
     /// The error of the call.
     pub async fn run<P: RpcProviders>(&self, client: &Client<P>) -> Result<String, ClientError> {
         Ok(match self {
+            Self::Init => formed(&client.init(WriteLimits::DEFAULT).await?),
             Self::Tenant(TenantCommand::Create { name }) => {
                 client.create_tenant(name).await?;
                 format!("The tenant `{name}' has been created\n")
@@ -144,6 +153,22 @@ impl Command {
             }
         })
     }
+}
+
+/// What [`Command::Init`] prints.
+#[must_use]
+pub fn formed(machines: &[(SocketAddr, Formed)]) -> String {
+    let mut text = String::from("Machines:\n");
+    for (socket, formed) in machines {
+        let state = match formed {
+            Formed::Ready => "ready",
+            Formed::LostItsDisk => "lost its disk, not in the cell",
+        };
+        let socket = socket.to_string();
+        writeln!(text, "  {socket:<22} - {state}").expect("a String takes every text");
+    }
+    text.push_str("\nThe cell is ready\n");
+    text
 }
 
 /// One line for each name, with its number, or `None` when there is no name.

@@ -6,10 +6,10 @@ use std::net::SocketAddr;
 
 use clap::error::ErrorKind;
 use clap::{CommandFactory, Parser};
-use paros_client::{MachineId, TenantId, TenantName, WriteLimits};
+use paros_client::{Formed, MachineId, TenantId, TenantName, WriteLimits};
 use paros_consensus::journal::JournalId;
 use paros_control::cell::{Cell, CellIds, Plan};
-use parosctl::{Cli, Command, JournalPath, Reach, TenantCommand, numbered, show};
+use parosctl::{Cli, Command, JournalPath, Reach, TenantCommand, formed, numbered, show};
 
 fn parse(line: &str) -> Result<Cli, ErrorKind> {
     Cli::try_parse_from(line.split(' ')).map_err(|error| error.kind())
@@ -51,6 +51,7 @@ fn a_person_types_a_command() {
             "tenant create acme",
             Command::Tenant(TenantCommand::Create { name: acme() }),
         ),
+        ("init", Command::Init),
         ("tenant list", Command::Tenant(TenantCommand::List)),
         ("create acme/orders", Command::Create { journal: journal() }),
         ("list acme", Command::List { tenant: acme() }),
@@ -90,6 +91,18 @@ fn a_bad_line_is_refused() {
     ] {
         assert_eq!(parse(&format!("parosctl {line}")), Err(kind), "{line}");
     }
+}
+
+#[test]
+fn init_prints_one_line_for_each_machine() {
+    let machines = [(socket(1), Formed::Ready), (socket(2), Formed::LostItsDisk)];
+    let expected = "Machines:
+  10.0.1.1:4500          - ready
+  10.0.1.2:4500          - lost its disk, not in the cell
+
+The cell is ready
+";
+    assert_eq!(formed(&machines), expected);
 }
 
 #[test]

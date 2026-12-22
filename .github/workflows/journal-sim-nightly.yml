@@ -1,4 +1,4 @@
-# journal-sim every night, on many more seeds than a pull request runs, at
+# journal-sim and parosd-sim every night, on many more seeds than a pull request runs, at
 # each level that the `journal-sim` job of rust.yml judges: every level,
 # from calm to top, rot included.
 #
@@ -13,6 +13,9 @@
 # (`crates/sim/journal-sim/src/must_reach.rs`) that no seed of any level
 # reached. The night records only what failed; nothing starts a fix by
 # itself.
+#
+# The same job then runs seeds of parosd-sim (a cell of five machines) at its
+# level, about 10 seconds of one core each.
 #
 # A seed takes about 0.6 to 2 seconds on one core (reboot is the slowest:
 # 100 seeds in 199 s), so 1200 seeds on four cores take at most about 10
@@ -31,6 +34,9 @@ on:
       seeds:
         description: Seeds of each level
         default: '1200'
+      cell_seeds:
+        description: Seeds of parosd-sim at each level
+        default: '100'
 
 permissions:
   contents: read
@@ -52,12 +58,13 @@ jobs:
         with:
           key: journal-sim
           save-if: ${{ matrix.level == 'calm' }}
-      - name: Build the nightly run
-        run: nix develop --command cargo build --profile campaigns -p journal-sim --bin nightly -p replicated-state-machine-sim --bin campaign
+      - name: Build the nightly runs
+        run: nix develop --command cargo build --profile campaigns -p journal-sim --bin nightly -p parosd-sim --bin cell -p replicated-state-machine-sim --bin campaign
       - name: Run the level
         env:
           LEVEL: ${{ matrix.level }}
           SEEDS: ${{ inputs.seeds || '1200' }}
+          CELL_SEEDS: ${{ inputs.cell_seeds || '100' }}
         run: |
           mkdir -p target/nightly
           status=0
@@ -65,6 +72,7 @@ jobs:
           # The determinism canary: a share of seeds runs twice and must
           # draw the same both times.
           target/campaigns/nightly canary "$LEVEL" 20 > target/nightly/$LEVEL-canary.log 2>&1 || status=1
+          target/campaigns/cell run "$LEVEL" "$CELL_SEEDS" > "target/nightly/$LEVEL-cell.log" 2>&1 || status=1
           # The members of a replicated state machine on the same journal, at
           # the same level: a twelfth of the seeds in each writer mode, at
           # about three times the time of a seed.

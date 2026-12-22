@@ -347,7 +347,10 @@ pub struct Recorder {
 }
 
 impl Recorder {
-    fn new(journal: JournalRef, task: TaskId, ctx: &SimContext) -> Self {
+    /// The recorder of `task` into the registry of `journal`, on the clock
+    /// of `ctx`.
+    #[must_use]
+    pub fn new(journal: JournalRef, task: TaskId, ctx: &SimContext) -> Self {
         let time = ctx.time().clone();
         Self {
             journal,
