@@ -10,7 +10,9 @@
 //! ballot is now below the durable promise, at a slot that holds no record
 //! at its ballot or above, is taken late: the wrapper writes its vote
 //! through the storage (so the recorder sees a `Vote`), sends the answer
-//! through the network (so the recorder sees a `VoteSent`), and forgets it.
+//! to the leader of the ballot (so the recorder sees a `VoteSent`), and
+//! forgets it. The answer to an accept that a proxy leader fans out is
+//! lost, so that the break stays in its own journal.
 //! The work waits for a send because a receive must be cancel safe: the
 //! loop of the node drops it when its clock fires, and a write cut there
 //! would poison the storage.
@@ -173,17 +175,20 @@ where
         else {
             return Ok(true);
         };
-        // The vote goes back to the party that asked for it: the leader,
-        // or the proxy leader that runs the Phase 2 of the slot.
+        // The answer goes back to the leader that asked for the vote. An
+        // accept that a proxy leader fans out gets its vote written and its
+        // answer lost: a proxy leader keeps the round of an old ballot open
+        // and counts the answer, so the slot gets a second chosen value, a
+        // fresh leader of this journal asserts, and the panic takes down a
+        // process that runs the tasks of the other journals too. The judge
+        // of votes turns red at the write.
         let to = match reply_to {
-            Party::Node(proposer) => self.config.address(Role::Node(*proposer)),
-            Party::Proxy(proxy) => usize::try_from(proxy.0)
-                .ok()
-                .and_then(|index| self.config.address(Role::ProxyLeader(index))),
-            Party::Reader(_) => None,
-        };
-        let Some(to) = to.cloned() else {
-            return Ok(true);
+            Party::Node(proposer) => match self.config.address(Role::Node(*proposer)) {
+                Some(address) => Some(address.clone()),
+                None => return Ok(true),
+            },
+            Party::Proxy(_) => None,
+            Party::Reader(_) => return Ok(true),
         };
         let (stale, spent) = {
             let durable = self.storage.durable();
@@ -212,7 +217,9 @@ where
             },
         };
         // A lost answer is a lost packet: the core sees nothing of it.
-        let _ = self.inner.send(&to, answer).await;
+        if let Some(to) = to {
+            let _ = self.inner.send(&to, answer).await;
+        }
         Ok(true)
     }
 }
