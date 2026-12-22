@@ -15,8 +15,9 @@ use std::process::ExitCode;
 use clap::Parser;
 use futures::future::{Either, select};
 use moonpool_core::TokioProviders;
+use paros_control::cell::MachineId;
 use parosd::flags::Flags;
-use parosd::{MachineError, Settings, Unwatched};
+use parosd::{Found, MachineError, Reports, Settings};
 use tokio::signal::unix::{SignalKind, signal};
 
 /// The disk or the network failed: start the program again (`EX_TEMPFAIL`).
@@ -56,6 +57,26 @@ fn say(line: fmt::Arguments<'_>) {
     let _ = writeln!(std::io::stderr(), "{line}");
 }
 
+/// Says which machine starts, before it deletes a store.
+fn found(machine: MachineId, found: Found) {
+    let id = machine.0;
+    match found {
+        Found::Manifest => say(format_args!("machine {id:x} starts again")),
+        Found::New {
+            damaged: true,
+            stores,
+        } => say(format_args!(
+            "WARNING: the manifest is damaged. This is now the new machine {id:x}. \
+             Stores of the old one that it deletes: {stores}"
+        )),
+        Found::New { stores: 0, .. } => say(format_args!("new machine {id:x}")),
+        Found::New { stores, .. } => say(format_args!(
+            "WARNING: no manifest. This is the new machine {id:x}. \
+             Stores of an old one that it deletes: {stores}"
+        )),
+    }
+}
+
 fn broken(what: impl fmt::Display) -> MachineError {
     MachineError::Broken(what.to_string())
 }
@@ -88,7 +109,8 @@ async fn until_a_signal(settings: &Settings) -> Result<(), MachineError> {
     let signals = async {
         select(pin!(stop.recv()), pin!(interrupt.recv())).await;
     };
-    let run = parosd::run(TokioProviders::new(), settings, &Unwatched);
+    let watch = Reports(found);
+    let run = parosd::run(TokioProviders::new(), settings, &watch);
     match select(pin!(run), pin!(signals)).await {
         Either::Left((error, _)) => Err(error),
         Either::Right(_) => Ok(()),
