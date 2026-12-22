@@ -3,7 +3,7 @@
 //! the faulty record matter.
 //!
 //! Random rot lands on any record, and a running node reads it only at its
-//! next boot, by which time a learn or a repair often wrote it again. Three
+//! next boot, by which time a learn or a repair often wrote it again. Four
 //! cases need a strike that picks its record and its crashes:
 //!
 //! - **a lagging vote** that a new leader cannot decide (CTRL, Case 3): a
@@ -26,7 +26,11 @@
 //!   each slot keeps a majority of clean copies. The strike rots a learned
 //!   record of another slot on each live node, then crashes each one in
 //!   turn for a short time, the leader last, so that the first ones are
-//!   still faulty when the last one boots.
+//!   still faulty when the last one boots;
+//! - **a sealed state**: a node loses what the slots below its floor folded
+//!   to, and learns it again from the trim point of a peer. The strike rots
+//!   the entry of one node that has a floor, then crashes it for a short
+//!   time.
 //!
 //! Each damage hits only the entry of a record (its last location): the
 //! hint record stays intact, so the store reads the entry as faulty, never
@@ -89,7 +93,7 @@ impl FaultInjector for AimedRot {
         if !ctx.random().random_bool(0.5) {
             return Ok(());
         }
-        let strikes = ctx.random().random_range(2..6usize);
+        let strikes = ctx.random().random_range(3..7usize);
         for _ in 0..strikes {
             let wait = ctx.random().random_range(2_000..10_000u64);
             ctx.sleep(Duration::from_millis(wait)).await?;
@@ -99,7 +103,7 @@ impl FaultInjector for AimedRot {
             let Some(topology) = Topology::drawn(ctx.state()) else {
                 return Ok(());
             };
-            match ctx.random().random_range(0..4u8) {
+            match ctx.random().random_range(0..5u8) {
                 0 | 1 => {
                     for _ in 0..TRIES {
                         if lagging_vote(ctx, journal, &topology).await?
@@ -116,6 +120,15 @@ impl FaultInjector for AimedRot {
                         if learned(ctx, journal, &topology, &nodes).await?
                             || ctx.chaos_shutdown().is_cancelled()
                         {
+                            break;
+                        }
+                        ctx.sleep(Duration::from_millis(TRY_MS)).await?;
+                    }
+                }
+                3 => {
+                    for _ in 0..TRIES {
+                        let nodes = live_nodes(ctx, journal, &topology)?;
+                        if sealed(ctx, &topology, &nodes)? || ctx.chaos_shutdown().is_cancelled() {
                             break;
                         }
                         ctx.sleep(Duration::from_millis(TRY_MS)).await?;
@@ -148,7 +161,7 @@ impl Node<'_> {
     fn votes(&self) -> Vec<Entry<'_>> {
         self.of_kind(|record| match record {
             NodeRecord::Vote(slot) => Some(slot.0),
-            NodeRecord::Learned(_) => None,
+            NodeRecord::Learned(_) | NodeRecord::Sealed => None,
         })
     }
 
@@ -156,8 +169,14 @@ impl Node<'_> {
     fn learned(&self) -> Vec<Entry<'_>> {
         self.of_kind(|record| match record {
             NodeRecord::Learned(slot) => Some(slot.0),
-            NodeRecord::Vote(_) => None,
+            NodeRecord::Vote(_) | NodeRecord::Sealed => None,
         })
+    }
+
+    /// The entry of the sealed state on its disk, if the node has one.
+    fn sealed(&self) -> Option<Entry<'_>> {
+        self.of_kind(|record| (record == NodeRecord::Sealed).then_some(0))
+            .pop()
     }
 
     fn of_kind(&self, slot: impl Fn(NodeRecord) -> Option<u64>) -> Vec<Entry<'_>> {
@@ -413,6 +432,23 @@ async fn learned(
         .filter(|node| node.task.process != rotted.task.process)
         .collect();
     stop_long(ctx, journal, topology, &others, short).await?;
+    Ok(true)
+}
+
+/// The case of a sealed state ([module docs](self)): whether the moment let
+/// the strike start.
+fn sealed(ctx: &FaultContext, topology: &Topology, nodes: &[Node<'_>]) -> SimulationResult<bool> {
+    let floors: Vec<(&Node<'_>, Entry<'_>)> = nodes
+        .iter()
+        .filter_map(|node| Some((node, node.sealed()?)))
+        .collect();
+    if floors.is_empty() {
+        return Ok(false);
+    }
+    let (node, entry) = &floors[ctx.random().random_range(0..floors.len())];
+    if rot(ctx, topology, node.task, &[*entry]) {
+        crash_short(ctx, topology, node.task, 20..200)?;
+    }
     Ok(true)
 }
 

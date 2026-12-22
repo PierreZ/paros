@@ -212,6 +212,19 @@ pub enum Outcome {
 }
 
 impl JournalState {
+    /// This state with an empty client table. The table grows with every
+    /// client that ever wrote, so a caller that needs only the scalars takes
+    /// this copy.
+    pub(crate) fn scalars(&self) -> JournalState {
+        JournalState {
+            leader: self.leader,
+            term: self.term,
+            next_seq: self.next_seq,
+            first_seq: self.first_seq,
+            clients: BTreeMap::new(),
+        }
+    }
+
     /// What a client learns of this state: everything but the term.
     #[must_use]
     pub fn view(&self) -> JournalView {
@@ -247,7 +260,8 @@ impl JournalState {
                 "a multi-writer journal never has a leader"
             );
         }
-        let before = self.clone();
+        let before = self.scalars();
+        let clients = self.clients.len();
         if let Some(seen) = self.clients.get(&request.client) {
             assert!(request.client.is_set(), "the table holds no unset client");
             if request.id < seen.id {
@@ -278,7 +292,7 @@ impl JournalState {
             );
         }
         assert!(
-            self.clients.len() >= before.clients.len(),
+            self.clients.len() >= clients,
             "the client table never drops a client"
         );
         self.assert_invariants();

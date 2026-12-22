@@ -78,8 +78,9 @@ impl Held {
     }
 
     pub(super) fn trim_to(&mut self, point: Slot, sealed: JournalState) -> JournalState {
+        let base = self.replica.trim_to(&self.log, point, sealed);
         self.log = self.log.split_off(&point);
-        self.replica.trim_to(&self.log, point, sealed)
+        base
     }
 
     pub(super) fn truncate(&mut self, first: Slot) -> JournalState {

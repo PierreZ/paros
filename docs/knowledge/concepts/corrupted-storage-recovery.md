@@ -94,6 +94,12 @@ order.
   record, so nothing waits on the vote. The vote stays faulty: a learn writes no vote
   (Compartmentalized Paxos §3.3). A Phase 2 at the slot writes it again, and a raise of the
   acceptor floor past the slot drops it.
+- **A damaged sealed state.** What the slots below the replica's floor folded to, with the client
+  table, is one entry of the store of a node (paros-journal-moonpool), and it has no local twin.
+  The node boots with no replica floor and no chosen index, and keeps its promise and its votes.
+  It folds the learned records that it still holds from slot zero, or a peer whose floor is
+  higher answers its catch-up with a `TrimmedTo` that carries the state
+  ([catch-up](catch-up.md)).
 - **A leader that cannot finish.** A repair probe that stays blocked for
   `REPAIR_TIMEOUT_ELECTIONS` election timeouts makes the leader resign, so another node, perhaps
   the holder of the missing copy, can try ([PAR §4], LogCabin's recovery timeout).
