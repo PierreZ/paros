@@ -11,6 +11,9 @@
 //! - `nightly canary <level> <seeds>`: runs `seeds` seeds at `level`, each
 //!   twice, and fails when a seed does not replay the same draws
 //!   (moonpool's determinism canary) or is red.
+//! - `nightly two <level> <seeds>`: runs `seeds` seeds of two journals on
+//!   the same machines ([`ParosJournals`]) at `level`, and fails when one is
+//!   red or stalled. `nightly replay-two <level> <seed>` replays one.
 //! - `nightly judge <hits>...`: reads the hits of every run of the night,
 //!   and fails when an entry of the must-reach list held on no seed of any
 //!   run ([`must_reach::unreached`]).
@@ -26,6 +29,7 @@ use journal_sim::inputs::OUTSIDE_THE_CONTRACT;
 use journal_sim::level::Level;
 use journal_sim::must_reach::{self, MUST_REACH, Seen};
 use journal_sim::under_test::ParosJournal;
+use journal_sim::under_test::journals::ParosJournals;
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -34,11 +38,18 @@ fn main() -> ExitCode {
         ["run", level, seeds, hits] => run(level, seeds, hits),
         ["canary", level, seeds] => canary(level, seeds),
         ["judge", files @ ..] if !files.is_empty() => judge(files),
-        ["replay", level, seed] => replay(level, seed),
+        ["two", level, seeds] => two(level, seeds),
+        ["replay", level, seed] => replay(level, seed, |level| {
+            Campaign::new(ParosJournal::default(), level)
+        }),
+        ["replay-two", level, seed] => {
+            replay(level, seed, |level| ParosJournals::two().campaign(level))
+        }
         _ => {
             eprintln!(
                 "usage: nightly run <level> <seeds> <hits> | nightly judge <hits>... \
-                 | nightly replay <level> <seed> | nightly canary <level> <seeds>"
+                 | nightly replay <level> <seed> | nightly canary <level> <seeds> \
+                 | nightly two <level> <seeds> | nightly replay-two <level> <seed>"
             );
             ExitCode::FAILURE
         }
@@ -52,7 +63,7 @@ fn level_named(name: &str) -> Option<Level> {
 }
 
 /// Runs one seed at one level, to debug a red seed that a report named.
-fn replay(level: &str, seed: &str) -> ExitCode {
+fn replay(level: &str, seed: &str, campaign: impl Fn(Level) -> Campaign) -> ExitCode {
     let Some(level) = level_named(level) else {
         eprintln!("no level {level:?}: one of {:?}", Level::ALL);
         return ExitCode::FAILURE;
@@ -61,9 +72,7 @@ fn replay(level: &str, seed: &str) -> ExitCode {
         eprintln!("seed {seed:?} is not a number");
         return ExitCode::FAILURE;
     };
-    let report = Campaign::new(ParosJournal::default(), level)
-        .replay(seed)
-        .run();
+    let report = campaign(level).replay(seed).run();
     for red in &report.red {
         println!("red seed {}: {}", red.seed, red.cause);
     }
@@ -71,6 +80,35 @@ fn replay(level: &str, seed: &str) -> ExitCode {
         println!("seed {seed} is green at {level:?}");
         ExitCode::SUCCESS
     } else {
+        ExitCode::FAILURE
+    }
+}
+
+/// Runs `seeds` seeds of two journals on the same machines at one level.
+fn two(level: &str, seeds: &str) -> ExitCode {
+    let Some(level) = level_named(level) else {
+        eprintln!("no level {level:?}: one of {:?}", Level::ALL);
+        return ExitCode::FAILURE;
+    };
+    let Ok(seeds) = seeds.parse::<usize>() else {
+        eprintln!("seeds {seeds:?} is not a count");
+        return ExitCode::FAILURE;
+    };
+    let report = ParosJournals::two().campaign(level).seeds(seeds).run();
+    println!(
+        "{level:?} two journals: {} seeds, {} red, {} stalled",
+        report.seeds,
+        report.red.len(),
+        report.stalled.len()
+    );
+    if report.is_green() {
+        ExitCode::SUCCESS
+    } else {
+        // Not ready for `nightly replay`, which runs one journal.
+        println!(
+            "two journals, replay with `nightly replay-two`:\n{}",
+            report.red_lines()
+        );
         ExitCode::FAILURE
     }
 }

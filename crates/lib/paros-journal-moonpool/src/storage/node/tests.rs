@@ -439,8 +439,8 @@ fn a_vote_whose_promise_was_lost_raises_the_promise() {
     });
 }
 
-/// A vote below the promise (a chosen value learned at its ballot) leaves
-/// the promise where it is.
+/// A batch that holds a vote below its promise leaves the promise where
+/// it is.
 #[test]
 fn a_vote_below_the_promise_keeps_the_promise() {
     let dir = Dir::new("node-low-vote");

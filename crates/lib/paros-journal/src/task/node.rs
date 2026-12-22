@@ -662,7 +662,8 @@ where
     /// Declares the configuration of the campaign of this node, if it has
     /// one ([`Self::declare_registration`]). The loop declares after the
     /// persist of a batch and before its send, so the registration of the
-    /// campaign leaves only once the simulation holds on it.
+    /// campaign leaves only once the simulation holds on it, or once every
+    /// matchmaker refuses it.
     fn declare_campaign(&mut self) {
         if !moonpool_buggify::shard::is_active() {
             return;
@@ -681,7 +682,8 @@ where
     /// Declares the configuration `members` that this node registers at
     /// `ballot`, in a shard of its own, until a garbage-collection floor
     /// above the highest ballot that registered it is effective
-    /// ([`Self::end_passed_registrations`]). Until then each later campaign
+    /// ([`Self::end_passed_registrations`]), or until every matchmaker
+    /// refuses it. Until then each later campaign
     /// that meets the registration at one matchmaker needs a majority of
     /// `members` (MMP §3.2), whoever leads: the shard of the nodes names
     /// only what the leader knows is in force. A stale campaign (a node

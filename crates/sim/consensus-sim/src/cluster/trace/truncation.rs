@@ -37,10 +37,8 @@ impl Tracer {
     }
 
     /// `report`, `afloor` and `taught`: the watermark that the batch
-    /// reported, then each raise of the acceptor floor that is not the
-    /// floor of a compaction or of a jump of the batch (those raise it
-    /// themselves): `taught` when a `Nack` of the batch carried that floor,
-    /// `afloor` otherwise. A raise comes before the floors and the learns
+    /// reported, then each raise of the acceptor floor: `taught` when a `Nack` of
+    /// the batch carried that floor, `afloor` otherwise. A raise comes before the floors and the learns
     /// of its batch: the floor point arrives on a beat, before the commits
     /// it carries.
     pub(super) fn reports(
@@ -56,17 +54,8 @@ impl Tracer {
                 });
             }
         }
-        let own = |floor: Slot| {
-            batch.writes.iter().any(|op| match op {
-                WriteOp::Truncate { first, .. } => *first == floor,
-                WriteOp::TrimmedTo { point, .. } => *point == floor,
-                _ => false,
-            })
-        };
         for op in batch.writes {
-            if let WriteOp::AcceptorFloor(floor) = op
-                && !own(*floor)
-            {
+            if let WriteOp::AcceptorFloor(floor) = op {
                 let event = match taught.iter().find(|(_, f)| f == floor) {
                     Some((from, _)) => ClusterEvent::FloorTaught {
                         node: batch.id,
