@@ -52,12 +52,13 @@ use std::io;
 use std::time::Duration;
 
 use paros_consensus::NodeId;
+use paros_consensus::contract::feedback::MatchmakerFeedback;
 use paros_consensus::contract::reply::Reply;
 use paros_consensus::journal::JournalId;
 
-use crate::config::{Address, Role};
+use crate::config::{Address, AddressBook, JournalConfig, Role};
 use crate::ports::Network;
-use crate::wire::Packet;
+use crate::wire::{Feedback, Packet};
 
 /// Why a task stopped.
 #[derive(Debug)]
@@ -122,6 +123,40 @@ pub(crate) async fn send_reply<N: Network>(network: &N, reply: Reply) {
     }
 }
 
+/// Asks each matchmaker of `config` for its feedback, for the task at `me`
+/// that hears no node: every node it knows may be lost for good. The
+/// feedback names the newest configuration that the matchmaker keeps, with
+/// the address of each member ([`learn_members`]).
+pub(crate) async fn ask_matchmakers<N: Network>(network: &N, config: &JournalConfig, me: &Address) {
+    probe!(
+        reachable,
+        "paros-journal: a task that hears no node asks the matchmakers"
+    );
+    let ask = Packet::AskFeedback {
+        reply_to: me.clone(),
+        ask: 0,
+    };
+    for address in config.matchmakers.values() {
+        let _ = network.send(address, ask.clone()).await;
+    }
+}
+
+/// Learns where the members of the newest configuration of `feedback` are,
+/// when it is the feedback of a matchmaker ([`ask_matchmakers`]).
+pub(crate) fn learn_members(book: &mut AddressBook, feedback: &Feedback) {
+    if let Feedback::Matchmaker(MatchmakerFeedback {
+        registered: Some((_, config)),
+        ..
+    }) = feedback
+        && !book.learn(config).is_empty()
+    {
+        probe!(
+            reachable,
+            "paros-journal: a matchmaker tells a task where a member is"
+        );
+    }
+}
+
 /// The node after `node` in `nodes`, in a circle. A `node` that is not in
 /// `nodes` gives the first node.
 ///
@@ -141,4 +176,36 @@ pub(crate) fn after(nodes: &[NodeId], node: NodeId) -> NodeId {
 pub(crate) fn next_beat_after(due: Duration, tick: Duration, now: Duration) -> Duration {
     let next = due + tick;
     if next < now { now + tick } else { next }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use paros_consensus::Ballot;
+    use paros_consensus::membership::{
+        AcceptorConfig, MatchmakerGeneration, MatchmakerId, MatchmakerSet, QuorumSystem,
+    };
+
+    use super::*;
+    use crate::config::endpoint_of;
+
+    /// The feedback of matchmaker 0, whose newest registration is the
+    /// configuration of node 9 alone, with its address.
+    pub(crate) fn feedback_naming_node_9() -> Packet {
+        let config = AcceptorConfig::new(vec![NodeId(9)], QuorumSystem::Majority)
+            .with_endpoints([(NodeId(9), endpoint_of(&Address::from("node-9")))].into());
+        Packet::Feedback {
+            ask: 0,
+            feedback: Feedback::Matchmaker(MatchmakerFeedback {
+                id: MatchmakerId(0),
+                set: MatchmakerSet::new(MatchmakerGeneration(0), vec![MatchmakerId(0)]),
+                active: true,
+                stopped: false,
+                successor: None,
+                lost: false,
+                reconfigured: None,
+                registered: Some((Ballot::default(), config)),
+                retired: Vec::new(),
+            }),
+        }
+    }
 }

@@ -70,7 +70,9 @@ paros for a change of members, a disk fault or a compaction is paper-silent.
   each older configuration of `H_b` (the seal, #1209 (seal each row of a full grid),
   `AcceptorConfig::has_phase1_seal`). Why: a read on an old configuration can miss a write of a
   new one. A replica refuses a `Read` on a basis older than its own (`ReadRefused`) and names
-  its basis: that is how a reader learns a newer basis, not a safety rule. Check:
+  its basis: that is how a reader learns a newer basis, not a safety rule. A round that expires
+  with no quorum asks the replica for its basis too, since every member of an old basis may be
+  gone. Check:
   [`specs/tla/reads/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/reads/) (`grid_full_seal`, `grid_full_seal_others` pass; the control `grid_full`,
   with no seal, fails) and [`specs/tla/read-replica/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/read-replica/) (`client_stale`, `client_grid` pass; the
   control `client_no_fence`, with no fence on the answers, fails).

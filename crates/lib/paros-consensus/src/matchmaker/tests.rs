@@ -1202,7 +1202,7 @@ fn the_reported_reconfiguration_follows_the_registry() {
     );
     assert_eq!(
         mm.feedback().registered,
-        Some(ballot(3, 2)),
+        Some((ballot(3, 2), config(&[0, 1, 2]))),
         "the newest registration of any kind"
     );
     assert_eq!(mm.advance_gc_watermark(G0, ballot(3, 2)), GcOutcome::Raised);
@@ -1214,7 +1214,7 @@ fn the_reported_reconfiguration_follows_the_registry() {
     );
     assert_eq!(
         mm.feedback().registered,
-        Some(ballot(3, 2)),
+        Some((ballot(3, 2), config(&[0, 1, 2]))),
         "the floor keeps the registration at the watermark"
     );
 }

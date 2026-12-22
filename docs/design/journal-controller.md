@@ -106,6 +106,11 @@ move names the address of each member (`ClientCall::Reconfigure::addresses`), an
 configuration carries the address of each member as an endpoint (`AcceptorConfig::endpoints`):
 the matchmakers record it with the configuration, a node learns a new member from the
 configuration of a message before the core steps it, and a hint names the address of the leader.
+A new machine can come when every node of its `JournalConfig` is lost: its announcements then
+reach no live node. A matchmaker that refuses its campaign names the newest configuration it
+keeps, so the node learns the live members there and announces itself to them. A handle or a
+batcher that hears no node asks the matchmakers for their feedback, which names the newest
+configuration each one keeps, and learns the live members the same way.
 The controller keeps no durable state for it: a controller that restarts learns the new node from
 its next announcement, or from the configurations in the feedback of the nodes.
 
