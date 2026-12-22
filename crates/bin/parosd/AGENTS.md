@@ -3,6 +3,13 @@
 The machine of a cell. Layer 9 of `scripts/layers.sh`: it stands on
 paros-client, because a machine finds the controller as a client does.
 
+- `src/machine.rs` → `run`, `Settings`, `MachineError`. `Failed` asks for a
+  restart of the whole process, `Broken` is a bug.
+- `src/disk.rs` → the manifest (`EntryList` of paros-journal-moonpool) and the
+  stores. The order never changes: format the store, write "formatted", run the
+  task. A lost manifest makes a new machine, and its stores are deleted first.
+- `src/tasks.rs` → one future for each task. `src/watch.rs` → `Watch`, the
+  place where a simulation sees the ports of each task.
 - `src/answer.rs` → the answers, pure functions of `Option<&Cell>`. `None`, or a
   copy below the position of the request, is `NotReady`, never `NotFound`.
   `where_is` takes the controller from its caller: the election knows it.

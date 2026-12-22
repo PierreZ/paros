@@ -30,6 +30,9 @@ moonpool line of the workspace, until moonpool publishes it.
 - `src/methods.rs` → `Envelope` (protobuf), `Kind`, the fifteen one-way
   methods, `encode`/`decode` (postcard of `paros_journal::wire::Packet`; a
   packet of another kind than its method is dropped).
+- `src/storage/list.rs` → `EntryList`, the list of a program: whole or lost,
+  never older. It names no shard, so moonpool counts its damage as the loss of
+  every copy on the machine. `storage::clear` deletes a store that is lost.
 - `src/storage.rs` + `src/storage/` → `NodeStore` and `MatchmakerStore`
   on moonpool-journal. Every matchmaker store holds the identity mark from
   its creation (`MatchmakerStore::format`). Every store error is either a failure

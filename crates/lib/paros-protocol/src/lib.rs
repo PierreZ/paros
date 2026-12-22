@@ -293,7 +293,8 @@ pub struct FormRequest {
 /// The answer to [`FormRequest`].
 #[derive(Clone, PartialEq, prost::Message)]
 pub struct FormReply {
-    /// `Done` once the plan is on the disk of the machine, `OtherCell`,
+    /// `Done` once the plan is on the disk of the machine and each store
+    /// that the plan gives to it is formatted, `OtherCell`,
     /// `NotReady` when the ticket ended or the plan does not name the
     /// machine, or `BadRequest`: the bytes hold no plan, or its write limits
     /// are not those of the machine.

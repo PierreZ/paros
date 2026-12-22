@@ -63,6 +63,8 @@ struct Machine {
     stores: BTreeSet<Task>,
     /// The cell of the tasks that it runs since its last start.
     cell: Option<TenantId>,
+    /// The manifest that a planted break did not finish to write.
+    planting: Option<Vec<Vec<u8>>>,
 }
 
 fn now_ms(ctx: &SimContext) -> u64 {
@@ -109,6 +111,20 @@ impl Record {
     pub fn note(&self, ctx: &SimContext, what: impl std::fmt::Display) {
         let line = format!("{:>7} ms  {}  {what}", now_ms(ctx), ctx.my_ip());
         self.lock().story.push(line);
+    }
+
+    /// The manifest that a planted break writes on the disk of the machine
+    /// of `ctx`, `None` once it is there.
+    pub fn plants(&self, ctx: &SimContext, entries: Option<Vec<Vec<u8>>>) {
+        let mut inner = self.lock();
+        let machine = inner.machines.entry(ctx.my_ip().to_owned()).or_default();
+        machine.planting = entries;
+    }
+
+    /// The manifest of [`Record::plants`] that is not on the disk yet.
+    #[must_use]
+    pub fn planting(&self, ctx: &SimContext) -> Option<Vec<Vec<u8>>> {
+        self.lock().machines.get(ctx.my_ip())?.planting.clone()
     }
 
     /// What happened, in order.
