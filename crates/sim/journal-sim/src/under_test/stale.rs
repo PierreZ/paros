@@ -1,5 +1,5 @@
-//! The planted break of a stale accept that answers: a node takes an
-//! accept below its durable promise, writes the vote and answers it.
+//! The planted break of a stale accept: a node takes an accept below its
+//! durable promise, writes the vote and answers it.
 //!
 //! The core refuses such an accept, so the break sits in two wrappers of
 //! the node, outside the core. [`SharedStorage`] lets the network wrapper
@@ -14,9 +14,7 @@
 //! The work waits for a send because a receive must be cancel safe: the
 //! loop of the node drops it when its clock fires, and a write cut there
 //! would poison the storage.
-//! The judge of votes must turn red at the send. The vote of such an accept
-//! is often one that a peer accepted at that ballot: it looks like a
-//! catch-up, and only the rule on what leaves the acceptor sees it.
+//! The judge of votes must turn red at the write of the vote.
 
 use std::collections::BTreeMap;
 use std::io;

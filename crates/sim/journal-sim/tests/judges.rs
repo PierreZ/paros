@@ -852,7 +852,7 @@ fn a_promise_lost_at_boot_is_red() {
 
 /// The start, then a second acceptor that votes value 8 at slot 1 under
 /// ballot (1, 1), and the first acceptor that promises ballot (2, 1).
-fn catch_up_start() -> History {
+fn peer_voted_start() -> History {
     let (mut h, _) = start();
     h.push(Event::Boot {
         acceptor: AcceptorId(2),
@@ -957,11 +957,12 @@ fn a_vote_below_the_promise_is_red() {
 }
 
 #[test]
-fn a_catch_up_below_the_promise_of_a_value_another_acceptor_voted_is_green() {
-    let mut h = catch_up_start();
-    // The acceptor learns that value 8 was chosen at slot 1 under ballot
-    // (1, 1), and writes it at that ballot, below its promise.
-    h.push(Event::Vote {
+fn a_vote_below_the_promise_of_a_value_another_acceptor_voted_is_red() {
+    let mut h = peer_voted_start();
+    // Acceptor 2 voted 8 at slot 1 under (1, 1). A vote of acceptor 1 there
+    // below its promise of (2, 1) is a late accept: the core writes no vote
+    // below its promise, even of a value that a peer voted.
+    let at = h.push(Event::Vote {
         acceptor: AcceptorId(1),
         slot: 1,
         ballot: Ballot {
@@ -971,11 +972,11 @@ fn a_catch_up_below_the_promise_of_a_value_another_acceptor_voted_is_green() {
         },
         value: 8,
     });
-    assert_eq!(h.verdict("votes"), Verdict::Green);
+    h.assert_red("votes", at, "a stale accept");
 }
 
 #[test]
-fn a_catch_up_of_a_value_another_acceptor_voted_at_boot_is_green() {
+fn a_vote_below_the_promise_of_a_value_another_acceptor_read_back_is_red() {
     let (mut h, _) = start();
     h.push(Event::Boot {
         acceptor: AcceptorId(2),
@@ -1003,114 +1004,7 @@ fn a_catch_up_of_a_value_another_acceptor_voted_at_boot_is_green() {
             step: 0,
         },
     });
-    h.push(Event::Vote {
-        acceptor: AcceptorId(1),
-        slot: 1,
-        ballot: Ballot {
-            round: 1,
-            node: 1,
-            step: 0,
-        },
-        value: 8,
-    });
-    assert_eq!(h.verdict("votes"), Verdict::Green);
-}
-
-#[test]
-fn a_catch_up_of_another_value_than_the_one_voted_elsewhere_is_red() {
-    let mut h = catch_up_start();
     let at = h.push(Event::Vote {
-        acceptor: AcceptorId(1),
-        slot: 1,
-        ballot: Ballot {
-            round: 1,
-            node: 1,
-            step: 0,
-        },
-        value: 9,
-    });
-    h.assert_red("votes", at, "below its");
-}
-
-#[test]
-fn a_catch_up_at_another_ballot_than_the_one_voted_elsewhere_is_red() {
-    let mut h = catch_up_start();
-    let at = h.push(Event::Vote {
-        acceptor: AcceptorId(1),
-        slot: 1,
-        ballot: Ballot {
-            round: 1,
-            node: 2,
-            step: 0,
-        },
-        value: 8,
-    });
-    h.assert_red("votes", at, "below its");
-}
-
-#[test]
-fn a_catch_up_at_another_slot_than_the_one_voted_elsewhere_is_red() {
-    let mut h = catch_up_start();
-    let at = h.push(Event::Vote {
-        acceptor: AcceptorId(1),
-        slot: 2,
-        ballot: Ballot {
-            round: 1,
-            node: 1,
-            step: 0,
-        },
-        value: 8,
-    });
-    h.assert_red("votes", at, "below its");
-}
-
-#[test]
-fn a_catch_up_of_a_value_a_peer_voted_twice_is_red_at_the_peer() {
-    let mut h = catch_up_start();
-    // Acceptor 2 holds 8 at slot 1 under (1, 1); a second value there is
-    // red, and that value never makes acceptor 2 a holder of it.
-    let at = h.push(Event::Vote {
-        acceptor: AcceptorId(2),
-        slot: 1,
-        ballot: Ballot {
-            round: 1,
-            node: 1,
-            step: 0,
-        },
-        value: 9,
-    });
-    h.push(Event::Vote {
-        acceptor: AcceptorId(1),
-        slot: 1,
-        ballot: Ballot {
-            round: 1,
-            node: 1,
-            step: 0,
-        },
-        value: 9,
-    });
-    h.assert_red("votes", at, "two values");
-}
-
-#[test]
-fn a_stale_accept_that_answers_is_red() {
-    // Acceptor 1 promised (2, 1), then takes a late accept of value 8 at
-    // slot 1 under (1, 1), which acceptor 2 accepted. The write looks like
-    // a catch-up, but the answer can complete a majority that the leader
-    // of (2, 1) did not see.
-    let mut h = catch_up_start();
-    h.push(Event::Vote {
-        acceptor: AcceptorId(1),
-        slot: 1,
-        ballot: Ballot {
-            round: 1,
-            node: 1,
-            step: 0,
-        },
-        value: 8,
-    });
-    assert_eq!(h.verdict("votes"), Verdict::Green);
-    let at = h.push(Event::VoteSent {
         acceptor: AcceptorId(1),
         slot: 1,
         ballot: Ballot {
@@ -1124,50 +1018,11 @@ fn a_stale_accept_that_answers_is_red() {
 }
 
 #[test]
-fn a_stale_accept_that_answers_after_a_reboot_is_red() {
-    // The write below the promise stays marked across a boot that reads
-    // the vote back.
-    let mut h = catch_up_start();
-    let vote = VoteRecord {
-        slot: 1,
-        ballot: Ballot {
-            round: 1,
-            node: 1,
-            step: 0,
-        },
-        value: 8,
-    };
-    h.push(Event::Vote {
-        acceptor: AcceptorId(1),
-        slot: vote.slot,
-        ballot: vote.ballot,
-        value: vote.value,
-    });
-    h.push(Event::Boot {
-        acceptor: AcceptorId(1),
-        promise: Ballot {
-            round: 2,
-            node: 1,
-            step: 0,
-        },
-        votes: vec![vote],
-        damaged: vec![],
-    });
-    let at = h.push(Event::VoteSent {
-        acceptor: AcceptorId(1),
-        slot: vote.slot,
-        ballot: vote.ballot,
-        value: vote.value,
-    });
-    h.assert_red("votes", at, "a stale accept");
-}
-
-#[test]
-fn a_stale_accept_synced_before_a_crash_that_answers_is_red() {
+fn a_stale_accept_synced_before_a_crash_is_red_at_the_boot() {
     // The crash came after the stale vote was synced and before its event:
     // the boot makes it known, judged under the promise of the incarnation
     // that wrote it.
-    let mut h = catch_up_start();
+    let mut h = peer_voted_start();
     let vote = VoteRecord {
         slot: 1,
         ballot: Ballot {
@@ -1177,7 +1032,7 @@ fn a_stale_accept_synced_before_a_crash_that_answers_is_red() {
         },
         value: 8,
     };
-    h.push(Event::Boot {
+    let at = h.push(Event::Boot {
         acceptor: AcceptorId(1),
         promise: Ballot {
             round: 2,
@@ -1186,13 +1041,6 @@ fn a_stale_accept_synced_before_a_crash_that_answers_is_red() {
         },
         votes: vec![vote],
         damaged: vec![],
-    });
-    assert_eq!(h.verdict("votes"), Verdict::Green);
-    let at = h.push(Event::VoteSent {
-        acceptor: AcceptorId(1),
-        slot: vote.slot,
-        ballot: vote.ballot,
-        value: vote.value,
     });
     h.assert_red("votes", at, "a stale accept");
 }
@@ -1200,7 +1048,7 @@ fn a_stale_accept_synced_before_a_crash_that_answers_is_red() {
 #[test]
 fn a_record_read_back_below_the_last_promise_that_no_rule_allows_is_red() {
     // The boot reads back a vote that the acceptor wrote below its promise,
-    // with no peer, no held vote and no damaged record to allow it.
+    // and it held no such vote.
     let (mut h, _) = start();
     h.push(Event::Promise {
         acceptor: AcceptorId(1),
@@ -1228,7 +1076,7 @@ fn a_record_read_back_below_the_last_promise_that_no_rule_allows_is_red() {
         }],
         damaged: vec![],
     });
-    h.assert_red("votes", at, "below its");
+    h.assert_red("votes", at, "a stale accept");
 }
 
 #[test]
@@ -1266,12 +1114,12 @@ fn a_vote_written_at_its_ballot_before_a_higher_promise_may_be_sent() {
 }
 
 #[test]
-fn a_stale_accept_that_never_answers_is_green() {
-    // The limit of the rules, pinned: a stale accept of a value that a peer
-    // holds at that slot and ballot, written and never sent, looks like a
-    // catch-up. It adds no vote to a majority.
-    let mut h = catch_up_start();
-    h.push(Event::Vote {
+fn a_stale_accept_that_never_answers_is_red() {
+    // Acceptor 1 promised (2, 1), then takes a late accept of value 8 at
+    // slot 1 under (1, 1), which acceptor 2 accepted, and never answers it.
+    // The write itself is red.
+    let mut h = peer_voted_start();
+    let at = h.push(Event::Vote {
         acceptor: AcceptorId(1),
         slot: 1,
         ballot: Ballot {
@@ -1281,7 +1129,7 @@ fn a_stale_accept_that_never_answers_is_green() {
         },
         value: 8,
     });
-    assert_eq!(h.verdict("votes"), Verdict::Green);
+    h.assert_red("votes", at, "a stale accept");
 }
 
 #[test]
@@ -1364,6 +1212,54 @@ fn a_rewrite_with_another_value_than_the_held_vote_is_red() {
             step: 0,
         },
         value: 8,
+    });
+    h.assert_red("votes", at, "below its");
+}
+
+#[test]
+fn a_rewrite_at_another_ballot_than_the_held_vote_is_red() {
+    let (mut h, _) = start();
+    h.push(Event::Promise {
+        acceptor: AcceptorId(1),
+        ballot: Ballot {
+            round: 2,
+            node: 1,
+            step: 0,
+        },
+    });
+    let at = h.push(Event::Vote {
+        acceptor: AcceptorId(1),
+        slot: 0,
+        ballot: Ballot {
+            round: 1,
+            node: 2,
+            step: 0,
+        },
+        value: 7,
+    });
+    h.assert_red("votes", at, "below its");
+}
+
+#[test]
+fn a_rewrite_at_another_slot_than_the_held_vote_is_red() {
+    let (mut h, _) = start();
+    h.push(Event::Promise {
+        acceptor: AcceptorId(1),
+        ballot: Ballot {
+            round: 2,
+            node: 1,
+            step: 0,
+        },
+    });
+    let at = h.push(Event::Vote {
+        acceptor: AcceptorId(1),
+        slot: 1,
+        ballot: Ballot {
+            round: 1,
+            node: 1,
+            step: 0,
+        },
+        value: 7,
     });
     h.assert_red("votes", at, "below its");
 }
@@ -1483,253 +1379,12 @@ fn damaged_start() -> History {
 }
 
 #[test]
-fn a_write_back_of_a_damaged_record_below_the_promise_is_green() {
-    // The acceptor learns that value 7 was chosen at slot 0 and writes it at
-    // the ballot of its damaged record, below its promise. No other
-    // acceptor holds a vote there.
-    let mut h = damaged_start();
-    h.push(Event::Vote {
-        acceptor: AcceptorId(1),
-        slot: 0,
-        ballot: Ballot {
-            round: 1,
-            node: 1,
-            step: 0,
-        },
-        value: 7,
-    });
-    assert_eq!(h.verdict("votes"), Verdict::Green);
-}
-
-#[test]
-fn a_write_back_of_a_value_another_acceptor_voted_there_is_green() {
-    let mut h = damaged_start();
-    h.push(Event::Vote {
-        acceptor: AcceptorId(2),
-        slot: 0,
-        ballot: Ballot {
-            round: 1,
-            node: 1,
-            step: 0,
-        },
-        value: 7,
-    });
-    h.push(Event::Vote {
-        acceptor: AcceptorId(1),
-        slot: 0,
-        ballot: Ballot {
-            round: 1,
-            node: 1,
-            step: 0,
-        },
-        value: 7,
-    });
-    assert_eq!(h.verdict("votes"), Verdict::Green);
-}
-
-#[test]
-fn a_write_back_of_another_value_than_another_acceptor_voted_there_is_red() {
-    // Acceptor 2 holds 9 at slot 2 under (1, 1); acceptor 1 lost its record
-    // there and writes 8 back. One ballot has one value.
-    let (mut h, _) = start();
-    let ballot = Ballot {
-        round: 1,
-        node: 1,
-        step: 0,
-    };
-    h.push(Event::Vote {
-        acceptor: AcceptorId(2),
-        slot: 2,
-        ballot,
-        value: 9,
-    });
-    h.push(Event::Promise {
-        acceptor: AcceptorId(1),
-        ballot: Ballot {
-            round: 3,
-            node: 1,
-            step: 0,
-        },
-    });
-    h.push(Event::Boot {
-        acceptor: AcceptorId(1),
-        promise: Ballot {
-            round: 3,
-            node: 1,
-            step: 0,
-        },
-        votes: vec![],
-        damaged: vec![DamagedRecord { slot: 2, ballot }],
-    });
-    let at = h.push(Event::Vote {
-        acceptor: AcceptorId(1),
-        slot: 2,
-        ballot,
-        value: 8,
-    });
-    h.assert_red("votes", at, "below its");
-}
-
-#[test]
-fn a_write_back_after_the_slot_was_written_again_is_red() {
-    // The acceptor wrote 7 at slot 0 under (3, 1), at its promise: that ends
-    // the repair of the damaged record. A write at (1, 1) then lowers its
-    // vote.
-    let mut h = damaged_start();
-    h.push(Event::Vote {
-        acceptor: AcceptorId(1),
-        slot: 0,
-        ballot: Ballot {
-            round: 3,
-            node: 1,
-            step: 0,
-        },
-        value: 7,
-    });
-    let at = h.push(Event::Vote {
-        acceptor: AcceptorId(1),
-        slot: 0,
-        ballot: Ballot {
-            round: 1,
-            node: 1,
-            step: 0,
-        },
-        value: 7,
-    });
-    h.assert_red("votes", at, "below its");
-}
-
-#[test]
-fn a_write_back_at_another_ballot_than_the_damaged_record_is_red() {
+fn a_write_back_of_a_damaged_record_below_the_promise_is_red() {
+    // The disk lost the record of slot 0 under (1, 1). A vote there below
+    // the promise is no rewrite: the acceptor holds no record to write
+    // again, and a lost vote is repaired only by an accept at the promise.
     let mut h = damaged_start();
     let at = h.push(Event::Vote {
-        acceptor: AcceptorId(1),
-        slot: 0,
-        ballot: Ballot {
-            round: 2,
-            node: 1,
-            step: 0,
-        },
-        value: 7,
-    });
-    h.assert_red("votes", at, "below its");
-}
-
-#[test]
-fn a_write_back_at_another_slot_than_the_damaged_record_is_red() {
-    let mut h = damaged_start();
-    let at = h.push(Event::Vote {
-        acceptor: AcceptorId(1),
-        slot: 1,
-        ballot: Ballot {
-            round: 1,
-            node: 1,
-            step: 0,
-        },
-        value: 7,
-    });
-    h.assert_red("votes", at, "below its");
-}
-
-#[test]
-fn a_write_back_of_another_value_than_the_lost_vote_is_red() {
-    // The acceptor voted 7 at slot 0 under (1, 1) before the rot. A vote at
-    // a ballot carries one value, so the write-back is 7 or nothing.
-    let mut h = damaged_start();
-    let at = h.push(Event::Vote {
-        acceptor: AcceptorId(1),
-        slot: 0,
-        ballot: Ballot {
-            round: 1,
-            node: 1,
-            step: 0,
-        },
-        value: 8,
-    });
-    h.assert_red("votes", at, "two values");
-}
-
-#[test]
-fn a_damaged_record_of_an_earlier_boot_allows_no_write_back() {
-    // A later boot reads no damaged record: the disk of this incarnation
-    // reports none, so a write below the promise there has no reason.
-    let mut h = damaged_start();
-    h.push(Event::Boot {
-        acceptor: AcceptorId(1),
-        promise: Ballot {
-            round: 3,
-            node: 1,
-            step: 0,
-        },
-        votes: vec![],
-        damaged: vec![],
-    });
-    let at = h.push(Event::Vote {
-        acceptor: AcceptorId(1),
-        slot: 0,
-        ballot: Ballot {
-            round: 1,
-            node: 1,
-            step: 0,
-        },
-        value: 7,
-    });
-    h.assert_red("votes", at, "below its");
-}
-
-#[test]
-fn a_damaged_record_of_another_acceptor_allows_no_write_back() {
-    // Acceptor 1 lost its record of slot 5 under (1, 1). Acceptor 2 holds
-    // no record there, and writes one below its promise: the damaged record
-    // of acceptor 1 is no reason for it.
-    let (mut h, _) = start();
-    let ballot = Ballot {
-        round: 1,
-        node: 1,
-        step: 0,
-    };
-    h.push(Event::Boot {
-        acceptor: AcceptorId(1),
-        promise: Ballot {
-            round: 1,
-            node: 1,
-            step: 0,
-        },
-        votes: vec![],
-        damaged: vec![DamagedRecord { slot: 5, ballot }],
-    });
-    h.push(Event::Promise {
-        acceptor: AcceptorId(2),
-        ballot: Ballot {
-            round: 3,
-            node: 2,
-            step: 0,
-        },
-    });
-    let at = h.push(Event::Vote {
-        acceptor: AcceptorId(2),
-        slot: 5,
-        ballot,
-        value: 7,
-    });
-    h.assert_red("votes", at, "below its");
-}
-
-#[test]
-fn a_written_back_vote_that_answers_is_red() {
-    // The write-back is no answer to an accept: a send of it is stale.
-    let mut h = damaged_start();
-    h.push(Event::Vote {
-        acceptor: AcceptorId(1),
-        slot: 0,
-        ballot: Ballot {
-            round: 1,
-            node: 1,
-            step: 0,
-        },
-        value: 7,
-    });
-    let at = h.push(Event::VoteSent {
         acceptor: AcceptorId(1),
         slot: 0,
         ballot: Ballot {
@@ -1745,8 +1400,9 @@ fn a_written_back_vote_that_answers_is_red() {
 #[test]
 fn a_record_below_the_promise_that_only_the_same_acceptor_voted_is_red() {
     let (mut h, _) = start();
-    // Acceptor 1 voted value 7 at slot 0 under (1, 1) in the start. Its own
-    // vote is no witness that the value was chosen.
+    // Acceptor 1 voted value 7 at slot 0 under (1, 1) in the start, then
+    // booted without it: it holds no such vote, so a write of it below the
+    // promise is no rewrite.
     h.push(Event::Promise {
         acceptor: AcceptorId(1),
         ballot: Ballot {
