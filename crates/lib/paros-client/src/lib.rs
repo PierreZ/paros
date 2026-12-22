@@ -15,7 +15,7 @@ pub mod election;
 pub mod forming;
 pub mod init;
 
-pub use calls::{CallError, Calls, Patience};
+pub use calls::{CallError, Calls, Patience, Who};
 pub use client::{Client, ClientError, JournalHandle, JournalReceiver, Tenant, rpc_config};
 pub use election::{Election, Leader, Lease, Lost, Term, TermNumber};
 pub use init::{Formed, InitError};

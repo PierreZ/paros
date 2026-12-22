@@ -4,7 +4,7 @@
 //! Facts -> report() -> Report -> print() or print_details() -> String
 //! ```
 //!
-//! Nothing here makes a call. [`Facts`] holds the answer of each call, with
+//! [`gather()`] makes the calls, and nothing else here makes one. [`Facts`] holds the answer of each call, with
 //! `None` for a call that got no answer. A fact that is not known stays
 //! unknown up to the text: it never becomes a good value.
 //!
@@ -21,6 +21,8 @@
 //!   tolerance is unknown. A journal that is unavailable has none left, in a
 //!   move too.
 
+pub mod gather;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::net::SocketAddr;
@@ -30,6 +32,8 @@ use paros_consensus::membership::{AcceptorConfig, QuorumSystem};
 use paros_control::cell::placement::{MEMBERS, SPARES};
 use paros_journal::wire::Members;
 use paros_protocol::Health;
+
+pub use gather::gather;
 
 /// What the calls answered.
 #[derive(Clone, Debug)]
@@ -79,7 +83,7 @@ pub struct ControllerFact {
 }
 
 /// What the calls answered for one journal.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct JournalFact {
     /// Its machines, or `None` when `open` got no answer.
     pub description: Option<Description>,

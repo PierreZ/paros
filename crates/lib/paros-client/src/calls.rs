@@ -13,9 +13,9 @@ use paros_consensus::journal::Seq;
 use paros_control::cell::health::TaskHealth;
 use paros_control::cell::{MachineId, Report};
 use paros_protocol::{
-    CatalogClient, CellControllerClient, CreateReply, FormationClient, HealthReply,
-    IdentifyRequest, ListReply, OpenReply, PlanReply, RegisterReply, ReportRequest, Status,
-    TaskReport, WHERE_IS, WhereIs, WhereReply, WhereRequest,
+    CatalogClient, CellControllerClient, CreateReply, FormationClient, HealthReply, HealthRequest,
+    IdentifyRequest, ListReply, MachinesReply, OpenReply, PlanReply, RegisterReply, ReportRequest,
+    Status, TaskReport, WHERE_IS, WhereIs, WhereReply, WhereRequest,
 };
 
 /// How long a call is tried.
@@ -96,8 +96,20 @@ answer!(
     CreateReply,
     RegisterReply,
     HealthReply,
-    PlanReply
+    PlanReply,
+    MachinesReply
 );
+
+/// What answers at an address ([`Calls::who`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Who {
+    /// Nothing.
+    Silent,
+    /// A machine that did not say its id.
+    Answers,
+    /// This machine.
+    Machine(MachineId),
+}
 
 /// The calls of one cell, through any of its machines.
 ///
@@ -138,11 +150,18 @@ impl<P: RpcProviders> Calls<P> {
         }
     }
 
+    pub(crate) fn reaching(&self, machines: Vec<SocketAddr>, patience: Patience) -> Self {
+        let (providers, rpc) = (self.providers.clone(), self.rpc.clone());
+        Self::new(providers, rpc, machines, patience)
+    }
+
     pub(crate) fn providers(&self) -> &P {
         &self.providers
     }
 
-    pub(crate) fn machines(&self) -> &[SocketAddr] {
+    /// The machines that these calls ask.
+    #[must_use]
+    pub fn machines(&self) -> &[SocketAddr] {
         &self.machines
     }
 
@@ -209,6 +228,64 @@ impl<P: RpcProviders> Calls<P> {
                 .map(|task| (task.name.clone(), health(task)))
                 .collect(),
         })
+    }
+
+    /// Who answers at `socket`, asked again and again until a machine says its
+    /// id or `within` is over.
+    pub async fn who(&self, socket: SocketAddr, within: Duration) -> Who {
+        let mut who = Who::Silent;
+        let asks = async {
+            loop {
+                if let Some(at) = self.where_is(socket).await {
+                    who = Who::Answers;
+                    let bound = at.catalog.as_ref();
+                    let bound = bound.and_then(|at| CatalogClient::bind(at, &self.rpc).ok());
+                    if let Some(catalog) = bound {
+                        let service = catalog.report();
+                        let call = self.patience.call;
+                        let asked = service.try_get_reply_within(&ReportRequest {}, call);
+                        if let Ok(reply) = asked.await {
+                            who = Who::Machine(MachineId(reply.machine));
+                            return;
+                        }
+                    }
+                }
+                if !self.pause().await {
+                    return;
+                }
+            }
+        };
+        let _ = self.providers.time().timeout(within, asks).await;
+        who
+    }
+
+    /// The controller that the machine at `socket` names, with its answer to
+    /// `health`. `None` when that one is no controller now, or did not answer
+    /// `within` this time.
+    pub async fn health(
+        &self,
+        socket: SocketAddr,
+        within: Duration,
+    ) -> Option<(SocketAddr, HealthReply)> {
+        let asks = async {
+            loop {
+                if let Some(at) = self.where_is(socket).await {
+                    // The machine names no controller.
+                    let named = at.controller?;
+                    let service = CellControllerClient::bind(&named, &self.rpc).ok()?.health();
+                    let call = self.patience.call;
+                    let asked = service.try_get_reply_within(&HealthRequest {}, call);
+                    if let Ok(reply) = asked.await {
+                        let done = reply.status == i32::from(Status::Done);
+                        return done.then(|| (named.endpoint().address(), reply));
+                    }
+                }
+                if !self.pause().await {
+                    return None;
+                }
+            }
+        };
+        self.providers.time().timeout(within, asks).await.ok()?
     }
 
     /// Sends `request` to a call of the catalog of a machine.
