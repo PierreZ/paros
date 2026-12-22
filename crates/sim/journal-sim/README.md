@@ -164,6 +164,7 @@ every node, and only majorities).
 | mark | `paros-journal: a write is applied across a move` | a write proposed before a move is acknowledged after it |
 | mark | `paros-journal: a leader proposes a batch` | a leader proposes a batch of requests as one slot (§4.1) |
 | mark | `paros-journal: a node announces itself to the controllers` | a node tells each controller that did not ask it for feedback for two controller beats where it is |
+| mark | `paros-journal: a matchmaker announces itself to the controllers` | a matchmaker tells each controller that did not ask it for feedback for two controller beats where it is |
 | mark | `paros-journal: a node gives a batch back` | a node that does not lead gives a batch back to its sender, with a hint |
 | mark | `paros-journal: a node persists the packets that wait at once` | a node steps the packets that wait behind its input, and persists them once (group commit) |
 | mark | `paros-journal: a batcher sends a batch` | a batcher sends a lane to the node it believes leads (§4.1) |
@@ -274,6 +275,7 @@ every node, and only majorities).
 | mark | `paros-journal: handover: a reply of another phase is ignored` | a late reply changes nothing |
 | mark | `paros-journal: handover: a stalled handover is given up` | a handover with no progress is given up |
 | mark | `paros-journal: handover: a stale member learns the set` | a member that missed a publication learns the set when it refuses a stop, so the stop can close |
+| mark | `paros-journal: handover: a stop tells the set a member serves` | a stop that meets a member of the chosen set tells the other members of that set |
 | mark | `paros-journal: handover: a frozen gc answer waits` | a node whose gc meets a frozen set waits for the controller |
 | mark | `journal-sim: the operator hands the matchmakers over` | the operator asks for a handover |
 | mark | `journal-sim: the matchmakers handed over` | the leader reaches the new set |
@@ -318,6 +320,8 @@ every node, and only majorities).
 | count | `joined` | a new node joins the pool of the journal |
 | mark | `paros-journal: a node admits a node that announced itself` | a node that knows no leader, or a spare, tells the nodes it knows where it is, and they admit it to their pool |
 | mark | `paros-journal: a node passes an announcement on to the leader` | a node that does not lead passes a new node's announcement on to the leader it knows |
+| mark | `paros-journal: a task that hears no node asks the matchmakers` | a client or a batcher that hears no node asks the matchmakers where the members are |
+| mark | `paros-journal: a matchmaker tells a task where a member is` | a client or a batcher learns a member that joined later from a matchmaker |
 | mark | `journal-sim: the operator names no lost matchmaker` | the operator gives up a handover whose target names a lost matchmaker |
 | mark | `journal-sim: a matchmaker loses its disk` | moonpool wipes a matchmaker, and the owner replaces it with a spare |
 | mark | `journal-sim: a matchmaker is wiped while a set is published` | the fault engine wipes a matchmaker while the old and the new set are both declared |

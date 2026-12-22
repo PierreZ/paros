@@ -20,7 +20,7 @@ use crate::config::{Address, AddressBook, JournalConfig, Replication, Role};
 use crate::ports::{Clock, Network, Random, Storage};
 use crate::race::{First, first};
 use crate::shard;
-use crate::task::{TaskError, next_beat_after, send_reply};
+use crate::task::{TaskError, announce_to, next_beat_after, send_reply};
 
 use crate::wire::{
     ChangeRefusal, ClientAnswer, ClientCall, Feedback, Members, Packet, PageAsk, RetireWait,
@@ -144,26 +144,6 @@ struct Node<'a, S, N> {
     /// node followed then ([`Node::admit`]). A node that the journal took
     /// into a configuration leaves it ([`Node::learn_addresses`]).
     relayed_to: BTreeMap<NodeId, (Address, Ballot)>,
-}
-
-/// The tasks, of `targets` (controllers or nodes), that a node announces
-/// itself to at tick `now`: each that did not ask it for feedback, and
-/// that it did not announce itself to, for `every` ticks (`asked`).
-fn announce_to<'a>(
-    targets: impl IntoIterator<Item = &'a Address>,
-    asked: &BTreeMap<Address, u64>,
-    now: u64,
-    every: u64,
-) -> Vec<Address> {
-    targets
-        .into_iter()
-        .filter(|address| {
-            asked
-                .get(*address)
-                .is_none_or(|asked| now.saturating_sub(*asked) >= every)
-        })
-        .cloned()
-        .collect()
 }
 
 /// What the loop does after an input.
@@ -339,7 +319,9 @@ where
 /// and no vote, so it takes no part in the journal. Without it the node is
 /// only silent, and a controller cannot tell it from a node that restarts:
 /// it would replace whichever silent member comes first, and a spare that
-/// healed a restart is no longer there for the lost node.
+/// healed a restart is no longer there for the lost node. A program that runs
+/// a new node on the same machine first says that this one is lost
+/// ([`crate::shard::lose_node`]).
 ///
 /// # Errors
 ///
@@ -664,8 +646,8 @@ where
     /// dropped it.
     fn declare_registration(&self, ballot: Ballot, bound: Option<Ballot>, members: &[NodeId]) {
         let host = |address: &Address| self.network.host(address);
-        let hosts = shard::hosts(&self.book, members, &host);
-        if shard::declare_registration(self.config, self.id, ballot, bound, members, &hosts) {
+        let at = (ballot, bound);
+        if shard::declare_registration(self.config, &self.book, self.id, at, members, &host) {
             probe!(
                 reachable,
                 "paros-journal: a node declares the shard of its registration"
@@ -1245,6 +1227,12 @@ where
     /// and the loop gives it back only after the persist.
     async fn drain(&mut self) -> Result<(), TaskError> {
         loop {
+            // The set that the core believes in force names where its
+            // members are: a matchmaker that joined under a new id is in
+            // no `JournalConfig` (#1869 (pool refills)).
+            if let Some(set) = self.core.matchmaker_set() {
+                self.book.learn_matchmakers(set);
+            }
             let pool = self.core.pool().to_vec();
             let ready = self.core.ready();
             if ready.is_empty() {
@@ -1301,7 +1289,7 @@ where
             }
             let me = self.book.get(self.id).cloned();
             for (to, request) in to_matchmakers {
-                if let (Some(address), Some(me)) = (self.config.matchmakers.get(&to), &me) {
+                if let (Some(address), Some(me)) = (self.book.matchmaker(to), &me) {
                     let packet = Packet::ToMatchmaker {
                         request,
                         reply_to: me.clone(),
@@ -1591,6 +1579,7 @@ mod tests {
     use paros_consensus::Value;
     use paros_consensus::contract::MemStorage;
     use paros_consensus::journal::{ClientAddress, Entry, JournalId, LeaderUuid, Seq};
+    use paros_consensus::matchmaker::{FromMatchmaker, MatchOutcome, MatchRefusal, MatchReply};
     use paros_consensus::membership::{MatchmakerGeneration, MatchmakerId, MatchmakerSet};
 
     use super::*;
@@ -1899,30 +1888,44 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_node_learns_a_new_node_from_a_configuration() {
-        let config = journal(1);
-        let ballot = Ballot {
-            round: 1,
-            node: NodeId(9),
-            step: 0,
-        };
-        let named = AcceptorConfig::new(nodes(&[1, 2, 9]), QuorumSystem::Majority).with_endpoints(
-            [1, 2, 9]
-                .map(|n| (NodeId(n), endpoint_of(&Address(format!("node-{n}")))))
-                .into(),
-        );
-        let prepare = |config| Packet::Peer {
+    /// The Phase 1 request of node 9, which campaigns with `config`.
+    fn prepare_of_node_9(config: AcceptorConfig) -> Packet {
+        Packet::Peer {
             from: NodeId(9),
             message: Message::Prepare {
                 reply_to: NodeId(9),
-                ballot,
+                ballot: Ballot {
+                    round: 1,
+                    node: NodeId(9),
+                    step: 0,
+                },
                 from_slot: Slot(1),
                 config: Some(config),
             },
-        };
-        let promised = |sent: &[(Address, Packet, usize)]| {
-            sent.iter().any(|(to, packet, _)| {
+        }
+    }
+
+    /// Nodes 1, 2 and 9, with no endpoint: nothing says where node 9 is.
+    fn bare_config() -> AcceptorConfig {
+        AcceptorConfig::new(nodes(&[1, 2, 9]), QuorumSystem::Majority)
+    }
+
+    /// Nodes 1, 2 and 9, each with its endpoint.
+    fn config_with_endpoints() -> AcceptorConfig {
+        bare_config().with_endpoints(
+            [1, 2, 9]
+                .map(|n| (NodeId(n), endpoint_of(&Address(format!("node-{n}")))))
+                .into(),
+        )
+    }
+
+    /// Whether node 1 answers the Phase 1 request of node 9, the last of
+    /// `packets`: it does once node 9 is in its pool.
+    fn promises_to_node_9(packets: Vec<Packet>) -> bool {
+        run_on(&journal(1), packets)
+            .1
+            .iter()
+            .any(|(to, packet, _)| {
                 to.0 == "node-9"
                     && matches!(
                         packet,
@@ -1932,21 +1935,68 @@ mod tests {
                         }
                     )
             })
-        };
+    }
+
+    #[test]
+    fn a_node_learns_a_new_node_from_a_configuration() {
         // With no endpoint, node 9 is a stranger: no promise leaves.
-        let bare = AcceptorConfig::new(nodes(&[1, 2, 9]), QuorumSystem::Majority);
-        assert!(!promised(&run_on(&config, vec![prepare(bare)]).1));
-        assert!(promised(&run_on(&config, vec![prepare(named)]).1));
+        assert!(!promises_to_node_9(vec![prepare_of_node_9(bare_config())]));
+        assert!(promises_to_node_9(vec![prepare_of_node_9(
+            config_with_endpoints()
+        )]));
+    }
+
+    /// A matchmaker that refuses a campaign names the newest configuration
+    /// it keeps: a node whose `JournalConfig` names no live node learns its
+    /// members there, or nowhere.
+    #[test]
+    fn a_node_learns_the_members_that_a_refusal_names() {
+        let refused = |refusal| {
+            Packet::FromMatchmaker(FromMatchmaker::Match(MatchReply {
+                matchmaker: MatchmakerId(0),
+                to: NodeId(1),
+                ballot: Ballot {
+                    round: 1,
+                    node: NodeId(1),
+                    step: 0,
+                },
+                generation: MatchmakerGeneration(0),
+                outcome: MatchOutcome::Refused(refusal),
+            }))
+        };
+        let newest = Some((
+            Ballot {
+                round: 3,
+                node: NodeId(9),
+                step: 0,
+            },
+            config_with_endpoints(),
+        ));
+        let released = MatchRefusal::Released {
+            watermark: Ballot::default(),
+            newest: newest.clone(),
+        };
+        let retired = MatchRefusal::Retired {
+            node: NodeId(3),
+            newest,
+        };
+        for refusal in [released, retired] {
+            assert!(
+                promises_to_node_9(vec![
+                    refused(refusal.clone()),
+                    prepare_of_node_9(bare_config())
+                ]),
+                "node 9 is a stranger after {refusal:?}"
+            );
+        }
+        assert!(!promises_to_node_9(vec![
+            refused(MatchRefusal::Inactive),
+            prepare_of_node_9(bare_config())
+        ]));
     }
 
     #[test]
     fn a_node_admits_a_node_that_announced_itself() {
-        let config = journal(1);
-        let ballot = Ballot {
-            round: 1,
-            node: NodeId(9),
-            step: 0,
-        };
         let announce = Packet::Feedback {
             ask: 0,
             feedback: Feedback::Announce {
@@ -1957,33 +2007,8 @@ mod tests {
         };
         // A configuration with no endpoint: only the announcement tells
         // node 1 where node 9 is.
-        let prepare = Packet::Peer {
-            from: NodeId(9),
-            message: Message::Prepare {
-                reply_to: NodeId(9),
-                ballot,
-                from_slot: Slot(1),
-                config: Some(AcceptorConfig::new(
-                    nodes(&[1, 2, 9]),
-                    QuorumSystem::Majority,
-                )),
-            },
-        };
-        let promised = |sent: &[(Address, Packet, usize)]| {
-            sent.iter().any(|(to, packet, _)| {
-                to.0 == "node-9"
-                    && matches!(
-                        packet,
-                        Packet::Peer {
-                            message: Message::Promise { .. },
-                            ..
-                        }
-                    )
-            })
-        };
-        assert!(!promised(&run_on(&config, vec![prepare.clone()]).1));
         assert!(
-            promised(&run_on(&config, vec![announce, prepare]).1),
+            promises_to_node_9(vec![announce, prepare_of_node_9(bare_config())]),
             "the node that announced itself is in the pool: it gets an answer"
         );
     }

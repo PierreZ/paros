@@ -161,6 +161,11 @@ pub const MUST_REACH: &[Must] = &[
          where it is",
     ),
     mark(
+        "paros-journal: a matchmaker announces itself to the controllers",
+        "a matchmaker tells each controller that did not ask it for feedback for two controller \
+         beats where it is",
+    ),
+    mark(
         "paros-journal: a node gives a batch back",
         "a node that does not lead gives a batch back to its sender, with a hint",
     ),
@@ -512,6 +517,10 @@ pub const MUST_REACH: &[Must] = &[
         "a member that missed a publication learns the set when it refuses a stop, so the stop can close",
     ),
     mark(
+        "paros-journal: handover: a stop tells the set a member serves",
+        "a stop that meets a member of the chosen set tells the other members of that set",
+    ),
+    mark(
         "paros-journal: handover: a frozen gc answer waits",
         "a node whose gc meets a frozen set waits for the controller",
     ),
@@ -644,6 +653,14 @@ pub const MUST_REACH: &[Must] = &[
     mark(
         "paros-journal: a node passes an announcement on to the leader",
         "a node that does not lead passes a new node's announcement on to the leader it knows",
+    ),
+    mark(
+        "paros-journal: a task that hears no node asks the matchmakers",
+        "a client or a batcher that hears no node asks the matchmakers where the members are",
+    ),
+    mark(
+        "paros-journal: a matchmaker tells a task where a member is",
+        "a client or a batcher learns a member that joined later from a matchmaker",
     ),
     mark(
         "journal-sim: the operator names no lost matchmaker",

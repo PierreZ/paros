@@ -283,6 +283,32 @@ fn reads_expire_and_tokens_are_checked() {
     assert!(reader.rounds().is_empty());
 }
 
+/// A round that no quorum of the basis answered asks the replica for its
+/// basis: the members of an old basis may be gone for good, and then no
+/// answer ever says that a newer configuration is in force.
+#[test]
+fn a_round_with_no_quorum_asks_the_replica_for_a_newer_basis() {
+    let mut reader = Reader::new(ME, 1);
+    reader.learn_basis(ReadBasis::new(majority(), ballot(1), None));
+    let _ = reader.read(1, REPLICA, None);
+    assert_eq!(pre_reads(&reader.take_messages()).len(), 3);
+    for _ in 0..READ_TTL_TICKS {
+        reader.tick();
+    }
+    assert!(reader.take_messages().is_empty(), "the round still waits");
+    reader.tick();
+    assert_eq!(
+        reads(&reader.take_messages()),
+        [(REPLICA, vec![], ReadAt::Basis)]
+    );
+    // The old basis stays until the replica answers: a read still opens a
+    // round on it.
+    let _ = reader.read(2, REPLICA, None);
+    assert_eq!(pre_reads(&reader.take_messages()).len(), 3);
+    reader.step(refusal(vec![], ballot(2), None));
+    assert_eq!(reader.basis().map(|b| b.since), Some(ballot(2)));
+}
+
 /// A reader batch never passes the bound of one `Read`.
 #[test]
 #[should_panic(expected = "a read batch fits one Read")]

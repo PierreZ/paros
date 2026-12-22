@@ -1,0 +1,361 @@
+//! The client of a cell.
+//!
+//! ```text
+//! let client = Client::new(providers, rpc, journals, me, machines, Patience::DEFAULT);
+//! client.create_tenant(&acme).await?;
+//! let tenant = client.tenant(acme);
+//! tenant.create(&orders).await?;
+//! let (handle, receiver) = tenant.open(&orders).await?;
+//! // run `receiver.run()` beside the calls of `handle`
+//! ```
+//!
+//! After `open`, the reads and the writes go from the handle to the tasks of
+//! the journal. They never pass through the cell.
+
+use std::fmt;
+use std::net::SocketAddr;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use moonpool_core::{LocalProviders, RandomProvider};
+use moonpool_rpc::{RpcConfig, RpcHandle, RpcProviders};
+use paros_consensus::NodeId;
+use paros_consensus::journal::JournalId;
+use paros_consensus::membership::MatchmakerId;
+use paros_control::cell::placement::{MEMBERS, SPARES};
+use paros_control::cell::{Description, JournalName, RequestId, TenantId, TenantName, WriteLimits};
+use paros_journal::config::JournalConfig;
+use paros_journal::handle::{Handle, Receiver};
+use paros_journal_moonpool::{JournalRpc, MoonpoolClock, MoonpoolRandom, RpcNetwork, address};
+use paros_protocol::{
+    CreateReply, CreateRequest, CreateTenantRequest, ListReply, ListRequest, ListTenantsRequest,
+    OpenRequest, Status,
+};
+
+use crate::calls::{CallError, Calls, Patience};
+
+/// The handle of a journal on the network of the client.
+pub type JournalHandle<P> = Handle<RpcNetwork<P>, MoonpoolClock<<P as LocalProviders>::Time>>;
+
+/// What the program runs beside the calls of a [`JournalHandle`].
+pub type JournalReceiver<P> = Receiver<RpcNetwork<P>, MoonpoolClock<<P as LocalProviders>::Time>>;
+
+/// `base`, made able to carry every journal of a cell with `limits`. Each
+/// runtime of the cell and of its clients runs with it.
+///
+/// # Panics
+///
+/// When `limits` are not valid ([`WriteLimits::valid`]).
+#[must_use]
+pub fn rpc_config(limits: WriteLimits, base: RpcConfig) -> RpcConfig {
+    assert!(limits.valid(), "a cell has valid write limits");
+    // The largest journal of a cell. The size of a frame depends on the
+    // number of its tasks, never on their addresses.
+    let any = SocketAddr::from(([0, 0, 0, 0], 0));
+    let tasks = 1..=(MEMBERS + SPARES) as u64;
+    let mut largest = JournalConfig::new(
+        JournalId(1),
+        tasks.clone().map(|n| (NodeId(n), address(any, "node"))),
+        tasks.map(|n| (MatchmakerId(n), address(any, "matchmaker"))),
+    );
+    largest.tunables = limits.tunables();
+    paros_journal_moonpool::rpc_config(&largest, base)
+}
+
+/// Why a call of the client failed.
+#[derive(Debug)]
+pub enum ClientError {
+    /// No machine answered in time. A `create` may have an effect:
+    /// repeat it under the same request id.
+    NoAnswer,
+    /// Another request took this name.
+    NameTaken,
+    /// The cell has no tenant with this name.
+    UnknownTenant,
+    /// The tenant has no journal with this name.
+    NotFound,
+    /// The runtime of the client cannot carry the journal: its frame is too
+    /// small ([`rpc_config`]).
+    Runtime(std::io::Error),
+    /// A machine called the request bad, or its answer has no meaning: the
+    /// client and the cell have different versions.
+    Version,
+}
+
+impl fmt::Display for ClientError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NoAnswer => f.write_str("no machine of the cell answered in time"),
+            Self::NameTaken => f.write_str("another request took this name"),
+            Self::UnknownTenant => f.write_str("no tenant has this name"),
+            Self::NotFound => f.write_str("no journal has this name"),
+            Self::Runtime(error) => write!(f, "the runtime cannot carry the journal: {error}"),
+            Self::Version => f.write_str("the client and the cell have different versions"),
+        }
+    }
+}
+
+impl std::error::Error for ClientError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Runtime(error) => Some(error),
+            _ => None,
+        }
+    }
+}
+
+impl From<CallError> for ClientError {
+    fn from(error: CallError) -> Self {
+        match error {
+            CallError::NoAnswer => Self::NoAnswer,
+            CallError::Refused(Status::NameTaken) => Self::NameTaken,
+            CallError::Refused(Status::UnknownTenant) => Self::UnknownTenant,
+            CallError::Refused(Status::NotFound) => Self::NotFound,
+            // No other status answers a call of a client.
+            CallError::Refused(_) | CallError::Version => Self::Version,
+        }
+    }
+}
+
+/// A client of one cell.
+///
+/// The program owns the moonpool-rpc runtime and polls its driver. What the
+/// client created is in every later answer to the same `Client`, from any
+/// machine. Another `Client` can ask a machine that did not read it yet.
+pub struct Client<P: RpcProviders> {
+    calls: Calls<P>,
+    journals: JournalRpc<P>,
+    me: SocketAddr,
+    /// The position after the last record that this client created, or zero.
+    read: AtomicU64,
+}
+
+impl<P: RpcProviders> Client<P> {
+    /// A client that reaches the cell through any of `machines`.
+    ///
+    /// `rpc` is the runtime of the program and `journals` the journal on
+    /// it. `me` is the address where the machines reach that runtime: the
+    /// answers of a journal go there.
+    #[must_use]
+    pub fn new(
+        providers: P,
+        rpc: RpcHandle<P>,
+        journals: JournalRpc<P>,
+        me: SocketAddr,
+        machines: Vec<SocketAddr>,
+        patience: Patience,
+    ) -> Self {
+        Self {
+            calls: Calls::new(providers, rpc, machines, patience),
+            journals,
+            me,
+            read: AtomicU64::new(0),
+        }
+    }
+
+    /// The journals of the tenant `name`. It makes no call: a tenant that
+    /// does not exist fails at the first one.
+    #[must_use]
+    pub fn tenant(&self, name: TenantName) -> Tenant<'_, P> {
+        Tenant { client: self, name }
+    }
+
+    /// Creates the tenant `name`, and answers its id.
+    ///
+    /// It draws one request id and repeats the call under it. A program
+    /// that must go on after [`ClientError::NoAnswer`] keeps its own request
+    /// id and uses [`Client::create_tenant_as`].
+    ///
+    /// # Errors
+    ///
+    /// [`ClientError::NameTaken`] when the tenant exists already, or
+    /// another error of the call.
+    pub async fn create_tenant(&self, name: &TenantName) -> Result<TenantId, ClientError> {
+        self.create_tenant_as(name, self.request()).await
+    }
+
+    /// Creates the tenant `name` under `request`. The same call again
+    /// answers the same id.
+    ///
+    /// # Errors
+    ///
+    /// As [`Client::create_tenant`].
+    pub async fn create_tenant_as(
+        &self,
+        name: &TenantName,
+        request: RequestId,
+    ) -> Result<TenantId, ClientError> {
+        let request = CreateTenantRequest {
+            name: name.to_string(),
+            request: request.0.to_le_bytes().to_vec(),
+        };
+        let reply = self.calls.controller(|at| at.create_tenant(), &request);
+        Ok(TenantId(self.created(&reply.await?)))
+    }
+
+    /// Every tenant of the cell, in the order of the names.
+    ///
+    /// A list of many tenants takes many calls: a tenant created meanwhile
+    /// can be missing.
+    ///
+    /// # Errors
+    ///
+    /// An error of the call.
+    pub async fn tenants(&self) -> Result<Vec<(TenantName, TenantId)>, ClientError> {
+        let page = |after| async move {
+            let position = self.position();
+            let request = ListTenantsRequest { after, position };
+            self.calls.catalog(|at| at.list_tenants(), &request).await
+        };
+        let listed = pages(page).await?.into_iter();
+        let tenant = |(name, id): (String, u64)| Some((TenantName::new(&name)?, TenantId(id)));
+        listed
+            .map(|one| tenant(one).ok_or(ClientError::Version))
+            .collect()
+    }
+
+    /// Keeps the position of a creation, and answers its id.
+    fn created(&self, reply: &CreateReply) -> u64 {
+        let next = reply.position.saturating_add(1);
+        self.read.fetch_max(next, Ordering::Relaxed);
+        reply.id
+    }
+
+    /// The position that a machine must have read to answer this client.
+    fn position(&self) -> Option<u64> {
+        self.read.load(Ordering::Relaxed).checked_sub(1)
+    }
+
+    fn request(&self) -> RequestId {
+        RequestId(self.calls.providers().random().random())
+    }
+}
+
+/// The journals of one tenant ([`Client::tenant`]).
+pub struct Tenant<'a, P: RpcProviders> {
+    client: &'a Client<P>,
+    name: TenantName,
+}
+
+impl<P: RpcProviders> Tenant<'_, P> {
+    /// Creates the journal `name`, and answers its id. It draws one request
+    /// id, as [`Client::create_tenant`].
+    ///
+    /// # Errors
+    ///
+    /// [`ClientError::NameTaken`] when the journal exists already,
+    /// [`ClientError::UnknownTenant`], or another error of the call.
+    pub async fn create(&self, name: &JournalName) -> Result<JournalId, ClientError> {
+        self.create_as(name, self.client.request()).await
+    }
+
+    /// Creates the journal `name` under `request`. The same call again
+    /// answers the same id.
+    ///
+    /// # Errors
+    ///
+    /// As [`Tenant::create`].
+    pub async fn create_as(
+        &self,
+        name: &JournalName,
+        request: RequestId,
+    ) -> Result<JournalId, ClientError> {
+        let request = CreateRequest {
+            tenant: self.name.to_string(),
+            name: name.to_string(),
+            request: request.0.to_le_bytes().to_vec(),
+            position: self.client.position(),
+        };
+        let reply = self.client.calls.controller(|at| at.create(), &request);
+        Ok(JournalId(self.client.created(&reply.await?)))
+    }
+
+    /// Every journal of the tenant, in the order of the names.
+    ///
+    /// A list of many journals takes many calls: a journal created
+    /// meanwhile can be missing.
+    ///
+    /// # Errors
+    ///
+    /// [`ClientError::UnknownTenant`], or another error of the call.
+    pub async fn list(&self) -> Result<Vec<(JournalName, JournalId)>, ClientError> {
+        let page = |after| async move {
+            let tenant = self.name.to_string();
+            let request = ListRequest {
+                after,
+                tenant,
+                position: self.client.position(),
+            };
+            self.client.calls.catalog(|at| at.list(), &request).await
+        };
+        let listed = pages(page).await?.into_iter();
+        let journal = |(name, id): (String, u64)| Some((JournalName::new(&name)?, JournalId(id)));
+        listed
+            .map(|one| journal(one).ok_or(ClientError::Version))
+            .collect()
+    }
+
+    /// The machines that the cell booked for the journal `name`.
+    ///
+    /// # Errors
+    ///
+    /// [`ClientError::NotFound`] when the tenant has no such journal,
+    /// [`ClientError::UnknownTenant`], or another error of the call.
+    pub async fn describe(&self, name: &JournalName) -> Result<Description, ClientError> {
+        let request = OpenRequest {
+            tenant: self.name.to_string(),
+            name: name.to_string(),
+            position: self.client.position(),
+        };
+        let reply = self.client.calls.catalog(|at| at.open(), &request).await?;
+        Description::from_bytes(&reply.description).ok_or(ClientError::Version)
+    }
+
+    /// Opens the journal `name`: a handle with the four calls of a journal,
+    /// and the receiver that the program runs beside them.
+    ///
+    /// # Errors
+    ///
+    /// [`ClientError::NotFound`] when the tenant has no such journal,
+    /// [`ClientError::UnknownTenant`], or another error of the call.
+    pub async fn open(
+        &self,
+        name: &JournalName,
+    ) -> Result<(JournalHandle<P>, JournalReceiver<P>), ClientError> {
+        let client = self.client;
+        let config = self.describe(name).await?.config();
+        // Each handle has its own address: two handles on one journal never
+        // take the answers of each other.
+        let draw: u64 = client.calls.providers().random().random();
+        let me = address(client.me, &format!("client-{draw:016x}"));
+        let network = client
+            .journals
+            .network(&config, &me)
+            .map_err(ClientError::Runtime)?;
+        let clock = MoonpoolClock(client.calls.providers().time().clone());
+        let random = MoonpoolRandom(client.calls.providers().random().clone());
+        Ok(Handle::new(config, me, network, clock, &random))
+    }
+}
+
+/// Reads every page of a list. `page` gives the page after a name.
+async fn pages<F>(page: impl Fn(String) -> F) -> Result<Vec<(String, u64)>, ClientError>
+where
+    F: Future<Output = Result<ListReply, CallError>>,
+{
+    let mut all: Vec<(String, u64)> = Vec::new();
+    loop {
+        let after = all.last().map_or_default(|(name, _)| name.clone());
+        let reply = page(after).await?;
+        let more = reply.more && !reply.page.is_empty();
+        for listed in reply.page {
+            // The names only go up, so the loop ends.
+            if all.last().map_or("", |(name, _)| name) >= listed.name.as_str() {
+                return Err(ClientError::Version);
+            }
+            all.push((listed.name, listed.id));
+        }
+        if !more {
+            return Ok(all);
+        }
+    }
+}

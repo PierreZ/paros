@@ -22,7 +22,9 @@
 //! **The basis.** A reader with no basis asks the replica for one
 //! (`ReadAt::Basis`). An answer whose fence is above the basis ends the
 //! round: its reads queue again, and the reader asks the replica for a
-//! basis newer than the round's. A replica whose basis is newer than
+//! basis newer than the round's. A round that expires with no quorum of
+//! answers asks the replica for its basis too: the members of an old basis
+//! may be gone for good. A replica whose basis is newer than
 //! a read's refuses it and names its basis
 //! ([`crate::Message::ReadRefused`]): the reader learns the basis and
 //! queues the reads again. Any won basis is safe to read on, old or new
@@ -307,6 +309,11 @@ impl Reader {
         // again on its own window.
         for round in self.tally.expire(now, READ_TTL_TICKS) {
             let Round { lane, ctxs } = self.rounds.remove(&round).expect("a tally round has reads");
+            // No quorum of the basis answered in time. Its members may be
+            // gone for good, and then no answer ever names a newer
+            // configuration: the replica is asked for one. The basis stays
+            // meanwhile, since a won basis is always safe to read on.
+            self.ask_basis(lane.0);
             for ctx in ctxs {
                 if let Some(&(_, created_tick)) = self.born.get(&ctx) {
                     self.queued.push(Queued {
