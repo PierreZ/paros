@@ -1781,6 +1781,107 @@ fn a_candidate_never_asks_an_owner_outside_its_pool() {
     );
 }
 
+/// Matchmaker 1 missed the floor 12 and still reports the dead configuration
+/// `{0,1,2,3,4}` at a ballot below it, so an abandoned registration of that
+/// configuration above the floor keeps its place in `H_b`. The candidate
+/// passes the floor on, and the next campaign hears no such report: it drops
+/// the configuration on the owner's testimony and wins (#1917 (an old
+/// configuration registered again)).
+#[test]
+fn a_candidate_passes_the_floor_on_to_a_matchmaker_that_missed_it() {
+    let new = cfg(&[0, 1, 2, 3, 5]);
+    let old = cfg(&[0, 1, 2, 3, 4]);
+    let (floor, stale) = (ballot(12, 0), ballot(13, 3));
+    let mut mms = registries(3);
+    let mut register = |mm: usize, b: Ballot, config: &AcceptorConfig| {
+        mms[mm].step(MatchRequest::new(
+            b.node,
+            b,
+            config.clone(),
+            MatchmakerGeneration(0),
+        ));
+        mms[mm].ready().advance();
+    };
+    // Matchmaker 2 is gone. Only matchmaker 0 took the floor.
+    register(1, ballot(11, 1), &old);
+    for mm in [0, 1] {
+        register(mm, floor, &new);
+        register(mm, stale, &old);
+    }
+    mms[0].advance_gc_watermark(MatchmakerGeneration(0), floor);
+    mms[0].ready().advance();
+
+    let mut n = deployed_node(2, &[0, 1, 2, 3, 5], &[0, 1, 2, 3, 4, 5], 3);
+    n.step(prepare(3, stale));
+    let _ = drain(&mut n);
+    // Nodes 0, 1 and 4 are gone, so `old` has no quorum: the campaign needs
+    // the testimony of node 3 to count.
+    let attempt = |n: &mut ColocatedNode, mms: &mut [Matchmaker]| {
+        campaign(n);
+        let b = n.ballot();
+        let mut requests = drain_match_requests(n);
+        requests.retain(|(m, _)| m.0 != 2);
+        for reply in matchmake(mms, requests) {
+            n.on_match_reply(reply);
+        }
+        let passed = drain_with(n, |ready| ready.gc_requests().to_vec()).1;
+        n.step(testifying_promise(3, b, Some(ballot(11, 3))));
+        n.step(testifying_promise(5, b, None));
+        passed
+    };
+    let passed = attempt(&mut n, &mut mms);
+    assert!(
+        !n.is_leader(),
+        "the report at 11 keeps the dead configuration"
+    );
+    let [(to, request)] = passed.as_slice() else {
+        panic!("one matchmaker is behind: {passed:?}");
+    };
+    assert_eq!((*to, request.watermark), (MatchmakerId(1), floor));
+    mms[1].step(*request);
+    mms[1].ready().advance();
+
+    let passed = attempt(&mut n, &mut mms);
+    assert!(passed.is_empty(), "nobody is behind: {passed:?}");
+    assert!(n.is_leader(), "the dead configuration leaves H_b");
+}
+
+/// A leader that moves hears the floors too, and passes the highest one on.
+#[test]
+fn a_leader_that_moves_passes_the_floor_on() {
+    let mut n = deployed_node(0, &[0, 1, 2], &[0, 1, 2, 3], 3);
+    let mut mms = registries(3);
+    campaign(&mut n);
+    let requests = drain_match_requests(&mut n);
+    for reply in matchmake(&mut mms, requests) {
+        n.on_match_reply(reply);
+    }
+    drain(&mut n);
+    n.step(promise(1, n.ballot()));
+    assert!(n.is_leader());
+    let floor = n.ballot();
+    assert_eq!(
+        n.reconfigure(&cfg(&[0, 1, 3])),
+        ReconfigureResult::Started(floor.next_step())
+    );
+    mms[0].step(crate::matchmaker::GcRequest {
+        from: NodeId(0),
+        generation: MatchmakerGeneration(0),
+        watermark: floor,
+    });
+    mms[0].ready().advance();
+    // The move closes on matchmakers 0 and 1. Its own floor is not covered
+    // yet, so the one request out is the floor that it passes on.
+    let mut requests = drain_match_requests(&mut n);
+    requests.retain(|(m, _)| m.0 != 2);
+    for reply in matchmake(&mut mms, requests) {
+        n.on_match_reply(reply);
+    }
+    let passed = drain_with(&mut n, |ready| ready.gc_requests().to_vec()).1;
+    let passed: Vec<_> = passed.iter().map(|(m, r)| (*m, r.watermark)).collect();
+    assert_eq!(passed, [(MatchmakerId(1), floor)]);
+}
+
 /// The control: a testimony that does not rule out ballot 13 (node 3 won
 /// at 13 or above, or sent none) keeps `{0,1,2,3,4}` in `H_b`, and with
 /// nodes 0, 1 and 4 gone no campaign wins: the gap as it was.

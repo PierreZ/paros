@@ -5,7 +5,7 @@ description: Keep the paros website (Astro under website/site/, one style for ev
 
 # Update the site
 
-The site (`website/site/`, #810) does three jobs in short pages: it teaches the Paxos flavors
+The site (`website/site/`) does three jobs in short pages: it teaches the Paxos flavors
 paros builds, it shows how paros is built on the real `paros-consensus` in the browser, and it
 teases the journal service being rewritten (the version before is at the tag `v0.2.0-alpha.1`). Read
 `website/site/AGENTS.md` first: it has the page map and the style rules.
@@ -14,7 +14,7 @@ teases the journal service being rewritten (the version before is at the tag `v0
 |---|---|
 | what paros is now | `index.astro` |
 | parosd, the eleven goals (`docs/design/goals.md`, "The goals"), the version at the tag `v0.2.0-alpha.1` | `parosd/index.astro` |
-| the design of parosd (§3, §4.4): no page until its code is built; `parosd/index.astro` links [`docs/architecture/` at 7c5f3ab](https://github.com/PierreZ/paros/tree/7c5f3ab/docs/architecture) | `parosd/index.astro` |
+| the design of parosd: no page until its code is built; `parosd/index.astro` links [`docs/architecture/` at 7c5f3ab](https://github.com/PierreZ/paros/tree/7c5f3ab/docs/architecture) | `parosd/index.astro` |
 | single decree | `paxos/single-decree.md` |
 | slots, the leader, persist-before-send, reads | `paxos/multi-paxos.md` |
 | matchmakers, reconfiguration, GC | `paxos/matchmaker.md` |

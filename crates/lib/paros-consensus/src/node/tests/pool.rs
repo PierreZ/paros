@@ -56,7 +56,7 @@ fn a_set_is_learned_only_once_the_matchmaker_pool_admits_its_members() {
 #[test]
 fn a_reconfiguration_names_a_node_only_once_the_pool_admits_it() {
     let pool = [0, 1, 2, 3, 4];
-    let mut nodes = [
+    let mut nodes = vec![
         deployed_node(0, &[0, 1, 2], &pool, 1),
         deployed_node(1, &[0, 1, 2], &pool, 1),
         deployed_node(2, &[0, 1, 2], &pool, 1),
