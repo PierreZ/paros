@@ -58,6 +58,8 @@ run "examples of the composing crates" scripts/check-examples.sh
 # core's rustdoc names no paros:: path that the facade lacks; no example or README names
 # a method that left the public API.
 run "what a user of the published crates meets" scripts/check-public-crates.sh
+# A plan that skips a job when one of its inputs changed hides a red.
+run "plans of the CI jobs" python3 scripts/ci-plan.py self-test
 # The docs workflow runs these two on every change, also one that starts no Rust job.
 run "dead paths in Markdown" bash -c 'python3 scripts/check-doc-paths.py --self-test && python3 scripts/check-doc-paths.py'
 run "limit numbers" bash -c 'python3 scripts/check-limit-numbers.py --self-test && python3 scripts/check-limit-numbers.py'

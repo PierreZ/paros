@@ -206,6 +206,7 @@ macro_rules! for_each_flavor {
             retirement,
             retiring,
             lagging_reads,
+            lagging_grid_reads,
             handover,
             later_wipe,
             owner_heal,
@@ -612,6 +613,34 @@ impl Flavor {
             ],
             seeds: 120,
             ..Self::matchmakers()
+        }
+    }
+
+    /// The lagging reader of [`Flavor::lagging_reads`] on a `2 × 2` grid:
+    /// before the settle rounds the last row of the boot configuration
+    /// loses most `Prepare`s (`Cluster::unwarned_members`), a move leaves
+    /// that row out first, and a reader
+    /// asks that row on the basis the move left. Only the seal of every row
+    /// of a prior configuration (`AcceptorConfig::has_phase1_seal`, D5)
+    /// keeps such a read from missing what the moved leadership chose:
+    /// with the seal replaced by a Phase-1 quorum, in the campaign or in
+    /// the fence of a move, `READ_SEES_WRITES` fails on the first seeds.
+    #[must_use]
+    pub fn lagging_grid_reads() -> Self {
+        Self {
+            name: "lagging-grid-reads",
+            acceptors: 4,
+            quorum: QuorumSystem::grid(2, 2),
+            spares: 3,
+            reach: &[
+                reach::RECONFIGURED,
+                reach::ADMITTED,
+                reach::NODE_READ,
+                reach::READ_SUPERSEDED,
+                reach::READ_REFUSED,
+                reach::UNWARNED_ROW,
+            ],
+            ..Self::lagging_reads()
         }
     }
 
