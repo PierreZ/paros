@@ -86,7 +86,7 @@ pub(in crate::cluster) fn steps(
             matchmaker: id,
             generation: now.generation.0,
             ballot: *ballot,
-            set: members.clone(),
+            set: members.members().to_vec(),
         });
     }
     if now.generation > was.generation {

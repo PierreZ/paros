@@ -11,7 +11,9 @@
 //! hint names none), and sends it again at its next beat. A leader that
 //! went silent, or that answers late, sends nothing back: the handle sends
 //! its request again. A copy of a request that this batcher already sent
-//! goes to every node of the journal at once, as frankenpaxos's batcher
+//! goes to every node of the journal at once, and so does the first copy that this
+//! batcher sees when its number is above 1 (its handle heard no reply to a copy that went to
+//! another batcher, or to its request before this one), as frankenpaxos's batcher
 //! asks every leader who leads: the node that leads takes it, and the
 //! batcher follows the first hint that a refusal of that copy names. So the
 //! copy reaches the leader in one round trip, whatever number of nodes are
@@ -141,7 +143,7 @@ enum Route {
     Lane,
     /// Nowhere: an older copy that the network brought late.
     Drop,
-    /// To every node: the handle sent it again.
+    /// To every node: the handle heard no reply.
     Ask,
 }
 
@@ -225,6 +227,7 @@ impl<'a> Lane<'a> {
     /// every node.
     fn copy_goes(&mut self, request: &Request, copy: u32) -> Route {
         match self.requests.get_mut(&(request.client, request.id)) {
+            None if copy > 1 => Route::Ask,
             None => Route::Lane,
             Some((Place::Sent { .. }, seen)) if copy > *seen => Route::Ask,
             Some((_, seen)) => {
@@ -268,7 +271,8 @@ impl<'a> Lane<'a> {
         for address in self.book.nodes().values() {
             let _ = network.send(address, packet.clone()).await;
         }
-        ask_matchmakers(network, self.config, &self.me).await;
+        let matchmakers = self.book.matchmakers().values().cloned().collect();
+        ask_matchmakers(network, matchmakers, &self.me).await;
     }
 
     /// Node `from` gave a batch back. The batcher holds the requests that
@@ -558,6 +562,20 @@ mod tests {
         now(lane.take(&network, submit(1, 2), resend * 2 + BEAT));
         now(lane.beat(&network, resend * 3));
         assert_eq!(network.take(), []);
+    }
+
+    #[test]
+    fn a_first_copy_after_silence_asks_every_node() {
+        let config = config();
+        let network = Sent::default();
+        let mut lane = Lane::new(&config, Address::from("batcher-0"));
+        // Node 1 is gone, and the caller of each request gives up before
+        // its handle sends it again. The handle numbers the next one from 2.
+        now(lane.take(&network, submit(1, 1), Duration::ZERO));
+        now(lane.beat(&network, BEAT));
+        assert_eq!(network.take(), [("node-1".to_owned(), 1)]);
+        now(lane.take(&network, submit(2, 2), BEAT * 2));
+        assert_eq!(network.take(), every_node());
     }
 
     /// One batch of one request to each node.

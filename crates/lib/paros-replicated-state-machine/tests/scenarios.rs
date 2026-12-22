@@ -1,9 +1,9 @@
 //! The scenarios of paros-replicated-state-machine, each one a test on the journal in memory
-//! (`MemJournal`). The simulation of step S2 (`replicated-state-machine-sim`) runs the same
+//! (`MemJournal`). The simulation `replicated-state-machine-sim` runs the same
 //! rules on the whole journal under faults; these tests show each rule
 //! alone.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::future::Future;
 use std::pin::pin;
 use std::task::{Context, Poll, Waker};
@@ -119,6 +119,58 @@ impl Journal for Lossy<'_> {
     ) -> Result<JournalView, CallError> {
         self.inner.truncate(leader, up_to, seen).await
     }
+}
+
+/// A journal where something happens just after the next write lands, before
+/// its writer reads the answer.
+struct Then<'a> {
+    inner: &'a MemJournal,
+    then: RefCell<Option<Box<dyn FnOnce() + 'a>>>,
+}
+
+impl Journal for Then<'_> {
+    async fn write(
+        &self,
+        leader: LeaderUuid,
+        seq: Seq,
+        records: Vec<Value>,
+    ) -> Result<Written, CallError> {
+        let written = self.inner.write(leader, seq, records).await;
+        if let Some(then) = self.then.take() {
+            then();
+        }
+        written
+    }
+
+    async fn read(&self, from: Seq, max: usize) -> Result<Page, CallError> {
+        self.inner.read(from, max).await
+    }
+
+    async fn set_leader(
+        &self,
+        new: LeaderUuid,
+        old: Option<LeaderUuid>,
+    ) -> Result<JournalView, CallError> {
+        self.inner.set_leader(new, old).await
+    }
+
+    async fn truncate(
+        &self,
+        leader: LeaderUuid,
+        up_to: Seq,
+        seen: Seq,
+    ) -> Result<JournalView, CallError> {
+        self.inner.truncate(leader, up_to, seen).await
+    }
+}
+
+/// A new member takes `journal` for B, adds 2, checkpoints and truncates.
+fn take_over(journal: &MemJournal) {
+    let mut second = member(journal, WriterMode::Single);
+    now(second.lead(B)).unwrap();
+    now(second.propose(&2)).unwrap();
+    now(second.checkpoint()).unwrap();
+    now(second.truncate()).unwrap();
 }
 
 #[test]
@@ -242,6 +294,60 @@ fn a_deposed_writer_below_the_new_floor_learns_that_it_was_deposed() {
     assert_eq!(first.writer(), None);
     now(first.sync()).unwrap();
     assert_eq!(first.state(), second.state());
+}
+
+#[test]
+fn a_checkpoint_of_a_writer_whose_fold_was_passed_says_that_it_was_deposed() {
+    let journal = MemJournal::new(WriterMode::Single);
+    let then = Then {
+        inner: &journal,
+        then: RefCell::new(None),
+    };
+    let mut first = member(&then, WriterMode::Single);
+    now(first.lead(A)).unwrap();
+    then.then.replace(Some(Box::new(|| take_over(&journal))));
+    // The command landed, and the floor passed it before the member read it:
+    // its fold holds no state now.
+    assert_eq!(now(first.propose(&1)), Err(Error::Jumped { seq: Seq(0) }));
+    assert_eq!(first.state(), None);
+    assert!(matches!(now(first.checkpoint()), Err(Error::Deposed(view)) if view.leader == Some(B)));
+    assert_eq!(first.writer(), None);
+    now(first.sync()).unwrap();
+    assert_eq!(first.state(), Some(&Sum(3)));
+}
+
+#[test]
+fn a_truncate_of_a_writer_whose_fold_was_passed_says_that_it_was_deposed() {
+    let journal = MemJournal::new(WriterMode::Single);
+    let then = Then {
+        inner: &journal,
+        then: RefCell::new(None),
+    };
+    let mut first = member(&then, WriterMode::Single);
+    now(first.lead(A)).unwrap();
+    then.then.replace(Some(Box::new(|| take_over(&journal))));
+    assert_eq!(now(first.propose(&1)), Err(Error::Jumped { seq: Seq(0) }));
+    assert!(matches!(now(first.truncate()), Err(Error::Deposed(view)) if view.leader == Some(B)));
+    assert_eq!(first.writer(), None);
+}
+
+#[test]
+fn a_checkpoint_that_the_floor_passed_says_that_its_writer_was_deposed() {
+    let journal = MemJournal::new(WriterMode::Single);
+    let then = Then {
+        inner: &journal,
+        then: RefCell::new(None),
+    };
+    let mut first = member(&then, WriterMode::Single);
+    now(first.lead(A)).unwrap();
+    now(first.propose(&1)).unwrap();
+    then.then.replace(Some(Box::new(|| take_over(&journal))));
+    // The run landed whole, and the floor passed it before the member read
+    // it.
+    assert!(matches!(now(first.checkpoint()), Err(Error::Deposed(view)) if view.leader == Some(B)));
+    assert_eq!(first.writer(), None);
+    now(first.sync()).unwrap();
+    assert_eq!(first.state(), Some(&Sum(3)));
 }
 
 #[test]

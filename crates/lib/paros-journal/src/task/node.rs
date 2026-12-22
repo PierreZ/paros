@@ -3,6 +3,7 @@
 //! set, which a journal controller owns ([`handover`]).
 
 mod handover;
+mod patience;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -16,11 +17,12 @@ use paros_consensus::node::{OrderResult, ProposeResult, ReconfigureRefusal};
 use paros_consensus::replica::LogRead;
 use paros_consensus::{Ballot, ColocatedNode, Message, NodeId, Slot, WriteOp};
 
+use self::patience::Patience;
 use crate::config::{Address, AddressBook, JournalConfig, Replication, Role};
 use crate::ports::{Clock, Network, Random, Storage};
 use crate::race::{First, first};
 use crate::shard;
-use crate::task::{TaskError, next_beat_after, send_reply};
+use crate::task::{TaskError, announce_to, next_beat_after, send_reply};
 
 use crate::wire::{
     ChangeRefusal, ClientAnswer, ClientCall, Feedback, Members, Packet, PageAsk, RetireWait,
@@ -144,26 +146,11 @@ struct Node<'a, S, N> {
     /// node followed then ([`Node::admit`]). A node that the journal took
     /// into a configuration leaves it ([`Node::learn_addresses`]).
     relayed_to: BTreeMap<NodeId, (Address, Ballot)>,
-}
-
-/// The tasks, of `targets` (controllers or nodes), that a node announces
-/// itself to at tick `now`: each that did not ask it for feedback, and
-/// that it did not announce itself to, for `every` ticks (`asked`).
-fn announce_to<'a>(
-    targets: impl IntoIterator<Item = &'a Address>,
-    asked: &BTreeMap<Address, u64>,
-    now: u64,
-    every: u64,
-) -> Vec<Address> {
-    targets
-        .into_iter()
-        .filter(|address| {
-            asked
-                .get(*address)
-                .is_none_or(|asked| now.saturating_sub(*asked) >= every)
-        })
-        .cloned()
-        .collect()
+    /// How long this node waits for a leader before it campaigns.
+    patience: Patience,
+    /// Whether a leader lasted since the last draw of a timeout, after this
+    /// node waited longer than the first range.
+    lasts: bool,
 }
 
 /// What the loop does after an input.
@@ -260,6 +247,11 @@ where
         .with_unbatcher_count(config.unbatchers.len());
     drop(image);
     let spare = !core.is_acceptor();
+    let patience = Patience::new(
+        config.tunables.election_ticks,
+        config.tunables.election_doublings,
+        core.ballot(),
+    );
     let mut node = Node {
         id,
         config,
@@ -279,6 +271,8 @@ where
         asked: BTreeMap::new(),
         learned: None,
         relayed_to: BTreeMap::new(),
+        patience,
+        lasts: false,
     };
     // The configurations that the node stores name the nodes that joined
     // after the journal started: the pool of the core admits them again at
@@ -288,8 +282,7 @@ where
     let tick = config.tunables.tick;
     let mut next_beat = clock.now() + tick;
     loop {
-        if node.core.needs_election_timeout() {
-            let (low, high) = config.tunables.election_ticks;
+        if let Some((low, high)) = node.election_range() {
             node.core
                 .set_election_timeout(random.between(low, high.max(low + 1)));
         }
@@ -415,7 +408,20 @@ where
                 if let Some(config) = message.config() {
                     self.learn_addresses(config);
                 }
+                let beat = match &message {
+                    Message::Heartbeat { from, ballot, .. } => Some((*from, *ballot)),
+                    _ => None,
+                };
                 self.core.step(message);
+                // A beat below the ballot of this node counts too. It comes
+                // from a leader that the campaign of this node did not
+                // reach: this node refuses that leader until it campaigns
+                // again, so it must not wait long.
+                if let Some((from, ballot)) = beat
+                    && (self.core.leader() == Some(from) || ballot < self.core.ballot())
+                {
+                    self.lasts |= self.patience.led(ballot, self.core.ticks());
+                }
                 // A node learns the configuration in force from messages
                 // that carry no configuration too (a spare from the beats
                 // of the leader): it learns where the members are, so that
@@ -511,6 +517,21 @@ where
             && self.core.replica().fold_hole().is_none()
     }
 
+    /// The range of the election timeout to draw now, in ticks: when the
+    /// core needs a new one, or when a leader lasted after this node waited
+    /// longer than the first range ([`Patience`]).
+    fn election_range(&mut self) -> Option<(u64, u64)> {
+        let ballot = self.core.ballot();
+        if ballot.node == self.id {
+            self.patience.campaigned(ballot);
+        }
+        if self.core.is_leader() {
+            self.lasts |= self.patience.led(ballot, self.core.ticks());
+        }
+        let lasts = std::mem::take(&mut self.lasts);
+        (lasts || self.core.needs_election_timeout()).then(|| self.patience.range())
+    }
+
     /// Declares to a simulation the configurations in force, when this
     /// node leads and they changed since its last declaration
     /// ([`crate::shard`]); and the configuration of its campaign, if it has
@@ -519,8 +540,17 @@ where
     /// leads again.
     fn declare(&mut self) {
         self.end_passed_registrations();
+        self.end_passed_bookings();
         self.declare_view();
         self.declare_campaign();
+    }
+
+    /// Ends the shard of each call that only this node could start and that
+    /// it never starts now: a call fenced at a ballot of its own below its
+    /// promise ([`shard::Bookings::end_passed_by_owner`]). A node that does
+    /// not lead ends them too: it may never lead again.
+    fn end_passed_bookings(&self) {
+        shard::Bookings::end_passed_by_owner(self.config, self.id, self.core.acceptor().promised());
     }
 
     /// Declares the view of this leader when it changed. The simulation
@@ -538,11 +568,6 @@ where
         let Some(leading) = self.core.feedback().leading else {
             return;
         };
-        // This node promised the round of each earlier ballot of its own
-        // durably at its campaign, and every later leadership is above it.
-        // A leader's configuration is bound to its own ballot, so a call
-        // fenced at an earlier ballot of this node never starts a move.
-        shard::Bookings::end_passed_by_owner(self.config, self.core.ballot());
         let host = |address: &Address| self.network.host(address);
         // Every configuration in force is a set of the shard of the nodes,
         // oldest first ([`crate::shard`]).
@@ -1247,6 +1272,12 @@ where
     /// and the loop gives it back only after the persist.
     async fn drain(&mut self) -> Result<(), TaskError> {
         loop {
+            // The set that the core believes in force names where its
+            // members are: a matchmaker that joined under a new id is in
+            // no `JournalConfig` (#1869 (pool refills)).
+            if let Some(set) = self.core.matchmaker_set() {
+                self.book.learn_matchmakers(set);
+            }
             let pool = self.core.pool().to_vec();
             let ready = self.core.ready();
             if ready.is_empty() {
@@ -1303,7 +1334,7 @@ where
             }
             let me = self.book.get(self.id).cloned();
             for (to, request) in to_matchmakers {
-                if let (Some(address), Some(me)) = (self.config.matchmakers.get(&to), &me) {
+                if let (Some(address), Some(me)) = (self.book.matchmaker(to), &me) {
                     let packet = Packet::ToMatchmaker {
                         request,
                         reply_to: me.clone(),

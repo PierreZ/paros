@@ -13,6 +13,8 @@ use paros_journal::ports::Storage;
 use super::{NodeImage, NodeRecord, NodeStore, ballot_id, id_ballot, learned_key};
 use crate::storage::{StoreKind, journal_id};
 
+mod sealed;
+
 /// A directory of its own for each test, removed at the end.
 struct Dir(PathBuf);
 
@@ -726,7 +728,7 @@ fn learned_keys_below_a_durable_floor_are_cleared_before_a_scrub() {
 }
 
 #[test]
-fn a_record_id_names_its_vote_or_its_learned_record() {
+fn a_record_id_names_its_record() {
     assert_eq!(NodeRecord::of(0), NodeRecord::Vote(Slot(0)));
     assert_eq!(NodeRecord::of(42), NodeRecord::Vote(Slot(42)));
     assert_eq!(
@@ -737,7 +739,21 @@ fn a_record_id_names_its_vote_or_its_learned_record() {
         NodeRecord::of(learned_key(Slot(42))),
         NodeRecord::Learned(Slot(42))
     );
-    for id in [0, 42, learned_key(Slot(0)), learned_key(Slot(42))] {
+    assert_eq!(NodeRecord::of(u64::MAX), NodeRecord::Sealed);
+    let last = learned_key(Slot((1 << 63) - 2));
+    assert_eq!(
+        last,
+        u64::MAX - 1,
+        "the last slot is below the sealed state"
+    );
+    for id in [
+        0,
+        42,
+        learned_key(Slot(0)),
+        learned_key(Slot(42)),
+        last,
+        u64::MAX,
+    ] {
         assert_eq!(NodeRecord::of(id).id(), id, "id is the inverse of of");
     }
 }

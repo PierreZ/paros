@@ -1,0 +1,503 @@
+//! The sealed state of a node store: an entry with no bound on its client
+//! table, and what a load makes of a damaged, a missing or an older one.
+
+use moonpool_core::TokioStorageProvider;
+use moonpool_journal::{Batch, Journal, JournalConfig};
+use paros_consensus::contract::{AcceptorWrite, MemStorage};
+use paros_consensus::journal::state::{Executed, JournalState};
+use paros_consensus::journal::{
+    ClientAddress, ClientId, Control, Entry, JournalId as ParosJournal, LeaderUuid, Op, Outcome,
+    Request, RequestId, Seq,
+};
+use paros_consensus::{
+    ColocatedNode, Config, Limits, Message, NodeId, Slot, Storage as CoreStorage, Value, WriteOp,
+};
+use paros_journal::ports::Storage;
+
+use super::super::{NodeMeta, SEALED};
+use super::{Dir, ID, accept, ballot, ballot_id, config, damage, formatted, learn, run, write};
+use super::{NodeImage, NodeStore, learned_key, same_as};
+
+type Store = NodeStore<TokioStorageProvider>;
+
+/// More rows than the metainfo of a moonpool journal has room for.
+const CROWD: u64 = 1_500;
+
+/// A journal state whose table holds `clients` rows, up to position `next`.
+fn state(clients: u64, next: u64) -> JournalState {
+    let row = |n: u64| Executed {
+        id: RequestId(n),
+        outcome: Outcome::Accepted {
+            seq: Seq(n),
+            count: 1,
+        },
+    };
+    JournalState {
+        next_seq: Seq(next),
+        clients: (1..=clients)
+            .map(|n| (ClientId(u64::MAX - n), row(n)))
+            .collect(),
+        ..JournalState::default()
+    }
+}
+
+fn reopened(dir: &Dir) -> Store {
+    let provider = TokioStorageProvider::new();
+    NodeStore::new(provider, dir.path(), ID, JournalConfig::small())
+}
+
+async fn loaded(store: &mut Store) -> NodeImage {
+    store.load().await.expect("load").expect("a mark")
+}
+
+/// Commits `batch` to the journal in `dir`, apart from the store.
+async fn commit(dir: &Dir, batch: Batch) {
+    let provider = TokioStorageProvider::new();
+    let (mut journal, _) = Journal::open(provider, dir.path(), ID, JournalConfig::small())
+        .await
+        .expect("open")
+        .expect("a journal");
+    journal.commit(batch).await.expect("commit");
+}
+
+/// A truncation and a trim jump each seal a table larger than a metainfo
+/// block, and a load reads it back.
+#[test]
+fn a_sealed_state_has_no_bound_on_its_clients() {
+    let dir = Dir::new("node-sealed-crowd");
+    run(async {
+        let mut store = formatted(&dir, JournalConfig::small()).await;
+        loaded(&mut store).await;
+        let mut reference = MemStorage::new(config());
+        for batch in [
+            vec![
+                learn(0, ballot(1, 1), write(0, b"zero")),
+                WriteOp::SetChosenIndex(Slot(0)),
+                WriteOp::Truncate {
+                    first: Slot(1),
+                    sealed: state(CROWD, 1),
+                },
+            ],
+            vec![WriteOp::TrimmedTo {
+                point: Slot(7),
+                state: state(2 * CROWD, 7),
+            }],
+        ] {
+            store.persist(&batch).await.expect("persist");
+            reference.apply(&batch);
+            same_as(&loaded(&mut store).await, &reference);
+        }
+    });
+}
+
+/// A damaged sealed state loses the base of the replica: the node boots
+/// with no floor and no chosen index. It keeps its promise, its votes and
+/// its learned records, and the next trim jump writes the state again.
+#[test]
+fn a_damaged_sealed_state_loses_the_base_and_no_vote() {
+    let dir = Dir::new("node-sealed-damaged");
+    run(async {
+        let mut store = formatted(&dir, JournalConfig::small()).await;
+        loaded(&mut store).await;
+        let sealed = state(CROWD, 2);
+        let batch = [
+            WriteOp::Acceptor(AcceptorWrite::SetPromise(ballot(3, 1))),
+            accept(2, ballot(3, 1), write(2, b"vote")),
+            learn(2, ballot(3, 1), write(2, b"learned")),
+            WriteOp::SetChosenIndex(Slot(2)),
+            WriteOp::Truncate {
+                first: Slot(2),
+                sealed: sealed.clone(),
+            },
+            WriteOp::AcceptorFloor(Slot(2)),
+        ];
+        store.persist(&batch).await.expect("persist");
+        drop(store);
+        let payload = postcard::to_allocvec(&(Slot(2), Slot(2), &sealed)).expect("encode");
+        damage(&dir, &payload);
+        let mut store = reopened(&dir);
+        let image = loaded(&mut store).await;
+        assert!(image.sealed_damaged());
+        assert_eq!(image.sealed_state(), JournalState::default());
+        assert_eq!(image.learned_first(), Slot(0));
+        let (hard, _) = image.initial_state();
+        assert_eq!(hard.chosen_index, None);
+        assert_eq!(hard.max_promised_ballot, ballot(3, 1));
+        assert_eq!(image.first_slot(), Slot(2));
+        let held = Some((ballot(3, 1), write(2, b"vote")));
+        assert_eq!(image.accepted(Slot(2)), held);
+        let held = Some((ballot(3, 1), write(2, b"learned")));
+        assert_eq!(image.learned(Slot(2)), held);
+        // A write that is no sealed state leaves the damage in place.
+        let vote = accept(3, ballot(3, 1), write(3, b"next"));
+        store.persist(&[vote]).await.expect("persist");
+        assert!(loaded(&mut store).await.sealed_damaged());
+        let jump = WriteOp::TrimmedTo {
+            point: Slot(2),
+            state: sealed.clone(),
+        };
+        store.persist(&[jump]).await.expect("persist");
+        let image = loaded(&mut store).await;
+        assert!(!image.sealed_damaged());
+        assert_eq!(image.sealed_state(), sealed);
+        assert_eq!(image.learned_first(), Slot(2));
+        assert_eq!(image.initial_state().0.chosen_index, Some(Slot(1)));
+    });
+}
+
+/// moonpool writes the metainfo after the entries of a batch, so a crash
+/// can keep a sealed state and lose the floors and the chosen index of its
+/// batch: the entry proves them, and a node boots from the image (the core
+/// refuses an acceptor's floor below the replica's).
+#[test]
+fn a_sealed_state_proves_its_floors_and_the_chosen_prefix() {
+    let dir = Dir::new("node-sealed-lost-metainfo");
+    run(async {
+        let provider = TokioStorageProvider::new();
+        let member = config().with_peers(NODES);
+        NodeStore::format(provider, dir.path(), ID, JournalConfig::small(), member)
+            .await
+            .expect("format");
+        let mut store = reopened(&dir);
+        loaded(&mut store).await;
+        let learned = [
+            learn(0, ballot(1, 1), write(0, b"zero")),
+            WriteOp::SetChosenIndex(Slot(0)),
+        ];
+        store.persist(&learned).await.expect("persist");
+        drop(store);
+        let sealed = state(3, 5);
+        let mut batch = Batch::new();
+        let payload = postcard::to_allocvec(&(Slot(6), Slot(5), &sealed)).expect("encode");
+        batch.put(SEALED, 1, ballot_id(ballot(1, 1)), payload);
+        commit(&dir, batch).await;
+        let image = loaded(&mut reopened(&dir)).await;
+        assert_eq!(image.sealed_state(), sealed);
+        assert_eq!(image.learned_first(), Slot(5));
+        assert_eq!(image.learned_last(), None, "slot 0 is below the floor");
+        assert_eq!(image.initial_state().0.chosen_index, Some(Slot(4)));
+        assert_eq!(image.first_slot(), Slot(6));
+        let node = ColocatedNode::new(&image, Limits::DEFAULT);
+        assert_eq!(node.replica().journal(), sealed);
+    });
+}
+
+/// Two crashes, each of which loses the metainfo of a batch. After the first
+/// one only a vote proves the promise of round 5. The second batch is a trim
+/// jump over that vote, with a promise of its own or with none. The promise
+/// does not go back, with a readable sealed state and with a damaged one.
+#[test]
+fn a_sealed_state_keeps_the_promise_of_the_votes_it_drops() {
+    let promise = |ballot| WriteOp::Acceptor(AcceptorWrite::SetPromise(ballot));
+    let voted = async |dir: &Dir| {
+        let mut store = formatted(dir, JournalConfig::small()).await;
+        loaded(&mut store).await;
+        let first = [promise(ballot(1, 1))];
+        store.persist(&first).await.expect("persist");
+        drop(store);
+        let mut batch = Batch::new();
+        let vote = postcard::to_allocvec(&write(1, b"vote")).expect("encode");
+        batch.put(1, 5, ballot_id(ballot(5, 1)), vote);
+        commit(dir, batch).await;
+    };
+    run(async {
+        for raised in [None, Some(ballot(7, 1))] {
+            let name = format!("node-sealed-promise-{}", raised.is_some());
+            let (dir, twin) = (Dir::new(&name), Dir::new(&format!("{name}-twin")));
+            voted(&dir).await;
+            voted(&twin).await;
+            // The twin lands the whole batch of the jump, and `dir` its
+            // entry alone.
+            let mut store = reopened(&twin);
+            let held = loaded(&mut store).await.initial_state().0;
+            assert_eq!(held.max_promised_ballot, ballot(5, 1));
+            let mut jump: Vec<WriteOp> = raised.into_iter().map(promise).collect();
+            jump.push(WriteOp::TrimmedTo {
+                point: Slot(2),
+                state: state(3, 2),
+            });
+            jump.push(WriteOp::AcceptorFloor(Slot(2)));
+            store.persist(&jump).await.expect("persist");
+            let (journal, _) = store.open.as_mut().expect("an open store");
+            let entry = journal.replay(SEALED..).await.expect("replay").remove(0).1;
+            let entry = entry.expect("a readable entry");
+            let mut batch = Batch::new();
+            batch.put(SEALED, 5, entry.id, entry.payload.clone());
+            commit(&dir, batch).await;
+
+            let expected = raised.unwrap_or(ballot(5, 1));
+            for damaged in [false, true] {
+                if damaged {
+                    damage(&dir, &entry.payload);
+                }
+                let image = loaded(&mut reopened(&dir)).await;
+                assert_eq!(image.sealed_damaged(), damaged);
+                assert_eq!(image.initial_state().0.max_promised_ballot, expected);
+            }
+        }
+    });
+}
+
+/// The votes below a floor that only the entry proves are gone before a scrub
+/// reads the journal, on an idle store and on one that writes: a load never
+/// reads them, so a rot there is no damage of the store.
+#[test]
+fn votes_below_a_floor_that_the_entry_proves_are_dropped() {
+    run(async {
+        for idle in [true, false] {
+            let dir = Dir::new(&format!("node-sealed-drops-{idle}"));
+            let mut store = formatted(&dir, JournalConfig::small()).await;
+            loaded(&mut store).await;
+            let votes = [
+                accept(0, ballot(1, 1), write(0, b"zero")),
+                accept(1, ballot(1, 1), write(1, b"rotten-below-the-floor")),
+            ];
+            store.persist(&votes).await.expect("persist");
+            drop(store);
+            let mut batch = Batch::new();
+            let payload = postcard::to_allocvec(&(Slot(2), Slot(2), &state(3, 2)));
+            let payload = payload.expect("encode");
+            batch.put(SEALED, 1, ballot_id(ballot(1, 1)), payload);
+            commit(&dir, batch).await;
+            let mut store = reopened(&dir);
+            assert_eq!(loaded(&mut store).await.first_slot(), Slot(2));
+            if !idle {
+                let vote = accept(2, ballot(1, 1), write(2, b"next"));
+                store.persist(&[vote]).await.expect("persist");
+                let (journal, _) = store.open.as_ref().expect("an open store");
+                assert_eq!(*journal.floor(), 2);
+                continue;
+            }
+            damage(&dir, b"rotten-below-the-floor");
+            for _ in 0..crate::storage::SCRUB_EVERY {
+                let scrubbed = store.scrub(false).await;
+                scrubbed.expect("a beat drops the votes below the floor");
+            }
+            assert_eq!(loaded(&mut store).await.faulty_entries(), []);
+        }
+    });
+}
+
+/// A store that keeps its sealed state in the metainfo loads, and its
+/// first batch moves the state to its entry.
+#[test]
+fn a_sealed_state_in_the_metainfo_moves_to_its_entry() {
+    let dir = Dir::new("node-sealed-moves");
+    run(async {
+        drop(formatted(&dir, JournalConfig::small()).await);
+        let sealed = state(200, 4);
+        let mut meta = NodeMeta::formatted(config());
+        meta.learned_first = Slot(4);
+        meta.sealed = sealed.clone();
+        meta.hard.chosen_index = Some(Slot(4));
+        let kept = write(4, b"kept");
+        let mut batch = Batch::new();
+        let payload = postcard::to_allocvec(&kept).expect("encode");
+        batch.put(learned_key(Slot(4)), 1, ballot_id(ballot(1, 1)), payload);
+        batch.set_meta(meta.encode().expect("a small state fits"));
+        commit(&dir, batch).await;
+
+        let mut store = reopened(&dir);
+        let before = loaded(&mut store).await;
+        assert_eq!(before.sealed_state(), sealed);
+        let vote = accept(5, ballot(1, 1), write(5, b"vote"));
+        store.persist(&[vote]).await.expect("persist");
+        let (_, held) = store.open.as_ref().expect("an open store");
+        assert_eq!(held.sealed, JournalState::default());
+        let after = loaded(&mut store).await;
+        assert_eq!(after.sealed_state(), sealed);
+        assert_eq!(after.learned_first(), Slot(4));
+        assert_eq!(after.learned(Slot(4)), Some((ballot(1, 1), kept)));
+        assert_eq!(after.initial_state().0, {
+            let mut hard = before.initial_state().0;
+            hard.max_promised_ballot = ballot(1, 1);
+            hard
+        });
+        // The state is now an entry, so it has room to grow.
+        let more = WriteOp::Truncate {
+            first: Slot(5),
+            sealed: state(CROWD, 5),
+        };
+        store.persist(&[more]).await.expect("persist");
+        assert_eq!(loaded(&mut store).await.sealed_state(), state(CROWD, 5));
+    });
+}
+
+/// Three nodes, each on a store of its own, and every message between them
+/// delivered.
+struct Cell {
+    /// Kept so that the directories live as long as the cell.
+    dirs: Vec<Dir>,
+    stores: Vec<Store>,
+    nodes: Vec<ColocatedNode>,
+}
+
+const LEADER: LeaderUuid = LeaderUuid(u128::MAX);
+const NODES: [NodeId; 3] = [NodeId(1), NodeId(2), NodeId(3)];
+
+/// A write of one record at `seq`.
+fn entry(seq: u64) -> Entry {
+    Entry {
+        leader: LEADER,
+        seq: Seq(seq),
+        records: vec![Value::from(b"x".to_vec())],
+    }
+}
+
+impl Cell {
+    async fn new(name: &str) -> Self {
+        let mut cell = Self {
+            dirs: Vec::new(),
+            stores: Vec::new(),
+            nodes: Vec::new(),
+        };
+        for id in NODES {
+            let dir = Dir::new(&format!("{name}-{}", id.0));
+            let provider = TokioStorageProvider::new();
+            let config = Config::new(id, ParosJournal(1)).with_peers(NODES);
+            NodeStore::format(provider, dir.path(), ID, JournalConfig::small(), config)
+                .await
+                .expect("format");
+            let mut store = reopened(&dir);
+            cell.nodes.push(boot(&mut store).await);
+            cell.stores.push(store);
+            cell.dirs.push(dir);
+        }
+        cell
+    }
+
+    /// Persists and delivers until no node sends a message.
+    async fn pump(&mut self) {
+        loop {
+            let mut queue: Vec<(NodeId, Message)> = Vec::new();
+            for (id, (node, store)) in NODES
+                .into_iter()
+                .zip(self.nodes.iter_mut().zip(&mut self.stores))
+            {
+                let ready = node.ready();
+                let writes = ready.writes().to_vec();
+                let messages = ready.messages().to_vec();
+                ready.advance();
+                store.persist(&writes).await.expect("a node persists");
+                node.advance_recovery();
+                for (audience, message) in messages {
+                    let to = audience.resolve(&NODES, id);
+                    queue.extend(to.into_iter().map(|to| (to, message.clone())));
+                }
+            }
+            if queue.is_empty() {
+                return;
+            }
+            for (to, message) in queue {
+                let at = NODES.iter().position(|id| *id == to).expect("a member");
+                self.nodes[at].step(message);
+            }
+        }
+    }
+
+    /// `client` asks the node at `leader` for `op`.
+    async fn ask(&mut self, leader: usize, client: u64, op: Op) {
+        self.nodes[leader].propose(vec![Request {
+            client: ClientId(u64::MAX - client),
+            id: RequestId(1),
+            reply_to: ClientAddress::default(),
+            op,
+        }]);
+        self.pump().await;
+    }
+
+    /// The node at `leader` campaigns, then beats, so that each member
+    /// catches up.
+    async fn lead(&mut self, leader: usize) {
+        self.nodes[leader].campaign();
+        self.pump().await;
+        for _ in 0..12 {
+            self.nodes[leader].tick();
+            self.pump().await;
+        }
+    }
+
+    /// `clients` clients each write one record through the first node, then
+    /// one truncate lets every record but the last go.
+    async fn crowded(&mut self, clients: u64) {
+        self.lead(0).await;
+        let set = Control::SetLeader {
+            new: LEADER,
+            old: None,
+        };
+        self.ask(0, 0, Op::Control(set)).await;
+        for client in 1..=clients {
+            self.ask(0, client, Op::Write(entry(client - 1))).await;
+        }
+        let truncate = Control::Truncate {
+            leader: LEADER,
+            up_to: Seq(clients - 1),
+            seen: Seq(clients),
+        };
+        self.ask(0, clients + 1, Op::Control(truncate)).await;
+    }
+}
+
+/// Boots a node from what `store` holds.
+async fn boot(store: &mut Store) -> ColocatedNode {
+    ColocatedNode::new(&loaded(store).await, Limits::DEFAULT)
+}
+
+/// More clients than a metainfo block has room for write to a journal, then
+/// one truncates it: every node keeps running, another node takes over, and
+/// each node boots again with the same journal.
+#[test]
+fn a_truncate_after_many_clients_stops_no_node() {
+    run(async {
+        let mut cell = Cell::new("node-sealed-cell").await;
+        cell.crowded(400).await;
+        let truncated = cell.nodes[0].replica().journal();
+        assert_eq!(truncated.first_seq, Seq(399));
+        assert_eq!(truncated.clients.len(), 402);
+        for (store, node) in cell.stores.iter_mut().zip(&mut cell.nodes) {
+            assert_eq!(loaded(store).await.sealed_state().clients.len(), 400);
+            *node = boot(store).await;
+        }
+        cell.lead(1).await;
+        for node in &cell.nodes {
+            assert_eq!(node.replica().journal(), truncated);
+        }
+    });
+}
+
+/// A node that loses its sealed state to rot learns it again from the trim
+/// point of a peer, and boots from it after.
+#[test]
+fn a_node_heals_its_damaged_sealed_state_from_a_peer() {
+    run(async {
+        let mut cell = Cell::new("node-sealed-heals").await;
+        cell.crowded(20).await;
+        // The batch after a truncation clears the learned records below its
+        // floor: a node that still has them folds them again by itself.
+        cell.ask(0, 30, Op::Write(entry(20))).await;
+        let journal = cell.nodes[0].replica().journal();
+        let image = loaded(&mut cell.stores[2]).await;
+        let sealed = (
+            image.first_slot(),
+            image.learned_first(),
+            image.sealed_state(),
+        );
+        assert!(sealed.1 > Slot(0), "the truncation raised the floor");
+        damage(
+            &cell.dirs[2],
+            &postcard::to_allocvec(&sealed).expect("encode"),
+        );
+        assert!(loaded(&mut cell.stores[2]).await.sealed_damaged());
+        cell.nodes[2] = boot(&mut cell.stores[2]).await;
+        assert_ne!(cell.nodes[2].replica().journal(), journal);
+        for _ in 0..12 {
+            cell.nodes[0].tick();
+            cell.pump().await;
+        }
+        assert_eq!(cell.nodes[2].replica().journal(), journal);
+        let image = loaded(&mut cell.stores[2]).await;
+        assert!(!image.sealed_damaged());
+        assert_eq!(image.learned_first(), sealed.1);
+        assert_eq!(image.sealed_state(), sealed.2);
+    });
+}

@@ -9,7 +9,8 @@
 # that may depend on a crate outside the workspace for what they do. Layer 7
 # holds the facade and the client of a cell. Layers 8 and 9 hold the programs:
 # parosctl, then parosd, whose example runs parosctl. Layer 10 holds the crates
-# that only test or show the others (the walks and the site's wasm tool).
+# that only test or show the others (the walks and the site's wasm tool), and
+# layer 11 the walk that runs on top of another walk.
 #
 # The table is the one of #1409 with today's crates. A crate of the workspace
 # that is not here fails `scripts/check-layers.sh`, and so does a row whose
@@ -34,6 +35,7 @@ LAYER_TABLE='
 10 consensus-sim
 10 journal-sim
 10 paros-wasm
+11 replicated-state-machine-sim
 '
 
 # The highest pure layer.

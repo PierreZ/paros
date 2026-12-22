@@ -121,7 +121,9 @@ pub enum Packet {
     Submit {
         /// The request.
         request: Request,
-        /// The number of this copy of the request at its handle, from 1:
+        /// The number of this copy of the request at its handle, from 1,
+        /// or from 2 for the one request that asks every node after a
+        /// request that ended with no reply:
         /// the batcher tells a copy that the handle sent again from one
         /// that the network brought late.
         copy: u32,
@@ -205,6 +207,18 @@ pub enum Feedback {
     /// (a wiped disk, or a store that refused on damage), so it never runs
     /// under its id again ([`crate::task::run_lost_node`]).
     Lost(NodeId),
+    /// A matchmaker that no controller asked for feedback for
+    /// [`Tunables::announce_ticks`](crate::config::Tunables::announce_ticks)
+    /// ticks tells each controller where it is: a matchmaker that joined
+    /// the journal under a new id is in no `JournalConfig` of a controller
+    /// (#1869 (pool refills)). A controller that receives it asks it from
+    /// then on, and offers it as a spare matchmaker. It answers no ask.
+    MatchmakerAnnounce {
+        /// The matchmaker.
+        matchmaker: MatchmakerId,
+        /// Its address.
+        at: Address,
+    },
 }
 
 /// The page that one read of a handle asks for: at most `max` records from
