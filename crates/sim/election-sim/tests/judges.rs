@@ -113,10 +113,20 @@ fn good() -> Vec<Event> {
 }
 
 fn judged(events: &[Event], records: &[Act]) -> Vec<String> {
+    judged_at(events, records, 2_400)
+}
+
+/// The judges when the record 4, which ends the first session, was first
+/// seen at `end`.
+fn judged_at(events: &[Event], records: &[Act], end: u64) -> Vec<String> {
     let records: BTreeMap<u64, Act> = (0..).zip(records.iter().copied()).collect();
+    let seen = records
+        .keys()
+        .map(|at| (*at, if *at < 4 { 100 } else { end }));
     reds(Run {
         events,
         records: &records,
+        seen: &seen.collect(),
     })
 }
 
@@ -192,7 +202,15 @@ fn a_call_that_names_an_old_term_turns_terms_red() {
 #[test]
 fn a_term_that_its_holder_gave_up_turns_terms_red() {
     let mut events = good();
-    events.insert(4, Event::Resigned(FIRST));
+    events.insert(
+        4,
+        Event::Resigned {
+            life: 1,
+            turn: Some(FIRST),
+            known: 0,
+            position: 1,
+        },
+    );
     events.insert(5, leader(300, 1, 5, Some(FIRST), 1));
     red(&events, &records(), "terms", "had given it up");
 }
@@ -208,6 +226,36 @@ fn a_leader_that_believes_for_too_long_turns_learns_red() {
         "learns",
         "still believes in term 0",
     );
+}
+
+#[test]
+fn a_candidate_that_resigned_with_an_open_session_turns_truth_red() {
+    // The join of life 2 is at 2, and its session never ends.
+    let resigned = |known| {
+        before_the_tail(Event::Resigned {
+            life: 2,
+            turn: None,
+            known,
+            position: 6,
+        })
+    };
+    red(&resigned(3), &records(), "truth", "its session 2 is open");
+    // A join that was not known when the call started can land after it.
+    assert_eq!(judged(&resigned(2), &records()), Vec::<String>::new());
+}
+
+#[test]
+fn a_session_that_is_ended_too_early_turns_patient_red() {
+    // The timeout is 2,000 ms, and the last record was seen at 100 ms.
+    let reds = judged_at(&good(), &records(), 1_600);
+    assert_eq!(reds.len(), 1, "{reds:?}");
+    assert!(reds[0].starts_with("judge patient: a candidate ended session 0 1500 ms"));
+    // The nemesis writes what a candidate with a fast clock writes.
+    let forged = before_the_tail(Event::Forged {
+        session: 0,
+        last: 1,
+    });
+    assert_eq!(judged_at(&forged, &records(), 1_600), Vec::<String>::new());
 }
 
 #[test]
@@ -358,6 +406,7 @@ fn a_record_that_nobody_read_is_red() {
     let reds = reds(Run {
         events: &events,
         records: &holes,
+        seen: &BTreeMap::new(),
     });
     assert!(
         reds.iter()

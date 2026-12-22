@@ -989,6 +989,7 @@ dependencies = [
  "paros-control",
  "paros-journal",
  "paros-journal-moonpool",
+ "paros-journal-port",
  "paros-protocol",
  "paros-replicated-state-machine",
 ]

@@ -10,8 +10,9 @@ authors.workspace = true
 readme = "README.md"
 
 # Test only. The journal below, its fault levels and the run of many seeds
-# are the ones of journal-sim. The judges (`src/judge.rs`) use no paros
-# crate, so they cannot agree with a bug because they share its code.
+# are the ones of journal-sim. The judges (`src/judge.rs`) and the second copy
+# of the rules (`src/truth.rs`) use no paros crate. Only the bytes of a record
+# are read by the code under test (`src/line.rs`); its unit tests judge them.
 [dependencies]
 moonpool-sim = "0.9.0"
 journal-sim = { path = "../journal-sim" }

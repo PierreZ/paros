@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use paros_consensus::journal::Seq;
 
+use super::Config;
 use super::command::Session;
 use super::state::State;
 
@@ -48,12 +49,27 @@ impl Silence {
     }
 }
 
+/// The time between two renewals of a session.
+///
+/// A checkpoint counts only when no other record lands before it. So while
+/// one is due, a candidate that `waits` leaves room for it.
+pub(super) fn heartbeat(config: &Config, waits: bool, checkpoint_is_due: bool) -> Duration {
+    if waits && checkpoint_is_due {
+        config.heartbeat.max(config.lease / 2)
+    } else {
+        config.heartbeat
+    }
+}
+
 /// What this candidate wrote to keep one session of its own alive.
 #[derive(Debug, Default)]
 pub(super) struct Renewals {
     /// The renewals that the fold did not show yet: the number of each one,
-    /// and the time just before it was sent.
+    /// and the time just before it was sent. One that was sent a lease ago
+    /// keeps nothing alive any more, and leaves.
     sent: VecDeque<(u64, Duration)>,
+    /// The number of the last renewal, and the time just before it was sent.
+    last: Option<(u64, Duration)>,
     /// The time just before the newest write that the fold showed was sent.
     landed: Option<Duration>,
 }
@@ -65,19 +81,18 @@ impl Renewals {
     pub(super) fn of_join(sent: Option<Duration>) -> Self {
         Self {
             sent: VecDeque::new(),
+            last: None,
             landed: sent,
         }
     }
 
     /// Takes a number for the next renewal, sent just after `now`. `landed`
     /// is the last number that the fold shows.
-    pub(super) fn send(&mut self, landed: u64, now: Duration) -> u64 {
-        let number = self
-            .sent
-            .back()
-            .map_or(landed, |(sent, _)| landed.max(*sent))
-            + 1;
+    pub(super) fn send(&mut self, landed: u64, now: Duration, lease: Duration) -> u64 {
+        let number = self.last.map_or(landed, |(sent, _)| landed.max(sent)) + 1;
+        self.sent.retain(|(_, at)| now.saturating_sub(*at) < lease);
         self.sent.push_back((number, now));
+        self.last = Some((number, now));
         number
     }
 
@@ -95,7 +110,7 @@ impl Renewals {
 
     /// Is it time to write again, one `heartbeat` after the last write?
     pub(super) fn due(&self, now: Duration, heartbeat: Duration) -> bool {
-        let last = self.sent.back().map(|(_, at)| *at).or(self.landed);
+        let last = self.last.map(|(_, at)| at).or(self.landed);
         last.is_none_or(|last| now.saturating_sub(last) >= heartbeat)
     }
 

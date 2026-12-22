@@ -21,7 +21,7 @@ use moonpool_sim::{
     Process, RandomProvider, SimContext, SimProviders, SimulationResult, TimeProvider,
     swarm_op_enabled,
 };
-use paros_client::election::command::Command;
+use paros_client::election::command::{Command, Session};
 use paros_client::election::{Config, Error, Leader, Lost, State};
 use paros_client::{Election, Term};
 use paros_consensus::journal::{LeaderUuid, Seq};
@@ -294,6 +294,12 @@ impl<'a> Program<'a> {
             config.lease = 10 * config.timeout;
             config.timeout = 11 * config.timeout;
         }
+        if self.me == 0 && self.planted == Some(Break::Hasty) {
+            config.poll /= 4;
+            config.heartbeat /= 4;
+            config.lease /= 4;
+            config.timeout /= 4;
+        }
         let data = life.to_le_bytes().to_vec();
         let providers = self.ctx.providers().clone();
         (Election::new(providers, self.line, data, config), life)
@@ -358,7 +364,11 @@ impl<'a> Program<'a> {
                 self.count("gave up a wait");
                 return match self.ctx.random().random_range(0..4u8) {
                     _ if self.registry.quiet() => Next::Again,
-                    0 | 1 => self.resign(election.resign().await, None).await,
+                    0 | 1 => {
+                        let known = self.registry.end();
+                        let resigned = election.resign().await;
+                        self.resigned(election, resigned, known, life, None).await
+                    }
                     2 => Next::Forget,
                     _ => Next::Again,
                 };
@@ -378,7 +388,11 @@ impl<'a> Program<'a> {
         }
         self.hold(&mut term, turn).await;
         if self.draws(0.6) {
-            return self.resign(term.resign().await, Some(turn)).await;
+            let known = self.registry.end();
+            let resigned = term.resign().await;
+            return self
+                .resigned(election, resigned, known, life, Some(turn))
+                .await;
         }
         if self.draws(0.5) {
             Next::Forget
@@ -395,7 +409,7 @@ impl<'a> Program<'a> {
         let leader = term.election().state().and_then(|s| s.sessions().next());
         if let Some((session, row)) = leader {
             let last = row.last;
-            self.write(Command::Expire { session, last }.encode()).await;
+            self.write(self.forge(session, last)).await;
         }
         self.line.cut(self.pace.config.timeout);
         let lease = term.lease();
@@ -406,6 +420,16 @@ impl<'a> Program<'a> {
             }
             self.sleep(LOOK / 2).await;
         }
+    }
+
+    /// The record of a candidate whose clock runs fast: it ends `session`
+    /// before the timeout.
+    fn forge(&self, session: Session, last: Seq) -> Vec<u8> {
+        self.registry.record(Event::Forged {
+            session: session.0.0,
+            last: last.0,
+        });
+        Command::Expire { session, last }.encode()
     }
 
     /// Writes the command in `bytes` beside the election, which learns from
@@ -463,17 +487,27 @@ impl<'a> Program<'a> {
         }
     }
 
-    /// Records the end of a resignation, of the leader `turn` or of a
-    /// candidate that waited.
-    async fn resign(&self, resigned: Result<(), Error>, turn: Option<Turn>) -> Next {
-        match (resigned, turn) {
-            (Err(error), _) => {
-                self.broken("a resignation", &error).await;
-                return Next::Forget;
-            }
-            (Ok(()), Some(turn)) => self.registry.record(Event::Resigned(turn)),
-            (Ok(()), None) => self.count("resigned while it waited"),
+    /// Records the end `resigned` of a resignation that started when the
+    /// journal was known up to `known`, of the leader `turn` or of a candidate
+    /// that waited.
+    async fn resigned(
+        &self,
+        election: &Candidate<'_>,
+        resigned: Result<(), Error>,
+        known: u64,
+        life: Life,
+        turn: Option<Turn>,
+    ) -> Next {
+        if let Err(error) = resigned {
+            self.broken("a resignation", &error).await;
+            return Next::Forget;
         }
+        self.registry.record(Event::Resigned {
+            life,
+            turn,
+            known,
+            position: election.position().0,
+        });
         Next::Again
     }
 
@@ -543,13 +577,9 @@ impl<'a> Program<'a> {
         let (session, last) = (*session, row.last);
         let bytes = match random.random_range(0..5u8) {
             // Its clock runs fast.
-            0 | 4 => Command::Expire { session, last }.encode(),
+            0 | 4 => self.forge(session, last),
             // It saw an old state.
-            1 => Command::Expire {
-                session,
-                last: Seq(last.0.saturating_sub(1)),
-            }
-            .encode(),
+            1 => self.forge(session, Seq(last.0.saturating_sub(1))),
             2 => Command::Renew {
                 session,
                 number: random.random_range(0..row.number + 1),

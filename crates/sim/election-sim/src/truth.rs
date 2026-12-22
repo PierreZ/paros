@@ -14,12 +14,25 @@ struct Open {
     number: u64,
 }
 
+/// The whole life of a session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Session {
+    /// The position of its join.
+    pub join: u64,
+    /// Its candidate.
+    pub life: Life,
+    /// The position of the record that ended it.
+    pub end: Option<u64>,
+}
+
 /// Who has the turn at each position, and what the records did.
 #[derive(Default)]
 pub struct Truth {
     /// The turn after the records below each position: `turns[p]` holds
     /// those below `p`.
     pub turns: Vec<Option<Turn>>,
+    /// Every session, in the order of the joins.
+    pub sessions: Vec<Session>,
     /// How often a record did each thing that a campaign must reach.
     pub counts: BTreeMap<&'static str, u64>,
 }
@@ -56,6 +69,19 @@ impl Truth {
             }
             if let Some(did) = apply(&mut open, at, act) {
                 *truth.counts.entry(did).or_default() += 1;
+            }
+            if open.last().is_some_and(|one| one.session == at) {
+                let life = open.last().map_or(0, |one| one.life);
+                truth.sessions.push(Session {
+                    join: at,
+                    life,
+                    end: None,
+                });
+            }
+            for one in &mut truth.sessions {
+                if one.end.is_none() && !open.iter().any(|open| open.session == one.join) {
+                    one.end = Some(at);
+                }
             }
             let turn = open.first().map(|first| match before {
                 Some((term, life)) if life == first.life => (term, life),

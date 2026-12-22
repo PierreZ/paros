@@ -106,9 +106,11 @@ impl ElectionWorkload {
             registry.record(Event::NewCandidate { first });
             loop {
                 let (events, records) = (registry.events(), registry.records());
+                let seen = registry.seen();
                 let run = Run {
                     events: &events,
                     records: &records,
+                    seen: &seen,
                 };
                 if judge::stays(run).is_ok() && judge::short(run).is_ok() {
                     return;
@@ -199,11 +201,19 @@ impl Workload for ElectionWorkload {
             _ = ctx.time().sleep(QUIET_FOR.saturating_sub(BUSY_FOR) + LATE) => Ok(()),
         };
         let (events, records) = (registry.events(), registry.records());
+        let seen = registry.seen();
         for event in &events {
             match event {
                 Event::Count(kind) => self.tally.count(kind, 1),
                 Event::Won { .. } => self.tally.count("won", 1),
-                Event::Resigned(_) => self.tally.count("leader resigned", 1),
+                Event::Resigned { turn, .. } => {
+                    let kind = if turn.is_some() {
+                        "leader resigned"
+                    } else {
+                        "resigned while it waited"
+                    };
+                    self.tally.count(kind, 1);
+                }
                 Event::Gone(_) => self.tally.count("gone for good", 1),
                 _ => {}
             }
@@ -228,6 +238,7 @@ impl Workload for ElectionWorkload {
         let mut red = judge::reds(Run {
             events: &events,
             records: &records,
+            seen: &seen,
         });
         for (name, verdict) in below_judge::judge(journal, &below.since(0)) {
             if let below_judge::Verdict::Red { at, why } = verdict {

@@ -3,13 +3,16 @@
 //! - **agreement**: two members that read to the same position hold the same
 //!   state.
 //! - **truth**: a member names the leader and the term that the records below
-//!   its position give, by the rules written again in [`crate::truth`].
+//!   its position give, by the rules written again in [`crate::truth`]. A
+//!   candidate that resigned has no open session.
 //! - **terms**: a term has one holder, and terms only grow: a call that
 //!   starts after a term is known never names a lower one, nor a term that
 //!   its holder gave up.
 //! - **learns**: a leader whose turn went to a higher term stops to believe
 //!   that it leads at most one lease later, also when it is cut from the
 //!   journal or frozen.
+//! - **patient**: a candidate ends the session of another one only when no
+//!   record of that session came for the timeout.
 //! - **contract**: no call ends in a way that its contract excludes.
 //! - **stays**: after the faults stop, one live candidate leads, believes it,
 //!   and keeps its term; every live member and a new candidate name it, and
@@ -33,17 +36,20 @@ pub struct Run<'a> {
     pub events: &'a [Event],
     /// The records of the journal.
     pub records: &'a BTreeMap<u64, Act>,
+    /// When a read first showed each record, in milliseconds.
+    pub seen: &'a BTreeMap<u64, u64>,
 }
 
 /// A judge: the rule that the run breaks, if any.
 type Judge = fn(Run<'_>) -> Result<(), String>;
 
 /// Every judge, with its name.
-pub const ALL: [(&str, Judge); 7] = [
+pub const ALL: [(&str, Judge); 8] = [
     ("agreement", agreement),
     ("truth", truth),
     ("terms", terms),
     ("learns", learns),
+    ("patient", patient),
     ("contract", contract),
     ("stays", stays),
     ("short", |run| {
@@ -127,6 +133,27 @@ fn truth(run: Run<'_>) -> Result<(), String> {
             ));
         }
     }
+    for event in run.events {
+        let Event::Resigned {
+            life,
+            known,
+            position,
+            ..
+        } = event
+        else {
+            continue;
+        };
+        // A join that lands after the call started can open a session again.
+        let open = truth.sessions.iter().find(|one| {
+            one.life == *life && one.join < *known && one.end.is_none_or(|end| end >= *position)
+        });
+        if let Some(open) = open {
+            return Err(format!(
+                "candidate {life} resigned, and its session {} is open at position {position}",
+                open.join
+            ));
+        }
+    }
     Ok(())
 }
 
@@ -138,7 +165,10 @@ fn terms(run: Run<'_>) -> Result<(), String> {
     let mut given_up: BTreeMap<Turn, usize> = BTreeMap::new();
     for (at, event) in run.events.iter().enumerate() {
         known.push(highest);
-        if let Event::Resigned(turn) = event {
+        if let Event::Resigned {
+            turn: Some(turn), ..
+        } = event
+        {
             given_up.entry(*turn).or_insert(at);
         }
         let Some((Some((term, life)), _, since)) = answer(event) else {
@@ -208,6 +238,45 @@ fn learns(run: Run<'_>) -> Result<(), String> {
                 }
             }
             _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// The shortest time of the world that `time` takes on the clock of a
+/// process: the fastest one of moonpool runs 5 % fast.
+fn fastest(time: u64) -> u64 {
+    (time * 20 / 21).saturating_sub(DRIFT)
+}
+
+fn patient(run: Run<'_>) -> Result<(), String> {
+    let (_, timeout, ..) = election(run.events)?;
+    let forged: BTreeSet<(u64, u64)> = run
+        .events
+        .iter()
+        .filter_map(|event| match event {
+            Event::Forged { session, last } => Some((*session, *last)),
+            _ => None,
+        })
+        .collect();
+    let truth = Truth::of(run.records)?;
+    for end in truth.sessions.iter().filter_map(|one| one.end) {
+        let Some(Act::Expire { session, last }) = run.records.get(&end) else {
+            continue;
+        };
+        if forged.contains(&(*session, *last)) {
+            continue;
+        }
+        let (Some(from), Some(to)) = (run.seen.get(last), run.seen.get(&end)) else {
+            return Err(format!("nobody saw the records {last} and {end}"));
+        };
+        // The writer saw `last` when it was first seen, or later.
+        let silent = to.saturating_sub(*from);
+        if silent < fastest(timeout) {
+            return Err(format!(
+                "a candidate ended session {session} {silent} ms after its last record, before \
+                 the timeout of {timeout} ms"
+            ));
         }
     }
     Ok(())

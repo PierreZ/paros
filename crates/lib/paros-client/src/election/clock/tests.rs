@@ -50,8 +50,8 @@ fn a_candidate_never_ends_its_own_session() {
 fn a_lease_runs_from_the_time_that_the_renewal_was_sent() {
     let mut renewals = Renewals::of_join(Some(at(1)));
     assert_eq!(renewals.until(at(8)), Some(at(9)));
-    assert_eq!(renewals.send(0, at(2)), 1);
-    assert_eq!(renewals.send(0, at(5)), 2);
+    assert_eq!(renewals.send(0, at(2), at(8)), 1);
+    assert_eq!(renewals.send(0, at(5), at(8)), 2);
     assert_eq!(renewals.until(at(8)), Some(at(9)), "no answer yet");
     renewals.land(1);
     assert_eq!(renewals.until(at(8)), Some(at(10)), "the first one landed");
@@ -64,9 +64,33 @@ fn a_session_of_an_unknown_join_has_no_lease_before_its_first_renewal() {
     let mut renewals = Renewals::of_join(None);
     assert_eq!(renewals.until(at(8)), None);
     assert!(renewals.due(at(1), at(1)));
-    let number = renewals.send(4, at(1));
+    let number = renewals.send(4, at(1), at(8));
     assert_eq!(number, 5, "above the last number that landed");
     assert!(!renewals.due(at(1), at(1)));
     renewals.land(number);
     assert_eq!(renewals.until(at(8)), Some(at(9)));
+}
+
+#[test]
+fn renewals_with_no_answer_do_not_pile_up() {
+    let mut renewals = Renewals::of_join(Some(at(0)));
+    for second in 1..=100 {
+        assert_eq!(renewals.send(0, at(second), at(8)), second);
+        assert!(!renewals.due(at(second), at(1)));
+    }
+    assert_eq!(renewals.sent.len(), 8, "those of the last lease");
+    // One that lands late says nothing about now.
+    renewals.land(50);
+    assert_eq!(renewals.until(at(8)), Some(at(8)));
+    renewals.land(100);
+    assert_eq!(renewals.until(at(8)), Some(at(108)));
+}
+
+#[test]
+fn a_candidate_that_waits_leaves_room_for_a_checkpoint() {
+    let config = Config::DEFAULT;
+    assert_eq!(heartbeat(&config, true, true), config.lease / 2);
+    for (waits, due) in [(true, false), (false, true), (false, false)] {
+        assert_eq!(heartbeat(&config, waits, due), config.heartbeat);
+    }
 }

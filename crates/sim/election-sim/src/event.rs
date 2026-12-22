@@ -101,8 +101,25 @@ pub enum Event {
         /// The term and the candidate.
         turn: Turn,
     },
-    /// The journal took the resignation of the candidate.
-    Resigned(Turn),
+    /// A candidate gave up its session: `resign` ended.
+    Resigned {
+        /// The candidate.
+        life: Life,
+        /// The term that it gave up, or `None` when it waited.
+        turn: Option<Turn>,
+        /// The end of the journal that was known when the call started.
+        known: u64,
+        /// The position after the last record that the candidate folded.
+        position: u64,
+    },
+    /// The nemesis, and no candidate, wrote an `Expire` with these fields: its
+    /// clock runs fast.
+    Forged {
+        /// The position of the join of the session.
+        session: u64,
+        /// The position of the last record of the session.
+        last: u64,
+    },
     /// The member asked who leads, and got an answer.
     Leader {
         /// The time.
@@ -160,6 +177,7 @@ const REGISTRY: &str = "election-sim registry";
 struct Stream {
     events: Vec<Event>,
     records: BTreeMap<u64, Act>,
+    seen: BTreeMap<u64, u64>,
     quiet: bool,
     /// The last first and next position of the journal that a read showed.
     journal: (u64, u64),
@@ -223,9 +241,13 @@ impl Registry {
         stream.events.push(event);
     }
 
-    /// Keeps the record at `seq` that a read showed.
-    pub fn saw(&self, seq: u64, act: Act) {
-        self.lock().records.insert(seq, act);
+    /// Keeps the record at `seq` that a read showed at `at`. False when an
+    /// earlier read showed another record there.
+    #[must_use]
+    pub fn saw(&self, at: u64, seq: u64, act: Act) -> bool {
+        let mut stream = self.lock();
+        stream.seen.entry(seq).or_insert(at);
+        *stream.records.entry(seq).or_insert(act) == act
     }
 
     /// Adds the end and the floor of the journal, when one of them moved.
@@ -260,6 +282,12 @@ impl Registry {
     #[must_use]
     pub fn quiet(&self) -> bool {
         self.lock().quiet
+    }
+
+    /// The next position of the journal that a read showed.
+    #[must_use]
+    pub fn end(&self) -> u64 {
+        self.lock().journal.1
     }
 
     /// The first position of the journal that a read showed.
@@ -298,6 +326,12 @@ impl Registry {
     #[must_use]
     pub fn records(&self) -> BTreeMap<u64, Act> {
         self.lock().records.clone()
+    }
+
+    /// When a read first showed the record at each position.
+    #[must_use]
+    pub fn seen(&self) -> BTreeMap<u64, u64> {
+        self.lock().seen.clone()
     }
 
     fn lock(&self) -> MutexGuard<'_, Stream> {

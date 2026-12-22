@@ -20,6 +20,12 @@ pub enum Break {
     /// The lease of member 0 is much longer than the timeout of the others.
     /// The judge `learns` turns red.
     LongLease,
+    /// The times of member 0 are a quarter of those of the others. It ends
+    /// sessions that are alive: the judge `patient` turns red.
+    Hasty,
+    /// Another record always lands before a checkpoint, so none counts. The
+    /// judge `short` turns red.
+    Crowded,
     /// A truncate goes one record too far, into the checkpoint. The judge
     /// `contract` turns red: no new candidate can start.
     TruncateIntoRun,

@@ -160,6 +160,8 @@ library in its own machine, and the journal of the election is the only server.
   then refuses the writer before it.
 - **A write with no answer** goes again only as a new command. A command of a
   session that ended does nothing, and neither does an old renewal.
+  A join carries no session. One that lands after its candidate left opens a
+  session that nobody renews, and it can hold the turn for one timeout.
 - **The length of the journal.** Every candidate writes, and only the leader
   writes a checkpoint and truncates. A checkpoint counts only when no other
   record lands before it, so while one is due the candidates that wait renew

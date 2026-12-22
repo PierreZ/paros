@@ -33,7 +33,11 @@ fn green_at(level: Level) {
 /// no fault of the journal.
 fn red_with(planted: Break, judge: &str) {
     let seeds = match planted {
-        Break::TruncateIntoRun | Break::Mute | Break::NoExpiry | Break::NoTruncate => SLOW_SEEDS,
+        Break::TruncateIntoRun
+        | Break::Mute
+        | Break::NoExpiry
+        | Break::Crowded
+        | Break::NoTruncate => SLOW_SEEDS,
         _ => PLANTED_SEEDS,
     };
     let report = campaign(Level::Calm, Some(planted)).seeds(seeds).run();
@@ -126,6 +130,16 @@ fn a_leader_whose_renewals_are_lost_turns_stays_red() {
 #[test]
 fn a_dead_leader_that_nobody_ends_turns_stays_red() {
     red_with(Break::NoExpiry, "stays");
+}
+
+#[test]
+fn a_member_with_a_short_timeout_turns_patient_red() {
+    red_with(Break::Hasty, "patient");
+}
+
+#[test]
+fn a_checkpoint_that_always_comes_second_turns_short_red() {
+    red_with(Break::Crowded, "short");
 }
 
 #[test]

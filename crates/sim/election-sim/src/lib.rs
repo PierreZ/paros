@@ -9,7 +9,7 @@
 //!
 //! - [`event`]: the event stream of a run, in memory outside the processes.
 //! - [`truth`]: the rules of the election, written a second time.
-//! - [`judge`]: the seven judges, pure functions of the stream.
+//! - [`judge`]: the eight judges, pure functions of the stream.
 //! - [`candidate`]: the program of one member: a candidate and an observer.
 //! - [`line`]: the line between a member and its handle: lost answers, late
 //!   writes, slow checkpoints, and cuts.
@@ -69,9 +69,8 @@ const MOVES: [&str; 27] = [
 /// no such move proves nothing about it.
 #[must_use]
 pub fn unreached(report: &Report) -> Vec<&'static str> {
-    // Below that level the faults of the process restart few members, and
-    // "forgot its session" is the same for the election.
-    let restarts = (report.level >= Level::LongDown).then_some("candidate restarted");
+    // The level calm takes no process down.
+    let restarts = (report.level >= Level::Reboot).then_some("candidate restarted");
     MOVES
         .into_iter()
         .chain(restarts)

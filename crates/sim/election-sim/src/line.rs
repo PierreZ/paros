@@ -121,7 +121,14 @@ impl<J: Journal> Line<J> {
             }
         };
         let (lose, late) = (odds(LOSE, 0.3), odds(LATE, 0.3));
-        let (slow, stuck) = (odds(SLOW, 0.6), odds(STUCK, 0.9));
+        let slow = odds(SLOW, 0.6);
+        // On half of the seeds most truncates get no answer, so a leader
+        // that writes a checkpoint too often shows.
+        let stuck = if swarm_op_enabled(STUCK) {
+            0.6 + 0.4 * random.random::<f64>()
+        } else {
+            0.0
+        };
         Self {
             inner,
             me,
@@ -184,7 +191,10 @@ impl<J: Journal> Line<J> {
     /// Keeps the records of `page` for the judges.
     fn keep(&self, page: &Page) {
         for (at, record) in (page.from.0..).zip(&page.records) {
-            self.registry.saw(at, act(record));
+            if !self.registry.saw(self.registry.now(), at, act(record)) {
+                let why = format!("two reads show two records at position {at}");
+                self.registry.record(Event::Broken(self.me, why));
+            }
         }
         let view = &page.view;
         self.registry
@@ -233,6 +243,10 @@ impl<J: Journal> Journal for Line<J> {
             !matches!(Record::decode(record), Some(Record::Command(_)) | None)
         });
         if is_checkpoint {
+            if self.planted == Some(Break::Crowded) {
+                let garbage = vec![Value::from(vec![0])];
+                self.inner.write(LeaderUuid::UNSET, Seq(0), garbage).await?;
+            }
             if self.strikes(self.slow) {
                 let slow = Duration::from_millis(self.random.random_range(0..SLOW_MS));
                 let _ = self.time.sleep(slow).await;
