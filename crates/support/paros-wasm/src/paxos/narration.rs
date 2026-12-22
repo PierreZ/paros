@@ -201,7 +201,7 @@ pub(crate) struct NodeSnapshot {
     first_unchosen: Slot,
     /// The ballot each chosen slot was learned at.
     learned_at: BTreeMap<Slot, Ballot>,
-    /// The compaction floor: the first slot still retained.
+    /// The compaction floor: the first slot the learned log still keeps.
     floor: Slot,
     role: Option<NodeRole>,
     ballot: Ballot,
@@ -237,7 +237,7 @@ impl NodeSnapshot {
                 .collect(),
             chosen_index: node.replica().chosen_index(),
             first_unchosen: node.replica().first_unchosen(),
-            floor: node.acceptor().first_slot(),
+            floor: node.learned_floor(),
             role: Some(node.role()),
             ballot: node.ballot(),
             votes: node

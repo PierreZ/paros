@@ -235,7 +235,9 @@ pub struct NodeView {
     pub leader: Option<u64>,
     /// Its durable promise, as `round.node`.
     pub promised: Option<String>,
-    /// Its accepted log, above the compaction floor.
+    /// Its log, from the compaction floor: the newest record of each slot.
+    /// The acceptor can still keep votes below the floor, and they are not
+    /// shown.
     pub accepted: Vec<SlotView>,
     /// The contiguous chosen prefix's last slot.
     pub chosen_index: Option<u64>,
@@ -245,7 +247,7 @@ pub struct NodeView {
     pub next_slot: Option<u64>,
     /// A chosen slot stranded above a hole: `(hole, highest)`.
     pub chosen_gap: Option<GapView>,
-    /// The compaction floor: the first slot still retained.
+    /// The compaction floor: the first slot the learned log still keeps.
     pub floor: Option<u64>,
     /// The election clock.
     pub election: Option<ElectionView>,

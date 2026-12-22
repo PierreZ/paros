@@ -652,14 +652,14 @@ fn trimmed() -> Scenario {
     .play(Action::Tick { node: 0 }, "the leader's clock ticks")
     .settle(|message| message.kind != "TrimmedTo");
     run.beat(
-        "Those slots are gone. The leader sends a jump: the floor and the state of the \
+        "The leader no longer serves those slots. It sends a jump: the floor and the state of the \
          journal, with no bytes and no ballot. Node 2 keeps its promise.",
     )
     .settle(any);
     back(
         &mut run,
-        "paros takes no snapshot. A node far behind jumps to the floor, and the bytes below it \
-         are gone for good.",
+        "paros takes no snapshot. A node far behind jumps to the floor, and no node sends it \
+         the bytes below.",
     );
     run.finish(
         "trimmed",

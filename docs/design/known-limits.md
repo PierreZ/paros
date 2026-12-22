@@ -164,11 +164,12 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23, L24 and L
   leaves its registrations only until the next floor, and a caller ends the bookings of its
   earlier runs at the same address. journal-sim checks the views: a journal settles only once
   the view of its leader names no next or older configuration. Six gaps stay:
-  - The shard of a registration ends only once a floor above its ballot is effective. A stale
-    campaign (a node outside the configuration in force) that every matchmaker refuses or never
-    hears leaves its shard until the next floor, which a steady leader never makes: a matchmaker
-    outside the quorum that took the floor would register a late copy of the request (#1853
-    (stale registration and booking shards)).
+  - The shard of a registration ends once a floor above its ballot is effective, or once every
+    matchmaker of the latest set reported a floor above its bound and none keeps its
+    configuration; a node then opens no new one. An order, or a stale campaign (a node outside
+    the configuration in force) while one matchmaker has not taken the floor, keeps its shard
+    until then: that matchmaker would register a late copy of the request (#1853 (stale
+    registration and booking shards)).
   - A registration and a booking have no records. Each node
     store claims them (`paros_journal::shard::node_families`), so a host whose node store a
     wipe erased counts as no copy, also when a later call names it, and a damage of the store's

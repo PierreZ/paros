@@ -147,16 +147,16 @@ fn compact_clamps_to_chosen_index_and_prunes_both_maps() {
     // A partial compaction drops slots 0..=1 and keeps slot 2.
     let floor = leader.compact(Slot(1));
     assert_eq!(floor, Slot(2), "floor is one past the last dropped slot");
-    assert_eq!(leader.acceptor().first_slot(), Slot(2));
+    assert_eq!(leader.learned().floor(), Slot(2));
     assert_eq!(
         leader
-            .acceptor()
+            .learned()
             .records()
             .keys()
             .copied()
             .collect::<Vec<_>>(),
         vec![Slot(2)],
-        "only slot 2 is retained in the accepted log"
+        "only slot 2 is retained in the learned log"
     );
     assert_eq!(
         leader.replica.chosen().iter().copied().collect::<Vec<_>>(),
@@ -167,8 +167,8 @@ fn compact_clamps_to_chosen_index_and_prunes_both_maps() {
     // Over-requesting past the chosen index clamps to it: everything drops.
     let floor = leader.compact(Slot(100));
     assert_eq!(floor, Slot(3), "clamped to chosen_index + 1");
-    assert_eq!(leader.acceptor().first_slot(), Slot(3));
-    assert!(leader.acceptor().records().is_empty());
+    assert_eq!(leader.learned().floor(), Slot(3));
+    assert!(leader.learned().records().is_empty());
     assert!(leader.replica.chosen().is_empty());
 }
 
@@ -217,7 +217,7 @@ fn truncate_control_command_raises_the_floor_cluster_wide_on_apply() {
     // control slot itself is chosen.
     for (i, n) in nodes.iter().enumerate() {
         assert_eq!(
-            n.acceptor().first_slot(),
+            n.learned().floor(),
             Slot(3),
             "node {i} truncated to the decided floor"
         );
@@ -227,11 +227,11 @@ fn truncate_control_command_raises_the_floor_cluster_wide_on_apply() {
             "node {i} chose the control slot"
         );
         assert!(
-            !n.acceptor().records().contains_key(&Slot(2)),
+            !n.learned().records().contains_key(&Slot(2)),
             "node {i} dropped slot 2"
         );
         assert!(
-            n.acceptor().records().contains_key(&Slot(3)),
+            n.learned().records().contains_key(&Slot(3)),
             "node {i} keeps slot 3"
         );
         assert_eq!(n.replica().journal().first_seq, Seq(2));
@@ -280,7 +280,9 @@ fn a_compact_batch_requires_fsync() {
 fn restart_from_truncated_storage_rebuilds_floor_and_next_slot() {
     let mut nodes = cluster_with_three_chosen();
     let leader = &mut nodes[0];
-    leader.compact(Slot(2)); // full compaction: floor -> 3, accepted empty
+    leader.compact(Slot(2)); // full compaction: floor -> 3, learned log empty
+    leader.raise_acceptor_floor(Slot(3)); // the floor point drops the votes
+    assert!(leader.learned().records().is_empty());
     assert!(leader.acceptor().records().is_empty());
 
     let storage = MemStorage::from_node(leader);
@@ -592,7 +594,12 @@ fn a_trim_point_jump_moves_the_prefix_and_never_the_promise() {
         Some(Slot(5)),
         "jumped to one below the trim point"
     );
-    assert_eq!(n.acceptor().first_slot(), Slot(6), "the floor is the point");
+    assert_eq!(n.learned().floor(), Slot(6), "the floor is the point");
+    assert_eq!(
+        n.acceptor().first_slot(),
+        Slot(0),
+        "one learner's floor drops no vote"
+    );
     assert_eq!(
         n.hard_state().max_promised_ballot,
         promised,
@@ -627,7 +634,7 @@ fn a_trim_point_jump_moves_the_prefix_and_never_the_promise() {
         next: None,
     });
     assert_eq!(n.hard_state().chosen_index, Some(Slot(5)));
-    assert_eq!(n.acceptor().first_slot(), Slot(6));
+    assert_eq!(n.learned().floor(), Slot(6));
 }
 
 /// A trim-point jump must re-drive the contiguous walk: a `Commit` learned
@@ -779,7 +786,7 @@ fn a_jump_during_a_campaign_keeps_its_slot_out_of_the_repair_probe() {
         start: None,
         next: None,
     });
-    assert_eq!(c.acceptor().first_slot(), Slot(1));
+    assert_eq!(c.settled_floor(), Slot(1));
     c.step(promise(2, b));
     assert!(c.is_leader(), "promises of 0, 1 and 2 elect node 0");
     assert!(
@@ -835,7 +842,7 @@ fn a_compaction_during_a_campaign_keeps_its_slot_out_of_the_repair_probe() {
         });
     }
     assert_eq!(c.role, NodeRole::Candidate, "the campaign is still open");
-    assert!(c.acceptor().first_slot() >= Slot(2));
+    assert!(c.settled_floor() >= Slot(2));
     // Node 2 is in the quorum that chose the commands at `low`: its promise
     // reports its votes above the candidate's floor (a learn writes no
     // vote, so the candidate's own log holds none there).

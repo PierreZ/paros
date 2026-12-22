@@ -82,7 +82,8 @@ data; both do nothing outside a simulation. With the `assertions` feature
   node and configuration), which ends once a garbage-collection floor
   above the highest ballot that registered it is effective: a floor that
   any node knows ends every registration below it, whoever declared it
-  (`pass_floor`, `Ledger`), since a later leader that never heard the
+  (`pass_floor`, `Ledger`). It also ends once every matchmaker refuses the
+  registration, and a node then opens no new one. The shard is needed, since a later leader that never heard the
   registration replaces the shard of the nodes. The caller that books a
   move (`Handle::reconfigure`, the controller's `Configure` order)
   declares the target first (`booking`, one for each fence and target,

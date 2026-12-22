@@ -469,7 +469,6 @@ fn a_trim_point_jump_drops_a_faulty_record_below_it() {
         "the rotted copy went with the prefix"
     );
     assert_eq!(n.learned().floor(), Slot(2));
-    assert_eq!(n.acceptor().first_slot(), Slot(2));
     assert_eq!(
         n.hard_state().chosen_index,
         chosen,
@@ -751,7 +750,7 @@ fn a_trim_point_jump_resolves_a_blocked_repair_below_it() {
     });
     assert_eq!(n.counters().blocked_repairs, 0, "the jump resolved slot 0");
     assert!(n.proposer().probe().is_none(), "the probe closed");
-    assert_eq!(n.acceptor().first_slot(), Slot(1));
+    assert_eq!(n.learned().floor(), Slot(1));
     assert!(n.is_leader(), "the jump keeps the leadership");
     assert_eq!(
         n.hard_state().max_promised_ballot,

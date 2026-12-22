@@ -712,7 +712,11 @@ pub const MUST_REACH: &[Must] = &[
     ),
     count(
         "disk full under a task",
-        "a write finds the disk of a process that runs a task full (ENOSPC): the task stops, and its process crashes and restarts",
+        "a write finds the disk of a process that runs a task full (ENOSPC)",
+    ),
+    mark(
+        "journal-sim: a task stops on a full disk",
+        "a commit of a task finds no room on its disk: the task stops, and its process crashes and restarts",
     ),
     count(
         "seed with many wiped processes",

@@ -224,6 +224,16 @@ impl ColocatedNode {
         self.learned.record(slot)
     }
 
+    /// The floor of the replica's learned log: a compaction or a trim-point
+    /// jump folded every slot below it into the journal state. It can be
+    /// above the acceptor's floor
+    /// ([`Acceptor::first_slot`](crate::acceptor::Acceptor::first_slot)):
+    /// the votes stay until `f + 1` learners hold their slots.
+    #[must_use]
+    pub fn learned_floor(&self) -> Slot {
+        self.learned.floor()
+    }
+
     /// The node's **replica** role: the chosen log, the contiguous apply
     /// walk and the journal state it folds. A
     /// read view, like [`ColocatedNode::acceptor`].

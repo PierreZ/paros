@@ -348,9 +348,9 @@ fn a_trim_point_from_a_stranger_is_ignored() {
     };
     let _ = n.catch_up_request(Slot(0));
     n.step(trimmed(NodeId(9)));
-    assert_eq!(n.acceptor.first_slot(), Slot(0));
+    assert_eq!(n.learned().floor(), Slot(0));
     n.step(trimmed(NodeId(0)));
-    assert_eq!(n.acceptor.first_slot(), Slot(4));
+    assert_eq!(n.learned().floor(), Slot(4));
 }
 
 /// A pooled peer's trim point that answers no request of this node moves
@@ -369,7 +369,7 @@ fn an_unasked_trim_point_makes_the_node_ask() {
     };
     n.step(trimmed.clone());
     assert_eq!(
-        n.acceptor.first_slot(),
+        n.learned().floor(),
         Slot(0),
         "an unasked point is not taken"
     );
@@ -386,7 +386,7 @@ fn an_unasked_trim_point_makes_the_node_ask() {
     assert_eq!(asked.len(), 1, "the node asks the peer that sent the point");
     let _ = drain(&mut n);
     n.step(trimmed);
-    assert_eq!(n.acceptor.first_slot(), Slot(4), "the answer is taken");
+    assert_eq!(n.learned().floor(), Slot(4), "the answer is taken");
     // The jump answered every open request: the same point again is
     // stale, and a higher one unasked.
     n.step(Message::TrimmedTo {
@@ -396,11 +396,7 @@ fn an_unasked_trim_point_makes_the_node_ask() {
         start: None,
         next: None,
     });
-    assert_eq!(
-        n.acceptor.first_slot(),
-        Slot(4),
-        "a jump closes the request"
-    );
+    assert_eq!(n.learned().floor(), Slot(4), "a jump closes the request");
 }
 
 /// A request is open only while the node misses the slot it asked for: once

@@ -150,8 +150,8 @@ impl ColocatedNode {
     /// whatever the round's ballot. A round at the choosing ballot ends here
     /// as its decision; a round at a higher ballot proposes the chosen
     /// command again (P2c) and has nothing left to decide. Left open, such a
-    /// round waits for the votes of its column, and a member that compacted
-    /// the slot away never answers: the leadership would hold the round for
+    /// round waits for the votes of its column, and a member whose acceptor
+    /// floor passed the slot never answers: the leadership would hold the round for
     /// good. No round below the choosing ballot is open: a learn above a
     /// leader's ballot ends the leadership, and its rounds, first.
     fn close_chosen_round(&mut self, slot: Slot, choosing: Ballot, command: &Command) {
