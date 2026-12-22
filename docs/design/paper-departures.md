@@ -290,7 +290,8 @@ configuration"). A node also takes a configuration from a matchmaker's refusal: 
     (#122 (removed leader), `ColocatedNode::tick`, `recover_by_new_round` in `node/recover.rs`),
     so that a member leads the new configuration.
   - The controller orders a leader to step down past a stranded node (`ColocatedNode::step_down`,
-    rule 2 of `paros-controller`). Check: [`specs/tla/stranded/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/stranded/) (`belief` passes; the control
+    rule 2 of `paros-controller`), while a matchmaker set is in force and the fresh nodes hold a
+    Phase 1 quorum. Check: [`specs/tla/stranded/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/stranded/) (`belief` passes; the control
     `outside` fails).
   - The controller orders a leader to step down past a registration above it that no node above
     the leader campaigns for, and the node campaigns above it (`MatchmakerFeedback::registered`,

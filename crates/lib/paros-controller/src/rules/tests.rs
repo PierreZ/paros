@@ -209,6 +209,34 @@ fn stranded(id: u64, config: &AcceptorConfig, above: Ballot) -> NodeFeedback {
 }
 
 #[test]
+fn rule_2_keeps_the_leader_while_no_matchmaker_majority_answers() {
+    let config = majority(&[1, 2, 3]);
+    // Only matchmaker 0 of {0, 1, 2} reports: no set is in force, so no
+    // election can follow a step-down.
+    let mut view = View::new();
+    view.observe_node(leader(&config, &[]));
+    view.observe_node(follower(2, &config));
+    view.observe_node(follower(3, &config));
+    view.observe_matchmaker(matchmaker(0, &config));
+    view.observe_node(stranded(5, &config, ballot(6, 5)));
+    assert!(
+        !matches!(decide(&view), Decision::Order(Order::StepDown { .. })),
+        "the leader stays while most matchmakers are away"
+    );
+    // Matchmaker 1 reports: {0, 1} is a quorum of the set in force.
+    view.observe_matchmaker(matchmaker(1, &config));
+    assert_eq!(
+        decide(&view),
+        Decision::Order(Order::StepDown {
+            leader: NodeId(1),
+            ballot: LEADS,
+            above: None,
+        }),
+        "the stranded node gives the order once a majority answers"
+    );
+}
+
+#[test]
 fn rule_2_orders_the_leader_down_when_only_stranded_nodes_are_above_it() {
     let config = majority(&[1, 2, 3]);
     let mut view = view_of(&config, &[], &[1, 2, 3]);
@@ -297,7 +325,7 @@ fn rule_2_keeps_the_leader_while_a_campaign_above_a_registration_cannot_win() {
 }
 
 #[test]
-fn rule_2_keeps_the_leader_while_its_own_configuration_has_no_phase1_quorum() {
+fn rule_2_keeps_the_leader_while_no_campaign_can_win() {
     let config = majority(&[1, 2, 3]);
     // A campaign above the registration must cover {1, 2, 3}, and only the
     // leader reports: no Phase 1 quorum of it.
@@ -307,9 +335,16 @@ fn rule_2_keeps_the_leader_while_its_own_configuration_has_no_phase1_quorum() {
         !matches!(decide(&view), Decision::Order(Order::StepDown { .. })),
         "the campaign cannot win, so the leader stays"
     );
-    // A stranded node above the leader still gives the order, with the
-    // registration as its hint.
+    // A stranded node above the leader does not give the order either: no
+    // election can follow the step-down.
     view.observe_node(stranded(4, &config, ballot(6, 4)));
+    assert!(
+        !matches!(decide(&view), Decision::Order(Order::StepDown { .. })),
+        "no campaign can win, so the leader stays beside a stranded node"
+    );
+    // Node 2 reports: {1, 2} is a quorum, and the stranded node gives the
+    // order, with the registration as its hint.
+    view.observe_node(follower(2, &config));
     assert_eq!(
         decide(&view),
         Decision::Order(Order::StepDown {
@@ -317,7 +352,7 @@ fn rule_2_keeps_the_leader_while_its_own_configuration_has_no_phase1_quorum() {
             ballot: LEADS,
             above: Some(ballot(7, 5)),
         }),
-        "the stranded node gives the order, and the hint stays"
+        "the stranded node gives the order once a campaign can win"
     );
 }
 
