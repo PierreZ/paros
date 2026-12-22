@@ -20,6 +20,7 @@ use std::fmt::{self, Write as _};
 use std::io;
 use std::net::SocketAddr;
 use std::str::FromStr;
+use std::time::Duration;
 
 use clap::{Args, Parser, Subcommand};
 use moonpool_rpc::RpcProviders;
@@ -35,6 +36,14 @@ pub struct Cli {
     /// How to reach the cell.
     #[command(flatten)]
     pub reach: Reach,
+    /// How long the command goes on, in seconds, before it gives up.
+    #[arg(
+        long,
+        value_name = "SECONDS",
+        default_value = "30",
+        value_parser = seconds
+    )]
+    pub timeout: Duration,
     /// What to do.
     #[command(subcommand)]
     pub command: Command,
@@ -207,6 +216,21 @@ impl From<JournalError> for CommandError {
 }
 
 impl Command {
+    /// Whether the command changes the cell or a journal.
+    #[must_use]
+    pub fn changes(&self) -> bool {
+        match self {
+            Self::Init
+            | Self::Tenant(TenantCommand::Create { .. })
+            | Self::Create { .. }
+            | Self::Write { .. } => true,
+            Self::Tenant(TenantCommand::List)
+            | Self::List { .. }
+            | Self::Show { .. }
+            | Self::Read { .. } => false,
+        }
+    }
+
     /// Runs the command, and answers the text to print.
     ///
     /// # Errors
@@ -323,6 +347,14 @@ impl fmt::Display for BadName {
 }
 
 impl std::error::Error for BadName {}
+
+/// A time limit: a whole number of seconds from 1 to one day.
+fn seconds(text: &str) -> Result<Duration, String> {
+    match text.parse() {
+        Ok(seconds @ 1..=86_400) => Ok(Duration::from_secs(seconds)),
+        _ => Err("a time limit is 1 to 86400 seconds".to_owned()),
+    }
+}
 
 fn tenant_name(text: &str) -> Result<TenantName, BadName> {
     TenantName::new(text).ok_or(BadName::Letters)

@@ -458,7 +458,7 @@ async fn no_majority(
         .find(|at| !nodes.contains(at))
         .expect("a machine with no first node of the control journal");
     let once = Patience {
-        rounds: 1,
+        total: Duration::ZERO,
         ..Patience::DEFAULT
     };
     let calls = Calls::new(providers.clone(), rpc.clone(), vec![up], once);
@@ -480,7 +480,7 @@ async fn no_majority(
     }
     for _ in 0..10 {
         let asked = ctx.time().now();
-        assert_eq!(list().await.err(), Some(CallError::NoAnswer));
+        assert_eq!(list().await.err(), Some(CallError::NotReady));
         let answered = ctx.time().now() < asked + once.call;
         assert!(answered, "the call ended with no answer");
     }

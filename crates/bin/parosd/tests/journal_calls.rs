@@ -334,6 +334,7 @@ fn what_it_said(records: &[String], printed: Result<String, String>) -> Simulati
     let not_sent = [
         JournalError::NoAnswer.to_string(),
         ClientError::NoAnswer.to_string(),
+        ClientError::NotReady.to_string(),
     ];
     if error == JournalError::Deposed.to_string() {
         Ok(Said::Deposed)
@@ -526,6 +527,7 @@ enum Case {
     NoAnswer,
     CommandWithoutAnswer,
     DeposedCommand,
+    TimeLimit,
 }
 
 /// The first client. It forms the cell, and judges at the end.
@@ -557,6 +559,7 @@ impl Workload for First {
             Case::NoAnswer => no_answer(ctx, run).await,
             Case::CommandWithoutAnswer => command_without_answer(ctx, run).await,
             Case::DeposedCommand => deposed_command(ctx).await,
+            Case::TimeLimit => time_limit(ctx, run).await,
         }
     }
 }
@@ -764,11 +767,7 @@ async fn one_machine_dies(ctx: &SimContext, run: &Run) -> SimulationResult<()> {
         tenant.describe(&orders()).await.map_err(failed)
     })
     .await?;
-    let Patience {
-        call,
-        pause,
-        rounds,
-    } = Patience::DEFAULT;
+    let Patience { call, total, .. } = Patience::DEFAULT;
     let mut typed = Typed::default();
     for (n, node) in of.booking().nodes.members.values().enumerate() {
         let machine = of.machines()[node].ip().to_string();
@@ -787,7 +786,7 @@ async fn one_machine_dies(ctx: &SimContext, run: &Run) -> SimulationResult<()> {
                 typed.0.push((records, said));
                 typed.judge(&read_all(ctx).await?).map_err(failed)?;
                 let took = ctx.time().now().saturating_sub(began);
-                assert!(took < (call + 2 * pause) * rounds, "{took:?}");
+                assert!(took < total, "{took:?}");
             }
             Ok::<_, SimulationError>(())
         };
@@ -806,7 +805,7 @@ async fn no_answer(ctx: &SimContext, run: &Run) -> SimulationResult<()> {
     // A call of the cell is short here, so that a round over its machines is.
     let once = Patience {
         call: Duration::from_secs(1),
-        rounds: 1,
+        total: Duration::ZERO,
         ..Patience::DEFAULT
     };
     with_client(ctx, once, async |client| {
@@ -867,7 +866,7 @@ async fn command_without_answer(ctx: &SimContext, run: &Run) -> SimulationResult
     // Short, so that a command gives up soon.
     let once = Patience {
         call: Duration::from_secs(1),
-        rounds: 1,
+        total: Duration::ZERO,
         ..Patience::DEFAULT
     };
     let mut typed = Typed::default();
@@ -947,6 +946,52 @@ async fn deposed_command(ctx: &SimContext) -> SimulationResult<()> {
         }
     }
     Err(failed(format!("no command was deposed: {typed:?}")))
+}
+
+/// A command ends in the time of `--timeout`, and says what it knows.
+async fn time_limit(ctx: &SimContext, run: &Run) -> SimulationResult<()> {
+    const LIMIT: Duration = Duration::from_secs(20);
+    let limit = LIMIT.as_secs().to_string();
+    let timed = async |words: &[&str]| {
+        let began = ctx.time().now();
+        let words: Vec<&str> = ["--timeout", &limit].iter().chain(words).copied().collect();
+        let printed = parosctl(ctx, &words).await?;
+        let took = ctx.time().now().saturating_sub(began);
+        // The timer starts once the program listens.
+        assert!(took <= LIMIT + POLL, "{words:?}: {took:?}");
+        Ok::<_, SimulationError>(printed)
+    };
+    // Every machine answers, and nobody plays the controller any more.
+    let create = timed(&["tenant", "create", "beta"]).await?;
+    assert_eq!(create, Err(ClientError::NotReady.to_string()));
+
+    cut(ctx, run, Duration::from_hours(1)).await?;
+    let silent = Err(ClientError::NoAnswer.to_string());
+    assert_eq!(timed(&["tenant", "create", "beta"]).await?, silent);
+    assert_eq!(timed(&["read", ORDERS]).await?, silent);
+    assert_eq!(timed(&["write", ORDERS, "one"]).await?, silent);
+    heal(ctx, run).await?;
+
+    // The nodes of the journal are down, and the other machines answer: a
+    // command makes several calls, and the limit is for all of them.
+    let of = with_client(ctx, Patience::DEFAULT, async |client| {
+        let tenant = client.tenant(acme());
+        tenant.describe(&orders()).await.map_err(failed)
+    })
+    .await?;
+    let nodes = &of.booking().nodes;
+    for node in nodes.members.values().chain(nodes.spares.values()).take(4) {
+        let machine = of.machines()[node].ip().to_string();
+        run.lock().down.insert(machine);
+    }
+    ctx.time().sleep(LIMIT).await.map_err(failed)?;
+    let read = timed(&["read", ORDERS]).await?;
+    assert!(read.is_err(), "{read:?}");
+    run.lock().down.clear();
+    ctx.time().sleep(LIMIT).await.map_err(failed)?;
+    let wrote = timed(&["write", ORDERS, "one"]).await?;
+    assert_eq!(wrote, Ok(data::committed(Seq(0), 1)));
+    Ok(())
 }
 
 /// Runs one new seed of `case`. When it is red, it gives the seed and the
@@ -1061,6 +1106,11 @@ fn a_write_with_no_answer_goes_again_and_lands_once() {
 #[test]
 fn a_command_with_no_answer_says_that_the_records_can_be_there() {
     holds(Case::CommandWithoutAnswer, 2);
+}
+
+#[test]
+fn a_command_ends_in_its_time_limit() {
+    holds(Case::TimeLimit, 2);
 }
 
 #[test]
