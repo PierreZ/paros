@@ -53,7 +53,7 @@ pub enum Act {
         /// saw.
         last: u64,
     },
-    /// A checkpoint starts. It counts only at position `covers`.
+    /// A checkpoint starts, at position `covers` or later.
     Begin {
         /// The checkpoint covers every position below this one.
         covers: u64,

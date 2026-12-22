@@ -87,10 +87,10 @@ fn renewals_with_no_answer_do_not_pile_up() {
 }
 
 #[test]
-fn a_candidate_that_waits_leaves_room_for_a_checkpoint() {
+fn a_candidate_that_waits_leaves_room_while_it_is_behind() {
     let config = Config::DEFAULT;
     assert_eq!(heartbeat(&config, true, true), config.lease / 2);
-    for (waits, due) in [(true, false), (false, true), (false, false)] {
-        assert_eq!(heartbeat(&config, waits, due), config.heartbeat);
+    for (waits, behind) in [(true, false), (false, true), (false, false)] {
+        assert_eq!(heartbeat(&config, waits, behind), config.heartbeat);
     }
 }

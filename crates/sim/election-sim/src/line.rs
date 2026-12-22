@@ -233,7 +233,7 @@ impl<J: Journal> Journal for Line<J> {
         &self,
         leader: LeaderUuid,
         seq: Seq,
-        records: Vec<Value>,
+        mut records: Vec<Value>,
     ) -> Result<Written, CallError> {
         self.pass().await?;
         if self.stopped(&records) {
@@ -243,9 +243,12 @@ impl<J: Journal> Journal for Line<J> {
             !matches!(Record::decode(record), Some(Record::Command(_)) | None)
         });
         if is_checkpoint {
-            if self.planted == Some(Break::Crowded) {
-                let garbage = vec![Value::from(vec![0])];
-                self.inner.write(LeaderUuid::UNSET, Seq(0), garbage).await?;
+            if self.planted == Some(Break::NoEnd) {
+                for record in &mut records {
+                    if matches!(act(record), Act::End { .. }) {
+                        *record = Value::from(vec![0]);
+                    }
+                }
             }
             if self.strikes(self.slow) {
                 let slow = Duration::from_millis(self.random.random_range(0..SLOW_MS));

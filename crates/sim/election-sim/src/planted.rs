@@ -23,9 +23,9 @@ pub enum Break {
     /// The times of member 0 are a quarter of those of the others. It ends
     /// sessions that are alive: the judge `patient` turns red.
     Hasty,
-    /// Another record always lands before a checkpoint, so none counts. The
-    /// judge `short` turns red.
-    Crowded,
+    /// The last record of a checkpoint lands as garbage, so none is whole.
+    /// The judge `short` turns red.
+    NoEnd,
     /// A truncate goes one record too far, into the checkpoint. The judge
     /// `contract` turns red: no new candidate can start.
     TruncateIntoRun,

@@ -61,10 +61,6 @@ moonpool-sim: `cargo run -p paros-client --example election`.
 - A term is not a lock: a leader that was stopped can go on for a moment after
   another one took over. What it changes outside of the journal of the
   election needs a fence, such as `SetLeader` of a journal with one writer.
-- On a slow journal with many candidates, the checkpoint of the leader can
-  come second each time. Then the journal of the election grows, and the
-  leader loses its lease again and again: #1988 (the checkpoint of the leader
-  never counts).
 - The client gives up after `Patience::rounds` rounds. A `create` may then
   have an effect: `create_as` with the same request id goes on.
 - A call of a `Journal` with no answer opens the journal again one time, with

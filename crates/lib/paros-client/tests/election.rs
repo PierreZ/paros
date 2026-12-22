@@ -540,7 +540,7 @@ fn a_config_leaves_time_for_the_renewals() {
     // A leader renews once in this time, at worst.
     let heartbeat = valid.lease.saturating_sub(2 * valid.poll);
     assert!(!Config { heartbeat, ..valid }.valid());
-    // So does a candidate that waits while a checkpoint is due.
+    // So does a candidate that waits while its reads fall behind.
     let poll = Duration::from_millis(1_850);
     let heartbeat = Duration::from_millis(100);
     let timeout = valid.lease + Duration::from_millis(100);

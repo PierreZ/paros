@@ -31,7 +31,7 @@ use journal_sim::level::Level;
 
 /// What the members and the journal must do on some seed of a campaign, at
 /// every level.
-const MOVES: [&str; 28] = [
+const MOVES: [&str; 29] = [
     // The candidates.
     "won",
     "leader resigned",
@@ -62,6 +62,7 @@ const MOVES: [&str; 28] = [
     "checkpoint at its place",
     "checkpoint behind another record",
     "checkpoint taken",
+    "checkpoint taken behind another record",
     "truncate",
     "truncate with no answer",
 ];

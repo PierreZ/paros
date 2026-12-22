@@ -36,7 +36,7 @@ fn red_with(planted: Break, judge: &str) {
         Break::TruncateIntoRun
         | Break::Mute
         | Break::NoExpiry
-        | Break::Crowded
+        | Break::NoEnd
         | Break::NoTruncate => SLOW_SEEDS,
         _ => PLANTED_SEEDS,
     };
@@ -138,8 +138,8 @@ fn a_member_with_a_short_timeout_turns_patient_red() {
 }
 
 #[test]
-fn a_checkpoint_that_always_comes_second_turns_short_red() {
-    red_with(Break::Crowded, "short");
+fn a_checkpoint_that_never_ends_turns_short_red() {
+    red_with(Break::NoEnd, "short");
 }
 
 #[test]

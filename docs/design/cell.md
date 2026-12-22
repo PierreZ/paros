@@ -192,9 +192,8 @@ library in its own machine, and the journal of the election is the only server.
   A join carries no session. One that lands after its candidate left opens a
   session that nobody renews, and it can hold the turn for one timeout.
 - **The length of the journal.** Every candidate writes, and only the leader
-  writes a checkpoint and truncates. A checkpoint counts only when no other
-  record lands before it, so while one is due the candidates that wait renew
-  less often.
+  writes a checkpoint and truncates. The records that the others write before
+  it or inside it stay in the journal.
 
 `crates/sim/election-sim` judges these rules under the faults of
 `journal-sim`. No Specular run checked them:

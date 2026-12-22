@@ -52,18 +52,27 @@ impl Truth {
         // In the order of the joins: a vector, where the fold under test
         // has a map.
         let mut open: Vec<Open> = Vec::new();
-        // The checkpoint that a record started, and that is not whole yet.
-        let mut run = None;
+        // The checkpoints that a record started, and that are not whole yet,
+        // and the last whole one.
+        let mut started = BTreeMap::new();
+        let mut taken = None;
         for (expected, (&at, act)) in (0..).zip(records) {
             if at != expected {
                 return Err(format!("nobody read the record at position {expected}"));
             }
             let before = truth.turns.last().copied().flatten();
             match *act {
-                Act::Begin { covers } if covers == at => run = Some(covers),
-                Act::End { covers } if run == Some(covers) => {
-                    run = None;
+                Act::Begin { covers } if covers <= at && Some(covers) > taken => {
+                    started.insert(covers, at);
+                }
+                Act::End { covers } if let Some(start) = started.remove(&covers) => {
+                    taken = Some(covers);
+                    started.retain(|open, _| *open > covers);
                     *truth.counts.entry("checkpoint taken").or_default() += 1;
+                    if start > covers {
+                        let behind = "checkpoint taken behind another record";
+                        *truth.counts.entry(behind).or_default() += 1;
+                    }
                 }
                 _ => {}
             }

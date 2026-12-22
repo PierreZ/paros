@@ -76,9 +76,8 @@ pub struct Config {
     /// once. Floor: above zero.
     pub poll: Duration,
     /// The time between two renewals of a session. A candidate that waits
-    /// renews less often, at half of `lease`, while the leader has a
-    /// checkpoint to write, and while its own reads do not reach the end of
-    /// the journal. Floor: above zero.
+    /// renews less often, at half of `lease`, while its own reads do not
+    /// reach the end of the journal. Floor: above zero.
     pub heartbeat: Duration,
     /// How long a leader leads after the last renewal of its own that
     /// landed. Floor: above `heartbeat` and two times `poll`, the longest
@@ -469,8 +468,7 @@ impl<P: LocalProviders, J: Journal> Election<P, J> {
         }
         let landed = self.row().map(|(_, row)| row.number);
         let waits = self.turn().is_none();
-        let crowded = self.behind || self.checkpoint_is_due();
-        let heartbeat = clock::heartbeat(&self.config, waits, crowded);
+        let heartbeat = clock::heartbeat(&self.config, waits, self.behind);
         let command = match (&mut self.own, landed) {
             (Some(own), Some(landed)) => {
                 if !own.renewals.due(now, heartbeat) {
@@ -510,7 +508,8 @@ impl<P: LocalProviders, J: Journal> Election<P, J> {
         }
         if self.checkpoint_is_due() {
             let written = match self.member.checkpoint().await {
-                // Another candidate wrote first. The next round tries again.
+                // The checkpoint of another leader got in its way. The next
+                // round looks again.
                 Err(MemberError::NotTaken) => Ok(None),
                 written => answered(written),
             };

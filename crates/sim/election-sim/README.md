@@ -43,7 +43,7 @@ by hand, and `tests/campaigns.rs` turns each one red with a planted break.
 | patient | a candidate ends the session of another one only after the timeout, except by a record that the nemesis wrote | the times of a member are a quarter of those of the others |
 | contract | no call ends in a way that its contract excludes, and two reads show the same record at a position | a truncate goes one record into the checkpoint |
 | stays | after the faults stop, one live candidate leads, keeps its term for two timeouts, and every member and a new candidate name it | no renewal lands; nobody ends a dead leader |
-| short | after the faults stop, the journal lets records go twice and ends short, and a new candidate starts from a checkpoint; a run has no more checkpoints than its records ask for | no truncate lands; another record always lands before a checkpoint |
+| short | after the faults stop, the journal lets records go twice and ends short, and a new candidate starts from a checkpoint; a run has no more checkpoints than its records ask for | no truncate lands; no checkpoint ends |
 
 The judges of votes and of the client table of `journal-sim` run on the
 journal below too.
