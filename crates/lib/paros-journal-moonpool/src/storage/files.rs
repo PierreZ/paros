@@ -237,9 +237,15 @@ pub(super) async fn create<P: LocalStorageProvider>(
     Journal::create(provider, dir, id, with_shard(id, config), meta).await
 }
 
-/// Deletes every file of `dir`, so that a format starts from nothing: a
-/// format that a crash interrupted left a part of a journal there.
-pub(super) async fn clear<P: LocalStorageProvider>(provider: &P, dir: &str) -> io::Result<()> {
+/// Deletes every file of `dir`, durably. A format calls it to start from
+/// nothing: a format that a crash interrupted left a part of a journal
+/// there. A program calls it on a store that is lost ([`is_damage`]), so
+/// that no later start reads what is left of it.
+///
+/// # Errors
+///
+/// The provider failed.
+pub async fn clear<P: LocalStorageProvider>(provider: &P, dir: &str) -> io::Result<()> {
     let device = |e: io::Error| device_failed("a format does not clear its directory", &e, &e);
     if provider.exists(dir).await.map_err(device)? {
         for name in provider.list_dir(dir).await.map_err(device)? {

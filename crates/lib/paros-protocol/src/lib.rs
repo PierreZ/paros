@@ -1,18 +1,20 @@
 //! **paros-protocol**: the calls of a parosd cell, and nothing else.
 //!
 //! ```text
-//! WhereIs         fixed endpoint, on every machine   -> two references
+//! WhereIs         fixed endpoint, on every machine   -> three references
 //! Catalog         on every machine                   open, list, list_tenants, plan
+//! Formation       on every machine                   identify, form
 //! CellController  on the machine of the controller   create, create_tenant, register, health
 //! ```
 //!
-//! [`WhereIs`] is the one well-known endpoint. The two others are dynamic:
+//! [`WhereIs`] is the one well-known endpoint. The others are dynamic:
 //! moonpool-rpc draws a new token for each registration and a new identity
 //! for each start of a process, and a reference carries both. So a
 //! reference dies with what it names:
 //!
-//! - A machine registers [`Catalog`] once in the life of its process. A
-//!   call through a reference of an earlier life is refused as stale.
+//! - A machine registers [`Catalog`] and [`Formation`] once in the life of
+//!   its process. A call through a reference of an earlier life is refused
+//!   as stale.
 //! - A machine registers [`CellController`] when it asks to become the
 //!   controller, and answers `NotReady` until it is. It drops the service
 //!   when another one takes its place. A call never reaches a
@@ -60,6 +62,8 @@ pub enum Status {
     Replaced = 6,
     /// The cell has no tenant with this name.
     UnknownTenant = 7,
+    /// The machine belongs to another cell.
+    OtherCell = 8,
 }
 
 /// Asks a machine where the calls of the cell are.
@@ -76,6 +80,9 @@ pub struct WhereReply {
     /// then fails, and the caller asks again.
     #[prost(message, optional, tag = "2")]
     pub controller: Option<CellControllerRef>,
+    /// The calls of `cell init` of the machine that answers.
+    #[prost(message, optional, tag = "3")]
+    pub formation: Option<FormationRef>,
 }
 
 /// The one call at a fixed endpoint.
@@ -250,6 +257,50 @@ pub struct PlanReply {
     pub plan: Vec<u8>,
 }
 
+/// Asks a machine who it is, before `cell init` gives it a plan.
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct IdentifyRequest {}
+
+/// The answer to [`IdentifyRequest`].
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct IdentifyReply {
+    /// The id that the machine drew. A machine that lost its disk has a new
+    /// one.
+    #[prost(uint64, tag = "1")]
+    pub machine: u64,
+    /// What a [`FormRequest`] must carry. It ends at the next
+    /// [`IdentifyRequest`], and when the process of the machine ends.
+    #[prost(uint64, tag = "2")]
+    pub ticket: u64,
+    /// The bytes of the `paros_control::cell::Plan` that the machine holds,
+    /// if it belongs to a cell.
+    #[prost(bytes = "vec", optional, tag = "3")]
+    pub plan: Option<Vec<u8>>,
+}
+
+/// Gives a machine the plan of its cell.
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct FormRequest {
+    /// The ticket of the last [`IdentifyReply`].
+    #[prost(uint64, tag = "1")]
+    pub ticket: u64,
+    /// The bytes of the `paros_control::cell::Plan`. It names the machine by
+    /// its id.
+    #[prost(bytes = "vec", tag = "2")]
+    pub plan: Vec<u8>,
+}
+
+/// The answer to [`FormRequest`].
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct FormReply {
+    /// `Done` once the plan is on the disk of the machine, `OtherCell`,
+    /// `NotReady` when the ticket ended or the plan does not name the
+    /// machine, or `BadRequest`: the bytes hold no plan, or its write limits
+    /// are not those of the machine.
+    #[prost(enumeration = "Status", tag = "1")]
+    pub status: i32,
+}
+
 /// What the controller knows of a machine.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, prost::Enumeration)]
 #[repr(i32)]
@@ -307,6 +358,18 @@ pub trait Catalog {
     /// answers, with no controller.
     #[method(id = 4, schema = 1)]
     async fn plan(&self, request: PlanRequest) -> PlanReply;
+}
+
+/// What every machine answers to `cell init`, which forms a cell.
+#[moonpool_rpc::service(id = 0x7063_0003, version = 1)]
+pub trait Formation {
+    /// Who the machine is, and the plan that it holds.
+    #[method(id = 1, schema = 1)]
+    async fn identify(&self, request: IdentifyRequest) -> IdentifyReply;
+    /// Takes the plan of a cell, for ever. The same plan again gets the same
+    /// answer.
+    #[method(id = 2, schema = 1)]
+    async fn form(&self, request: FormRequest) -> FormReply;
 }
 
 /// What only the controller answers. It answers `create`,

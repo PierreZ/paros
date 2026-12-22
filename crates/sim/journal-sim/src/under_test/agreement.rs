@@ -25,9 +25,9 @@ use std::net::IpAddr;
 
 use moonpool_sim::runner::replica_ip;
 use moonpool_sim::{SimContext, assert_always};
+use paros_consensus::journal::JournalId;
 use paros_journal_moonpool::storage::{self, NodeRecord};
 
-use super::JOURNAL;
 use crate::runner::Recorder;
 
 /// The judge of one store of one boot.
@@ -50,35 +50,35 @@ pub struct Agreement {
 }
 
 impl Agreement {
-    /// The judge of the store of a node.
+    /// The judge of the store of a node of `journal`.
     ///
     /// # Panics
     ///
     /// When the process of the task has no ip: moonpool gives each one.
     #[must_use]
-    pub fn node(ctx: &SimContext, recorder: &Recorder) -> Self {
+    pub fn node(ctx: &SimContext, recorder: &Recorder, journal: JournalId) -> Self {
         Self::new(
             ctx,
             recorder,
             "node",
-            Some(paros_journal::shard::nodes(JOURNAL)),
-            paros_journal::shard::node_families(JOURNAL),
+            Some(paros_journal::shard::nodes(journal)),
+            paros_journal::shard::node_families(journal),
         )
     }
 
-    /// The judge of the store of a matchmaker.
+    /// The judge of the store of a matchmaker of `journal`.
     ///
     /// # Panics
     ///
     /// When the process of the task has no ip: moonpool gives each one.
     #[must_use]
-    pub fn matchmaker(ctx: &SimContext, recorder: &Recorder) -> Self {
+    pub fn matchmaker(ctx: &SimContext, recorder: &Recorder, journal: JournalId) -> Self {
         Self::new(
             ctx,
             recorder,
             "matchmaker",
             None,
-            vec![paros_journal::shard::matchmaker_family(JOURNAL)],
+            vec![paros_journal::shard::matchmaker_family(journal)],
         )
     }
 

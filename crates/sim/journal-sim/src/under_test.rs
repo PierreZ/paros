@@ -496,7 +496,12 @@ fn node_id(task: TaskId) -> NodeId {
 
 /// The task of node `id`: a task of the topology, or an incarnation of
 /// one ([`incarnation`]).
-fn node_task(id: NodeId) -> TaskId {
+///
+/// # Panics
+///
+/// When `id` is zero or above 65,536: no journal under test has one.
+#[must_use]
+pub fn node_task(id: NodeId) -> TaskId {
     TaskId(u16::try_from(id.0 - 1).expect("a node id of a task"))
 }
 
@@ -592,7 +597,7 @@ async fn serve_matchmaker(
     let storage = RecordedMatchmakerStorage::new(
         inner.await.map_err(disk)?,
         recorder,
-        Agreement::matchmaker(ctx, recorder),
+        Agreement::matchmaker(ctx, recorder, JOURNAL),
     );
     let network = RecordedNetwork::new(network, recorder.clone(), Arc::new(|| {}));
     // A large future: it lives on the heap.
@@ -875,7 +880,12 @@ fn matchmaker_id(task: TaskId) -> MatchmakerId {
 }
 
 /// The task of matchmaker `id`.
-fn matchmaker_task(id: MatchmakerId) -> TaskId {
+///
+/// # Panics
+///
+/// When `id` is above 65,535: no journal under test has one.
+#[must_use]
+pub fn matchmaker_task(id: MatchmakerId) -> TaskId {
     TaskId(u16::try_from(id.0).expect("a matchmaker id of a task"))
 }
 
@@ -1349,7 +1359,7 @@ impl ParosJournal {
             let storage = RecordedStorage {
                 inner,
                 recorder: recorder.clone(),
-                agreement: Agreement::node(ctx, &recorder),
+                agreement: Agreement::node(ctx, &recorder, JOURNAL),
             };
             // The node is retired once its answer `Retired` leaves: a crash
             // of the process right after it boots the node no more (the

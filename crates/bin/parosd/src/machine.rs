@@ -1,0 +1,374 @@
+//! The machine: what one process of a cell does from its start to its end.
+//!
+//! ```text
+//! open the manifest  -->  run the tasks that it names
+//!                    -->  answer the calls of the cell
+//!                    -->  no plan? ask the other machines for it
+//! ```
+//!
+//! A machine starts what its own disk names, before it reads anything from
+//! the cell. So a cell that restarts as a whole comes back.
+//!
+//! **Formatting.** The store of a task is formatted once in the life of a
+//! machine: the machine formats it, writes that in its manifest, and only
+//! then runs the task. After that it never formats it again. The stores of
+//! the two journals of the cell are formatted when `cell init` gives the
+//! plan, and only on a machine that the plan names by its id.
+//!
+//! **A machine that lost its disk** has a new id. It asks the other machines
+//! for the plan, finds an older id at its own address, and answers that the
+//! nodes of that id are lost. The controllers of the journals replace them
+//! at once.
+
+use std::collections::BTreeSet;
+use std::convert::Infallible;
+use std::fmt;
+use std::io;
+use std::net::SocketAddr;
+use std::pin::pin;
+use std::time::Duration;
+
+use futures::FutureExt;
+use futures::channel::mpsc::{UnboundedSender, unbounded};
+use futures::stream::{FuturesUnordered, StreamExt};
+use moonpool_core::{LocalStorageProvider, LocalTimeProvider, RandomProvider};
+use moonpool_rpc::{
+    AccessClass, IncomingRequest, RpcConfig, RpcDriver, RpcError, RpcHandle, RpcProviders,
+};
+use paros_client::{CallError, Calls, Patience, rpc_config};
+use paros_control::cell::{Description, Plan, Start, Task, WriteLimits, lost, work};
+use paros_journal::task::{Policy, TaskError};
+use paros_journal_moonpool::storage::{self, JournalConfig};
+use paros_journal_moonpool::{Bounded, JournalRpc};
+use paros_protocol::{
+    CatalogRequest, CatalogServer, FormReply, FormRequest, FormationRequest, FormationServer,
+    IdentifyReply, Status, WHERE_IS, WhereIs,
+};
+
+use crate::disk::Disk;
+use crate::tasks::{Job, Runner};
+use crate::watch::Watch;
+use crate::{answer, join};
+
+/// How a machine runs.
+#[derive(Clone, Debug)]
+pub struct Settings {
+    /// The address of its one network runtime. It never changes.
+    pub socket: SocketAddr,
+    /// The directory of its disk.
+    pub dir: String,
+    /// Other machines of the cell. A machine that lost its disk asks them
+    /// for the plan.
+    pub others: Vec<SocketAddr>,
+    /// The write limits of the cell: the network sizes its frames from
+    /// them. The machine refuses a plan with other limits.
+    pub limits: WriteLimits,
+    /// The configuration of the network, apart from its frames.
+    pub rpc: RpcConfig,
+    /// How each store writes its files.
+    pub store: JournalConfig,
+    /// How long a call to another machine is tried.
+    pub patience: Patience,
+    /// The thresholds of the controllers of the journals.
+    pub policy: Policy,
+    /// The time between two checks of the manifest. Floor: above zero.
+    pub scrub: Duration,
+}
+
+impl Settings {
+    /// A machine at `socket` with its disk in `dir`, and the default of
+    /// everything else.
+    #[must_use]
+    pub fn new(socket: SocketAddr, dir: &str, others: Vec<SocketAddr>) -> Self {
+        Self {
+            socket,
+            dir: dir.to_owned(),
+            others,
+            limits: WriteLimits::DEFAULT,
+            rpc: RpcConfig::default(),
+            store: JournalConfig::default(),
+            patience: Patience::DEFAULT,
+            policy: Policy {
+                max_age: 8,
+                silent_windows: 2,
+                install_ticks: 20,
+            },
+            scrub: Duration::from_secs(10),
+        }
+    }
+}
+
+/// Why a machine stopped.
+#[derive(Debug)]
+pub enum MachineError {
+    /// The disk or the network failed, or the disk did not answer in time.
+    /// The program ends the whole process and starts it again: a write that
+    /// the disk still holds can land late, so nothing of this process may
+    /// read the disk again.
+    Failed(io::Error),
+    /// A rule is broken: another start gives the same error.
+    Broken(String),
+}
+
+impl fmt::Display for MachineError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Failed(error) => write!(f, "the machine must restart: {error}"),
+            Self::Broken(what) => f.write_str(what),
+        }
+    }
+}
+
+impl std::error::Error for MachineError {}
+
+impl From<io::Error> for MachineError {
+    fn from(error: io::Error) -> Self {
+        if storage::refuses(&error) && !storage::is_damage(&error) {
+            Self::Broken(error.to_string())
+        } else {
+            Self::Failed(error)
+        }
+    }
+}
+
+impl From<TaskError> for MachineError {
+    fn from(error: TaskError) -> Self {
+        match error {
+            TaskError::Storage(error) => error.into(),
+            TaskError::Network(error) => Self::Failed(error),
+            other => Self::Broken(other.to_string()),
+        }
+    }
+}
+
+impl From<RpcError> for MachineError {
+    fn from(error: RpcError) -> Self {
+        Self::Failed(io::Error::other(error.to_string()))
+    }
+}
+
+/// Runs the machine of `settings` until it must stop.
+pub async fn run<P: RpcProviders, W: Watch>(
+    providers: P,
+    settings: &Settings,
+    watch: &W,
+) -> MachineError {
+    match life(providers, settings, watch).await {
+        Ok(never) => match never {},
+        Err(error) => error,
+    }
+}
+
+async fn life<P: RpcProviders, W: Watch>(
+    providers: P,
+    settings: &Settings,
+    watch: &W,
+) -> Result<Infallible, MachineError> {
+    let limit = settings.limits.tunables().storage_timeout;
+    let time = providers.time().clone();
+    let storage = Bounded::new(providers.storage().clone(), time.clone(), limit);
+    let disk = Disk::open(storage.clone(), settings, providers.random()).await?;
+    let config = rpc_config(settings.limits, settings.rpc.clone());
+    let at = settings.socket.to_string();
+    let (driver, rpc) = RpcDriver::listen(providers.clone(), &at, config.clone()).await?;
+    let runner = Runner {
+        providers: providers.clone(),
+        journals: JournalRpc::register(&rpc, &config)?,
+        storage,
+        dir: settings.dir.clone(),
+        store: settings.store.clone(),
+        policy: settings.policy,
+        watch,
+    };
+    let (jobs, started) = unbounded();
+    let calls = Calls::new(
+        providers.clone(),
+        rpc.clone(),
+        settings.others.clone(),
+        settings.patience,
+    );
+    let machine = Machine {
+        disk,
+        limits: settings.limits,
+        jobs,
+        running: BTreeSet::new(),
+        ticket: None,
+    };
+    let (driver, tasks) = (pin!(driver.run().fuse()), pin!(runner.run(started).fuse()));
+    let served = pin!(
+        machine
+            .serve(&rpc, &calls, &providers, settings.scrub)
+            .fuse()
+    );
+    let (mut driver, mut tasks, mut served) = (driver, tasks, served);
+    futures::select_biased! {
+        error = driver => Err(MachineError::Failed(error)),
+        error = tasks => Err(error),
+        ended = served => ended,
+    }
+}
+
+/// The part of a machine that owns its manifest.
+struct Machine<S: LocalStorageProvider> {
+    disk: Disk<S>,
+    limits: WriteLimits,
+    jobs: UnboundedSender<Job>,
+    /// The tasks that run, and the lost nodes that this machine answers for.
+    running: BTreeSet<Task>,
+    /// The ticket of the last answer to `identify`.
+    ticket: Option<u64>,
+}
+
+impl<S: LocalStorageProvider> Machine<S> {
+    async fn serve<P: RpcProviders>(
+        mut self,
+        rpc: &RpcHandle<P>,
+        calls: &Calls<P>,
+        providers: &P,
+        scrub: Duration,
+    ) -> Result<Infallible, MachineError> {
+        self.start().await?;
+        let public = AccessClass::Public;
+        let mut catalog = CatalogServer::register(rpc, public)?;
+        let mut formation = FormationServer::register(rpc, public)?;
+        let here = answer::where_is(&catalog.interface_ref(), &formation.interface_ref(), None);
+        let (_, mut asked) = rpc.register_well_known::<WhereIs>(WHERE_IS, public)?;
+        let gone = || MachineError::Failed(io::Error::other("the network stopped"));
+        let mut learning = FuturesUnordered::new();
+        let mut checked = pin!(providers.time().sleep(scrub).fuse());
+        loop {
+            if self.disk.manifest().plan().is_none() && learning.is_empty() {
+                learning.push(learn(calls, self.ticket));
+            }
+            // A caller that left does not read its answer.
+            futures::select_biased! {
+                request = asked.recv().fuse() => {
+                    let IncomingRequest { reply, .. } = request.ok_or_else(gone)?;
+                    let _ = reply.send(&here);
+                }
+                request = formation.next().fuse() => match request.ok_or_else(gone)? {
+                    FormationRequest::Identify(IncomingRequest { reply, .. }) => {
+                        let ticket = providers.random().random();
+                        self.ticket = Some(ticket);
+                        let manifest = self.disk.manifest();
+                        let _ = reply.send(&IdentifyReply {
+                            machine: manifest.machine().0,
+                            ticket,
+                            plan: manifest.plan().map(Plan::to_bytes),
+                        });
+                    }
+                    FormationRequest::Form(IncomingRequest { request, reply }) => {
+                        let status = self.form(&request).await?.into();
+                        // The answer says that the stores are formatted.
+                        self.start().await?;
+                        let _ = reply.send(&FormReply { status });
+                    }
+                },
+                request = catalog.next().fuse() => match request.ok_or_else(gone)? {
+                    CatalogRequest::Plan(IncomingRequest { reply, .. }) => {
+                        let _ = reply.send(&answer::plan(self.disk.manifest().plan()));
+                    }
+                    CatalogRequest::Open(IncomingRequest { request, reply }) => {
+                        let _ = reply.send(&answer::open(None, &request));
+                    }
+                    CatalogRequest::List(IncomingRequest { request, reply }) => {
+                        let _ = reply.send(&answer::list(None, &request));
+                    }
+                    CatalogRequest::ListTenants(IncomingRequest { request, reply }) => {
+                        let _ = reply.send(&answer::list_tenants(None, &request));
+                    }
+                },
+                (ticket, plan) = learning.select_next_some() => {
+                    if let Ok(plan) = plan {
+                        self.join(ticket, plan).await?;
+                    }
+                }
+                _ = checked => {
+                    self.disk.scrub().await?;
+                    checked.set(providers.time().sleep(scrub).fuse());
+                }
+            }
+        }
+    }
+
+    /// The plan of `request`, which `cell init` sent. The plan is on the disk
+    /// before the answer leaves.
+    async fn form(&mut self, request: &FormRequest) -> Result<Status, MachineError> {
+        let plan = Plan::from_bytes(&request.plan);
+        let Some(plan) = plan.filter(|plan| plan.limits() == self.limits) else {
+            return Ok(Status::BadRequest);
+        };
+        let manifest = self.disk.manifest();
+        if let Some(held) = manifest.plan() {
+            let same = *held == plan;
+            return Ok(if same {
+                Status::Done
+            } else {
+                Status::OtherCell
+            });
+        }
+        if self.ticket != Some(request.ticket) || !self.is_named(&plan) {
+            return Ok(Status::NotReady);
+        }
+        self.disk.take(plan).await?;
+        Ok(Status::Done)
+    }
+
+    /// Takes the plan that another machine gave, after an ask that began
+    /// when `ticket` was the last one.
+    ///
+    /// `cell init` may have asked this machine since, and found no plan. It
+    /// can then give another plan to the cell, so the machine asks again. A
+    /// plan that names this machine comes from `cell init` alone.
+    async fn join(&mut self, ticket: Option<u64>, plan: Plan) -> Result<(), MachineError> {
+        let held = self.disk.manifest().plan().is_some();
+        if !held && ticket == self.ticket && !self.is_named(&plan) {
+            self.disk.take(plan).await?;
+            self.start().await?;
+        }
+        Ok(())
+    }
+
+    /// Whether `plan` names this life of the machine.
+    fn is_named(&self, plan: &Plan) -> bool {
+        let manifest = self.disk.manifest();
+        plan.machines().get(&manifest.machine()) == Some(&manifest.socket())
+    }
+
+    /// Starts every task that does not run yet.
+    async fn start(&mut self) -> Result<(), MachineError> {
+        for (task, work) in work(self.disk.manifest(), None) {
+            if self.running.contains(&task) {
+                continue;
+            }
+            if work.start == Start::First {
+                self.disk.format(task, work.journal.clone()).await?;
+            }
+            self.run(task, work.journal, false);
+        }
+        for (task, journal) in lost(self.disk.manifest(), None) {
+            if !self.running.contains(&task) {
+                self.run(task, journal, true);
+            }
+        }
+        Ok(())
+    }
+
+    fn run(&mut self, task: Task, journal: Description, lost: bool) {
+        self.running.insert(task);
+        // The tasks end only with the machine.
+        let _ = self.jobs.unbounded_send(Job {
+            task,
+            journal,
+            lost,
+        });
+    }
+}
+
+/// Asks the other machines for the plan. Answers `ticket` with it.
+async fn learn<P: RpcProviders>(
+    calls: &Calls<P>,
+    ticket: Option<u64>,
+) -> (Option<u64>, Result<Plan, CallError>) {
+    (ticket, join::plan(calls).await)
+}
