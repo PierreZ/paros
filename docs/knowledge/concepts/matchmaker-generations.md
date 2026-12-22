@@ -91,6 +91,9 @@ sequenceDiagram
   and the reconstruction of a frozen majority of the set before is its bootstrap, since any frozen
   majority gives a valid one (#1841 (a later owner cannot bootstrap a chosen set again),
   [`specs/tla/handover-rebuild/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/handover-rebuild/), control `norebuild`).
+  When a member already serves the chosen set and too few frozen members of the set before are
+  left, that stop can never close: the owner then tells the chosen set to its other members, and
+  each one that holds the bootstrap serves it (`Controller::tell_served_set`).
 - **A straggler.** A member that never heard `Chosen` is told again by the owner: the journal
   controller sees it in the feedback of the matchmakers (item M3 of `paros-controller`), and a
   node that believes an older set is told the same way. A node relays nothing.

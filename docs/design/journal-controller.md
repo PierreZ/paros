@@ -283,11 +283,16 @@ Steps 1 to 6 of #1564 (journal controller, version 1) built version 1. Each item
     `Policy::install_ticks` ticks. A refusal of a member that names the chosen set turns the run
     to that set, the reconstruction of the frozen majority is its bootstrap (any frozen majority
     gives a valid one), and the run publishes the set until every member serves it.
-    The stop needs a majority of the set before that is still frozen. When that set lost a member
-    for good and another member already serves the chosen set, the stop never closes. The run then
-    knows the chosen set from the refusal of the member that serves it, and it sends the `Chosen`
-    to the other members on each re-send (`Controller::tell_served_set`). M1b comes before M3, so
-    M3 does not tell them. A member that holds the bootstrap needs nothing more.
+    The stop needs a majority of the set before that is still frozen. With a set of three, one
+    member lost for good and another that already serves the chosen set leave one, so the stop can
+    never close. The run then knows the chosen set from the refusal of the member that serves it.
+    It sends the `Chosen` to the other members, at that refusal and at each re-send
+    (`Controller::tell_served_set`), since no `Publish` of M3 goes out while the run lives. A
+    member that holds the bootstrap needs nothing more. A member of the set before that is not
+    frozen yet is not told: it may still need its bootstrap of that set. The run itself does not
+    see that the set serves. It ends when the controller gives it up
+    (`Tunables::handover_stall_ticks`), and an item M2 or a handover of the operator waits for
+    that.
     [`specs/tla/handover-rebuild/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/handover-rebuild/) checks it: `knower` passes when the engine keeps a frozen majority
     of the set before, and the control `norebuild` leaves the set unserved.
   - **M2, a stuck member** (#1736 (no component replaces a matchmaker that stays Inactive in

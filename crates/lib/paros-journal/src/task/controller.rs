@@ -204,10 +204,10 @@ struct Controller<'a, N> {
     superseded: Option<paros_consensus::membership::MatchmakerSet>,
     /// The matchmakers that this controller sent a `Chosen` request to after
     /// a refused stop, since the handover started or last re-sent
-    /// ([`handover`]): a member of the stopped set that missed that set, or
-    /// a member of a later set that another member serves. A member that holds no bootstrap
-    /// refuses each `Chosen` again, so the controller sends it at most
-    /// one for each re-send.
+    /// ([`handover`]): a member of the stopped set that missed that set, or a
+    /// member of a later set that another member serves. A member that holds
+    /// no bootstrap refuses each `Chosen` again, so the controller sends it
+    /// at most one for each re-send.
     told: BTreeSet<MatchmakerId>,
     /// The operator's handover call that runs and is not answered yet: the
     /// address to answer, the call id and the generation it names
