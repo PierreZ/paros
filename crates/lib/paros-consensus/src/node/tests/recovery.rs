@@ -1072,3 +1072,248 @@ fn the_learned_record_of_a_chosen_slot_is_in_view() {
     assert_eq!(nodes[1].chosen_at(Slot(1)), Some(command));
     assert_eq!(nodes[1].learned_record(Slot(9)), None);
 }
+
+/// Deliver `queue` and what follows from it to the nodes, in the order it was
+/// sent, except the messages that `keep` refuses.
+fn deliver_in_order(
+    nodes: &mut [ColocatedNode],
+    queue: Vec<(NodeId, Message)>,
+    keep: impl Fn(NodeId, &Message) -> bool,
+) {
+    let mut queue: std::collections::VecDeque<_> = queue.into();
+    while let Some((to, message)) = queue.pop_front() {
+        if !keep(to, &message) {
+            continue;
+        }
+        let n = node_at(nodes, to);
+        n.step(message);
+        queue.extend(drain(n));
+    }
+}
+
+/// A leader holds a repair round at a slot that its replica learned, and a
+/// message that names a higher choosing ballot for that slot overtakes the
+/// `Prepare` of that ballot: a `Commit`, or the answer of a pull. The leader
+/// steps down, as it does for a slot it did not know.
+#[test]
+fn a_known_slot_chosen_above_an_open_repair_round_ends_the_leadership() {
+    for pulled in [false, true] {
+        let mut nodes = cluster::<3>();
+        // Node 1 gets slot 0 chosen on {1, 2}. No `Commit` leaves it.
+        campaign(&mut nodes[1]);
+        pump(&mut nodes, 1);
+        let _ = nodes[1].propose_entry(entry(1, 1, 10));
+        let queue = drain(&mut nodes[1]);
+        deliver_in_order(&mut nodes, queue, |to, m| {
+            to != NodeId(0) && !matches!(m, Message::Commit { .. })
+        });
+        assert!(nodes[1].replica.is_chosen(Slot(0)));
+        // Node 2 reboots with its vote there rotted, and node 0 wins with it:
+        // the slot is blocked, because the promise of node 1 is late.
+        let mut storage = MemStorage::from_node(&nodes[2]);
+        storage.rot(Slot(0));
+        nodes[2] = ColocatedNode::new(&storage, Limits::DEFAULT);
+        campaign(&mut nodes[0]);
+        let mut late = Vec::new();
+        let mut queue = drain(&mut nodes[0]);
+        while let Some((to, m)) = queue.pop() {
+            match &m {
+                Message::Promise { from, .. } if *from == NodeId(1) => late.push(m),
+                Message::CatchUpResponse { .. } => late.insert(0, m),
+                _ => {
+                    let n = node_at(&mut nodes, to);
+                    n.step(m);
+                    queue.extend(drain(n));
+                }
+            }
+        }
+        assert!(nodes[0].is_leader());
+        assert_eq!(nodes[0].counters().blocked_repairs, 1);
+        // The replica learns the slot, then the promise decides the repair.
+        // The `Accept`s of its round are lost.
+        for m in late {
+            nodes[0].step(m);
+        }
+        drain(&mut nodes[0]);
+        assert!(nodes[0].replica.is_chosen(Slot(0)));
+        assert!(nodes[0].proposer.rounds().by_slot().contains_key(&Slot(0)));
+        // Node 2 leads above with node 1, and chooses the slot again (it pulls
+        // nothing, so it learns the slot at its own ballot).
+        campaign(&mut nodes[2]);
+        let queue = drain(&mut nodes[2]);
+        deliver_in_order(&mut nodes, queue, |to, m| {
+            to != NodeId(0) && !matches!(m, Message::CatchUpResponse { .. })
+        });
+        assert!(nodes[2].is_leader());
+        if pulled {
+            nodes[2].step(Message::CatchUpRequest {
+                from: NodeId(0),
+                from_slot: Slot(0),
+            });
+            let queue = drain(&mut nodes[2]);
+            assert!(!queue.is_empty(), "node 2 serves the pull");
+            deliver_in_order(&mut nodes, queue, |_, _| true);
+        } else {
+            nodes[0].step(Message::Commit {
+                from: Party::Node(NodeId(2)),
+                ballot: nodes[2].ballot(),
+                slot: Slot(0),
+                command: ucmd(1, 1, 10),
+            });
+        }
+        assert_eq!(nodes[0].role(), NodeRole::Follower);
+        assert_eq!(chosen_at(&nodes[0], 0), Some(val(10)));
+    }
+}
+
+/// The beats of a leader raise the acceptor floors while its repair probe
+/// waits for a straggler. The probe asks the straggler from the floor on, so
+/// the straggler answers and the blocked slot is decided.
+#[test]
+fn a_probe_asks_its_stragglers_from_the_raised_floor() {
+    let mut nodes = cluster_with_three_chosen();
+    let _ = nodes[0].propose_entry(entry(1, 4, 40));
+    let queue = drain(&mut nodes[0]);
+    deliver_in_order(&mut nodes, queue, |to, m| keep_slot3_undecided(to, m, true));
+    let mut storage = MemStorage::from_node(&nodes[0]);
+    storage.rot(Slot(3));
+    nodes[0] = ColocatedNode::new(&storage, Limits::DEFAULT);
+    // Node 1 holds the one readable vote of slot 3, and is cut off.
+    let cut = |to, _: &Message| to != NodeId(1);
+    campaign(&mut nodes[0]);
+    let queue = drain(&mut nodes[0]);
+    deliver_in_order(&mut nodes, queue, cut);
+    nodes[0].set_election_timeout(20);
+    for _ in 0..3 {
+        nodes[0].tick();
+        let queue = drain(&mut nodes[0]);
+        deliver_in_order(&mut nodes, queue, cut);
+    }
+    assert!(nodes[0].is_leader());
+    assert_eq!(nodes[0].counters().blocked_repairs, 1);
+    assert!(
+        nodes[0].acceptor().first_slot() > Slot(0),
+        "the beats raised the floor above the first slot of the campaign"
+    );
+    // Node 1 is back.
+    for _ in 0..3 {
+        nodes[0].tick();
+        let queue = drain(&mut nodes[0]);
+        deliver_in_order(&mut nodes, queue, |_, _| true);
+    }
+    assert!(
+        nodes[0].is_leader(),
+        "no repair timeout ends the leadership"
+    );
+    assert_eq!(nodes[0].counters().blocked_repairs, 0);
+    assert_eq!(chosen_at(&nodes[0], 3), Some(val(40)));
+}
+
+/// A beat raises the floor while the campaign is open, above the first slot
+/// that the campaign asked. The repair probe opens at the floor.
+#[test]
+fn a_probe_opens_at_the_floor_that_a_beat_raised_during_the_campaign() {
+    let mut storage = MemStorage::from_node(&cluster_with_three_chosen()[0]);
+    let low = storage.hard_state().max_promised_ballot;
+    storage.apply(&[WriteOp::Acceptor(AcceptorWrite::AppendAccepted {
+        slot: Slot(3),
+        ballot: low,
+        value: ucmd(1, 4, 40),
+    })]);
+    storage.rot(Slot(3));
+    let mut n = ColocatedNode::new(&storage, Limits::DEFAULT);
+    campaign(&mut n);
+    drain(&mut n);
+    let mut late = beat(1, low);
+    if let Message::Heartbeat { floor, .. } = &mut late {
+        *floor = Slot(3);
+    }
+    n.step(late);
+    assert_eq!(n.acceptor().first_slot(), Slot(3));
+    n.step(promise(2, n.ballot()));
+    assert!(n.is_leader());
+    let probe = n.proposer.probe().expect("slot 3 is blocked");
+    assert_eq!(probe.requery(NodeId(0)).to, vec![(NodeId(1), Slot(3))]);
+}
+
+/// One promise decides two blocked slots, and the configuration is one node:
+/// the first decision is chosen at once, and the walk applies a `Truncate`
+/// that the replica holds already. The second decision lies below the floor
+/// now, and is dropped.
+#[test]
+fn a_decision_that_the_one_before_it_truncated_is_dropped() {
+    let low = ballot(1, 1);
+    let write = |seq| {
+        crate::test_support::write_command(Entry {
+            leader: LeaderUuid(1),
+            seq: Seq(seq),
+            records: vec![val(1)],
+        })
+    };
+    let set = Control::SetLeader {
+        new: LeaderUuid(1),
+        old: None,
+    };
+    let truncate = Control::Truncate {
+        leader: LeaderUuid(1),
+        up_to: Seq(1),
+        seen: Seq(u64::MAX),
+    };
+    let commands = [
+        crate::test_support::control_command(set),
+        write(0),
+        write(1),
+        crate::test_support::control_command(truncate),
+    ];
+    let votes: BTreeMap<Slot, (Ballot, Command)> = (0..)
+        .map(Slot)
+        .zip(commands.iter().map(|c| (low, c.clone())))
+        .collect();
+    let mut storage = MemStorage::for_node(0, &[0, 1, 2]);
+    storage.config.matchmakers = (0..3).map(MatchmakerId).collect();
+    storage.apply(&[WriteOp::Acceptor(AcceptorWrite::SetPromise(low))]);
+    for (slot, (ballot, command)) in &votes {
+        storage.apply(&[WriteOp::Acceptor(AcceptorWrite::AppendAccepted {
+            slot: *slot,
+            ballot: *ballot,
+            value: command.clone(),
+        })]);
+        if *slot > Slot(0) {
+            storage.apply(&[WriteOp::Learned {
+                slot: *slot,
+                ballot: *ballot,
+                command: command.clone(),
+            }]);
+        }
+    }
+    storage.rot(Slot(0));
+    storage.rot(Slot(1));
+    let mut n = ColocatedNode::new(&storage, Limits::DEFAULT);
+    let mut matchmakers = registries(3);
+    let generation = n.matchmaker_set().expect("a set").generation;
+    for mm in &mut matchmakers {
+        mm.step(MatchRequest::new(
+            NodeId(1),
+            low,
+            cfg(&[0, 1, 2]),
+            generation,
+        ));
+        mm.ready().advance();
+    }
+    n.order_configuration(&cfg(&[0]));
+    campaign(&mut n);
+    let requests = drain_match_requests(&mut n);
+    for reply in matchmake(&mut matchmakers, requests) {
+        n.on_match_reply(reply);
+    }
+    drain(&mut n);
+    let b = n.ballot();
+    n.step(promise(2, b));
+    assert!(n.is_leader());
+    assert_eq!(n.counters().blocked_repairs, 2);
+    n.step(promise(1, b).accepted(votes));
+    assert!(n.is_leader());
+    assert_eq!(n.counters().blocked_repairs, 0);
+    assert!(n.settled_floor() > Slot(1));
+    assert_eq!(n.hard_state().chosen_index, Some(Slot(3)));
+}

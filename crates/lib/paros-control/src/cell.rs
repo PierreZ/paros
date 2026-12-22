@@ -19,7 +19,8 @@
 //! - [`state`]: the fold, [`Cell`].
 //! - [`placement`]: which machines carry a new journal, [`Booking`].
 //! - [`team`]: the copysets that the journals share.
-//! - [`machine`]: what one machine must run, [`work`].
+//! - [`machine`]: what one machine keeps on its disk and what it must run,
+//!   [`work`] and [`lost`].
 //! - [`description`]: how to reach a journal, and its configuration.
 //! - [`plan`]: what a cell is formed from, [`Plan`].
 //! - [`id`]: the names and the ids.
@@ -40,7 +41,7 @@ pub mod team;
 pub use command::{Command, Created, Done, Refusal};
 pub use description::Description;
 pub use id::{JournalName, MachineId, RequestId, TenantId, TenantName};
-pub use machine::{Manifest, Start, Task, Work, work};
+pub use machine::{Entry, Manifest, Start, Task, Work, lost, work};
 pub use placement::{Booking, Seats};
 pub use plan::{CellIds, Plan, WriteLimits};
 pub use state::{Cell, Creation, JournalEntry, Machine, Tenant};

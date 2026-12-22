@@ -80,6 +80,8 @@ pub mod reach {
     pub const CONTROL_STARTED: &str = "cluster: a leader started a controller's reconfiguration";
     /// A leader rebooted in the move a controller ordered.
     pub const ORDERED_RESTART: &str = "cluster: a leader rebooted in the move it was ordered";
+    /// A follower stored the order that a leader moves on.
+    pub const ORDERED_FOLLOWER: &str = "cluster: a follower stored a controller's order";
     /// A node retired on a controller's order.
     pub const CONTROL_RETIRED: &str = "cluster: a node retired on a controller's order";
     /// A node retired at its driver once the matchmakers checked it, with no

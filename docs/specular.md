@@ -53,13 +53,20 @@ not apply it.
 
 ## When to run it
 
+**Runs are postponed until Pierre says otherwise**: a run needs a bigger machine than the
+project has. No pull request and no release waits for a run. The root `AGENTS.md`, "Follow the
+papers", says what a protocol change needs in the meantime.
+
 - **A change to a protocol rule** (a new rule, a departure from the papers, a change of a
-  quorum, a fence, a floor or a handover step) needs a Specular verdict before it merges:
-  the model of the run has a check that passes with the rule and a control that fails
-  without it. Put the run's summary in the pull request. A thread that cannot run Specular
-  says so in its pull request and asks Pierre for a run. The root `AGENTS.md`, "Follow the
-  papers", names the only two exceptions.
-- **Before a release**, and after a large change of the core or the journal.
+  quorum, a fence, a floor or a handover step) adds its question to #1949 (questions for
+  Specular, <https://github.com/PierreZ/paros/issues/1949>): the check that must pass with the
+  rule, and the control that must fail without it.
+- **When runs start again**, the first run answers the questions of that issue, and a protocol
+  change needs a verdict before it merges again: a check that passes with the rule, a control
+  that fails without it, and no reproduced counterexample. Two rules of the parosd MVP, and no
+  other, need no verdict also then, and no question in #1949 (Pierre's choice): when a machine
+  takes over as cell controller, and when a machine formats a store. Runs also come back before
+  a release, and after a large change of the core or the journal.
 - **A reproduced finding** becomes a red test and a fix, under the rules of `AGENTS.md`.
   A finding that Specular could not reproduce is qualified first, never filed blind.
 
