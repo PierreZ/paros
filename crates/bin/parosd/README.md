@@ -18,7 +18,7 @@ SIGTERM end it at once with code 0. The other exit codes:
 
 | Code | Meaning |
 |---|---|
-| 75 | the disk or the network failed: start the same command again |
+| 75 | the disk or the network failed: start the same command again. An address that the host does not have now counts here too, because it can come back |
 | 70 | a wrong flag or a bug: the same command fails again |
 
 Whoever runs the program starts it again after 75. `scripts/demo-cell.sh` has
@@ -66,6 +66,9 @@ again: a late write of the old process can still land.
 `examples/cell_sim.rs` runs `parosctl` against a cell of three played machines
 under moonpool-sim. The controller dies after it wrote a journal and before it
 answers. Run it with `cargo run -p parosd --example cell_sim`.
+
+`examples/cell_journals.rs` asks the two journals of a running cell for their
+leader and for a read, on real sockets. `scripts/demo-cell.sh` runs it.
 
 ## Limits
 

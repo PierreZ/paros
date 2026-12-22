@@ -1,6 +1,7 @@
 //! The program `parosctl`, on real sockets. The work is in the library
 //! ([`parosctl::program::run`]).
 
+use std::io::Write as _;
 use std::process::ExitCode;
 
 use clap::Parser;
@@ -17,12 +18,13 @@ fn main() -> ExitCode {
         .map_err(Error::Network)
         .and_then(|runtime| runtime.block_on(program::run(TokioProviders::new(), &cli)));
     match printed {
-        Ok(text) => {
-            print!("{text}");
-            ExitCode::SUCCESS
-        }
+        // A reader that left, as in `parosctl list | head`, is not a bug.
+        Ok(text) => match std::io::stdout().write_all(text.as_bytes()) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(_) => ExitCode::FAILURE,
+        },
         Err(error) => {
-            eprintln!("ERROR: {error}");
+            let _ = writeln!(std::io::stderr(), "ERROR: {error}");
             ExitCode::FAILURE
         }
     }

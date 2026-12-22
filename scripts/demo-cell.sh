@@ -5,6 +5,8 @@
 #
 # It forms the cell with `parosctl init`, kills the five processes with -9,
 # starts them again at once, and waits until the cell is back, three times.
+# "Back" means that each of the two journals of the cell has a leader and
+# answers a read (`crates/bin/parosd/examples/cell_journals.rs`).
 # It also checks that a parosd which cannot listen starts again, what a
 # parosd refuses, and how it stops. The `checks` job of
 # rust.yml runs it on a debug build.
@@ -17,21 +19,29 @@ cd "$(dirname "$0")/.."
 programs=$(realpath "${1:-target/release}")
 parosd=$programs/parosd
 parosctl=$programs/parosctl
-for program in "$parosd" "$parosctl"; do
+journals=$programs/examples/cell_journals
+for program in "$parosd" "$parosctl" "$journals"; do
   [ -x "$program" ] || { echo "demo-cell: no program $program: build it first" >&2; exit 1; }
 done
 
 MACHINES="1 2 3 4 5"
 LIMIT=120
 
-work=$(mktemp -d)
+# With no symbolic link: parosd prints its real directory.
+work=$(cd "$(mktemp -d)" && pwd -P)
 # Every parosd gets a relative --data, from this directory.
 cd "$work"
 
 stop_all() {
   local n
-  for n in $MACHINES; do
-    [ ! -f "$n.pid" ] || kill -9 "$(cat "$n.pid")" 2>/dev/null || true
+  # A loop that waits before its next start has no parosd now. The file
+  # stops it, and a parosd that started meanwhile is killed too.
+  : >stopping
+  for n in "${!loops[@]}"; do
+    while kill -0 "${loops[$n]}" 2>/dev/null; do
+      [ ! -f "$n.pid" ] || kill -9 "$(cat "$n.pid")" 2>/dev/null || true
+      sleep 0.1
+    done
   done
   [ -z "${holder:-}" ] || kill "$holder" 2>/dev/null || true
   wait 2>/dev/null || true
@@ -99,10 +109,13 @@ socket_of() { echo "127.0.0.1:$(cut -d' ' -f"$1" <<<"$ports")"; }
 PAROS_CELL=$(for n in $MACHINES; do socket_of "$n"; done | paste -sd,)
 export PAROS_CELL parosctl
 
+# The loop of each machine, by its number.
+declare -A loops
+
 # One machine: 75 means "start me again", and every other code ends the loop.
 machine() {
-  local n=$1 code
-  while true; do
+  local n=$1 code=0
+  while [ ! -e stopping ]; do
     "$parosd" --listen "$(socket_of "$n")" --data "./cell/$n" 2>>"$n.log" &
     echo $! >"$n.pid"
     code=0
@@ -115,7 +128,6 @@ machine() {
   echo "$code" >"$n.code"
 }
 
-declare -A loops
 start() {
   rm -f "$1.pid" "$1.code"
   # The shell says "Killed" on stderr. The one of parosd goes to its log.
@@ -154,6 +166,12 @@ echo "== parosctl init again goes on with the plan"
 again=$(timeout "$LIMIT" "$parosctl" init) || fail "the second init failed"
 [ "$again" = "$first" ] || fail "the second init printed: $again"
 
+# The election of the first leaders can take longer than init.
+WORK="The journals of the cell work"
+journals_work() { wait_until "$(printf '%q' "$journals")" "$WORK" "$LIMIT"; }
+journals_work
+echo "the journals of the cell work $(since "$began") after the start of init"
+
 if [ -d "/proc/$(cat 1.pid)/fd" ]; then
   echo "== open files after init"
   for n in $MACHINES; do
@@ -179,6 +197,7 @@ for round in 1 2 3; do
   done
   began=$(now)
   wait_until "$(printf '%q init' "$parosctl")" "The cell is ready" "$LIMIT"
+  journals_work
   echo "all five are back after $(since "$began")"
 done
 back=$(timeout "$LIMIT" "$parosctl" init) || fail "the last init failed"
@@ -186,6 +205,7 @@ back=$(timeout "$LIMIT" "$parosctl" init) || fail "the last init failed"
 
 echo "== a parosd whose port is taken starts again until it is free"
 stop 5 TERM
+mv 5.log 5-before.log
 python3 -c '
 import socket, sys, time
 one = socket.create_server(("127.0.0.1", int(sys.argv[1])))
@@ -198,11 +218,13 @@ start 5
 wait_until "cat 5.log" "ended with 75" "$LIMIT"
 kill "$holder"
 wait_until "$(printf '%q init' "$parosctl")" "The cell is ready" "$LIMIT"
+journals_work
 
 echo "== what a parosd refuses"
 refused "another parosd uses $work/cell/1" --listen "$(socket_of 1)" --data ./cell/1
 refused "is not a path in UTF-8" --listen "$(socket_of 1)" --data $'./cell/\xff'
 refused "is not an address" --listen 127.0.0.1:0 --data ./cell/6
+refused "invalid value" --listen not-an-address --data ./cell/6
 
 echo "== SIGTERM ends each parosd with code 0"
 for n in $MACHINES; do

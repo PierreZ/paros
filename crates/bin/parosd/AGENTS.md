@@ -18,6 +18,8 @@ paros-client, because a machine finds the controller as a client does.
 - `src/join.rs` → `plan`, `register`, `JoinError`.
 - `examples/cell_sim.rs` → real calls, a real client and real commands, with
   played machines. The `checks` job runs it.
+- `examples/cell_journals.rs` → the leader and a read of the two journals of a
+  running cell. `scripts/demo-cell.sh` runs it.
 - `tests/answers.rs` → one test for each rule of the answers.
 - `tests/flags.rs` → the command line.
 - `scripts/demo-cell.sh` → the two programs on real sockets. The `checks` job

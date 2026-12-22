@@ -7,6 +7,7 @@
 
 use std::fmt;
 use std::fs::{File, TryLockError};
+use std::io::Write as _;
 use std::path::Path;
 use std::pin::pin;
 use std::process::ExitCode;
@@ -25,17 +26,34 @@ const AGAIN: u8 = 75;
 const BROKEN: u8 = 70;
 
 fn main() -> ExitCode {
-    let flags = Flags::parse();
+    let flags = match Flags::try_parse() {
+        Ok(flags) => flags,
+        Err(error) => {
+            // `--help` is an error of clap too, and it goes to stdout.
+            let _ = error.print();
+            return if error.use_stderr() {
+                ExitCode::from(BROKEN)
+            } else {
+                ExitCode::SUCCESS
+            };
+        }
+    };
     match machine(&flags) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("ERROR: {error}");
+            say(format_args!("ERROR: {error}"));
             ExitCode::from(match error {
                 MachineError::Failed(_) => AGAIN,
                 MachineError::Broken(_) => BROKEN,
             })
         }
     }
+}
+
+/// Prints `line` on stderr. A log that takes no more text, on a full disk
+/// for example, does not change how the program ends.
+fn say(line: fmt::Arguments<'_>) {
+    let _ = writeln!(std::io::stderr(), "{line}");
 }
 
 fn broken(what: impl fmt::Display) -> MachineError {
@@ -45,9 +63,11 @@ fn broken(what: impl fmt::Display) -> MachineError {
 /// Runs the machine until it fails, or until a signal stops the process.
 fn machine(flags: &Flags) -> Result<(), MachineError> {
     let settings = flags.settings().map_err(broken)?;
-    let _lock = lock(&settings.dir)?;
+    // The system frees the lock when the process is gone, and never before:
+    // a disk call of this process can still run when this function returns.
+    std::mem::forget(lock(&settings.dir)?);
     let known = Path::new(&settings.dir).join("manifest").exists();
-    eprintln!(
+    say(format_args!(
         "parosd {}: {} in {}",
         settings.socket,
         if known {
@@ -56,7 +76,7 @@ fn machine(flags: &Flags) -> Result<(), MachineError> {
             "a new machine"
         },
         settings.dir
-    );
+    ));
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -83,7 +103,7 @@ async fn until_a_signal(settings: &Settings) -> Result<(), MachineError> {
 }
 
 /// Takes the directory for this process, and makes it when it is not there.
-/// The lock ends with the process.
+/// The lock lasts as long as the file.
 fn lock(dir: &str) -> Result<File, MachineError> {
     let at = Path::new(dir).join("LOCK");
     let made = std::fs::create_dir_all(dir).and_then(|()| File::create(&at));
