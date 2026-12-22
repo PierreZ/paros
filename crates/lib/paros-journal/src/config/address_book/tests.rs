@@ -1,0 +1,84 @@
+use paros_consensus::NodeId;
+use paros_consensus::journal::JournalId;
+use paros_consensus::membership::{AcceptorConfig, Endpoint, MatchmakerId, QuorumSystem};
+
+use super::{AddressBook, address_of, endpoint_of};
+use crate::config::{Address, JournalConfig};
+
+fn journal() -> JournalConfig {
+    let nodes = [1, 2, 3].map(|n| (NodeId(n), Address(format!("node-{n}"))));
+    let matchmakers = [0, 1, 2].map(|m| (MatchmakerId(m), Address(format!("mm-{m}"))));
+    JournalConfig::new(JournalId(1), nodes, matchmakers)
+}
+
+fn config(members: &[u64]) -> AcceptorConfig {
+    AcceptorConfig::new(
+        members.iter().copied().map(NodeId).collect(),
+        QuorumSystem::Majority,
+    )
+}
+
+/// A book starts with the nodes of the journal, learns a new node from a
+/// configuration that carries its endpoint, and keeps the first address
+/// it knows of a node.
+#[test]
+fn a_book_learns_a_new_node_from_a_configuration() {
+    let mut book = AddressBook::new(&journal());
+    assert_eq!(book.get(NodeId(2)), Some(&Address::from("node-2")));
+    assert!(!book.knows(NodeId(7)));
+
+    let named = config(&[1, 2, 7]).with_endpoints(
+        [(1, "moved"), (2, "node-2"), (7, "node-7")]
+            .map(|(n, a)| (NodeId(n), Endpoint::from(a)))
+            .into(),
+    );
+    assert_eq!(book.learn(&named), vec![NodeId(7)]);
+    assert_eq!(book.get(NodeId(7)), Some(&Address::from("node-7")));
+    assert_eq!(
+        book.get(NodeId(1)),
+        Some(&Address::from("node-1")),
+        "a known node keeps its address"
+    );
+    assert_eq!(
+        book.learn(&named),
+        Vec::<NodeId>::new(),
+        "a second sight learns nothing"
+    );
+    assert_eq!(
+        book.learn(&config(&[4, 5, 6])),
+        Vec::<NodeId>::new(),
+        "no endpoint, nothing to learn"
+    );
+}
+
+/// The book names the endpoints of a configuration whose members it all
+/// knows, and leaves a configuration with a stranger as it is.
+#[test]
+fn a_book_names_the_endpoints_of_a_configuration_it_knows() {
+    let mut book = AddressBook::new(&journal());
+    let named = book
+        .endpoints_of(config(&[1, 2, 3]))
+        .expect("the book knows each member");
+    assert_eq!(
+        named.endpoint(NodeId(3)),
+        Some(&endpoint_of(&Address::from("node-3")))
+    );
+    assert_eq!(book.endpoints_of(config(&[1, 2, 9])), None, "a stranger");
+    assert!(book.admit(NodeId(9), Address::from("node-9")));
+    assert!(!book.admit(NodeId(9), Address::from("elsewhere")));
+    assert_eq!(
+        book.endpoints_of(config(&[1, 2, 9]))
+            .and_then(|named| named.endpoint(NodeId(9)).cloned()),
+        Some(Endpoint::from("node-9"))
+    );
+}
+
+/// An endpoint that is not text names no address.
+#[test]
+fn an_endpoint_that_is_not_text_names_no_address() {
+    assert_eq!(address_of(&Endpoint(vec![0xff, 0xfe])), None);
+    assert_eq!(
+        address_of(&Endpoint::from("a:1")),
+        Some(Address::from("a:1"))
+    );
+}

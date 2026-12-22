@@ -1,6 +1,6 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
-use super::{AcceptorConfig, MAX_ROLE_COUNT, ProxyId, QuorumSystem, ShapeError};
+use super::{AcceptorConfig, Endpoint, MAX_ROLE_COUNT, ProxyId, QuorumSystem, ShapeError};
 use crate::types::{NodeId, Slot};
 
 fn nodes(ids: impl IntoIterator<Item = u64>) -> Vec<NodeId> {
@@ -300,6 +300,7 @@ fn a_wire_configuration_is_normalized_like_a_built_one() {
         proxies: 2,
         replicas: 3,
         failures: super::NO_FAILURES_FIELD,
+        endpoints: Vec::new(),
     })
     .expect("a well-formed wire configuration decodes");
     assert_eq!(
@@ -313,6 +314,7 @@ fn a_wire_configuration_is_normalized_like_a_built_one() {
         proxies: 0,
         replicas: 0,
         failures: super::NO_FAILURES_FIELD,
+        endpoints: Vec::new(),
     })
     .expect("a well-formed wire configuration decodes");
     assert_eq!(
@@ -332,6 +334,7 @@ fn only_a_normalized_configuration_is_well_formed() {
         proxies: 0,
         replicas: 0,
         failures: 0,
+        endpoints: Vec::new(),
     };
     assert!(raw(&[1, 2, 3]).is_well_formed());
     assert!(!raw(&[1, 1, 2]).is_well_formed(), "duplicated");
@@ -350,6 +353,7 @@ fn a_tier_needs_two_members_and_more_than_f() {
         proxies,
         replicas,
         failures,
+        endpoints: Vec::new(),
     };
     assert!(raw(3, 0, 0, 0).is_well_formed(), "no tier");
     assert!(
@@ -380,6 +384,7 @@ fn a_wire_configuration_with_no_f_gets_the_default_f() {
             proxies: 0,
             replicas: 0,
             failures: super::no_failures_field(),
+            endpoints: Vec::new(),
         })
         .map(|config| config.failures())
     };
@@ -401,6 +406,7 @@ fn a_malformed_wire_configuration_is_refused() {
             proxies,
             replicas: 0,
             failures: super::NO_FAILURES_FIELD,
+            endpoints: Vec::new(),
         })
     };
     assert_eq!(
@@ -466,4 +472,82 @@ fn fewer_than_f_plus_one_reports_give_no_floor_point() {
     let five = AcceptorConfig::new(nodes(1..=5), QuorumSystem::Majority).with_failures(2);
     assert_eq!(five.floor_point([Slot(9), Slot(8)]), Slot(0));
     assert_eq!(five.floor_point([]), Slot(0));
+}
+
+fn endpoints(ids: impl IntoIterator<Item = u64>) -> BTreeMap<NodeId, Endpoint> {
+    ids.into_iter()
+        .map(|id| (NodeId(id), Endpoint::from(format!("host-{id}").as_str())))
+        .collect()
+}
+
+/// A configuration names one endpoint for each member, or none. The
+/// endpoints are part of the configuration: two configurations that differ
+/// only in an endpoint differ.
+#[test]
+fn a_configuration_names_one_endpoint_for_each_member_or_none() {
+    let plain = AcceptorConfig::new(nodes(1..=3), QuorumSystem::Majority);
+    assert_eq!(plain.endpoint(NodeId(1)), None);
+    assert_eq!(plain.endpoints().count(), 0);
+    assert_eq!(
+        plain.clone().try_with_endpoints(BTreeMap::new()),
+        Ok(plain.clone())
+    );
+
+    let named = plain.clone().with_endpoints(endpoints(1..=3));
+    assert!(named.is_well_formed());
+    assert_eq!(named.endpoint(NodeId(2)), Some(&Endpoint::from("host-2")));
+    assert_eq!(
+        named.endpoint(NodeId(4)),
+        None,
+        "a stranger has no endpoint"
+    );
+    assert_eq!(
+        named.endpoints().map(|(id, _)| id).collect::<Vec<_>>(),
+        nodes(1..=3)
+    );
+    assert_ne!(named, plain);
+    let mut moved = endpoints(1..=3);
+    moved.insert(NodeId(3), Endpoint::from("elsewhere"));
+    assert_ne!(named, plain.clone().with_endpoints(moved));
+
+    for wrong in [endpoints(1..=2), endpoints(1..=4), endpoints([1, 2, 4])] {
+        assert_eq!(
+            plain.clone().try_with_endpoints(wrong),
+            Err(ShapeError::EndpointsNotOnePerMember)
+        );
+    }
+}
+
+/// A wire configuration pairs each endpoint with the member at the same
+/// place, before the constructor sorts the members, and refuses a count
+/// that is not one for each member.
+#[cfg(feature = "serde")]
+#[test]
+fn a_wire_configuration_pairs_its_endpoints_with_its_members() {
+    use super::SerdeAcceptorConfig;
+
+    let wire = |members: Vec<NodeId>, endpoints: Vec<Endpoint>| {
+        AcceptorConfig::try_from(SerdeAcceptorConfig {
+            members,
+            quorum_system: QuorumSystem::Majority,
+            proxies: 0,
+            replicas: 0,
+            failures: super::NO_FAILURES_FIELD,
+            endpoints,
+        })
+    };
+    let host = |id: u64| Endpoint::from(format!("host-{id}").as_str());
+    assert_eq!(
+        wire(nodes([3, 1, 2]), vec![host(3), host(1), host(2)]),
+        Ok(AcceptorConfig::new(nodes(1..=3), QuorumSystem::Majority)
+            .with_endpoints(endpoints(1..=3)))
+    );
+    assert_eq!(
+        wire(nodes(1..=3), vec![host(1), host(2)]),
+        Err(ShapeError::EndpointsNotOnePerMember)
+    );
+    assert_eq!(
+        wire(nodes(1..=3), Vec::new()),
+        Ok(AcceptorConfig::new(nodes(1..=3), QuorumSystem::Majority))
+    );
 }

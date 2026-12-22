@@ -37,7 +37,7 @@ use paros_consensus::membership::{
 use paros_consensus::{Ballot, NodeId};
 use paros_controller::{Decision, HoldReason, Learner, Order, Policy, Spares, View, evaluate};
 
-use crate::config::{Address, JournalConfig, Role};
+use crate::config::{Address, AddressBook, JournalConfig, Role};
 use crate::ports::{Clock, Network, Random};
 use crate::race::{First, first};
 use crate::shard;
@@ -152,6 +152,11 @@ fn first_call(random: &impl Random) -> u64 {
 /// A controller, its view and its handover.
 struct Controller<'a, N> {
     config: &'a JournalConfig,
+    /// Where each node is: the nodes of `config`, each node that announced
+    /// itself, and each node that a configuration in a feedback names with
+    /// its address (#1869 (pool refills)). The controller asks each of them
+    /// for feedback, and may move the journal onto any of them.
+    addresses: AddressBook,
     /// The id of this controller: the sender of its handover requests.
     id: NodeId,
     me: Address,
@@ -268,6 +273,7 @@ impl<'a, N: Network> Controller<'a, N> {
     ) -> Self {
         Controller {
             config,
+            addresses: AddressBook::new(config),
             id,
             me,
             network,
@@ -361,8 +367,12 @@ impl<'a, N: Network> Controller<'a, N> {
                         node: feedback,
                         whole,
                     },
-            } if self.config.nodes.contains_key(&feedback.id) => {
+            } if self.addresses.knows(feedback.id) => {
                 let node = feedback.id;
+                self.addresses.learn(&feedback.acceptors);
+                for prior in feedback.leading.iter().flat_map(|leading| &leading.prior) {
+                    self.addresses.learn(prior);
+                }
                 if whole {
                     self.whole.insert(node);
                 } else {
@@ -372,9 +382,15 @@ impl<'a, N: Network> Controller<'a, N> {
                 self.note_answer(ask, node).await;
             }
             Packet::Feedback {
+                feedback: Feedback::Announce { node, at },
+                ..
+            } => {
+                self.addresses.admit(node, at);
+            }
+            Packet::Feedback {
                 feedback: Feedback::Lost(node),
                 ..
-            } if self.config.nodes.contains_key(&node) => {
+            } if self.addresses.knows(node) => {
                 self.view.observe_lost(node);
             }
             Packet::Feedback {
@@ -404,8 +420,8 @@ impl<'a, N: Network> Controller<'a, N> {
             ask: self.asked,
         };
         let tasks = self
-            .config
-            .nodes
+            .addresses
+            .nodes()
             .values()
             .chain(self.config.matchmakers.values());
         for address in tasks {
@@ -415,8 +431,8 @@ impl<'a, N: Network> Controller<'a, N> {
         if moonpool_buggify::shard::is_active() {
             let host = |address: &Address| self.network.host(address);
             let (pool, gone) = self.pool_offer(&spares.nodes);
-            let pool = shard::hosts(self.config, &pool, &host);
-            let gone = shard::hosts(self.config, &gone, &host);
+            let pool = shard::hosts(&self.addresses, &pool, &host);
+            let gone = shard::hosts(&self.addresses, &gone, &host);
             shard::offer_pool(self.config, &self.me, &pool, &gone);
         }
         let decision = evaluate(&self.view, &spares, &self.policy);
@@ -510,16 +526,15 @@ impl<'a, N: Network> Controller<'a, N> {
         };
         let taken = self.member_hosts();
         let free = |id: &NodeId| {
-            self.config
-                .nodes
-                .get(id)
+            self.addresses
+                .get(*id)
                 .is_some_and(|address| !taken.contains(&self.network.host(address)))
         };
         // Before any fresh report, only the nodes outside the first
         // configuration are known to be outside every configuration.
         let first = |id: &NodeId| taken.is_empty() && self.config.members.contains(id);
-        self.config
-            .nodes
+        self.addresses
+            .nodes()
             .keys()
             .copied()
             .filter(|id| !first(id))
@@ -578,7 +593,7 @@ impl<'a, N: Network> Controller<'a, N> {
                 std::iter::once(&node.acceptors).chain(prior)
             })
             .flat_map(|config| config.members().iter())
-            .filter_map(|id| self.config.nodes.get(id))
+            .filter_map(|id| self.addresses.get(*id))
             .map(|address| self.network.host(address))
             .collect()
     }
@@ -650,7 +665,7 @@ impl<'a, N: Network> Controller<'a, N> {
 
     /// Sends `call` with the id `id` to the node `to`, and counts the id.
     async fn call(&mut self, to: NodeId, id: u64, call: ClientCall) {
-        let Some(address) = self.config.nodes.get(&to) else {
+        let Some(address) = self.addresses.get(to) else {
             return;
         };
         let packet = Packet::Call {
@@ -713,7 +728,7 @@ impl<'a, N: Network> Controller<'a, N> {
             ask: self.asked,
         };
         for id in &members {
-            if let Some(address) = self.config.nodes.get(id) {
+            if let Some(address) = self.addresses.get(*id) {
                 let _ = self.network.send(address, ask.clone()).await;
             }
         }
@@ -765,7 +780,9 @@ impl<'a, N: Network> Controller<'a, N> {
             return false;
         }
         if moonpool_buggify::shard::is_active() {
-            let hosts = shard::hosts(self.config, members, &|a: &Address| self.network.host(a));
+            let hosts = shard::hosts(&self.addresses, members, &|a: &Address| {
+                self.network.host(a)
+            });
             if self
                 .bookings
                 .book(self.config, &self.me, since, members, &hosts)
@@ -845,8 +862,18 @@ impl<'a, N: Network> Controller<'a, N> {
             .copied()
             .collect();
         self.last_order = Some((id, adds));
-        self.call(leader, id, ClientCall::Reconfigure { since, members })
-            .await;
+        // The call names where each member is: the leader may not know a
+        // node that joined the journal after its configuration.
+        let addresses = members
+            .iter()
+            .filter_map(|id| Some((*id, self.addresses.get(*id)?.clone())))
+            .collect();
+        let call = ClientCall::Reconfigure {
+            since,
+            members,
+            addresses,
+        };
+        self.call(leader, id, call).await;
     }
 }
 
@@ -1001,6 +1028,14 @@ mod tests {
         JournalConfig::new(JournalId(1), nodes, matchmakers).with_members([1, 2, 3].map(NodeId))
     }
 
+    /// The address of each node of `members`, as a call names them.
+    fn addresses(members: &[u64]) -> BTreeMap<NodeId, Address> {
+        members
+            .iter()
+            .map(|n| (NodeId(*n), Address(format!("node-{n}"))))
+            .collect()
+    }
+
     const POLICY: Policy = Policy {
         max_age: 4,
         silent_windows: 2,
@@ -1094,6 +1129,50 @@ mod tests {
         // A node that reports as a node again is no longer lost.
         take(&mut controller, node_packet(feedback(&config, 4)));
         assert_eq!(controller.spare_nodes(), [NodeId(4), NodeId(5)]);
+    }
+
+    /// A node that joined the journal after the `JournalConfig` of the
+    /// controller announces itself: the controller asks it for feedback
+    /// from then on, offers it as a spare once it reports a whole store,
+    /// and a move onto it names its address (#1869 (pool refills)).
+    #[test]
+    fn a_node_that_announces_itself_is_asked_and_offered() {
+        let config = journal();
+        let mut controller = controller(&config);
+        let joined = Address::from("node-9");
+        take(
+            &mut controller,
+            Packet::Feedback {
+                ask: 0,
+                feedback: Feedback::Announce {
+                    node: NodeId(9),
+                    at: joined.clone(),
+                },
+            },
+        );
+        assert_eq!(controller.addresses.get(NodeId(9)), Some(&joined));
+        // A node that announces again keeps its address.
+        take(
+            &mut controller,
+            Packet::Feedback {
+                ask: 0,
+                feedback: Feedback::Announce {
+                    node: NodeId(9),
+                    at: Address::from("elsewhere"),
+                },
+            },
+        );
+        assert_eq!(controller.addresses.get(NodeId(9)), Some(&joined));
+        controller.whole.insert(NodeId(9));
+        assert!(controller.spare_nodes().contains(&NodeId(9)));
+        done(controller.beat(&Counter::default()));
+        let asked = controller
+            .network
+            .0
+            .borrow()
+            .iter()
+            .any(|(to, packet)| *to == joined && matches!(packet, Packet::AskFeedback { .. }));
+        assert!(asked, "the controller asks the node that announced itself");
     }
 
     #[test]
@@ -1449,6 +1528,7 @@ mod tests {
             ClientCall::Reconfigure {
                 since: Ballot::zero(),
                 members: members.map(NodeId).to_vec(),
+                addresses: addresses(&members),
             }
         );
         id
@@ -1523,6 +1603,7 @@ mod tests {
             ClientCall::Reconfigure {
                 since: Ballot::zero(),
                 members: [1, 2, 5].map(NodeId).to_vec(),
+                addresses: addresses(&[1, 2, 5]),
             }
         );
     }

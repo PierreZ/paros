@@ -74,7 +74,7 @@ use paros_consensus::quorum_read::ReadOpen;
 use paros_consensus::reader::Reader;
 use paros_consensus::{Ballot, Message, NodeId, Value};
 
-use crate::config::{Address, JournalConfig};
+use crate::config::{Address, AddressBook, JournalConfig};
 use crate::ports::{Clock, Network, Random};
 use crate::race::{First, Mailbox, first};
 use crate::shard;
@@ -177,6 +177,10 @@ struct Inner<N, C> {
     reader: Mutex<(Reader, Duration)>,
     /// The page that each open read asks for, by its token.
     pages: Mutex<BTreeMap<u64, PageAsk>>,
+    /// Where each node is: the nodes of `config`, each node that an
+    /// operator admitted ([`Handle::admit`]), and each node that a hint or
+    /// a configuration named with its address (#1869 (pool refills)).
+    book: Mutex<AddressBook>,
 }
 
 /// What the request path brings back to a request that waits.
@@ -229,7 +233,9 @@ impl<N: Network, C: Clock> Handle<N, C> {
         config.tunables.assert_valid();
         let reader = Reader::new(ReaderId(random.between(0, u64::MAX)), 1);
         let started = clock.now();
+        let book = Mutex::new(AddressBook::new(&config));
         let inner = Arc::new(Inner {
+            book,
             config,
             me,
             network,
@@ -371,7 +377,7 @@ impl<N: Network, C: Clock> Handle<N, C> {
         let inner = &self.inner;
         let tunables = inner.config.tunables;
         let deadline = inner.clock.now() + tunables.call_timeout;
-        let nodes: Vec<NodeId> = inner.config.nodes.keys().copied().collect();
+        let nodes = inner.nodes();
         let mut target = inner.first().unwrap_or(nodes[0]);
         // A node holds a read for one read window, so a read that waits
         // longer moves on to the next node.
@@ -381,7 +387,7 @@ impl<N: Network, C: Clock> Handle<N, C> {
             if left.is_zero() {
                 return Err(CallError::Unknown);
             }
-            if !inner.config.nodes.contains_key(&target) {
+            if !inner.knows(target) {
                 // A hint that names no node of the journal: forget it, and
                 // read at the first node.
                 *inner.first_mut() = None;
@@ -525,6 +531,9 @@ impl<N: Network, C: Clock> Handle<N, C> {
     pub async fn members(&self) -> Result<Members, CallError> {
         match self.ask(ClientCall::Members).await? {
             ClientAnswer::Members(members) => {
+                for (node, at) in &members.addresses {
+                    self.admit(*node, at.clone());
+                }
                 if moonpool_buggify::shard::is_active() {
                     // The leader believes this set in force, so it was
                     // chosen, and its owner declared the pool for it
@@ -549,7 +558,7 @@ impl<N: Network, C: Clock> Handle<N, C> {
                         .read_members(members.since, &members.members);
                     shard::Bookings::end_below(&inner.config, &inner.me, members.since);
                 }
-                Ok(members)
+                Ok(*members)
             }
             answer => Err(CallError::Unexpected(answer)),
         }
@@ -585,16 +594,25 @@ impl<N: Network, C: Clock> Handle<N, C> {
         since: Ballot,
         members: Vec<NodeId>,
     ) -> Result<Ballot, CallError> {
-        if !inside(&members, &self.inner.config.nodes) {
-            return Err(CallError::ChangeRefused(ChangeRefusal::UnknownMember));
-        }
         let inner = &self.inner;
+        // The call names where each member is, so a leader that does not
+        // know a member learns it (#1869 (pool refills)).
+        let addresses = {
+            let book = inner.book();
+            if !inside(&members, book.nodes()) {
+                return Err(CallError::ChangeRefused(ChangeRefusal::UnknownMember));
+            }
+            members
+                .iter()
+                .filter_map(|id| Some((*id, book.get(*id)?.clone())))
+                .collect()
+        };
         if shard::may_start(&inner.config, &members) && moonpool_buggify::shard::is_active() {
             // The target keeps a majority from the moment the caller books
             // it: the leader declares the move only once the call reaches
             // it, and a target that loses its majority in between binds
             // every later campaign once it is registered ([`crate::shard`]).
-            let hosts = shard::hosts(&inner.config, &members, &|a: &Address| {
+            let hosts = shard::hosts(&inner.book(), &members, &|a: &Address| {
                 inner.network.host(a)
             });
             let mut booked = inner.booked.lock().unwrap_or_else(PoisonError::into_inner);
@@ -612,6 +630,7 @@ impl<N: Network, C: Clock> Handle<N, C> {
             .ask(ClientCall::Reconfigure {
                 since,
                 members: members.clone(),
+                addresses,
             })
             .await;
         if let Ok(answer) = &answer
@@ -624,6 +643,16 @@ impl<N: Network, C: Clock> Handle<N, C> {
             ClientAnswer::ChangeRefused(refusal) => Err(CallError::ChangeRefused(refusal)),
             answer => Err(CallError::Unexpected(answer)),
         }
+    }
+
+    /// Tells this handle and its clones that `node` is at `address`: a
+    /// node that joined the journal after its [`JournalConfig`], which an
+    /// operator now names in a [`Handle::reconfigure`] (#1869 (pool
+    /// refills)). A node that the handle knows keeps its address. The
+    /// handle also learns a node from a hint and from a configuration that
+    /// a node sends it.
+    pub fn admit(&self, node: NodeId, address: Address) {
+        self.inner.book().admit(node, address);
     }
 
     /// Asks `node` to retire: to stop for good. It does once no
@@ -651,7 +680,7 @@ impl<N: Network, C: Clock> Handle<N, C> {
     /// the node may have retired.
     pub async fn retire(&self, node: NodeId) -> Result<(), CallError> {
         let inner = &self.inner;
-        let Some(address) = inner.config.nodes.get(&node) else {
+        let Some(address) = inner.address(node) else {
             return Err(CallError::ChangeRefused(ChangeRefusal::UnknownMember));
         };
         if moonpool_buggify::shard::is_active() {
@@ -661,9 +690,9 @@ impl<N: Network, C: Clock> Handle<N, C> {
             // node's own check takes away later. A member refuses, but the
             // call may reach it after it left, and it then retires: it is
             // never a spare again ([`shard::asked_to_retire`]).
-            shard::asked_to_retire(&inner.config, &inner.network.host(address));
+            shard::asked_to_retire(&inner.config, &inner.network.host(&address));
         }
-        match inner.ask_address(address, ClientCall::Retire).await? {
+        match inner.ask_address(&address, ClientCall::Retire).await? {
             ClientAnswer::Retired => Ok(()),
             ClientAnswer::RetireWaits(wait) => Err(CallError::RetireWaits(wait)),
             answer => Err(CallError::Unexpected(answer)),
@@ -785,7 +814,7 @@ impl<N: Network, C: Clock> Handle<N, C> {
         let inner = &self.inner;
         let tunables = inner.config.tunables;
         let deadline = inner.clock.now() + tunables.call_timeout;
-        let nodes: Vec<NodeId> = inner.config.nodes.keys().copied().collect();
+        let nodes = inner.nodes();
         // A refusal that came after an earlier wait of a ticket ended
         // refuses no copy of this wait; a reply stays, it ends the request.
         mailbox.drop_if(|heard| matches!(heard, Heard::NotLeader { .. }));
@@ -799,7 +828,7 @@ impl<N: Network, C: Clock> Handle<N, C> {
             if left.is_zero() {
                 return Err(CallError::Unknown);
             }
-            if inner.config.batchers.is_empty() && !inner.config.nodes.contains_key(&target) {
+            if inner.config.batchers.is_empty() && !inner.knows(target) {
                 // A hint that names no node of the journal: forget it, and
                 // ask the first node.
                 *inner.first_mut() = None;
@@ -827,7 +856,7 @@ impl<N: Network, C: Clock> Handle<N, C> {
                     First::Left(Heard::NotLeader { hint, .. }) if every => {
                         if let Some(hint) = hint
                             && !hinted
-                            && inner.config.nodes.contains_key(&hint)
+                            && inner.knows(hint)
                         {
                             hinted = true;
                             inner.move_first(hint);
@@ -899,12 +928,14 @@ impl<N: Network, C: Clock> Handle<N, C> {
                         reachable,
                         "paros-journal: a client asks every node on a resend"
                     );
-                    for address in inner.config.nodes.values() {
-                        let _ = inner.network.send(address, packet.clone()).await;
+                    for address in inner.addresses() {
+                        let _ = inner.network.send(&address, packet.clone()).await;
                     }
                 }
                 To::One(node) => {
-                    let _ = inner.network.send(&inner.config.nodes[&node], packet).await;
+                    if let Some(address) = inner.address(node) {
+                        let _ = inner.network.send(&address, packet).await;
+                    }
                 }
             }
         } else {
@@ -926,14 +957,14 @@ impl<N: Network, C: Clock> Handle<N, C> {
         let inner = &self.inner;
         let tunables = inner.config.tunables;
         let deadline = inner.clock.now() + tunables.call_timeout;
-        let nodes: Vec<NodeId> = inner.config.nodes.keys().copied().collect();
+        let nodes = inner.nodes();
         let mut target = inner.first().unwrap_or(nodes[0]);
         loop {
             let left = deadline.saturating_sub(inner.clock.now());
             if left.is_zero() {
                 return Err(CallError::Unknown);
             }
-            let Some(address) = inner.config.nodes.get(&target) else {
+            let Some(address) = inner.address(target) else {
                 // A hint that names no node of the journal: forget it, and
                 // ask the first node.
                 *inner.first_mut() = None;
@@ -953,7 +984,7 @@ impl<N: Network, C: Clock> Handle<N, C> {
                 id,
                 call: call.clone(),
             };
-            let _ = inner.network.send(address, packet).await;
+            let _ = inner.network.send(&address, packet).await;
             let answer = first(mailbox.take(), inner.clock.sleep(left)).await;
             // A call that left and got no answer may be applied: never send
             // it again.
@@ -968,7 +999,10 @@ impl<N: Network, C: Clock> Handle<N, C> {
                 // names, or the next node after a beat. A copy that the
                 // network brings late can still reach that node; it
                 // changes no record (known limit L25).
-                ClientAnswer::NotLeader(Some(hint)) if hint != target => {
+                ClientAnswer::NotLeader(Some(hint), at) if hint != target => {
+                    if let Some(at) = at {
+                        inner.book().admit(hint, at);
+                    }
                     *inner.first_mut() = Some(hint);
                     target = hint;
                     // Two nodes with stale beliefs can name each other: each
@@ -979,7 +1013,7 @@ impl<N: Network, C: Clock> Handle<N, C> {
                         .sleep(pause(inner, tunables.tick, deadline))
                         .await;
                 }
-                ClientAnswer::NotLeader(_) => {
+                ClientAnswer::NotLeader(..) => {
                     let next = after(&nodes, target);
                     // The next call starts past this node too, unless another
                     // call moved the handle on since.
@@ -1043,7 +1077,7 @@ impl<N, C> Drop for Pending<'_, N, C> {
         let Some(target) = self.target.filter(|_| !self.answered) else {
             return;
         };
-        let nodes: Vec<NodeId> = self.inner.config.nodes.keys().copied().collect();
+        let nodes = self.inner.nodes();
         let mut first = self.inner.first_mut();
         // Move on only from the node that this call asked: a concurrent call
         // that heard of the leader since then keeps what it heard.
@@ -1294,7 +1328,7 @@ impl<N: Network, C: Clock> Inner<N, C> {
     async fn pump_reader(&self) {
         let sent = self.reader().0.take_messages();
         for (to, message) in sent {
-            let Some(address) = self.config.nodes.get(&to) else {
+            let Some(address) = self.address(to) else {
                 continue;
             };
             let pages = match &message {
@@ -1311,7 +1345,7 @@ impl<N: Network, C: Clock> Inner<N, C> {
                 message,
                 pages,
             };
-            let _ = self.network.send(address, packet).await;
+            let _ = self.network.send(&address, packet).await;
         }
     }
 
@@ -1384,12 +1418,21 @@ impl<N, C> Inner<N, C> {
             }
             // An answer of a node to the reader: a `PreReadAck` or a
             // `ReadRefused`.
-            Packet::Peer { message, .. } => self.reader().0.step(message),
+            Packet::Peer { message, .. } => {
+                if let Some(config) = message.config() {
+                    self.book().learn(config);
+                }
+                self.reader().0.step(message);
+            }
             Packet::NotLeader {
                 from,
                 hint,
+                at,
                 requests,
             } => {
+                if let (Some(hint), Some(at)) = (hint, at) {
+                    self.book().admit(hint, at);
+                }
                 let waiting = self.requests();
                 for request in requests {
                     if let Some(mailbox) = waiting.get(&(request.client, request.id)) {
@@ -1445,6 +1488,30 @@ impl<N, C> Inner<N, C> {
 
     fn first_mut(&self) -> std::sync::MutexGuard<'_, Option<NodeId>> {
         self.first.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn book(&self) -> std::sync::MutexGuard<'_, AddressBook> {
+        self.book.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Every node that the handle knows, in id order.
+    fn nodes(&self) -> Vec<NodeId> {
+        self.book().nodes().keys().copied().collect()
+    }
+
+    /// Whether the handle knows where `node` is.
+    fn knows(&self, node: NodeId) -> bool {
+        self.book().knows(node)
+    }
+
+    /// Where `node` is, if the handle knows it.
+    fn address(&self, node: NodeId) -> Option<Address> {
+        self.book().get(node).cloned()
+    }
+
+    /// The address of every node that the handle knows.
+    fn addresses(&self) -> Vec<Address> {
+        self.book().nodes().values().cloned().collect()
     }
 }
 
@@ -1583,7 +1650,7 @@ mod tests {
                 && let Some(inner) = self.answers.lock().unwrap().as_ref()
                 && let Some(mailbox) = inner.waiting().get(id)
             {
-                mailbox.put(ClientAnswer::NotLeader(None));
+                mailbox.put(ClientAnswer::NotLeader(None, None));
             }
             std::future::ready(Ok(()))
         }
@@ -1814,6 +1881,7 @@ mod tests {
                     inner.deliver(Packet::NotLeader {
                         from: NodeId(9),
                         hint: Some(NodeId(2)),
+                        at: None,
                         requests: proposed,
                     });
                 }
@@ -1991,6 +2059,7 @@ mod tests {
                 ("node-1", Packet::Propose { requests, .. }) => Some(Packet::NotLeader {
                     from: NodeId(1),
                     hint: Some(NodeId(3)),
+                    at: None,
                     requests: requests.clone(),
                 }),
                 ("node-3", Packet::Propose { requests, .. }) => {
@@ -2019,6 +2088,52 @@ mod tests {
         close(&handle);
     }
 
+    /// A hint that names a node of no `JournalConfig` of the handle, with
+    /// its address: the handle learns where the node is and asks it (#1869
+    /// (pool refills)).
+    #[test]
+    fn a_hint_with_an_address_teaches_the_handle_a_new_node() {
+        let handle = path(
+            0,
+            Box::new(|to, packet| match (to.0.as_str(), packet) {
+                ("node-1", Packet::Propose { requests, .. }) => Some(Packet::NotLeader {
+                    from: NodeId(1),
+                    hint: Some(NodeId(9)),
+                    at: Some(Address::from("node-9")),
+                    requests: requests.clone(),
+                }),
+                ("node-9", Packet::Propose { requests, .. }) => {
+                    let request = &requests[0];
+                    Some(Packet::Reply(paros_consensus::contract::reply::Reply {
+                        client: request.client,
+                        id: request.id,
+                        reply_to: request.reply_to.clone(),
+                        slot: paros_consensus::Slot(4),
+                        outcome: Outcome::Leader(JournalView {
+                            leader: Some(LeaderUuid(2)),
+                            next_seq: Seq(0),
+                            first_seq: Seq(0),
+                        }),
+                    }))
+                }
+                _ => None,
+            }),
+        );
+        assert!(!handle.inner.knows(NodeId(9)));
+        let answer = poll_once(handle.set_leader(LeaderUuid(2), None));
+        assert!(matches!(answer, Poll::Ready(Ok(_))), "{answer:?}");
+        let to: Vec<String> = trail(&handle).into_iter().map(|(to, _)| to).collect();
+        assert_eq!(to, ["node-1", "node-9"]);
+        assert_eq!(
+            handle.inner.address(NodeId(9)),
+            Some(Address::from("node-9"))
+        );
+        // An operator can name a node that the handle does not know.
+        handle.admit(NodeId(10), Address::from("node-10"));
+        assert!(handle.inner.knows(NodeId(10)));
+        close(&handle);
+    }
+
     #[test]
     fn a_refusal_from_another_node_than_the_target_is_ignored() {
         let handle = path(
@@ -2028,6 +2143,7 @@ mod tests {
                 ("node-1", Packet::Propose { requests, .. }) => Some(Packet::NotLeader {
                     from: NodeId(2),
                     hint: Some(NodeId(3)),
+                    at: None,
                     requests: requests.clone(),
                 }),
                 _ => None,
@@ -2088,6 +2204,7 @@ mod tests {
                 ("node-2", Packet::Propose { requests, .. }) => Some(Packet::NotLeader {
                     from: NodeId(2),
                     hint: Some(NodeId(3)),
+                    at: None,
                     requests: requests.clone(),
                 }),
                 _ => None,

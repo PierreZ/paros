@@ -332,7 +332,10 @@ impl<N: Network> Controller<'_, N> {
                 successor: set.clone(),
             },
         };
-        let packet = Packet::ToMatchmaker(ToMatchmaker::Reconfigure(request));
+        let packet = Packet::ToMatchmaker {
+            request: ToMatchmaker::Reconfigure(request),
+            reply_to: self.me.clone(),
+        };
         let _ = self.network.send(address, packet).await;
     }
 
@@ -430,7 +433,10 @@ impl<N: Network> Controller<'_, N> {
         self.book_target();
         for (to, request) in requests {
             if let Some(address) = self.config.matchmakers.get(&to) {
-                let packet = Packet::ToMatchmaker(ToMatchmaker::Reconfigure(request));
+                let packet = Packet::ToMatchmaker {
+                    request: ToMatchmaker::Reconfigure(request),
+                    reply_to: self.me.clone(),
+                };
                 let _ = self.network.send(address, packet).await;
             }
         }

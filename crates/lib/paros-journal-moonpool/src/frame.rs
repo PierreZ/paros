@@ -132,8 +132,11 @@ pub fn body_bytes(config: &JournalConfig) -> usize {
     let tunables = &config.tunables;
     let limits = config.core_limits();
     let pool = config.nodes.len() + config.matchmakers.len();
-    // A configuration names at most the whole pool.
-    let configuration = CONFIG_FIXED + pool * VARINT;
+    // A configuration names at most the whole pool, and the endpoint of
+    // each node in it: a configuration never grows, so it names at most as
+    // many nodes as the journal starts with.
+    let configuration =
+        CONFIG_FIXED + pool * VARINT + config.nodes.len() * (VARINT + ADDRESS_BYTES);
     // One command is a batch: the fixed fields of each of its requests
     // and the length of each of its records (at most one write's worth
     // in the whole batch); its record bytes are counted once for the whole
@@ -188,8 +191,8 @@ mod tests {
         UnbatcherId,
     };
     use paros_consensus::{Ballot, Message, NodeId, Slot, Value};
-    use paros_journal::config::{Address, Tunables};
-    use paros_journal::wire::{ClientAnswer, Members, Packet, PageAsk};
+    use paros_journal::config::{Address, Tunables, endpoint_of};
+    use paros_journal::wire::{ClientAnswer, ClientCall, Members, Packet, PageAsk};
     use prost::Message as _;
 
     use super::*;
@@ -220,13 +223,15 @@ mod tests {
 
     #[test]
     fn the_frame_of_a_default_journal_is_one_write_and_a_little_more() {
-        for (nodes, matchmakers) in [(3, 3), (100, 100)] {
+        // The fixed fields of a page of batches cost less than an eighth of
+        // a write. With 100 nodes, a page of registrations names the
+        // endpoint of each node in each configuration: less than a quarter
+        // of a write in all.
+        for (nodes, matchmakers, eighths) in [(3, 3, 9), (100, 100, 10)] {
             let config = journal(nodes, matchmakers);
             let frame = frame_bytes(&config) as usize;
             assert!(frame > config.tunables.write_bytes);
-            // The fixed fields of a page of batches cost less than an eighth
-            // of a write.
-            assert!(frame < config.tunables.write_bytes / 8 * 9, "{frame}");
+            assert!(frame < config.tunables.write_bytes / 8 * eighths, "{frame}");
         }
     }
 
@@ -323,12 +328,8 @@ mod tests {
                 })
                 .collect()
         };
-        let pool: Vec<NodeId> = config.nodes.keys().copied().collect();
-        let whole = AcceptorConfig::new(pool.clone(), QuorumSystem::Majority);
-        let reply_to = Address(format!(
-            "[ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff%4294967295]:65535/{}",
-            "t".repeat(TASK_NAME_BYTES)
-        ));
+        let reply_to = longest_address();
+        let whole = whole(config);
         let reply_to_read = reply_to.clone();
         let view = JournalView {
             leader: Some(LeaderUuid(u128::MAX)),
@@ -367,12 +368,13 @@ mod tests {
                 copy: u32::MAX,
             },
             Packet::Propose {
-                reply_to,
+                reply_to: reply_to.clone(),
                 requests: batch(tunables, write.clone()),
             },
             Packet::NotLeader {
                 from: NodeId(u64::MAX),
                 hint: Some(NodeId(u64::MAX)),
+                at: Some(reply_to.clone()),
                 requests: batch(tunables, write.clone()),
             },
             Packet::Results(results(tunables)),
@@ -431,9 +433,27 @@ mod tests {
 
     /// The largest control packets of the journal of `config`: a full
     /// registry page of the matchmakers and the members of the journal.
+    /// The longest address of a task: the longest IPv6 socket address and
+    /// the longest task name.
+    fn longest_address() -> Address {
+        Address(format!(
+            "[ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff%4294967295]:65535/{}",
+            "t".repeat(TASK_NAME_BYTES)
+        ))
+    }
+
+    /// The configuration of every node of `config`, with the longest
+    /// address as the endpoint of each (#1869 (pool refills)).
+    fn whole(config: &JournalConfig) -> AcceptorConfig {
+        let pool: Vec<NodeId> = config.nodes.keys().copied().collect();
+        let endpoint = endpoint_of(&longest_address());
+        AcceptorConfig::new(pool.clone(), QuorumSystem::Majority)
+            .with_endpoints(pool.into_iter().map(|id| (id, endpoint.clone())).collect())
+    }
+
     fn control(config: &JournalConfig) -> Vec<Packet> {
         let pool: Vec<NodeId> = config.nodes.keys().copied().collect();
-        let whole = AcceptorConfig::new(pool.clone(), QuorumSystem::Majority);
+        let whole = whole(config);
         let set = MatchmakerSet::new(
             MatchmakerGeneration(u64::MAX),
             config.matchmakers.keys().copied().collect(),
@@ -467,13 +487,23 @@ mod tests {
             })),
             Packet::Answer {
                 id: u64::MAX,
-                answer: ClientAnswer::Members(Members {
+                answer: ClientAnswer::Members(Box::new(Members {
                     since: ballot(),
                     members: pool.clone(),
-                    pool,
+                    pool: pool.clone(),
                     moving: true,
                     matchmakers: set,
-                }),
+                    addresses: pool.iter().map(|node| (*node, longest_address())).collect(),
+                })),
+            },
+            Packet::Call {
+                reply_to: longest_address(),
+                id: u64::MAX,
+                call: ClientCall::Reconfigure {
+                    since: ballot(),
+                    members: pool.clone(),
+                    addresses: pool.iter().map(|id| (*id, longest_address())).collect(),
+                },
             },
         ]
     }

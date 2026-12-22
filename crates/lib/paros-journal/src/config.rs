@@ -6,18 +6,32 @@
 //! tunables (plan of stage 1, "What a program does with the library").
 //! The program chooses the addresses, and gives the same [`JournalConfig`]
 //! to every task and every handle. A journal controller
-//! ([`crate::task::run_controller`]) heals the journal inside this pool: it
-//! moves the journal onto spare nodes, and never adds a node.
+//! ([`crate::task::run_controller`]) heals the journal: it moves the
+//! journal onto spare nodes.
 //!
 //! The nodes of the journal are its **pool**: every node that a
 //! configuration may name. The first configuration names
 //! [`JournalConfig::members`]; the other nodes are **spares**. A spare runs
 //! like every node, holds no data and votes on nothing until a change of
 //! members names it ([`crate::handle::Handle::reconfigure`]).
+//!
+//! **The pool grows** (#1869 (pool refills)). A machine can join later as
+//! a new node under a new id: its program gives it the [`JournalConfig`]
+//! of the journal with its own id and address added to
+//! [`JournalConfig::nodes`]. The node tells each controller where it is
+//! ([`crate::wire::Feedback::Announce`]), and a controller may then move
+//! the journal onto it. Each configuration names its members with their
+//! addresses (`AcceptorConfig::endpoints`), so the matchmakers record them
+//! with the configuration, and each task learns where a new node is from
+//! the configurations it sees ([`AddressBook`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::time::Duration;
+
+mod address_book;
+
+pub use address_book::{AddressBook, address_of, endpoint_of};
 
 use paros_consensus::Config;
 use paros_consensus::journal::{ClientAddress, JournalId, Op, Request, WriterMode};
@@ -83,7 +97,8 @@ pub enum Role {
     Matchmaker(MatchmakerId),
     /// A journal controller: it heals the journal, and it is the one owner
     /// of the matchmaker set. Its id is no node id: a matchmaker answers
-    /// it at its address ([`JournalConfig::sender`]).
+    /// it at the address that its request names
+    /// ([`Packet::ToMatchmaker`](crate::wire::Packet::ToMatchmaker)).
     Controller(NodeId),
     /// A batcher of Compartmentalized Paxos (§4.1), by its index in
     /// [`JournalConfig::batchers`]. It keeps nothing on disk.
@@ -243,6 +258,16 @@ impl Tunables {
 }
 
 impl Tunables {
+    /// The node ticks with no ask for feedback after which a node tells
+    /// each controller where it is
+    /// ([`Feedback::Announce`](crate::wire::Feedback::Announce)): two beats
+    /// of a controller, which asks each node it knows at each beat.
+    #[must_use]
+    pub fn announce_ticks(&self) -> u64 {
+        let beats = (2 * self.controller_tick.as_nanos()).div_ceil(self.tick.as_nanos().max(1));
+        u64::try_from(beats).unwrap_or(u64::MAX).max(1)
+    }
+
     /// Checks the floor of each tunable.
     ///
     /// # Panics
@@ -297,7 +322,10 @@ pub struct JournalConfig {
     /// The id of the journal.
     pub journal: JournalId,
     /// The address of each node of the pool: the members of the first
-    /// configuration and the spares.
+    /// configuration and the spares. Every program of the journal spells
+    /// each address the same way: a configuration carries the address of
+    /// each member, and two spellings of one address make two different
+    /// configurations.
     pub nodes: BTreeMap<NodeId, Address>,
     /// The nodes of the first configuration, sorted. Every other node of
     /// [`JournalConfig::nodes`] is a spare.
@@ -521,13 +549,6 @@ impl JournalConfig {
         self
     }
 
-    /// The address of the node or of the journal controller `id`: where a
-    /// matchmaker sends an answer to a request that `id` sent.
-    #[must_use]
-    pub fn sender(&self, id: NodeId) -> Option<&Address> {
-        self.nodes.get(&id).or_else(|| self.controllers.get(&id))
-    }
-
     /// The matchmakers that are not in the first set.
     #[must_use]
     pub fn spare_matchmakers(&self) -> Vec<MatchmakerId> {
@@ -587,8 +608,8 @@ impl JournalConfig {
     }
 
     /// The configuration of the core for node `id`: the members of the
-    /// first configuration are its peers, every node of the journal is in
-    /// its pool, the first matchmaker set is its bootstrap set, and every
+    /// first configuration are its peers, with their addresses as
+    /// endpoints, every node of the journal is in its pool, the first matchmaker set is its bootstrap set, and every
     /// matchmaker is in its matchmaker pool. A storage of
     /// a node holds it from its creation, and gives it back at each boot
     /// (`paros_consensus::Storage::initial_state`).
@@ -600,6 +621,11 @@ impl JournalConfig {
         config.matchmaker_pool = self.matchmakers.keys().copied().collect();
         config.unbatcher_count = self.unbatchers.len();
         config.writer_mode = self.writer_mode;
+        config.endpoints = self
+            .members
+            .iter()
+            .map(|id| (*id, endpoint_of(&self.nodes[id])))
+            .collect();
         config.assert_valid();
         config
     }

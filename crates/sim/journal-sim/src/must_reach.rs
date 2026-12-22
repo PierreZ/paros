@@ -156,6 +156,11 @@ pub const MUST_REACH: &[Must] = &[
         "a leader proposes a batch of requests as one slot (§4.1)",
     ),
     mark(
+        "paros-journal: a node announces itself to the controllers",
+        "a node tells each controller that did not ask it for feedback for two controller beats \
+         where it is",
+    ),
+    mark(
         "paros-journal: a node gives a batch back",
         "a node that does not lead gives a batch back to its sender, with a hint",
     ),

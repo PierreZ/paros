@@ -1,9 +1,9 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[cfg(doc)]
 use super::MatchmakerSet;
 use super::quorum_system::counted;
-use super::{MAX_ROLE_COUNT, ProxyId, QuorumSystem, ShapeError};
+use super::{Endpoint, MAX_ROLE_COUNT, ProxyId, QuorumSystem, ShapeError};
 use crate::types::{NodeId, Slot};
 
 /// An acceptor configuration as registered with a matchmaker: a membership
@@ -26,7 +26,7 @@ use crate::types::{NodeId, Slot};
 /// tally *silently miscount*, which is the one failure mode a consensus
 /// membership must not have. Only `new` normalizes, so only `new` may
 /// construct.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(
     feature = "serde",
@@ -65,6 +65,33 @@ pub struct AcceptorConfig<Id = NodeId> {
     /// quorum system tolerates ([`AcceptorConfig::try_with_failures`] sets
     /// another).
     failures: usize,
+    /// The **endpoint** of each member, in the order of `members`, or none
+    /// (#1869 (pool refills)): where the deployment above the core reaches
+    /// a member. A configuration names its members with their endpoints,
+    /// so the matchmakers record them with the configuration (MMP §3.2:
+    /// a configuration names its acceptors), and a node that learns a
+    /// configuration learns how to reach its members. The core never
+    /// decides on an endpoint: it stores, compares and carries it. Empty on
+    /// plain Multi-Paxos and in a deployment that resolves ids itself.
+    endpoints: Vec<Endpoint>,
+}
+
+/// The derived shape, with `endpoints` only when the configuration names
+/// them: a configuration with no endpoint prints as it did before they
+/// existed, so a trace or a digest of one does not change.
+impl<Id: std::fmt::Debug> std::fmt::Debug for AcceptorConfig<Id> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut out = f.debug_struct("AcceptorConfig");
+        out.field("members", &self.members)
+            .field("quorum_system", &self.quorum_system)
+            .field("proxies", &self.proxies)
+            .field("replicas", &self.replicas)
+            .field("failures", &self.failures);
+        if !self.endpoints.is_empty() {
+            out.field("endpoints", &self.endpoints);
+        }
+        out.finish()
+    }
 }
 
 /// The wire shape [`AcceptorConfig`] deserialises through, so a serialized
@@ -84,6 +111,8 @@ struct SerdeAcceptorConfig<Id> {
     /// the field gets [`NO_FAILURES_FIELD`] and the default `f`.
     #[serde(default = "no_failures_field")]
     failures: usize,
+    #[serde(default)]
+    endpoints: Vec<Endpoint>,
 }
 
 /// What a serialized configuration with no `failures` field reads as: no
@@ -104,13 +133,20 @@ impl<Id: Copy + Ord> TryFrom<SerdeAcceptorConfig<Id>> for AcceptorConfig<Id> {
     /// A configuration off the wire is an input: a malformed one is refused
     /// with a decode error, never a panic.
     fn try_from(wire: SerdeAcceptorConfig<Id>) -> Result<Self, ShapeError> {
+        if !wire.endpoints.is_empty() && wire.endpoints.len() != wire.members.len() {
+            return Err(ShapeError::EndpointsNotOnePerMember);
+        }
+        let endpoints: BTreeMap<Id, Endpoint> =
+            wire.members.iter().copied().zip(wire.endpoints).collect();
         let config = Self::try_new(wire.members, wire.quorum_system)?;
         let config = if wire.failures == NO_FAILURES_FIELD {
             config
         } else {
             config.try_with_failures(wire.failures)?
         };
-        config.try_with_counts(wire.proxies, wire.replicas)
+        config
+            .try_with_counts(wire.proxies, wire.replicas)?
+            .try_with_endpoints(endpoints)
     }
 }
 
@@ -162,6 +198,7 @@ impl<Id: Copy + Ord> AcceptorConfig<Id> {
             proxies: 0,
             replicas: 0,
             failures: tolerated.min(1),
+            endpoints: Vec::new(),
         };
         if !config.is_well_formed() {
             return Err(ShapeError::QuorumNotAdmitted);
@@ -209,6 +246,7 @@ impl<Id: Copy + Ord> AcceptorConfig<Id> {
             && self.failures <= self.quorum_system.tolerated_failures(n)
             && tier_ok(self.proxies)
             && tier_ok(self.replicas)
+            && (self.endpoints.is_empty() || self.endpoints.len() == n)
     }
 
     /// Whether `voters` hold a **Phase-1** quorum of this configuration —
@@ -590,6 +628,61 @@ impl<Id: Copy + Ord> AcceptorConfig<Id> {
     #[must_use]
     pub fn failures(&self) -> usize {
         self.failures
+    }
+
+    /// This configuration with the endpoint of each member, every other
+    /// field unchanged. Two configurations that differ only in an endpoint
+    /// are two configurations.
+    ///
+    /// # Panics
+    ///
+    /// If [`AcceptorConfig::try_with_endpoints`] refuses it.
+    #[must_use]
+    pub fn with_endpoints(self, endpoints: BTreeMap<Id, Endpoint>) -> Self {
+        self.try_with_endpoints(endpoints)
+            .unwrap_or_else(|e| panic!("{e}"))
+    }
+
+    /// [`AcceptorConfig::with_endpoints`] for an input: the endpoints of a
+    /// configuration from the wire or from an operator. An empty map names
+    /// no endpoint.
+    ///
+    /// # Errors
+    ///
+    /// [`ShapeError::EndpointsNotOnePerMember`] if `endpoints` is not empty
+    /// and its keys are not exactly the members.
+    ///
+    /// # Panics
+    ///
+    /// If the configuration is not well formed afterwards (a programmer
+    /// error: the endpoints do not touch the membership).
+    pub fn try_with_endpoints(
+        mut self,
+        endpoints: BTreeMap<Id, Endpoint>,
+    ) -> Result<Self, ShapeError> {
+        if !endpoints.is_empty() && !endpoints.keys().copied().eq(self.members.iter().copied()) {
+            return Err(ShapeError::EndpointsNotOnePerMember);
+        }
+        self.endpoints = endpoints.into_values().collect();
+        assert!(
+            self.is_well_formed(),
+            "naming the endpoints keeps a configuration well formed"
+        );
+        Ok(self)
+    }
+
+    /// The endpoint of `member`: `None` if it is not a member, or if this
+    /// configuration names no endpoint.
+    #[must_use]
+    pub fn endpoint(&self, member: Id) -> Option<&Endpoint> {
+        let index = self.members.binary_search(&member).ok()?;
+        self.endpoints.get(index)
+    }
+
+    /// Each member with its endpoint, in member order; empty if this
+    /// configuration names no endpoint.
+    pub fn endpoints(&self) -> impl Iterator<Item = (Id, &Endpoint)> + '_ {
+        self.members.iter().copied().zip(&self.endpoints)
     }
 
     /// The **floor point** of the learners' watermark `reports` (one per

@@ -7,7 +7,7 @@ use paros_consensus::Matchmaker;
 use paros_consensus::matchmaker::{MatchmakerPhase, MatchmakerWriteOp, RegistryStorage};
 use paros_consensus::membership::MatchmakerId;
 
-use crate::config::{Address, JournalConfig, Role};
+use crate::config::{Address, AddressBook, JournalConfig, Role};
 use crate::ports::{Network, Storage};
 use crate::shard;
 use crate::task::TaskError;
@@ -59,8 +59,8 @@ where
         // A request of a node, or a controller that asks for the feedback,
         // reaches a matchmaker. Anything else is not for it: a correct peer
         // does not send it here.
-        let request = match packet {
-            Packet::ToMatchmaker(request) => request,
+        let (request, reply_to) = match packet {
+            Packet::ToMatchmaker { request, reply_to } => (request, reply_to),
             Packet::AskFeedback { reply_to, ask } => {
                 let feedback = Feedback::Matchmaker(matchmaker.feedback());
                 let _ = network
@@ -82,10 +82,10 @@ where
         let replies = ready.replies();
         ready.advance();
         report(config, &matchmaker, &network);
-        for (to, reply) in replies {
-            if let Some(address) = config.sender(to) {
-                let _ = network.send(address, Packet::FromMatchmaker(reply)).await;
-            }
+        // Each answer of the batch answers the request: it goes to its
+        // sender.
+        for (_, reply) in replies {
+            let _ = network.send(&reply_to, Packet::FromMatchmaker(reply)).await;
         }
     }
 }
@@ -110,8 +110,14 @@ fn report<N: Network>(config: &JournalConfig, matchmaker: &Matchmaker, network: 
             .map(|(ballot, registration)| (*ballot, registration.config.members().to_vec()))
             .collect(),
     };
+    // A registration names the address of each member that joined the
+    // journal after its configuration.
+    let mut book = AddressBook::new(config);
+    for registration in matchmaker.registry().values() {
+        book.learn(&registration.config);
+    }
     let host = |address: &Address| network.host(address);
-    if shard::report_matchmaker(config, matchmaker.id(), reported, &host) > 0 {
+    if shard::report_matchmaker(config, &book, matchmaker.id(), reported, &host) > 0 {
         probe!(
             reachable,
             "paros-journal: a floor at every matchmaker ends a registration"

@@ -33,7 +33,7 @@ pub enum Break {
 impl Break {
     /// Does this break drop `packet`?
     fn drops(self, packet: &Packet) -> bool {
-        let Packet::ToMatchmaker(request) = packet else {
+        let Packet::ToMatchmaker { request, .. } = packet else {
             return false;
         };
         match (self, request) {

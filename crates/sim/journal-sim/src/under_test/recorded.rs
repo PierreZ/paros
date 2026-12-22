@@ -432,7 +432,10 @@ pub struct Ordered<N> {
 impl<N: Network> Network for Ordered<N> {
     async fn send(&self, to: &Address, packet: Packet) -> io::Result<()> {
         match &packet {
-            Packet::ToMatchmaker(ToMatchmaker::Reconfigure(request)) => assert_sometimes!(
+            Packet::ToMatchmaker {
+                request: ToMatchmaker::Reconfigure(request),
+                ..
+            } => assert_sometimes!(
                 matches!(request.purpose, ReconfigurePurpose::Chosen { .. }),
                 "journal-sim: a controller tells a matchmaker the set in force"
             ),

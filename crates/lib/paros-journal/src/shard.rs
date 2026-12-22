@@ -154,7 +154,7 @@ use paros_consensus::membership::{
 };
 use paros_consensus::{Ballot, NodeId};
 
-use crate::config::{Address, JournalConfig, Replication};
+use crate::config::{Address, AddressBook, JournalConfig, Replication};
 use crate::wire::{ChangeRefusal, ClientAnswer};
 
 /// What the shards of one journal stand on in a run of a simulation: the
@@ -989,6 +989,7 @@ pub(crate) fn pass_floor(config: &JournalConfig, floor: Ballot) -> usize {
 /// address. Returns how many it ended.
 pub(crate) fn report_matchmaker(
     config: &JournalConfig,
+    book: &AddressBook,
     id: MatchmakerId,
     reported: Reported,
     host: &impl Fn(&Address) -> String,
@@ -1002,7 +1003,7 @@ pub(crate) fn report_matchmaker(
         shard!(
             registration(config.journal, *node, members),
             keep = Keep::Majority,
-            members = hosts(config, members, host)
+            members = hosts(book, members, host)
         );
     }
     for (node, members) in &released {
@@ -1466,15 +1467,15 @@ impl HandOverBookings {
     }
 }
 
-/// The hosts of `members`, in the order of the members.
+/// The hosts of `members` that `book` knows, in the order of the members.
 pub(crate) fn hosts(
-    config: &JournalConfig,
+    book: &AddressBook,
     members: &[NodeId],
     host: &impl Fn(&Address) -> String,
 ) -> Vec<String> {
     members
         .iter()
-        .filter_map(|id| config.nodes.get(id))
+        .filter_map(|id| book.get(*id))
         .map(host)
         .collect()
 }
@@ -1498,8 +1499,9 @@ pub(crate) fn matchmaker_hosts(
 /// does. A program calls it once, before it
 /// starts a task: a later call could replace the declaration of a leader.
 pub fn declare_first(config: &JournalConfig, host: impl Fn(&Address) -> String) {
-    let members = hosts(config, &config.members, &host);
-    let spares = hosts(config, &config.spares(), &host);
+    let book = AddressBook::new(config);
+    let members = hosts(&book, &config.members, &host);
+    let spares = hosts(&book, &config.spares(), &host);
     with_ledger(config.journal, |ledger| ledger.first_spares(&spares));
     declare_nodes(config, &[members], None);
     let first = MatchmakerSet::new(
@@ -2216,7 +2218,7 @@ mod tests {
             &by,
             ballot(1, 1),
             &[NodeId(1), NodeId(2)],
-            &hosts(&config, &[NodeId(1), NodeId(2)], &host),
+            &hosts(&AddressBook::new(&config), &[NodeId(1), NodeId(2)], &host),
         ));
 
         let declared = declared.borrow();

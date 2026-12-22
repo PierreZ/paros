@@ -1,8 +1,10 @@
 //! Static node configuration ([`Config`]).
 
+use std::collections::BTreeMap;
+
 use crate::journal::JournalId;
 use crate::journal::state::WriterMode;
-use crate::membership::{AcceptorConfig, MatchmakerId, QuorumSystem};
+use crate::membership::{AcceptorConfig, Endpoint, MatchmakerId, QuorumSystem};
 use crate::types::NodeId;
 
 /// Static, immutable-for-this-instance configuration: who *I* am, the
@@ -102,6 +104,12 @@ pub struct Config {
     /// decode: a store formatted before this field is not migrated.
     #[cfg_attr(feature = "serde", serde(default))]
     pub writer_mode: WriterMode,
+    /// The endpoint of each member of `peers`, or none (#1869 (pool
+    /// refills)): the bootstrap configuration carries them
+    /// ([`AcceptorConfig::endpoints`]), as each later configuration does.
+    /// Recorded in the format marker with the rest of this configuration.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub endpoints: BTreeMap<NodeId, Endpoint>,
 }
 
 impl Config {
@@ -129,6 +137,7 @@ impl Config {
             unbatcher_count: 0,
             journal,
             writer_mode: WriterMode::Single,
+            endpoints: BTreeMap::new(),
         };
         // A fresh configuration is the plain deployment: every opt-in is off.
         assert!(
@@ -174,15 +183,17 @@ impl Config {
     }
 
     /// The bootstrap acceptor configuration: `peers` under `quorum_system`,
-    /// with the role counts of this configuration.
+    /// with the role counts and the endpoints of this configuration.
     ///
     /// # Panics
     ///
-    /// As [`AcceptorConfig::new`] and [`AcceptorConfig::with_counts`].
+    /// As [`AcceptorConfig::new`], [`AcceptorConfig::with_counts`] and
+    /// [`AcceptorConfig::with_endpoints`].
     #[must_use]
     pub(crate) fn bootstrap(&self) -> AcceptorConfig {
         AcceptorConfig::new(self.peers.clone(), self.quorum_system)
             .with_counts(self.proxy_count, self.replica_count)
+            .with_endpoints(self.endpoints.clone())
     }
 
     /// This configuration as the format marker records it (#754 (counts off
@@ -313,6 +324,10 @@ impl Config {
         assert!(
             AcceptorConfig::try_new(self.peers.clone(), self.quorum_system).is_ok(),
             "Config::quorum_system does not admit Config::peers"
+        );
+        assert!(
+            self.endpoints.is_empty() || self.endpoints.keys().eq(self.peers.iter()),
+            "Config::endpoints names one endpoint for each member of Config::peers, or none"
         );
     }
 }

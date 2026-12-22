@@ -15,7 +15,7 @@
 
 use paros_consensus::WriteOp;
 use paros_consensus::collector::GcStep;
-use paros_consensus::matchmaker::FromMatchmaker;
+use paros_consensus::matchmaker::{FromMatchmaker, MatchOutcome, MatchReply};
 use paros_consensus::membership::MatchmakerSet;
 use paros_consensus::node::MatchmakerStep;
 
@@ -30,6 +30,17 @@ where
 {
     /// Steps one answer of a matchmaker into the core.
     pub(super) fn take_matchmaker_answer(&mut self, reply: FromMatchmaker) {
+        // The registrations of a match answer name the nodes of the prior
+        // configurations, which the campaign's Phase 1 addresses.
+        if let FromMatchmaker::Match(MatchReply {
+            outcome: MatchOutcome::Registered { history, .. },
+            ..
+        }) = &reply
+        {
+            for registration in history.values() {
+                self.learn_addresses(&registration.config);
+            }
+        }
         match self.core.step_matchmaker(reply) {
             // A node meets a set that a handover stopped and did not
             // finish: it finishes nothing; the controller does.

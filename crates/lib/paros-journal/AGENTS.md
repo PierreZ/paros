@@ -43,14 +43,21 @@ data; both do nothing outside a simulation. With the `assertions` feature
   The nodes are the pool; a node outside `members` is a spare. The
   matchmakers are the matchmaker pool; one outside `matchmaker_members` is a
   spare matchmaker (fresh, unformatted storage: it boots inactive).
+  `config/address_book.rs` → `AddressBook`: where each node is, the nodes of
+  the `JournalConfig` and each node learned since from the endpoints of a
+  configuration, an announcement, a hint or a call (#1869 (pool refills)).
+  Every task and the handle resolve a node through one; never read
+  `JournalConfig::nodes` to reach a node.
 - `src/ports.rs` → the four traits: `Storage` (one trait for the shapes of
   storage, `Image` + `Write`), `Network` (`receive` is cancel safe),
   `Clock`, `Random`. No `Send` bound: a future is `Send` when the program's
   types are. `Network::host` has no default, so a wrapper must forward it
   (a lost `host` makes `shard!` name addresses that a simulation does not
   know, and it protects nothing).
-- `src/wire.rs` → `Packet` (the calls between tasks, the feedback to a
-  controller, the request path: `Submit`, `Propose`, `NotLeader`,
+- `src/wire.rs` → `Packet` (the calls between tasks, a matchmaker request
+  with the address of its sender, the feedback to a controller and the
+  `Announce` of a node, the request path: `Submit`, `Propose`, `NotLeader`
+  with the address of its hint,
   `Results`, `Reply`, and the reads of a handle's reader: `Read` with a
   `PageAsk` per read, answered in `Peer` and `Answer`), `Feedback`,
   `ClientCall` (the operator calls), `ClientAnswer`,

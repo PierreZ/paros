@@ -36,6 +36,8 @@
 //! protobuf messages whose bodies are the consensus types with their
 //! `serde` derives. One journal, no tenant, no token.
 
+use std::collections::BTreeMap;
+
 use paros_consensus::contract::feedback::{MatchmakerFeedback, NodeFeedback};
 use paros_consensus::contract::reply::{Reply, ResultBatch};
 use paros_consensus::journal::{JournalView, Request, Seq};
@@ -57,9 +59,17 @@ pub enum Packet {
         /// The message of the core.
         message: Message,
     },
-    /// A request from a node to a matchmaker. The request
+    /// A request from a node or a controller to a matchmaker. The request
     /// names its sender.
-    ToMatchmaker(ToMatchmaker),
+    ToMatchmaker {
+        /// The request.
+        request: ToMatchmaker,
+        /// Where the answer goes: the sender. A node that joined the
+        /// journal later is in no `JournalConfig` of the matchmaker, and a
+        /// node that checks its retirement may be in no configuration that
+        /// the matchmaker keeps (#1869 (pool refills)).
+        reply_to: Address,
+    },
     /// The answer of a matchmaker to a node.
     FromMatchmaker(FromMatchmaker),
     /// A `PreRead` or a `Read` of the reader of a handle
@@ -136,6 +146,11 @@ pub enum Packet {
         from: NodeId,
         /// The node it believes leads.
         hint: Option<NodeId>,
+        /// The address of the node of `hint`, if the sender knows it: a
+        /// node that joined later is in no `JournalConfig` of the sender
+        /// of the batch (#1869 (pool refills)).
+        #[cfg_attr(feature = "serde", serde(default))]
+        at: Option<Address>,
         /// The requests of the batch, as they came.
         requests: Vec<Request>,
     },
@@ -167,6 +182,17 @@ pub enum Feedback {
     },
     /// The feedback of a matchmaker.
     Matchmaker(MatchmakerFeedback),
+    /// A node that no controller asked for feedback for
+    /// [`Tunables::announce_ticks`](crate::config::Tunables::announce_ticks) ticks tells each
+    /// controller where it is: a node that joined the journal after the
+    /// `JournalConfig` of a controller is not one it asks (#1869 (pool
+    /// refills)). It answers no ask.
+    Announce {
+        /// The node.
+        node: NodeId,
+        /// Its address.
+        at: Address,
+    },
     /// The answer of a node whose store is lost: it holds no identity mark
     /// (a wiped disk, or a store that refused on damage), so it never runs
     /// under its id again ([`crate::task::run_lost_node`]).
@@ -205,6 +231,12 @@ pub enum ClientCall {
         /// The nodes of the new configuration, which runs on a majority of
         /// them.
         members: Vec<NodeId>,
+        /// The address of each member that the caller knows (#1869 (pool
+        /// refills)): the node learns a member that it does not know from
+        /// it, and the new configuration carries the address of each
+        /// member as its endpoint.
+        #[cfg_attr(feature = "serde", serde(default))]
+        addresses: BTreeMap<NodeId, Address>,
     },
     /// An operator call to the node that receives it: stop for good, if no
     /// configuration in force names it and the matchmakers agree.
@@ -264,6 +296,11 @@ pub struct Members {
     pub moving: bool,
     /// The matchmaker set that the leader believes in force.
     pub matchmakers: MatchmakerSet,
+    /// The address of each node of the pool that the leader knows, so that
+    /// a caller can name a node that joined after its `JournalConfig` in a
+    /// move.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub addresses: BTreeMap<NodeId, Address>,
 }
 
 /// Why a node refused a reconfiguration, or a journal controller a handover
@@ -339,13 +376,14 @@ pub enum ClientAnswer {
     /// The read started below `first_seq`: those records are gone.
     Truncated(JournalView),
     /// This node does not lead: the call was not proposed. The hint names
-    /// the node that leads, if this node knows one.
-    NotLeader(Option<NodeId>),
+    /// the node that leads, if this node knows one, and its address, if
+    /// this node knows it (#1869 (pool refills)).
+    NotLeader(Option<NodeId>, Option<Address>),
     /// This node served the read, but its log no longer holds the records
     /// it asks for: nothing happened. Read again at another node.
     NotServed,
     /// The configuration in force.
-    Members(Members),
+    Members(Box<Members>),
     /// The reconfiguration started at this ballot. It is done when the
     /// leader reports the new configuration bound to this ballot or a later
     /// one, and no move.

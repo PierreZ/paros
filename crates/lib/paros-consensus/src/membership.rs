@@ -54,12 +54,14 @@
 //! count either.
 
 mod acceptor_config;
+mod endpoint;
 mod ids;
 mod matchmaker_set;
 mod quorum_system;
 mod shape_error;
 
 pub use acceptor_config::AcceptorConfig;
+pub use endpoint::Endpoint;
 pub use ids::{MAX_ROLE_COUNT, MatchmakerId, ProxyId, ReaderId, ReplicaId, UnbatcherId};
 pub use matchmaker_set::{MatchmakerGeneration, MatchmakerSet};
 pub use quorum_system::QuorumSystem;
