@@ -1,0 +1,340 @@
+//! The event stream of a run: what each candidate did, what it learned, and
+//! every record that a read of the journal showed.
+//!
+//! The stream lives in the state of the iteration, outside the simulated
+//! processes, so it survives every crash. `at` is the time of the world in
+//! milliseconds ([`Registry::now`]): each process has a clock of its own,
+//! which starts again at each boot and runs fast or slow, and a judge cannot
+//! compare two of them. The types are the simulation's own.
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use moonpool_sim::{SimTimeProvider, StateHandle, TimeProvider};
+
+/// The number of a process. The new candidate at the end of the run takes the
+/// next one.
+pub type MemberId = usize;
+
+/// One candidate: one `Election` of one process. A process that starts
+/// again, or that makes a new `Election`, is a new one.
+pub type Life = u64;
+
+/// Who leads: the number of the term, and the candidate.
+pub type Turn = (u64, Life);
+
+/// What one record of the journal asks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Act {
+    /// The candidate opens a session.
+    Join {
+        /// The random name of the candidate.
+        candidate: u128,
+        /// The life that it carries as its data.
+        life: Life,
+    },
+    /// The session is alive.
+    Renew {
+        /// The position of the join of the session.
+        session: u64,
+        /// The number of the renewal.
+        number: u64,
+    },
+    /// The session ends by its own candidate.
+    Resign {
+        /// The position of the join of the session.
+        session: u64,
+    },
+    /// The session ends by another candidate.
+    Expire {
+        /// The position of the join of the session.
+        session: u64,
+        /// The position of the last record of the session that the writer
+        /// saw.
+        last: u64,
+    },
+    /// A checkpoint starts. It counts only at position `covers`.
+    Begin {
+        /// The checkpoint covers every position below this one.
+        covers: u64,
+    },
+    /// The checkpoint that started at `covers` is whole.
+    End {
+        /// The position of its start.
+        covers: u64,
+    },
+    /// A piece of a checkpoint, or a foreign record.
+    Other,
+}
+
+/// One event of a run. `since` is the place in the stream where a call
+/// started ([`Registry::len`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Event {
+    /// The run has members `0..count`, and the election has these times (in
+    /// milliseconds) and this size.
+    Election {
+        /// How many members run.
+        count: usize,
+        /// How long a leader leads after its last renewal.
+        lease: u64,
+        /// How long a session is silent before it is ended.
+        timeout: u64,
+        /// The leader writes a checkpoint at this many records.
+        checkpoint_every: u64,
+    },
+    /// The candidate has the turn: `lead` ended.
+    Won {
+        /// The time.
+        at: u64,
+        /// Where the call started.
+        since: usize,
+        /// The term and the candidate.
+        turn: Turn,
+        /// The position after the last record that the candidate folded.
+        position: u64,
+    },
+    /// The lease of the candidate says that it leads.
+    Believes {
+        /// The time.
+        at: u64,
+        /// The term and the candidate.
+        turn: Turn,
+    },
+    /// A candidate gave up its session: `resign` ended.
+    Resigned {
+        /// The candidate.
+        life: Life,
+        /// The term that it gave up, or `None` when it waited.
+        turn: Option<Turn>,
+        /// The end of the journal that was known when the call started.
+        known: u64,
+        /// The position after the last record that the candidate folded.
+        position: u64,
+    },
+    /// The nemesis, and no candidate, wrote an `Expire` with these fields: its
+    /// clock runs fast.
+    Forged {
+        /// The position of the join of the session.
+        session: u64,
+        /// The position of the last record of the session.
+        last: u64,
+    },
+    /// The member asked who leads, and got an answer.
+    Leader {
+        /// The time.
+        at: u64,
+        /// The member.
+        member: MemberId,
+        /// Where the call started.
+        since: usize,
+        /// The answer.
+        turn: Option<Turn>,
+        /// The position after the last record that the member folded.
+        position: u64,
+    },
+    /// The digest of the state of a member at a position.
+    State {
+        /// The member.
+        member: MemberId,
+        /// The position after the last record that it folded.
+        position: u64,
+        /// The digest.
+        digest: u64,
+    },
+    /// The journal holds the records from `first` to below `next`.
+    Journal {
+        /// The time.
+        at: u64,
+        /// Its first position.
+        first: u64,
+        /// Its next position.
+        next: u64,
+    },
+    /// The process of the member started.
+    Boot(MemberId),
+    /// The program of the member stops, and never runs again.
+    Gone(MemberId),
+    /// The faults of the journal stopped, and the candidates do nothing now
+    /// but lead when they can.
+    Quiet,
+    /// A new candidate, member `count`, learned who leads from the journal of
+    /// the quiet tail.
+    NewCandidate {
+        /// The first position of the journal before its first read.
+        first: u64,
+    },
+    /// A call ended in a way that its contract excludes.
+    Broken(MemberId, String),
+    /// Something else happened that a campaign counts, and no judge reads.
+    Count(&'static str),
+}
+
+/// The key of the registry in the state of the iteration.
+const REGISTRY: &str = "election-sim registry";
+
+#[derive(Default)]
+struct Stream {
+    events: Vec<Event>,
+    records: BTreeMap<u64, Act>,
+    seen: BTreeMap<u64, u64>,
+    quiet: bool,
+    /// The last first and next position of the journal that a read showed.
+    journal: (u64, u64),
+    next_life: Life,
+    /// The highest term that an answer named.
+    term: u64,
+    /// The clock of a workload: it reads the time of the world.
+    world: Option<SimTimeProvider>,
+}
+
+/// The event stream of a run. A clone shares the same stream.
+#[derive(Clone, Default)]
+pub struct Registry(Arc<Mutex<Stream>>);
+
+impl Registry {
+    /// The registry of this iteration, created on the first call.
+    #[must_use]
+    pub fn of(state: &StateHandle) -> Self {
+        if let Some(registry) = state.get::<Registry>(REGISTRY) {
+            return registry;
+        }
+        let registry = Registry::default();
+        state.publish(REGISTRY, registry.clone());
+        registry
+    }
+
+    /// Takes the clock of a workload as the time of the world.
+    pub fn start(&self, world: SimTimeProvider) {
+        self.lock().world = Some(world);
+    }
+
+    /// The time of the world in milliseconds, or `None` before the workload
+    /// started.
+    #[must_use]
+    pub fn time(&self) -> Option<u64> {
+        let now = self.lock().world.as_ref()?.now();
+        Some(u64::try_from(now.as_millis()).unwrap_or(u64::MAX))
+    }
+
+    /// The time of the world in milliseconds.
+    ///
+    /// # Panics
+    ///
+    /// Before the workload started: no member runs then.
+    #[must_use]
+    pub fn now(&self) -> u64 {
+        self.time().expect("the workload started first")
+    }
+
+    /// Adds `event` to the stream.
+    pub fn record(&self, event: Event) {
+        let mut stream = self.lock();
+        stream.quiet |= event == Event::Quiet;
+        if let Event::Won { turn, .. }
+        | Event::Leader {
+            turn: Some(turn), ..
+        } = &event
+        {
+            stream.term = stream.term.max(turn.0);
+        }
+        stream.events.push(event);
+    }
+
+    /// Keeps the record at `seq` that a read showed at `at`. False when an
+    /// earlier read showed another record there.
+    #[must_use]
+    pub fn saw(&self, at: u64, seq: u64, act: Act) -> bool {
+        let mut stream = self.lock();
+        stream.seen.entry(seq).or_insert(at);
+        *stream.records.entry(seq).or_insert(act) == act
+    }
+
+    /// Adds the end and the floor of the journal, when one of them moved.
+    pub fn journal(&self, at: u64, first: u64, next: u64) {
+        let mut stream = self.lock();
+        let (known_first, known_next) = stream.journal;
+        // An answer that comes late shows an older journal.
+        let now = (known_first.max(first), known_next.max(next));
+        if now != stream.journal {
+            stream.journal = now;
+            stream.events.push(Event::Journal {
+                at,
+                first: now.0,
+                next: now.1,
+            });
+        }
+    }
+
+    /// The place of the next event.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.lock().events.len()
+    }
+
+    /// Is the stream empty?
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.lock().events.is_empty()
+    }
+
+    /// Did the faults stop?
+    #[must_use]
+    pub fn quiet(&self) -> bool {
+        self.lock().quiet
+    }
+
+    /// The next position of the journal that a read showed.
+    #[must_use]
+    pub fn end(&self) -> u64 {
+        self.lock().journal.1
+    }
+
+    /// The first position of the journal that a read showed.
+    #[must_use]
+    pub fn floor(&self) -> u64 {
+        self.lock().journal.0
+    }
+
+    /// The highest term that an answer named.
+    #[must_use]
+    pub fn term(&self) -> u64 {
+        self.lock().term
+    }
+
+    /// Did the program of `member` stop for good?
+    #[must_use]
+    pub fn gone(&self, member: MemberId) -> bool {
+        self.lock().events.contains(&Event::Gone(member))
+    }
+
+    /// A name for a candidate that no other one of the run has.
+    #[must_use]
+    pub fn new_life(&self) -> Life {
+        let mut stream = self.lock();
+        stream.next_life += 1;
+        stream.next_life
+    }
+
+    /// Every event so far.
+    #[must_use]
+    pub fn events(&self) -> Vec<Event> {
+        self.lock().events.clone()
+    }
+
+    /// Every record that a read showed, by its position.
+    #[must_use]
+    pub fn records(&self) -> BTreeMap<u64, Act> {
+        self.lock().records.clone()
+    }
+
+    /// When a read first showed the record at each position.
+    #[must_use]
+    pub fn seen(&self) -> BTreeMap<u64, u64> {
+        self.lock().seen.clone()
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Stream> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}

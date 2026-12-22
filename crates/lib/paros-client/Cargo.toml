@@ -24,13 +24,14 @@ paros-control = { path = "../paros-control" }
 paros-journal = { path = "../paros-journal" }
 paros-journal-moonpool = { path = "../paros-journal-moonpool" }
 paros-protocol = { path = "../paros-protocol" }
+paros-replicated-state-machine = { path = "../paros-replicated-state-machine" }
 moonpool-buggify = "0.9.0"
 moonpool-core = "0.9.0"
 moonpool-rpc = "0.9.0"
 
-# The example runs a client under moonpool-sim.
+# The examples and the scenarios run under moonpool-sim.
 [dev-dependencies]
-paros-replicated-state-machine = { path = "../paros-replicated-state-machine" }
+paros-journal-port = { path = "../paros-journal-port" }
 moonpool-sim = "0.9.0"
 async-trait = "0.1"
 futures = "0.3"

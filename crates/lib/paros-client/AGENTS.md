@@ -12,8 +12,16 @@ it stands on paros-journal-moonpool (layer 6).
   does nothing in production.
 - `src/calls.rs` → `Calls`, `Patience`, `CallError`. It keeps no reference
   between two calls.
+- `src/election.rs` → `Election`, `Term`, `Lease`, `Config`: the election of one
+  leader on a journal with many writers. It is the only module that does not
+  go through a cell. `election/state.rs` (the fold and its rules),
+  `election/command.rs` (the bytes) and `election/clock.rs` (who is silent, how
+  long a lease holds) are pure: the caller gives the time.
+  `crates/sim/election-sim` judges it, so a change of a rule changes
+  the second copy of the rules there too.
 - `examples/client.rs` → a program that uses a cell, with one played machine.
-  The `checks` job runs it.
+  `examples/election.rs` → three machines elect a leader. The `checks` job runs
+  both.
 - `tests/wire.rs` → the addresses, the frame size and the fixed ids agree with
   those of paros-journal-moonpool.
 

@@ -31,8 +31,24 @@ safe to repeat, so `Calls` repeats it, after a new `WhereIs`.
 `examples/client.rs` is a program that uses a cell under moonpool-sim. Run it
 with `cargo run -p paros-client --example client`.
 
+## The election
+
+`election::Election` makes one leader of the programs that share a journal
+with many writers. `lead()` waits for the turn and gives a `Term`, and
+`Term::lost()` keeps the turn and says when it is lost. `leader()` says who
+leads, and a program that is no candidate can ask it. `resign()` gives the
+turn to the next one at once. The data of a candidate, its address for
+example, is in the answer of `leader()`.
+
+The rules are in `docs/design/cell.md`, "The election".
+`examples/election.rs` elects a leader among three machines under
+moonpool-sim: `cargo run -p paros-client --example election`.
+
 ## Limits
 
+- A term is not a lock: a leader that was stopped can go on for a moment after
+  another one took over. What it changes outside of the journal of the
+  election needs a fence, such as `SetLeader` of a journal with one writer.
 - The client gives up after `Patience::rounds` rounds. A `create` may then
   have an effect: `create_as` with the same request id goes on.
 - `Client::init` needs an answer from every machine. When a majority of the

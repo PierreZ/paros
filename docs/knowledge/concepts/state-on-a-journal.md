@@ -112,6 +112,8 @@ appends and then plays the log until that entry and returns the result" ([LSP §
 - Judges: `tests/scenarios.rs` of paros-replicated-state-machine on `MemJournal`. `crates/sim/replicated-state-machine-sim` runs members
   in both writer modes on the whole journal under faults, with five judges: agreement, once, fresh,
   contract and converge.
+- A state machine on it: the election of `paros-client` (`election/state.rs`), on a journal with
+  many writers. `docs/design/cell.md` has its rules, and `crates/sim/election-sim` its judges.
 - Divergence from Delos: no LocalStore and no playback cursor on disk. A member keeps its state
   in memory and rebuilds it from the journal, as a stateless coordinator does
   ([`docs/architecture/` at 7c5f3ab](https://github.com/PierreZ/paros/tree/7c5f3ab/docs/architecture) §3.9: local copies of a fold are caches only).

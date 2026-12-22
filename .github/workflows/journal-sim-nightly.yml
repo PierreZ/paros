@@ -22,8 +22,9 @@
 # minutes of runs. The members of `replicated-state-machine-sim` take 3 to 5
 # seconds a seed: 200 seeds (100 with one writer, 100 with many) take about
 # 4 minutes more. Two journals on the same machines take 5 to 15 seconds a
-# seed: 50 seeds take about 3 minutes more. All of it fits with the build
-# inside the 30 minutes of a job.
+# seed: 50 seeds take about 3 minutes more. The candidates of `election-sim`
+# take 2 minutes for 100 seeds. With the build,
+# the slowest level takes about 40 of the 50 minutes of a job.
 name: journal-sim nightly
 
 on:
@@ -44,7 +45,7 @@ permissions:
 jobs:
   level:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 50
     strategy:
       fail-fast: false
       matrix:
@@ -59,7 +60,7 @@ jobs:
           key: journal-sim
           save-if: ${{ matrix.level == 'calm' }}
       - name: Build the nightly runs
-        run: nix develop --command cargo build --profile campaigns -p journal-sim --bin nightly -p parosd-sim --bin cell -p replicated-state-machine-sim --bin campaign
+        run: nix develop --command cargo build --profile campaigns -p journal-sim --bin nightly -p parosd-sim --bin cell -p replicated-state-machine-sim --bin campaign -p election-sim --bin election-campaign
       - name: Run the level
         env:
           LEVEL: ${{ matrix.level }}
@@ -81,6 +82,8 @@ jobs:
           done
           # Two journals on the same machines, each judged alone.
           target/campaigns/nightly two "$LEVEL" "$((SEEDS / 24 + 1))" > "target/nightly/$LEVEL-two.log" 2>&1 || status=1
+          # The election on the same journal, at the same level.
+          target/campaigns/election-campaign run "$LEVEL" "$((SEEDS / 12 + 1))" > "target/nightly/$LEVEL-election.log" 2>&1 || status=1
           cat target/nightly/*.log
           exit "$status"
       - name: Keep what the level reached
