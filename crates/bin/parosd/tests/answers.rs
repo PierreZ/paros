@@ -212,6 +212,8 @@ fn an_outcome_becomes_an_answer() {
         (Refusal::Moved, Status::Moved),
         (Refusal::Replaced, Status::Replaced),
         (Refusal::Stale, Status::NotReady),
+        (Refusal::UnknownJournal, Status::NotReady),
+        (Refusal::Seated, Status::NotReady),
     ] {
         let refused = answer::registered(Err(refusal));
         assert_eq!(refused.status(), status);

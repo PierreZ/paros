@@ -1,8 +1,11 @@
 //! The placement of a journal: which machine carries which of its tasks.
 //!
 //! A journal is born with [`MEMBERS`] nodes and up to [`SPARES`] spare
-//! nodes, on different machines, and the same for its matchmakers. Its
-//! spares are all that it has to heal with.
+//! nodes, on different machines, and the same for its matchmakers. When a
+//! machine loses its disk, the machine that replaces it at the same address
+//! takes its seats ([`Cell::missing`](super::Cell::missing)). So a booking
+//! gets more spares and more controllers during its life, always at the
+//! addresses of its birth.
 //!
 //! A journal lives on one team of machines, as a key range of
 //! `FoundationDB` lives on one server team. A team is a copyset: when enough
@@ -21,16 +24,17 @@ use paros_consensus::membership::MatchmakerId;
 use paros_journal::config::Role;
 
 use super::id::{MachineId, TaskId, TenantId};
-use super::team::{Loads, Team, choose};
+use super::team::{Loads, Now, Team, choose};
 
 /// The members of a journal at its birth, for the nodes and for the
 /// matchmakers.
 pub const MEMBERS: usize = 3;
 
-/// The most spares of a journal, for the nodes and for the matchmakers.
+/// The most spares of a journal at its birth, for the nodes and for the
+/// matchmakers.
 pub const SPARES: usize = 2;
 
-/// The controllers of a journal.
+/// The controllers of a journal at its birth.
 pub const CONTROLLERS: usize = 3;
 
 /// The machines of one kind of task of a journal.
@@ -38,7 +42,8 @@ pub const CONTROLLERS: usize = 3;
 pub struct Seats<I> {
     /// The first members.
     pub members: BTreeMap<I, MachineId>,
-    /// The tasks that wait to take the place of a lost member.
+    /// The tasks that wait to take the place of a lost member. The ones that
+    /// came after the birth have the higher ids.
     pub spares: BTreeMap<I, MachineId>,
 }
 
@@ -52,8 +57,8 @@ impl<I: Copy + Ord> Seats<I> {
 
 /// The ids of a journal, and the machine of each of its tasks.
 ///
-/// A booking is for ever: the cell never withdraws one, and never gives an
-/// id again.
+/// A booking is for ever: the cell never withdraws a task, and never gives an
+/// id again. It only grows ([`Command::Seat`](super::Command::Seat)).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Booking {
     /// The tenant of the journal. With the id of the journal, it is the key
@@ -80,8 +85,8 @@ pub enum Fault {
     /// An id is below the next free one, is there two times, or is above
     /// the last id of a cell.
     UsedId,
-    /// Not [`MEMBERS`] members, more than [`SPARES`] spares, or not
-    /// [`CONTROLLERS`] controllers.
+    /// Not [`MEMBERS`] members, or a number of spares or of controllers that
+    /// no booking has.
     WrongCount,
     /// A journal of the cell itself has the wrong writer mode.
     WrongWriters,
@@ -129,25 +134,25 @@ impl Booking {
     /// The first free id after this booking, when each of its ids is new:
     /// not below `next`, there once, and not above [`LAST_ID`].
     pub(super) fn ids_from(&self, next: u64) -> Result<u64, Fault> {
-        let mut seen = BTreeSet::new();
-        for id in self.ids() {
-            if !(next..=LAST_ID).contains(&id) || !seen.insert(id) {
-                return Err(Fault::UsedId);
-            }
-        }
-        Ok(seen.last().map_or(next, |last| last + 1))
+        free_after(self.ids(), next)
     }
 
-    /// Checks the counts, and that tasks of one kind are on different
-    /// machines that are all `usable`.
+    /// Checks a booking at its birth: [`Booking::check`], with at most
+    /// [`SPARES`] spares of each kind and [`CONTROLLERS`] controllers.
+    pub(super) fn check_birth(&self, usable: impl Fn(MachineId) -> bool) -> Result<(), Fault> {
+        let spares = self.nodes.spares.len().max(self.matchmakers.spares.len());
+        if spares > SPARES || self.controllers.len() != CONTROLLERS {
+            return Err(Fault::WrongCount);
+        }
+        self.check(usable)
+    }
+
+    /// Checks the counts that hold for the whole life of a booking, and that
+    /// tasks of one kind are on different machines that are all `usable`.
     pub(super) fn check(&self, usable: impl Fn(MachineId) -> bool) -> Result<(), Fault> {
-        let counts = |members: usize, spares: usize| members == MEMBERS && spares <= SPARES;
-        if !counts(self.nodes.members.len(), self.nodes.spares.len())
-            || !counts(
-                self.matchmakers.members.len(),
-                self.matchmakers.spares.len(),
-            )
-            || self.controllers.len() != CONTROLLERS
+        if self.nodes.members.len() != MEMBERS
+            || self.matchmakers.members.len() != MEMBERS
+            || self.controllers.len() < CONTROLLERS
         {
             return Err(Fault::WrongCount);
         }
@@ -164,6 +169,18 @@ impl Booking {
     }
 }
 
+/// The first free id after `ids`, when each of them is new: not below `next`,
+/// there once, and not above [`LAST_ID`].
+pub(super) fn free_after(ids: impl Iterator<Item = u64>, next: u64) -> Result<u64, Fault> {
+    let mut seen = BTreeSet::new();
+    for id in ids {
+        if !(next..=LAST_ID).contains(&id) || !seen.insert(id) {
+            return Err(Fault::UsedId);
+        }
+    }
+    Ok(seen.last().map_or(next, |last| last + 1))
+}
+
 /// What a new journal is, before it has a place.
 #[derive(Clone, Copy)]
 pub(super) struct Wanted {
@@ -174,7 +191,8 @@ pub(super) struct Wanted {
 
 /// Books the journal `wanted` on a team of `machines`, next to the journals
 /// of `booked`, with task ids from `next`. `None` when fewer than
-/// [`MEMBERS`] machines answer: `machines` says it for each one.
+/// [`MEMBERS`] machines answer: `machines` says it for each one. `now` names
+/// the machines in service.
 ///
 /// The nodes and the matchmakers have the same members and the same
 /// spares, so a journal has one copyset, not two. The controllers hold no
@@ -183,10 +201,11 @@ pub(super) fn place<'a>(
     wanted: Wanted,
     machines: impl Iterator<Item = (MachineId, bool)>,
     booked: impl Iterator<Item = &'a Booking> + Clone,
+    now: &Now,
     next: u64,
 ) -> Option<Booking> {
-    let loads = Loads::new(machines, booked.clone());
-    let team = choose(&loads, booked)?;
+    let loads = Loads::new(machines, booked.clone(), now);
+    let team = choose(&loads, booked, now)?;
     let mut ids = next..;
     let mut id = || ids.next().expect("a cell never uses every u64");
     let nodes = seats(&team, || NodeId(id()));
