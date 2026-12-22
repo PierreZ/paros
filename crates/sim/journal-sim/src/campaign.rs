@@ -13,11 +13,8 @@
 //! The runner draws the seeds. No campaign names a seed, and no test
 //! depends on one (Pierre, 2026-12-03: no pinned seed). A red seed is a
 //! finding: the report names it, so that a person can replay it with
-//! [`Campaign::replay`], and a campaign never runs it again. A seed that
-//! turns red only after the seeds before it in its thread is a finding too:
-//! the report names the run of each thread ([`Run`]), and
-//! [`Campaign::replay_run`] runs the same sequence again. The CI of a pull
-//! request runs the pull request merged with `main`: a red seed of it
+//! [`Campaign::replay`], and a campaign never runs it again. The CI of a
+//! pull request runs the pull request merged with `main`: a red seed of it
 //! replays on that merge.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -35,28 +32,8 @@ pub struct Campaign {
     system: Arc<dyn System>,
     level: Level,
     seeds: usize,
-    replay: Option<Replay>,
+    replay: Option<u64>,
     canary: bool,
-}
-
-/// What a campaign replays.
-#[derive(Clone, Copy)]
-enum Replay {
-    /// One seed alone.
-    Seed(u64),
-    /// The seeds of one thread of a campaign, in order.
-    Run(Run),
-}
-
-/// The run of one thread of a campaign: its base seed and how many seeds
-/// it drew from it. [`Campaign::replay_run`] runs the same seeds again, in
-/// the same order.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Run {
-    /// The base seed of the thread (moonpool's `base_seed`).
-    pub base: u64,
-    /// How many seeds the thread ran.
-    pub seeds: usize,
 }
 
 impl Campaign {
@@ -94,16 +71,7 @@ impl Campaign {
     /// Runs only `seed`, to debug a red seed that a report named.
     #[must_use]
     pub fn replay(mut self, seed: u64) -> Self {
-        self.replay = Some(Replay::Seed(seed));
-        self
-    }
-
-    /// Runs the seeds of one thread of a campaign again, in the same order
-    /// ([`Report::runs`]), to debug a red seed that its replay alone keeps
-    /// green.
-    #[must_use]
-    pub fn replay_run(mut self, run: Run) -> Self {
-        self.replay = Some(Replay::Run(run));
+        self.replay = Some(seed);
         self
     }
 
@@ -129,12 +97,9 @@ impl Campaign {
                 .map_or(1, std::num::NonZero::get)
                 .clamp(1, self.seeds.max(1)),
         };
-        let shares: Vec<usize> = match self.replay {
-            Some(Replay::Run(run)) => vec![run.seeds],
-            _ => (0..parts)
-                .map(|part| self.seeds / parts + usize::from(part < self.seeds % parts))
-                .collect(),
-        };
+        let shares: Vec<usize> = (0..parts)
+            .map(|part| self.seeds / parts + usize::from(part < self.seeds % parts))
+            .collect();
         let base = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |since| {
@@ -147,10 +112,7 @@ impl Campaign {
                 .map(|(&seeds, part)| {
                     let tally = tally.clone();
                     let campaign = &self;
-                    let base = match campaign.replay {
-                        Some(Replay::Run(run)) => run.base,
-                        _ => mix(base.wrapping_add(part)),
-                    };
+                    let base = mix(base.wrapping_add(part));
                     std::thread::Builder::new()
                         .stack_size(STACK)
                         .spawn_scoped(scope, move || campaign.run_part(seeds, base, tally))
@@ -174,10 +136,8 @@ impl Campaign {
             stalled: Vec::new(),
             answers: BTreeMap::new(),
             reached: BTreeSet::new(),
-            runs: Vec::new(),
         };
         for part in runs {
-            report.runs.push(part.run);
             report.seeds += part.seeds;
             report.red.extend(part.red);
             report.stalled.extend(part.stalled);
@@ -212,8 +172,8 @@ impl Campaign {
             builder
         };
         let builder = match self.replay {
-            Some(Replay::Seed(seed)) => builder.set_debug_seeds(vec![seed]).set_iterations(1),
-            _ => builder.base_seed(base).set_iterations(seeds),
+            Some(seed) => builder.set_debug_seeds(vec![seed]).set_iterations(1),
+            None => builder.base_seed(base).set_iterations(seeds),
         };
         let report = builder.run().expect("the simulation is configured");
         let red = report
@@ -229,7 +189,6 @@ impl Campaign {
             })
             .collect();
         Part {
-            run: Run { base, seeds },
             seeds: report.iterations,
             red,
             stalled: report.seeds_stalled.clone(),
@@ -253,7 +212,6 @@ fn mix(mut z: u64) -> u64 {
 
 /// What the seeds of one thread of a campaign found.
 struct Part {
-    run: Run,
     seeds: usize,
     red: Vec<RedSeed>,
     stalled: Vec<u64>,
@@ -302,8 +260,6 @@ pub struct Report {
     /// mark of the must-reach list is here by its whole message; another
     /// mark by the name of its slot in the table.
     pub reached: BTreeSet<String>,
-    /// The run of each thread, to replay its seeds in order.
-    pub runs: Vec<Run>,
 }
 
 /// One seed that failed.
@@ -339,18 +295,8 @@ impl Report {
             .iter()
             .map(|seed| format!("journal-sim red seed: {level} {seed}: stalled"));
         let empty = (self.seeds == 0).then(|| format!("journal-sim: no seed ran at {level}"));
-        // A seed that its replay alone keeps green replays with the seeds
-        // before it in its thread.
-        let not_green = !self.red.is_empty() || !self.stalled.is_empty();
-        let runs = self.runs.iter().filter(|_| not_green).map(|run| {
-            format!(
-                "journal-sim run: nightly replay-run {level} {} {}",
-                run.base, run.seeds
-            )
-        });
         red.chain(stalled)
             .chain(empty)
-            .chain(runs)
             .collect::<Vec<_>>()
             .join("\n")
     }

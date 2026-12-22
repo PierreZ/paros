@@ -8,9 +8,6 @@
 //!   a seed drew an input outside the contract of the journal
 //!   ([`OUTSIDE_THE_CONTRACT`]). The runner draws the seeds: each night runs
 //!   new ones.
-//! - `nightly replay-run <level> <base> <seeds>`: runs the seeds of one
-//!   thread of a campaign again, in order (the `journal-sim run:` lines of
-//!   a red report), for a red seed that its replay alone keeps green.
 //! - `nightly canary <level> <seeds>`: runs `seeds` seeds at `level`, each
 //!   twice, and fails when a seed does not replay the same draws
 //!   (moonpool's determinism canary) or is red.
@@ -24,7 +21,7 @@
 use std::collections::BTreeSet;
 use std::process::ExitCode;
 
-use journal_sim::campaign::{Campaign, Run};
+use journal_sim::campaign::Campaign;
 use journal_sim::inputs::OUTSIDE_THE_CONTRACT;
 use journal_sim::level::Level;
 use journal_sim::must_reach::{self, MUST_REACH, Seen};
@@ -38,12 +35,10 @@ fn main() -> ExitCode {
         ["canary", level, seeds] => canary(level, seeds),
         ["judge", files @ ..] if !files.is_empty() => judge(files),
         ["replay", level, seed] => replay(level, seed),
-        ["replay-run", level, base, seeds] => replay_run(level, base, seeds),
         _ => {
             eprintln!(
                 "usage: nightly run <level> <seeds> <hits> | nightly judge <hits>... \
-                 | nightly replay <level> <seed> | nightly replay-run <level> <base> <seeds> \
-                 | nightly canary <level> <seeds>"
+                 | nightly replay <level> <seed> | nightly canary <level> <seeds>"
             );
             ExitCode::FAILURE
         }
@@ -74,33 +69,6 @@ fn replay(level: &str, seed: &str) -> ExitCode {
     }
     if report.red.is_empty() {
         println!("seed {seed} is green at {level:?}");
-        ExitCode::SUCCESS
-    } else {
-        ExitCode::FAILURE
-    }
-}
-
-/// Runs the seeds of one thread of a campaign again, in order.
-fn replay_run(level: &str, base: &str, seeds: &str) -> ExitCode {
-    let Some(level) = level_named(level) else {
-        eprintln!("no level {level:?}: one of {:?}", Level::ALL);
-        return ExitCode::FAILURE;
-    };
-    let (Ok(base), Ok(seeds)) = (base.parse::<u64>(), seeds.parse::<usize>()) else {
-        eprintln!("the base {base:?} and the count {seeds:?} are numbers");
-        return ExitCode::FAILURE;
-    };
-    let report = Campaign::new(ParosJournal::default(), level)
-        .replay_run(Run { base, seeds })
-        .run();
-    for red in &report.red {
-        println!("red seed {}: {}", red.seed, red.cause);
-    }
-    for seed in &report.stalled {
-        println!("stalled seed {seed}");
-    }
-    if report.is_green() {
-        println!("the {seeds} seeds of base {base} are green at {level:?}");
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
@@ -171,15 +139,6 @@ fn run(level: &str, seeds: &str, hits: &str) -> ExitCode {
     }
     for seed in &report.stalled {
         println!("STALLED {level:?} seed {seed}");
-    }
-    if !report.is_green() {
-        let name = format!("{level:?}").to_lowercase();
-        for run in &report.runs {
-            println!(
-                "RUN {level:?}: nightly replay-run {name} {} {}",
-                run.base, run.seeds
-            );
-        }
     }
     // The inputs outside the contract are never sent: the list names
     // them, it never excuses them.

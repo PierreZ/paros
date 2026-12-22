@@ -277,9 +277,10 @@ fn rule_2_keeps_the_leader_while_a_campaign_above_a_registration_cannot_win() {
         reconfigured: Some((ballot(7, 3), target.clone())),
         ..registers(2, &config, ballot(7, 3))
     });
-    assert!(
-        !matches!(decide(&view), Decision::Order(Order::StepDown { .. })),
-        "the leader that works stays"
+    assert_eq!(
+        decide(&view),
+        Decision::Hold(HoldReason::Matchmakers),
+        "the leader that works stays: rule 3 holds for the registration"
     );
     // Node 4 reports again: {2, 4} is a quorum of the target, and the
     // leader's {1, 2} a quorum of its own configuration.
@@ -292,6 +293,31 @@ fn rule_2_keeps_the_leader_while_a_campaign_above_a_registration_cannot_win() {
             above: Some(ballot(7, 3)),
         }),
         "the campaign above the registration can win"
+    );
+}
+
+#[test]
+fn rule_2_keeps_the_leader_while_its_own_configuration_has_no_phase1_quorum() {
+    let config = majority(&[1, 2, 3]);
+    // A campaign above the registration must cover {1, 2, 3}, and only the
+    // leader reports: no Phase 1 quorum of it.
+    let mut view = view_of(&config, &[], &[1]);
+    view.observe_matchmaker(registers(2, &config, ballot(7, 5)));
+    assert!(
+        !matches!(decide(&view), Decision::Order(Order::StepDown { .. })),
+        "the campaign cannot win, so the leader stays"
+    );
+    // A stranded node above the leader still gives the order, with the
+    // registration as its hint.
+    view.observe_node(stranded(4, &config, ballot(6, 4)));
+    assert_eq!(
+        decide(&view),
+        Decision::Order(Order::StepDown {
+            leader: NodeId(1),
+            ballot: LEADS,
+            above: Some(ballot(7, 5)),
+        }),
+        "the stranded node gives the order, and the hint stays"
     );
 }
 

@@ -84,7 +84,8 @@ campaigns again, and only a later round can make a GC floor above its ballot eff
 orders the same when a member of the matchmaker set in force keeps a registration above the
 leader and no node above the leader reports (#1880 (registration above the leader)): the order
 names the registration, and the node campaigns above it at once, as a frankenpaxos leader
-campaigns above the round of a `MatchmakerNack`. A
+campaigns above the round of a `MatchmakerNack`. A registration alone gives the order only while
+the fresh nodes hold a Phase 1 quorum of the configurations that such a campaign must cover. A
 step-down changes no promise and no record. The controller is also the one owner of the
 matchmaker set, as the `Reconfigurer` role of frankenpaxos (#1766 (matchmaker failure: one
 owner)): it runs each handover itself (`RunHandover`) and tells the set in force to a party

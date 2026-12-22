@@ -10,7 +10,7 @@
 //! | M1 | A fresh matchmaker of the latest generation that the fresh matchmakers report, a member of its set, reports its set stopped with no successor; read first | Order: [`Order::RunHandover`] of that set toward the controller's own target (below) |
 //! | M1b | `S` is the chosen set of item M3 (below), no majority of its members sends a fresh feedback that it serves `S`, `S` was first reported at least [`Policy::install_ticks`] ticks ago ([`View::known_for`]), and a fresh member of the set before `S` reports that set stopped; read after item M1 | Order: [`Order::RunHandover`] of the set before `S` toward `S` |
 //! | 1 | No fresh feedback of a leader | Hold: [`HoldReason::NoLeader`] |
-//! | 2 | A fresh node or proxy reports a ballot above the ballot of `L`, or a fresh, active member of the matchmaker set in force keeps a registration above it ([`MatchmakerFeedback::registered`]; a later step of the round of `L` is its own move and does not count) | Order: [`Order::StepDown`] of `L` when each such node is **stranded** above `L` and no such proxy reports (the controller takes a registration with no node above `L` as stranded), with the highest such registration as `above`; else hold: [`HoldReason::LeadershipMoves`] |
+//! | 2 | A fresh node or proxy reports a ballot above the ballot of `L`, or a fresh, active member of the matchmaker set in force keeps a registration above it ([`MatchmakerFeedback::registered`]; a later step of the round of `L` is its own move and does not count) while a campaign above it can win: the fresh nodes hold a Phase 1 quorum of the configuration of `L` and of the newest reconfiguration above `L` that each such member reports ([`MatchmakerFeedback::reconfigured`]) | Order: [`Order::StepDown`] of `L` when each such node is **stranded** above `L` and no such proxy reports (the controller takes a registration with no node above `L` as stranded), with the highest such registration as `above`; else hold: [`HoldReason::LeadershipMoves`] |
 //! | 3 | No set of the latest generation that the fresh, active matchmakers report has a majority of its own members that report it, or one of them reports a configuration in force above the one `L` believes | Hold: [`HoldReason::Matchmakers`] |
 //! | M2 | A member of the set in force `S` of rule 3 sends a fresh feedback that it does not serve `S`, or sent no feedback for more than [`Policy::install_ticks`] ticks (silent), and `S` served for at least [`Policy::install_ticks`] ticks ([`View::serving_for`]); read after rules 7 to 14, before rule 6 | Order: [`Order::RunHandover`] of `S` to `S` with the first spare matchmaker outside `S` that answers in place of the lowest such member; else, when a member that does not serve `S` sends a fresh feedback and its store is not lost ([`MatchmakerFeedback::lost`]), [`Order::RunHandover`] of `S` to `S` itself; else the order of rule 6, if any; else the hold of rules 7 to 13, if any; else hold: [`HoldReason::NoSpareMatchmaker`] |
 //! | 4 | The fresh members of `C` are not a Phase-1 quorum of `C` | Hold: [`HoldReason::Phase1Lost`] |
@@ -55,11 +55,15 @@
 //! and names the registration (`above`): the node campaigns at once above
 //! it ([`Order::StepDown`]), as a frankenpaxos leader campaigns above the
 //! round of a `MatchmakerNack`. A campaign whose node feedback is late is
-//! taken as stopped too; that costs at most the one election. The order
-//! waits for a fresh Phase 1 quorum of the leader's configuration and of
-//! each reconfiguration registered above the leader, which the campaign
-//! must cover: while one has none, the campaign cannot win, so the leader
-//! stays and the journal goes on writing.
+//! taken as stopped too; that costs at most the one election. A
+//! registration alone gives the order only when the fresh nodes hold a
+//! Phase 1 quorum of the leader's configuration and of the newest
+//! reconfiguration above the leader that each fresh member of the set in
+//! force reports, which the campaign must cover: else the campaign cannot
+//! win, so the leader stays and the journal goes on writing. The
+//! controller sees no other configuration of the registry (an older
+//! reconfiguration, or the configuration of a campaign's registration);
+//! for those the order still comes, as before the check.
 //!
 //! **The matchmaker rule** (items M1, M1b, M2 and M3) makes the controller the one
 //! owner of the matchmaker set (#1766 (matchmaker failure: one owner), rule
@@ -274,28 +278,32 @@ fn leadership_moves(view: &View, policy: &Policy, leader: &NodeFeedback) -> Opti
     let own_move =
         |ballot: Ballot| ballot.round == leader.ballot.round && ballot.node == leader.ballot.node;
     // Only the set in force collects a registration with a GC floor, and
-    // only its members refuse a campaign below one. A campaign above the
-    // registration covers the configuration of the leader and each
-    // reconfiguration registered above the leader, so the registration
-    // counts only while the fresh nodes hold a Phase 1 quorum of each:
-    // else the order would end a leadership that works for a campaign that
-    // cannot win, and the leader stays (rules 3 to 14).
-    let registered_above = set_in_force(view, policy).and_then(|(_, voters)| {
-        let above = voters
+    // only its members refuse a campaign below one.
+    let in_force = set_in_force(view, policy);
+    let registered_above = in_force.as_ref().and_then(|(_, voters)| {
+        voters
             .iter()
             .filter_map(|feedback| feedback.registered)
             .filter(|ballot| *ballot > leader.ballot && !own_move(*ballot))
-            .max()?;
-        let fresh = fresh_nodes(view, policy);
-        let can_win = leader.acceptors.has_phase1_quorum(&fresh)
-            && voters
-                .iter()
-                .filter_map(|feedback| feedback.reconfigured.as_ref())
-                .filter(|(ballot, _)| *ballot > leader.ballot)
-                .all(|(_, config)| config.has_phase1_quorum(&fresh));
-        can_win.then_some(above)
+            .max()
     });
-    if nodes_above.is_empty() && !proxy_above && registered_above.is_none() {
+    // A registration alone moves the leader only when a campaign above it
+    // can win: the fresh nodes hold a Phase 1 quorum of the leader's
+    // configuration and of the newest reconfiguration above the leader that
+    // each fresh member of the set in force reports. Else the leader stays
+    // (rules 3 to 14), and the journal goes on writing.
+    let can_win = || {
+        let fresh = fresh_nodes(view, policy);
+        leader.acceptors.has_phase1_quorum(&fresh)
+            && in_force.as_ref().is_some_and(|(_, voters)| {
+                voters
+                    .iter()
+                    .filter_map(|feedback| feedback.reconfigured.as_ref())
+                    .filter(|(ballot, _)| *ballot > leader.ballot)
+                    .all(|(_, config)| config.has_phase1_quorum(&fresh))
+            })
+    };
+    if nodes_above.is_empty() && !proxy_above && !(registered_above.is_some() && can_win()) {
         return None;
     }
     let stranded =

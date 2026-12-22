@@ -216,7 +216,10 @@ Steps 1 to 6 of #1564 (journal controller, version 1) built version 1. Each item
   ballot it keeps a registration of (`MatchmakerFeedback::registered`). When a fresh, active
   member of the matchmaker set in force keeps one above the leader and no fresh node or proxy
   above the leader may still campaign, rule 2 orders `StepDown` too, and names the registration
-  (`above`). The node campaigns above it at once (`ColocatedNode::campaign_above`), as a
+  (`above`), but only while a campaign above it can win: the fresh nodes hold a Phase 1 quorum
+  of the leader's configuration and of the newest reconfiguration above the leader that each
+  fresh member of the set reports (`MatchmakerFeedback::reconfigured`). Else the leader stays,
+  and the journal goes on writing. The node campaigns above it at once (`ColocatedNode::campaign_above`), as a
   frankenpaxos leader campaigns above the round of a `MatchmakerNack`. A later step of the
   leader's own round is its own move and does not count. A campaign whose node feedback is late
   is taken as stopped too, which costs at most one election. No Specular verdict yet (Pierre,

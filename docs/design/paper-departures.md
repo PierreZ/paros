@@ -294,7 +294,9 @@ configuration"). A node also takes a configuration from a matchmaker's refusal: 
     `outside` fails).
   - The controller orders a leader to step down past a registration above it that no node above
     the leader campaigns for, and the node campaigns above it (`MatchmakerFeedback::registered`,
-    rule 2 of `paros-controller`; #1880 (registration above the leader)). frankenpaxos leaves
+    rule 2 of `paros-controller`; #1880 (registration above the leader)), while the fresh nodes
+    hold a Phase 1 quorum of the configurations that the campaign must cover and that the
+    controller sees. frankenpaxos leaves
     such a registration until the next round change, where a `MatchmakerNack` makes the leader
     campaign above it. Check: no model yet (Pierre, 2026-12-21); journal-sim judges that every
     registration ends after the faults stop.
