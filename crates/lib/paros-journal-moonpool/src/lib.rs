@@ -6,7 +6,7 @@
 //! - [`network`]: the network on moonpool-rpc. The program owns its
 //!   runtime and gives its handle to [`JournalRpc::register`]; each task
 //!   gets an [`RpcNetwork`]. Each kind of packet of the journal has its
-//!   one-way method ([`methods`], thirteen of them) on a well-known endpoint, so
+//!   one-way method ([`methods`], fifteen of them) on a well-known endpoint, so
 //!   a task keeps its address across a restart. A request is one protobuf
 //!   `Envelope` (journal, task, body); the body is the packet in postcard.
 //! - [`storage`]: the storage on moonpool-journal, one moonpool journal for
@@ -16,7 +16,7 @@
 //! - [`frame`]: the largest frame of a packet of a journal
 //!   ([`frame_bytes`]). Every runtime that carries the journal runs with a
 //!   `max_frame_bytes` at or above it ([`rpc_config`]), and every packet
-//!   fits it.
+//!   fits it. A cell fixes the write limits once, for all its journals.
 //!
 //! journal-sim judges this version under moonpool-sim only; the example
 //! `journal_tokio` runs it once on the tokio providers, with no fault.

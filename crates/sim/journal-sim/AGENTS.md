@@ -110,9 +110,10 @@ journal plan: <https://claude.ai/artifact/MwHhXTvf22h5sRTFfnHhZS>, tab
   crash or a wipe of their process restarts them too. A
   handover is a compare-and-set on the generation that it read. The quiet
   tail waits until the judge of the quiet tail says the journal settled,
-  writes one more block, reads the whole journal, and waits until the
-  journal settled again (the last reports are the ones the judge reads);
-  each wait ends only once the journal stayed settled in one leadership for
+  writes one more block, waits until the journal settled again, reads the
+  whole journal, and settles and reads again while a report that came
+  during the reads leaves the journal unsettled or not steady (the last
+  reports are the ones the judge reads); each wait ends only once the journal stayed settled in one leadership for
   `STEADY_WINDOWS` windows of beats, and the leader's view names no next or
   older configuration (`System::stale_shards`).
   A member is silent at two windows of beats in a row, as the journal
