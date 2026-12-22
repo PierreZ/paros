@@ -83,6 +83,9 @@
             wasm-bindgen-cli
             binaryen
             nodejs_22
+
+            # The scripts of `scripts/`.
+            python3
           ];
 
           shellHook = ''

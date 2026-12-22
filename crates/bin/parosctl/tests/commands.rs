@@ -59,7 +59,8 @@ fn a_person_types_a_command() {
     ] {
         let line = format!("parosctl --cell 10.0.1.1:4500,10.0.1.2:4500 {line}");
         let machines = vec![socket(1), socket(2)];
-        let reach = Reach { machines };
+        let listen = "127.0.0.1:0".parse().expect("an address");
+        let reach = Reach { machines, listen };
         assert_eq!(parse(&line), Ok(Cli { reach, command }), "{line}");
     }
 }

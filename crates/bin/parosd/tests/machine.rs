@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
+use clap::Parser;
 use futures::future::{Either, select};
 use moonpool_rpc::{RpcConfig, RpcDriver};
 use moonpool_sim::{
@@ -19,6 +20,7 @@ use moonpool_sim::{
 use paros_client::{Calls, Client, Formed, InitError, Patience, rpc_config};
 use paros_control::cell::{Plan, WriteLimits};
 use paros_journal_moonpool::JournalRpc;
+use parosctl::Cli;
 use parosd::{MachineError, Settings, Unwatched, join};
 
 /// The machines of the cell: the processes `10.0.1.1` to `10.0.1.5`.
@@ -211,8 +213,7 @@ impl Workload for Operator {
         );
         let calls = Calls::new(providers, rpc, machines, patience);
         let case = async {
-            let formed = client.init(WriteLimits::DEFAULT).await.map_err(failed)?;
-            assert!(formed.iter().all(|(_, state)| *state == Formed::Ready));
+            self.init(ctx).await?;
             let plan = join::plan(&calls).await.map_err(failed)?;
             match self.1 {
                 Case::LostDisks => lost_disks(ctx, &self.0, &client, &plan).await,
@@ -223,6 +224,21 @@ impl Workload for Operator {
             Either::Left((done, _)) => done,
             Either::Right((error, _)) => Err(failed(error)),
         }
+    }
+}
+
+impl Operator {
+    /// Forms the cell with the program `parosctl`, as a person does.
+    async fn init(&self, ctx: &SimContext) -> SimulationResult<()> {
+        let cell: Vec<String> = (1..=MACHINES).map(|n| socket(n).to_string()).collect();
+        let (cell, listen) = (cell.join(","), format!("{}:6001", ctx.my_ip()));
+        let line = ["parosctl", "--cell", &cell, "--listen", &listen, "init"];
+        let cli = Cli::try_parse_from(line).map_err(failed)?;
+        let printed = parosctl::program::run(ctx.providers().clone(), &cli);
+        let printed = printed.await.map_err(failed)?;
+        let ready = (1..=MACHINES).map(|n| (socket(n), Formed::Ready));
+        assert_eq!(printed, parosctl::formed(&ready.collect::<Vec<_>>()));
+        Ok(())
     }
 }
 
