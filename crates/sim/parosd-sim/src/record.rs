@@ -65,14 +65,28 @@ struct Inner {
     asks: Asks,
     pace: Option<Pace>,
     quiet: bool,
+    /// The machine that the quiet tail holds down.
+    held: Option<String>,
     counts: BTreeMap<&'static str, u64>,
     reds: Vec<String>,
     story: Vec<String>,
 }
 
+/// Whether a machine runs, and as whom ([`Record::presence`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Presence {
+    pub(crate) up: bool,
+    /// How many times it started. With the same number at two moments, it had
+    /// one life, or was down, all the time between.
+    pub(crate) starts: usize,
+    pub(crate) id: Option<MachineId>,
+}
+
 /// What a machine did, over all its starts.
 #[derive(Default)]
 struct Machine {
+    /// How many times it started.
+    starts: usize,
     /// How many times its disk was wiped, at its last start.
     wipes: usize,
     /// The id that it had at its last start on this disk.
@@ -245,6 +259,31 @@ impl Record {
         known.unwrap_or_else(|| *self.lock().pace.insert(Pace::draw(ctx)))
     }
 
+    /// Each machine that ever started, by its ip.
+    pub(crate) fn presence(&self) -> BTreeMap<String, Presence> {
+        let inner = self.lock();
+        let machines = inner.machines.iter().map(|(ip, machine)| {
+            let presence = Presence {
+                up: inner.up.contains(ip),
+                starts: machine.starts,
+                id: machine.id,
+            };
+            (ip.clone(), presence)
+        });
+        machines.collect()
+    }
+
+    /// Must the machine at `ip` stay down?
+    #[must_use]
+    pub fn is_held(&self, ip: &str) -> bool {
+        self.lock().held.as_deref() == Some(ip)
+    }
+
+    /// Stops the machine at `ip` for the rest of the run.
+    pub fn hold(&self, ip: &str) {
+        self.lock().held = Some(ip.to_owned());
+    }
+
     /// Did the faults stop?
     #[must_use]
     pub fn is_quiet(&self) -> bool {
@@ -284,6 +323,7 @@ impl Record {
         }
         inner.up.insert(ip.to_owned());
         let machine = inner.machines.entry(ip.to_owned()).or_default();
+        machine.starts += 1;
         machine.cell = None;
         let disk_gone = wipes > machine.wipes;
         machine.wipes = wipes;

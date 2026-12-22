@@ -16,9 +16,11 @@
 //! journal-sim), writes to each journal and reads it whole. It creates
 //! journals until there are one or two, as the seed draws. One controller must
 //! then stay. Each machine must then give the same plan and the same
-//! journals. A plan that the quiet tail itself forms gets
+//! journals. The health check of the controller must then say which machines
+//! answer, with one machine down on some seeds. A plan that the quiet tail itself forms gets
 //! no write before the tail, and the same checks.
 
+use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::pin::pin;
 use std::time::Duration;
@@ -48,14 +50,16 @@ use paros_journal::config::{JournalConfig, Role};
 use paros_journal::handle::{CallError, Handle};
 use paros_journal_moonpool::address::host;
 use paros_journal_moonpool::{JournalRpc, MoonpoolClock, MoonpoolRandom, address};
-use paros_protocol::OpenRequest;
+use paros_protocol::{Health, HealthRequest, OpenRequest};
 use paros_replicated_state_machine::journal::Page;
 use parosd::join;
 
 use crate::campaign::Tally;
 use crate::creator::{Created, Creator, JOURNALS, journal_name, journals};
 use crate::ledger::Ledger;
+use crate::planted::Break;
 use crate::record::Record;
+use crate::status::{self, Looker};
 use crate::{GROUP, LIMITS, failed, socket};
 
 /// How long the program tries to form the cell while the faults run, and
@@ -72,12 +76,17 @@ const DIES_BEFORE_ITS_ANSWER: &str =
 /// The point of parosd where the answer of a creation is lost.
 const LOSES_ITS_ANSWER: &str = "parosd: the answer of the cell controller is lost";
 
+/// How long the controller has to see which machines answer. A new controller
+/// can come first.
+const HEALTH_FOR: Duration = Duration::from_secs(60);
+
 /// The time between two looks of the quiet tail.
 const POLL: Duration = Duration::from_millis(500);
 
 /// The program.
 pub struct Program {
     pub(crate) tally: Tally,
+    pub(crate) planted: Option<Break>,
 }
 
 /// One runtime of the program, with what it calls the cell through.
@@ -88,6 +97,7 @@ struct Runtime {
     rpc: RpcHandle<SimProviders>,
     journals: JournalRpc<SimProviders>,
     client: Client<SimProviders>,
+    looker: Looker,
 }
 
 pub(crate) type SimHandle = JournalHandle<SimProviders>;
@@ -118,7 +128,7 @@ impl Workload for Program {
         if ctx.random().random_bool(0.5) {
             return Ok(());
         }
-        let (driver, runtime) = Runtime::listen(ctx, 6000).await?;
+        let (driver, runtime) = Runtime::listen(ctx, 6000, self.planted).await?;
         let end = ctx.time().now() + RUN_FOR;
         beside(runtime.form(Some(end)), driver).await?;
         if Record::of(ctx).plan().is_some() {
@@ -128,7 +138,7 @@ impl Workload for Program {
     }
 
     async fn run(&mut self, ctx: &SimContext) -> SimulationResult<()> {
-        let (driver, runtime) = Runtime::listen(ctx, 6001).await?;
+        let (driver, runtime) = Runtime::listen(ctx, 6001, self.planted).await?;
         let work = async {
             let end = ctx.time().now() + RUN_FOR;
             runtime.form(Some(end)).await?;
@@ -144,7 +154,7 @@ impl Workload for Program {
         let record = Record::of(ctx);
         record.quiet(ctx);
         record.note(ctx, "the faults stopped");
-        let (driver, runtime) = Runtime::listen(ctx, 6002).await?;
+        let (driver, runtime) = Runtime::listen(ctx, 6002, self.planted).await?;
         // A cell that broke a rule is red already: it does not have to settle.
         let tail = Box::pin(beside(runtime.quiet_tail(), driver));
         let ended = match future::select(tail, pin!(runtime.broke_a_rule())).await {
@@ -219,6 +229,7 @@ impl Runtime {
     async fn listen(
         ctx: &SimContext,
         port: u16,
+        planted: Option<Break>,
     ) -> SimulationResult<(RpcDriver<SimProviders>, Self)> {
         let me = SocketAddr::new(ctx.my_ip().parse().map_err(failed)?, port);
         let config = rpc_config(LIMITS, RpcConfig::default());
@@ -244,6 +255,7 @@ impl Runtime {
             rpc,
             journals,
             client,
+            looker: Looker::new(ctx, planted),
         };
         Ok((driver, runtime))
     }
@@ -397,9 +409,35 @@ impl Runtime {
         });
         let read = future::try_join_all(read);
         let users = self.use_all(tenants, end);
-        future::try_join3(Box::pin(create), read, users)
+        let look = self.look_often(end);
+        future::try_join4(Box::pin(create), read, users, Box::pin(look))
             .await
             .map(|_| ())
+    }
+
+    /// Runs `parosctl status` at random moments until `end`.
+    async fn look_often(&self, end: Duration) -> SimulationResult<()> {
+        while !self.over(end) {
+            self.sleep_up_to(Duration::from_secs(6)).await?;
+            self.looker.look(&self.client).await;
+        }
+        Ok(())
+    }
+
+    /// `status` comes to the truth: `run` says which machines run.
+    async fn true_status(&self, run: &BTreeMap<SocketAddr, bool>) -> SimulationResult<()> {
+        let end = self.ctx.time().now() + HEALTH_FOR;
+        loop {
+            let said = self.looker.look(&self.client).await;
+            let Some(why) = status::untrue(&said, run) else {
+                self.record.count("status of a whole cell");
+                return Ok(());
+            };
+            if self.over(end) {
+                return Err(failed(format!("status: {why}")));
+            }
+            self.sleep_up_to(POLL).await?;
+        }
     }
 
     /// Uses each journal of `created`, until `end`.
@@ -659,7 +697,8 @@ impl Runtime {
         });
         future::try_join_all(created).await?;
         self.one_state(&cell, end).await?;
-        self.one_plan(&plan, end).await
+        self.one_plan(&plan, end).await?;
+        self.true_health(&cell).await
     }
 
     /// The state of the cell that is formed.
@@ -836,6 +875,62 @@ impl Runtime {
             return Err(failed(format!("cell init answers for {sockets:?}")));
         }
         Ok(())
+    }
+
+    /// The controller says of each machine in service whether it answers. On
+    /// half of the seeds one machine stops first, if no other one is lost.
+    async fn true_health(&self, cell: &Cell) -> SimulationResult<()> {
+        let mut truth = BTreeMap::new();
+        let end = self.ctx.time().now() + HEALTH_FOR;
+        for (id, machine) in cell.machines().iter().filter(|(_, one)| one.in_service) {
+            let runs = self.id_at(machine.socket, end).await? == *id;
+            truth.insert(
+                id.0,
+                if runs {
+                    Health::Answers
+                } else {
+                    Health::Silent
+                },
+            );
+        }
+        let whole = truth.values().all(|health| *health == Health::Answers);
+        if whole && self.ctx.random().random_bool(0.5) {
+            let pick = self.ctx.random().random_range(0..truth.len());
+            let id = *truth.keys().nth(pick).expect("a machine");
+            truth.insert(id, Health::Silent);
+            let at = cell.machines()[&MachineId(id)].socket;
+            self.record.hold(&at.ip().to_string());
+        }
+        let calls = self.calls(self.machines());
+        loop {
+            let asked = calls.controller(|at| at.health(), &HealthRequest {});
+            let said = match asked.await {
+                Ok(reply) => reply.machines,
+                Err(CallsError::NoController) => Vec::new(),
+                Err(error) => return Err(failed(format!("health: {error}"))),
+            };
+            let seen: BTreeMap<u64, Health> =
+                said.iter().map(|one| (one.machine, one.health())).collect();
+            if seen == truth {
+                let silent = truth.values().any(|health| *health == Health::Silent);
+                self.record.count(if silent {
+                    "health showed a silent machine"
+                } else {
+                    "health showed a whole cell"
+                });
+                break;
+            }
+            if self.over(end) {
+                let why = format!("health: the controller says {seen:?}, the truth is {truth:?}");
+                return Err(failed(why));
+            }
+            self.sleep_up_to(POLL).await?;
+        }
+        let run = truth.iter().map(|(id, health)| {
+            let machine = cell.machines()[&MachineId(*id)];
+            (machine.socket, *health == Health::Answers)
+        });
+        self.true_status(&run.collect()).await
     }
 
     /// [`Runtime::settles`], through a handle of its own.

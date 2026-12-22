@@ -98,8 +98,12 @@ test them.
    read of the control journal that began after the call. When that journal does
    not answer, it says "not ready" soon enough for the client to ask another
    machine.
-9. **A new journal goes to machines that answer.** The controller says which
-   ones do, and only they are members. A machine that does not answer is a
+9. **A new journal goes to machines that answer.** The controller asks every
+   machine in service for its id, once a second. A machine that misses two
+   rounds, one after the other, is silent, and so is an address that gives
+   another id. A new controller knows nothing: it creates no journal before one
+   whole round. `health` gives what it knows, for a person to see. Nothing
+   heals because of it. Only machines that answer are members. A machine that does not answer is a
    spare when no other one is left. With fewer than three that answer, `create`
    says "not ready".
 
@@ -209,9 +213,8 @@ library in its own machine, and the journal of the election is the only server.
 
 ## Limits
 
-- The controller asks the machines for their health only when it creates a
-  journal, and it does not answer `health` or `register` yet. The next parts of
-  #1898 (the cell controller) do that. It also writes no checkpoint of the
+- The controller does not answer `register` yet. The next parts of #1898 (the
+  cell controller) do that. It also writes no checkpoint of the
   control journal yet.
 - After the controller dies, `create` says "not ready" until the election ends
   the silent session and the next controller read the control journal: about 12

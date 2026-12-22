@@ -1,8 +1,9 @@
 //! The breaks that a judge must turn red. A break of the format rule changes
 //! the manifest of a machine before it starts, as a wrong machine would leave
-//! it. [`Break::StopsReading`] and [`Break::StopsOnRefusal`] change the
-//! settings of the machine. The other ones change its calls of the control
-//! journal ([`crate::line`]). The machine itself runs unchanged.
+//! it. [`Break::StopsReading`], [`Break::StopsOnRefusal`] and
+//! [`Break::NeverSilent`] change the settings of the machine. The breaks
+//! of `status` change what `parosctl` read (`status.rs`). The other ones change
+//! the calls of the control journal ([`crate::line`]). The machine itself runs unchanged.
 
 use std::io;
 
@@ -38,6 +39,15 @@ pub enum Break {
     /// The record of a creation holds another request id than the one of the
     /// client.
     NewIdOnRepeat,
+    /// A controller never says that a machine is silent.
+    NeverSilent,
+    /// `parosctl status` takes a machine that does not answer for one that
+    /// does.
+    StatusTrustsSilence,
+    /// `parosctl status` does not look which machine answers at an address.
+    StatusTrustsAddress,
+    /// `parosctl status` believes the first controller for ever.
+    StatusKeepsController,
 }
 
 impl Break {

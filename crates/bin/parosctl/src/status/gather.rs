@@ -72,8 +72,11 @@ pub async fn gather<P: RpcProviders>(client: &Client<P>) -> Facts {
 }
 
 /// Runs `each`, [`AT_ONCE`] at a time.
-async fn every<T>(each: impl Iterator<Item = impl Future<Output = T>>) -> Vec<T> {
-    stream::iter(each).buffered(AT_ONCE).collect().await
+fn every<F: Future>(each: impl Iterator<Item = F>) -> impl Future<Output = Vec<F::Output>> {
+    // A list holds no closure of the caller, so the future is `Send` when
+    // each one of `each` is.
+    let each: Vec<F> = each.collect();
+    stream::iter(each).buffered(AT_ONCE).collect()
 }
 
 /// What answers at each address of `sockets`.
@@ -81,7 +84,7 @@ async fn who<P: RpcProviders>(
     client: &Client<P>,
     sockets: impl Iterator<Item = SocketAddr>,
 ) -> BTreeMap<SocketAddr, Asked> {
-    let one = async |socket| {
+    let one = |socket| async move {
         let asked = match client.calls().who(socket, TRY.call).await {
             Who::Silent => Asked::Silent,
             Who::Answers => Asked::Answers,
@@ -144,7 +147,7 @@ async fn tenants<P: RpcProviders>(client: &Client<P>) -> Option<Tenants> {
         .ok()?
         .into_iter()
         .map(|(name, _)| name);
-    let lists = every(tenants.map(async |name| {
+    let lists = every(tenants.map(|name| async move {
         let journals = client.tenant(name.clone()).list().await;
         (name, journals.ok())
     }));
@@ -154,7 +157,7 @@ async fn tenants<P: RpcProviders>(client: &Client<P>) -> Option<Tenants> {
         let journals = journals.iter().flatten();
         journals.map(move |(name, _)| (tenant.clone(), name.clone()))
     });
-    let facts = every(named.map(async |(tenant, name)| {
+    let facts = every(named.map(|(tenant, name)| async move {
         let description = client.tenant(tenant.clone()).describe(&name).await;
         (tenant, name, journal(client, description.ok()).await)
     }));
