@@ -3,15 +3,20 @@
 //! `cell` is `None` while the machine did not read the control journal: it
 //! then answers [`Status::NotReady`], never "no such journal". A copy of the
 //! cell below the position of the request answers the same.
+//!
+//! An answer that says what the cell does not hold (no such journal, no such
+//! tenant, a list) comes from a read that began after the request: any client
+//! may have created the journal since the last read.
 
+use moonpool_rpc::IncomingRequest;
 use paros_consensus::journal::Seq;
 use paros_control::cell::{
     Cell, Done, JournalName, MachineId, Plan, Refusal, RequestId, TenantName,
 };
 use paros_protocol::{
-    CatalogRef, CellControllerRef, CreateReply, CreateRequest, CreateTenantRequest, FormationRef,
-    ListReply, ListRequest, ListTenantsRequest, Listed, OpenReply, OpenRequest, PlanReply,
-    RegisterReply, RegisterRequest, Status, WhereReply,
+    CatalogRef, CatalogRequest, CellControllerRef, CreateReply, CreateRequest, CreateTenantRequest,
+    FormationRef, ListReply, ListRequest, ListTenantsRequest, Listed, OpenReply, OpenRequest,
+    PlanReply, RegisterReply, RegisterRequest, Status, WhereReply,
 };
 
 /// The most names of one page of [`list`] and [`list_tenants`].
@@ -108,6 +113,41 @@ pub fn list_tenants(cell: Option<&Cell>, request: &ListTenantsRequest) -> ListRe
         tenants.map(|(name, tenant)| (name.as_str(), tenant.id.0)),
         &request.after,
     )
+}
+
+/// The answer to `request` from `cell`.
+pub(crate) fn catalog(cell: Option<&Cell>, held: Option<&Plan>, request: CatalogRequest) {
+    // A caller that left does not read its answer.
+    let _ = match request {
+        CatalogRequest::Plan(IncomingRequest { reply, .. }) => reply.send(&plan(held)),
+        CatalogRequest::Open(IncomingRequest { request, reply }) => {
+            reply.send(&open(cell, &request))
+        }
+        CatalogRequest::List(IncomingRequest { request, reply }) => {
+            reply.send(&list(cell, &request))
+        }
+        CatalogRequest::ListTenants(IncomingRequest { request, reply }) => {
+            reply.send(&list_tenants(cell, &request))
+        }
+    };
+}
+
+/// Whether `cell`, an old state, is enough to answer `request`: it holds the
+/// journal to open, or the answer does not depend on the state. A journal
+/// never goes away, but one that `cell` does not hold may be there now.
+pub(crate) fn is_enough(cell: &Cell, request: &CatalogRequest) -> bool {
+    match request {
+        CatalogRequest::Plan(_) => true,
+        CatalogRequest::Open(IncomingRequest { request, .. }) => {
+            let absent = [Status::NotFound, Status::UnknownTenant, Status::NotReady];
+            let status = open(Some(cell), request).status;
+            absent.iter().all(|absent| status != i32::from(*absent))
+        }
+        CatalogRequest::List(IncomingRequest { request, .. }) => {
+            TenantName::new(&request.tenant).is_none()
+        }
+        CatalogRequest::ListTenants(_) => false,
+    }
 }
 
 /// The page of `named`, in the order of the names, that starts after `after`.

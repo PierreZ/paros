@@ -144,8 +144,8 @@ where
         Ok(())
     }
 
-    async fn scrub(&mut self, spare: bool) -> io::Result<bool> {
-        let scrubbed = self.inner.scrub(spare).await;
+    async fn scrub(&mut self, soon: bool) -> io::Result<bool> {
+        let scrubbed = self.inner.scrub(soon).await;
         self.agreement.judge(scrubbed)
     }
 }
@@ -285,8 +285,8 @@ where
         Ok(())
     }
 
-    async fn scrub(&mut self, spare: bool) -> io::Result<bool> {
-        let scrubbed = self.inner.scrub(spare).await;
+    async fn scrub(&mut self, soon: bool) -> io::Result<bool> {
+        let scrubbed = self.inner.scrub(soon).await;
         self.agreement.judge(scrubbed)
     }
 }

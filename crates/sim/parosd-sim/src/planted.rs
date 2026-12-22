@@ -1,19 +1,20 @@
-//! The breaks of the format rule. Each one changes the manifest of a machine
-//! before it starts, as a wrong machine would leave it. The machine itself
-//! runs unchanged, so a judge must turn red.
+//! The breaks that a judge must turn red. A break of the format rule changes
+//! the manifest of a machine before it starts, as a wrong machine would leave
+//! it. [`Break::StopsReading`] changes the settings of the machine. The
+//! machine itself runs unchanged.
 
 use std::io;
 
 use moonpool_sim::{RandomProvider, SimContext};
 use paros_control::cell::Entry;
 use paros_journal::config::Role;
-use paros_journal_moonpool::storage::{EntryList, JournalConfig};
+use paros_journal_moonpool::storage::{EntryList, JournalConfig, clear};
 
 use crate::machine::{DIR, store};
 use crate::record::Record;
 use crate::socket;
 
-/// A break of the format rule.
+/// A break of a rule of the machine.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Break {
     /// A machine that lost its disk takes its old id again. Its manifest
@@ -23,6 +24,11 @@ pub enum Break {
     /// manifest, or every record from the last one of a node, and kept the
     /// records before. It formats those stores again.
     OlderManifest,
+    /// A machine that restarts lost its whole manifest, and no fault took it.
+    LosesManifest,
+    /// A machine reads the control journal one time after it starts, and then
+    /// only when a client asks for something that it does not hold.
+    StopsReading,
 }
 
 impl Break {
@@ -36,7 +42,18 @@ impl Break {
     ///
     /// When the plan names no machine at the address of `ctx`.
     pub async fn before_start(self, ctx: &SimContext, record: &Record) -> io::Result<()> {
+        if self == Self::StopsReading {
+            return Ok(());
+        }
         let dir = format!("{DIR}/manifest");
+        if self == Self::LosesManifest {
+            // The record knows nothing of it: the judge must see it.
+            if ctx.random().random_bool(0.3) {
+                clear(ctx.storage(), &dir).await?;
+                record.count("planted break");
+            }
+            return Ok(());
+        }
         // A kill can stop the change in the middle: the next start ends it.
         let entries = match record.planting(ctx) {
             Some(entries) => entries,

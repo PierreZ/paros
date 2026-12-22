@@ -92,10 +92,12 @@ pub trait Storage {
     /// has no default on purpose: a wrapper around a storage must forward
     /// it, or the scrub of the storage it wraps never runs.
     ///
-    /// `spare` says that the node serves in no configuration that it
-    /// knows: it serves no traffic, so the storage may check more at each
-    /// call, and the pass that makes it a spare that a move may name ends
-    /// soon.
+    /// `soon` says that something waits for the end of a pass: the node
+    /// serves in no configuration that it knows, and a move may name it only
+    /// once a pass read its whole store. It serves no traffic, so the storage
+    /// may check more at each call. Once that pass ended the node asks
+    /// `soon` no more, so an idle spare does not read its disk at that pace
+    /// for ever.
     ///
     /// Returns `true` when this call ended a pass over everything the
     /// storage holds, with no damage found since the last
@@ -108,7 +110,7 @@ pub trait Storage {
     ///
     /// The kinds of the errors are those of [`Storage::load`]. The task
     /// stops, as after a failed [`Storage::persist`].
-    async fn scrub(&mut self, spare: bool) -> io::Result<bool>;
+    async fn scrub(&mut self, soon: bool) -> io::Result<bool>;
 }
 
 /// The network of one task or one handle: packets to an address, and the
