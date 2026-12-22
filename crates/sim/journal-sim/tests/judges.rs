@@ -3574,6 +3574,53 @@ fn a_pool_other_than_the_drawn_one_is_red() {
 }
 
 #[test]
+fn a_pool_with_a_node_that_joined_is_green() {
+    // The topology drew nodes 0 to 2; node 3 joined later, and the journal
+    // answers a pool of 0 to 3.
+    let (mut h, _) = start();
+    h.push(Event::Pool((0..3).map(TaskId).collect()));
+    h.push(Event::Joined {
+        acceptor: AcceptorId(3),
+    });
+    h.push(Event::Change {
+        change: Change::Members,
+        answer: members(),
+    });
+    assert_eq!(h.verdict("inputs"), Verdict::Green);
+}
+
+#[test]
+fn a_pool_with_a_node_that_did_not_join_is_red() {
+    // The topology drew nodes 0 to 2, and no node joined: node 3 in the
+    // answered pool comes from nowhere.
+    let (mut h, _) = start();
+    h.push(Event::Pool((0..3).map(TaskId).collect()));
+    let at = h.push(Event::Change {
+        change: Change::Members,
+        answer: members(),
+    });
+    h.assert_red("inputs", at, "the nodes that joined since");
+}
+
+#[test]
+fn a_move_onto_a_node_that_joined_is_judged_on_the_grown_pool() {
+    // Node 9 joined: a move that names it is inside the pool.
+    let (mut h, _) = start();
+    h.push(Event::Pool((0..4).map(TaskId).collect()));
+    h.push(Event::Joined {
+        acceptor: AcceptorId(9),
+    });
+    h.push(Event::Change {
+        change: Change::Reconfigure {
+            since: ConfigTag(1, 1, 0),
+            members: vec![TaskId(0), TaskId(1), TaskId(9)],
+        },
+        answer: ChangeAnswer::Started(ConfigTag(2, 1, 0)),
+    });
+    assert_eq!(h.verdict("inputs"), Verdict::Green);
+}
+
+#[test]
 fn a_move_outside_the_drawn_pool_is_judged_on_the_drawn_pool() {
     // The pool is the drawn one even before any Members answer: node 9 is
     // outside it, and the move starts.

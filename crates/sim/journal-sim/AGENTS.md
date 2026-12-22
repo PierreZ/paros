@@ -212,9 +212,17 @@ journal plan: <https://claude.ai/artifact/MwHhXTvf22h5sRTFfnHhZS>, tab
   format) gets a blank disk, records `Event::Wiped` once, runs `run_node`
   on its blank disk, which must refuse it (`TaskError::Blank`, else the
   seed is red), and never runs again under its id: it answers that it is
-  lost (`run_lost_node`), as a node whose store refused on damage does;
-  `ParosJournal::rebooking_wiped` is
-  the planted break that formats it again under its old id, and
+  lost (`run_lost_node`), as a node whose store refused on damage does.
+  Its machine then runs a new node under a new id (`incarnation`: task
+  `t + n * STRIDE`, its own port, its own disk directory; #1869 (pool
+  refills)), with the `JournalConfig` of the journal plus its own address,
+  and records `Event::Joined` once. The new node announces itself to the
+  controllers and, while it knows no leader, to the nodes it knows, which
+  admit it to their pool; the controllers offer it as a spare. The judges
+  key it by its own task id, and the judge of the inputs takes the pool as
+  the drawn one plus each node that joined. `ParosJournal::rebooking_wiped` is
+  the planted break that formats it again under its old id (its machine
+  runs no new node), and
   `ParosJournal::stale_accepts` the planted break of a node that takes an
   accept late, below its durable promise, writes the vote and answers it
   (`stale.rs`: two wrappers around the node, outside the core);

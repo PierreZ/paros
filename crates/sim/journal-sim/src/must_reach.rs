@@ -630,6 +630,17 @@ pub const MUST_REACH: &[Must] = &[
         "a wiped node never runs under its id",
     ),
     count("wiped", "moonpool wipes the disk of a node"),
+    // Pool refills (#1869 (pool refills)).
+    mark(
+        "journal-sim: a lost node's machine joins under a new id",
+        "the machine of a lost node joins the journal again as a new node under a new id",
+    ),
+    count("joined", "a new node joins the pool of the journal"),
+    mark(
+        "paros-journal: a node admits a node that announced itself",
+        "a node that knows no leader tells the nodes it knows where it is, and they admit it to \
+         their pool",
+    ),
     mark(
         "journal-sim: the operator names no lost matchmaker",
         "the operator gives up a handover whose target names a lost matchmaker",

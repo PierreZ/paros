@@ -186,7 +186,9 @@ pub enum Feedback {
     /// [`Tunables::announce_ticks`](crate::config::Tunables::announce_ticks) ticks tells each
     /// controller where it is: a node that joined the journal after the
     /// `JournalConfig` of a controller is not one it asks (#1869 (pool
-    /// refills)). It answers no ask.
+    /// refills)). A node that knows no leader tells each node it knows
+    /// too, at the same pace, and a node that receives it admits the node
+    /// to its pool. It answers no ask.
     Announce {
         /// The node.
         node: NodeId,

@@ -334,6 +334,17 @@ impl Recorder {
         self.registry.record((self.now)(), event);
     }
 
+    /// The recorder of `task`, a task that runs in the process of this
+    /// recorder's task: a later node of the same machine
+    /// (`under_test::incarnation`).
+    #[must_use]
+    pub fn incarnation(&self, task: TaskId) -> Self {
+        Self {
+            acceptor: AcceptorId(u64::from(task.0)),
+            ..self.clone()
+        }
+    }
+
     /// The task booted and read `promise`, `votes` and the `damaged`
     /// records from its storage, and the learned records whose value
     /// rotted, at the slots `learned_faulty`. A faulty vote and a faulty
@@ -394,6 +405,14 @@ impl Recorder {
     /// The disk of the task was wiped: it lost what it promised and voted.
     pub fn wiped(&self) {
         self.record(Event::Wiped {
+            acceptor: self.acceptor,
+        });
+    }
+
+    /// The task is a new node of its machine, under a new id
+    /// (`under_test::incarnation`): it joins the pool of the journal.
+    pub fn joined(&self) {
+        self.record(Event::Joined {
             acceptor: self.acceptor,
         });
     }

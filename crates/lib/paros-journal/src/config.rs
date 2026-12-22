@@ -20,7 +20,10 @@
 //! of the journal with its own id and address added to
 //! [`JournalConfig::nodes`]. The node tells each controller where it is
 //! ([`crate::wire::Feedback::Announce`]), and a controller may then move
-//! the journal onto it. Each configuration names its members with their
+//! the journal onto it. While it knows no leader, it tells the nodes it
+//! knows too, and they admit it to their pool: a leader sends a node
+//! outside its pool nothing, so the new node would never learn the leader,
+//! and would campaign with no answer. Each configuration names its members with their
 //! addresses (`AcceptorConfig::endpoints`), so the matchmakers record them
 //! with the configuration, and each task learns where a new node is from
 //! the configurations it sees ([`AddressBook`]).

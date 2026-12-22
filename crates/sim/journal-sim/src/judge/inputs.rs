@@ -57,10 +57,12 @@
 //!   counter reached its last value meets it, and no run opens that many
 //!   rounds.
 //! - The pool of nodes is the one that the topology drew
-//!   ([`Event::Pool`]): a `Members` answer that names another pool is
-//!   red, and the rules above judge a move against the drawn pool. A
-//!   stream with no [`Event::Pool`] takes it from the first `Members`
-//!   answer.
+//!   ([`Event::Pool`]), and grows only by the nodes that joined since
+//!   ([`Event::Joined`], #1869 (pool refills)): a `Members` answer whose
+//!   pool leaves out a drawn node, or names a node that is neither drawn
+//!   nor joined, is red, and the rules above judge a move against that
+//!   pool. A stream with no [`Event::Pool`] takes it from the first
+//!   `Members` answer.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -74,8 +76,11 @@ use crate::topology::TaskId;
 #[derive(Debug, Default)]
 pub struct Inputs {
     calls: Calls,
-    /// The pool of nodes, as the topology drew it ([`Event::Pool`]).
+    /// The pool of nodes, as the topology drew it ([`Event::Pool`]), and
+    /// each node that joined since ([`Event::Joined`]).
     drawn: Option<BTreeSet<TaskId>>,
+    /// The nodes that joined the pool so far ([`Event::Joined`]).
+    joined: BTreeSet<TaskId>,
     /// The pool of nodes and the pool of matchmakers, as the first
     /// `Members` answer names them.
     pools: Option<(BTreeSet<TaskId>, BTreeSet<TaskId>)>,
@@ -123,6 +128,11 @@ impl Inputs {
         match &event.event {
             Event::Pool(pool) => {
                 self.drawn = Some(pool.iter().copied().collect());
+                None
+            }
+            Event::Joined { acceptor } => {
+                let task = TaskId(u16::try_from(acceptor.0).expect("a node is a task"));
+                self.joined.insert(task);
                 None
             }
             Event::FirstMembers(members) => {
@@ -231,12 +241,25 @@ impl Inputs {
         }
     }
 
-    /// The pool of nodes: the one that the topology drew, else the one of
-    /// the first `Members` answer.
-    fn node_pool(&self) -> Option<&BTreeSet<TaskId>> {
-        self.drawn
-            .as_ref()
-            .or(self.pools.as_ref().map(|(nodes, _)| nodes))
+    /// The pool of nodes: the one that the topology drew and the nodes
+    /// that joined since, else the one of the first `Members` answer.
+    fn node_pool(&self) -> Option<BTreeSet<TaskId>> {
+        match &self.drawn {
+            Some(drawn) => Some(drawn.union(&self.joined).copied().collect()),
+            None => self.pools.as_ref().map(|(nodes, _)| nodes.clone()),
+        }
+    }
+
+    /// Is `answered` the pool of nodes: every node that the topology drew,
+    /// and no node that is neither drawn nor joined? With no drawn pool,
+    /// any pool holds.
+    fn pool_holds(&self, answered: &BTreeSet<TaskId>) -> bool {
+        self.drawn.as_ref().is_none_or(|drawn| {
+            drawn.is_subset(answered)
+                && answered
+                    .iter()
+                    .all(|id| drawn.contains(id) || self.joined.contains(id))
+        })
     }
 
     /// The rule that the answer to `change` breaks, if any.
@@ -254,8 +277,10 @@ impl Inputs {
             }
             self.generation = self.generation.max(Some(*generation));
             let answered: BTreeSet<TaskId> = pool.iter().copied().collect();
-            if self.drawn.as_ref().is_some_and(|drawn| *drawn != answered) {
-                return Some("the pool of nodes is the one that the topology drew");
+            if !self.pool_holds(&answered) {
+                return Some(
+                    "the pool of nodes is the one that the topology drew, and the nodes that joined since",
+                );
             }
             self.pools
                 .get_or_insert_with(|| (answered, matchmaker_pool.iter().copied().collect()));
@@ -272,7 +297,7 @@ impl Inputs {
         match change {
             Change::Reconfigure { since, members } => {
                 if let Some(pool) = self.node_pool()
-                    && outside(members, pool)
+                    && outside(members, &pool)
                     && !refused_unknown
                 {
                     return Some(

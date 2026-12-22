@@ -132,21 +132,22 @@ struct Node<'a, S, N> {
     passes: u8,
     /// The node was out of its configuration at its last scrub.
     spare: bool,
-    /// For each controller, by its address, the tick of its last ask for
-    /// feedback, or of the last announcement to it ([`Node::announce`]).
+    /// For each controller and each node, by its address, the tick of its
+    /// last ask for feedback (a controller), or of the last announcement
+    /// to it ([`Node::announce`]).
     asked: BTreeMap<Address, u64>,
 }
 
-/// The controllers, of `controllers`, that a node announces itself to at
-/// tick `now`: each that did not ask it for feedback, and that it did not
-/// announce itself to, for `every` ticks (`asked`).
+/// The tasks, of `targets` (controllers or nodes), that a node announces
+/// itself to at tick `now`: each that did not ask it for feedback, and
+/// that it did not announce itself to, for `every` ticks (`asked`).
 fn announce_to<'a>(
-    controllers: impl IntoIterator<Item = &'a Address>,
+    targets: impl IntoIterator<Item = &'a Address>,
     asked: &BTreeMap<Address, u64>,
     now: u64,
     every: u64,
 ) -> Vec<Address> {
-    controllers
+    targets
         .into_iter()
         .filter(|address| {
             asked
@@ -433,8 +434,27 @@ where
                 };
                 let _ = self.network.send(&reply_to, feedback).await;
             }
-            // A matchmaker request, an answer to a handle or a feedback has
-            // no business at a node: a correct peer does not send it here.
+            // A node that joined the journal after the `JournalConfig` of
+            // this node, and that knows no leader, tells it where it is:
+            // the node admits it to the pool of its core, so that a leader
+            // sends it what it sends every node of the pool, and the new
+            // node learns the leader instead of campaigning outside the
+            // pool (#1869 (pool refills)).
+            Packet::Feedback {
+                feedback: Feedback::Announce { node, at },
+                ..
+            } => {
+                if node != self.id && self.book.admit(node, at) {
+                    probe!(
+                        reachable,
+                        "paros-journal: a node admits a node that announced itself"
+                    );
+                    self.core.extend_pool(&[node]);
+                }
+            }
+            // A matchmaker request, an answer to a handle or any other
+            // feedback has no business at a node: a correct peer does not
+            // send it here.
             Packet::ToMatchmaker { .. }
             | Packet::Answer { .. }
             | Packet::Feedback { .. }
@@ -932,16 +952,37 @@ where
     /// `JournalConfig` of a controller is not one that it asks (#1869 (pool
     /// refills)). A controller that knows a node asks it at each beat, so a
     /// node announces itself to a controller only while that controller is
-    /// down or does not know it.
+    /// down or does not know it. While it knows no leader, it announces
+    /// itself to each node it knows too, which admits it to its pool.
     async fn announce(&mut self) {
         let now = self.core.ticks();
-        let due = announce_to(
+        let controllers = announce_to(
             self.config.controllers.values(),
             &self.asked,
             now,
             self.config.tunables.announce_ticks(),
         );
-        if due.is_empty() {
+        let mut nodes = Vec::new();
+        if self.core.leader().is_none() {
+            // A node that knows no leader tells the nodes that it knows
+            // too: a leader that does not have it in its pool sends it
+            // nothing, so it would never learn the leader.
+            let me = self.book.get(self.id).cloned();
+            let known: Vec<Address> = self
+                .book
+                .nodes()
+                .values()
+                .filter(|address| Some(*address) != me.as_ref())
+                .cloned()
+                .collect();
+            nodes = announce_to(
+                &known,
+                &self.asked,
+                now,
+                self.config.tunables.announce_ticks(),
+            );
+        }
+        if controllers.is_empty() && nodes.is_empty() {
             return;
         }
         let at = self
@@ -949,15 +990,17 @@ where
             .get(self.id)
             .cloned()
             .expect("a node knows its own address: run_node refuses an id outside the journal");
-        probe!(
-            reachable,
-            "paros-journal: a node announces itself to the controllers"
-        );
+        if !controllers.is_empty() {
+            probe!(
+                reachable,
+                "paros-journal: a node announces itself to the controllers"
+            );
+        }
         let packet = Packet::Feedback {
             ask: 0,
             feedback: Feedback::Announce { node: self.id, at },
         };
-        for address in due {
+        for address in controllers.into_iter().chain(nodes) {
             self.asked.insert(address.clone(), now);
             let _ = self.network.send(&address, packet.clone()).await;
         }
@@ -1828,6 +1871,54 @@ mod tests {
         let bare = AcceptorConfig::new(nodes(&[1, 2, 9]), QuorumSystem::Majority);
         assert!(!promised(&run_on(&config, vec![prepare(bare)]).1));
         assert!(promised(&run_on(&config, vec![prepare(named)]).1));
+    }
+
+    #[test]
+    fn a_node_admits_a_node_that_announced_itself() {
+        let config = journal(1);
+        let ballot = Ballot {
+            round: 1,
+            node: NodeId(9),
+            step: 0,
+        };
+        let announce = Packet::Feedback {
+            ask: 0,
+            feedback: Feedback::Announce {
+                node: NodeId(9),
+                at: Address::from("node-9"),
+            },
+        };
+        // A configuration with no endpoint: only the announcement tells
+        // node 1 where node 9 is.
+        let prepare = Packet::Peer {
+            from: NodeId(9),
+            message: Message::Prepare {
+                reply_to: NodeId(9),
+                ballot,
+                from_slot: Slot(1),
+                config: Some(AcceptorConfig::new(
+                    nodes(&[1, 2, 9]),
+                    QuorumSystem::Majority,
+                )),
+            },
+        };
+        let promised = |sent: &[(Address, Packet, usize)]| {
+            sent.iter().any(|(to, packet, _)| {
+                to.0 == "node-9"
+                    && matches!(
+                        packet,
+                        Packet::Peer {
+                            message: Message::Promise { .. },
+                            ..
+                        }
+                    )
+            })
+        };
+        assert!(!promised(&run_on(&config, vec![prepare.clone()]).1));
+        assert!(
+            promised(&run_on(&config, vec![announce, prepare]).1),
+            "the node that announced itself is in the pool: it gets an answer"
+        );
     }
 
     #[test]
