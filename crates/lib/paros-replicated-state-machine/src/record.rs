@@ -5,15 +5,15 @@
 //! checkpoint is a run of records in the journal that it checkpoints, never
 //! one large record:
 //!
-//! - [`Record::Begin`] at position `covers_up_to`: the state covers every
-//!   position below it.
+//! - [`Record::Begin`], at position `covers_up_to` or later: the state
+//!   covers every position below `covers_up_to`.
 //! - [`Record::Chunk`]s: the state, cut into pieces.
 //! - [`Record::End`], the commit point: the count of the chunks and the
 //!   CRC-32C of the chunks put end to end.
 //!
 //! A `Chunk` and an `End` name their run by its `covers_up_to`. With many
-//! writers, the records of two runs can mix: a record that names another
-//! run is not part of the open one.
+//! writers, the records of two runs can mix, and each one goes to the run
+//! that it names.
 //!
 //! The bytes of a record are [`MAGIC`], the format version and a kind, then
 //! the fields in little-endian. The format is version 0: it changes with no
@@ -41,8 +41,9 @@ const HEADER: usize = MAGIC.len() + 2;
 pub enum Record {
     /// The bytes of a command ([`crate::StateMachine::encode`]).
     Command(Vec<u8>),
-    /// The first record of a checkpoint run. It counts only at position
-    /// `covers_up_to`: a run behind other records would skip them.
+    /// The first record of a checkpoint run. It counts at position
+    /// `covers_up_to` or later: the records between them are not part of the
+    /// state.
     Begin {
         /// The state of the run covers every position below this one.
         covers_up_to: Seq,
