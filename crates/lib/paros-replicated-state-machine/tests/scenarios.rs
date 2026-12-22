@@ -634,3 +634,31 @@ fn with_many_writers_a_checkpoint_behind_another_record_is_not_taken() {
     assert_eq!(late.checkpoint_taken(), Some(covers));
     assert_eq!(late.state(), Some(&Sum(6)));
 }
+
+/// A write of the writer landed and has no answer, and another member takes
+/// the journal. The truncate of the first member waits for the settle, so a
+/// refusal does not make it forget the write.
+#[test]
+fn a_truncate_waits_for_the_write_with_no_answer() {
+    let journal = MemJournal::new(WriterMode::Single);
+    let lossy = Lossy::new(&journal);
+    let mut writer = member(&lossy, WriterMode::Single);
+    now(writer.lead(A)).unwrap();
+    now(writer.propose(&1)).unwrap();
+    now(writer.checkpoint()).unwrap();
+    let seq = journal.view().next_seq;
+    lossy.lose.set(1);
+    lossy.applied.set(1);
+    assert_eq!(now(writer.propose(&4)), Err(Error::Unsettled { seq }));
+    let mut second = member(&journal, WriterMode::Single);
+    now(second.lead(B)).unwrap();
+    assert_eq!(second.state(), Some(&Sum(5)));
+
+    assert_eq!(now(writer.truncate()), Err(Error::Unsettled { seq }));
+    let landed = Settled {
+        seq,
+        outcome: Some(5),
+    };
+    assert_eq!(now(writer.settle()), Ok(Some(landed)));
+    assert!(matches!(now(writer.truncate()), Err(Error::Deposed(view)) if view.leader == Some(B)));
+}

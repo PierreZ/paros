@@ -90,7 +90,8 @@ pub enum Error {
     /// Another writer holds the journal. The member no longer writes.
     Deposed(JournalView),
     /// A write of the member at `seq` has no answer yet. The member writes
-    /// nothing else until [`Member::settle`] knows whether it landed.
+    /// nothing else, and truncates nothing, until [`Member::settle`] knows
+    /// whether it landed.
     Unsettled {
         /// The position that the write asked for.
         seq: Seq,
@@ -266,9 +267,7 @@ impl<J: Journal, S: StateMachine> Member<J, S> {
         }
         // A write with no answer may still land: the member settles it
         // before it takes the journal again, or its outcome is lost.
-        if let Some(unsettled) = &self.unsettled {
-            return Err(Error::Unsettled { seq: unsettled.seq });
-        }
+        self.settled()?;
         self.sync().await?;
         let seen = self.view;
         let old = seen.and_then(|view| view.leader);
@@ -418,9 +417,12 @@ impl<J: Journal, S: StateMachine> Member<J, S> {
     ///
     /// # Errors
     ///
-    /// [`Error::NoCheckpoint`], [`Error::NotWriter`], [`Error::Deposed`] or
-    /// [`Error::Journal`].
+    /// [`Error::Unsettled`], [`Error::NoCheckpoint`], [`Error::NotWriter`],
+    /// [`Error::Deposed`] or [`Error::Journal`].
     pub async fn truncate(&mut self) -> Result<JournalView, Error> {
+        // A refusal that deposes the member ends the wait of its write, and
+        // its fate is lost: the member settles the write first.
+        self.settled()?;
         let Some(up_to) = self.fold.checkpoint() else {
             // A new writer may have truncated above the last run that this
             // member took.
@@ -440,11 +442,17 @@ impl<J: Journal, S: StateMachine> Member<J, S> {
         }
     }
 
+    /// Checks that no write of the member waits for [`Member::settle`].
+    fn settled(&self) -> Result<(), Error> {
+        match &self.unsettled {
+            Some(unsettled) => Err(Error::Unsettled { seq: unsettled.seq }),
+            None => Ok(()),
+        }
+    }
+
     /// Checks that the member may write now, in the mode with one writer.
     fn writable(&self) -> Result<LeaderUuid, Error> {
-        if let Some(unsettled) = &self.unsettled {
-            return Err(Error::Unsettled { seq: unsettled.seq });
-        }
+        self.settled()?;
         self.writer.ok_or(Error::NotWriter)
     }
 

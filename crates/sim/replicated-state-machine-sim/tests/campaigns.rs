@@ -173,6 +173,11 @@ fn a_truncate_into_a_run_turns_the_contract_red() {
 }
 
 #[test]
+fn a_member_that_forgets_a_waiting_write_turns_the_contract_red() {
+    red_with(Break::ForgetsWaiting, Writers::One, "contract");
+}
+
+#[test]
 fn a_deaf_member_turns_converge_red() {
     red_with(Break::Deaf, Writers::One, "converge");
 }
