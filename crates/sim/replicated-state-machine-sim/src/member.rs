@@ -276,8 +276,9 @@ pub struct Program<'a> {
     many: many::Many,
     /// The next step of its turn.
     step: Step,
-    /// It proposed in its turn: a transfer that it learns later to have
-    /// applied ends the step.
+    /// It proposed a new transfer in its turn: a transfer that it learns
+    /// later to have applied ends the step. One from before the turn does
+    /// not.
     proposed: bool,
     /// The position that its last checkpoint with no answer covers.
     wrote: Option<Seq>,
@@ -489,27 +490,31 @@ impl<'a> Program<'a> {
     async fn turn(&mut self) {
         if self.waits.is_some() {
             if self.settle().await && self.step == Step::Propose && self.proposed {
-                self.count("turn went on after a lost answer");
-                self.proposed_once();
+                self.count("transfer of a turn found later");
+                self.transferred();
             }
         } else if self.writers == Writers::One && self.member.writer().is_none() {
             self.lead().await;
         } else {
             match self.step {
                 Step::Propose => {
-                    if self.proposed && self.many_found().await {
-                        self.count("turn went on after a lost answer");
-                        self.proposed_once();
+                    if self.many_found().await {
+                        if self.proposed {
+                            self.count("transfer of a turn found later");
+                            self.transferred();
+                        }
                         return;
                     }
-                    self.proposed = true;
-                    if self.propose(0).await {
-                        self.proposed_once();
+                    // With many writers, a transfer from before the turn
+                    // goes again first.
+                    self.proposed |= !self.many_waits();
+                    if self.propose(0).await && self.proposed {
+                        self.transferred();
                     }
                 }
                 Step::Checkpoint => {
                     if self.run_found().await {
-                        self.count("turn went on after a lost answer");
+                        self.count("checkpoint of a turn found later");
                         self.step = Step::Truncate;
                     } else if self.checkpoint().await {
                         self.step = Step::Truncate;
@@ -525,7 +530,7 @@ impl<'a> Program<'a> {
     }
 
     /// The transfer of its turn applied: the checkpoint is next.
-    fn proposed_once(&mut self) {
+    fn transferred(&mut self) {
         self.step = Step::Checkpoint;
         self.wrote = None;
     }

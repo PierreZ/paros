@@ -120,6 +120,11 @@ impl Program<'_> {
         false
     }
 
+    /// Does a transfer whose proposal got no answer wait to go again?
+    pub(super) fn many_waits(&self) -> bool {
+        self.many.again.is_some()
+    }
+
     /// Reads to the end of the journal, and says whether the transfer whose
     /// proposal got no answer applied: the ledger holds it by its id.
     pub(super) async fn many_found(&mut self) -> bool {
