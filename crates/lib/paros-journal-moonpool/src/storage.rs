@@ -12,6 +12,8 @@
 //! - [`MatchmakerStore`]: the store of a matchmaker. One registration is
 //!   one position, its ballot is the id, and the scalars are one more entry
 //!   at [`SCALARS`], written in the same batch as the registrations.
+//! - [`EntryList`]: no store of a task, but a short list that a program
+//!   keeps for itself, such as the manifest of a machine.
 //!
 //! **What a batch keeps after a crash.** moonpool keeps the entries of a
 //! batch whole or absent. It writes the metainfo after the entries, so a
@@ -110,10 +112,12 @@
 
 pub mod bounded;
 mod files;
+mod list;
 mod matchmaker;
 mod node;
 
-pub use files::{StoreKind, is_damage, journal_id, refuses};
+pub use files::{StoreKind, clear, is_damage, journal_id, refuses};
+pub use list::EntryList;
 pub use matchmaker::{MatchmakerStore, SCALARS};
 pub use node::{NodeImage, NodeRecord, NodeStore};
 

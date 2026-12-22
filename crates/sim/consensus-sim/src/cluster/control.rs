@@ -26,7 +26,8 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use moonpool_walk::{Cx, Phase, sometimes};
 use paros_consensus::contract::feedback::{MatchmakerFeedback, NodeFeedback, ProxyFeedback};
-use paros_consensus::membership::MatchmakerId;
+use paros_consensus::contract::write::Bound;
+use paros_consensus::membership::{AcceptorConfig, MatchmakerId};
 use paros_consensus::node::OrderResult;
 use paros_consensus::{Ballot, NodeId};
 use paros_controller::{Decision, Learner, Order, Policy, Spares, View, evaluate};
@@ -237,6 +238,39 @@ impl Cluster {
         last
     }
 
+    /// Give the order of the move that `leader` started to another member of
+    /// `config` too. It stores the order, then reboots on it or campaigns
+    /// with it at once.
+    fn order_follower(&mut self, leader: NodeId, config: &AcceptorConfig, cx: &mut Cx<'_, Self>) {
+        let followers: Vec<NodeId> = config
+            .members()
+            .iter()
+            .copied()
+            .filter(|id| *id != leader && self.node(*id).live.is_some())
+            .collect();
+        if followers.is_empty() {
+            return;
+        }
+        let id = followers[Self::index(cx.rng().below(followers.len() as u64))];
+        let node = self.node_mut(id).live.as_mut().expect("a live follower");
+        if node.is_leader() || node.order_configuration(config) != OrderResult::Stored {
+            return;
+        }
+        let kept = node.stored_config().map(|stored| stored.bound);
+        sometimes!(kept == Some(Bound::Order), reach::ORDERED_FOLLOWER);
+        if cx.rng().chance(1, 2) {
+            self.drain_node(id, cx);
+            self.crash_node(id, cx);
+            cx.crashed(&Party::Node(id));
+            self.boot_node(id, true, cx);
+        } else {
+            if let Some(node) = self.node_mut(id).live.as_mut() {
+                node.campaign();
+            }
+            self.drain_node(id, cx);
+        }
+    }
+
     /// Carry `order` as a driver does: to the node it names, with the calls
     /// of the core (a `Configure` is the owner's order,
     /// `ColocatedNode::order_configuration`). An order for another leadership
@@ -265,6 +299,13 @@ impl Cluster {
                     self.asked.push((ballot, config.members().to_vec()));
                 }
                 self.drain_node(leader, cx);
+                if started
+                    && self.flavor.steer == Steer::OrderedRestart
+                    && cx.phase() != Phase::Settle
+                    && cx.rng().chance(1, 2)
+                {
+                    self.order_follower(leader, &config, cx);
+                }
                 // `Steer::OrderedRestart`: the leader reboots in the move it
                 // was ordered, and campaigns with the order it stored. Like
                 // the operator's moves (`Steer::Reconfiguring` reboots a

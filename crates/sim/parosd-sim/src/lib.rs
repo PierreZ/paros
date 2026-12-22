@@ -1,0 +1,55 @@
+//! **parosd-sim**: the simulation of a cell.
+//!
+//! Five machines run [`parosd::run`] on the simulated network and disks,
+//! under the fault levels of journal-sim. A program runs `cell init`, stops
+//! it in the middle and runs it again, then writes to the two journals of
+//! the cell while the machines crash, lose power together and lose their
+//! disks.
+//!
+//! - [`record`]: what a run did, in memory outside the machines, and the
+//!   judges that read it while the run goes on.
+//! - [`watch`]: stands between the tasks of a machine and their ports.
+//! - [`machine`]: the process of one machine.
+//! - [`program`]: the program that forms the cell and writes to it, and the
+//!   quiet tail.
+//! - [`ledger`]: what the program wrote to a journal, and its judge.
+//! - [`planted`]: the breaks of the format rule that a judge must turn red.
+//! - [`rot`]: ruins one store, where the fault engine allows it.
+//! - [`campaign`]: many seeds at one level.
+
+pub mod campaign;
+pub mod ledger;
+pub mod machine;
+pub mod planted;
+pub mod program;
+pub mod record;
+pub mod rot;
+pub mod watch;
+
+use std::net::SocketAddr;
+
+use moonpool_sim::SimulationError;
+use paros_control::cell::WriteLimits;
+
+/// How many machines form the cell: three members and two spares for each
+/// journal.
+pub const MACHINES: usize = 5;
+
+/// The name of the group of the machines.
+pub(crate) const GROUP: &str = "machine";
+
+/// The write limits of the cell. The writes of the program are small.
+pub(crate) const LIMITS: WriteLimits = WriteLimits {
+    records: 64,
+    bytes: 64 * 1024,
+};
+
+/// The address of the runtime of the machine at `ip`.
+pub(crate) fn socket(ip: &str) -> SocketAddr {
+    let ip = ip.parse().expect("moonpool gives each process an ip");
+    SocketAddr::new(ip, 4500)
+}
+
+pub(crate) fn failed(error: impl std::fmt::Display) -> SimulationError {
+    SimulationError::InvalidState(error.to_string())
+}
