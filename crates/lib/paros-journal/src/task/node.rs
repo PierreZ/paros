@@ -33,7 +33,7 @@ use crate::wire::{
 /// leads with or the target of its move.
 type Declared = Vec<Vec<String>>;
 
-/// A batch that this node proposed, until its slot is chosen or for
+/// A batch that this node proposed, until its replica applies the slot or for
 /// [`Tunables::pending_ticks`](crate::config::Tunables::pending_ticks).
 struct Proposed {
     command: Command,
@@ -47,7 +47,8 @@ struct Proposed {
     ballot: Ballot,
 }
 
-/// The requests of `requests` that no slot of `proposed` holds at
+/// The requests of `requests` that no slot of `proposed` at or above
+/// `unchosen`, the first slot this node does not know chosen, holds at
 /// `ballot`, the ballot that the node leads at now. A handle sends a
 /// request again after `Tunables::resend` with no reply, and a batcher
 /// sends each copy on: a leader that proposed each copy in a new slot
@@ -56,19 +57,22 @@ struct Proposed {
 /// request of a slot that this node proposed at its current ballot is in
 /// flight: the slot is chosen with it or the node leaves that ballot (a
 /// new round of `node/recover.rs` of paros-consensus is a new ballot), so
-/// its reply comes from that slot. A request of no client
+/// its reply comes from that slot. A slot below `unchosen` is chosen, and
+/// this node may never walk it (a `TrimmedTo` jumps past it), so its
+/// requests go on and the client table answers a copy. A request of no client
 /// ([`paros_consensus::journal::ClientId::UNSET`]) has no identity and
 /// always goes on.
 fn not_in_flight(
     proposed: &BTreeMap<Slot, Proposed>,
     ballot: Ballot,
+    unchosen: Slot,
     requests: Vec<Request>,
 ) -> Vec<Request> {
     let in_flight: BTreeSet<(ClientId, RequestId)> = proposed
-        .values()
+        .range(unchosen..)
+        .map(|(_, proposed)| proposed)
         .filter(|proposed| proposed.ballot == ballot)
         .flat_map(|proposed| proposed.command.requests())
-        .filter(|request| request.client != ClientId::UNSET)
         .map(|request| (request.client, request.id))
         .collect();
     requests
@@ -1246,7 +1250,12 @@ where
         }
         let requests = if self.core.is_leader() {
             let count = requests.len();
-            let requests = not_in_flight(&self.proposed, self.core.ballot(), requests);
+            let requests = not_in_flight(
+                &self.proposed,
+                self.core.ballot(),
+                self.core.replica().first_unchosen(),
+                requests,
+            );
             if requests.len() < count {
                 probe!(
                     reachable,
@@ -2595,14 +2604,21 @@ mod tests {
             not_in_flight(
                 &proposed,
                 at(2),
+                Slot(4),
                 vec![write(7, 1), write(7, 2), write(8, 1), anonymous.clone()]
             ),
             vec![write(7, 2), write(8, 1), anonymous.clone()]
         );
-        // At a later ballot the slot may never be chosen with it: the copy
-        // goes on.
+        // At a later ballot this node cannot tell that the slot still
+        // carries it: the copy goes on.
         assert_eq!(
-            not_in_flight(&proposed, at(3), vec![write(7, 1)]),
+            not_in_flight(&proposed, at(3), Slot(4), vec![write(7, 1)]),
+            vec![write(7, 1)]
+        );
+        // The slot is chosen and this node may never walk it: the copy goes
+        // on, and the client table answers it.
+        assert_eq!(
+            not_in_flight(&proposed, at(2), Slot(5), vec![write(7, 1)]),
             vec![write(7, 1)]
         );
     }
