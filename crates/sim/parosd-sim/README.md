@@ -24,7 +24,7 @@ must form if it did not (or `cell init` must say that the cell lost a
 majority of its first members), each journal must settle, take a write and give back
 every write that it acknowledged. The cell then has a created journal, or fewer
 than three machines still have their first id. Every machine must give the same
-tenants and the same journals. One controller must stay: for 24 seconds nobody
+tenants and the same journals. One controller must stay: for two timeouts of the election nobody
 else takes the control journal, and it creates a tenant at the start and at the
 end.
 

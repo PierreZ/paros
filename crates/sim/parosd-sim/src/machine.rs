@@ -42,7 +42,7 @@ pub struct Machine {
 /// The times of the controller, which each run draws one time.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Pace {
-    election: Config,
+    pub(crate) election: Config,
     reign: Rules,
 }
 

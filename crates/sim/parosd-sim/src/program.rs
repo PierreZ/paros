@@ -65,11 +65,6 @@ pub const RUN_FOR: Duration = Duration::from_secs(30);
 /// How long the cell has to settle once the faults stopped.
 const QUIET_FOR: Duration = Duration::from_secs(180);
 
-/// How long one controller must stay in the quiet tail: above two times the
-/// longest timeout of an election, or one that is refused again and again
-/// could look like one that stays.
-const STAYS_FOR: Duration = Duration::from_secs(24);
-
 /// The fault point of parosd between the write of a creation and its answer.
 const DIES_BEFORE_ITS_ANSWER: &str =
     "parosd: the cell controller wrote a record and did not answer";
@@ -686,13 +681,17 @@ impl Runtime {
     }
 
     /// One controller stays: the writer of the control journal does not change
-    /// for [`STAYS_FOR`], and it serves at the start and at the end.
+    /// for more than two timeouts of the election, and it serves at the start
+    /// and at the end. In a shorter time, one that is refused again and again
+    /// could look like one that stays.
     async fn one_stays(&self, creator: &Creator, end: Duration) -> SimulationResult<()> {
         let reigns = self.record.reigns();
+        let timeout = self.record.pace(&self.ctx).election.timeout;
+        let stays_for = 2 * timeout + Duration::from_secs(1);
         loop {
             let wins = reigns.wins();
             let served = creator.create_tenant(end).await?;
-            self.ctx.time().sleep(STAYS_FOR).await.map_err(failed)?;
+            self.ctx.time().sleep(stays_for).await.map_err(failed)?;
             if !served || !creator.create_tenant(end).await? {
                 return Err(failed("liveness: no controller creates a tenant"));
             }

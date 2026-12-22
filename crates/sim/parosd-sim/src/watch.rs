@@ -96,6 +96,7 @@ impl Watch for Watched {
     type Network<N: Network> = Seen<N>;
 
     type Journal<J: Journal> = Line<J>;
+
     fn opened(&self, machine: MachineId, found: Found) {
         let what = format_args!("is {:x}, found {found:?}", machine.0);
         self.record.note(&self.ctx, what);

@@ -99,6 +99,9 @@ leader and for a read, on real sockets. `scripts/demo-cell.sh` runs it.
   more until its end.
 - The controller answers `register` and `health` with "not ready" (the next
   parts of #1898, the cell controller).
+- A machine that formats or checks its stores does nothing else meanwhile. When
+  its disk is so slow that this takes longer than the lease, a controller loses
+  its turn, and another machine takes over.
 - The state of a machine is as old as its last read (`Settings::follow`). It is
   enough to open a journal that it holds. Before the machine says that a journal
   or a tenant is not there, or gives a list, it reads the control journal again.

@@ -16,8 +16,9 @@
 //! - It keeps the turn beside the work ([`Term::lost`]). When the turn is
 //!   lost, it drops the reign, with the calls that have no answer yet. The
 //!   next controller reads what they did.
-//! - It takes one request at a time (`create`). While it does not serve, each
-//!   request gets `NotReady`, and the caller asks again.
+//! - It takes one request at a time (`create`), and the next ones wait for
+//!   it. While it does not serve (it waits, takes the journal, reads it or
+//!   settles a write), each request gets `NotReady`, and the caller asks again.
 //!
 //! It sends no order to a machine or to a journal. Its only output is a record
 //! of the control journal, and the machines read it.
@@ -26,6 +27,7 @@
 
 mod create;
 
+use std::collections::BTreeSet;
 use std::io;
 use std::pin::pin;
 use std::time::Duration;
@@ -52,9 +54,6 @@ use crate::journal;
 use crate::machine::{MachineError, Settings};
 use crate::watch::Watch;
 use create::{Asked, Declared};
-
-/// The pause before the controller asks for its next step again.
-const WAIT: Duration = Duration::from_millis(100);
 
 /// What the controller runs on: the parts of its machine.
 pub struct Machinery<'a, P: RpcProviders, W> {
@@ -254,7 +253,11 @@ impl<'a, P: RpcProviders, W: Watch, J: Journal> Reigning<'a, P, W, J> {
         loop {
             match self.step() {
                 Step::Wait => {
-                    let wait = self.on.providers.time().sleep(WAIT);
+                    let wait = self
+                        .on
+                        .providers
+                        .time()
+                        .sleep(self.on.settings.election.poll);
                     let slept: Result<(), TimeError> = busy(self.server, wait).await?;
                     slept.map_err(|_| gone())?;
                 }
@@ -273,10 +276,12 @@ impl<'a, P: RpcProviders, W: Watch, J: Journal> Reigning<'a, P, W, J> {
                     self.ended(&read).await?;
                 }
                 Step::Unbook => {
-                    let cell = self.member.state();
-                    let mut held = cell.into_iter().flat_map(Cell::bookings);
-                    let held: Vec<JournalId> = held.by_ref().map(|one| one.journal).collect();
-                    forming::unbook_others(|journal| held.contains(&journal));
+                    // Without a state, nothing says which journals are booked.
+                    if let Some(cell) = self.member.state() {
+                        let held = cell.bookings().map(|one| one.journal);
+                        let held: BTreeSet<JournalId> = held.collect();
+                        forming::unbook_others(|journal| held.contains(&journal));
+                    }
                     self.declared = None;
                     self.rules.ended(Answer::Done, self.now());
                 }

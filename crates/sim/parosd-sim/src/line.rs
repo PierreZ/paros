@@ -15,6 +15,7 @@ use election_sim::event::Life;
 use moonpool_sim::{RandomProvider, SimContext, TimeProvider, swarm_op_enabled};
 use paros_consensus::Value;
 use paros_consensus::journal::{JournalView, LeaderUuid, Seq};
+use paros_control::cell::Step;
 use paros_replicated_state_machine::journal::{CallError, Journal, Page, Written};
 
 use crate::ledger::Ledger;
@@ -55,6 +56,7 @@ impl<J: Journal> Line<J> {
     /// the turn.
     fn refused(&self, view: &JournalView, me: LeaderUuid) {
         let reigns = self.record.reigns();
+        self.judge(reigns.sees(view));
         if view.leader == Some(me) || !reigns.has_turn(self.life) {
             return;
         }
@@ -67,10 +69,11 @@ impl<J: Journal> Line<J> {
 
     /// Sends `taking` to the journal.
     async fn take(&self, taking: Taking) -> Result<JournalView, CallError> {
+        self.record.reigns().sends(taking);
         let answer = self.inner.set_leader(taking.new, taking.old).await;
         match &answer {
             Ok(view) => {
-                self.judge(self.record.reigns().took(taking, view.next_seq));
+                self.judge(self.record.reigns().sees(view));
                 let what = format_args!("writer {:?} takes the control journal", taking.new);
                 self.record.note(&self.ctx, what);
             }
@@ -135,8 +138,10 @@ impl<J: Journal> Journal for Line<J> {
             {
                 *record = Value::from(other);
             }
-            self.ledger.sends(record.as_bytes());
-            if !self.is_control {
+            if self.is_control {
+                self.ledger.sends(record.as_bytes());
+            } else {
+                self.ledger.sends_one_more(record.as_bytes());
                 reigns.joins(self.life, record.as_bytes());
             }
         }
@@ -174,6 +179,7 @@ impl<J: Journal> Journal for Line<J> {
             return Ok(page);
         }
         self.judge(reigns.control(page.from, &page.records));
+        self.judge(reigns.sees(&page.view));
         if self.planted == Some(Break::LeadsWithoutTerm)
             && !reigns.has_turn(self.life)
             && self.ctx.random().random_bool(0.1)
@@ -183,6 +189,10 @@ impl<J: Journal> Journal for Line<J> {
                 new: LeaderUuid(u128::from(self.ctx.random().random::<u64>()) + 1),
                 old: page.view.leader,
             };
+            // One time as a step of the controller, one time beside its steps.
+            if self.ctx.random().random_bool(0.5) {
+                self.judge(reigns.step(self.life, Step::Lead(taking.new)));
+            }
             // The next writer sees what this one did.
             let _ = self.set_leader(taking.new, taking.old).await;
         }
@@ -216,6 +226,7 @@ impl<J: Journal> Journal for Line<J> {
         up_to: Seq,
         seen: Seq,
     ) -> Result<JournalView, CallError> {
+        self.ledger.truncates(up_to.0);
         let view = self.inner.truncate(leader, up_to, seen).await?;
         self.record.count("truncate");
         Ok(view)

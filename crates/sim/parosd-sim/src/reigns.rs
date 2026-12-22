@@ -22,7 +22,7 @@ use election_sim::event::{Act, Life, Turn};
 use election_sim::line::act;
 use election_sim::truth::Truth;
 use paros_consensus::Value;
-use paros_consensus::journal::{LeaderUuid, Seq};
+use paros_consensus::journal::{JournalView, LeaderUuid, Seq};
 use paros_control::cell::{Cell, Command, Plan, RequestId, Step};
 use paros_replicated_state_machine::StateMachine;
 use paros_replicated_state_machine::record::Record;
@@ -62,8 +62,10 @@ struct Inner {
     steps: BTreeMap<Life, Step>,
     /// The writer that took the journal from each writer, and where.
     taken: BTreeMap<Option<LeaderUuid>, (LeaderUuid, u64)>,
-    /// How many times a machine took the control journal.
-    wins: u64,
+    /// The writers that each writer was sent to replace.
+    sent: BTreeMap<LeaderUuid, BTreeSet<Option<LeaderUuid>>>,
+    /// Every writer that the control journal named.
+    writers: BTreeSet<LeaderUuid>,
     /// The last position that each writer wrote.
     wrote: BTreeMap<LeaderUuid, u64>,
     /// A call that takes the control journal and that is late.
@@ -257,20 +259,38 @@ impl Reigns {
         ))
     }
 
-    /// `taking` won the journal, whose next position was `from`.
+    /// `taking` goes to the journal now.
+    pub fn sends(&self, taking: Taking) {
+        let mut inner = self.lock();
+        inner.sent.entry(taking.new).or_default().insert(taking.old);
+    }
+
+    /// An answer of the control journal showed `view`. Its writer took the
+    /// journal at the next position of the view or below, also when the answer
+    /// to its own call was lost.
     ///
     /// # Errors
     ///
-    /// The writer before it wrote later.
-    pub fn took(&self, taking: Taking, from: Seq) -> Result<(), String> {
+    /// Two writers replaced the same one, or the writer before this one wrote
+    /// later.
+    pub fn sees(&self, view: &JournalView) -> Result<(), String> {
+        let Some(new) = view.leader else {
+            return Ok(());
+        };
+        let from = view.next_seq;
         let mut inner = self.lock();
-        let Taking { new, old, .. } = taking;
+        inner.writers.insert(new);
+        // A machine that asked again after a lost answer can name two writers.
+        // Then the one that it replaced is not known.
+        let old = inner.sent.get(&new).filter(|olds| olds.len() == 1);
+        let Some(old) = old.and_then(|olds| olds.first().copied()) else {
+            return Ok(());
+        };
         let first = inner.taken.entry(old).or_insert((new, from.0));
         if first.0 != new {
             return Err(format!("reign: {first:?} and {new:?} replaced {old:?}"));
         }
         first.1 = first.1.min(from.0);
-        inner.wins += 1;
         old.map_or(Ok(()), |old| inner.fence(old))
     }
 
@@ -286,10 +306,10 @@ impl Reigns {
         inner.fence(writer)
     }
 
-    /// How many times a machine took the control journal.
+    /// How many writers took the control journal.
     #[must_use]
-    pub fn wins(&self) -> u64 {
-        self.lock().wins
+    pub fn wins(&self) -> usize {
+        self.lock().writers.len()
     }
 
     /// Makes `taking` late, and also cuts its machine from the journal of the

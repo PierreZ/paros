@@ -4,10 +4,11 @@
 //! The judge holds a read to three rules:
 //!
 //! - a write that the journal acknowledged before the read is there, at the
-//!   position that the answer named, unless it is below the floor of the
-//!   journal;
+//!   position that the answer named, unless a writer truncated it;
 //! - each record is one that somebody sent;
-//! - no record is there more times than it was sent.
+//! - no record is there two times. Only the journal of the election can hold
+//!   equal records of two writes: there, a record is not there more times
+//!   than it was sent.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -22,11 +23,13 @@ pub struct Ledger {
 
 #[derive(Default)]
 struct Inner {
-    /// How many times each record was sent.
+    /// How many times each record may be there.
     sent: BTreeMap<Vec<u8>, usize>,
     /// Each acknowledged record, by its position.
     acknowledged: BTreeMap<u64, Vec<u8>>,
     leader: Option<LeaderUuid>,
+    /// The highest floor that a writer asked for.
+    truncated: u64,
 }
 
 impl Ledger {
@@ -48,9 +51,22 @@ impl Ledger {
         record
     }
 
-    /// Somebody sends `record` now.
+    /// The one writer of the journal sends `record` now, which no other write
+    /// holds. It can send the same write again.
     pub fn sends(&self, record: &[u8]) {
+        self.lock().sent.insert(record.to_vec(), 1);
+    }
+
+    /// One of many writers sends `record` now. An equal record can be another
+    /// write.
+    pub fn sends_one_more(&self, record: &[u8]) {
         *self.lock().sent.entry(record.to_vec()).or_default() += 1;
+    }
+
+    /// A writer asks the journal to truncate below `up_to`.
+    pub fn truncates(&self, up_to: u64) {
+        let mut inner = self.lock();
+        inner.truncated = inner.truncated.max(up_to);
     }
 
     /// The journal took `record` at `at`.
@@ -96,6 +112,13 @@ impl Ledger {
         first: u64,
         read: &[Vec<u8>],
     ) -> Result<(), String> {
+        let inner = self.lock();
+        if first > inner.truncated {
+            return Err(format!(
+                "the journal starts at {first}, and no writer truncated above {}",
+                inner.truncated
+            ));
+        }
         for (at, record) in before.range(first..) {
             let found = usize::try_from(at - first).ok().and_then(|at| read.get(at));
             if found != Some(record) {
@@ -106,7 +129,6 @@ impl Ledger {
                 ));
             }
         }
-        let inner = self.lock();
         let mut seen: BTreeMap<&[u8], usize> = BTreeMap::new();
         for record in read {
             let name = String::from_utf8_lossy(record);
@@ -115,7 +137,7 @@ impl Ledger {
             *count += 1;
             if *count > sent {
                 return Err(format!(
-                    "{name:?} was sent {sent} times, and is there again"
+                    "{name:?} may be there {sent} times, and is there again"
                 ));
             }
         }
@@ -135,9 +157,8 @@ mod tests {
         let before = ledger.acknowledged();
         let read = [first.clone(), second.clone()];
         assert_eq!(ledger.judge(&before, 0, &read), Ok(()));
-        assert_eq!(ledger.judge(&before, 1, &read[1..]), Ok(()));
-        assert_eq!(ledger.judge(&before, 2, &[]), Ok(()));
-        assert!(ledger.judge(&before, 1, &[]).is_err());
+        // Nobody truncated the journal.
+        assert!(ledger.judge(&before, 1, &read[1..]).is_err());
 
         for wrong in [
             vec![],
@@ -149,9 +170,25 @@ mod tests {
         }
         assert!(ledger.acknowledge(1, &first).is_err());
 
-        // A record that was sent two times may be there two times.
+        // The one writer sends its write again: it is still one write.
         let twice = [first.clone(), second, first.clone()];
         ledger.sends(&first);
+        assert!(ledger.judge(&before, 0, &twice).is_err());
+        ledger.sends_one_more(&first);
         assert_eq!(ledger.judge(&before, 0, &twice), Ok(()));
+    }
+
+    #[test]
+    fn a_read_starts_where_a_writer_truncated() {
+        let ledger = Ledger::default();
+        let (first, second) = (ledger.send(), ledger.send());
+        ledger.acknowledge(0, &first).expect("a free position");
+        ledger.acknowledge(1, &second).expect("a free position");
+        let before = ledger.acknowledged();
+        ledger.truncates(1);
+        let rest = [second];
+        assert_eq!(ledger.judge(&before, 1, &rest), Ok(()));
+        assert!(ledger.judge(&before, 1, &[]).is_err());
+        assert!(ledger.judge(&before, 2, &[]).is_err());
     }
 }

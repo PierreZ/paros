@@ -21,7 +21,7 @@ const ROUND: usize = 6;
 const ROUNDS: usize = 10;
 
 /// What every level must do.
-const ALWAYS: [&str; 14] = [
+const ALWAYS: [&str; 15] = [
     "cell formed",
     "journal created",
     "task of a created journal",
@@ -36,6 +36,7 @@ const ALWAYS: [&str; 14] = [
     "holder of the turn refused by a late call",
     "controller gave its turn up",
     "create during a takeover",
+    "create sent again after a lost answer",
 ];
 
 /// Runs green rounds at `level` until each of [`ALWAYS`] and of `wanted`
@@ -83,7 +84,6 @@ fn a_cell_comes_back_when_every_machine_restarts() {
         Level::Reboot,
         &[
             "whole cell restarted",
-            "create sent again after a lost answer",
             "controller stopped before its answer",
         ],
     );
@@ -166,7 +166,12 @@ fn a_machine_that_stops_reading_the_control_journal_turns_red() {
 
 #[test]
 fn a_machine_that_takes_the_control_journal_with_no_turn_turns_red() {
-    turns_red(Level::Calm, Break::LeadsWithoutTerm, &["reign:"]);
+    // The turn, and the last step of the machine.
+    turns_red(
+        Level::Calm,
+        Break::LeadsWithoutTerm,
+        &["and the turn is", "its last step is"],
+    );
 }
 
 #[test]
