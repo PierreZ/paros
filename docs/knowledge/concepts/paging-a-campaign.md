@@ -135,6 +135,11 @@ keep-alive adds no entry to the merge and removes none.
 - The keep-alive resets the election clocks of the peers that answered, so they do not start a
   rival campaign while the candidate pages one slow peer (#428). A campaign whose ballot fell
   below the node's own promise sends no keep-alive: it can no longer win.
+- The keep-alive reaches only the acceptors that the campaign asks. Another node of the pool (a
+  spare, or a node with an older configuration) hears nothing and campaigns after its own
+  timeout. The driver must make that timeout grow: a node of paros-journal doubles its range for
+  each campaign that brought no leader, until the beats of one leader last
+  (`paros-journal/src/task/node/patience.rs`).
 
 ## 8. Costs
 

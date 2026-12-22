@@ -1449,6 +1449,7 @@ impl ParosJournal {
                 inner,
                 recorder: recorder.clone(),
                 agreement: Agreement::node(ctx, &recorder),
+                sealed_damaged: false,
             };
             // The node is retired once its answer `Retired` leaves: a crash
             // of the process right after it boots the node no more (the
