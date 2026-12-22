@@ -465,9 +465,10 @@ impl<N: Network, C: Clock> Handle<N, C> {
                     });
                 }
                 ClientAnswer::Truncated(view) => return Err(CallError::Truncated(view)),
-                ClientAnswer::NotServed => {
-                    // The node does not hold the records: read at the next
-                    // node, and the next call starts past this one too.
+                ClientAnswer::NotServed | ClientAnswer::Busy => {
+                    // The node does not hold the records, or holds as many
+                    // reads as it keeps: read at the next node, and the
+                    // next call starts past this one too.
                     let next = after(&inner.nodes(), target);
                     {
                         let mut first = inner.first_mut();
@@ -1047,7 +1048,10 @@ impl<N: Network, C: Clock> Handle<N, C> {
                         .sleep(pause(inner, tunables.tick, deadline))
                         .await;
                 }
-                ClientAnswer::NotLeader(..) => {
+                // Not the leader, or a node that holds as many calls as it
+                // keeps: it did not take the call, so a new copy under a
+                // new id runs at most once.
+                ClientAnswer::NotLeader(..) | ClientAnswer::Busy => {
                     let next = after(&nodes, target);
                     // The next call starts past this node too, unless another
                     // call moved the handle on since.
@@ -1465,28 +1469,39 @@ impl<N: Network, C: Clock> Inner<N, C> {
     /// Sends `call` to the task at `address` alone, and waits for its
     /// answer until the call timeout. Unlike a call to the leader, a call
     /// to one task moves nothing: the next call asks the node that it would
-    /// have asked.
+    /// have asked. A node that holds as many calls as it keeps answers
+    /// [`ClientAnswer::Busy`] and did not take the call: the handle sends
+    /// it again under a new id after a tick, until the call timeout.
     async fn ask_address(
         &self,
         address: &Address,
         call: ClientCall,
     ) -> Result<ClientAnswer, CallError> {
-        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        let mailbox = Mailbox::new();
-        // The guard takes the mailbox out of the handle however the call
-        // ends.
-        let _pending = Pending::new(self, id, None, mailbox.clone());
-        let packet = Packet::Call {
-            reply_to: self.me.clone(),
-            id,
-            call,
-        };
-        let _ = self.network.send(address, packet).await;
-        let timeout = self.config.tunables.call_timeout;
-        let answer = first(mailbox.take(), self.clock.sleep(timeout)).await;
-        match answer {
-            First::Left(answer) => Ok(answer),
-            First::Right(()) => Err(CallError::Unknown),
+        let tunables = self.config.tunables;
+        let deadline = self.clock.now() + tunables.call_timeout;
+        loop {
+            let left = deadline.saturating_sub(self.clock.now());
+            if left.is_zero() {
+                return Err(CallError::Unknown);
+            }
+            let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+            let mailbox = Mailbox::new();
+            // The guard takes the mailbox out of the handle however the
+            // call ends.
+            let _pending = Pending::new(self, id, None, mailbox.clone());
+            let packet = Packet::Call {
+                reply_to: self.me.clone(),
+                id,
+                call: call.clone(),
+            };
+            let _ = self.network.send(address, packet).await;
+            match first(mailbox.take(), self.clock.sleep(left)).await {
+                First::Left(ClientAnswer::Busy) => {
+                    self.clock.sleep(pause(self, tunables.tick, deadline)).await;
+                }
+                First::Left(answer) => return Ok(answer),
+                First::Right(()) => return Err(CallError::Unknown),
+            }
         }
     }
 }

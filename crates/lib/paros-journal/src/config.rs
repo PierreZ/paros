@@ -162,6 +162,13 @@ pub struct Tunables {
     /// `call_timeout / tick`, or a node drops a call that its handle still
     /// waits for (the default keeps 10 s against 3 s).
     pub pending_ticks: u64,
+    /// The most client calls that a node remembers ([`Tunables::pending_ticks`]
+    /// long), the most reads that it holds, and the most readers whose
+    /// address it keeps, each counted alone. A call or a read past the
+    /// bound gets [`ClientAnswer::Busy`](crate::wire::ClientAnswer::Busy)
+    /// and is not taken, so a client that sends many call ids cannot grow
+    /// the memory of a node without a limit. Floor: above zero.
+    pub held_calls: usize,
     /// How many beats of its controller a handover of the matchmaker set
     /// may first run with no progress before the controller gives it up.
     /// Each give-up doubles that patience, up to 64 times this value, so a
@@ -222,14 +229,16 @@ impl Tunables {
     /// of the open rounds, a controller that beats every 250 ms, a write
     /// of at most 1,024 records and 10 MB (10,000,000 bytes, the size limit
     /// of a `FoundationDB` transaction), batches of at most 16 requests,
-    /// a re-send of a request after 500 ms with no reply, and a storage
-    /// call that fails after 30 s.
+    /// a re-send of a request after 500 ms with no reply, a node that
+    /// holds at most 4,096 calls, reads and readers, and a storage call
+    /// that fails after 30 s.
     pub const DEFAULT: Self = Self {
         tick: Duration::from_millis(50),
         election_ticks: (10, 20),
         election_doublings: 5,
         call_timeout: Duration::from_secs(3),
         pending_ticks: 200,
+        held_calls: 4096,
         handover_stall_ticks: 100,
         controller_tick: Duration::from_millis(250),
         write_records: 1024,
@@ -303,6 +312,7 @@ impl Tunables {
             "the election range is not empty"
         );
         assert!(self.pending_ticks > 0, "a node keeps a call for a tick");
+        assert!(self.held_calls > 0, "a node holds a call");
         assert!(
             self.handover_stall_ticks > 0,
             "a handover runs for a tick before its node gives it up"

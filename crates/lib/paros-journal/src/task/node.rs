@@ -435,9 +435,19 @@ where
                 reply_to,
                 message,
                 pages,
-            } => self.take_read(reply_to, message, pages),
+            } => self.take_read(reply_to, message, pages).await,
             Packet::FromMatchmaker(reply) => self.take_matchmaker_answer(reply),
             Packet::Call { reply_to, id, call } => {
+                if self.taken.len() >= self.config.tunables.held_calls
+                    && !self.taken.contains_key(&(reply_to.clone(), id))
+                {
+                    probe!(
+                        reachable,
+                        "paros-journal: a node that remembers as many calls as it keeps refuses one"
+                    );
+                    self.answer(&reply_to, id, ClientAnswer::Busy).await;
+                    return Ok(Flow::Go);
+                }
                 if !self.take_once(&reply_to, id) {
                     return Ok(Flow::Go);
                 }
@@ -1204,12 +1214,31 @@ where
     /// and the page that each read asks for, and steps the core. Any other
     /// message, or more pages than a `Read` holds, is not a reader's: a
     /// correct handle never sends it, and the node drops it.
-    fn take_read(&mut self, reply_to: Address, message: Message, pages: Vec<PageAsk>) {
+    ///
+    /// A node holds at most [`Tunables::held_calls`](crate::config::Tunables::held_calls)
+    /// reads and as many readers. Past either bound, it answers each page
+    /// of a `Read` [`ClientAnswer::Busy`] and does not step the core; a
+    /// `PreRead` has no page to answer, so it goes as a lost packet does,
+    /// and its reader reads again at the next node.
+    async fn take_read(&mut self, reply_to: Address, message: Message, pages: Vec<PageAsk>) {
         let reader = match &message {
             Message::PreRead { reply_to, .. } | Message::Read { reply_to, .. } => *reply_to,
             _ => return,
         };
         if pages.len() > READ_BATCH {
+            return;
+        }
+        let held = self.config.tunables.held_calls;
+        let new_reader = !self.readers.contains_key(&reader);
+        if self.reading.len() + pages.len() > held || (new_reader && self.readers.len() >= held)
+        {
+            probe!(
+                reachable,
+                "paros-journal: a node that holds as many reads as it keeps refuses one"
+            );
+            for page in pages {
+                self.answer(&reply_to, page.ctx, ClientAnswer::Busy).await;
+            }
             return;
         }
         let now = self.core.ticks();
@@ -1480,8 +1509,9 @@ fn mark_answer(answer: &ClientAnswer) {
         // replica past the index of a read it holds, while a `Truncate`
         // chosen after the `PreRead` sits unfolded above the jump point: a
         // race inside one read window that no steer of the walk aims at. It
-        // has no mark.
-        ClientAnswer::NotServed => {}
+        // has no mark. The two places that refuse a call or a read past
+        // the bound of a node mark `Busy` themselves.
+        ClientAnswer::NotServed | ClientAnswer::Busy => {}
         ClientAnswer::Members(_) => {
             probe!(reachable, "paros-journal: a node answers the members");
         }
@@ -2345,6 +2375,115 @@ mod tests {
         // next call still gets its answer.
         assert_eq!(answers(7), 1, "one answer to the call: {sent:?}");
         assert_eq!(answers(8), 1, "the next call is taken: {sent:?}");
+    }
+
+    /// The answers that node 1 of `config` sends to `to`, by call id.
+    fn answers_to(sent: &[Sent], to: &Address) -> Vec<(u64, ClientAnswer)> {
+        sent.iter()
+            .filter_map(|(at, packet, _)| match packet {
+                Packet::Answer { id, answer } if at == to => Some((*id, answer.clone())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_node_that_remembers_as_many_calls_as_it_keeps_answers_busy() {
+        let mut config = journal(1);
+        config.tunables.held_calls = 2;
+        let handle = Address::from("handle");
+        let call = |id| Packet::Call {
+            reply_to: handle.clone(),
+            id,
+            call: ClientCall::Members,
+        };
+        // Two calls fill the memory of the node; the third is refused, and
+        // a second copy of a call it remembers is still dropped once.
+        let (_, sent) = run_on(&config, vec![call(1), call(2), call(3), call(2)]);
+        let answers = answers_to(&sent, &handle);
+        assert_eq!(answers.len(), 3, "one answer per call taken or refused: {sent:?}");
+        assert!(
+            answers[..2].iter().all(|(_, answer)| *answer != ClientAnswer::Busy),
+            "the first two calls are taken: {answers:?}"
+        );
+        assert_eq!(answers[2], (3, ClientAnswer::Busy), "the third is refused");
+    }
+
+    /// A `Read` of `reader` at `at`, sent from `handle`, with a page for
+    /// each of `ctxs`.
+    fn read_packet(
+        handle: &Address,
+        reader: u64,
+        ctxs: Vec<u64>,
+        at: paros_consensus::contract::message::ReadAt,
+    ) -> Packet {
+        Packet::Read {
+            reply_to: handle.clone(),
+            message: Message::Read {
+                reply_to: ReaderId(reader),
+                ctxs: ctxs.clone(),
+                at,
+            },
+            pages: ctxs
+                .into_iter()
+                .map(|ctx| PageAsk {
+                    ctx,
+                    from: Seq(0),
+                    max: 1,
+                })
+                .collect(),
+        }
+    }
+
+    /// The ids of the `Busy` answers to `handle`.
+    fn busy_to(sent: &[Sent], handle: &Address) -> Vec<u64> {
+        answers_to(sent, handle)
+            .into_iter()
+            .filter(|(_, answer)| *answer == ClientAnswer::Busy)
+            .map(|(id, _)| id)
+            .collect()
+    }
+
+    #[test]
+    fn a_node_that_holds_as_many_reads_as_it_keeps_answers_busy() {
+        use paros_consensus::contract::message::ReadAt;
+        let mut config = journal(1);
+        config.tunables.held_calls = 2;
+        let handle = Address::from("handle");
+        // Each read waits for a slot that the node has not executed.
+        let ahead = ReadAt::AtLeast(Some(Slot(100)));
+        // One read is held; a read of two more pages would pass the bound
+        // and is refused whole; a later read that fits is taken.
+        let (_, sent) = run_on(
+            &config,
+            vec![
+                read_packet(&handle, 1, vec![1], ahead),
+                read_packet(&handle, 2, vec![2, 3], ahead),
+                read_packet(&handle, 3, vec![4], ahead),
+            ],
+        );
+        assert_eq!(busy_to(&sent, &handle), vec![2, 3], "{sent:?}");
+    }
+
+    #[test]
+    fn a_node_that_keeps_as_many_readers_as_it_holds_answers_busy() {
+        use paros_consensus::contract::message::ReadAt;
+        let mut config = journal(1);
+        config.tunables.held_calls = 2;
+        let handle = Address::from("handle");
+        // Each read is served at once, but the node keeps the address of
+        // its reader for a read window: a third reader is refused.
+        let now = ReadAt::AtLeast(None);
+        let (_, sent) = run_on(
+            &config,
+            vec![
+                read_packet(&handle, 1, vec![1], now),
+                read_packet(&handle, 2, vec![2], now),
+                read_packet(&handle, 3, vec![3], now),
+                read_packet(&handle, 1, vec![4], now),
+            ],
+        );
+        assert_eq!(busy_to(&sent, &handle), vec![3], "{sent:?}");
     }
 
     #[test]

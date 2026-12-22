@@ -239,6 +239,27 @@ fn handover_stall(ctx: &SimContext, default: u64) -> u64 {
     stall
 }
 
+/// The key of the call bound of a seed in its state.
+const HELD: &str = "journal-sim held calls";
+
+/// How many calls, reads and readers a node of this seed holds, drawn on
+/// the first call: half of the seeds keep the default, the others hold 8
+/// to 64, so that the clients and the operator meet the bound and get
+/// `Busy` answers.
+fn held_calls(ctx: &SimContext, default: usize) -> usize {
+    if let Some(held) = ctx.state().get::<usize>(HELD) {
+        return held;
+    }
+    let random = ctx.random();
+    let held = if random.random_bool(0.5) {
+        default
+    } else {
+        random.random_range(8..65usize)
+    };
+    ctx.state().publish(HELD, held);
+    held
+}
+
 /// The key of the pace of the controllers of a seed in its state.
 const PACE: &str = "journal-sim controller pace";
 
@@ -994,6 +1015,7 @@ fn journal_config(
     config.tunables.write_bytes = usize::try_from(limits.bytes).expect("a limit of a seed");
     config.tunables.handover_stall_ticks =
         handover_stall(ctx, config.tunables.handover_stall_ticks);
+    config.tunables.held_calls = held_calls(ctx, config.tunables.held_calls);
     config.limits = core_pages(ctx);
     config.writer_mode = match writers {
         Writers::One => WriterMode::Single,
