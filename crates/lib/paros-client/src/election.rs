@@ -77,14 +77,19 @@ pub struct Config {
     pub poll: Duration,
     /// The time between two renewals of a session. A candidate that waits
     /// renews less often, at half of `lease`, while the leader has a
-    /// checkpoint to write. Floor: above zero.
+    /// checkpoint to write, and while its own reads do not reach the end of
+    /// the journal. Floor: above zero.
     pub heartbeat: Duration,
     /// How long a leader leads after the last renewal of its own that
     /// landed. Floor: above `heartbeat` and two times `poll`, the longest
     /// time between two renewals on a journal that answers at once. Keep it
     /// above that and two call timeouts of the journal: below that, one call
-    /// with no answer ends a term. The leader renews before a checkpoint and
-    /// not inside it, so keep it above the time to write one too.
+    /// with no answer ends a term. The leader does not renew inside a
+    /// checkpoint, so keep it also above the time to write one, `heartbeat`,
+    /// two times `poll` and one write. And a candidate must read faster than
+    /// all of them write. On a slow journal, each one writes a record in each
+    /// half of `lease`. So keep that half above the time of the calls that
+    /// read one record of each candidate, `member.read_max` in a call.
     pub lease: Duration,
     /// How long a session is silent before another candidate ends it.
     /// Floor: above `lease`, by more than the clocks of two machines drift
@@ -266,9 +271,11 @@ pub struct Election<P: LocalProviders, J> {
     data: Vec<u8>,
     silence: Silence,
     own: Option<Own<P::Time>>,
-    /// A join got no answer. It can be in the journal, also when a later
-    /// join of this candidate got its answer.
+    /// A join got no answer. It can be in the journal, or land at any later
+    /// time, also when a later join of this candidate got its answer.
     joining: bool,
+    /// The last read did not reach the end of the journal.
+    behind: bool,
     /// The session that the candidate gives up: it is never renewed again.
     leaving: Option<Session>,
 }
@@ -294,6 +301,7 @@ impl<P: LocalProviders, J: Journal> Election<P, J> {
             silence: Silence::default(),
             own: None,
             joining: false,
+            behind: false,
             leaving: None,
         }
     }
@@ -363,17 +371,17 @@ impl<P: LocalProviders, J: Journal> Election<P, J> {
     ///
     /// [`Error::Journal`] or [`Error::Shutdown`].
     pub async fn resign(&mut self) -> Result<(), Error> {
+        // A read shows the session that a join with no answer opened.
+        let mut looked = !self.joining;
         loop {
             // The lease ends before the resignation is on its way.
             if let Some(own) = &self.own {
                 own.end();
                 self.leaving = Some(own.session);
             }
-            // A read shows the session that a join with no answer opened.
-            if self.joining || self.state().is_none() {
-                if self.read().await?.is_some() && self.state().is_some() {
-                    self.joining = false;
-                } else {
+            if !looked {
+                looked = self.read().await?.is_some() && self.state().is_some();
+                if !looked {
                     self.pause().await?;
                 }
                 continue;
@@ -418,6 +426,7 @@ impl<P: LocalProviders, J: Journal> Election<P, J> {
     /// Reads the journal to its end. `None` when it did not answer.
     async fn read(&mut self) -> Result<Option<Seq>, Error> {
         let read = answered(self.member.sync().await);
+        self.behind = !matches!(read, Ok(Some(_)));
         self.learn(None);
         read
     }
@@ -456,7 +465,8 @@ impl<P: LocalProviders, J: Journal> Election<P, J> {
         }
         let landed = self.row().map(|(_, row)| row.number);
         let waits = self.turn().is_none();
-        let heartbeat = clock::heartbeat(&self.config, waits, self.checkpoint_is_due());
+        let crowded = self.behind || self.checkpoint_is_due();
+        let heartbeat = clock::heartbeat(&self.config, waits, crowded);
         let command = match (&mut self.own, landed) {
             (Some(own), Some(landed)) => {
                 if !own.renewals.due(now, heartbeat) {
@@ -467,6 +477,9 @@ impl<P: LocalProviders, J: Journal> Election<P, J> {
                     number: own.renewals.send(landed, now, self.config.lease),
                 }
             }
+            // The last join can be in the part that this candidate did not
+            // read.
+            _ if self.joining && self.behind => return Ok(()),
             _ => Command::Join {
                 candidate: self.me,
                 data: self.data.clone(),
@@ -643,7 +656,6 @@ impl<P: LocalProviders, J: Journal> Term<'_, P, J> {
                 return Ok(Lost::Ended);
             }
             if !self.lease.held() {
-                self.election.leave_the_old_lease();
                 return Ok(Lost::Silent);
             }
             let time = self.election.providers.time().clone();
@@ -668,7 +680,6 @@ impl<P: LocalProviders, J: Journal> Term<'_, P, J> {
                 }
             };
             if let Err(error) = ended {
-                self.election.leave_the_old_lease();
                 self.lease.set(Duration::ZERO);
                 return Err(error);
             }

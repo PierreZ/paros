@@ -101,7 +101,19 @@ impl Pace {
         let call =
             call_timeout(ctx).unwrap_or(paros_journal::config::Tunables::DEFAULT.call_timeout);
         let heartbeat = millis(200..800);
-        let lease = heartbeat + 2 * call + millis(0..1_000);
+        let read_max = if random.random_bool(0.5) {
+            Tunables::DEFAULT.read_max
+        } else {
+            random.random_range(1..9usize)
+        };
+        // The floor of `Config::lease`: two call timeouts, and in each half
+        // the time to read a record of every candidate. One more candidate
+        // comes in the quiet tail. A call that the journal answers takes
+        // less than the re-send period.
+        let candidates = ctx.topology().ips_in_group(GROUP).len() + 1;
+        let reads = u32::try_from(candidates.div_ceil(read_max)).unwrap_or(u32::MAX);
+        let to_read = 2 * reads * paros_journal::config::Tunables::DEFAULT.resend;
+        let lease = heartbeat + (2 * call).max(to_read) + millis(0..1_000);
         let chunk_max = write_bytes.min(4 * 1024) - CHUNK_HEADER;
         let pace = Self {
             config: Config {
@@ -112,11 +124,7 @@ impl Pace {
                 timeout: lease + lease / 8 + millis(300..1_500),
                 checkpoint_every: random.random_range(16..48u64),
                 member: Tunables {
-                    read_max: if random.random_bool(0.5) {
-                        Tunables::DEFAULT.read_max
-                    } else {
-                        random.random_range(1..9usize)
-                    },
+                    read_max,
                     chunk_bytes: random.random_range(CHUNK_FLOOR..chunk_max + 1),
                 },
             },

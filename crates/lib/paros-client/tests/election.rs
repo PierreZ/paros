@@ -14,7 +14,7 @@ use moonpool_sim::{
     SimContext, SimProviders, SimulationBuilder, SimulationResult, TimeProvider, Workload,
 };
 use paros_client::election::command::{CandidateId, Command};
-use paros_client::election::{Config, Lost, State};
+use paros_client::election::{Config, Error, Lost, State};
 use paros_client::{Election, Term};
 use paros_consensus::Value;
 use paros_consensus::journal::{JournalView, LeaderUuid, Seq, WriterMode};
@@ -39,6 +39,8 @@ enum Mode {
     Hangs,
     /// A truncate gets no answer, and does nothing.
     NoTruncate,
+    /// The journal refuses each write for good.
+    Refuses,
     /// This many reads answer, and then none does.
     Reads(usize),
 }
@@ -80,6 +82,18 @@ impl TestJournal {
             .iter()
             .filter_map(|bytes| Record::decode(bytes));
         records.filter(kind).count()
+    }
+
+    /// How many commands of the journal are a `kind`.
+    fn commands(&self, kind: impl Fn(&Command) -> bool) -> usize {
+        self.count(|record| match record {
+            Record::Command(bytes) => Command::decode(bytes).is_some_and(|c| kind(&c)),
+            _ => false,
+        })
+    }
+
+    fn joins(&self) -> usize {
+        self.commands(|command| matches!(command, Command::Join { .. }))
     }
 
     /// A candidate that `name` names.
@@ -133,7 +147,7 @@ impl Journal for TestJournal {
             return Err(CallError::Unknown);
         }
         // Each record of a checkpoint goes in a write of its own.
-        if records.len() > 1 {
+        if records.len() > 1 || mode == Mode::Refuses {
             return Err(CallError::TooLarge);
         }
         let answer = {
@@ -514,13 +528,7 @@ fn a_candidate_inside_a_checkpoint_opens_no_session() {
             assert!(inside > 0, "a read stops inside the checkpoint");
             journal.set(Mode::Well);
             a.lead().await.expect("the journal answers");
-            let is_join = |record: &Record| match record {
-                Record::Command(bytes) => {
-                    matches!(Command::decode(bytes), Some(Command::Join { .. }))
-                }
-                _ => false,
-            };
-            assert_eq!(journal.count(is_join), 1);
+            assert_eq!(journal.joins(), 1);
         })
     });
 }
@@ -550,4 +558,153 @@ fn a_config_leaves_time_for_the_renewals() {
         }
         .valid()
     );
+}
+
+/// Nobody polled the first term to its end: `lead` alone sees the old lease.
+#[test]
+fn the_lease_of_a_dropped_term_stays_over_when_the_same_term_comes_back() {
+    run(|journal| {
+        Box::pin(async move {
+            let mut a = journal.election("a");
+            let old = a.lead().await.expect("nobody else leads").lease();
+            journal.sleep(config().lease + DRIFT).await;
+            assert!(!old.held());
+            let term = a.lead().await.expect("the journal answers");
+            assert!(term.lease().held());
+            assert!(!old.held());
+        })
+    });
+}
+
+/// A renewal landed, and the program dropped the term before its answer came.
+#[test]
+fn a_question_does_not_renew_the_lease_of_a_dropped_term() {
+    run(|journal| {
+        Box::pin(async move {
+            let heartbeat = config().lease / 2;
+            let mut a = journal.election_with(
+                "a",
+                Config {
+                    heartbeat,
+                    ..config()
+                },
+            );
+            let mut term = a.lead().await.expect("nobody else leads");
+            let old = term.lease();
+            journal.set(Mode::Slow(config().lease));
+            let time = journal.ctx.time();
+            let lost = time.timeout(config().lease * 3 / 4, term.lost()).await;
+            assert!(lost.is_err(), "the answer of the renewal is on its way");
+            journal.set(Mode::Well);
+            journal.sleep(config().lease / 4 + DRIFT).await;
+            assert!(!old.held());
+            let leader = a.leader().await.expect("the journal answers");
+            assert!(leader.is_some(), "the session is still open");
+            assert!(!old.held());
+        })
+    });
+}
+
+#[test]
+fn a_term_that_ends_with_an_error_has_no_lease() {
+    run(|journal| {
+        Box::pin(async move {
+            let mut a = journal.election("a");
+            let mut term = a.lead().await.expect("nobody else leads");
+            let lease = term.lease();
+            journal.set(Mode::Refuses);
+            assert!(matches!(term.lost().await, Err(Error::Journal(_))));
+            assert!(!lease.held());
+        })
+    });
+}
+
+/// The first `resign` looked before the join landed.
+#[test]
+fn a_second_resignation_looks_again_for_a_join_with_no_answer() {
+    run(|journal| {
+        Box::pin(async move {
+            // One term, to know the name of the candidate.
+            let mut a = journal.election("a");
+            let term = a.lead().await.expect("nobody else leads");
+            let (candidate, _) = expire(&term);
+            term.resign().await.expect("the journal answers");
+            journal.set(Mode::ReadOnly);
+            let time = journal.ctx.time();
+            let led = time.timeout(config().poll / 2, a.lead()).await;
+            assert!(led.is_err(), "the join got no answer");
+            journal.set(Mode::Well);
+            a.resign().await.expect("the journal answers");
+            let data = b"a".to_vec();
+            journal.command(Command::Join { candidate, data }).await;
+            assert_eq!(journal.leader().await.as_deref(), Some("a"));
+            a.resign().await.expect("the journal answers");
+            assert_eq!(journal.leader().await, None);
+        })
+    });
+}
+
+/// A new candidate does not know what its join did, and its read stops inside
+/// the checkpoint at the floor.
+#[test]
+fn a_resignation_inside_a_checkpoint_reads_on() {
+    run(|journal| {
+        Box::pin(async move {
+            let member = Tunables {
+                read_max: 1,
+                ..Tunables::DEFAULT
+            };
+            let mut a = journal.election_with("a", Config { member, ..config() });
+            journal.set(Mode::Slow(Duration::from_secs(1)));
+            let time = journal.ctx.time();
+            let led = time.timeout(Duration::from_millis(500), a.lead()).await;
+            assert!(led.is_err(), "the answer of the join is on its way");
+            journal.set(Mode::Well);
+            let many = WriterMode::Multi;
+            let mut other = Member::new(journal.clone(), many, State::default(), member);
+            other.checkpoint().await.expect("nobody else writes");
+            other.truncate().await.expect("the journal answers");
+            a.resign().await.expect("the journal answers");
+            assert_eq!(journal.leader().await, None);
+        })
+    });
+}
+
+/// The writes land and no read answers: a second join would be one more
+/// record that every candidate must read.
+#[test]
+fn a_candidate_that_cannot_read_joins_once() {
+    run(|journal| {
+        Box::pin(async move {
+            let mut a = journal.election("a");
+            journal.set(Mode::Reads(0));
+            let time = journal.ctx.time();
+            let led = time.timeout(Duration::from_secs(2), a.lead()).await;
+            assert!(led.is_err(), "nothing shows the turn");
+            assert_eq!(journal.joins(), 1);
+        })
+    });
+}
+
+/// A candidate that waits, and whose reads do not reach the end, leaves room.
+#[test]
+fn a_candidate_that_falls_behind_renews_less_often() {
+    run(|journal| {
+        Box::pin(async move {
+            let mut a = journal.election("a");
+            a.lead().await.expect("nobody else leads");
+            let mut b = journal.election("b");
+            let time = journal.ctx.time();
+            let led = time.timeout(config().poll / 2, b.lead()).await;
+            assert!(led.is_err(), "a leads");
+            assert_eq!(journal.joins(), 2);
+            let renewals = || journal.commands(|c| matches!(c, Command::Renew { .. }));
+            let before = renewals();
+            journal.set(Mode::Reads(0));
+            let led = time.timeout(config().lease, b.lead()).await;
+            assert!(led.is_err(), "a leads");
+            let renewed = renewals() - before;
+            assert!((1..=2).contains(&renewed), "{renewed} renewals in a lease");
+        })
+    });
 }

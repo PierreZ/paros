@@ -51,10 +51,13 @@ impl Silence {
 
 /// The time between two renewals of a session.
 ///
-/// A checkpoint counts only when no other record lands before it. So while
-/// one is due, a candidate that `waits` leaves room for it.
-pub(super) fn heartbeat(config: &Config, waits: bool, checkpoint_is_due: bool) -> Duration {
-    if waits && checkpoint_is_due {
+/// A checkpoint counts only when no other record lands before it. And on a
+/// slow journal, a candidate that reads less than the others write never
+/// comes to the end. So while the journal is `crowded` (a checkpoint is due,
+/// or the reads of this candidate do not reach the end), a candidate that
+/// `waits` leaves room.
+pub(super) fn heartbeat(config: &Config, waits: bool, crowded: bool) -> Duration {
+    if waits && crowded {
         config.heartbeat.max(config.lease / 2)
     } else {
         config.heartbeat
