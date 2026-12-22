@@ -111,12 +111,14 @@ paros for a change of members, a disk fault or a compaction is paper-silent.
   handle with no batcher sends its resend to every node itself, as a frankenpaxos client sends
   to every leader on a timeout (`paros-journal/src/handle.rs`). A request that ends with no reply
   (its call timeout, or a caller that drops the call) counts as silence too: the first copy of
-  the next request of that handle goes to every node, and a batcher sees it as copy 2. Else a
+  one later request of that handle goes to every node, and a batcher sees it as copy 2; a batcher
+  also asks every node with a copy above 1 whose request it did not see before. Else a
   caller that gives up before a resend would leave a batcher with a leader that is gone. Why: a hint costs no round trip, a down leader gives no hint,
   and one copy to every node reaches the leader whatever number of nodes are down. A batch can then
   land twice; the client table runs each request once, and answers a copy of the client's last
   request with the outcome of its first run. A copy to every node goes alone in its batch, so
-  during a change of leader each client resend costs one slot. Check: [`specs/tla/batcher/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/batcher/)
+  during a change of leader each client resend, and one request after each silent one, costs one
+  slot and one packet to each node. Check: [`specs/tla/batcher/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/batcher/)
   (`batch` passes; the control `table_none`, with no client table, fails), the judge `once` of
   journal-sim, and its judge `answered`: a write sent while the journal is settled in one
   leadership gets its answer within the call timeout of its handle.

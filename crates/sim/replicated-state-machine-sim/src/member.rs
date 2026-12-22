@@ -16,6 +16,7 @@
 use std::time::Duration;
 
 use async_trait::async_trait;
+use journal_sim::level::Level;
 use journal_sim::under_test::{JournalHandle, Opened, ParosJournal};
 use moonpool_sim::{
     Process, RandomProvider, SimContext, SimulationResult, TimeProvider, swarm_op_enabled,
@@ -126,18 +127,30 @@ pub fn call_timeout(ctx: &SimContext) -> Option<Duration> {
     timeout
 }
 
+/// The odds that a member stops by itself some time after its start and
+/// loses everything, at the levels that take processes down.
+const STOPS: f64 = 0.4;
+
+/// The longest life of such a member, in milliseconds.
+const LIFE_MS: u64 = 40_000;
+
 /// The process of one member. moonpool creates a new one at each boot.
 pub struct MemberProcess {
     journal: ParosJournal,
+    level: Level,
     planted: Option<Break>,
 }
 
 impl MemberProcess {
-    /// A process that keeps its state on `journal`, with a planted break or
-    /// none.
+    /// A process that keeps its state on `journal` under the faults of
+    /// `level`, with a planted break or none.
     #[must_use]
-    pub fn new(journal: ParosJournal, planted: Option<Break>) -> Self {
-        Self { journal, planted }
+    pub fn new(journal: ParosJournal, level: Level, planted: Option<Break>) -> Self {
+        Self {
+            journal,
+            level,
+            planted,
+        }
     }
 }
 
@@ -154,12 +167,31 @@ impl Process for MemberProcess {
             .iter()
             .position(|ip| ip == ctx.my_ip())
             .expect("a member runs in a process of its group");
-        let opened = self.journal.open(ctx, call_timeout(ctx)).await?;
-        moonpool_sim::select! {
-            () = ctx.shutdown().cancelled() => Ok(()),
-            () = run(ctx, opened, self.planted, me) => Ok(()),
+        loop {
+            let opened = self.journal.open(ctx, call_timeout(ctx)).await?;
+            moonpool_sim::select! {
+                () = ctx.shutdown().cancelled() => return Ok(()),
+                () = run(ctx, opened, self.planted, me) => {},
+                () = life(ctx, self.level) => {},
+            }
         }
     }
+}
+
+/// The life of a member. It ends only before the quiet tail: the member then
+/// starts again with an empty memory and a new handle, as after a crash of
+/// its process. The faults of the low levels crash few processes, so this
+/// makes a restart frequent there.
+async fn life(ctx: &SimContext, level: Level) {
+    let random = ctx.random();
+    if level >= Level::Reboot && random.random_bool(STOPS) {
+        let life = Duration::from_millis(random.random_range(1_000..LIFE_MS));
+        let _ = ctx.time().sleep(life).await;
+        if !Registry::of(ctx.state()).phase().quiet {
+            return;
+        }
+    }
+    std::future::pending::<()>().await;
 }
 
 /// Runs member `me` on `opened`, for ever.

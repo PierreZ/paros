@@ -142,8 +142,8 @@ pub struct Tunables {
     pub election_ticks: (u64, u64),
     /// How long a handle waits for the answer to one call before it
     /// answers [`CallError::Unknown`](crate::handle::CallError::Unknown).
-    /// Floor: above [`Tunables::resend`], so that a call sends its request
-    /// again before it ends. Keep it well above the time that the network
+    /// Floor: above [`Tunables::resend`], so that a call has room for a
+    /// re-send. Keep it well above the time that the network
     /// and the disks need for one commit: below that time, every call ends
     /// unknown.
     pub call_timeout: Duration,
@@ -311,7 +311,7 @@ impl Tunables {
         assert!(!self.resend.is_zero(), "a re-send waits above zero");
         assert!(
             self.resend < self.call_timeout,
-            "a call lasts long enough to send its request again"
+            "a call has room for a re-send"
         );
     }
 }
@@ -763,7 +763,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "a call lasts long enough to send its request again")]
+    #[should_panic(expected = "a call has room for a re-send")]
     fn a_call_shorter_than_a_resend_is_refused() {
         Tunables {
             call_timeout: Tunables::DEFAULT.resend,

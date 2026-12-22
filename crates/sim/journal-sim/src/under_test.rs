@@ -90,6 +90,7 @@ pub mod writers;
 
 use std::collections::BTreeSet;
 use std::io;
+use std::pin::pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -101,8 +102,9 @@ use moonpool_rpc::{RpcConfig, RpcDriver};
 use moonpool_sim::Keep;
 use moonpool_sim::shard::Replica;
 use moonpool_sim::{
-    GroupFaults, RandomProvider, Shards, SimContext, SimProviders, SimTimeProvider,
-    SimulationBuilder, SimulationError, SimulationResult, TimeProvider, assert_sometimes,
+    GroupFaults, RandomProvider, Shards, SimContext, SimProviders, SimRandomProvider,
+    SimTimeProvider, SimulationBuilder, SimulationError, SimulationResult, TimeProvider,
+    assert_sometimes,
 };
 use paros_consensus::contract::Limits;
 use paros_consensus::journal::{JournalId, LeaderUuid, Seq as CoreSeq, WriterMode};
@@ -1865,6 +1867,7 @@ impl System for ParosJournal {
             handle,
             matchmaker_pool,
             time: ctx.time().clone(),
+            random: ctx.random().clone(),
             shards: ctx.shards(),
             hosts,
             tickets: std::sync::Mutex::new(std::collections::BTreeMap::new()),
@@ -1890,12 +1893,16 @@ pub struct Opened {
     pub driver: Driver,
 }
 
+/// The odds that two clones of the ticket of a write wait at once.
+const TWO_WAITS_ODDS: f64 = 0.25;
+
 /// The client of the workload: a handle of paros-journal.
 struct ParosClient {
     handle: JournalHandle,
     /// Every matchmaker of the journal, by task.
     matchmaker_pool: Vec<TaskId>,
     time: SimTimeProvider,
+    random: SimRandomProvider,
     /// The shards of the run: a move that started is declared.
     shards: Shards,
     /// The host of each node, as the journal declares it.
@@ -2051,7 +2058,18 @@ impl ParosClient {
                 .insert(records.clone(), ticket.clone());
             ticket
         };
-        let result = ticket.wait().await;
+        let result = if self.random.random_bool(TWO_WAITS_ODDS) {
+            // Two clones of the ticket wait at once: one of them gets the
+            // reply, and the journal runs the request once.
+            let (one, two) = (ticket.clone(), ticket);
+            match future::select(pin!(one.wait()), pin!(two.wait())).await {
+                Either::Left((Err(CallError::Unknown), other))
+                | Either::Right((Err(CallError::Unknown), other)) => other.await,
+                Either::Left((result, _)) | Either::Right((result, _)) => result,
+            }
+        } else {
+            ticket.wait().await
+        };
         if result != Err(CallError::Unknown) {
             self.tickets
                 .lock()

@@ -121,7 +121,9 @@ pub enum Packet {
     Submit {
         /// The request.
         request: Request,
-        /// The number of this copy of the request at its handle, from 1:
+        /// The number of this copy of the request at its handle, from 1,
+        /// or from 2 for the one request that asks every node after a
+        /// request that ended with no reply:
         /// the batcher tells a copy that the handle sent again from one
         /// that the network brought late.
         copy: u32,

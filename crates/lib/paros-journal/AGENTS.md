@@ -127,8 +127,8 @@ data; both do nothing outside a simulation. With the `assertions` feature
   it took: it drops a copy that it holds or whose number is not above the
   highest, and a refusal (`NotLeader` names its node) counts only for the
   requests it sent to that node and still waits for. A handle with no
-  batcher sends a resend to every node, and so does the first copy of a
-  request after one that ended with no reply (`Inner::silent`; a batcher
+  batcher sends a resend to every node, and so does the first copy of
+  one request after one that ended with no reply (`Inner::silent`; a batcher
   gets it as copy 2, and asks every node on a first copy above 1); it otherwise follows only the
   refusal of the node it sent its last copy to.
   `task/unbatcher.rs` scatters. Neither keeps anything on disk. A node storage loads as

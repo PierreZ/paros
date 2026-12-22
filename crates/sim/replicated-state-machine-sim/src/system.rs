@@ -75,15 +75,17 @@ impl System for Members {
 
     fn processes(&self, builder: SimulationBuilder) -> SimulationBuilder {
         let Self {
-            journal, planted, ..
+            journal,
+            level,
+            planted,
         } = *self;
         journal
             .processes(builder)
             .processes(MEMBERS, move || {
-                Box::new(MemberProcess::new(journal, planted))
+                Box::new(MemberProcess::new(journal, level, planted))
             })
             .faults(GroupFaults::Random)
-            .only(&self.level.kinds())
+            .only(&level.kinds())
     }
 
     fn window(&self) -> Duration {

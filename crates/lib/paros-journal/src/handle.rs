@@ -12,7 +12,9 @@
 //! batcher, or, with no batcher, to every node of the journal at once, as a
 //! frankenpaxos client sends to every leader on a timeout: the client table
 //! runs it once, and answers
-//! each copy with the outcome of the first run. With no result within
+//! each copy with the outcome of the first run. After a request that ended
+//! with no result, or that its caller dropped, one request goes to every node
+//! with its first copy (a batcher gets it as copy 2). With no result within
 //! [`Tunables::call_timeout`](crate::config::Tunables::call_timeout), the
 //! request is [`CallError::Unknown`]: it may be applied later, or never.
 //!
@@ -824,12 +826,13 @@ impl<N: Network, C: Clock> Handle<N, C> {
         // refuses no copy of this wait; a reply stays, it ends the request.
         mailbox.drop_if(|heard| matches!(heard, Heard::NotLeader { .. }));
         let mut target = inner.first().unwrap_or(nodes[0]);
-        // After a request that ended with no reply, this one asks every
+        // After a request that ended with no reply, one request asks every
         // node at once, with or without a batcher: a batcher asks every
         // node on a copy above the first. So a caller that gives up before
-        // a re-send still finds a new leader.
-        let after_silence = inner.silent.load(Ordering::Relaxed);
-        let mut asking = Asking::new(&inner.silent);
+        // a re-send still finds a new leader, and the other requests of
+        // the handle still share batches.
+        let after_silence = inner.silent.swap(false, Ordering::Relaxed);
+        let mut asking = Asking::new(inner);
         let copies = &speaking.copies;
         if after_silence {
             copies.fetch_max(1, Ordering::Relaxed);
@@ -854,6 +857,7 @@ impl<N: Network, C: Clock> Handle<N, C> {
                 probe!(reachable, "paros-journal: a client sends a request again");
             }
             again = true;
+            asking.alone = (inner.config.batchers.is_empty() && !every).then_some(target);
             let copy = copies.fetch_add(1, Ordering::Relaxed) + 1;
             self.send_copy(
                 request,
@@ -879,13 +883,12 @@ impl<N: Network, C: Clock> Handle<N, C> {
                             inner.move_first(hint);
                         }
                     }
-                    // A refusal that a node other than the target sent. On a
-                    // network that delivers a packet at most once none
-                    // comes: a node gets one copy alone, and the handle
-                    // waits for its refusal before it asks the next one.
-                    // Defence in depth: the target may still take this
-                    // copy.
-                    First::Left(Heard::NotLeader { from, .. }) if from != target => {}
+                    // A refusal that a node other than the target sent:
+                    // another wait on the same ticket asked that node. The
+                    // target may still take this copy.
+                    First::Left(Heard::NotLeader { from, .. }) if from != target => {
+                        probe!(reachable, "paros-journal: a client ignores a stale refusal");
+                    }
                     heard => break heard,
                 }
             };
@@ -923,9 +926,7 @@ impl<N: Network, C: Clock> Handle<N, C> {
                 // call asks the node after the silent one first, unless a
                 // hint names a node before then.
                 First::Right(()) => {
-                    if !every {
-                        inner.move_first(after(&nodes, target));
-                    }
+                    asking.leave_silent_node();
                     every = true;
                 }
             }
@@ -1057,18 +1058,35 @@ impl<N: Network, C: Clock> Handle<N, C> {
 }
 
 /// A request that waits for its reply. When it ends with none (the call
-/// timeout, or a caller that drops the call), the next request of the
-/// handle asks every node.
-struct Asking<'a> {
-    silent: &'a AtomicBool,
+/// timeout, or a caller that drops the call), the next request that starts
+/// asks every node, unless another request got a reply before.
+struct Asking<'a, N, C> {
+    inner: &'a Inner<N, C>,
+    /// The node that got the last copy, when it went to one node only.
+    alone: Option<NodeId>,
     answered: bool,
 }
 
-impl<'a> Asking<'a> {
-    fn new(silent: &'a AtomicBool) -> Self {
+impl<'a, N, C> Asking<'a, N, C> {
+    fn new(inner: &'a Inner<N, C>) -> Self {
         Self {
-            silent,
+            inner,
+            alone: None,
             answered: false,
+        }
+    }
+
+    /// The node that got the last copy alone did not answer: the next call
+    /// asks the node after it first, unless another call already moved the
+    /// handle on.
+    fn leave_silent_node(&mut self) {
+        let Some(silent) = self.alone.take() else {
+            return;
+        };
+        let next = after(&self.inner.nodes(), silent);
+        let mut first = self.inner.first_mut();
+        if first.is_none_or(|node| node == silent) {
+            *first = Some(next);
         }
     }
 
@@ -1077,9 +1095,12 @@ impl<'a> Asking<'a> {
     }
 }
 
-impl Drop for Asking<'_> {
+impl<N, C> Drop for Asking<'_, N, C> {
     fn drop(&mut self) {
-        self.silent.store(!self.answered, Ordering::Relaxed);
+        if !self.answered {
+            self.leave_silent_node();
+        }
+        self.inner.silent.store(!self.answered, Ordering::Relaxed);
     }
 }
 
@@ -2279,6 +2300,44 @@ mod tests {
             }
             close(&handle);
         }
+    }
+
+    #[test]
+    fn one_request_asks_every_node_after_a_silence() {
+        let handle = path(1, Box::new(|_, _| None));
+        handle.inner.clock.frozen.store(true, Ordering::Relaxed);
+        let mut calls: Vec<_> = (0..4)
+            .map(|_| Box::pin(handle.write(LeaderUuid(1), Seq(0), one_write())))
+            .collect();
+        assert!(poll_once(calls.remove(0)).is_pending());
+        let mut cx = Context::from_waker(Waker::noop());
+        for call in &mut calls {
+            assert!(call.as_mut().poll(&mut cx).is_pending());
+        }
+        let copies: Vec<u32> = handle
+            .inner
+            .network
+            .sent
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|(_, packet)| match packet {
+                Packet::Submit { copy, .. } => Some(*copy),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(copies, [1, 2, 1, 1]);
+        drop(calls);
+        close(&handle);
+    }
+
+    #[test]
+    fn a_dropped_call_leaves_the_node_that_did_not_answer() {
+        let handle = path(0, Box::new(|_, _| None));
+        handle.inner.clock.frozen.store(true, Ordering::Relaxed);
+        assert!(poll_once(handle.write(LeaderUuid(1), Seq(0), one_write())).is_pending());
+        assert_eq!(handle.inner.first(), Some(NodeId(2)));
+        close(&handle);
     }
 
     #[test]
