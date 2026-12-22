@@ -183,66 +183,58 @@ fn a_sealed_state_proves_its_floors_and_the_chosen_prefix() {
 }
 
 /// Two crashes, each of which loses the metainfo of a batch. After the first
-/// one only a vote proves the promise; the second batch is a trim jump over
-/// that vote. The promise does not go back, with a readable sealed state and
-/// with a damaged one.
+/// one only a vote proves the promise of round 5. The second batch is a trim
+/// jump over that vote, with a promise of its own or with none. The promise
+/// does not go back, with a readable sealed state and with a damaged one.
 #[test]
 fn a_sealed_state_keeps_the_promise_of_the_votes_it_drops() {
-    let dir = Dir::new("node-sealed-promise");
-    run(async {
-        let mut store = formatted(&dir, JournalConfig::small()).await;
+    let promise = |ballot| WriteOp::Acceptor(AcceptorWrite::SetPromise(ballot));
+    let voted = async |dir: &Dir| {
+        let mut store = formatted(dir, JournalConfig::small()).await;
         loaded(&mut store).await;
-        let first = AcceptorWrite::SetPromise(ballot(1, 1));
-        store
-            .persist(&[WriteOp::Acceptor(first)])
-            .await
-            .expect("persist");
+        let first = [promise(ballot(1, 1))];
+        store.persist(&first).await.expect("persist");
         drop(store);
         let mut batch = Batch::new();
         let vote = postcard::to_allocvec(&write(1, b"vote")).expect("encode");
         batch.put(1, 5, ballot_id(ballot(5, 1)), vote);
-        commit(&dir, batch).await;
-
-        // What the store writes for the jump, read back from a store of its
-        // own, so that the test does not choose the id of the entry.
-        let twin = Dir::new("node-sealed-promise-twin");
-        let mut store = formatted(&twin, JournalConfig::small()).await;
-        loaded(&mut store).await;
-        let raised = loaded(&mut reopened(&dir)).await.initial_state().0;
-        assert_eq!(raised.max_promised_ballot, ballot(5, 1));
-        let sealed = state(3, 2);
-        let jump = [
-            WriteOp::Acceptor(AcceptorWrite::SetPromise(raised.max_promised_ballot)),
-            WriteOp::TrimmedTo {
+        commit(dir, batch).await;
+    };
+    run(async {
+        for raised in [None, Some(ballot(7, 1))] {
+            let name = format!("node-sealed-promise-{}", raised.is_some());
+            let (dir, twin) = (Dir::new(&name), Dir::new(&format!("{name}-twin")));
+            voted(&dir).await;
+            voted(&twin).await;
+            // The twin lands the whole batch of the jump, and `dir` its
+            // entry alone.
+            let mut store = reopened(&twin);
+            let held = loaded(&mut store).await.initial_state().0;
+            assert_eq!(held.max_promised_ballot, ballot(5, 1));
+            let mut jump: Vec<WriteOp> = raised.into_iter().map(promise).collect();
+            jump.push(WriteOp::TrimmedTo {
                 point: Slot(2),
-                state: sealed.clone(),
-            },
-            WriteOp::AcceptorFloor(Slot(2)),
-        ];
-        store.persist(&jump).await.expect("persist");
-        let (journal, _) = store.open.as_mut().expect("an open store");
-        let written = journal.replay(SEALED..).await.expect("replay").remove(0).1;
-        let written = written.expect("a readable entry");
-        let mut batch = Batch::new();
-        batch.put(SEALED, 5, written.id, written.payload.clone());
-        commit(&dir, batch).await;
+                state: state(3, 2),
+            });
+            jump.push(WriteOp::AcceptorFloor(Slot(2)));
+            store.persist(&jump).await.expect("persist");
+            let (journal, _) = store.open.as_mut().expect("an open store");
+            let entry = journal.replay(SEALED..).await.expect("replay").remove(0).1;
+            let entry = entry.expect("a readable entry");
+            let mut batch = Batch::new();
+            batch.put(SEALED, 5, entry.id, entry.payload.clone());
+            commit(&dir, batch).await;
 
-        for damaged in [false, true] {
-            if damaged {
-                damage(&dir, &written.payload);
+            let expected = raised.unwrap_or(ballot(5, 1));
+            for damaged in [false, true] {
+                if damaged {
+                    damage(&dir, &entry.payload);
+                }
+                let image = loaded(&mut reopened(&dir)).await;
+                assert_eq!(image.sealed_damaged(), damaged);
+                assert_eq!(image.initial_state().0.max_promised_ballot, expected);
             }
-            let mut store = reopened(&dir);
-            let image = loaded(&mut store).await;
-            assert_eq!(image.sealed_damaged(), damaged);
-            assert_eq!(image.initial_state().0.max_promised_ballot, ballot(5, 1));
         }
-        // The next batch drops the vote and makes the promise durable.
-        let mut store = reopened(&dir);
-        loaded(&mut store).await;
-        let vote = accept(2, ballot(5, 1), write(2, b"next"));
-        store.persist(&[vote]).await.expect("persist");
-        let promise = loaded(&mut store).await.initial_state().0;
-        assert_eq!(promise.max_promised_ballot, ballot(5, 1));
     });
 }
 

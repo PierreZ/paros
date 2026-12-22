@@ -425,8 +425,8 @@ pub struct NodeStore<P: LocalStorageProvider> {
     /// The learned slot below which this store cleared the learned log's
     /// keys. A clear may land without the metainfo of its batch, so the
     /// store clears a range only once a metainfo or a sealed state that
-    /// raised the replica's floor above it is durable: a load reads the learned log from that
-    /// floor and never sees the keys left below it.
+    /// raised the replica's floor above it is durable: a load reads the
+    /// learned log from that floor and never sees the keys left below it.
     cleared: Slot,
     /// The beats since the store was created ([`Storage::scrub`]).
     beats: u64,
