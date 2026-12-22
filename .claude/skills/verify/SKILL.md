@@ -18,7 +18,7 @@ themselves: no step needs a secret, a screen or a network host other than the fl
 | The change touches | Run |
 |---|---|
 | `paros-consensus` | `cargo run -p paros-consensus --example single_decree` and `--example grow`; then the walks: `cargo nextest run --release -p consensus-sim` (more seeds: `MOONPOOL_WALK_SEEDS=1500`) |
-| a protocol rule | the above, then a Specular run (`docs/specular.md`, `scripts/specular.sh`) |
+| a protocol rule | the above, then its simulation judge with the rule (green) and without it (red). Specular runs are postponed (`docs/specular.md`) |
 | `paros-controller` | `cargo run -p paros-controller --example heal` |
 | `paros-journal`, `-port`, `-moonpool` | `cargo run -p paros-journal --example journal` and `--example many_writers`; `cargo run -p paros-journal-moonpool --example journal_sim` and `--example journal_tokio`; `cargo run -p paros-journal-port --example calls` |
 | `paros-replicated-state-machine` | `cargo run -p paros-replicated-state-machine --example kv` |
@@ -49,6 +49,6 @@ A check that cannot fail proves nothing. Pick the one that fits:
 
 Put in the report, for each run: the command, the last lines it printed (the summary, the
 seeds, the judges), and the exit code. Name what you did not run and why (for example, a
-Specular run that the change does not need). A red seed is a finding: replay it alone
+level that the change does not touch). A red seed is a finding: replay it alone
 (`target/campaigns/nightly replay <level> <seed>`, or `MOONPOOL_WALK_SEED=<seed>`), never
 run it again until it is green.

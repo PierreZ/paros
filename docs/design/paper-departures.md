@@ -4,12 +4,13 @@ paros builds each protocol as its paper gives it (the root `AGENTS.md`, "Follow 
 This page lists the rules of the code on `main` that Compartmentalized Paxos or Matchmaker Paxos
 does not give: a rule that replaces a rule of the paper, or a rule where the paper says nothing.
 Each entry gives the paper's text, the paros rule, the reason, and the check that decides it (a
-check that passes with the rule and a control that fails without it), or says that it has no
-control, and why. A check named `specs/tla/<folder>/` is a hand TLA+ model at commit
-`301b57d`; a new entry's check comes from a Specular run (`docs/specular.md`).
+check that passes with the rule and a control that fails without it), or, for an older entry, says that it
+has no control, and why. A check named `specs/tla/<folder>/` is a hand TLA+ model at commit
+`301b57d`; a new entry's check is a simulation judge while Specular
+runs are postponed (`docs/specular.md`), and the entry says that no Specular run checked it.
 
-A PR that adds a departure adds its entry here, with its Specular verdict. A PR that removes one removes
-its entry. A knowledge card (`docs/knowledge/concepts/`) points to
+A PR that adds a departure adds its entry here, with its check. A PR that removes one removes its
+entry. A knowledge card (`docs/knowledge/concepts/`) points to
 the entry and does not repeat it. Numbers are never used again.
 
 ## Compartmentalized Paxos
@@ -364,9 +365,9 @@ configuration"). A node also takes a configuration from a matchmaker's refusal: 
   the rule, in which a membership probe gave the fallback; no model checks the fallback to the
   configuration that the refusal names. [`specs/tla/owner-config/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/owner-config/) shows that an owner that may
   order at any time always has a configuration that wins (`Orderable`), but no model checks an
-  owner that orders only through a leader. A removal of this rule needs that check first (a
-  liveness check of `owner-config/` with per-node stored configurations, beats and `Released`
-  refusals).
+  owner that orders only through a leader. A removal of this rule needs a simulation
+  judge with a red control first. The liveness check of `owner-config/` with per-node stored
+  configurations, beats and `Released` refusals is a question for a later Specular run (#1949).
 - **M12. A node is a spare only once a scrub read its whole store.** Neither paper says anything
   on it: both take stable storage that keeps what it wrote. MMP reuses a node that left (M3).
   paros: a node reports in its feedback that its store is whole (`Feedback::Node::whole`) once a
