@@ -188,7 +188,8 @@ pub enum Feedback {
     /// `JournalConfig` of a controller is not one it asks (#1869 (pool
     /// refills)). A node that knows no leader, or that is a spare, tells
     /// each node it knows too, at the same pace. A node that receives it
-    /// admits the node to its pool, and passes it on once to each leader it
+    /// admits the node to its pool, and a node that does not lead passes an
+    /// announcement from the node itself on once to each leadership it
     /// knows: the new node may not know the leader's address, and a leader
     /// sends a node outside its pool nothing. It answers no ask.
     Announce {

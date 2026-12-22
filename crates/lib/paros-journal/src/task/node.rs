@@ -140,8 +140,10 @@ struct Node<'a, S, N> {
     /// the addresses of ([`Node::learn_from_core`]).
     learned: Option<Ballot>,
     /// For each node that announced itself to this node, the leader that
-    /// this node passed the announcement on to last ([`Node::admit`]).
-    relayed_to: BTreeMap<NodeId, Address>,
+    /// this node passed the announcement on to last, and the ballot this
+    /// node followed then ([`Node::admit`]). A node that the journal took
+    /// into a configuration leaves it ([`Node::learn_addresses`]).
+    relayed_to: BTreeMap<NodeId, (Address, Ballot)>,
 }
 
 /// The tasks, of `targets` (controllers or nodes), that a node announces
@@ -775,6 +777,9 @@ where
     /// the book did not know to the pool of the core (#1869 (pool
     /// refills)), before the core steps a message that carries `config`.
     pub(super) fn learn_addresses(&mut self, config: &AcceptorConfig) {
+        for member in config.members() {
+            self.relayed_to.remove(member);
+        }
         let joined = self.book.learn(config);
         if !joined.is_empty() {
             self.core.extend_pool(&joined);
@@ -1026,7 +1031,8 @@ where
     /// the pool (#1869 (pool refills)). A node that does not lead passes an
     /// announcement that came from the new node itself on to the leader it
     /// knows, whose address the new node may not know: once for each
-    /// leader, since a leader that changes does not know the new node.
+    /// leadership, since a new leader, or a leader that restarted, does not
+    /// know the new node.
     async fn admit(&mut self, node: NodeId, at: Address, relayed: bool) {
         if node == self.id {
             return;
@@ -1041,11 +1047,15 @@ where
         if relayed || self.core.is_leader() {
             return;
         }
-        if let Some(leader) = self
+        let leadership = self
             .leader_address()
-            .filter(|leader| *leader != at && self.relayed_to.get(&node) != Some(leader))
+            .filter(|leader| *leader != at)
+            .map(|leader| (leader, self.core.ballot()));
+        if let Some(leadership) = leadership
+            && self.relayed_to.get(&node) != Some(&leadership)
         {
-            self.relayed_to.insert(node, leader.clone());
+            let leader = leadership.0.clone();
+            self.relayed_to.insert(node, leadership);
             probe!(
                 reachable,
                 "paros-journal: a node passes an announcement on to the leader"
@@ -1979,7 +1989,7 @@ mod tests {
     }
 
     #[test]
-    fn a_node_passes_an_announcement_on_once_to_each_leader() {
+    fn a_node_passes_an_announcement_on_once_to_each_leadership() {
         let config = journal(1);
         let announce = Packet::Feedback {
             ask: 0,
@@ -2029,10 +2039,16 @@ mod tests {
                 announce.clone(),
                 announce.clone(),
                 beat(3, 2),
+                announce.clone(),
+                beat(2, 3),
                 announce,
             ],
         );
-        assert_eq!(relays(&sent, "node-2"), 1, "once to the first leader");
+        assert_eq!(
+            relays(&sent, "node-2"),
+            2,
+            "once to the first leader, and once again when it leads again"
+        );
         assert_eq!(
             relays(&sent, "node-3"),
             1,

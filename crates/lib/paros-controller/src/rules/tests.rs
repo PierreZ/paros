@@ -219,8 +219,9 @@ fn rule_2_keeps_the_leader_while_no_matchmaker_majority_answers() {
     view.observe_node(follower(3, &config));
     view.observe_matchmaker(matchmaker(0, &config));
     view.observe_node(stranded(5, &config, ballot(6, 5)));
-    assert!(
-        !matches!(decide(&view), Decision::Order(Order::StepDown { .. })),
+    assert_eq!(
+        decide(&view),
+        Decision::Hold(HoldReason::Matchmakers),
         "the leader stays while most matchmakers are away"
     );
     // Matchmaker 1 reports: {0, 1} is a quorum of the set in force.
@@ -258,6 +259,26 @@ fn rule_2_orders_the_leader_down_when_only_stranded_nodes_are_above_it() {
             above: None,
         }),
         "two stranded nodes give the same order"
+    );
+}
+
+#[test]
+fn rule_2_keeps_the_leader_while_a_reconfiguration_above_it_has_no_quorum() {
+    let config = majority(&[1, 2, 3]);
+    let target = majority(&[1, 4, 5]);
+    let mut view = view_of(&config, &[], &[1, 2, 3]);
+    view.observe_node(stranded(6, &config, ballot(6, 6)));
+    // A member of the set in force reports a reconfiguration onto
+    // {1, 4, 5} above the leader, and only node 1 of it reports: a
+    // campaign above the stranded node cannot win.
+    view.observe_matchmaker(MatchmakerFeedback {
+        reconfigured: Some((ballot(7, 3), target.clone())),
+        ..matchmaker(0, &config)
+    });
+    assert_eq!(
+        decide(&view),
+        Decision::Hold(HoldReason::Matchmakers),
+        "the leader stays: rule 3 holds for the reconfiguration"
     );
 }
 
@@ -338,8 +359,9 @@ fn rule_2_keeps_the_leader_while_no_campaign_can_win() {
     // A stranded node above the leader does not give the order either: no
     // election can follow the step-down.
     view.observe_node(stranded(4, &config, ballot(6, 4)));
-    assert!(
-        !matches!(decide(&view), Decision::Order(Order::StepDown { .. })),
+    assert_eq!(
+        decide(&view),
+        Decision::Hold(HoldReason::Phase1Lost),
         "no campaign can win, so the leader stays beside a stranded node"
     );
     // Node 2 reports: {1, 2} is a quorum, and the stranded node gives the
