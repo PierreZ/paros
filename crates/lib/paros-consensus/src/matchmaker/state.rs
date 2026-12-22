@@ -204,6 +204,13 @@ pub struct MatchmakerHardState {
 }
 
 impl MatchmakerHardState {
+    /// The members of `generation`, for a generation that this matchmaker
+    /// activated. Empty at generation 0, whose set is configuration.
+    #[must_use]
+    pub fn members(&self) -> &[MatchmakerId] {
+        &self.members
+    }
+
     /// The scalars of a new, empty store that the deployment's init
     /// formatted: nothing written yet, and the format marker on. A bootstrap
     /// member boots active for generation 0 from it; [`Default`] is a store

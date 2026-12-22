@@ -40,7 +40,7 @@ pub fn reached(events: &[Stamped]) -> bool {
             Event::LearnedFaulty { acceptor, slots } => {
                 faulty.entry(*acceptor).or_default().extend(slots);
             }
-            Event::Vote { acceptor, slot, .. } | Event::Learned { acceptor, slot } => {
+            Event::Vote { acceptor, slot, .. } | Event::Learned { acceptor, slot, .. } => {
                 if let Some(slots) = faulty.get_mut(acceptor) {
                     slots.remove(slot);
                 }
@@ -215,6 +215,7 @@ mod tests {
             Event::Learned {
                 acceptor: AcceptorId(1),
                 slot: 5,
+                value: 0,
             },
             boot(2, &[6]),
             boot(3, &[7]),

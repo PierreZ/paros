@@ -5,7 +5,8 @@
 //!
 //! The batcher keeps one lane of [`paros_consensus::batcher::Batcher`] and
 //! sends a lane to the node that it believes leads when the lane holds
-//! [`Tunables::batch_requests`] requests, or at its next beat. A node that
+//! [`Tunables::batch_requests`] requests, or once its first request waited
+//! [`Tunables::batch_delay`]. A node that
 //! does not lead gives the batch back ([`Packet::NotLeader`]): the batcher
 //! holds it, moves to the node of the hint (or to the next node when the
 //! hint names none), and sends it again at its next beat. A leader that
@@ -35,6 +36,7 @@
 //! waits for: without this rule, each repeated refusal would send its
 //! batch one more time, and the copies would grow at each hop.
 //!
+//! [`Tunables::batch_delay`]: crate::config::Tunables::batch_delay
 //! [`Tunables::batch_requests`]: crate::config::Tunables::batch_requests
 
 use std::collections::BTreeMap;
@@ -81,23 +83,24 @@ where
     let mut lane = Lane::new(config, me);
     let mut next_beat = clock.now() + tick;
     loop {
-        let wait = next_beat.saturating_sub(clock.now());
-        // A due beat goes first: `first` polls the network before the clock,
-        // so steady traffic would otherwise starve the flush of the lanes.
-        if wait.is_zero() {
-            lane.beat(&network, clock.now()).await;
+        // What is due goes first: `first` polls the network before the
+        // clock, so steady traffic would otherwise starve the lane.
+        let now = clock.now();
+        if next_beat <= now {
+            lane.beat(&network, now).await;
             next_beat = next_beat_after(next_beat, tick, clock.now());
             continue;
         }
-        match first(network.receive(), clock.sleep(wait)).await {
-            First::Left(packet) => {
-                let packet = packet.map_err(TaskError::Network)?;
-                lane.take(&network, packet, clock.now()).await;
-            }
-            First::Right(()) => {
-                lane.beat(&network, clock.now()).await;
-                next_beat = next_beat_after(next_beat, tick, clock.now());
-            }
+        if lane.due.is_some_and(|due| due <= now) {
+            lane.flush(&network, now).await;
+            continue;
+        }
+        let wake = lane.due.map_or(next_beat, |due| due.min(next_beat));
+        if let First::Left(packet) =
+            first(network.receive(), clock.sleep(wake.saturating_sub(now))).await
+        {
+            let packet = packet.map_err(TaskError::Network)?;
+            lane.take(&network, packet, clock.now()).await;
         }
     }
 }
@@ -108,6 +111,12 @@ struct Lane<'a> {
     config: &'a JournalConfig,
     me: Address,
     batcher: Batcher,
+    /// When the requests of the lane go out at the latest: the first one
+    /// then waited [`Tunables::batch_delay`](crate::config::Tunables::batch_delay).
+    /// `None` while the lane is empty. A batch that a node gave back waits
+    /// for the beat, so two nodes that name each other never trade it in a
+    /// tight loop.
+    due: Option<Duration>,
     /// Where each node is: the nodes of `config`, each node that a hint
     /// named with its address (#1869 (pool refills)), and each member that
     /// a matchmaker named ([`learn_members`]).
@@ -128,7 +137,7 @@ struct Lane<'a> {
 enum Place {
     /// In the lane, or in a batch that a node gave back, since the batcher
     /// took the request or the refusal: it goes out at the next beat at the
-    /// latest.
+    /// latest, and a request of the lane once its delay ends.
     Held { since: Duration },
     /// Sent to `to`. `at` is when the batcher took the request (or the
     /// refusal that sent it again), not when the lane went out: the
@@ -168,6 +177,7 @@ impl<'a> Lane<'a> {
             config,
             me,
             batcher,
+            due: None,
             leader: config.members[0],
             book: AddressBook::new(config),
             requests: BTreeMap::new(),
@@ -198,6 +208,13 @@ impl<'a> Lane<'a> {
                     (Place::Held { since: now }, copy),
                 );
                 let batches = self.batcher.push(self.config.journal, request);
+                // A lane that went out leaves at most this request behind.
+                let due = now + self.config.tunables.batch_delay;
+                self.due = match self.due {
+                    _ if self.batcher.pending() == 0 => None,
+                    Some(first) if batches.is_empty() => Some(first),
+                    _ => Some(due),
+                };
                 self.send(network, batches, now).await;
             }
             Packet::NotLeader {
@@ -219,8 +236,8 @@ impl<'a> Lane<'a> {
     }
 
     /// Where copy `copy` of a request that a handle submitted goes. A copy
-    /// of a request that the batcher holds goes nowhere (it goes out at the
-    /// next beat), and so does a copy whose number is not above the highest
+    /// of a request that the batcher holds goes nowhere (the held one goes out
+    /// soon), and so does a copy whose number is not above the highest
     /// that the batcher took: the network brought it late.
     /// A higher number means that the handle heard no reply: the node that
     /// the batcher believes leads may be down or slow, so the copy asks
@@ -348,6 +365,13 @@ impl<'a> Lane<'a> {
         self.asking = false;
     }
 
+    /// Sends the requests of the lane, whose first one waited its delay.
+    async fn flush<N: Network>(&mut self, network: &N, now: Duration) {
+        self.due = None;
+        let batches = self.batcher.tick();
+        self.send(network, batches, now).await;
+    }
+
     /// The beat: flush the lane, and send the held batches again to the
     /// node that the batcher now believes leads.
     async fn beat<N: Network>(&mut self, network: &N, now: Duration) {
@@ -356,6 +380,7 @@ impl<'a> Lane<'a> {
             Place::Held { .. } => true,
             Place::Sent { at, .. } => now.saturating_sub(*at) <= keep,
         });
+        self.due = None;
         let mut batches = self.batcher.tick();
         batches.extend(self.batcher.leader_changed());
         self.send(network, batches, now).await;
@@ -413,6 +438,7 @@ mod tests {
     use std::sync::Mutex;
     use std::task::{Context, Poll, Waker};
 
+    use paros_consensus::Value;
     use paros_consensus::journal::{ClientAddress, Entry, JournalId, LeaderUuid, Op, Seq};
     use paros_consensus::membership::MatchmakerId;
 
@@ -513,6 +539,126 @@ mod tests {
         now(lane.take(&network, refusal, BEAT * 2));
         now(lane.beat(&network, BEAT * 3));
         assert_eq!(network.take(), []);
+    }
+
+    #[test]
+    fn a_request_waits_one_batch_delay_and_no_beat() {
+        let config = config();
+        let delay = config.tunables.batch_delay;
+        let network = Sent::default();
+        let mut lane = Lane::new(&config, Address::from("batcher-0"));
+        assert_eq!(lane.due, None);
+        now(lane.take(&network, submit(1, 1), delay));
+        // A second request joins the batch and moves no deadline.
+        now(lane.take(&network, submit(2, 1), delay * 3 / 2));
+        assert_eq!(lane.due, Some(delay * 2));
+        assert_eq!(network.take(), []);
+        now(lane.flush(&network, delay * 2));
+        assert_eq!(network.take(), [("node-1".to_owned(), 2)]);
+        assert_eq!(lane.due, None);
+        // A refused batch waits for the beat, not for the delay.
+        let refusal = Packet::NotLeader {
+            from: NodeId(1),
+            hint: Some(NodeId(2)),
+            at: None,
+            requests: vec![request(1), request(2)],
+        };
+        now(lane.take(&network, refusal, delay * 3));
+        assert_eq!(lane.due, None);
+        now(lane.flush(&network, delay * 4));
+        assert_eq!(network.take(), []);
+        now(lane.beat(&network, BEAT));
+        assert_eq!(network.take(), [("node-2".to_owned(), 2)]);
+    }
+
+    #[test]
+    fn a_request_that_a_full_batch_leaves_waits_its_own_delay() {
+        let mut config = config();
+        config.tunables.write_records = 1;
+        let delay = config.tunables.batch_delay;
+        let one_record = |client| {
+            let mut request = request(client);
+            let Op::Write(entry) = &mut request.op else {
+                unreachable!("the test request writes");
+            };
+            entry.records.push(Value::new(vec![1]));
+            Packet::Submit { request, copy: 1 }
+        };
+        let network = Sent::default();
+        let mut lane = Lane::new(&config, Address::from("batcher-0"));
+        now(lane.take(&network, one_record(1), Duration::ZERO));
+        // Two records pass the limit: the first request goes out.
+        now(lane.take(&network, one_record(2), delay / 2));
+        assert_eq!(network.take(), [("node-1".to_owned(), 1)]);
+        assert_eq!(lane.due, Some(delay / 2 + delay));
+    }
+
+    /// A clock whose sleeps end at once and move it on, and a network that
+    /// brings one request at 10 ms, notes when a batch goes out, and then
+    /// fails.
+    #[derive(Default)]
+    struct OneRequest {
+        now: Mutex<Duration>,
+        came: Mutex<bool>,
+        sent: Mutex<Option<Duration>>,
+    }
+
+    impl Clock for &OneRequest {
+        fn now(&self) -> Duration {
+            *self.now.lock().unwrap()
+        }
+        async fn sleep(&self, duration: Duration) {
+            *self.now.lock().unwrap() += duration;
+        }
+    }
+
+    impl Network for &OneRequest {
+        fn send(&self, _: &Address, _: Packet) -> impl Future<Output = io::Result<()>> {
+            *self.sent.lock().unwrap() = Some(Clock::now(self));
+            std::future::ready(Ok(()))
+        }
+        async fn receive(&self) -> io::Result<Packet> {
+            if self.sent.lock().unwrap().is_some() {
+                return Err(io::Error::other("the test ends"));
+            }
+            if !std::mem::replace(&mut *self.came.lock().unwrap(), true) {
+                *self.now.lock().unwrap() = Duration::from_millis(10);
+                return Ok(submit(1, 1));
+            }
+            std::future::pending().await
+        }
+        fn host(&self, address: &Address) -> String {
+            address.0.clone()
+        }
+    }
+
+    #[test]
+    fn the_loop_sends_a_lone_request_after_the_delay() {
+        let config = config();
+        let world = OneRequest::default();
+        now(async {
+            let end = run_batcher(&config, 0, &world, &world).await;
+            assert!(matches!(end, Err(TaskError::Network(_))));
+        });
+        let sent = world.sent.lock().unwrap().expect("the request goes out");
+        assert_eq!(
+            sent,
+            Duration::from_millis(10) + config.tunables.batch_delay
+        );
+        assert!(sent < config.tunables.tick);
+    }
+
+    #[test]
+    fn a_full_lane_leaves_no_deadline() {
+        let config = config();
+        let full = config.tunables.batch_requests;
+        let network = Sent::default();
+        let mut lane = Lane::new(&config, Address::from("batcher-0"));
+        for client in 1..=full as u64 {
+            now(lane.take(&network, submit(client, 1), Duration::ZERO));
+        }
+        assert_eq!(network.take(), [("node-1".to_owned(), full)]);
+        assert_eq!(lane.due, None);
     }
 
     #[test]
