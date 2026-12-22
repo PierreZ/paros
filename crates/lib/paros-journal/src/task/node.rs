@@ -151,6 +151,9 @@ struct Node<'a, S, N> {
     /// Whether a leader lasted since the last draw of a timeout, after this
     /// node waited longer than the first range.
     lasts: bool,
+    /// Whether the node drained a batch since it last opened a page
+    /// ([`Node::open_next_page`]): the core may have one more.
+    drained: bool,
 }
 
 /// What the loop does after an input.
@@ -273,6 +276,7 @@ where
         relayed_to: BTreeMap::new(),
         patience,
         lasts: false,
+        drained: false,
     };
     // The configurations that the node stores name the nodes that joined
     // after the journal started: the pool of the core admits them again at
@@ -286,7 +290,9 @@ where
             node.core
                 .set_election_timeout(random.between(low, high.max(low + 1)));
         }
-        let more = node.drain().await?;
+        node.drain().await?;
+        node.open_next_page();
+        node.drain().await?;
         node.declare();
         let wait = next_beat.saturating_sub(clock.now());
         // A due beat goes first: `first` polls the network before the clock,
@@ -300,11 +306,18 @@ where
             if node.retires_on_its_own().await {
                 return Ok(());
             }
+            // The packets that wait go before the next beat, also when each
+            // persist takes longer than a beat: the election clock must not
+            // run while the beats of a live leader stay unread.
+            if node.take_waiting().await? == Flow::Retired {
+                return Ok(());
+            }
             continue;
         }
         // A long recovery runs over many pages: between two of them the node
         // takes the packets that already wait, and it sleeps only once no
         // page is left.
+        let more = node.drained;
         let woken = if more {
             first(node.network.receive(), std::future::ready(())).await
         } else {
@@ -1271,25 +1284,34 @@ where
         }
     }
 
-    /// Drains the batches of the core: for each batch, persist, then send,
-    /// then answer. Then it opens the next page of a recovery or of an
-    /// apply walk, if one runs, and returns whether it drained a batch, so
-    /// whether the caller must drain again before it sleeps.
+    /// Opens the next page of a recovery or of an apply walk, if one runs,
+    /// once [`Self::drain`] handled the page before it.
     ///
-    /// It never drains that next page itself. A new leader proposes the log
-    /// that its Phase 1 found again, page by page, and each page is a
-    /// persist: a node that drains them all in one call sends no beat and
-    /// counts no vote until the last one. Its followers then see a log that
-    /// does not move, ask for a new round (`Recover`), and the leader drops
-    /// the round that was about to decide the log.
+    /// It is a step of its own, not a part of the drain. A new leader
+    /// proposes the log that its Phase 1 found again, page by page, and each
+    /// page is a persist: a node that drains them all in one call sends no
+    /// beat and counts no vote until the last one. Its followers then see a
+    /// log that does not move, ask for a new round (`Recover`), and the
+    /// leader drops the round that was about to decide the log.
+    ///
+    /// The node opens a page once it drained what it took before, and drains
+    /// the page at once: a page never shares a batch with other work, and
+    /// what the node answers between two pages comes from a durable state.
+    fn open_next_page(&mut self) {
+        if std::mem::take(&mut self.drained) {
+            self.core.advance_recovery();
+        }
+    }
+
+    /// Drains the batches of the core until it has nothing more to do: for
+    /// each batch, persist, then send, then answer.
     ///
     /// The batch is copied out of the core and released before the first
     /// await, as the contract of `Ready` asks of an async driver ("Async
     /// drivers"). The core then holds the flight rule itself: it panics on
     /// any input until [`ColocatedNode::durable`] gives the flight back,
     /// and the loop gives it back only after the persist.
-    async fn drain(&mut self) -> Result<bool, TaskError> {
-        let mut drained = false;
+    async fn drain(&mut self) -> Result<(), TaskError> {
         loop {
             // The set that the core believes in force names where its
             // members are: a matchmaker that joined under a new id is in
@@ -1301,12 +1323,9 @@ where
             let ready = self.core.ready();
             if ready.is_empty() {
                 ready.advance();
-                if drained {
-                    self.core.advance_recovery();
-                }
-                return Ok(drained);
+                return Ok(());
             }
-            drained = true;
+            self.drained = true;
             let writes = ready.writes().to_vec();
             let messages = ready.messages().to_vec();
             let to_matchmakers = ready.to_matchmakers();
@@ -1843,13 +1862,31 @@ mod tests {
     /// Node 1 of `config` takes `packets`, which all wait when it starts:
     /// the number of its persists, and the packets that it sent.
     fn run_on(config: &JournalConfig, packets: Vec<Packet>) -> (usize, Vec<Sent>) {
-        run_script(config, packets.into_iter().map(|packet| (0, packet)))
+        let packets = packets.into_iter().map(|packet| (0, packet));
+        run_script(config, Duration::ZERO, packets)
+    }
+
+    /// A clock that only a persist moves, by the time that one takes.
+    struct Working<'a> {
+        persists: &'a Cell<usize>,
+        persist: Duration,
+    }
+
+    impl Clock for Working<'_> {
+        fn now(&self) -> Duration {
+            self.persist * u32::try_from(self.persists.get()).expect("few persists")
+        }
+
+        fn sleep(&self, _duration: Duration) -> impl Future<Output = ()> {
+            std::future::pending()
+        }
     }
 
     /// Like [`run_on`], where each packet arrives after its number of
-    /// persists.
+    /// persists, and each persist takes `persist`.
     fn run_script(
         config: &JournalConfig,
+        persist: Duration,
         packets: impl IntoIterator<Item = (usize, Packet)>,
     ) -> (usize, Vec<Sent>) {
         let persists = Cell::new(0);
@@ -1862,7 +1899,11 @@ mod tests {
             image: Some(MemStorage::new(config.node_config(NodeId(1)))),
             persists: &persists,
         };
-        let run = run_node(config, NodeId(1), storage, &script, Unused, Unused);
+        let clock = Working {
+            persists: &persists,
+            persist,
+        };
+        let run = run_node(config, NodeId(1), storage, &script, clock, Unused);
         let mut run = pin!(run);
         let mut cx = Context::from_waker(Waker::noop());
         for _ in 0..8 {
@@ -1943,26 +1984,37 @@ mod tests {
         assert_eq!(promises, [1, 1, 1]);
     }
 
-    /// A walk over many pages, here the apply of 200 slots that a decision of
-    /// the first one releases, does not keep a packet waiting until its last
-    /// page.
-    #[test]
-    fn a_packet_goes_between_two_pages_of_a_recovery() {
-        let decided = |slot| Packet::Peer {
+    /// The decision of `slot`, from node 2 at round 1.
+    fn decided(slot: u64) -> Packet {
+        Packet::Peer {
             from: NodeId(2),
             message: Message::Commit {
                 from: Party::Node(NodeId(2)),
-                ballot: Ballot {
-                    round: 1,
-                    node: NodeId(2),
-                    step: 0,
-                },
+                ballot: LED,
                 slot: Slot(slot),
                 command: Command::Noop,
             },
-        };
+        }
+    }
+
+    /// The ballot that node 2 leads at.
+    const LED: Ballot = Ballot {
+        round: 1,
+        node: NodeId(2),
+        step: 0,
+    };
+
+    /// A walk over many pages, here the apply of 200 slots that the decision
+    /// of the first one releases, does not keep a packet waiting until its
+    /// last page.
+    #[test]
+    fn a_packet_goes_between_two_pages_of_a_recovery() {
         let packets = (0..200).rev().map(|slot| (0, decided(slot)));
-        let (persists, sent) = run_script(&journal(1), packets.chain([(5, prepare(3))]));
+        let (persists, sent) = run_script(
+            &journal(1),
+            Duration::ZERO,
+            packets.chain([(5, prepare(3))]),
+        );
         let promised = sent
             .iter()
             .find(|(_, packet, _)| {
@@ -1980,6 +2032,51 @@ mod tests {
             promised < persists,
             "the promise left after persist {promised} of {persists}"
         );
+    }
+
+    /// A persist that takes longer than a beat makes a beat due after each
+    /// page. The node still reads the beats of its leader between two pages:
+    /// it does not campaign against it.
+    #[test]
+    fn a_long_walk_on_a_slow_disk_does_not_campaign() {
+        const BEATS: usize = 58;
+        let config = journal(1);
+        let beat = || Packet::Peer {
+            from: NodeId(2),
+            message: Message::Heartbeat {
+                from: NodeId(2),
+                ballot: LED,
+                commit: None,
+                config: None,
+                fence: None,
+                gc_floor: None,
+                floor: Slot(0),
+            },
+        };
+        // The node stores the decisions in about 30 persists, then applies
+        // them in 30 pages and more. The leader beats once in each of the
+        // first `BEATS` persists, so until then the node may not campaign.
+        let slots = 30 * 64;
+        let packets = (0..slots).rev().flat_map(|slot| {
+            let beat = (slot % 32 == 0).then(|| (0, beat()));
+            std::iter::once((0, decided(slot))).chain(beat)
+        });
+        let beats = (0..BEATS).map(|persists| (persists, beat()));
+        let slow = config.tunables.tick + Duration::from_millis(10);
+        let (persists, sent) = run_script(&config, slow, packets.chain(beats));
+        assert!(persists > BEATS, "only {persists} persists");
+        let campaign = sent.iter().find(|(_, packet, done)| {
+            *done <= BEATS
+                && matches!(
+                    packet,
+                    Packet::ToMatchmaker { .. }
+                        | Packet::Peer {
+                            message: Message::Prepare { .. },
+                            ..
+                        }
+                )
+        });
+        assert!(campaign.is_none(), "the node campaigned: {campaign:?}");
     }
 
     /// A node learns a node of no `JournalConfig` of its own from a
