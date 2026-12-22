@@ -227,8 +227,10 @@ lowest registration).
   campaigns too. When one read of the suffix takes longer than its election clock, its higher
   ballot ends the campaign, and the next candidate reads the whole suffix again. Two spares can
   so keep the cell without a leader. The keep-alive reaches them for that reason, and a `Nack` of
-  such a node must not end the campaign, nor the leadership that follows it: the answer can come
-  after the win, at a slot where the new leader has a round open.
+  such a node must not end the campaign. It must not end the leadership that follows either: a
+  node that got the first `Prepare` and is in no configuration later (the owner of an abandoned
+  ballot, or a member of a configuration that a testimony dropped) can answer after the win, at a
+  slot where the new leader has a round open.
 - **A partial page must not count.** A sender that owes a page has not answered; counting it
   would let the candidate merge a cut suffix and miss a value that could be chosen. The
   invariant is an assertion: "a paging sender has not answered completely" (`Election::paging`).

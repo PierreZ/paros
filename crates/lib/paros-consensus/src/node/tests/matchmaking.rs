@@ -542,8 +542,7 @@ fn a_nack_of_a_prior_member_deposes_a_leader_with_an_open_probe() {
     assert!(!n.is_leader(), "the probe asks node 2");
 }
 
-/// A `Nack` of `camp` at slot 1, where the keep-alive of
-/// [`paging_with_a_spare`] asks from.
+/// A `Nack` of `camp` at slot 1.
 fn nack_at_one(from: u64, camp: Ballot, floor: u64) -> Message {
     Message::Nack {
         from: NodeId(from),
@@ -565,9 +564,11 @@ fn a_nack_of_a_spare_does_not_end_a_campaign() {
     assert_eq!(n.role(), NodeRole::Follower, "a member's Nack ends it");
 }
 
-/// The answer of a spare to a keep-alive can come after the win, at a slot
-/// where the new leader has a round open. It does not end the leadership:
-/// the round asks only members. The `Nack` of a member ends it.
+/// The `Nack` of a node outside the leader's configuration can come after
+/// the win, at a slot where the new leader has a round open: the node got the
+/// first `Prepare` as the owner of an abandoned ballot, or as a member of a
+/// configuration that a testimony dropped. It does not end the leadership,
+/// because the round asks only members. The `Nack` of a member ends it.
 #[test]
 fn a_late_nack_of_a_spare_does_not_depose_the_leader() {
     let mut n = paging_with_a_spare();

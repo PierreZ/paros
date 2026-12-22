@@ -1224,9 +1224,11 @@ impl ColocatedNode {
     /// Whether a `Nack` of `from` at `ballot` can end the work in flight.
     ///
     /// The keep-alive of a paging campaign also reaches nodes that the
-    /// campaign does not need ([`ColocatedNode::keep_paging_promisers`]). Such
-    /// a node may refuse it, and its `Nack` may come after the win, at a slot
-    /// where the new leader has a round open. An `Accept` goes only to the
+    /// campaign does not need ([`ColocatedNode::keep_paging_promisers`]), and
+    /// such a node may refuse it. A node that got the first `Prepare` can also
+    /// be in no configuration later: an owner of an abandoned ballot, or a
+    /// member of a configuration that a testimony dropped. Its `Nack` may come
+    /// after the win, at a slot where the new leader has a round open. An `Accept` goes only to the
     /// members of the leader's configuration, and the `Prepare` of a fence or
     /// of a repair probe only to its prior configurations, so a refusal of any
     /// other node says nothing about a quorum that the work needs.
