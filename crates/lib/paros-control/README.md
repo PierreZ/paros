@@ -37,8 +37,10 @@ yet.
 5. `src/cell/machine.rs`: the manifest, and `work`, what a machine runs.
 6. `src/cell/description.rs`: the one function that builds a `JournalConfig`.
 7. `tests/cell.rs`: one test for each rule.
-8. In `paros-control-moonpool`: `src/service.rs` (the calls), then
-   `src/client.rs` (the client), then `examples/cell_sim.rs`.
+8. The calls, the client and their example:
+   `crates/lib/paros-control-moonpool/src/service.rs`,
+   `crates/lib/paros-control-moonpool/src/client.rs`, then
+   `crates/lib/paros-control-moonpool/examples/cell_sim.rs`.
 
 `src/cell/plan.rs`, `src/cell/id.rs` and `src/cell/bytes.rs` hold small
 types and the bytes. They can wait.
