@@ -7,8 +7,9 @@
 # pure: no runtime, no I/O, workspace crates only with no feature on, and a
 # build for wasm32-unknown-unknown. Layer 6 holds the adapters, the only crates
 # that may depend on a crate outside the workspace for what they do. Layer 7
-# holds the programs and the facade, layer 8 the crates that only test or show
-# the others (the walks and the site's wasm tool).
+# holds the facade and the client of a cell. Layers 8 and 9 hold the programs:
+# parosctl, then parosd, whose example runs parosctl. Layer 10 holds the crates
+# that only test or show the others (the walks and the site's wasm tool).
 #
 # The table is the one of #1409 with today's crates. A crate of the workspace
 # that is not here fails `scripts/check-layers.sh`, and so does a row whose
@@ -22,12 +23,17 @@ LAYER_TABLE='
 1 paros-journal-port
 2 paros-journal
 2 paros-replicated-state-machine
+3 paros-control
 6 paros-authz-biscuit
 6 paros-journal-moonpool
+6 paros-protocol
 7 paros
-8 consensus-sim
-8 journal-sim
-8 paros-wasm
+7 paros-client
+8 parosctl
+9 parosd
+10 consensus-sim
+10 journal-sim
+10 paros-wasm
 '
 
 # The highest pure layer.

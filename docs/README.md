@@ -5,6 +5,7 @@ Design, research and notes behind paros. No code here.
 - `design/`: the design of the code on `main`, for what spans many modules or crates.
   - `goals.md`: the long-term goals of paros (the website reads its table).
   - `layers.md`: the layers of the crates and how CI holds them.
+  - `cell.md`: the design of a parosd cell: its crates, the controller, tenants, copysets, limits.
   - `consensus-overview.md`: how the roles of the core fit, and the matchmaker set handover.
   - `consensus-rules.md`: matchmaking, reconfiguration, GC, retirement, generations.
   - `journal-calls.md`: the calls of `paros-journal` and what each one promises.
