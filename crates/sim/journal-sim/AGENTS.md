@@ -25,9 +25,8 @@ journal plan: <https://claude.ai/artifact/MwHhXTvf22h5sRTFfnHhZS>, tab
   one request of the client table name two outcomes (`Event::Reply`, from
   every result that a node or an unbatcher sends): the request ran two
   times; votes also turns red on any event of a wiped
-  acceptor, on a record below the promise that is not a catch-up, a
-  rewrite of a held vote or the write-back of a damaged record, and on the
-  send of a vote written below the promise: a stale accept). Pure state
+  acceptor, and on a record below the promise that is not a rewrite of
+  the vote it holds: a stale accept, red at its write). Pure state
   machines over the stream. The judge of inputs holds each input that the journal must refuse (the unset leader uuid, an
   empty write, a write at `u64::MAX`, a set leader to zero or to its old
   leader or from a leader that never led, a change with no member, outside
@@ -324,8 +323,8 @@ journal plan: <https://claude.ai/artifact/MwHhXTvf22h5sRTFfnHhZS>, tab
   wipe; at the rot level a node and a matchmaker whose store refused on
   damage, a faulty record reported at a boot, and the journal heals. The planted
   break of a wiped node that comes back under its id turns red in the
-  judge of votes, and at the reboot level the planted stale accept that answers turns
-  red in the judge of votes, at the send. The three planted breaks of a
+  judge of votes, and at the reboot level the planted stale accept turns
+  red in the judge of votes, at its write. The three planted breaks of a
   change (`under_test::planted`: a move that never ends, a retirement that
   waits for its check for ever, a handover left half done) each turn red
   in the judge of the quiet tail. The two planted breaks of a writer rule

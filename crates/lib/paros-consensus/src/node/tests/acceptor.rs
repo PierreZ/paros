@@ -91,12 +91,12 @@ fn chosen_value_survives_restart_over_a_stale_accept() {
 fn prepare_below_floor_is_nacked_not_promised() {
     let mut nodes = cluster_with_three_chosen();
     let n = &mut nodes[0];
-    n.compact(Slot(1)); // floor -> 2
+    n.raise_acceptor_floor(Slot(2));
     let _ = drain(n);
     let promise_before = n.hard_state().max_promised_ballot;
 
     // A higher ballot that would normally win a promise, but its from_slot is
-    // below our floor: those slots are chosen and we truncated them.
+    // below our floor: those slots are chosen and we dropped their votes.
     n.step(prepare(1, ballot(9, 1)));
     let out = drain(n);
     assert!(
@@ -114,7 +114,7 @@ fn prepare_below_floor_is_nacked_not_promised() {
 fn accept_below_floor_is_ignored() {
     let mut nodes = cluster_with_three_chosen();
     let n = &mut nodes[0];
-    n.compact(Slot(2)); // floor -> 3, whole prefix truncated
+    n.raise_acceptor_floor(Slot(3)); // the votes of the whole prefix go
     let _ = drain(n);
 
     n.step(accept(1, ballot(9, 1), 1, ucmd(1, 1, 99)));

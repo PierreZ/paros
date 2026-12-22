@@ -102,13 +102,15 @@ impl World {
         // vote or, where the replica knows the slot chosen, the learned
         // record if its ballot is higher. A vote at or above the ballot of
         // the decision holds the chosen value (P2c); a vote below it can
-        // hold another, and the learned record replaces it in the view.
+        // hold another, and the learned record replaces it in the view. The
+        // log starts at the compaction floor, as on the disk ([`Disk::log`]).
         let slots: std::collections::BTreeSet<Slot> = node
             .acceptor()
             .records()
             .keys()
             .chain(node.replica().chosen().iter())
             .copied()
+            .filter(|slot| *slot >= node.learned_floor())
             .collect();
         let accepted = slots
             .into_iter()
@@ -148,7 +150,7 @@ impl World {
                 hole: hole.0,
                 highest: highest.0,
             }),
-            floor: Some(node.acceptor().first_slot().0),
+            floor: Some(node.learned_floor().0),
             election: Some(ElectionView {
                 timeout,
                 elapsed: node.election_elapsed(),
