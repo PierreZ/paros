@@ -1454,6 +1454,10 @@ impl ParosJournal {
                 let run = std::pin::pin!(async {
                     if n > 0 {
                         freed(ctx, &previous).await;
+                        let disks = Disks::of(ctx.state());
+                        for lost in &previous {
+                            disks.clear_node(ctx, lost.id).await.map_err(disk)?;
+                        }
                         assert_sometimes!(
                             true,
                             "journal-sim: a lost node's machine joins under a new id"

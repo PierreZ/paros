@@ -1,8 +1,10 @@
 # The goals of paros
 
 The long-term goals of paros. They say what paros is for and how it is built. Goals 1 to 6
-describe the service (`parosd`), which is parked: the work now is the consensus core and the
-journal (root `AGENTS.md`). Goals 2 and 11 also guide the journal controller. The website reads this table for its `/parosd/` page.
+describe the service (`parosd`). Its MVP, one cell that heals itself, is being built beside
+the consensus core and the journal (root `AGENTS.md`); the frontend and the universe are parked.
+Goals 2 and 11 also guide the journal controller. The website reads this table for its
+`/parosd/` page.
 
 ## The goals
 
@@ -19,5 +21,8 @@ journal (root `AGENTS.md`). Goals 2 and 11 also guide the journal controller. Th
 | 9 | **Proved before built** | No protocol rule merges before Specular models and checks it, and no excuse in simulation. |
 | 10 | **Everything simulates, and it runs in the browser** | Every layer, and the whole service, runs in the deterministic simulation. The same code compiles to wasm and runs in a browser. |
 | 11 | **Easy to operate** | The service operates itself: it heals and it scales with no person in the loop. What a person would do by hand, a component does. Each component has one duty, and offers it as a call. |
+
+Goal 9 has two exceptions: the two rules of the parosd MVP that the root `AGENTS.md`,
+"Follow the papers", names.
 
 When you add a crate, ask: can a program that is not paros use it alone (goal 7)?

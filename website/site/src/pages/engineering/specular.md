@@ -18,9 +18,9 @@ code.
 of what it does, and validate the model against traces of real runs. TLC searches the model,
 and each counterexample goes back to the code as a test that must fail.
 
-**No rule merges before its check.** A change to a protocol rule needs a Specular verdict: a
-check that passes with the rule, a control that fails without it, and no reproduced
-counterexample.
+**No rule of the core merges before its check.** A change to a protocol rule of
+`paros-consensus` needs a Specular verdict: a check that passes with the rule, a control that
+fails without it, and no reproduced counterexample.
 
 ## The traces come from the walks
 
