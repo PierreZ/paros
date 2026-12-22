@@ -5,6 +5,10 @@ use std::collections::BTreeMap;
 
 use crate::event::{Act, Life, Turn};
 
+/// How many started checkpoints can wait for their end. One more drops the
+/// one for the lowest position.
+const OPEN_CHECKPOINTS: usize = 4;
+
 /// An open session.
 struct Open {
     session: u64,
@@ -64,6 +68,9 @@ impl Truth {
             match *act {
                 Act::Begin { covers } if covers <= at && Some(covers) > taken => {
                     started.insert(covers, at);
+                    if started.len() > OPEN_CHECKPOINTS {
+                        started.pop_first();
+                    }
                 }
                 Act::End { covers } if let Some(start) = started.remove(&covers) => {
                     taken = Some(covers);
