@@ -37,8 +37,8 @@ impl Tracer {
     }
 
     /// `report`, `afloor` and `taught`: the watermark that the batch
-    /// reported, then each raise of the acceptor floor: `taught` when a `Nack` of the batch carried that floor,
-    /// `afloor` otherwise. A raise comes before the floors and the learns
+    /// reported, then each raise of the acceptor floor: `taught` when a `Nack` of
+    /// the batch carried that floor, `afloor` otherwise. A raise comes before the floors and the learns
     /// of its batch: the floor point arrives on a beat, before the commits
     /// it carries.
     pub(super) fn reports(

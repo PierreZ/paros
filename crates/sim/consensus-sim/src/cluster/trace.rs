@@ -14,8 +14,9 @@
 //!    prepares it (an empty `H_b`) wins just after its `prepare`;
 //! 3. `accept` and `record` (as in 5) of each vote the batch wrote before
 //!    a floor; `learn`: each slot that the disk's chosen prefix grew by;
-//!    then `compact` and `trim`: each floor the batch wrote. A floor drops
-//!    the votes below it, so a vote written before it comes first;
+//!    then `compact` and `trim`: each floor the batch wrote. They drop
+//!    the learned records below them, and an acceptor floor drops the votes
+//!    below it, so a vote written before it comes first;
 //! 4. one event for each message the batch sends that changes a model:
 //!    the first `Prepare` of a ballot, the promise that raised an
 //!    acceptor, each page of a promise (`page`), the first `Accept` of each `(ballot, slot)` (`propose`),

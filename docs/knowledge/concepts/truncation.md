@@ -25,7 +25,8 @@ floor**. A node whose catch-up asks below a peer's floor gets a **trim-point jum
 - The Multi-Paxos log ([multi-paxos-log.md](multi-paxos-log.md) §2), plus the journal state
   machine judged at apply: `first_seq`, `next_seq`, the leader uuid and a term
   (`journal/state.rs`).
-- A floor is per node: below it, every slot is chosen and its record is gone **on this node**.
+- A floor is per node: below it, every slot is chosen and its learned record is gone
+  **on this node**. Its vote can stay longer, until the acceptor floor passes it (§3).
 
 ## 3. Roles and state
 
@@ -92,8 +93,8 @@ sequenceDiagram
 - **Only chosen slots go.** The floor moves only inside the chosen prefix ("a walk's compaction
   never outruns the chosen prefix"), and it drops learned records, never votes: a Phase 1 still finds
   the votes of a compacted slot. The votes go only below the floor point, where `f + 1` learners
-  hold each slot. A candidate that asks below it meets a member that refuses its `Prepare`, which
-  tells the candidate that those slots are already chosen (the `node/gc.rs` module doc).
+  hold each slot. A candidate that asks below it either finds the votes, or meets a member that
+  refuses its `Prepare`, which tells it that those slots are already chosen (the `node/gc.rs` module doc).
 - **The jump moves no promise** (#180). A trim point says nothing about a ballot, so a node that
   jumps keeps every promise it made, and a candidate still collects promises by Phase 1. The jump
   only raises the floor and the chosen index, which is the same fact the peer already holds.

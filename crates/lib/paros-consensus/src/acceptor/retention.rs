@@ -1,4 +1,4 @@
-//! Log retention — the one op that moves the acceptor's compaction floor.
+//! Log retention — the one op that moves the acceptor floor.
 //!
 //! A module, not a role. The floor belongs to the acceptor's windows (the
 //! records and the faulty set both raise it), and the role that moves
@@ -46,7 +46,7 @@ impl Acceptor<Command> {
     fn drop_prefix(&mut self, first: Slot) {
         assert!(
             first >= self.first_slot(),
-            "the compaction floor never moves backward"
+            "the acceptor floor never moves backward"
         );
         let watermark_before = self.vote_watermark();
         let dropped: u64 = self

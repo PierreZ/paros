@@ -166,10 +166,10 @@ impl ColocatedNode {
                 .is_none_or(|elapsed| elapsed == 0 || self.role == NodeRole::Leader),
             "only a leader's repair probe ages"
         );
-        // The cross-role couplings against the acceptor's floor: a compaction
-        // and a trim-point jump both retain the rounds above the floor they
-        // raise, so an in-flight Phase-2 round below it would address a slot
-        // whose record is gone.
+        // The cross-role couplings against the settled floor: a raise of the
+        // acceptor floor, a compaction and a trim-point jump each retain only
+        // the rounds above their floor, so an in-flight Phase-2 round below
+        // it would address a slot whose vote or learned record is gone.
         assert!(
             self.proposer
                 .rounds()
