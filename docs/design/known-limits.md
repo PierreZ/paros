@@ -104,7 +104,10 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23 and L28 ar
     not fit, and the node does not format.
   - `rpc_config` gives the frame of one journal. Every runtime that carries a task of the
     journal must use it: a runtime with a smaller frame drops a large packet with no error at
-    the sender.
+    the sender. The journals of a cell share the runtime of each machine, and a runtime fixes its
+    frame when it starts, so a cell fixes the write limits once, for all its journals:
+    `JournalRpc::network` refuses a journal above the frame. They share the queues of the
+    runtime too.
 - **L29. The scope of the journal library, stage 1** (the plan of the stage 1 close-out, agreed
   by Pierre on 2026-12-12). These limits are choices, not faults. Each one is lifted only for a
   user that needs it: parosd is their user. (Many writers, the first one, was lifted by #1837

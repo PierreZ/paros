@@ -24,6 +24,17 @@
 //! bound. [`crate::JournalRpc::network`] refuses a journal whose bound is
 //! above the frame of the runtime.
 //!
+//! **A cell fixes the write limits once, for all its journals.** A machine
+//! of a cell carries tasks of many journals on one runtime, and the frame of
+//! a runtime is fixed when it starts. So a journal that is created later
+//! must fit the frame that the running machines have: every journal of the
+//! cell uses the same `Tunables::write_records`, `Tunables::write_bytes`,
+//! `Tunables::batch_requests` and `Limits`, and the cell sizes its runtimes
+//! for its largest pool (the bound also grows with the number of nodes and
+//! matchmakers of a journal). A program that knows all its journals at its
+//! start can chain [`rpc_config`], one call for each journal: the result
+//! carries every one.
+//!
 //! Three kinds of packet carry data that the core does not page yet: the
 //! client table of the journal state that `TrimmedTo` carries (one entry
 //! for each client that ever sent a request, L31), the
@@ -108,7 +119,10 @@ pub fn frame_bytes(config: &JournalConfig) -> u32 {
 /// `base`, made able to carry the journal of `config`: a frame of at least
 /// [`frame_bytes`], and queues of at least two such frames, so that one
 /// large packet in a queue never refuses the next one. Every other setting
-/// of `base` stays.
+/// of `base` stays, and no setting goes down, so the result still carries
+/// each journal that `base` was made for. The journals of one runtime share
+/// its queues: a packet that finds one full is lost, and the journal sends
+/// it again.
 #[must_use]
 pub fn rpc_config(config: &JournalConfig, base: RpcConfig) -> RpcConfig {
     let frame = frame_bytes(config);
