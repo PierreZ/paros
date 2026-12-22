@@ -283,6 +283,11 @@ Steps 1 to 6 of #1564 (journal controller, version 1) built version 1. Each item
     `Policy::install_ticks` ticks. A refusal of a member that names the chosen set turns the run
     to that set, the reconstruction of the frozen majority is its bootstrap (any frozen majority
     gives a valid one), and the run publishes the set until every member serves it.
+    The stop needs a majority of the set before that is still frozen. When that set lost a member
+    for good and another member already serves the chosen set, the stop never closes. The run then
+    knows the chosen set from the refusal of the member that serves it, and it sends the `Chosen`
+    to the other members on each re-send (`Controller::tell_served_set`). M1b comes before M3, so
+    M3 does not tell them. A member that holds the bootstrap needs nothing more.
     [`specs/tla/handover-rebuild/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/handover-rebuild/) checks it: `knower` passes when the engine keeps a frozen majority
     of the set before, and the control `norebuild` leaves the set unserved.
   - **M2, a stuck member** (#1736 (no component replaces a matchmaker that stays Inactive in

@@ -814,6 +814,52 @@ fn an_owner_tells_a_chosen_set_again_when_its_publish_is_lost() {
     world.assert_shards_settled(&chosen);
 }
 
+/// The handover from {0, 1, 2} to {1, 2, 3} chose its set, only matchmaker 1
+/// learned it, the owner stopped, and matchmaker 0 is lost. The next owner
+/// stops {0, 1, 2} again (item M1b): the stop needs 1 and 2, but 1 serves
+/// the later set and names no successor. The owner tells 2 and 3 the set
+/// that 1 serves, also when its first `Chosen` requests are lost.
+#[test]
+fn an_owner_whose_stop_meets_a_member_that_moved_on_tells_the_later_set() {
+    let config = journal();
+    let mut world = World::recorded(&config);
+    let missed = |to: &Address, packet: &Packet| {
+        to.0 != "mm-1"
+            && matches!(
+                packet,
+                Packet::ToMatchmaker {
+                    request: ToMatchmaker::Reconfigure(ReconfigureRequest {
+                        purpose: ReconfigurePurpose::Chosen { .. },
+                        ..
+                    }),
+                    ..
+                }
+            )
+    };
+    world.lose = missed;
+    world.boot(100, 1);
+    world.run(100, &first_set(), [1, 2, 3]);
+    while world.deliver(false) {}
+    world.stop(100);
+    let serves = |world: &World<'_>, member| {
+        let feedback = world.matchmakers[&MatchmakerId(member)].feedback();
+        feedback.active && feedback.set.generation == MatchmakerGeneration(1)
+    };
+    assert!(serves(&world, 1), "1 learned the set");
+    assert!(
+        !serves(&world, 2) && !serves(&world, 3),
+        "2 and 3 missed it"
+    );
+    world.down.push(MatchmakerId(0));
+    world.boot(101, 1_000);
+    world.run(101, &first_set(), [1, 2, 3]);
+    while world.deliver(false) {}
+    assert!(!serves(&world, 2), "the first `Chosen` is lost");
+    world.lose = |_, _| false;
+    world.settle(0);
+    assert_eq!(world.chosen().members(), [1, 2, 3].map(MatchmakerId));
+}
+
 /// An operator that read the set of generation 1 asks a controller whose
 /// view still shows generation 0 to hand generation 0 over. The handover
 /// starts, meets the chosen successor, and the call is answered `Stale`,

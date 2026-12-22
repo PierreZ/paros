@@ -287,6 +287,7 @@ impl<N: Network> Controller<'_, N> {
         }
         mark_step(&step);
         self.answer_handover(&step).await;
+        self.tell_served_set().await;
         if let ReconfigurerStep::Done { successor } = &step {
             // Every member serves the set now: each one holds a whole copy.
             let _ = self.declare(successor, successor.members(), None);
@@ -312,6 +313,45 @@ impl<N: Network> Controller<'_, N> {
             }
         }
         self.flush_handover().await;
+    }
+
+    /// Tells the chosen set to its members while a stop waits, once a member
+    /// of the stopped set refused the stop because it serves that set.
+    ///
+    /// The owner that chose the set can be gone before its `Chosen` reached
+    /// the other members. When the stopped set also lost a member for good,
+    /// the stop needs the frozen copy of the member that moved on, and never
+    /// closes. The rules order the handover of an unserved set (item M1b)
+    /// before a publication (item M3), so no other step tells those members.
+    /// A member that holds the bootstrap serves the set after the `Chosen`.
+    /// The owner tells each one at most once for each re-send of the
+    /// handover ([`Controller::told`]).
+    async fn tell_served_set(&mut self) {
+        let ReconfigurerPhase::Stopping {
+            old,
+            target,
+            activated,
+            ..
+        } = self.handover.phase()
+        else {
+            return;
+        };
+        if activated.is_empty() {
+            return;
+        }
+        // A member that moved on made the run take the set it serves as its
+        // target (`MatchmakerReconfigurer::on_reply`).
+        let chosen = MatchmakerSet::new(MatchmakerGeneration(old.generation.0 + 1), target.clone());
+        let missing: Vec<MatchmakerId> = target
+            .iter()
+            .copied()
+            .filter(|member| !activated.contains(member))
+            .collect();
+        for member in missing {
+            if self.told.insert(member) {
+                self.publish_to_matchmaker(&chosen, member).await;
+            }
+        }
     }
 
     /// Tells matchmaker `to` that `set` was chosen (item M3 of
@@ -378,6 +418,7 @@ impl<N: Network> Controller<'_, N> {
         self.resend_in = random.between(low, high);
         self.told.clear();
         self.handover.resend();
+        self.tell_served_set().await;
         self.flush_handover().await;
     }
 
