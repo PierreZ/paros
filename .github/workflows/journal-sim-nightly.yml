@@ -20,8 +20,9 @@
 # A seed takes about 0.6 to 2 seconds on one core (reboot is the slowest:
 # 100 seeds in 199 s), so 1200 seeds on four cores take at most about 10
 # minutes of runs. The members of `replicated-state-machine-sim` take 3 to 5
-# seconds a seed: 200 seeds take about 4 minutes more. Both fit with the
-# build inside the 30 minutes of a job.
+# seconds a seed: 200 seeds take about 4 minutes more. Two journals on the
+# same machines take 5 to 15 seconds a seed: 50 seeds take about 3 minutes
+# more. All of it fits with the build inside the 30 minutes of a job.
 name: journal-sim nightly
 
 on:
@@ -75,6 +76,8 @@ jobs:
           # the same level: a sixth of the seeds, at about three times the
           # time of a seed.
           target/campaigns/campaign run "$LEVEL" "$((SEEDS / 6 + 1))" > "target/nightly/$LEVEL-members.log" 2>&1 || status=1
+          # Two journals on the same machines, each judged alone.
+          target/campaigns/nightly two "$LEVEL" "$((SEEDS / 24 + 1))" > "target/nightly/$LEVEL-two.log" 2>&1 || status=1
           cat target/nightly/*.log
           exit "$status"
       - name: Keep what the level reached

@@ -32,16 +32,15 @@ use moonpool_sim::{
     LocalStorageProvider, SimContext, SimStorageProvider, SimTimeProvider, StateHandle,
 };
 use paros_consensus::Config;
+use paros_consensus::journal::JournalId;
 use paros_journal_moonpool::storage::{JournalConfig, StoreKind, journal_id};
 use paros_journal_moonpool::{Bounded, MatchmakerStore, NodeStore};
 
+use crate::event::{JournalRef, of_journal};
 use crate::topology::TaskId;
 
 /// The key of the disks in the state of the iteration.
 const DISKS: &str = "journal-sim disks";
-
-/// The journal of every seed (`super::JOURNAL`), for the ids of the stores.
-use super::JOURNAL;
 
 /// What the program knows of the disk of one task.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -59,14 +58,21 @@ enum Disk {
     Damaged,
 }
 
-/// What the program knows of the disks of the tasks of one iteration: the
-/// state of each disk, and the nodes whose disk the record rot ruined
+/// What the program knows of the disks of the tasks of one journal in one
+/// iteration: the state of each disk, and the nodes whose disk the record rot ruined
 /// before their store read the damage ([`Disks::ruin`]).
+#[derive(Clone)]
+pub struct Disks {
+    journal: JournalRef,
+    stores: Stores,
+}
+
+/// The part of [`Disks`] in the state of the iteration.
 #[derive(Clone, Default)]
-pub struct Disks(
-    Arc<Mutex<BTreeMap<TaskId, Disk>>>,
-    Arc<Mutex<BTreeSet<TaskId>>>,
-);
+struct Stores {
+    disks: Arc<Mutex<BTreeMap<TaskId, Disk>>>,
+    ruined: Arc<Mutex<BTreeSet<TaskId>>>,
+}
 
 /// The store of a node on the simulated disk.
 pub type NodeDisk = NodeStore<Provider>;
@@ -80,12 +86,12 @@ fn store_config() -> JournalConfig {
     JournalConfig::small()
 }
 
-pub(super) fn node_dir(task: TaskId) -> String {
-    format!("journal/node-{}", task.0)
+pub(super) fn node_dir(journal: JournalRef, task: TaskId) -> String {
+    format!("journal-{}/node-{}", journal.0, task.0)
 }
 
-fn matchmaker_dir(task: TaskId) -> String {
-    format!("journal/{MATCHMAKER_PREFIX}{}", task.0)
+fn matchmaker_dir(journal: JournalRef, task: TaskId) -> String {
+    format!("journal-{}/{MATCHMAKER_PREFIX}{}", journal.0, task.0)
 }
 
 /// The first part of the name of the directory of a matchmaker store.
@@ -122,19 +128,25 @@ fn provider(ctx: &SimContext) -> Provider {
 pub type Provider = Bounded<SimStorageProvider, SimTimeProvider>;
 
 impl Disks {
-    /// The disks of this iteration.
+    /// The disks of the tasks of `journal` in this iteration.
     #[must_use]
-    pub fn of(state: &StateHandle) -> Self {
-        if let Some(disks) = state.get::<Disks>(DISKS) {
-            return disks;
+    pub fn of(state: &StateHandle, journal: JournalRef) -> Self {
+        Self {
+            journal,
+            stores: of_journal(state, DISKS, journal),
         }
-        let disks = Self::default();
-        state.publish(DISKS, disks.clone());
-        disks
+    }
+
+    /// The id of the journal, for the ids of its stores.
+    fn journal_id(&self) -> JournalId {
+        JournalId(self.journal.0)
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, BTreeMap<TaskId, Disk>> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.stores
+            .disks
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Are the stores of node `task` formatted?
@@ -161,10 +173,10 @@ impl Disks {
             self.format_node(ctx, task, config).await?;
         }
         let provider = provider(ctx);
-        let node = journal_id(JOURNAL, StoreKind::Node, u64::from(task.0));
+        let node = journal_id(self.journal_id(), StoreKind::Node, u64::from(task.0));
         Ok(NodeStore::new(
             provider,
-            &node_dir(task),
+            &node_dir(self.journal, task),
             node,
             store_config(),
         ))
@@ -180,7 +192,7 @@ impl Disks {
     /// The error of the disk when a list, a delete or a sync fails.
     pub async fn clear_node(&self, ctx: &SimContext, task: TaskId) -> io::Result<()> {
         let provider = provider(ctx);
-        let dir = node_dir(task);
+        let dir = node_dir(self.journal, task);
         if provider.exists(&dir).await? {
             for name in provider.list_dir(&dir).await? {
                 provider.delete(&format!("{dir}/{name}")).await?;
@@ -192,11 +204,10 @@ impl Disks {
 
     async fn format_node(&self, ctx: &SimContext, task: TaskId, node: Config) -> io::Result<()> {
         let provider = provider(ctx);
-        let at = u64::from(task.0);
         NodeStore::format(
             provider,
-            &node_dir(task),
-            journal_id(JOURNAL, StoreKind::Node, at),
+            &node_dir(self.journal, task),
+            journal_id(self.journal_id(), StoreKind::Node, u64::from(task.0)),
             store_config(),
             node,
         )
@@ -234,7 +245,8 @@ impl Disks {
     /// [`Disks::gone`] counts it: an operator that books it would move the
     /// journal onto a copy that the fault engine already counts as lost.
     pub fn ruin(&self, task: TaskId) {
-        self.1
+        self.stores
+            .ruined
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .insert(task);
@@ -243,7 +255,8 @@ impl Disks {
     /// Did the record rot ruin the disk of node `task` ([`Disks::ruin`])?
     #[must_use]
     pub fn ruined(&self, task: TaskId) -> bool {
-        self.1
+        self.stores
+            .ruined
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .contains(&task)
@@ -308,19 +321,24 @@ impl Disks {
     /// The simulated disk failed.
     pub async fn matchmaker(&self, ctx: &SimContext, task: TaskId) -> io::Result<MatchmakerDisk> {
         let provider = provider(ctx);
-        let id = journal_id(JOURNAL, StoreKind::Matchmaker, u64::from(task.0));
+        let id = journal_id(self.journal_id(), StoreKind::Matchmaker, u64::from(task.0));
         // A blank or damaged store is never formatted again: it holds no
         // identity mark, and its matchmaker never serves under its id
         // again (#1766 (matchmaker failure: one owner), rule 1).
         if self.lock().get(&task).is_none() {
             let wipes = wipes(ctx, ctx.my_ip());
-            MatchmakerStore::format(provider.clone(), &matchmaker_dir(task), id, store_config())
-                .await?;
+            MatchmakerStore::format(
+                provider.clone(),
+                &matchmaker_dir(self.journal, task),
+                id,
+                store_config(),
+            )
+            .await?;
             self.lock().insert(task, Disk::Matchmaker { wipes });
         }
         Ok(MatchmakerStore::new(
             provider,
-            &matchmaker_dir(task),
+            &matchmaker_dir(self.journal, task),
             id,
             store_config(),
         ))
@@ -329,12 +347,15 @@ impl Disks {
 
 #[cfg(test)]
 mod tests {
+    use moonpool_sim::StateHandle;
+
     use super::{Disk, Disks};
+    use crate::event::JournalRef;
     use crate::topology::TaskId;
 
     #[test]
     fn a_wipe_counts_once() {
-        let disks = Disks::default();
+        let disks = Disks::of(&StateHandle::new(), JournalRef::default());
         disks.lock().insert(TaskId(2), Disk::Formatted { wipes: 0 });
         assert!(
             disks.wipe(TaskId(2)),
@@ -345,8 +366,23 @@ mod tests {
     }
 
     #[test]
+    fn each_journal_has_disks_of_its_own() {
+        let state = StateHandle::new();
+        let (one, two) = (JournalRef(1), JournalRef(2));
+        assert!(Disks::of(&state, two).damage(TaskId(2)));
+        assert!(
+            Disks::of(&state, two).damaged(TaskId(2)),
+            "every process sees the same disks of a journal"
+        );
+        assert!(
+            !Disks::of(&state, one).damaged(TaskId(2)),
+            "the node of the other journal with the same task id lost nothing"
+        );
+    }
+
+    #[test]
     fn a_ruined_disk_is_lost_before_its_node_reads_it() {
-        let disks = Disks::default();
+        let disks = Disks::of(&StateHandle::new(), JournalRef::default());
         disks.lock().insert(TaskId(2), Disk::Formatted { wipes: 0 });
         assert!(!disks.ruined(TaskId(2)));
         disks.ruin(TaskId(2));

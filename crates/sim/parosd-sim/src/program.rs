@@ -116,7 +116,7 @@ impl Workload for Program {
         // The judges of safety run also when the cell did not settle: a
         // broken rule must not hide behind it.
         let mut reds = record.reds();
-        for (journal, registry) in record.journals() {
+        for (journal, registry) in Registry::all(ctx.state()) {
             for (name, verdict) in
                 judge::judge(vec![Box::new(Votes::default())], &registry.since(0))
             {

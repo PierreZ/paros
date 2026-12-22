@@ -87,7 +87,7 @@ impl Watch for Watched {
         S: Storage<Image = Option<NodeImage>, Write = WriteOp>,
     {
         let recorder = self.record.recorder(task, &self.ctx);
-        let agreement = Agreement::node(&self.ctx, &recorder, task.journal);
+        let agreement = Agreement::node(&self.ctx, &recorder);
         let store = RecordedStorage {
             inner: store,
             recorder,
@@ -103,7 +103,7 @@ impl Watch for Watched {
         S::Image: RegistryStorage,
     {
         let recorder = self.record.recorder(task, &self.ctx);
-        let agreement = Agreement::matchmaker(&self.ctx, &recorder, task.journal);
+        let agreement = Agreement::matchmaker(&self.ctx, &recorder);
         let store = Formats {
             inner: RecordedMatchmakerStorage::new(store, &recorder, agreement),
             task,

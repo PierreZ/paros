@@ -1,15 +1,16 @@
 //! **journal-sim**: the simulation that judges the journal of paros.
 //!
-//! It runs one journal under moonpool-sim: clients make the four calls
+//! It runs one journal, or several on the same machines, under
+//! moonpool-sim: clients make the four calls
 //! (`Write`, `Read`, `Truncate`, `SetLeader`), faults stay on while they
-//! run, and nine judges read one event stream. With one writer the
+//! run, and nine judges read the event stream of each journal alone. With one writer the
 //! writers write one hash chain, so a hole, a swap or a lost block breaks
 //! the chain that a reader folds. A seed in three of eight runs a journal
 //! with many writers, where each block names its writer and its write.
 //!
 //! - [`operation`]: the four calls a client makes and every answer a call
 //!   can get. These are the simulation's own types.
-//! - [`event`]: the one event stream of a run, held in a [`event::Registry`]
+//! - [`event`]: the event stream of each journal of a run, held in a [`event::Registry`]
 //!   in memory that survives every reboot.
 //! - [`judge`]: the nine judges. Each reads the event stream and gives a
 //!   [`judge::Verdict`].
@@ -27,7 +28,7 @@
 //! - [`must_reach`]: the rare paths that the nightly run must reach on
 //!   some seed, each with the rule it proves.
 //! - [`under_test`]: the system under test, one journal of `paros-journal`,
-//!   on the storage and the network of paros-journal-moonpool.
+//!   or several on the same machines ([`under_test::journals`]), on the storage and the network of paros-journal-moonpool.
 //!
 //! The judges and the operations use no paros crate: they share no code
 //! with what they judge. The judges are tested on hand-written histories
