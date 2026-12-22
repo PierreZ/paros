@@ -147,8 +147,7 @@ fn a_damaged_sealed_state_loses_the_base_and_no_vote() {
 
 /// moonpool writes the metainfo after the entries of a batch, so a crash
 /// can keep a sealed state and lose the floors and the chosen index of its
-/// batch: the entry proves them, and a node boots from the image (the core
-/// refuses an acceptor's floor below the replica's).
+/// batch: the entry proves them, and a node boots from the image.
 #[test]
 fn a_sealed_state_proves_its_floors_and_the_chosen_prefix() {
     let dir = Dir::new("node-sealed-lost-metainfo");
