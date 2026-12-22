@@ -17,7 +17,7 @@ use std::task::{Context, Poll, Waker};
 
 use paros_consensus::matchmaker::{
     FromMatchmaker, MatchmakerPhase, MemRegistry, ReconfigureOutcome, ReconfigurePurpose,
-    ReconfigureReply, ReconfigureRequest, ToMatchmaker,
+    ReconfigureReply, ReconfigureRequest, ReconfigurerPhase, ToMatchmaker,
 };
 use paros_consensus::membership::{MatchmakerGeneration, MatchmakerId, MatchmakerSet};
 use paros_consensus::{Ballot, Matchmaker, NodeId, journal::JournalId};
@@ -1439,4 +1439,70 @@ fn three_owners_end_their_duel_on_a_slow_network() {
             );
         }
     }
+}
+
+/// Controller 100 runs the decree of the first set, and lost so many rounds
+/// that it waits long before the next one.
+fn waiting_after_lost_rounds(config: &JournalConfig) -> World<'_> {
+    let mut world = World::new(config);
+    world.boot(100, 1);
+    world.run(100, &first_set(), [0, 1, 3]);
+    let deciding = |world: &World<'_>| {
+        let phase = world.controllers[&NodeId(100)].handover.phase();
+        matches!(phase, ReconfigurerPhase::Deciding { .. })
+    };
+    while !deciding(&world) {
+        assert!(world.deliver(false), "the run opens its decree");
+    }
+    let controller = world.controllers.get_mut(&NodeId(100)).expect("it runs");
+    controller.lost_rounds = 5;
+    controller.lost_round = true;
+    controller.resend_in = 60;
+    world
+}
+
+/// A refusal ends the run of a controller that waits after lost rounds: it
+/// names another set as the chosen one, and the first `Chosen` requests to
+/// that set are lost. The controller sends them again at the pace of a
+/// re-send, not after the wait of the decree that ended.
+#[test]
+fn a_superseded_run_drops_its_wait_after_lost_rounds() {
+    let config = journal();
+    for seed in 0..16 {
+        let mut world = waiting_after_lost_rounds(&config);
+        let controller = world.controllers.get_mut(&NodeId(100)).expect("it runs");
+        done(controller.take_handover_reply(ReconfigureReply {
+            matchmaker: MatchmakerId(2),
+            outcome: ReconfigureOutcome::Refused {
+                current: handed_over(1, [2, 3, 4]),
+                phase: MatchmakerPhase::Active,
+                successor: None,
+            },
+        }));
+        assert!(!controller.handover.is_busy(), "another set was chosen");
+        world.queue.borrow_mut().clear();
+        let random = Mixed(std::cell::Cell::new(seed));
+        let mut beats = 0;
+        while told(&world).is_empty() {
+            let controller = world.controllers.get_mut(&NodeId(100)).expect("it runs");
+            done(controller.beat_handover(&random));
+            beats += 1;
+            assert!(beats <= 4, "the owner waits for a round that ended");
+        }
+    }
+}
+
+/// A run that starts after a lost round of the last one sends again at the
+/// next beat.
+#[test]
+fn a_new_run_takes_no_wait_from_the_last_one() {
+    let config = journal();
+    let mut world = waiting_after_lost_rounds(&config);
+    let controller = world.controllers.get_mut(&NodeId(100)).expect("it runs");
+    assert!(controller.handover.abandon(), "the run is given up");
+    world.run(100, &first_set(), [0, 1, 3]);
+    world.queue.borrow_mut().clear();
+    let controller = world.controllers.get_mut(&NodeId(100)).expect("it runs");
+    done(controller.beat_handover(&Mixed(std::cell::Cell::new(1))));
+    assert!(!world.queue.borrow().is_empty(), "the stop goes out again");
 }

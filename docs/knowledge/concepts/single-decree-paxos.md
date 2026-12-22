@@ -120,7 +120,8 @@ consensus cannot guarantee termination in an asynchronous model; the fix is one 
 proposer, chosen with randomness or real time. A `Decree` in paros has no clock of its own:
 its caller drives the retries (the matchmaker reconfigurer, or the machine that received
 `cell init`). The journal controller draws a random wait before it reopens a refused decree, from a
-range that doubles with each lost round: a round can take longer than any fixed range.
+range that doubles with each lost round, up to 16 times: on a slow network a round takes longer than
+a short fixed range.
 
 ## 8. Costs
 

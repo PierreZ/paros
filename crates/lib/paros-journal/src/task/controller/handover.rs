@@ -62,9 +62,9 @@ const LOST_ROUND_DOUBLINGS: u32 = 4;
 /// 2^[`LOST_ROUND_DOUBLINGS`] times. A round needs two round trips and the
 /// durable writes of the matchmakers. On a network where that takes longer
 /// than the wait, each controller opens a higher round before the one of
-/// another controller ends, and with a fixed range they do so for ever. With
-/// the doubling, one controller draws a wait shorter than the others by a
-/// whole round, and its round ends.
+/// another controller ends, and with a fixed range they can do so for ever.
+/// With the doubling, soon one controller draws a wait that is shorter than
+/// the others by a whole round, and its round ends.
 fn wait_after_lost_rounds(lost: u32) -> (u64, u64) {
     let (low, high) = RESEND_TICKS;
     (low, high << lost.min(LOST_ROUND_DOUBLINGS))
@@ -132,6 +132,7 @@ impl<N: Network> Controller<'_, N> {
         self.handover.start_naming(set, target, endpoints)?;
         self.saw_vote = false;
         self.resend_in = 0;
+        self.lost_round = false;
         self.told.clear();
         hint!("paros-journal: a controller starts a handover").await;
         self.flush_handover().await;
@@ -321,11 +322,14 @@ impl<N: Network> Controller<'_, N> {
             self.lost_rounds = self.lost_rounds.saturating_add(1);
             self.lost_round = true;
         }
-        if matches!(step, ReconfigurerStep::Chosen { .. }) {
-            // The last votes came after a refusal: nothing waits any more,
-            // and the publication re-sends at its own pace.
+        if matches!(
+            step,
+            ReconfigurerStep::Chosen { .. } | ReconfigurerStep::Superseded { .. }
+        ) {
+            // The decree ended, so no round waits: the controller tells the
+            // chosen set again at the pace of a re-send.
             self.lost_round = false;
-            self.resend_in = self.resend_in.min(RESEND_TICKS.1);
+            self.resend_in = self.resend_in.min(RESEND_TICKS.1 - 1);
         }
         mark_step(&step);
         self.answer_handover(&step).await;
