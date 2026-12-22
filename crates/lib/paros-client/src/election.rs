@@ -87,14 +87,18 @@ pub struct Config {
     /// with no answer ends a term. The leader does not renew inside a
     /// checkpoint, so keep it also above the time to write one, `heartbeat`,
     /// two times `poll` and one write. And a candidate must read faster than
-    /// all of them write. On a slow journal, each one writes a record in each
-    /// half of `lease`. So keep that half above the time of the calls that
-    /// read one record of each candidate, `member.read_max` in a call.
+    /// all of them write. On a slow journal, each one that waits writes a
+    /// record in each half of `lease`, and the leader at most one for each
+    /// read and write of its own. So keep that half well above the time of
+    /// the calls that read one record of each candidate, `member.read_max` in
+    /// a call.
     pub lease: Duration,
     /// How long a session is silent before another candidate ends it.
     /// Floor: above `lease`, by more than the clocks of two machines drift
     /// apart in this time, and above half of `lease` and two times `poll`,
-    /// the longest time between two renewals of a candidate that waits.
+    /// the longest time between two renewals of a candidate that waits. One
+    /// that waits on a slow journal and loses a renewal can lose its place:
+    /// then it joins again.
     pub timeout: Duration,
     /// The leader writes a checkpoint at this many records after the last
     /// one, and then truncates to it. Floor: 8, more than the records of the

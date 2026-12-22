@@ -644,10 +644,10 @@ fn a_second_resignation_looks_again_for_a_join_with_no_answer() {
     });
 }
 
-/// A new candidate does not know what its join did, and its read stops inside
-/// the checkpoint at the floor.
+/// A new candidate does not know what its join did, and only the checkpoint at
+/// the floor still shows the session.
 #[test]
-fn a_resignation_inside_a_checkpoint_reads_on() {
+fn a_resignation_finds_its_session_in_a_checkpoint() {
     run(|journal| {
         Box::pin(async move {
             let member = Tunables {
