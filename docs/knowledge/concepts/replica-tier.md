@@ -173,8 +173,9 @@ replica waits until its prefix covers the maximum vote watermark of a row, and s
   replicas hold below the acceptor floor, because a node takes catch-up only from a learner of the
   configuration in force. A move that shrinks the tier leaves the leader counting the report of a
   replica that left. The core has no rule for a replica that leaves, so a leader and an owner's
-  order refuse a move that changes the size of a deployed tier (`ReconfigureRefusal::TierChange`,
-  #1976, L35 in `docs/design/known-limits.md`).
+  order refuse a move that changes the size of a tier the node believes in force
+  (`ReconfigureRefusal::TierChange`, #1976). A node that missed the move to a first tier can
+  still campaign with its older configuration (L35 in `docs/design/known-limits.md`).
 
 ## 11. Relatives
 

@@ -590,5 +590,10 @@ mod tests {
             text(ReconfigureRefusal::RoundExhausted),
             "there is no higher ballot left to move to."
         );
+        assert_eq!(
+            text(ReconfigureRefusal::TierChange),
+            "{1, 4} changes the size of the replica tier in force. A tier, once deployed, keeps \
+             its size."
+        );
     }
 }

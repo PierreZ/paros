@@ -104,10 +104,13 @@ pub enum ReconfigureRefusal {
     /// the move ended.
     Moving,
     /// The requested configuration changes the size of a replica tier that
-    /// the configuration in force has (L35 in `docs/design/known-limits.md`,
-    /// #1976 (a learner that leaves the replica tier)). The core has no rule
-    /// for a learner that leaves the tier, so a tier, once deployed, keeps
-    /// its size. A first tier on a configuration with none is allowed.
+    /// the configuration this node believes in force has (L35 in
+    /// `docs/design/known-limits.md`, #1976 (a learner that leaves the
+    /// replica tier)). The core has no rule for a learner that leaves the
+    /// tier, so no move or order changes the size of a tier the node knows
+    /// of. A first tier on a configuration with none is allowed. A node that
+    /// missed the move to a first tier still campaigns with its older
+    /// configuration, which L35 names.
     TierChange,
 }
 
@@ -142,8 +145,8 @@ pub enum OrderResult {
     Started(Ballot),
     /// Refused; nothing changed. With a refusal other than
     /// [`ReconfigureRefusal::NoMatchmakers`],
-    /// [`ReconfigureRefusal::UnknownMember`] or
-    /// [`ReconfigureRefusal::Retired`] the node is a leader that could not
+    /// [`ReconfigureRefusal::UnknownMember`], [`ReconfigureRefusal::Retired`]
+    /// or [`ReconfigureRefusal::TierChange`] the node is a leader that could not
     /// move to the configuration now ([`ColocatedNode::reconfigure`]), and
     /// it stores nothing: the owner orders again while it still wants the
     /// configuration.
@@ -169,8 +172,9 @@ impl ColocatedNode {
     /// configuration.
     ///
     /// Refused on a deployment without matchmakers, for a configuration
-    /// outside the pool, and for one that the matchmakers this node heard
-    /// hold a node of retired leave with no quorum.
+    /// outside the pool, for one that the matchmakers this node heard
+    /// hold a node of retired leave with no quorum, and for one that changes
+    /// the size of the replica tier this node believes in force.
     ///
     /// # Panics
     ///

@@ -185,6 +185,10 @@ configuration-based. It may be shut down only after GC ([configuration GC](confi
   [configuration GC card](configuration-gc.md) has the rule).
 - Plain Multi-Paxos refuses every reconfiguration: it is a permanent configuration, not a
   transitional one.
+- [MMP §4.3] lets a leader select any new configuration. A paros leader, and a node for an
+  order of the owner, refuse a configuration that changes the size of the replica tier in force
+  (`ReconfigureRefusal::TierChange`, #1976 (a learner that leaves the replica tier)): the core
+  has no rule yet for a learner that leaves the tier (L35 in `docs/design/known-limits.md`).
 - [MMP §4.3] puts no lower bound on the size of a new configuration. A paros journal node
   refuses a move onto fewer than three nodes (`ChangeRefusal::Replication`): a set of one or
   two nodes survives no failure, and a fault that a larger set allowed can leave such a set

@@ -35,8 +35,13 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23, L24 and L
   replica tier)). The core has no rule for a learner that leaves the tier: a node takes catch-up
   only from a learner of the configuration in force, and the leader keeps the report of each
   `ReplicaId` for its whole life. So a leader and an owner's order refuse a move that changes the
-  `replica_count` of the configuration in force when it is above zero
-  (`ReconfigureRefusal::TierChange`). A first tier on a configuration with none is allowed. What
+  `replica_count` of the configuration that the node believes in force when it is above zero
+  (`ReconfigureRefusal::TierChange`). A first tier on a configuration with none is allowed, so
+  that a running journal can add a tier. The refusal does not cover a campaign: a node that
+  missed the move to a first tier, by a crash or a partition, still campaigns with its older
+  configuration (as `node/matchmaking.rs` allows), and if it wins, the tier is dropped. No
+  program of the tree changes a tier today (`paros-journal` builds none, controller rule 12 and
+  every `consensus-sim` flavor keep the counts). What
   would decide the point: a retirement rule for a replica that the configuration in force does not
   count (it stops only once the floor point over the learners in force reaches its acceptor
   floor), with reports bound to a configuration.
