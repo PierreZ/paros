@@ -1,0 +1,342 @@
+//! A client of a cell of three machines, on moonpool-rpc under
+//! moonpool-sim.
+//!
+//! The network, the calls and the client are the real ones. The machines
+//! are played: a shared list of commands stands for the control journal,
+//! machine 1 is always the controller, and no machine runs a task. So the
+//! example opens a journal, and makes no call on it.
+//!
+//! Machine 1 writes the first creation and dies before it answers. It
+//! starts again at the same address, with a new identity. The client asks
+//! again under the same request id and gets the journal that exists, and a
+//! reference of the first life is refused.
+//!
+//! Run it with `cargo run -p paros-control-moonpool --example cell_sim`.
+
+use std::net::SocketAddr;
+use std::pin::pin;
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use futures::channel::oneshot;
+use futures::future::{self, Either};
+use futures::lock::Mutex;
+use moonpool_rpc::{
+    AccessClass, BootstrapAddress, ErrorReason, IncomingRequest, RpcConfig, RpcDriver, RpcHandle,
+    WellKnownRef,
+};
+use moonpool_sim::{
+    Process, SimContext, SimProviders, SimulationBuilder, SimulationError, SimulationResult,
+    Workload,
+};
+use paros_consensus::journal::Seq;
+use paros_control::cell::{
+    Cell, Command, Creation, Done, JournalName, MachineId, Plan, Refusal, WriteLimits,
+};
+use paros_control_moonpool::service::{
+    CatalogServer, ControllerRef, ControllerServer, CreateReply, CreateRequest, ListReply,
+    ListRequest, OpenReply, OpenRequest, RegisterReply, RegisterRequest, Status, WhereRequest,
+    service,
+};
+use paros_control_moonpool::{
+    Catalog, Client, ClientError, Controller, Patience, WHERE_IS, WhereIs, answer, rpc_config,
+};
+use paros_journal_moonpool::JournalRpc;
+use paros_replicated_state_machine::StateMachine;
+
+/// The machines of the cell: the processes `10.0.1.1` to `10.0.1.3`.
+const MACHINES: u8 = 3;
+
+/// The address of machine `n`, from 1.
+fn socket(n: u8) -> SocketAddr {
+    SocketAddr::from(([10, 0, 1, n], 4500))
+}
+
+fn plan() -> Plan {
+    let machines = (1..=MACHINES).map(|n| (MachineId(u64::from(n)), socket(n)));
+    Plan::new(machines, WriteLimits::DEFAULT).expect("three machines")
+}
+
+fn failed(error: impl std::fmt::Display) -> SimulationError {
+    SimulationError::InvalidState(error.to_string())
+}
+
+/// Stands for the control journal: the commands in order.
+#[derive(Clone, Default)]
+struct ControlJournal(Arc<Mutex<Vec<Command>>>);
+
+impl ControlJournal {
+    /// Folds the whole journal, after it wrote `command` if there is one.
+    /// Answers the cell and the last outcome.
+    async fn fold(&self, command: Option<Command>) -> (Cell, Option<Result<Done, Refusal>>) {
+        let mut commands = self.0.lock().await;
+        commands.extend(command);
+        let mut cell = Cell::formed(&plan());
+        let mut last = None;
+        for (at, command) in (0..).zip(commands.iter()) {
+            last = Some(cell.apply(Seq(at), command.clone()));
+        }
+        (cell, last)
+    }
+
+    async fn write(&self, command: Command) -> Result<Done, Refusal> {
+        let (_, outcome) = self.fold(Some(command)).await;
+        outcome.expect("the command was folded")
+    }
+}
+
+/// What one machine answers.
+struct Machine {
+    control: ControlJournal,
+    /// Ends the first life of machine 1, at its first creation.
+    crash: Mutex<Option<oneshot::Sender<()>>>,
+}
+
+impl Catalog for Machine {
+    async fn open(&self, request: OpenRequest) -> OpenReply {
+        answer::open(Some(&self.control.fold(None).await.0), &request)
+    }
+
+    async fn list(&self, request: ListRequest) -> ListReply {
+        answer::list(Some(&self.control.fold(None).await.0), &request)
+    }
+}
+
+impl Controller for Machine {
+    async fn create(&self, request: CreateRequest) -> CreateReply {
+        let Some((name, id)) = answer::creation(&request) else {
+            return CreateReply {
+                status: Status::BadRequest.into(),
+                ..CreateReply::default()
+            };
+        };
+        let outcome = match self.control.fold(None).await.0.create(&name, id) {
+            Ok(Creation::Done(journal)) => Ok(Done::Created(journal)),
+            Ok(Creation::Write(command)) => self.control.write(command).await,
+            Err(refusal) => Err(refusal),
+        };
+        if let Some(crash) = self.crash.lock().await.take() {
+            println!("machine 1 wrote journal {name}, and dies before it answers");
+            let _ = crash.send(());
+            future::pending::<()>().await;
+        }
+        answer::created(outcome)
+    }
+
+    async fn register(&self, request: RegisterRequest) -> RegisterReply {
+        let Some((machine, socket)) = answer::registration(&request) else {
+            return RegisterReply {
+                status: Status::BadRequest.into(),
+                ..RegisterReply::default()
+            };
+        };
+        let outcome = self
+            .control
+            .write(Command::Register { machine, socket })
+            .await;
+        answer::registered(outcome, &plan())
+    }
+}
+
+/// The runtime of the process at `me`.
+async fn listen(
+    ctx: &SimContext,
+    me: SocketAddr,
+) -> SimulationResult<(RpcDriver<SimProviders>, RpcHandle<SimProviders>)> {
+    let config = rpc_config(WriteLimits::DEFAULT, RpcConfig::default());
+    RpcDriver::listen(ctx.providers().clone(), &me.to_string(), config)
+        .await
+        .map_err(failed)
+}
+
+/// Serves the calls of machine `n` until the runtime ends.
+async fn serve(machine: &Machine, n: u8, rpc: &RpcHandle<SimProviders>) -> SimulationResult<()> {
+    let catalog = CatalogServer::register(rpc, AccessClass::Public).map_err(failed)?;
+    let here = catalog.interface_ref();
+    let (_, mut asked) = rpc
+        .register_well_known::<WhereIs>(WHERE_IS, AccessClass::Public)
+        .map_err(failed)?;
+    let where_is = async {
+        while let Some(IncomingRequest { reply, .. }) = asked.recv().await {
+            let (cell, _) = machine.control.fold(None).await;
+            // A caller that left does not read its answer.
+            let _ = reply.send(&answer::where_is(&here, Some(&cell)));
+        }
+    };
+    let controller = async {
+        if n == 1 {
+            // The first record of a controller tells where it answers.
+            let server = ControllerServer::register(rpc, AccessClass::Public)?;
+            let renewed = machine.control.write(Command::Renew {
+                machine: MachineId(u64::from(n)),
+                service: service(&server.interface_ref()),
+            });
+            assert_eq!(renewed.await, Ok(Done::Renewed));
+            server.serve(machine).await;
+        }
+        Ok::<(), moonpool_rpc::RpcError>(())
+    };
+    let ((), (), served) = future::join3(catalog.serve(machine), where_is, controller).await;
+    served.map_err(failed)
+}
+
+/// The process of one machine.
+struct MachineProcess {
+    control: ControlJournal,
+}
+
+#[async_trait]
+impl Process for MachineProcess {
+    fn name(&self) -> &'static str {
+        "machine"
+    }
+
+    async fn run(&mut self, ctx: &SimContext) -> SimulationResult<()> {
+        let n = (1..=MACHINES)
+            .find(|n| socket(*n).ip().to_string() == ctx.my_ip())
+            .ok_or_else(|| failed("a process outside the cell"))?;
+        let mut lives = if n == 1 { 2 } else { 1 };
+        let mut stopped = pin!(ctx.shutdown().cancelled());
+        while lives > 0 {
+            lives -= 1;
+            let (crash, crashed) = oneshot::channel();
+            let machine = Machine {
+                control: self.control.clone(),
+                crash: Mutex::new((lives > 0).then_some(crash)),
+            };
+            let (driver, rpc) = listen(ctx, socket(n)).await?;
+            let life = async {
+                let served = pin!(serve(&machine, n, &rpc));
+                match future::select(pin!(driver.run()), served).await {
+                    Either::Left((error, _)) => failed(error),
+                    Either::Right((served, _)) => served.err().unwrap_or(failed("no server")),
+                }
+            };
+            let crash = async {
+                // The last life has no crash.
+                if crashed.await.is_err() {
+                    future::pending::<()>().await;
+                }
+            };
+            // The end of the life drops the runtime with all its endpoints.
+            let (life, crash) = (pin!(life), pin!(crash));
+            match future::select(stopped.as_mut(), future::select(life, crash)).await {
+                Either::Left(((), _)) => return Ok(()),
+                Either::Right((Either::Left((error, _)), _)) => return Err(error),
+                Either::Right((Either::Right(((), _)), _)) => {}
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The program that uses the cell.
+struct Program;
+
+#[async_trait]
+impl Workload for Program {
+    fn name(&self) -> &'static str {
+        "program"
+    }
+
+    async fn run(&mut self, ctx: &SimContext) -> SimulationResult<()> {
+        let me: SocketAddr = format!("{}:6000", ctx.my_ip()).parse().map_err(failed)?;
+        let (driver, rpc) = listen(ctx, me).await?;
+        let config = rpc_config(WriteLimits::DEFAULT, RpcConfig::default());
+        let client = Client::new(
+            ctx.providers().clone(),
+            rpc.clone(),
+            JournalRpc::register(&rpc, &config).map_err(failed)?,
+            me,
+            (1..=MACHINES).map(socket).collect(),
+            Patience::DEFAULT,
+        );
+        match future::select(pin!(use_cell(&client, &rpc)), pin!(driver.run())).await {
+            Either::Left((done, _)) => done,
+            Either::Right((error, _)) => Err(failed(error)),
+        }
+    }
+}
+
+/// The controller, as the first machine that knows it says.
+async fn controller(rpc: &RpcHandle<SimProviders>) -> ControllerRef {
+    let first = socket(1);
+    let target = WellKnownRef::<WhereIs>::new(
+        BootstrapAddress::Resolved(first),
+        WHERE_IS,
+        AccessClass::Public,
+    );
+    let calls = target.at(first).bind(rpc);
+    loop {
+        let patience = Patience::DEFAULT.call;
+        let known = calls.try_get_reply_within(&WhereRequest {}, patience).await;
+        if let Some(controller) = known.ok().and_then(|at| at.controller) {
+            return controller;
+        }
+    }
+}
+
+async fn use_cell(
+    client: &Client<SimProviders>,
+    rpc: &RpcHandle<SimProviders>,
+) -> SimulationResult<()> {
+    let first_life = controller(rpc).await;
+
+    // The controller dies on this call. The client repeats it.
+    let orders = JournalName::new("orders").expect("a name");
+    let id = client.create(&orders).await.map_err(failed)?;
+    println!("create: journal {orders} has id {}", id.0);
+
+    // The identity of the first life is gone for ever, at the same address.
+    let request = CreateRequest::default();
+    let old = first_life.bind(rpc).map_err(failed)?;
+    let old = old.method::<paros_control_moonpool::service::ControllerCreate>();
+    let refused = old.try_get_reply(&request).await;
+    let refused = refused.expect_err("a stale reference");
+    assert_eq!(refused.reason(), &ErrorReason::StaleIncarnation);
+    assert_ne!(first_life, controller(rpc).await);
+    println!("the reference of the first life is refused: {refused}");
+
+    // The name is taken for every other request.
+    let taken = client.create(&orders).await;
+    assert!(matches!(taken, Err(ClientError::NameTaken)), "{taken:?}");
+
+    let bills = JournalName::new("bills").expect("a name");
+    let second = client.create(&bills).await.map_err(failed)?;
+    let listed = client.list().await.map_err(failed)?;
+    assert_eq!(listed, [(bills, second), (orders.clone(), id)]);
+    println!("list: {} journals", listed.len());
+
+    let unknown = JournalName::new("unknown").expect("a name");
+    let missing = client.open(&unknown).await.map(|_| ());
+    assert!(matches!(missing, Err(ClientError::NotFound)), "{missing:?}");
+    // The handle makes the four calls of a journal. No machine runs the
+    // tasks here, so this example stops at the handle.
+    let (_handle, _receiver) = client.open(&orders).await.map_err(failed)?;
+    println!("open: a handle on journal {orders}");
+
+    // A new machine joins, and gets the plan of the cell.
+    let joined = client.register(MachineId(4), socket(4)).await;
+    assert_eq!(joined.map_err(failed)?, plan());
+    println!("register: machine 4 is in the cell");
+    Ok(())
+}
+
+fn main() {
+    let control = ControlJournal::default();
+    let report = SimulationBuilder::new()
+        .processes(usize::from(MACHINES), move || {
+            Box::new(MachineProcess {
+                control: control.clone(),
+            })
+        })
+        .workload(Program)
+        .set_iterations(1)
+        .run()
+        .expect("the simulation is configured");
+    assert!(
+        report.seeds_failing.is_empty(),
+        "a seed failed: {:?}",
+        report.failure_causes
+    );
+}

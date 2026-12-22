@@ -22,9 +22,11 @@ LAYER_TABLE='
 1 paros-journal-port
 2 paros-journal
 2 paros-replicated-state-machine
+3 paros-control
 6 paros-authz-biscuit
 6 paros-journal-moonpool
 7 paros
+7 paros-control-moonpool
 8 consensus-sim
 8 journal-sim
 8 paros-wasm

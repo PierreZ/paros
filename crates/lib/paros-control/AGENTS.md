@@ -1,0 +1,23 @@
+# paros-control
+
+The control level of parosd, one module for each level. Layer 3 of
+`scripts/layers.sh`: pure, no runtime, no clock, no random value. It uses
+paros-journal for `JournalConfig` and its types, never for a task.
+
+- `src/cell/command.rs` → `Command` (`Register`, `Create`, `Renew`),
+  `Done`, `Refusal`. A refusal is data: a record never panics a machine.
+- `src/cell/state.rs` → `Cell`, a `StateMachine` of
+  paros-replicated-state-machine. `Cell::formed(plan)` is the state before
+  the first record. `Cell::create` gives what the controller writes;
+  the fold judges the record again.
+- `src/cell/placement.rs` → `Booking`, `Seats`, `Fault`, `place`. A booking
+  is never withdrawn. Every id comes from one counter of the cell.
+- `src/cell/machine.rs` → `Manifest`, `Task`, `Work`, `work`. `work` never
+  leaves out a task of the manifest.
+- `src/cell/description.rs` → `Description`: `config` is the one place that
+  builds a `JournalConfig`.
+- `src/cell/plan.rs` → `Plan`, `WriteLimits`. `src/cell/id.rs` → the names
+  and the ids. `src/cell/bytes.rs` → the bytes, version 0, by hand: a pure
+  crate has no serde. A reader is total.
+- `examples/cell.rs` → the one example, run by the `checks` job.
+- `tests/cell.rs` → one test for each rule.

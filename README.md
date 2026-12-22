@@ -44,6 +44,8 @@ is being built on the journal:
 | Path | What it is |
 |------|------------|
 | [`crates/lib/paros-consensus`](crates/lib/paros-consensus) | the sans-IO Paxos roles (proposer, acceptor, replica, matchmaker, proxy leader, quorum reads) and `ColocatedNode`; std-only, wasm-safe, zero deps with `default-features = false` |
+| [`crates/lib/paros-control`](crates/lib/paros-control) | the control level of parosd, pure: the commands and the state of a cell, the placement of a journal, what a machine runs |
+| [`crates/lib/paros-control-moonpool`](crates/lib/paros-control-moonpool) | the calls of a cell on moonpool-rpc, and the client that opens a journal by name |
 | [`crates/lib/paros-controller`](crates/lib/paros-controller) | the journal controller: a pure function over the feedback of the deployments of one journal that orders a spare in place of a silent acceptor, or the retirement of a node that left; wasm-safe |
 | [`crates/lib/paros-journal`](crates/lib/paros-journal) | the journal as a library: the tasks of one journal, the handle with its four calls, the traits a program implements |
 | [`crates/lib/paros-journal-moonpool`](crates/lib/paros-journal-moonpool) | the journal's network, clock and storage on moonpool |

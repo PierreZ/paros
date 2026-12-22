@@ -1,0 +1,38 @@
+[package]
+name = "paros-control-moonpool"
+description = "The service calls of a parosd cell on moonpool-rpc, and the client that opens a journal by name"
+version.workspace = true
+publish = false
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+homepage.workspace = true
+readme = "README.md"
+keywords.workspace = true
+categories.workspace = true
+# Agent notes stay in the repository, out of a packaged crate.
+exclude = ["AGENTS.md", "CLAUDE.md"]
+
+# Layer 7 of `scripts/layers.sh`: it stands on paros-journal-moonpool, the
+# adapter that gives a handle its network. Every moonpool line uses the same
+# version (`[patch.crates-io]` of the root Cargo.toml).
+[dependencies]
+paros-consensus.workspace = true
+paros-control = { path = "../paros-control" }
+paros-journal = { path = "../paros-journal" }
+paros-journal-moonpool = { path = "../paros-journal-moonpool" }
+moonpool-core = "0.9.0"
+moonpool-rpc = { version = "0.9.0", features = ["derive"] }
+prost = "0.14"
+
+# The example runs a cell and a client under moonpool-sim.
+[dev-dependencies]
+paros-replicated-state-machine = { path = "../paros-replicated-state-machine" }
+moonpool-sim = "0.9.0"
+async-trait = "0.1"
+futures = "0.3"
+
+[lints]
+workspace = true
