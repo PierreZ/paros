@@ -113,6 +113,12 @@ batcher that gets no answer in time asks the matchmakers for their feedback, whi
 newest registration and the newest reconfiguration that each one keeps, and learns where the
 members of both are. It needs both: a late campaign can register an old configuration above the
 reconfiguration that names the live members.
+A matchmaker set carries addresses the same way (Pierre's choice, #1869 step 4: the address
+in the set, like a configuration). A handover names the address of each member of its target
+(`MatchmakerReconfigurer::start_naming`), the decree chooses the set with them, and each member
+stores them with its set; the address book of a task learns a matchmaker from each set it sees,
+and a node reaches a matchmaker through it. The bootstrap set of generation 0 names no address:
+every `JournalConfig` knows its members.
 The controller keeps no durable state for it: a controller that restarts learns the new node from
 its next announcement, or from the configurations in the feedback of the nodes.
 

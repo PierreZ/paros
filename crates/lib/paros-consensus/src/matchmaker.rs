@@ -122,7 +122,7 @@ use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
 /// The handover's decree: the successor set, over the matchmakers of `M_g`.
-pub(crate) type SuccessorDecree = crate::decree::Decree<MatchmakerId, Vec<MatchmakerId>>;
+pub(crate) type SuccessorDecree = crate::decree::Decree<MatchmakerId, MatchmakerSet>;
 pub use self::message::{
     Bound, FromMatchmaker, GcAck, GcRequest, MatchOutcome, MatchPurpose, MatchRefusal, MatchReply,
     MatchRequest, ReconfigureOutcome, ReconfigurePurpose, ReconfigureReply, ReconfigureRequest,
