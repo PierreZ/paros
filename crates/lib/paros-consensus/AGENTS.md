@@ -205,7 +205,8 @@ is a doc test), then `examples/grow.rs`. Keep the three in step with the API.
 ## Deps & constants
 
 - Features (`Cargo.toml`): `default = ["tracing", "assertions"]`; deps `serde`, `tracing` and
-  `moonpool-assertions` (a crates.io version), all optional. Zero deps with `--no-default-features`.
+  `moonpool-assertions` (a crates.io version, which the root `Cargo.toml` patches to one git
+  commit), all optional. Zero deps with `--no-default-features`.
   `consensus-sim` uses the same moonpool version for every moonpool crate: advance them together.
 - `probe!` observes only and compiles to nothing with the `assertions` feature off. Never
   reword a probe's message (the slot is its hash).

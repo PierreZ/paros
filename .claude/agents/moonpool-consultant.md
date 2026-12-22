@@ -14,7 +14,8 @@ agents; fall back to the source, never to memory.
    end-to-end agent guide and names the API anchors (`SimulationBuilder`,
    `Process`, `Workload`, `SimContext`, `Invariant`, the assertion and
    Buggify macros). If the fetch is blocked, read the commit from that table,
-   then read the crate sources under `~/.cargo/git/checkouts/moonpool-*/` (for the simulator:
+   then read the crate sources under
+   `~/.cargo/git/checkouts/moonpool-*/<first 7 characters of rev>/` (for the simulator:
    `moonpool-sim`, `src/runner/builder.rs` for the builder, `runner/process.rs`,
    `runner/workload.rs`, `runner/fault_injector.rs`, `chaos/assertions.rs`,
    `sim/rng.rs`).

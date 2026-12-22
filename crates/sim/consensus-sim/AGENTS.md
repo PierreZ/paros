@@ -43,7 +43,8 @@ Test only: `publish = false`, never a dependency of another crate.
   flavor with a small quorum or small pages. It stays a legal move of a real deployment.
 - The moonpool version of `moonpool-walk`, `moonpool-assertions`, `moonpool-tla` and
   `moonpool-explorer` here is the crates.io version of the `moonpool-assertions` line of
-  `paros-consensus`: one copy of the assertion table.
+  `paros-consensus`, which the root `Cargo.toml` patches to one git commit: one copy of the
+  assertion table.
 - **A trace records only the steps that change a party's state.**
   A step is recorded when its batch reached the disk; a message sent again is not a step.
   Each event names its step with every argument, so a trace spec follows the trace with no
@@ -95,7 +96,7 @@ has its own; read them before you change the module.
   leaves the file as it is. A pull request that changes the core's behaviour or a walk on
   purpose writes it again (`DIFFERENTIAL_WRITE=1`) and names the change.
 - `tests/coverage.rs`: the coverage gate, over all walks with exploration on. Its module doc
-  has the budget and the shards. Branch coverage needs the instrumented build that CI's
+  has the shards; `SEEDS` and `EXPLORE` are the budget. Branch coverage needs the instrumented build that CI's
   `coverage-shard` jobs run:
   `RUSTC_WRAPPER=$PWD/scripts/sancov-rustc.sh SANCOV_CRATES=paros_consensus cargo nextest run
   --release --target-dir target/sancov -p consensus-sim --test coverage --no-capture`. Without

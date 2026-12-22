@@ -3,8 +3,7 @@
 //! `SimStorageProvider`).
 //!
 //! A task keeps its stores in directories of its own on the disk of its
-//! process: a node has its store and the store of its handover round, a
-//! matchmaker has its store. A crash, a reboot and a wipe of the process
+//! process, one store for each node and each matchmaker. A crash, a reboot and a wipe of the process
 //! act on these files, as on a real disk.
 //!
 //! [`Disks`] is what the program knows outside the processes, in the state
