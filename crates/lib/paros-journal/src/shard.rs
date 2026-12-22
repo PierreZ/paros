@@ -83,7 +83,9 @@
 //!   never replaces the shard of a later set, and a controller declares no
 //!   set below one that it saw whole.
 //! - its matchmaker pool ([`matchmaker_pool`]): every matchmaker of the
-//!   journal keeps at least as many clean copies as the set that the
+//!   journal (those of the `JournalConfig` and each one that joined under
+//!   a new id, less each one whose store is lost: [`join_matchmaker`],
+//!   [`lose_matchmaker`]) keeps at least as many clean copies as the set that the
 //!   owner chose last, so a lost member of the set always has a spare
 //!   to replace it (#1766 (matchmaker failure: one owner), open point 3: a
 //!   set with a lost member and no spare cannot heal). The owner declares

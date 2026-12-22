@@ -48,7 +48,11 @@
 //! keeps a majority, the set before it too until a majority of the new set
 //! serves (the durable knower), and the pool of matchmakers keeps as many
 //! clean copies as the set that the owner chose last, so a lost member
-//! always has a spare (`paros_journal::shard`).
+//! always has a spare (`paros_journal::shard`). The machine of a lost
+//! matchmaker then runs a new matchmaker under a new id
+//! (`run_matchmaker_machine`, #1869 (pool refills)), once no shard of the
+//! matchmakers names the lost one ([`freed`]); it records
+//! [`Event::MatchmakerJoined`](crate::event::Event::MatchmakerJoined), and the controllers offer it as a spare.
 //!
 //! **Wipes** (step 5 of the plan). A seed that wipes disks ([`wipes_on`])
 //! also draws at least one spare node. moonpool's fault engine decides each
