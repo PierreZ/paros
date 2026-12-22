@@ -44,11 +44,9 @@ memory of the tests, and a client of parosd later all fit.
 
 - The program decides when to write a checkpoint; there is no trigger in
   the library.
-- With many writers, a checkpoint can starve: a record that lands between
-  the read of the member and its run drops the run (`Error::NotTaken`), and
-  so does a run that begins inside it or that covers up to the same
-  position. A command inside a run does not.
-  It is an open point.
+- With many writers, two members that write a run for the same position at
+  the same time can spoil both (`Error::NotTaken`). A command before a run or
+  inside it does not, and neither does a run for another position.
 - Only the state machine truncates its journal. A journal that another
   client truncated to a position that no run covers stops a new member
   (`Error::Fold`).

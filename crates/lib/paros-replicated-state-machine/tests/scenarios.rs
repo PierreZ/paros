@@ -565,7 +565,7 @@ fn a_checkpoint_goes_on_when_another_member_truncates_while_it_reads() {
 }
 
 /// A journal with many writers where another writer appends one command
-/// just before the next write of the member.
+/// just before each write of the member, while `cut_in` is set.
 struct Busy<'a> {
     inner: &'a MemJournal,
     cut_in: Cell<bool>,
@@ -578,7 +578,7 @@ impl Journal for Busy<'_> {
         seq: Seq,
         records: Vec<Value>,
     ) -> Result<Written, CallError> {
-        if self.cut_in.replace(false) {
+        if self.cut_in.get() {
             let other = Record::Command(Sum::encode(&1)).encode();
             self.inner
                 .write(LeaderUuid::UNSET, seq, vec![other])
@@ -610,29 +610,34 @@ impl Journal for Busy<'_> {
 }
 
 #[test]
-fn with_many_writers_a_checkpoint_behind_another_record_is_not_taken() {
-    let journal = MemJournal::new(WriterMode::Multi);
+fn a_checkpoint_counts_while_others_write_before_each_of_its_records() {
+    // One record in a write: a command lands before each record of the run.
+    let limits = Limits {
+        write_records: 1,
+        ..Limits::DEFAULT
+    };
+    let journal = MemJournal::with_limits(WriterMode::Multi, limits);
     let busy = Busy {
         inner: &journal,
         cut_in: Cell::new(false),
     };
     let mut one = member(&busy, WriterMode::Multi);
     now(one.propose(&5)).unwrap();
-    // Another record lands between the read of the member and its run: the
-    // run would skip it, so the fold does not take it.
     busy.cut_in.set(true);
-    assert_eq!(now(one.checkpoint()), Err(Error::NotTaken));
-    assert_eq!(one.checkpoint_taken(), None);
-    assert_eq!(now(one.truncate()), Err(Error::NoCheckpoint));
-    now(one.sync()).unwrap();
-    assert_eq!(one.state(), Some(&Sum(6)));
-    // With no record in between, the next run is taken.
-    let covers = now(one.checkpoint()).unwrap();
-    now(one.truncate()).unwrap();
+    assert_eq!(now(one.checkpoint()), Ok(Seq(1)));
+    busy.cut_in.set(false);
+    // Four commands that add one: before the write of the whole run, which
+    // the journal refuses as too large, and before each of its records.
+    assert_eq!(one.state(), Some(&Sum(9)));
+    // The truncate keeps the commands that the run does not cover.
+    assert_eq!(now(one.truncate()).unwrap().first_seq, Seq(1));
     let mut late = member(&journal, WriterMode::Multi);
     now(late.sync()).unwrap();
-    assert_eq!(late.checkpoint_taken(), Some(covers));
-    assert_eq!(late.state(), Some(&Sum(6)));
+    assert_eq!(late.checkpoint_taken(), Some(Seq(1)));
+    assert_eq!(
+        (late.state(), late.position()),
+        (one.state(), one.position())
+    );
 }
 
 /// A write of the writer landed and has no answer, and another member takes

@@ -105,15 +105,15 @@ pub enum Error {
         seq: Seq,
     },
     /// The fold cannot go on (`crate::fold`, rule 4): the journal was
-    /// truncated to a position that no checkpoint run covers.
+    /// truncated to a position that no checkpoint run covers up to.
     Fold(FoldError),
     /// The fold took no checkpoint run yet: there is nothing to truncate to.
     NoCheckpoint,
     /// The run that [`Member::checkpoint`] wrote was not taken by the fold:
-    /// in the mode with many writers, another record landed before it, or
-    /// another run began inside it or covers up to the same position. Also
-    /// when the fold took a later run of another member before this call saw
-    /// its own: a checkpoint is then in the journal all the same.
+    /// in the mode with many writers, another member wrote a run for the same
+    /// position at the same time, and the two mixed. Also when the fold took
+    /// a later run of another member: a checkpoint is then in the journal
+    /// all the same.
     NotTaken,
     /// [`Member::lead`] on a journal with many writers.
     ManyWriters,
@@ -351,7 +351,9 @@ impl<J: Journal, S: StateMachine> Member<J, S> {
     }
 
     /// Writes a checkpoint run of the state at the end of the journal, and
-    /// returns its `covers_up_to` once the fold took it. A run that does not
+    /// returns its `covers_up_to` once the fold took it. With many writers,
+    /// other records can land before the run and inside it: they stay in the
+    /// journal after a truncate. A run that does not
     /// fit one write goes in several writes, each half the size of the one
     /// the journal refused as too large.
     ///
@@ -381,17 +383,10 @@ impl<J: Journal, S: StateMachine> Member<J, S> {
             .map(Record::encode)
             .collect();
         let mut batch = records.len();
-        let mut first = true;
         while !records.is_empty() {
             let take = batch.min(records.len());
             match self.write(records[..take].to_vec()).await {
-                Ok(seq) => {
-                    if first && seq != covers_up_to {
-                        // The run landed behind other records: the fold
-                        // drops it.
-                        return Err(Error::NotTaken);
-                    }
-                    first = false;
+                Ok(_) => {
                     records.drain(..take);
                 }
                 Err(Error::Journal(CallError::TooLarge)) if take > 1 => batch = take / 2,
@@ -413,7 +408,8 @@ impl<J: Journal, S: StateMachine> Member<J, S> {
     }
 
     /// Lets go every record below the last checkpoint run that the fold
-    /// took. The run stays, so the first record above the floor begins it.
+    /// took. The run stays, and so do the records that landed before it and
+    /// that it does not cover.
     ///
     /// # Errors
     ///
