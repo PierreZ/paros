@@ -100,7 +100,9 @@ paros for a change of members, a disk fault or a compaction is paper-silent.
   folded to. This has no control, because it proposes less and changes no vote. Check: [`specs/tla/replica-watermark/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/replica-watermark/),
   `replica-watermark-ballots/` and `replica-watermark-live/` (the controls `live_top`, a
   campaign from the highest single report, and `report_before`, a report before the log is on
-  disk, fail). The rule holds while at most f of the f + 1 learners that report a slot fail.
+  disk, fail). The rule holds while at most f of the f + 1 learners that report a slot fail. A
+  floor says nothing on which configuration these learners are in, so GC asks more before an old
+  configuration goes (M9).
 - **D8. A configuration names its f.** SRSM sizes each tier from f (§3.1: "≥ f+1 proxy
   leaders"). paros keeps one f in each configuration (`AcceptorConfig::try_with_failures`; by
   default the smaller of 1 and the failures that its quorum system tolerates), and refuses a
@@ -328,7 +330,14 @@ configuration"). A node also takes a configuration from a matchmaker's refusal: 
   `collector.rs`, the module doc of `node/gc.rs`). Why: one rule covers both regions, and a learn
   writes no vote at an acceptor (#1817 (a learned log apart from the votes)), so only the floor makes a Phase-2 quorum of `C_b` refuse
   a `Prepare` below it. It is stricter than the paper: GC waits until the learners persist and
-  report the slots of Region 2. Check: [`specs/tla/node/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/node/) (`mm` passes with `Gc = "floor"`; the
+  report the slots of Region 2. For scenario 3 the paper deploys `2f + 1` replicas that no
+  configuration names, and asks that `f + 1` of them hold the prefix. In a cell with no replica
+  tier the learners are the members, and they retire with their configuration. So paros also asks
+  that the floor point over the learners of `C_b` is above the fence (`gc_covered` in
+  `node/gc.rs`, #1962 (GC lets the last copies go)). Without it, the floors of `C_b` can rest on
+  the learners of the old configuration, and these retire with the last copies. The oracle
+  `GC_HELD` of consensus-sim judges it, and the walk `slow_learners` turns it red without the
+  rule. No Specular run checked it. Check of the first part: [`specs/tla/node/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/node/) (`mm` passes with `Gc = "floor"`; the
   control `mm_gc_learned`, which asks a Phase-2 quorum of `C_b` to have learned each slot below
   the frontier, and `mm_gc_early` fail).
 - **M10. A matchmaker answer and a promise come in pages.** MMP §3.2: a matchmaker computes

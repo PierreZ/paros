@@ -140,7 +140,7 @@ reconfigured-compartments 7 c2e2c87b31ddadce
 reconfigured-compartments 8 f2162d2ccfe919a9
 reconfigured-compartments 9 9d1c1d9079be6581
 reconfigured-compartments 10 dfc7ce797eada308
-reconfigured-compartments 11 ead8457495be6ba2
+reconfigured-compartments 11 ada1b6dff6f8aabf
 reconfigured-compartments 12 da62be7bb95355cb
 reconfiguring 1 7930cd6dc6fd2ead
 reconfiguring 2 c889a3bfa6ec7bed
@@ -178,6 +178,18 @@ retiring 9 fedfeb51c257f8c5
 retiring 10 d72451f00bae495d
 retiring 11 f0c8671d006e5551
 retiring 12 bff0a16c9ea8439b
+slow-learners 1 667a2db372122ba4
+slow-learners 2 8f988ab928514a11
+slow-learners 3 aa88802f8b98ae31
+slow-learners 4 bdce6344949bd3b6
+slow-learners 5 cc168e9494b4370e
+slow-learners 6 1b68b12672bc2a33
+slow-learners 7 3d560fdcdfadf328
+slow-learners 8 b146ff40019139d1
+slow-learners 9 b59e948b8b978290
+slow-learners 10 4fbc5e3a0008473f
+slow-learners 11 32d2523f8e0d60c0
+slow-learners 12 1d2f6d83e346cc9d
 lagging-reads 1 458a603490fac92d
 lagging-reads 2 a24167624fadeee4
 lagging-reads 3 38b0e0e5868e14d3

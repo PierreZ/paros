@@ -158,5 +158,7 @@ impl ColocatedNode {
             return;
         }
         self.hear_report(Reporter::Replica(replica), watermark);
+        // GC waits for the floor point of the tier (`gc_covered`).
+        self.try_gc();
     }
 }

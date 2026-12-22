@@ -114,6 +114,14 @@ pub enum Steer {
     /// hears nothing until the operator retires a node, then campaigns at
     /// once with the configuration it stores (`Cluster::hold_back`).
     Retiring,
+    /// Steered toward retirements of nodes whose log the new members lack:
+    /// the operator moves as in a [`Steer::Retiring`] walk, and the network
+    /// loses every `Commit`, catch-up page and trim jump to a spare, until
+    /// some time after a reconfiguration named it, or until the operator
+    /// retires a node (`Cluster::slow_learners`). The nodes that join vote
+    /// and hear the floor point of the old learners, and hold none of the
+    /// slots below it.
+    SlowLearners,
     /// Steered toward reconfigurations: a quarter of the client moves are
     /// reconfigurations. A proxy's `Commit` under a configuration that a
     /// reconfiguration selected needs a reconfiguration that a matchmaker
@@ -205,6 +213,7 @@ macro_rules! for_each_flavor {
             reconfiguring,
             retirement,
             retiring,
+            slow_learners,
             lagging_reads,
             handover,
             later_wipe,
@@ -587,6 +596,26 @@ impl Flavor {
         }
     }
 
+    /// Retirement while the nodes that join learn slowly
+    /// ([`Steer::SlowLearners`]): the votes below an acceptor floor are gone,
+    /// so an old member may retire only when `f + 1` learners of the new
+    /// configuration hold the slots there
+    /// ([`GC_HELD`](crate::oracle::ledger::GC_HELD)).
+    #[must_use]
+    pub fn slow_learners() -> Self {
+        Self {
+            name: "slow-learners",
+            steer: Steer::SlowLearners,
+            reach: &[
+                reach::RECONFIGURED,
+                reach::GC_ACKED,
+                reach::RETIRED,
+                reach::SLOW_LEARNER,
+            ],
+            ..Self::retirement()
+        }
+    }
+
     /// Leaderless reads on matchmakers whose pools lag (#1228 (stale read
     /// by a lagging reader)): the last spare joins the pool late, so a node
     /// that has not admitted it ignores a configuration that names it while
@@ -942,6 +971,12 @@ pub enum Mutant {
     /// `301b57d:specs/tla/node/NodeTrace.tla`). Caught by
     /// [`FLOOR_HELD`](crate::oracle::ledger::FLOOR_HELD).
     InflateNackFloor,
+    /// The network raises the learner report in each beat ack to the
+    /// acceptor floor beside it, as if a floor said that its node holds the
+    /// slots below. Old learners do hold them, so each floor stands, and a
+    /// GC floor lets those learners go. Caught by
+    /// [`GC_HELD`](crate::oracle::ledger::GC_HELD).
+    FloorAsReport,
     /// The network empties the client table of the journal state that a
     /// trim-point jump carries. A copy of a request that ran below the
     /// point then runs again on the node that jumps. Caught by

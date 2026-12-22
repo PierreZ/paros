@@ -27,10 +27,20 @@
 //!   acceptor raises its floor to it (`node/watermark.rs`): below an
 //!   acceptor floor `f + 1` learners hold every slot, and the acceptor
 //!   refuses a `Prepare` there with a `Nack` that carries its floor (the
-//!   "informed"). So the condition is: **a Phase-2 quorum of `C_b` reports
-//!   an acceptor floor above `F`** (`HeartbeatAck::floor`). Any future
-//!   Phase-1 quorum of `C_b` meets a member of it, and the candidate raises
-//!   its own floor and reads the prefix from the learners (catch-up).
+//!   "informed"). Any future Phase-1 quorum of `C_b` meets a member of a
+//!   Phase-2 quorum with a floor above `F`, and the candidate raises its
+//!   own floor and reads the prefix from the learners (catch-up).
+//!
+//!   Such a floor does not say **which** learners hold the prefix. A node
+//!   takes a floor from any beat or `Nack` of the pool, so the floors of
+//!   `C_b` can rest on the learners of `C_old` alone. The replicas of the
+//!   paper outlive a configuration, but the learners of `C_old` are its own
+//!   members, and they retire with it. So the condition has two parts: **a
+//!   Phase-2 quorum of `C_b` reports an acceptor floor above `F`**
+//!   (`HeartbeatAck::floor`), and **the floor point over the learners of
+//!   `C_b` is above `F`** ([`ColocatedNode::floor_point`]): `f + 1` learners
+//!   that stay hold every slot of the prefix (#1962 (GC lets the last copies
+//!   go)). After a move, GC waits for the catch-up of the new members.
 //!
 //! A learn writes no vote (Compartmentalized Paxos §3.3), so a chosen index
 //! says nothing about the votes a later Phase 1 finds: the rule counts the
@@ -133,9 +143,10 @@ impl ColocatedNode {
     }
 
     /// Whether the forgettability condition holds (the module doc): the
-    /// leadership is settled (no inherited recovery or repair probe open)
-    /// and a Phase-2 quorum of the current configuration reports an
-    /// acceptor floor above the fence (the collector's own tally).
+    /// leadership is settled (no inherited recovery or repair probe open),
+    /// a Phase-2 quorum of the current configuration reports an acceptor
+    /// floor above the fence (the collector's own tally), and `f + 1`
+    /// learners of that configuration reported a watermark above it.
     fn gc_covered(&self) -> bool {
         let Some(gc) = self.gc.as_ref() else {
             return false;
@@ -150,7 +161,14 @@ impl ColocatedNode {
         let own = self
             .is_acceptor()
             .then(|| (self.config.id, Some(self.acceptor.first_slot())));
-        gc.covered(self.belief.config(), own)
+        let informed = gc.covered(self.belief.config(), own);
+        let held = gc.fence().is_none_or(|fence| self.floor_point() > fence);
+        probe!(
+            sometimes,
+            informed && !held,
+            "gc: a floor waits for the learners of the configuration in force"
+        );
+        informed && held
     }
 
     /// Queue the GC requests once the condition holds. Idempotent; a no-op

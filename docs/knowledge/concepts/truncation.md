@@ -147,7 +147,8 @@ them. A GC request waits for a Phase-2 quorum of `C_b` whose acceptor floor is a
 - `consensus-sim`'s flavors `Flavor::compaction` and `Flavor::compartments_compacting`, with the
   sites "cluster: a node's disk dropped a truncated prefix", "cluster: a node jumped to a trim
   point" and "cluster: a truncate raised first_seq".
-- The oracle `FLOOR_HELD` of `consensus-sim`: `f + 1` learners reported each acceptor floor.
+- The oracle `FLOOR_HELD` of `consensus-sim`: `f + 1` learners that did not retire reported each
+  acceptor floor.
 - Controls: `Mutant::CompactPastFold` (refused by the trace check), `Mutant::CorruptTrimJump`
   (caught by `JOURNAL_FOLD`) and `Mutant::FloorOnCompaction` (caught by `FLOOR_HELD`).
 

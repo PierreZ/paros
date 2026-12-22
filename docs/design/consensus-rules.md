@@ -67,8 +67,9 @@ these rules updates this page.
   (departure M13). The leader keeps sending the request after the floor is effective, until every matchmaker of
   the set in force acked it (frankenpaxos; #1853 (stale registrations)).
   The GC request waits for a Phase-2 quorum of `C_b` whose acceptor floor is above the election
-  fence `F` (MMP §3.5 scenario 3, #1781): below an acceptor floor `f + 1` learners hold every
-  slot. A learn writes no vote and raises no promise; a slot learned chosen above a campaign's or
+  fence `F`, so that each later Phase 1 is sent to the learners, and for `f + 1` learners of
+  `C_b` that reported every slot up to `F`, because the learners of an old configuration retire
+  with it (MMP §3.5 scenario 3, #1781, #1962 (GC lets the last copies go)). A learn writes no vote and raises no promise; a slot learned chosen above a campaign's or
   a leader's ballot ends it.
 - **Retire carries the evidence**: the operator sends the effective watermark and
   `ColocatedNode::may_retire` checks six legs (matchmakers, not a member, not the leader,
