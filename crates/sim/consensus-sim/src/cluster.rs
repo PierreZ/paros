@@ -135,6 +135,12 @@ pub mod reach {
     /// reader)).
     pub const READ_SUPERSEDED: &str =
         "cluster: a reader saw an answer above its basis and read again";
+    /// A reader opened a read on a row of its basis of which no member
+    /// promised the later ballot that a node holds: only the seal of that
+    /// row keeps the read from missing what the later leadership chose.
+    /// Judged when the read opens; a read that waits for its flush goes
+    /// out on the reader's basis at that time.
+    pub const UNWARNED_ROW: &str = "cluster: a reader asked a row that missed a later ballot";
     /// A replica on a newer basis refused a read, and its reader learned
     /// that basis.
     pub const READ_REFUSED: &str = "cluster: a replica refused a read on an older basis";
@@ -1175,6 +1181,24 @@ impl Cluster {
         (all - self.flavor.late..all).map(NodeId).collect()
     }
 
+    /// [`Steer::LaggingReader`] on a grid: the last row of the boot
+    /// configuration. Before the settle rounds no `Prepare` from a moved
+    /// node reaches node 2, and no `Prepare` reaches node 3 while its pool
+    /// lags (`lost_to_a_lagging_pool`); a move leaves them out first, so
+    /// that a move covers the
+    /// configuration it leaves with one promise of that row only through
+    /// the seal (`AcceptorConfig::has_phase1_seal`), and a reader on that
+    /// row learns of the move from no answer (`readers::unwarned_row`).
+    /// Empty on another walk.
+    fn unwarned_members(&self) -> Vec<NodeId> {
+        match self.flavor.quorum {
+            QuorumSystem::Grid { rows, .. } if self.flavor.steer == Steer::LaggingReader => {
+                self.config.phase1_addressees(Some(rows - 1))
+            }
+            _ => Vec::new(),
+        }
+    }
+
     /// Whether a lagging-reader walk skips the tick of node `id` before
     /// the settle rounds. Node 2's clock stands still, so it never
     /// campaigns and its read fence stays on the old configuration. The clock of any other node
@@ -1222,7 +1246,9 @@ impl Cluster {
             // only once the pools catch up: its own votes then stay below
             // the writes that leadership chose.
             Wire::Paxos(Message::Commit { .. } | Message::CatchUpResponse { .. }) => moved,
-            Wire::Paxos(Message::Prepare { .. }) => cx.rng().chance(1, 4),
+            Wire::Paxos(Message::Prepare { .. }) => {
+                self.unwarned_members().contains(&to) || cx.rng().chance(1, 4)
+            }
             Wire::Paxos(Message::PreReadAck { .. }) => moved && cx.rng().chance(1, 4),
             _ => false,
         }
@@ -2550,7 +2576,10 @@ impl Cluster {
         // A lagging-reader walk moves away from the members whose pools lag:
         // a quorum of the new configuration then chooses without them, while
         // they still read on the old one.
-        let lagging: Vec<NodeId> = if self.flavor.steer == Steer::LaggingReader {
+        let unwarned = self.unwarned_members();
+        let lagging: Vec<NodeId> = if !unwarned.is_empty() {
+            unwarned
+        } else if self.flavor.steer == Steer::LaggingReader {
             node.acceptors()
                 .members()
                 .iter()
