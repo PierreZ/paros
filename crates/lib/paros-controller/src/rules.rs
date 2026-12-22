@@ -21,7 +21,7 @@
 //! | 9 | A configuration other than `C` is still in force | Hold: [`HoldReason::GcNotEffective`] |
 //! | 10 | No spare is fresh, outside `C` and not retired | Hold: [`HoldReason::NoSpare`] |
 //! | 11 | No spare of rule 10 is in the pool of `L` and of each fresh member of `C`, with `L` and each member of `C` in its own pool | Hold: [`HoldReason::SpareNotAdmitted`] |
-//! | 12 | For each spare of rule 11, `C'` is `C` with the spare in place of the silent member: the same size, quorum system and counts | An assertion, never a hold: such a `C'` is always well formed |
+//! | 12 | For each spare of rule 11, `C'` is `C` with the spare in place of the silent member: the same size, quorum system, `f` and counts | An assertion, never a hold: such a `C'` is always well formed |
 //! | 13 | For no spare of rule 12 are the fresh nodes a Phase-1 quorum of `C'` that holds a Phase-2 quorum of each column of `C'` | Hold: [`HoldReason::NewConfigurationLost`] |
 //! | 14 | Else | Order: [`Order::Configure`] to the first `C'` that rule 13 keeps |
 //! | M3 | `S` is the set of the latest generation (above 0) that a fresh, active member of `S` reports, or that a fresh member of the set before `S` reports as its recorded successor ([`MatchmakerFeedback::successor`]), and a fresh matchmaker or node missed it: a member of `S` that reports an older set, or `S` and inactive and not stopped, or a member of the set before `S` that froze and knows no successor, or a node that believes an older set (with no leader, no node counts; a lost store never counts); and rules 3 to 14 give no order, or rule 1 holds | Order: [`Order::Publish`] of `S` to a matchmaker that missed it, each in turn (the first at or after the matchmaker of the view at position [`View::known_for`] `S` modulo their count; the lowest when `S` is not the latest generation reported), else to the lowest node that missed it |
@@ -1066,7 +1066,8 @@ fn admitted(
 }
 
 /// Rule 12: `config` with `spare` in place of `silent`, with the same
-/// quorum system and the same counts of proxy leaders and replicas.
+/// quorum system, the same `f` (departure D8) and the same counts of proxy
+/// leaders and replicas.
 ///
 /// # Panics
 ///
@@ -1083,6 +1084,7 @@ fn replaced(config: &AcceptorConfig, silent: NodeId, spare: NodeId) -> AcceptorC
         .chain(std::iter::once(spare))
         .collect();
     let next = AcceptorConfig::try_new(members, config.quorum_system())
+        .and_then(|next| next.try_with_failures(config.failures()))
         .and_then(|next| next.try_with_counts(config.proxy_count(), config.replica_count()))
         .unwrap_or_else(|e| panic!("a swap of one member keeps the shape: {e}"));
     assert!(
@@ -1092,6 +1094,10 @@ fn replaced(config: &AcceptorConfig, silent: NodeId, spare: NodeId) -> AcceptorC
     assert!(
         next.quorum_system() == config.quorum_system(),
         "a replacement keeps the quorum system"
+    );
+    assert!(
+        next.failures() == config.failures(),
+        "a replacement keeps the f of the configuration"
     );
     next
 }
