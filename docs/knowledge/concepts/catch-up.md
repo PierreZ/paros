@@ -80,8 +80,8 @@ leadership (the `on_heartbeat` comment).
   holder serves it (#641, commit `c1df74f`).
 - **A leader with a stale chosen index.** A follower that is ahead replays the prefix to the
   leader. The leader then advertises the true prefix, and the followers that are behind pull.
-  A replica of the tier only reports its watermark, so a leader that is behind it pulls one page
-  for each report (`on_chosen_watermark`, `node/watermark.rs`).
+  A replica of the tier only reports its watermark, so on a matchmaker deployment
+  a leader that is behind it pulls one page for each report (`on_chosen_watermark`, `node/watermark.rs`).
 - **No leader.** A node whose election timer fires broadcasts a `CatchUpRequest` next to its
   `Prepare`s (`start_phase1`, `paros-consensus/src/node/election.rs`). It heals even if the election
   is lost.

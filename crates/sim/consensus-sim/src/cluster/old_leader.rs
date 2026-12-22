@@ -16,7 +16,7 @@ use std::collections::BTreeSet;
 use moonpool_walk::{Cx, Phase, sometimes};
 use paros_consensus::{Ballot, ColocatedNode, Message, NodeId, Slot};
 
-use super::{Cluster, SLOW_LEARN_TICKS, Steer, TIMEOUT_MIN, reach};
+use super::{Cluster, SLOW_LEARN_TICKS, Steer, TIMEOUT_MIN, TIMEOUT_SPREAD, reach};
 
 /// The ticks for which the old side hears no later ballot: an election, a
 /// move, a GC floor and a few writes.
@@ -123,7 +123,16 @@ impl Cluster {
             return;
         }
         if cx.phase() == Phase::Settle {
-            self.old_side = None;
+            if self.old_side.take().is_some() || !self.settled_clocks {
+                self.settled_clocks = true;
+                // The long election timeouts of the steer end with the
+                // faults: a member campaigns before a node that left.
+                for site in &mut self.nodes {
+                    if let Some(node) = site.live.as_mut() {
+                        node.set_election_timeout(TIMEOUT_MIN + cx.rng().below(TIMEOUT_SPREAD));
+                    }
+                }
+            }
             return;
         }
         let Some(side) = self.old_side.as_mut() else {

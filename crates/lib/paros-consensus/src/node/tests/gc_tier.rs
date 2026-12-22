@@ -168,3 +168,41 @@ fn a_leader_pulls_only_from_a_replica_that_is_ahead() {
     assert!(!pulls(vec![MatchmakerId(0)], 0));
     assert!(!pulls(Vec::new(), 1));
 }
+
+/// A node that does not lead pulls on the beat of its leader, not on the
+/// report of a replica.
+#[test]
+fn a_follower_does_not_pull_on_a_report() {
+    let mut storage = MemStorage::for_node(0, &[0, 1, 2]);
+    storage.config.matchmakers = vec![MatchmakerId(0)];
+    storage.config.replica_count = 2;
+    let mut n = ColocatedNode::new(&storage, Limits::DEFAULT);
+    n.step(Message::ChosenWatermark {
+        from: NodeId(10),
+        replica: crate::membership::ReplicaId(0),
+        watermark: Slot(5),
+    });
+    assert!(drain_tier(&mut n).is_empty());
+}
+
+/// The floor point stops at the leader's own prefix only on a matchmaker
+/// deployment: on plain Multi-Paxos no learner retires.
+#[test]
+fn a_plain_leader_takes_the_floor_point_of_its_replicas() {
+    let floor = |matchmakers: Vec<MatchmakerId>| {
+        let mut storage = MemStorage::for_node(0, &[0]);
+        storage.config.matchmakers = matchmakers;
+        storage.config.replica_count = 2;
+        let mut n = ColocatedNode::new(&storage, Limits::DEFAULT);
+        for id in 0..2 {
+            n.step(Message::ChosenWatermark {
+                from: NodeId(10 + id),
+                replica: crate::membership::ReplicaId(id),
+                watermark: Slot(5),
+            });
+        }
+        (n.first_unchosen(), n.floor_point())
+    };
+    assert_eq!(floor(Vec::new()), (Slot(0), Slot(5)));
+    assert_eq!(floor(vec![MatchmakerId(0)]), (Slot(0), Slot(0)));
+}

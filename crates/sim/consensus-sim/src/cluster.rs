@@ -524,6 +524,8 @@ pub struct Cluster {
     /// The deposed leader and the members that hear no later ballot
     /// ([`Steer::OldLeader`]).
     old_side: Option<old_leader::OldSide>,
+    /// Whether the long timeouts of the old-leader steer ended.
+    settled_clocks: bool,
     /// The matchmaker that a [`Steer::HeldCheck`] walk holds down while a
     /// retirement check runs, and the node that asked the check
     /// (`Cluster::release_held_check`).
@@ -1152,6 +1154,7 @@ impl Cluster {
             held_back: None,
             slow_learners,
             old_side: None,
+            settled_clocks: false,
             held_for_check: None,
             starved_member: None,
             admitted: BTreeMap::new(),
