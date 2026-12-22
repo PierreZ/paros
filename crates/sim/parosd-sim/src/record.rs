@@ -5,7 +5,8 @@
 //!
 //! - **One cell.** The machines that hold a plan hold the same one. Each
 //!   plan has a random cell tenant, and each task names it.
-//! - **A store is formatted once.** The matchmaker of a store that was
+//! - **A store is formatted once.** A store that the manifest calls
+//!   formatted is there, if no fault took it. The matchmaker of a store that was
 //!   written never reads a store that is new. (The judge of votes of
 //!   journal-sim says it for a node.)
 //! - **A lost task never runs again.** After a machine lost its disk, no
@@ -272,14 +273,46 @@ impl Record {
         inner.reds.extend(why);
     }
 
-    /// The machine of `ctx` runs `task` from its store.
+    /// Whether a journal of `plan` lost most of its first nodes or most of
+    /// its first matchmakers.
+    #[must_use]
+    pub fn lost_majority(&self, plan: &Plan) -> bool {
+        let inner = self.lock();
+        [plan.control(), plan.election()].iter().any(|booking| {
+            let lost = |role: Role| {
+                inner.lost.contains(&Task {
+                    tenant: booking.tenant,
+                    journal: booking.journal,
+                    role,
+                })
+            };
+            let nodes = booking.nodes.members.keys();
+            let matchmakers = booking.matchmakers.members.keys();
+            let nodes = nodes.map(|id| lost(Role::Node(*id)));
+            let matchmakers = matchmakers.map(|id| lost(Role::Matchmaker(*id)));
+            let most = |lost: Vec<bool>| 2 * lost.iter().filter(|lost| **lost).count() > lost.len();
+            most(nodes.collect()) || most(matchmakers.collect())
+        })
+    }
+
+    /// The store of `task` is on the disk of the machine of `ctx`, and the
+    /// task runs from it.
     pub fn runs_from_store(&self, task: Task, ctx: &SimContext) {
-        self.runs(task, ctx);
         let mut inner = self.lock();
         let machine = inner.machines.entry(ctx.my_ip().to_owned()).or_default();
         machine.stores.insert(task);
         if inner.lost.contains(&task) {
             let why = format!("lost task: {} runs again after it was lost", task.name());
+            inner.reds.push(why);
+        }
+    }
+
+    /// The machine of `ctx` finds no store of `task`, which its manifest
+    /// calls formatted. Only a store that is lost can be gone.
+    pub fn finds_no_store(&self, task: Task) {
+        let mut inner = self.lock();
+        if !inner.lost.contains(&task) {
+            let why = format!("format: the store of {} is gone", task.name());
             inner.reds.push(why);
         }
     }

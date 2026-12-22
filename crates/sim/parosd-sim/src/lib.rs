@@ -14,6 +14,7 @@
 //!   quiet tail.
 //! - [`ledger`]: what the program wrote to a journal, and its judge.
 //! - [`planted`]: the breaks of the format rule that a judge must turn red.
+//! - [`rot`]: ruins one store, where the fault engine allows it.
 //! - [`campaign`]: many seeds at one level.
 
 pub mod campaign;
@@ -22,6 +23,7 @@ pub mod machine;
 pub mod planted;
 pub mod program;
 pub mod record;
+pub mod rot;
 pub mod watch;
 
 use std::net::SocketAddr;

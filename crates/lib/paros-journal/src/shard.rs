@@ -1544,6 +1544,24 @@ pub fn declare_first(config: &JournalConfig, host: impl Fn(&Address) -> String) 
     declare_matchmaker_pool(config, config.matchmaker_members.len(), &host);
 }
 
+/// Ends what [`declare_first`] declared for the journal of `config`. A
+/// program calls it when no task of the journal ever ran and none ever
+/// will: the journal then needs no machine.
+pub fn end_first(config: &JournalConfig) {
+    let journal = config.journal;
+    for name in [
+        nodes(journal),
+        node_pool(journal),
+        matchmakers(journal, MatchmakerGeneration::default()),
+        matchmaker_pool(journal),
+    ] {
+        shard!(name, gone);
+    }
+    if shard::is_active() {
+        moonpool_buggify::run::with(|ledgers: &mut Ledgers| ledgers.0.remove(&journal));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

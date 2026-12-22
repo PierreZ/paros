@@ -65,6 +65,11 @@ pub enum InitError {
     Plan(PlanError),
     /// The machine refused the plan: it runs with other write limits.
     Refused(SocketAddr),
+    /// Too many first machines lost their disks after they took the plan: a
+    /// journal of the cell has no majority of its first nodes or first
+    /// matchmakers. It works only if it moved to its spares before that,
+    /// and this run cannot tell.
+    LostMajority,
     /// The machines changed in each round, or another run is active.
     Busy,
     /// An answer has no meaning: the two sides have different versions.
@@ -81,6 +86,10 @@ impl fmt::Display for InitError {
             }
             Self::Plan(error) => error.fmt(f),
             Self::Refused(machine) => write!(f, "{machine} runs with other write limits"),
+            Self::LostMajority => f.write_str(
+                "most first machines of a journal lost their disks: the cell works only if the \
+                 journal moved to other machines before",
+            ),
             Self::Busy => f.write_str("the machines changed meanwhile, try again"),
             Self::Version => f.write_str("this program and the cell have different versions"),
         }
@@ -112,7 +121,6 @@ pub(crate) async fn init<P: RpcProviders>(
     for _ in 0..calls.patience().rounds {
         let known = identify(calls).await?;
         let plan = if let Some(held) = held(&known)? {
-            forming::held(&held);
             held
         } else {
             let first = || known.iter().map(|one| (one.machine, one.socket));
@@ -142,6 +150,15 @@ pub(crate) async fn init<P: RpcProviders>(
         };
         if let Some(formed) = give(calls, &known, &plan).await? {
             forming::formed();
+            let kept: BTreeSet<SocketAddr> = formed
+                .iter()
+                .filter(|(_, state)| *state == Formed::Ready)
+                .map(|(socket, _)| *socket)
+                .collect();
+            let keeps = |id| kept.contains(&plan.machines()[&id]);
+            if !plan.keeps_majorities(keeps) {
+                return Err(InitError::LostMajority);
+            }
             return Ok(formed);
         }
         // Another run asked the machines, or one of them started again.
@@ -241,10 +258,7 @@ async fn give<P: RpcProviders>(
             return Ok(None);
         };
         match Status::try_from(reply.status) {
-            Ok(Status::Done) => {
-                forming::held(plan);
-                formed.push((one.socket, Formed::Ready));
-            }
+            Ok(Status::Done) => formed.push((one.socket, Formed::Ready)),
             // It holds another plan since the round asked it, or the
             // ticket ended.
             Ok(Status::OtherCell | Status::NotReady) => return Ok(None),

@@ -15,6 +15,7 @@ use moonpool_sim::{GroupFaults, SimulationBuilder};
 use crate::machine::Machine;
 use crate::planted::Break;
 use crate::program::{Program, RUN_FOR};
+use crate::rot::StoreRot;
 use crate::{GROUP, MACHINES};
 
 type Counts = BTreeMap<&'static str, u64>;
@@ -141,6 +142,11 @@ impl Campaign {
             })
             .chaos_duration(2 * RUN_FOR + Duration::from_secs(10))
             .chaos_until_run_ends();
+        let builder = if level >= Level::Rot {
+            builder.fault_factory(|| Box::new(StoreRot))
+        } else {
+            builder
+        };
         let builder = if self.canary {
             builder.check_determinism()
         } else {

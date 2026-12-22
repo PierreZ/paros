@@ -35,7 +35,7 @@ use moonpool_core::{LocalStorageProvider, LocalTimeProvider, RandomProvider};
 use moonpool_rpc::{
     AccessClass, IncomingRequest, RpcConfig, RpcDriver, RpcError, RpcHandle, RpcProviders,
 };
-use paros_client::{CallError, Calls, Patience, rpc_config};
+use paros_client::{CallError, Calls, Patience, forming, rpc_config};
 use paros_control::cell::{Description, Plan, Start, Task, WriteLimits, lost, work};
 use paros_journal::task::{Policy, TaskError};
 use paros_journal_moonpool::storage::{self, JournalConfig};
@@ -323,10 +323,20 @@ impl<S: LocalStorageProvider> Machine<S> {
     async fn join(&mut self, ticket: Option<u64>, plan: Plan) -> Result<(), MachineError> {
         let held = self.disk.manifest().plan().is_some();
         if !held && ticket == self.ticket && !self.is_named(&plan) {
+            self.fits(&plan)?;
             self.disk.take(plan).await?;
             self.start().await?;
         }
         Ok(())
+    }
+
+    /// The network of the machine carries the writes of a cell with `plan`.
+    fn fits(&self, plan: &Plan) -> Result<(), MachineError> {
+        if plan.limits() == self.limits {
+            return Ok(());
+        }
+        let what = "the machine runs with other write limits than its cell";
+        Err(MachineError::Broken(what.to_owned()))
     }
 
     /// Whether `plan` names this life of the machine.
@@ -337,6 +347,11 @@ impl<S: LocalStorageProvider> Machine<S> {
 
     /// Starts every task that does not run yet.
     async fn start(&mut self) -> Result<(), MachineError> {
+        let manifest = self.disk.manifest();
+        if let Some(plan) = manifest.plan() {
+            self.fits(plan)?;
+            forming::took(plan, manifest.socket());
+        }
         for (task, work) in work(self.disk.manifest(), None) {
             if self.running.contains(&task) {
                 continue;

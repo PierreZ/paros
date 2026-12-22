@@ -10,6 +10,8 @@ recorders and the judges of journal-sim.
   the format rule, of one plan and of a lost task.
 - `src/program.rs` → the workload and the quiet tail. A wait while the faults
   run has a time limit; only the quiet tail asks for progress.
+- `src/rot.rs` → the fault that ruins the store of one node, at the levels
+  with rot.
 - `src/ledger.rs` → what the program wrote, and its judge.
 - `src/planted.rs` → the breaks of the format rule.
 - `src/campaign.rs` + `src/bin/cell.rs` → many seeds at one level.

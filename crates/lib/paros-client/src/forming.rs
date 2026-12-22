@@ -16,8 +16,8 @@
 //! ([`lost`]), and the sets that named it need as many machines as before.
 //!
 //! Two runs of `cell init` can draw at the same time, so there can be more
-//! than one **draft**. Once a machine holds a plan, no other draft can be
-//! given ([`super::init`]).
+//! than one **draft**. While a machine holds a plan ([`took`]), no machine
+//! takes another draft ([`super::init`]), so what the others declared ends.
 //!
 //! Nothing here runs outside a simulation.
 
@@ -39,10 +39,40 @@ struct Needed {
     least: usize,
 }
 
-/// The sets of each draft, by the name of their shard. The first part of
-/// the name is the draft.
+/// What the drafts of a run declared, each by the name of its draft.
 #[derive(Debug, Default)]
-struct Drafts(BTreeMap<String, BTreeMap<String, Needed>>);
+struct Drafts {
+    /// The sets of each draft, by the name of their shard.
+    needs: BTreeMap<String, BTreeMap<String, Needed>>,
+    /// The journals of each draft that a run gave to a machine.
+    given: BTreeMap<String, [JournalConfig; 2]>,
+    /// The draft that machines hold, and those machines. While there is
+    /// one, no other draft needs a machine.
+    held: Option<(String, BTreeSet<SocketAddr>)>,
+}
+
+impl Drafts {
+    /// Whether a machine holds another draft than `draft`.
+    fn lost_to_another(&self, draft: &str) -> bool {
+        self.held.as_ref().is_some_and(|(held, _)| held != draft)
+    }
+
+    /// Ends each declaration of every draft but `kept`.
+    fn end_others(&mut self, kept: &str) {
+        self.needs.retain(|draft, needs| {
+            if draft != kept {
+                end(needs);
+            }
+            draft == kept
+        });
+        self.given.retain(|draft, journals| {
+            if draft != kept {
+                journals.iter().for_each(paros_journal::shard::end_first);
+            }
+            draft == kept
+        });
+    }
+}
 
 /// The name of the draft of `plan`: its control journal has a random id.
 fn draft(plan: &Plan) -> String {
@@ -96,8 +126,8 @@ fn declare(name: &str, needed: &Needed) {
     );
 }
 
-fn end(draft: BTreeMap<String, Needed>) {
-    for name in draft.into_keys() {
+fn end(needs: &BTreeMap<String, Needed>) {
+    for name in needs.keys() {
         shard!(name, gone);
     }
 }
@@ -105,37 +135,55 @@ fn end(draft: BTreeMap<String, Needed>) {
 /// A run of `cell init` drew `plan`, for machines that answered it.
 pub(crate) fn draw(plan: &Plan) {
     moonpool_buggify::run::with(|drafts: &mut Drafts| {
+        let draft = draft(plan);
+        if drafts.lost_to_another(&draft) {
+            return;
+        }
         let needs = needs(plan);
         for (name, needed) in &needs {
             declare(name, needed);
         }
-        drafts.0.insert(draft(plan), needs);
+        drafts.needs.insert(draft, needs);
     });
 }
 
 /// The run that drew `plan` never gives it: its machines changed.
 pub(crate) fn drop_draft(plan: &Plan) {
     moonpool_buggify::run::with(|drafts: &mut Drafts| {
-        end(drafts.0.remove(&draft(plan)).unwrap_or_default());
+        if let Some(needs) = drafts.needs.remove(&draft(plan)) {
+            end(&needs);
+        }
     });
 }
 
 /// The run gives `plan` to its machines from here on: the journals of the
 /// cell declare their first members.
 pub(crate) fn give(plan: &Plan) {
-    for config in configs(plan) {
-        paros_journal::shard::declare_first(&config, host);
-    }
+    moonpool_buggify::run::with(|drafts: &mut Drafts| {
+        let draft = draft(plan);
+        if drafts.lost_to_another(&draft) {
+            return;
+        }
+        let journals = configs(plan);
+        for config in &journals {
+            paros_journal::shard::declare_first(config, host);
+        }
+        drafts.given.insert(draft, journals);
+    });
 }
 
-/// A machine holds `plan`: no other draft is ever given.
-pub(crate) fn held(plan: &Plan) {
+/// The machine at `socket` has `plan` on its disk: while one machine holds
+/// it, no other draft is taken. The machine calls this at each start too.
+pub fn took(plan: &Plan, socket: SocketAddr) {
     moonpool_buggify::run::with(|drafts: &mut Drafts| {
-        let kept = drafts.0.remove_entry(&draft(plan));
-        for other in std::mem::take(&mut drafts.0).into_values() {
-            end(other);
+        let draft = draft(plan);
+        drafts.end_others(&draft);
+        match &mut drafts.held {
+            Some((held, by)) if *held == draft => {
+                by.insert(socket);
+            }
+            held => *held = Some((draft, BTreeSet::from([socket]))),
         }
-        drafts.0.extend(kept);
     });
 }
 
@@ -143,8 +191,8 @@ pub(crate) fn held(plan: &Plan) {
 /// and the journals declare what they need.
 pub(crate) fn formed() {
     moonpool_buggify::run::with(|drafts: &mut Drafts| {
-        for draft in std::mem::take(&mut drafts.0).into_values() {
-            end(draft);
+        for needs in std::mem::take(&mut drafts.needs).values() {
+            end(needs);
         }
     });
 }
@@ -153,8 +201,14 @@ pub(crate) fn formed() {
 /// new one.
 pub fn lost(socket: SocketAddr) {
     moonpool_buggify::run::with(|drafts: &mut Drafts| {
+        if let Some((_, by)) = &mut drafts.held {
+            by.remove(&socket);
+            if by.is_empty() {
+                drafts.held = None;
+            }
+        }
         let socket = socket.to_string();
-        for (name, needed) in drafts.0.values_mut().flatten() {
+        for (name, needed) in drafts.needs.values_mut().flatten() {
             if needed.machines.remove(&socket) {
                 declare(name, needed);
             }

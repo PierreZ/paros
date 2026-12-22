@@ -252,18 +252,20 @@ impl Runtime {
         self.record
             .note(&self.ctx, format_args!("cell init: {ended:?}"));
         match ended {
+            // The quiet tail judges whether the journals go on without the
+            // first machines.
+            Err(InitError::LostMajority) => {
+                self.record.count("init found a lost majority");
+                self.learn_plan().await;
+                Ok(())
+            }
             Ok(machines) => {
                 for (_, formed) in machines {
                     if formed == Formed::LostItsDisk {
                         self.record.count("init found a lost disk");
                     }
                 }
-                // Any machine gives the plan. Without an answer now, the
-                // next run finds the cell formed again.
-                if let Ok(plan) = join::plan(&self.calls(self.machines())).await {
-                    self.record.count("cell formed");
-                    self.record.formed(plan);
-                }
+                self.learn_plan().await;
                 Ok(())
             }
             Err(InitError::NoAnswer(_) | InitError::Busy) => {
@@ -271,6 +273,15 @@ impl Runtime {
                 Ok(())
             }
             Err(error) => Err(failed(format!("cell init: {error}"))),
+        }
+    }
+
+    /// Asks for the plan of the cell that is formed. Any machine gives the plan. Without an answer now, the
+    /// next run finds the cell formed again.
+    async fn learn_plan(&self) {
+        if let Ok(plan) = join::plan(&self.calls(self.machines())).await {
+            self.record.count("cell formed");
+            self.record.formed(plan);
         }
     }
 
@@ -484,7 +495,10 @@ impl Runtime {
                 }
             }
         }
-        let formed = self.client.init(LIMITS).await.map_err(failed)?;
+        let formed = match self.client.init(LIMITS).await {
+            Err(InitError::LostMajority) if self.record.lost_majority(plan) => return Ok(()),
+            formed => formed.map_err(failed)?,
+        };
         let sockets: Vec<SocketAddr> = formed.iter().map(|(at, _)| *at).collect();
         let mut machines = self.machines();
         machines.sort_unstable();
@@ -505,7 +519,9 @@ impl Runtime {
             let single = config.writer_mode == WriterMode::Single;
             self.wait_settled(config, &registry, &journal, &ledger, end)
                 .await?;
-            self.write_one(single, &journal, &ledger, end).await?;
+            if !self.write_one(single, &journal, &ledger, end).await? {
+                return Err(failed("liveness: a settled journal did not take a write"));
+            }
             self.wait_settled(config, &registry, &journal, &ledger, end)
                 .await?;
             if self.read_whole(&journal, &ledger, end).await? {
@@ -568,28 +584,31 @@ impl Runtime {
             if !judge.spares_not_whole().is_empty() {
                 let single = config.writer_mode == WriterMode::Single;
                 let soon = self.ctx.time().now() + POLL;
-                // The next look names what is still open.
-                let _ = self.write_one(single, journal, ledger, soon.min(end)).await;
+                // The next look names what is still open when the write did
+                // not end.
+                self.write_one(single, journal, ledger, soon.min(end))
+                    .await?;
             }
             self.ctx.time().sleep(POLL).await.map_err(failed)?;
         }
     }
 
-    /// Writes one record, before `end`.
+    /// Writes one record. `false` when the journal did not take it before
+    /// `end`.
     async fn write_one(
         &self,
         single: bool,
         journal: &SimHandle,
         ledger: &Ledger,
         end: Duration,
-    ) -> SimulationResult<()> {
-        let late = || failed("liveness: a settled journal did not take a write");
+    ) -> SimulationResult<bool> {
         loop {
             let record = ledger.send();
             let value = vec![Value::from(record.clone())];
             let ticket = if single {
-                let leads = self.lead(journal, ledger, end).await?;
-                let (me, next) = leads.ok_or_else(late)?;
+                let Some((me, next)) = self.lead(journal, ledger, end).await? else {
+                    return Ok(false);
+                };
                 journal.write_ticket(me, next, value)
             } else {
                 journal.append_ticket(value)
@@ -598,9 +617,10 @@ impl Runtime {
             loop {
                 match ticket.wait().await {
                     Ok(written) => {
-                        return ledger.acknowledge(written.seq.0, &record).map_err(failed);
+                        ledger.acknowledge(written.seq.0, &record).map_err(failed)?;
+                        return Ok(true);
                     }
-                    Err(CallError::Unknown) if self.over(end) => return Err(late()),
+                    Err(CallError::Unknown) if self.over(end) => return Ok(false),
                     Err(CallError::Unknown) => {}
                     // A write of an earlier handle landed since: the next
                     // position moved.

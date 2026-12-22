@@ -10,20 +10,25 @@ the middle and starts it again, or runs two at the same time.
 
 moonpool's fault engine chooses the faults. It takes down and wipes as many
 machines as the journals can lose, never more. After the faults stop, the cell
-must form if it did not, each journal must settle, take a write and give back
+must form if it did not (or `cell init` must say that the cell lost a
+majority of its first members), each journal must settle, take a write and give back
 every write that it acknowledged.
 
 ## What turns a seed red
 
 - **One cell**: two machines hold two plans.
-- **Format**: the store of a matchmaker that was written is new again. The
-  judge of votes sees the same of a node.
+- **Format**: the store of a matchmaker that was written is new again, or the
+  store of a node that ran is gone and its machine does not say so.
 - **Lost task**: a task runs again after its machine lost its disk.
 - **Votes** (the judge of journal-sim): a node forgets a vote.
 - **Ledger**: a journal gives a record two times, gives one that nobody sent,
   or loses an acknowledged one.
 - **Liveness**: the cell or a journal does not settle after the faults stop.
 - A machine stops with no fault of its disk, or an assert fails.
+
+At the levels with rot, `src/rot.rs` also damages every copy of one record of
+a node. The store of that node then refuses to load, and its machine must
+answer that the node is lost.
 
 ## The controls
 

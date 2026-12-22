@@ -100,7 +100,10 @@ fn a_cell_holds_on_failing_disks() {
 
 #[test]
 fn a_cell_holds_on_rotting_disks() {
-    holds(Level::Rot, &["machine lost its disk"]);
+    holds(
+        Level::Rot,
+        &["machine lost its disk", "store refused on damage"],
+    );
 }
 
 #[test]

@@ -212,6 +212,23 @@ fn a_plan_books_the_two_journals_of_the_cell() {
 }
 
 #[test]
+fn a_cell_that_lost_two_first_members_of_a_journal_keeps_no_majority() {
+    let plan = plan(5);
+    assert!(plan.keeps_majorities(|_| true));
+    for booking in [plan.control(), plan.election()] {
+        let nodes: Vec<MachineId> = booking.nodes.members.values().copied().collect();
+        let matchmakers: Vec<MachineId> = booking.matchmakers.members.values().copied().collect();
+        for members in [nodes, matchmakers] {
+            assert!(!plan.keeps_majorities(|id| !members[..2].contains(&id)));
+        }
+    }
+    for n in 1..=5 {
+        let one = MachineId(n);
+        assert!(plan.keeps_majorities(|id| id != one), "one loss is healed");
+    }
+}
+
+#[test]
 fn a_plan_carries_the_place_of_its_control_journal() {
     let before = plan(5);
     let control = before.control();

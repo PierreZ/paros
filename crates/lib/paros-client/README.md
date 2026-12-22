@@ -36,8 +36,10 @@ with `cargo run -p paros-client --example client`.
 - The client gives up after `Patience::rounds` rounds. A `create` may then
   have an effect: `create_as` with the same request id goes on.
 - `Client::init` needs an answer from every machine. When a majority of the
-  first members of a journal lost their disks before it ended, no later run
-  can form that cell: the operator empties the machines and starts again.
+  first members of a journal lost their disks before it ended, it gives
+  `InitError::LostMajority`, and each later run gives it too. The journals can
+  still run, if they moved to their spares in time. Else the operator empties
+  the machines and starts again.
 - Two clients do not share what they created: the second one can ask a machine
   that did not read it yet. Each command of `parosctl` is a new client.
 - The cell has no access token: a tenant is a name space, not a wall.

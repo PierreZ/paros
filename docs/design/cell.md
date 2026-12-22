@@ -161,9 +161,10 @@ this list, and `machine_dies_before_its_manifest`, `machine_loses_its_disk`,
   journal, and the spares then heal it.
 - A machine does not read the control journal yet, so it runs only the two
   journals of the cell.
-- `cell init` cannot end when a majority of the first members of a journal lost
-  their disks before it ended. The cell has no data then: the operator empties
-  the machines and starts again.
+- When a majority of the first members of a journal lost their disks before
+  `cell init` ended, it ends with an error that says so, never with "ready".
+  The journals can still run, if they moved to their spares in time. Else the
+  operator empties the machines and starts again.
 - No code uses the journal of the election yet: #1909 (the election) does.
 - A journal heals only on the spares that it got at its birth, two at most.
   #1912 (new spares) lifts it, inside the MVP.

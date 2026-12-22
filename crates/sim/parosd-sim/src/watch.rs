@@ -1,9 +1,9 @@
 //! The [`Watch`] of a machine under test: it records what the tasks write,
 //! send and lose, and changes nothing.
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::io;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use journal_sim::under_test::agreement::Agreement;
 use journal_sim::under_test::recorded::{
@@ -25,8 +25,16 @@ use crate::record::Record;
 pub struct Watched {
     ctx: SimContext,
     record: Record,
-    /// The tasks that this start runs from a store.
-    stored: Mutex<BTreeSet<Task>>,
+    /// The tasks that this start began from a store.
+    stores: Stores,
+}
+
+/// The stores that a start of a machine opened, by their task: `false`
+/// once the store is lost.
+type Stores = Arc<Mutex<BTreeMap<Task, bool>>>;
+
+fn lock(stores: &Stores) -> MutexGuard<'_, BTreeMap<Task, bool>> {
+    stores.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 impl Watched {
@@ -37,17 +45,20 @@ impl Watched {
         Self {
             ctx: ctx.clone(),
             record: record.clone(),
-            stored: Mutex::default(),
+            stores: Stores::default(),
         }
     }
 
-    fn runs_from_store(&self, task: Task) {
-        self.record.runs_from_store(task, &self.ctx);
-        self.stored().insert(task);
-    }
-
-    fn stored(&self) -> std::sync::MutexGuard<'_, BTreeSet<Task>> {
-        self.stored.lock().unwrap_or_else(PoisonError::into_inner)
+    fn losing<S: Storage>(&self, task: Task, inner: S, blank: fn(&S::Image) -> bool) -> Losing<S> {
+        lock(&self.stores).insert(task, true);
+        Losing {
+            inner,
+            blank,
+            task,
+            ctx: self.ctx.clone(),
+            record: self.record.clone(),
+            stores: Arc::clone(&self.stores),
+        }
     }
 }
 
@@ -77,19 +88,14 @@ impl Watch for Watched {
         S: Storage<Image = Option<I>, Write = WriteOp>,
         I: paros_consensus::Storage,
     {
-        self.runs_from_store(task);
         let recorder = self.record.recorder(task, &self.ctx);
         let agreement = Agreement::node(&self.ctx, &recorder, task.journal);
-        Losing {
-            inner: RecordedStorage {
-                inner: store,
-                recorder,
-                agreement,
-            },
-            task,
-            ctx: self.ctx.clone(),
-            record: self.record.clone(),
-        }
+        let store = RecordedStorage {
+            inner: store,
+            recorder,
+            agreement,
+        };
+        self.losing(task, store, Option::is_none)
     }
 
     fn matchmaker<S>(&self, task: Task, store: S) -> Self::Matchmaker<S>
@@ -97,29 +103,26 @@ impl Watch for Watched {
         S: Storage<Write = MatchmakerWriteOp>,
         S::Image: RegistryStorage,
     {
-        self.runs_from_store(task);
         let recorder = self.record.recorder(task, &self.ctx);
         let agreement = Agreement::matchmaker(&self.ctx, &recorder, task.journal);
-        Losing {
-            inner: Formats {
-                inner: RecordedMatchmakerStorage::new(store, &recorder, agreement),
-                task,
-                record: self.record.clone(),
-            },
+        let store = Formats {
+            inner: RecordedMatchmakerStorage::new(store, &recorder, agreement),
             task,
-            ctx: self.ctx.clone(),
             record: self.record.clone(),
-        }
+        };
+        self.losing(task, store, |_| false)
     }
 
     fn network<N: Network>(&self, task: Task, network: N) -> Seen<N> {
         self.record.runs(task, &self.ctx);
-        let answers_lost = matches!(task.role, Role::Node(_)) && !self.stored().contains(&task);
-        if answers_lost {
-            // The machine is a new one at this address, so every task of
-            // the machine before it is lost.
-            self.record.lose_all(&self.ctx);
-            self.record.lose(task, &self.ctx);
+        let store = lock(&self.stores).get(&task).copied();
+        if matches!(task.role, Role::Node(_)) && store != Some(true) {
+            if store.is_none() {
+                // The machine is a new one at this address, so every task
+                // of the machine before it is lost.
+                self.record.lose_all(&self.ctx);
+                self.record.lose(task, &self.ctx);
+            }
             self.record.count("lost node answers");
             return Seen::Lost(network);
         }
@@ -162,18 +165,22 @@ impl<N: Network> Network for Seen<N> {
 }
 
 /// A store whose refusal on damage loses its task.
-pub struct Losing<S> {
+pub struct Losing<S: Storage> {
     inner: S,
+    /// Whether an image says that there is no store.
+    blank: fn(&S::Image) -> bool,
     task: Task,
     ctx: SimContext,
     record: Record,
+    stores: Stores,
 }
 
-impl<S> Losing<S> {
+impl<S: Storage> Losing<S> {
     fn judge<T>(&self, result: io::Result<T>) -> io::Result<T> {
         if result.as_ref().is_err_and(storage::is_damage) {
             self.record.count("store refused on damage");
             self.record.lose(self.task, &self.ctx);
+            lock(&self.stores).insert(self.task, false);
         }
         result
     }
@@ -185,7 +192,14 @@ impl<S: Storage> Storage for Losing<S> {
 
     async fn load(&mut self) -> io::Result<S::Image> {
         let loaded = self.inner.load().await;
-        self.judge(loaded)
+        let image = self.judge(loaded)?;
+        if (self.blank)(&image) {
+            self.record.finds_no_store(self.task);
+            lock(&self.stores).insert(self.task, false);
+        } else {
+            self.record.runs_from_store(self.task, &self.ctx);
+        }
+        Ok(image)
     }
 
     async fn persist(&mut self, writes: &[S::Write]) -> io::Result<()> {
