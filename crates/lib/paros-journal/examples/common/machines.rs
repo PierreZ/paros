@@ -240,10 +240,10 @@ impl Machines {
     fn spawn_matchmaker(&self, executor: &mut Executor, id: MatchmakerId) {
         let store = MemRegistry::formatted();
         let disk = MatchmakerDisk(Rc::new(RefCell::new(store)));
-        let config = self.config.clone();
+        let (config, clock) = (self.config.clone(), self.clock.clone());
         let network = self.wire(&config.matchmakers[&id]);
         executor.spawn(async move {
-            let stopped = run_matchmaker(&config, id, disk, network).await;
+            let stopped = run_matchmaker(&config, id, disk, network, clock).await;
             panic!("matchmaker {} stopped: {stopped:?}", id.0);
         });
     }

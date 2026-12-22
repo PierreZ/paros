@@ -161,6 +161,11 @@ pub const MUST_REACH: &[Must] = &[
          where it is",
     ),
     mark(
+        "paros-journal: a matchmaker announces itself to the controllers",
+        "a matchmaker tells each controller that did not ask it for feedback for two controller \
+         beats where it is",
+    ),
+    mark(
         "paros-journal: a node gives a batch back",
         "a node that does not lead gives a batch back to its sender, with a hint",
     ),
