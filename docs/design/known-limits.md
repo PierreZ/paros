@@ -222,7 +222,8 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23 and L28 ar
   entry. A handle speaks as one pseudonym for each request it has in flight at one time and uses
   its pseudonyms again, but each new handle (a restart of its process) draws new ones. So the
   table grows with the handles that ever ran. It lives in the sealed state of each node store,
-  one entry that each truncation writes whole, and in each `TrimmedTo`. No frame bound counts it,
+  one entry that each truncation writes whole, and in each `TrimmedTo`. The entry has no local
+  twin: a node that loses it to rot needs a peer, and a journal of one node does not heal it. No frame bound counts it,
   and a table larger than a frame stops the catch-up of a node that is below the floor. Forgetting a client is a rule that the papers
   do not give (a late copy of a forgotten client's request would run again), so it needs a
   model first.

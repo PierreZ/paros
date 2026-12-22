@@ -592,7 +592,10 @@ impl<P: LocalStorageProvider> Storage for NodeStore<P> {
             let promise = next.hard.max_promised_ballot;
             batch.put(SEALED, promise.round, ballot_id(promise), payload);
         }
-        if next.first > before.first {
+        // The floor of the journal, not the one of `before`: a load can raise
+        // the acceptor's floor above it (`load_sealed`).
+        let raised = next.first.0 > *journal.floor();
+        if raised {
             batch.truncate_prefix(next.first.0);
         }
         // The metainfo witnesses every batch that writes (its high-water
@@ -600,7 +603,8 @@ impl<P: LocalStorageProvider> Storage for NodeStore<P> {
         // hints are damaged, and a vote that `persist` returned for would be
         // lost in silence. Witnessed, a double fault of it is a refusal at
         // every load.
-        if next != before || !votes.is_empty() || !learned.is_empty() || sealed.is_some() {
+        let puts = !votes.is_empty() || !learned.is_empty() || sealed.is_some();
+        if next != before || puts || raised {
             batch.set_meta(next.encode()?);
         }
         if batch.is_empty() {
@@ -637,14 +641,14 @@ impl<P: LocalStorageProvider> Storage for NodeStore<P> {
         let Some((journal, meta)) = &mut self.open else {
             return Ok(false);
         };
-        // The learned keys below the durable floor are dead before the scrub
-        // reads the journal: a load never reads them, so their damage is
-        // none of the store's (an idle store writes no batch that clears
-        // them).
+        // The keys below the durable floors are dead before the scrub reads
+        // the journal: a load never reads them, so their damage is none of
+        // the store's (an idle store writes no batch that drops them).
         let floor = meta.learned_first;
         let mut cleared = Ok(());
-        if floor > self.cleared {
+        if floor > self.cleared || meta.first.0 > *journal.floor() {
             let mut batch = Batch::new();
+            batch.truncate_prefix(meta.first.0);
             batch.clear(
                 learned_key(self.cleared)..learned_key(floor),
                 meta.hard.max_promised_ballot.round,

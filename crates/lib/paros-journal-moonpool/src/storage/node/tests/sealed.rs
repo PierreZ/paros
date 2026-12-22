@@ -182,6 +182,46 @@ fn a_sealed_state_proves_its_floors_and_the_chosen_prefix() {
     });
 }
 
+/// The votes below a floor that only the entry proves are gone before a scrub
+/// reads the journal, on an idle store and on one that writes: a load never
+/// reads them, so a rot there is no damage of the store.
+#[test]
+fn votes_below_a_floor_that_the_entry_proves_are_dropped() {
+    run(async {
+        for idle in [true, false] {
+            let dir = Dir::new(&format!("node-sealed-drops-{idle}"));
+            let mut store = formatted(&dir, JournalConfig::small()).await;
+            loaded(&mut store).await;
+            let votes = [
+                accept(0, ballot(1, 1), write(0, b"zero")),
+                accept(1, ballot(1, 1), write(1, b"rotten-below-the-floor")),
+            ];
+            store.persist(&votes).await.expect("persist");
+            drop(store);
+            let mut batch = Batch::new();
+            let payload = postcard::to_allocvec(&(Slot(2), Slot(2), &state(3, 2)));
+            let payload = payload.expect("encode");
+            batch.put(SEALED, 1, ballot_id(ballot(1, 1)), payload);
+            commit(&dir, batch).await;
+            let mut store = reopened(&dir);
+            assert_eq!(loaded(&mut store).await.first_slot(), Slot(2));
+            if !idle {
+                let vote = accept(2, ballot(1, 1), write(2, b"next"));
+                store.persist(&[vote]).await.expect("persist");
+                let (journal, _) = store.open.as_ref().expect("an open store");
+                assert_eq!(*journal.floor(), 2);
+                continue;
+            }
+            damage(&dir, b"rotten-below-the-floor");
+            for _ in 0..crate::storage::SCRUB_EVERY {
+                let scrubbed = store.scrub(false).await;
+                scrubbed.expect("a beat drops the votes below the floor");
+            }
+            assert_eq!(loaded(&mut store).await.faulty_entries(), []);
+        }
+    });
+}
+
 /// A store that keeps its sealed state in the metainfo loads, and its
 /// first batch moves the state to its entry.
 #[test]

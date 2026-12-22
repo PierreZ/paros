@@ -24,10 +24,10 @@
 //!   highest of the promise in the metainfo and the ballot of each record
 //!   it holds, a damaged one included. The other scalars of a lost
 //!   metainfo are the ones of the batch before, which a node may boot from:
-//!   a lower chosen index, a lower floor with its sealed state (the records
-//!   above it are still there), a lower registration fence and a retire
-//!   mark not yet written each describe a node that did not take the step
-//!   yet, and nothing of the step left.
+//!   a lower chosen index, a lower acceptor's floor (the votes above it are
+//!   still there), a lower registration fence and a retire mark not yet
+//!   written each describe a node that did not take the step yet, and
+//!   nothing of the step left.
 //! - **A sealed state proves its floors.** Its entry survives a crash that
 //!   loses the metainfo of its batch, so at a boot the replica's floor is
 //!   the one in the entry, every slot below it is chosen, and the acceptor's

@@ -1864,7 +1864,7 @@ async fn crowd(
     };
     first.send(first.new_call(), &look, false).await;
     let view = first.view;
-    let size = ctx.random().random_range(100..250u32);
+    let size = ctx.random().random_range(100..251u32);
     futures::future::join_all((1..=size).map(|n| {
         let mut client = member(n);
         client.view = view;

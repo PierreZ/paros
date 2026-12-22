@@ -270,9 +270,14 @@ where
                         state.leader.is_some() && trims(state) >= CROWDED_TABLE,
                         "journal-sim: a sealed state outgrows the metainfo"
                     );
-                    if std::mem::take(&mut self.sealed_damaged) {
-                        assert_sometimes!(true, "journal-sim: a damaged sealed state is healed");
-                    }
+                    // A node that still holds its learned records folds them
+                    // again and truncates alone: only a trim jump is a heal
+                    // from a peer.
+                    let damaged = std::mem::take(&mut self.sealed_damaged);
+                    assert_sometimes!(
+                        damaged && matches!(write, WriteOp::TrimmedTo { .. }),
+                        "journal-sim: a peer heals a damaged sealed state"
+                    );
                 }
                 _ => {}
             }

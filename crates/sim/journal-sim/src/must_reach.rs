@@ -727,7 +727,7 @@ pub const MUST_REACH: &[Must] = &[
         "rot of the sealed state loses the base of a replica and no vote: the node boots with no floor",
     ),
     mark(
-        "journal-sim: a damaged sealed state is healed",
+        "journal-sim: a peer heals a damaged sealed state",
         "a node that lost its sealed state takes it again from the trim point of a peer",
     ),
     mark(
