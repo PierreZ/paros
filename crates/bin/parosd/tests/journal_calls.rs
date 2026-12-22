@@ -951,25 +951,40 @@ async fn deposed_command(ctx: &SimContext) -> SimulationResult<()> {
 /// A command ends in the time of `--timeout`, and says what it knows.
 async fn time_limit(ctx: &SimContext, run: &Run) -> SimulationResult<()> {
     const LIMIT: Duration = Duration::from_secs(20);
-    let limit = LIMIT.as_secs().to_string();
-    let timed = async |words: &[&str]| {
+    let timed = async |limit: Duration, words: &[&str]| {
+        let seconds = limit.as_secs().to_string();
         let began = ctx.time().now();
-        let words: Vec<&str> = ["--timeout", &limit].iter().chain(words).copied().collect();
+        let words: Vec<&str> = ["--timeout", &seconds]
+            .iter()
+            .chain(words)
+            .copied()
+            .collect();
         let printed = parosctl(ctx, &words).await?;
         let took = ctx.time().now().saturating_sub(began);
         // The timer starts once the program listens.
-        assert!(took <= LIMIT + POLL, "{words:?}: {took:?}");
+        assert!(took <= limit + POLL, "{words:?}: {took:?}");
         Ok::<_, SimulationError>(printed)
     };
     // Every machine answers, and nobody plays the controller any more.
-    let create = timed(&["tenant", "create", "beta"]).await?;
+    let create = timed(LIMIT, &["tenant", "create", "beta"]).await?;
     assert_eq!(create, Err(ClientError::NotReady.to_string()));
 
     cut(ctx, run, Duration::from_hours(1)).await?;
     let silent = Err(ClientError::NoAnswer.to_string());
-    assert_eq!(timed(&["tenant", "create", "beta"]).await?, silent);
-    assert_eq!(timed(&["read", ORDERS]).await?, silent);
-    assert_eq!(timed(&["write", ORDERS, "one"]).await?, silent);
+    assert_eq!(timed(LIMIT, &["tenant", "create", "beta"]).await?, silent);
+    assert_eq!(timed(LIMIT, &["read", ORDERS]).await?, silent);
+    assert_eq!(timed(LIMIT, &["write", ORDERS, "one"]).await?, silent);
+    // Less than the wait for one answer: the limit of the command ends it.
+    let short = Duration::from_secs(1);
+    let ended = |changes| {
+        let after = short;
+        Err(program::Error::TimedOut { after, changes }.to_string())
+    };
+    let create = timed(short, &["tenant", "create", "beta"]).await?;
+    assert_eq!(create, ended(true));
+    assert_eq!(timed(short, &["read", ORDERS]).await?, ended(false));
+    let maybe = Err(CommandError::MaybeWritten.to_string());
+    assert_eq!(timed(short, &["write", ORDERS, "one"]).await?, maybe);
     heal(ctx, run).await?;
 
     // The nodes of the journal are down, and the other machines answer: a
@@ -985,11 +1000,11 @@ async fn time_limit(ctx: &SimContext, run: &Run) -> SimulationResult<()> {
         run.lock().down.insert(machine);
     }
     ctx.time().sleep(LIMIT).await.map_err(failed)?;
-    let read = timed(&["read", ORDERS]).await?;
+    let read = timed(LIMIT, &["read", ORDERS]).await?;
     assert!(read.is_err(), "{read:?}");
     run.lock().down.clear();
     ctx.time().sleep(LIMIT).await.map_err(failed)?;
-    let wrote = timed(&["write", ORDERS, "one"]).await?;
+    let wrote = timed(LIMIT, &["write", ORDERS, "one"]).await?;
     assert_eq!(wrote, Ok(data::committed(Seq(0), 1)));
     Ok(())
 }

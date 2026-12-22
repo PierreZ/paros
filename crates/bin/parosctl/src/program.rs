@@ -45,7 +45,7 @@ impl fmt::Display for Error {
             }
             Self::Network(error) => write!(f, "the network failed: {error}"),
             Self::TimedOut { after, changes } => {
-                write!(f, "the cell did not answer in {} s", after.as_secs())?;
+                write!(f, "the command did not end in {} s", after.as_secs())?;
                 if *changes {
                     f.write_str(": it can still do what the command asked, or have done it")?;
                 }

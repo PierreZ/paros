@@ -254,9 +254,7 @@ async fn give<P: RpcProviders>(
             plan: plan.to_bytes(),
         };
         let asked = calls.formation(one.socket, |at| at.form(), &request).await;
-        let Some(reply) = asked else {
-            return Ok(None);
-        };
+        let reply = asked.ok_or(InitError::NoAnswer(one.socket))?;
         match Status::try_from(reply.status) {
             Ok(Status::Done) => formed.push((one.socket, Formed::Ready)),
             // It holds another plan since the round asked it, or the

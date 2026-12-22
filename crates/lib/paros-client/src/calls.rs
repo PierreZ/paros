@@ -101,9 +101,10 @@ answer!(
 /// What one try of a call gave.
 enum Once<T> {
     Reply(T),
-    /// The machine answers, and it knows no such service.
+    /// The machine answers, and the service does not: the machine knows no
+    /// such service, or the reference that it gave is stale.
     NoService,
-    /// No answer: the machine is down, or the reference is stale.
+    /// The machine does not answer.
     Silent,
 }
 
@@ -265,7 +266,7 @@ impl<P: RpcProviders> Calls<P> {
             return Once::NoService;
         };
         let call = service.try_get_reply_within(request, self.patience.call);
-        call.await.map_or(Once::Silent, Once::Reply)
+        call.await.map_or(Once::NoService, Once::Reply)
     }
 
     /// Sends `request` to the service that `route` picks, until an answer
