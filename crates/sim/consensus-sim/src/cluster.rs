@@ -2572,6 +2572,39 @@ impl Cluster {
         self.drain_node(id, cx);
     }
 
+    /// The nodes that a steered reconfiguration of `leader` leaves out first,
+    /// out of `members`. A lagging-reader walk moves away from the members
+    /// whose pools lag: a quorum of the new configuration then chooses without
+    /// them, while they still read on the old one. A slow-learners walk moves
+    /// onto the leader and the nodes that hold the least of the log. An
+    /// old-leader walk leaves the whole old side out.
+    fn leaves_first(&self, leader: NodeId, members: &[NodeId]) -> Vec<NodeId> {
+        match self.flavor.steer {
+            Steer::LaggingReader => self
+                .node(leader)
+                .live
+                .as_ref()
+                .expect("a leader is up")
+                .acceptors()
+                .members()
+                .iter()
+                .copied()
+                .filter(|id| self.lags(*id))
+                .collect(),
+            Steer::SlowLearners => members
+                .iter()
+                .copied()
+                .filter(|id| *id != leader && !self.slow_learners.contains_key(id))
+                .collect(),
+            Steer::OldLeader => members
+                .iter()
+                .copied()
+                .filter(|id| self.on_the_old_side(*id))
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
     /// A leader moves the journal to a configuration drawn from the
     /// pool: a round change at a new ballot (Matchmaker Paxos §4).
     fn reconfigure(&mut self, cx: &mut Cx<'_, Self>) {
@@ -2631,31 +2664,7 @@ impl Cluster {
             .pick(&late)
             .copied()
             .filter(|_| self.flavor.steer == Steer::LaggingReader || cx.rng().chance(1, 2));
-        // A lagging-reader walk moves away from the members whose pools lag:
-        // a quorum of the new configuration then chooses without them, while
-        // they still read on the old one.
-        // A slow-learners walk moves onto the leader and the nodes that
-        // hold the least of the log.
-        let leaves_first: Vec<NodeId> = match self.flavor.steer {
-            Steer::LaggingReader => node
-                .acceptors()
-                .members()
-                .iter()
-                .copied()
-                .filter(|id| self.lags(*id))
-                .collect(),
-            Steer::SlowLearners => members
-                .iter()
-                .copied()
-                .filter(|id| *id != leader && !self.slow_learners.contains_key(id))
-                .collect(),
-            Steer::OldLeader => members
-                .iter()
-                .copied()
-                .filter(|id| self.on_the_old_side(*id))
-                .collect(),
-            _ => Vec::new(),
-        };
+        let leaves_first = self.leaves_first(leader, &members);
         let onto = if self.flavor.steer == Steer::OldLeader {
             Some(leader)
         } else {

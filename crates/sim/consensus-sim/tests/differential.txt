@@ -45,7 +45,7 @@ compartments 8 3b53451dd4440b19
 compartments 9 0d29366ec4ac3883
 compartments 10 fd3a5589256bb5e0
 compartments 11 83043c3d19defc24
-compartments 12 6cc6b16331434ba0
+compartments 12 97a53a93b58cd99b
 many-writers 1 820b5289f8b8ac63
 many-writers 2 c4e6635793810282
 many-writers 3 1890b145755d0cf0
@@ -190,6 +190,18 @@ slow-learners 9 b59e948b8b978290
 slow-learners 10 4fbc5e3a0008473f
 slow-learners 11 32d2523f8e0d60c0
 slow-learners 12 1d2f6d83e346cc9d
+old-leader 1 07665e36d8a71613
+old-leader 2 269ea6d028950451
+old-leader 3 9437514995d6ca53
+old-leader 4 635e6a8bd7b09c27
+old-leader 5 bf3be7075f4b9dfd
+old-leader 6 9227bd1384ec7c31
+old-leader 7 57677168ccff5813
+old-leader 8 41689bb5cd381ffd
+old-leader 9 effbc815c4d5748a
+old-leader 10 12a1b19725ff2e46
+old-leader 11 7e47fcdfecfa716a
+old-leader 12 b9a311ecff5907af
 lagging-reads 1 458a603490fac92d
 lagging-reads 2 a24167624fadeee4
 lagging-reads 3 38b0e0e5868e14d3
