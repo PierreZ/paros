@@ -2,7 +2,7 @@
 
 What the code on `main` does not do, as a numbered list. An entry says what the code does,
 and what would decide the point later. A design text that leaves a point open names its entry
-here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23 and L28 are gone.
+here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23, L24 and L28 are gone.
 
 ## The consensus core
 
@@ -52,16 +52,6 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23 and L28 ar
   of registrations. Also, a journal that restarts with lower write limits can hold a write
   above them; nothing checks it. A page of the handover transfer, like the registry pages of
   matchmaking, is a change of the handover protocol: it needs a TLA+ check and Pierre's go.
-- **L24. journal-sim does not see a stale accept that is never answered** (Pierre's choice
-  of 2026-12-12, "Judge what leaves"). The judge of votes of journal-sim allows a record below
-  the promise in three cases, each tied to one slot and one ballot: a catch-up (another
-  acceptor holds the same value there), a rewrite of a vote the acceptor holds (a scrub), and
-  the write-back of a record that its disk reported damaged at boot. It turns red when an
-  acceptor sends a vote that it wrote below its promise. A late accept below the promise, of a
-  value that a peer holds at that slot and ballot, that the acceptor writes and never answers,
-  looks like a catch-up and stays green. It adds no vote to a majority, so it cannot make a
-  second value chosen: a later leader meets the majority that chose, and its higher vote. The
-  judge reads only what the acceptor writes and sends; it does not ask the node why it wrote.
 - **L25. A node takes each operator call once only while it remembers it** (#1731 (a repeated
   Truncate trims an acknowledged block)). The network delivers a packet at most once and a
   handle never reuses a call id; as defence in depth, a node takes only the first copy of an
