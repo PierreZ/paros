@@ -158,6 +158,9 @@ pub struct Matchmaking {
     /// The **maximum** reported GC watermark (§3.2's `w = max(w, ...)`):
     /// entries below it are excluded from `H_b`.
     watermark: Ballot,
+    /// The highest GC watermark each matchmaker reported. A matchmaker whose
+    /// floor is below [`Self::watermark`] missed a floor ([`Self::behind`]).
+    floors: BTreeMap<MatchmakerId, Ballot>,
     /// Distinct disagreements seen while unioning (two configurations at one
     /// ballot) — observability for the driver's audit report.
     disagreements: u64,
@@ -186,6 +189,7 @@ impl Matchmaking {
             page_next: BTreeMap::new(),
             history: BTreeMap::new(),
             watermark: Ballot::zero(),
+            floors: BTreeMap::new(),
             disagreements: 0,
             refused: BTreeSet::new(),
         };
@@ -223,6 +227,10 @@ impl Matchmaking {
         assert!(
             self.disagreements == extra,
             "every extra configuration at a ballot was counted as a disagreement"
+        );
+        assert!(
+            self.watermark == self.floors.values().copied().max().unwrap_or_default(),
+            "the watermark is the maximum of the reported floors"
         );
         assert!(
             self.refused
@@ -285,6 +293,16 @@ impl Matchmaking {
             assert!(self.heard_anyone(), "a raised watermark was reported");
         }
         self.watermark
+    }
+
+    /// The matchmakers that reported a floor below the maximum: each missed a
+    /// floor that another matchmaker took, and still returns the
+    /// configurations below it.
+    pub(crate) fn behind(&self) -> impl Iterator<Item = MatchmakerId> + '_ {
+        self.floors
+            .iter()
+            .filter(|(_, floor)| **floor < self.watermark)
+            .map(|(matchmaker, _)| *matchmaker)
     }
 
     /// Whether any matchmaker's page has been folded, complete or not.
@@ -406,6 +424,8 @@ impl Matchmaking {
         // The watermark is the maximum reported, never the minimum and never
         // a per-reply filter (§3.2): the union is filtered once, at closure.
         self.watermark = self.watermark.max(gc_watermark);
+        let floor = self.floors.entry(matchmaker).or_default();
+        *floor = gc_watermark.max(*floor);
         let fold = if let Some(next) = next_from_ballot {
             self.page_next.insert(matchmaker, next);
             MatchFold::Paged(next)
