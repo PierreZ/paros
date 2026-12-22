@@ -733,3 +733,134 @@ fn a_floor_taught_by_a_nack_of_the_configuration_that_leaves_covers_its_gc() {
     }
     retire_the_old_members(nodes, mms);
 }
+
+/// Nodes 0 to 6 are the members, with `f = 1`, and node 0 leads. The network
+/// cuts nodes 0, 1 and 2 from the rest. Node 3 wins, moves the journal onto
+/// nodes 3, 7 and 8, and makes its GC floor effective. It then chooses four
+/// more slots, whose `Commit`s reach only nodes 1 and 2. Node 0 still leads
+/// its own ballot. Returns the nodes and the first of the four slots.
+fn an_old_leader_beats_on() -> (Vec<ColocatedNode>, Slot) {
+    let pool: Vec<u64> = (0..9).collect();
+    let members: Vec<u64> = (0..7).collect();
+    let mut nodes: Vec<ColocatedNode> = pool
+        .iter()
+        .map(|id| deployed_node(*id, &members, &pool, 1))
+        .collect();
+    let mut mms = registries(1);
+    elect(&mut nodes, &mut mms, 0);
+    for n in &mut nodes {
+        n.set_election_timeout(NO_CHECK_QUORUM);
+    }
+    let _ = nodes[0].propose_entry(entry(1, 1, 7));
+    pump(&mut nodes, 0);
+    for _ in 0..2 {
+        nodes[0].tick();
+        pump(&mut nodes, 0);
+    }
+    let far_side = |nodes: &mut Vec<ColocatedNode>| {
+        let sent = drain(&mut nodes[3]);
+        deliver_filtered(nodes, sent, |to, _| to.0 >= 3);
+    };
+    // The first campaign can be below the ballot of node 0.
+    while !nodes[3].is_leader() {
+        campaign(&mut nodes[3]);
+        register(&mut nodes, &mut mms, 3);
+        far_side(&mut nodes);
+    }
+    nodes[3].set_election_timeout(NO_CHECK_QUORUM);
+    let moved = nodes[3].reconfigure(&cfg(&[3, 7, 8]));
+    assert!(matches!(moved, ReconfigureResult::Started(_)));
+    register(&mut nodes, &mut mms, 3);
+    far_side(&mut nodes);
+    for _ in 0..10 {
+        nodes[3].tick();
+        far_side(&mut nodes);
+        let requests = gc_requests(&mut nodes[3]);
+        for ack in answer(&mut mms, &requests) {
+            let _ = nodes[3].on_gc_ack(&ack);
+        }
+    }
+    assert!(nodes[3].gc_effective().is_some(), "the old members may go");
+    let first = nodes[3].proposer().next_slot();
+    for seq in 2..6 {
+        let _ = nodes[3].propose_entry(entry(1, seq, 7));
+        let sent = drain(&mut nodes[3]);
+        deliver_filtered(&mut nodes, sent, |to, msg| match msg {
+            Message::Commit { .. } => to.0 == 1 || to.0 == 2,
+            _ => to.0 >= 3,
+        });
+    }
+    assert!(nodes[0].is_leader(), "node 0 heard no later ballot");
+    (nodes, first)
+}
+
+/// Two beats of node 0: its members answer the first one, and the second one
+/// reaches the members of the later configuration.
+fn beat_at_the_later_members(nodes: &mut [ColocatedNode]) {
+    for later in [false, true] {
+        nodes[0].tick();
+        let sent = drain(&mut nodes[0]);
+        deliver_filtered(nodes, sent, |to, msg| match msg {
+            Message::Heartbeat { .. } => (to.0 >= 7) == later,
+            Message::HeartbeatAck { .. } => to.0 == 0,
+            _ => false,
+        });
+    }
+}
+
+/// A leader that does not know the later ballot hears that `f + 1` of its
+/// members hold slots which that ballot chose. Its floor point stops at its
+/// own prefix: the later configuration keeps its votes, because the old
+/// members may retire.
+#[test]
+fn the_floor_point_of_a_deposed_leader_stops_at_its_own_prefix() {
+    let (mut nodes, first) = an_old_leader_beats_on();
+    assert!(nodes[1].first_unchosen() > first && nodes[2].first_unchosen() > first);
+    beat_at_the_later_members(&mut nodes);
+    for later in [7, 8] {
+        let acceptor = nodes[later].acceptor();
+        assert!(
+            acceptor.first_slot() <= first,
+            "node {later} keeps its votes"
+        );
+        assert!(acceptor.records().contains_key(&first));
+    }
+}
+
+/// A trim point names no ballot. A leader that jumps past its prefix and past
+/// the acceptor floor may skip slots of a later ballot, so it stops leading,
+/// and no floor point of it covers them.
+#[test]
+fn a_leader_that_jumps_past_the_acceptor_floor_stops_leading() {
+    let (mut nodes, first) = an_old_leader_beats_on();
+    let _ = nodes[0].catch_up_request(first);
+    nodes[0].step(Message::TrimmedTo {
+        from: NodeId(1),
+        point: Slot(first.0 + 4),
+        state: crate::journal::JournalState::default(),
+    });
+    assert!(nodes[0].first_unchosen() > first, "the jump is taken");
+    beat_at_the_later_members(&mut nodes);
+    for later in [7, 8] {
+        let acceptor = nodes[later].acceptor();
+        assert!(acceptor.records().contains_key(&first), "node {later}");
+    }
+    assert!(!nodes[0].is_leader(), "the jump ends the leadership");
+}
+
+/// A floor point covers the slots below the acceptor floor already, so a
+/// leader that jumps no higher leads on.
+#[test]
+fn a_leader_that_jumps_below_the_acceptor_floor_leads_on() {
+    let (mut nodes, first) = an_old_leader_beats_on();
+    let point = Slot(first.0 + 4);
+    nodes[0].raise_acceptor_floor(point);
+    let _ = nodes[0].catch_up_request(first);
+    nodes[0].step(Message::TrimmedTo {
+        from: NodeId(1),
+        point,
+        state: crate::journal::JournalState::default(),
+    });
+    assert!(nodes[0].first_unchosen() >= point, "the jump is taken");
+    assert!(nodes[0].is_leader());
+}

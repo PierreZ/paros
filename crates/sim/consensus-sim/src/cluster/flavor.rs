@@ -122,6 +122,11 @@ pub enum Steer {
     /// and hear the floor point of the old learners, and hold none of the
     /// slots below it.
     SlowLearners,
+    /// Steered toward a deposed leader that beats on while a later
+    /// configuration collects the old one and chooses slots
+    /// (`cluster/old_leader.rs`). The operator moves as in a
+    /// [`Steer::Retiring`] walk.
+    OldLeader,
     /// Steered toward reconfigurations: a quarter of the client moves are
     /// reconfigurations. A proxy's `Commit` under a configuration that a
     /// reconfiguration selected needs a reconfiguration that a matchmaker
@@ -214,6 +219,7 @@ macro_rules! for_each_flavor {
             retirement,
             retiring,
             slow_learners,
+            old_leader,
             lagging_reads,
             handover,
             later_wipe,
@@ -611,6 +617,33 @@ impl Flavor {
                 reach::GC_ACKED,
                 reach::RETIRED,
                 reach::SLOW_LEARNER,
+            ],
+            ..Self::retirement()
+        }
+    }
+
+    /// Retirement while a deposed leader beats on ([`Steer::OldLeader`]).
+    /// Seven members, so that `f + 1` of them can answer the old leader while
+    /// a quorum of the others elects a later one. There is no spare: more
+    /// nodes send more messages, and the network of the walk then loses the
+    /// answers that a retirement waits for.
+    #[must_use]
+    pub fn old_leader() -> Self {
+        Self {
+            name: "old-leader",
+            acceptors: 7,
+            spares: 0,
+            late: 0,
+            steer: Steer::OldLeader,
+            options: &[Action::Reconfigure, Action::Retire],
+            // An election, a move, a GC floor, some writes and two
+            // retirements take longer than the default chaos.
+            chaos_steps: 4 * CHAOS_STEPS,
+            reach: &[
+                reach::RECONFIGURED,
+                reach::GC_ACKED,
+                reach::RETIRED,
+                reach::OLD_SIDE,
             ],
             ..Self::retirement()
         }
@@ -1029,6 +1062,12 @@ pub enum Mutant {
     /// against the trace refuses the bootstrap (a Specular control; hand trace spec
     /// `301b57d:specs/tla/generations/HandoverTrace.tla`).
     ShrinkBootstrap,
+    /// The beats of a deposed leader carry the highest slot that `f + 1`
+    /// members of its side hold, also past its own prefix: slots that a later
+    /// ballot chose. Caught by
+    /// [`FLOOR_HELD`](crate::oracle::ledger::FLOOR_HELD) once one of these
+    /// members retires.
+    FloorOfALaterBallot,
     /// A writer of a multi-writer journal sends its request again under a
     /// new request id, as a single writer may (its log answers a
     /// `Duplicate`). The client table then runs the write twice. Caught by

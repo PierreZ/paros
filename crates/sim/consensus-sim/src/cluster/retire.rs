@@ -69,7 +69,7 @@ impl Cluster {
         let sticky = self.checking.filter(|id| {
             matches!(
                 self.flavor.steer,
-                Steer::Retiring | Steer::HeldCheck | Steer::SlowLearners
+                Steer::Retiring | Steer::HeldCheck | Steer::SlowLearners | Steer::OldLeader
             ) && candidates.contains(id)
         });
         let Some(id) = sticky.or_else(|| cx.rng().pick(&candidates).copied()) else {
@@ -155,7 +155,7 @@ impl Cluster {
     pub(super) fn follow_check(&mut self, cx: &mut Cx<'_, Self>) {
         if !matches!(
             self.flavor.steer,
-            Steer::Retiring | Steer::HeldCheck | Steer::SlowLearners
+            Steer::Retiring | Steer::HeldCheck | Steer::SlowLearners | Steer::OldLeader
         ) || cx.phase() == moonpool_walk::Phase::Settle
         {
             return;
@@ -201,8 +201,11 @@ impl Cluster {
         self.crash_node(id, cx);
         cx.crashed(&super::Party::Node(id));
         self.held_back_campaigns(cx);
-        // The slow learners of the configuration in force learn again.
-        self.slow_learners.retain(|_, left| left.is_none());
+        // The slow learners of the configuration in force learn again, once
+        // no member of an old side waits for its own retirement.
+        if !self.retires_an_old_side() {
+            self.slow_learners.retain(|_, left| left.is_none());
+        }
     }
 
     /// The steer of a [`Steer::HeldCheck`] walk, once node `id` asked its

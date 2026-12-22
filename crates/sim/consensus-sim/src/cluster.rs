@@ -25,6 +25,7 @@ mod control;
 mod faults;
 mod flavor;
 mod handover;
+mod old_leader;
 mod readers;
 mod retire;
 mod sites;
@@ -202,6 +203,9 @@ pub mod reach {
     pub const SECOND_CONTROLLER: &str = "cluster: a second controller checked a named node";
     /// What a spare or a node that joined would learn was lost ([`super::Steer::SlowLearners`]).
     pub const SLOW_LEARNER: &str = "cluster: a node that joined lost what it would learn";
+    /// A deposed leader beat on while the later configuration, whose GC
+    /// floor was effective, chose slots ([`super::Steer::OldLeader`]).
+    pub const OLD_SIDE: &str = "cluster: an old leader beats on after a later GC floor";
     /// A member with a vote above its chosen prefix rebooted as the
     /// operator moved the journal.
     pub const VOTER_REBOOTED: &str = "cluster: a member with an open vote rebooted in a move";
@@ -508,6 +512,9 @@ pub struct Cluster {
     /// ([`Steer::SlowLearners`]): each spare, with no end while no
     /// reconfiguration names it, and then with the ticks that are left.
     slow_learners: BTreeMap<NodeId, Option<u64>>,
+    /// The deposed leader and the members that hear no later ballot
+    /// ([`Steer::OldLeader`]).
+    old_side: Option<old_leader::OldSide>,
     /// The matchmaker that a [`Steer::HeldCheck`] walk holds down while a
     /// retirement check runs, and the node that asked the check
     /// (`Cluster::release_held_check`).
@@ -583,8 +590,10 @@ impl Model for Cluster {
                 self.write_and_truncate(cx);
             }
             Action::Propose
-                if matches!(self.flavor.steer, Steer::Retiring | Steer::SlowLearners)
-                    && cx.rng().chance(1, 2) =>
+                if matches!(
+                    self.flavor.steer,
+                    Steer::Retiring | Steer::SlowLearners | Steer::OldLeader
+                ) && cx.rng().chance(1, 2) =>
             {
                 self.operate(cx);
             }
@@ -640,13 +649,20 @@ impl Model for Cluster {
                     self.discover(id, reply, cx);
                 }
                 if let Wire::Paxos(msg) = &wire
-                    && self.deafens(id, msg)
+                    && (self.cut_from(id, msg) || self.deafens(id, msg))
                 {
                     return;
                 }
                 match wire {
                     Wire::Paxos(mut msg) => {
                         if tamper(mutant, &mut msg, false) {
+                            cx.record(ClusterEvent::Planted);
+                        }
+                        if mutant == Some(Mutant::FloorOfALaterBallot)
+                            && let Some(point) = self.floor_of_the_old_side(&msg)
+                            && let Message::Heartbeat { floor, .. } = &mut msg
+                        {
+                            *floor = point.max(*floor);
                             cx.record(ClusterEvent::Planted);
                         }
                         self.judge_jump(id, &msg);
@@ -1117,6 +1133,7 @@ impl Cluster {
             checking: None,
             held_back: None,
             slow_learners,
+            old_side: None,
             held_for_check: None,
             starved_member: None,
             admitted: BTreeMap::new(),
@@ -2233,6 +2250,7 @@ impl Cluster {
             *left != Some(0)
         });
         self.release_held_check(cx.phase() == Phase::Settle);
+        self.tick_old_side(cx);
         self.step_down_after_compaction(cx);
         for i in 0..self.proxies.len() {
             let id = ProxyId(i as u64);
@@ -2242,6 +2260,7 @@ impl Cluster {
         }
         let no_recover = self.flavor.mutant == Some(Mutant::NoRecover);
         let matchmaking = self.flavor.matchmakers > 0;
+        let timeout = TIMEOUT_MIN + self.old_side_patience();
         for id in self.pool.clone() {
             if self.skips_tick(id, cx) {
                 continue;
@@ -2260,7 +2279,7 @@ impl Cluster {
                 reach::RECOVER_ROUND
             );
             if node.needs_election_timeout() {
-                node.set_election_timeout(TIMEOUT_MIN + cx.rng().below(TIMEOUT_SPREAD));
+                node.set_election_timeout(timeout + cx.rng().below(TIMEOUT_SPREAD));
             }
             if matchmaking {
                 node.resend_matchmaking();
@@ -2312,8 +2331,12 @@ impl Cluster {
         deaf
     }
 
-    /// The leader a leader move acts on.
+    /// The leader a leader move acts on: only the later leader while an old
+    /// side is cut ([`Steer::OldLeader`]), or else any leader.
     fn pick_leader(&self, cx: &mut Cx<'_, Self>) -> Option<NodeId> {
+        if self.cuts_an_old_side() {
+            return self.later_leader();
+        }
         cx.rng().pick(&self.leaders()).copied()
     }
 
@@ -2558,7 +2581,11 @@ impl Cluster {
         if self.flavor.steer == Steer::Reconfiguring && cx.rng().chance(1, 2) {
             self.reboot_a_voter(leader, cx);
         }
-        let size = Self::index(self.flavor.acceptors);
+        let size = if self.cuts_an_old_side() {
+            old_leader::MOVED_SIZE
+        } else {
+            Self::index(self.flavor.acceptors)
+        };
         // The leader draws from the pool it knows.
         let node = self.node(leader).live.as_ref().expect("a leader is up");
         // A lagging-reader walk moves onto a late node once, and stays: the
@@ -2622,7 +2649,17 @@ impl Cluster {
                 .copied()
                 .filter(|id| *id != leader && !self.slow_learners.contains_key(id))
                 .collect(),
+            Steer::OldLeader => members
+                .iter()
+                .copied()
+                .filter(|id| self.on_the_old_side(*id))
+                .collect(),
             _ => Vec::new(),
+        };
+        let onto = if self.flavor.steer == Steer::OldLeader {
+            Some(leader)
+        } else {
+            onto
         };
         while members.len() > size {
             if let Some(i) = members.iter().position(|m| leaves_first.contains(m)) {

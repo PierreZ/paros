@@ -97,7 +97,17 @@ paros for a change of members, a disk fault or a compaction is paper-silent.
   floor point passes them (the control `floor_top`, a floor at the highest single report, fails).
   A leader opens no round and no repair below the floor of its own replica
   (`ColocatedNode::settled_floor`): those slots are chosen, and its replica holds only what they
-  folded to. This has no control, because it proposes less and changes no vote. Check: [`specs/tla/replica-watermark/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/replica-watermark/),
+  folded to. This has no control, because it proposes less and changes no vote.
+  The floor point never passes the leader's own chosen prefix (`ColocatedNode::floor_point`), and
+  on a matchmaker deployment a leader that jumps past its prefix and past its acceptor floor stops
+  leading (`end_past_floor`), because a trim point names no ballot. Why: a leader that a later
+  ballot deposed may not know it, and its members learn slots of the later ballot from the
+  `Commit`s. A floor point there makes the later configuration drop its votes for learners that
+  retire, and GC (M9) covers only the slots below the fence. The own prefix of a leader is chosen
+  at or below its ballot, so the Phase 1 of each later ballot found it, below that fence. Check of
+  this part: the three tests of `node/tests/gc.rs` over `an_old_leader_beats_on`, and the walk
+  `old_leader` of consensus-sim, where the oracle `FLOOR_HELD` turns red without the bound on the
+  floor point. No Specular run checked it. Check of the rest: [`specs/tla/replica-watermark/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/replica-watermark/),
   `replica-watermark-ballots/` and `replica-watermark-live/` (the controls `live_top`, a
   campaign from the highest single report, and `report_before`, a report before the log is on
   disk, fail). The rule holds while at most f of the f + 1 learners that report a slot fail. A
@@ -201,8 +211,9 @@ and no compaction beyond its GC, and it does not say how an acceptor that a reco
 learns that it may stop. paros follows the paper for the matchmaking phase (f + 1 `MatchB`, a
 refusal counts as no answer), Phase 1 over every configuration of `H_b`, GC with f + 1 applied
 `GarbageB` ([`specs/tla/handover-gc/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/handover-gc/)), GC scenario 2 for Region 3 and scenario 3 for Region 1
-(a Phase-2 quorum of `C_b` whose acceptor floor is above the election fence: the floor is how the
-leader informs that quorum, MMP §3.5 and §4.5, #1781 (GC scenario 3)), and a configuration chosen
+(a Phase-2 quorum of `C_b` whose acceptor floor is above the election fence, and `f + 1` learners
+of `C_b` that hold the slots below it: the floor is how the leader informs that quorum, MMP §3.5
+and §4.5, #1781 (GC scenario 3), M9), and a configuration chosen
 from outside (§4.2: the journal controller is the owner, `consensus-rules.md`, "The stored
 configuration"). A node also takes a configuration from a matchmaker's refusal: M4, and the
 `Retired` refusal (M11). Region 2 uses scenario 3 too (M9). The departures:

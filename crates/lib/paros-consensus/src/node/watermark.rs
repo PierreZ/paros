@@ -10,7 +10,10 @@
 //! lowest watermark of the `f + 1` replicas that reported highest, over the
 //! replica tier of the configuration in force, or over its members when it
 //! has no tier. An acceptor raises its floor to a point it hears, and drops
-//! its votes below: one of those replicas still holds each slot there.
+//! its votes below: one of those replicas still holds each slot there. A floor
+//! point never passes the prefix that the leader itself knows chosen
+//! ([`ColocatedNode::floor_point`]): above it, a later ballot may have chosen
+//! the slots, and the learners that hold them may retire.
 
 use super::{ColocatedNode, NodeId, Slot};
 use crate::contract::write::WriteOp;
@@ -66,9 +69,18 @@ impl ColocatedNode {
     /// This leader's floor point: the `f + 1`-th highest report of the
     /// replica tier of the configuration in force, or of its members when
     /// it has no tier. Zero until `f + 1` of them reported.
+    ///
+    /// Never above this leader's own chosen prefix. A leader that a later
+    /// ballot deposed may not know it yet, and its members may learn slots
+    /// that the later ballot chose, from its `Commit`s. A floor point there
+    /// makes the later configuration drop votes for learners that are not in
+    /// it, and that retire. The leader's own prefix is chosen at or below its
+    /// ballot (`end_below`, `end_past_floor`), so each later ballot found
+    /// every slot of it in its Phase 1: it is at or below the fence of that
+    /// ballot, where GC waits for the learners that stay (`gc_covered`).
     pub(super) fn floor_point(&self) -> Slot {
         let config = self.belief.config();
-        if config.has_replicas() {
+        let held = if config.has_replicas() {
             let tier = (0..config.replica_count()).map(|id| {
                 Reporter::Replica(ReplicaId(
                     u64::try_from(id).expect("a replica count fits a u64"),
@@ -78,7 +90,14 @@ impl ColocatedNode {
         } else {
             let members = config.members().iter().map(|m| Reporter::Node(*m));
             config.floor_point(self.reports.of_all(members))
-        }
+        };
+        let own = self.first_unchosen();
+        probe!(
+            sometimes,
+            held > own,
+            "watermark: a leader's floor point stops at its own prefix"
+        );
+        held.min(own)
     }
 
     /// The floor of this node's leader work: the higher of the acceptor

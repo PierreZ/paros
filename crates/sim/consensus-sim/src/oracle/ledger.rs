@@ -504,6 +504,12 @@ impl Ledger {
         *known = (*known).max(watermark);
     }
 
+    /// The highest durable watermark that the learner `who` reported.
+    #[must_use]
+    pub fn report_of(&self, who: &str) -> Option<Slot> {
+        self.reported.get(who).copied()
+    }
+
     /// Oracle 9: the disk named `disk` drops its votes below `floor`, in a
     /// deployment built to survive `f` failures.
     ///

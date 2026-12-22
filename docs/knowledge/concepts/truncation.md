@@ -108,7 +108,8 @@ sequenceDiagram
 The compaction floor is per node and says "these slots are gone here"; the GC watermark is per
 matchmaker and says "these configurations are gone". A compaction
 does not move the acceptor floor: the votes stay until the floor point of `f + 1` learners passes
-them. A GC request waits for a Phase-2 quorum of `C_b` whose acceptor floor is above its fence
+them. A GC request waits for a Phase-2 quorum of `C_b` whose acceptor floor is above its fence,
+and for `f + 1` learners of `C_b` that hold the slots there
 ([configuration GC](configuration-gc.md)).
 
 ## 7. Liveness

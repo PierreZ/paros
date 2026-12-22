@@ -28,6 +28,7 @@ fn caught(flavor: Flavor, mutant: Mutant, oracle: &str) {
     let walk = Walk::<Cluster>::new()
         .seeds(SEEDS)
         .env_prefix(None)
+        .chaos_steps(flavor.chaos_steps)
         .model(move |cx| Cluster::build(flavor.clone(), cx));
     match try_campaign(&walk, &[]) {
         Ok(coverage) => panic!(
@@ -194,6 +195,15 @@ fn an_inflated_nack_floor_is_caught_by_the_floor_oracle() {
 #[test]
 fn a_floor_taken_as_a_report_is_caught_by_the_gc_oracle() {
     caught(Flavor::slow_learners(), Mutant::FloorAsReport, GC_HELD);
+}
+
+#[test]
+fn a_floor_past_the_prefix_of_an_old_leader_is_caught_by_the_floor_oracle() {
+    caught(
+        Flavor::old_leader(),
+        Mutant::FloorOfALaterBallot,
+        FLOOR_HELD,
+    );
 }
 
 #[test]
