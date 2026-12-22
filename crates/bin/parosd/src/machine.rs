@@ -25,7 +25,7 @@
 //!
 //! **Nothing stops a task.** A read of the control journal that fails changes
 //! nothing: the machine keeps the state that it has, and reads again
-//! ([`crate::follow`]).
+//! (`src/follow.rs`).
 
 use std::collections::BTreeSet;
 use std::convert::Infallible;
