@@ -220,10 +220,15 @@ pub(crate) struct Ledger {
 /// The pool never counts more spares than can heal: a spare starts to
 /// count when every controller offers it or when it leaves the
 /// configuration of the highest leader, and stops only when it is
-/// gone (lost, held retired, checked, or asked to retire, from the
+/// gone (lost, held retired or checked), asked to retire (from the
 /// caller's call on) or a member; a target counts only
 /// the hosts that are members or spares now, and two nodes on one machine
 /// are one copy.
+///
+/// A node that was asked to retire can still join a configuration again:
+/// the call may never strike it (a member refuses it). It is no slack, but
+/// a target that names it needs its store. So the pool holds it from the
+/// booking on, and keeps one more clean copy for it.
 #[derive(Debug, Default)]
 struct Pool {
     /// The hosts of the configuration that the highest leader declared.
@@ -239,9 +244,7 @@ struct Pool {
     spares: BTreeMap<Address, BTreeSet<String>>,
     /// Every host that was ever reported gone: a journal controller
     /// reported its node lost, held retired by a matchmaker, or checked
-    /// for a retirement, a caller asked the node to retire, or the node
-    /// started a retirement
-    /// check or retired
+    /// for a retirement, or the node started a retirement check or retired
     /// ([`retiring`]). Such a node never comes back, so a controller that
     /// restarts and does not know it yet adds no copy. The pool keeps it by
     /// host (`ip:port`): a later node on the same machine has a host of its
@@ -250,6 +253,10 @@ struct Pool {
     /// that the order adds: its tomb comes from a check, which is gone
     /// already.
     gone: BTreeSet<String>,
+    /// Every host whose node a caller asked to retire
+    /// ([`Ledger::asked_to_retire`]): it may retire at any time, so it never
+    /// counts as a spare again.
+    asked: BTreeSet<String>,
     /// The hosts that every journal controller offered at one time, or
     /// that left the configuration of the highest leader, and that are no
     /// member and not gone since. A spare that counted keeps
@@ -286,9 +293,10 @@ impl Pool {
         // spare that only a target names stays counted until a
         // configuration in force names it.
         let members: BTreeSet<&String> = self.members.iter().collect();
-        let gone = &self.gone;
-        self.counted
-            .retain(|host| !gone.contains(host) && !members.contains(host));
+        let (gone, asked) = (&self.gone, &self.asked);
+        self.counted.retain(|host| {
+            !gone.contains(host) && !asked.contains(host) && !members.contains(host)
+        });
     }
 
     /// The shard that the pool needs now ([`Pool`]).
@@ -300,9 +308,9 @@ impl Pool {
         } else {
             self.counted.iter().collect()
         };
-        let free = offered
-            .into_iter()
-            .filter(|host| !members.contains(host) && !self.gone.contains(*host));
+        let free = offered.into_iter().filter(|host| {
+            !members.contains(host) && !self.gone.contains(*host) && !self.asked.contains(*host)
+        });
         // A target that a leader declared holds its new members, but no
         // gone host: a move can name a node that retired, and the leader
         // refuses it (#1885 (a move that names a retired node)).
@@ -312,8 +320,23 @@ impl Pool {
             .flatten()
             .filter(|host| !self.gone.contains(*host))
             .collect();
-        let before: BTreeSet<&String> =
-            members.iter().chain(&moving).copied().chain(free).collect();
+        // The nodes asked to retire that a target takes again: the pool
+        // holds them, and they are no slack.
+        let held: BTreeSet<&String> = targets
+            .iter()
+            .copied()
+            .flatten()
+            .filter(|host| {
+                self.asked.contains(*host) && !self.gone.contains(*host) && !members.contains(host)
+            })
+            .collect();
+        let before: BTreeSet<&String> = members
+            .iter()
+            .chain(&moving)
+            .chain(&held)
+            .copied()
+            .chain(free)
+            .collect();
         let mut after = before.clone();
         for target in &targets {
             // A host that is no member and no spare now (it retired, or a
@@ -338,6 +361,7 @@ impl Pool {
             .iter()
             .map(|target| target.len())
             .fold(members.len(), usize::max);
+        let need = need.max((need + held.len()).min(before.len()).min(after.len()));
         let next = (after != before).then(|| after.into_iter().cloned().collect());
         (before.into_iter().cloned().collect(), next, need)
     }
@@ -620,15 +644,17 @@ impl Ledger {
         self.pool.count();
     }
 
-    /// A caller asks the node on the host `host` to retire: it is gone,
-    /// also when the highest leader names it. A member refuses the call
+    /// A caller asks the node on the host `host` to retire: it is no spare
+    /// any more, also when the highest leader names it. A member refuses the call
     /// when the call reaches it as a member, but the call can reach it only
     /// after it left the configuration (a pause, a slow link), and the node
     /// then checks and retires. Its slack as a spare is unsafe from the
     /// call on, so the pool never counts it as a spare. A member that stays
-    /// a member keeps its copy: `gone` filters only the spares.
+    /// a member keeps its copy, and so does one that a target takes again
+    /// ([`Pool`]).
     fn asked_to_retire(&mut self, host: &str) {
-        self.retiring(host);
+        self.pool.asked.insert(host.to_owned());
+        self.pool.count();
     }
 
     /// The journal has the spares `spares` (hosts) before any journal
@@ -1892,6 +1918,57 @@ mod tests {
             ledger.pool_change(),
             Some((names(&["a", "b", "d"]), None, 3)),
             "once it leaves, it is no spare"
+        );
+    }
+
+    /// The call never struck the node (a member refuses it), and a later
+    /// move takes it again: a fault that took its store in the move would
+    /// leave the journal with a lost member and no spare.
+    #[test]
+    fn a_move_onto_a_node_asked_to_retire_keeps_its_copy() {
+        let mut ledger = Ledger::default();
+        ledger.lead(&[names(&["a", "b", "c", "d"])]);
+        ledger.asked_to_retire("d");
+        ledger.lead(&[names(&["a", "b", "c"])]);
+        assert_eq!(
+            ledger.pool_change(),
+            Some((names(&["a", "b", "c"]), None, 3))
+        );
+        ledger.lead(&[names(&["a", "b", "c"]), names(&["a", "b", "c", "d"])]);
+        assert_eq!(
+            ledger.pool_change(),
+            Some((names(&["a", "b", "c", "d"]), None, 4)),
+            "a growing move needs it"
+        );
+        ledger.lead(&[names(&["a", "b", "c"]), names(&["a", "b", "d"])]);
+        assert_eq!(
+            ledger.pool_change(),
+            Some((
+                names(&["a", "b", "c", "d"]),
+                Some(names(&["a", "b", "d"])),
+                3
+            )),
+            "every node of the target of a swap is needed"
+        );
+        ledger.offer(&Address::from("controller 1"), &names(&["e"]), &[]);
+        assert_eq!(
+            ledger.pool_change(),
+            Some((
+                names(&["a", "b", "c", "d", "e"]),
+                Some(names(&["a", "b", "d", "e"])),
+                4
+            )),
+            "it adds no slack to the spare"
+        );
+        // The call strikes it after all.
+        ledger.retiring("d");
+        assert_eq!(
+            ledger.pool_change(),
+            Some((
+                names(&["a", "b", "c", "e"]),
+                Some(names(&["a", "b", "e"])),
+                3
+            ))
         );
     }
 
