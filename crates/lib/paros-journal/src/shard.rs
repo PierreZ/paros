@@ -447,7 +447,8 @@ impl Ledger {
     /// already (MMP §3.4), a shard that stands for it takes the higher
     /// ballot, and a registration that every matchmaker refuses already
     /// needs none ([`Refusal`]): its campaign can stay open behind a cut
-    /// after its shard ended, and no later report would end a new one.
+    /// after its shard ended, and a new one would stand until the next
+    /// report, which may never come.
     pub(crate) fn register(
         &mut self,
         node: NodeId,
@@ -1045,8 +1046,9 @@ fn shard_registration(
 /// `ballot`: a majority of it must keep its copies until a
 /// garbage-collection floor above the highest ballot that registered it is
 /// effective ([`pass_floor`]). Returns whether it declared a new shard: a
-/// floor above `ballot` hides the registration already, and a shard that
-/// stands for it takes the higher ballot ([`Ledger::register`]).
+/// floor above `ballot` hides the registration already, a shard that
+/// stands for it takes the higher ballot, and a registration that every
+/// matchmaker refuses needs none ([`Ledger::register`]).
 pub(crate) fn declare_registration(
     config: &JournalConfig,
     book: &AddressBook,
@@ -2050,10 +2052,24 @@ mod tests {
         assert!(ledger.registered.is_empty(), "the last report ends it");
         assert!(!ledger.register(NodeId(2), ballot(4, 2), Some(ballot(2, 2)), &members));
         assert!(ledger.registered.is_empty());
-        // A campaign that the matchmakers can still take keeps its copies: a
+        // A campaign that a matchmaker can still take keeps its copies: a
         // belief at the floor, and an order.
         assert!(ledger.register(NodeId(2), ballot(4, 2), Some(floor), &members));
         assert!(ledger.register(NodeId(3), ballot(4, 3), None, &members));
+
+        // So does one whose configuration a matchmaker keeps, and one that a
+        // matchmaker of the set did not judge yet.
+        let stale = Some(ballot(2, 2));
+        let mut keeps = Ledger::default();
+        for id in 0..2 {
+            keeps.report(MatchmakerId(id), reported(0, floor, &[]));
+        }
+        assert!(keeps.register(NodeId(5), ballot(4, 5), stale, &members));
+        keeps.report(
+            MatchmakerId(2),
+            reported(0, floor, &[(ballot(3, 3), &[2, 3, 5])]),
+        );
+        assert!(keeps.register(NodeId(2), ballot(4, 2), stale, &members));
     }
 
     #[test]
