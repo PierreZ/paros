@@ -333,7 +333,8 @@ impl Flavor {
     /// `301b57d:specs/tla/many-writers/`), over every compartment: three writers,
     /// each with one request in flight, write and truncate at once, send a
     /// request again to any leader at their move and at their timeout, and
-    /// send the calls of the other writer mode. The client table runs each
+    /// send the calls of the other writer mode. A copy of an answered request
+    /// may reach a leader late. The client table runs each
     /// request once; every writer gets each answer once the faults stop
     /// ([`WRITER_ANSWERED`](crate::cluster::WRITER_ANSWERED)).
     #[must_use]

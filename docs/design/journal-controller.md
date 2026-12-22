@@ -108,9 +108,11 @@ the matchmakers record it with the configuration, a node learns a new member fro
 configuration of a message before the core steps it, and a hint names the address of the leader.
 A new machine can come when every node of its `JournalConfig` is lost: its announcements then
 reach no live node. A matchmaker that refuses its campaign names the newest configuration it
-keeps, so the node learns the live members there and announces itself to them. A handle or a
-batcher that hears no node asks the matchmakers for their feedback, which names the newest
-configuration each one keeps, and learns the live members the same way.
+keeps, so the node learns where its members are and announces itself to them. A handle or a
+batcher that gets no answer in time asks the matchmakers for their feedback, which names the
+newest registration and the newest reconfiguration that each one keeps, and learns where the
+members of both are. It needs both: a late campaign can register an old configuration above the
+reconfiguration that names the live members.
 The controller keeps no durable state for it: a controller that restarts learns the new node from
 its next announcement, or from the configurations in the feedback of the nodes.
 

@@ -32,8 +32,8 @@ where
     pub(super) fn take_matchmaker_answer(&mut self, reply: FromMatchmaker) {
         // The registrations of a match answer name the nodes of the prior
         // configurations, which the campaign's Phase 1 addresses. A refusal
-        // that carries the newest registration names the members in force: a
-        // node that joined after every node of its `JournalConfig` was lost
+        // can carry the newest registration that names no node retired
+        // there: a node that joined after every node of its `JournalConfig` was lost
         // learns only there whom to announce itself to
         // ([`Node::announce`]), and the core campaigns with that
         // configuration only once each member is in its pool.

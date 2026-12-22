@@ -124,9 +124,9 @@ pub(crate) async fn send_reply<N: Network>(network: &N, reply: Reply) {
 }
 
 /// Asks each matchmaker of `config` for its feedback, for the task at `me`
-/// that hears no node: every node it knows may be lost for good. The
-/// feedback names the newest configuration that the matchmaker keeps, with
-/// the address of each member ([`learn_members`]).
+/// that got no answer in time: every node it knows may be lost for good.
+/// The feedback names the newest configurations that the matchmaker keeps,
+/// with the address of each member ([`learn_members`]).
 pub(crate) async fn ask_matchmakers<N: Network>(network: &N, config: &JournalConfig, me: &Address) {
     probe!(
         reachable,
@@ -141,19 +141,29 @@ pub(crate) async fn ask_matchmakers<N: Network>(network: &N, config: &JournalCon
     }
 }
 
-/// Learns where the members of the newest configuration of `feedback` are,
-/// when it is the feedback of a matchmaker ([`ask_matchmakers`]).
+/// Learns where the members of the configurations of `feedback` are, when it
+/// is the feedback of a matchmaker ([`ask_matchmakers`]): of its newest
+/// registration and of its newest reconfiguration. Neither is enough alone.
+/// A campaign that a late node runs with an old configuration can be the
+/// newest registration, above the reconfiguration that names the live
+/// members, and a floor can drop every reconfiguration. An address of an old
+/// member costs a message and decides nothing.
 pub(crate) fn learn_members(book: &mut AddressBook, feedback: &Feedback) {
-    if let Feedback::Matchmaker(MatchmakerFeedback {
-        registered: Some((_, config)),
+    let Feedback::Matchmaker(MatchmakerFeedback {
+        registered,
+        reconfigured,
         ..
     }) = feedback
-        && !book.learn(config).is_empty()
-    {
-        probe!(
-            reachable,
-            "paros-journal: a matchmaker tells a task where a member is"
-        );
+    else {
+        return;
+    };
+    for (_, config) in registered.iter().chain(reconfigured) {
+        if !book.learn(config).is_empty() {
+            probe!(
+                reachable,
+                "paros-journal: a matchmaker tells a task where a member is"
+            );
+        }
     }
 }
 
@@ -207,5 +217,27 @@ pub(crate) mod tests {
                 retired: Vec::new(),
             }),
         }
+    }
+
+    /// A late campaign registered the old configuration of node 1 above the
+    /// reconfiguration to node 9: a task learns node 9 all the same.
+    #[test]
+    fn a_task_learns_the_members_below_a_late_registration() {
+        let nodes = [(NodeId(1), Address::from("node-1"))];
+        let matchmakers = [(MatchmakerId(0), Address::from("matchmaker-0"))];
+        let journal = JournalConfig::new(JournalId(7), nodes, matchmakers);
+        let mut book = AddressBook::new(&journal);
+        let Packet::Feedback {
+            feedback: Feedback::Matchmaker(mut feedback),
+            ..
+        } = feedback_naming_node_9()
+        else {
+            unreachable!("the feedback of a matchmaker");
+        };
+        let old = AcceptorConfig::new(vec![NodeId(1)], QuorumSystem::Majority)
+            .with_endpoints([(NodeId(1), endpoint_of(&Address::from("node-1")))].into());
+        feedback.reconfigured = feedback.registered.replace((Ballot::default(), old));
+        learn_members(&mut book, &Feedback::Matchmaker(feedback));
+        assert_eq!(book.get(NodeId(9)), Some(&Address::from("node-9")));
     }
 }

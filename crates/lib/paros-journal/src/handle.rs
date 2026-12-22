@@ -45,9 +45,10 @@
 //! [`CallError::Unknown`], and the handle never sends it again.
 //!
 //! Every node that a handle knows may be lost for good while the journal
-//! lives on new ones. So a handle that hears no node asks the matchmakers,
-//! whose feedback names the newest configuration with the address of each
-//! member, and goes on at the nodes it learned.
+//! lives on new ones. So a handle that gets no answer in time (a read
+//! window, a resend, a call) asks the matchmakers, whose feedback names the
+//! newest configurations they keep with the address of each member, and
+//! goes on at the nodes it learned.
 //!
 //! A handle has its own address. Its answers come through a [`Receiver`],
 //! which the program runs beside its calls.

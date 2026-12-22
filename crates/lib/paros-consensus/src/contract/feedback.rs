@@ -118,9 +118,11 @@ pub struct MatchmakerFeedback {
     /// The highest registration of any kind this matchmaker keeps for the
     /// journal, a campaign's or a reconfiguration's, and its ballot; `None`
     /// before the first one. A GC floor keeps the registration at the
-    /// floor. A task that knows no live node learns from its configuration
-    /// where the members in force are
-    /// ([`AcceptorConfig::endpoints`]).
+    /// floor. A task that knows no live node learns addresses from its
+    /// configuration ([`AcceptorConfig::endpoints`]). It proves nothing on
+    /// the configuration in force: a campaign can register an old one above
+    /// a reconfiguration, so such a task reads
+    /// [`reconfigured`](Self::reconfigured) too.
     pub registered: Option<(Ballot, AcceptorConfig)>,
     /// The nodes this matchmaker holds retired: it refuses every
     /// registration that names one. A node that one matchmaker holds
