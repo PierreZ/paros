@@ -74,7 +74,7 @@ use crate::matchmaker::{
     ReconfigurerPhase, ReconfigurerStep, Reconstruction, Registration, RegistrationKind,
 };
 use crate::matchmaking::{MatchFold, Matchmaking, RegisteredPage};
-use crate::membership::{AcceptorConfig, QuorumSystem};
+use crate::membership::{AcceptorConfig, Endpoint, QuorumSystem};
 use crate::membership::{MatchmakerGeneration, MatchmakerId, MatchmakerSet};
 use crate::types::{Ballot, NodeId};
 
@@ -407,7 +407,7 @@ struct Ledger {
     /// Per generation: every registration durably held, and by whom.
     registrations: BTreeMap<MatchmakerGeneration, Holders>,
     /// Per generation: every durable decree vote `(matchmaker, ballot, members)`.
-    votes: BTreeMap<MatchmakerGeneration, BTreeSet<(MatchmakerId, Ballot, Vec<MatchmakerId>)>>,
+    votes: BTreeMap<MatchmakerGeneration, BTreeSet<(MatchmakerId, Ballot, MatchmakerSet)>>,
 }
 
 impl Ledger {
@@ -479,8 +479,10 @@ impl Ledger {
             .expect("a succeeded generation was authoritative");
         let votes = self.votes.get(&generation);
         let mut by_ballot: BTreeMap<Ballot, BTreeSet<MatchmakerId>> = BTreeMap::new();
-        for (who, ballot, members) in votes.into_iter().flatten() {
-            if *members == successor.members() && old.contains(*who) {
+        // The whole set, endpoints included: a vote for the same members at
+        // other endpoints is a vote for another value.
+        for (who, ballot, voted) in votes.into_iter().flatten() {
+            if voted == successor && old.contains(*who) {
                 by_ballot.entry(*ballot).or_default().insert(*who);
             }
         }
@@ -698,12 +700,12 @@ impl World {
                 }
                 MatchmakerWriteOp::SetGcWatermark { .. } => {}
                 MatchmakerWriteOp::SetScalars(scalars) => {
-                    if let Some((ballot, members)) = &scalars.decree.vote {
+                    if let Some((ballot, voted)) = &scalars.decree.vote {
                         self.ledger
                             .votes
                             .entry(scalars.generation)
                             .or_default()
-                            .insert((id, *ballot, members.members().to_vec()));
+                            .insert((id, *ballot, voted.clone()));
                     }
                 }
                 MatchmakerWriteOp::InstallRegistry {
@@ -713,7 +715,9 @@ impl World {
                     if local_floor_won {
                         self.reach.activated_with_local_floor += 1;
                     }
-                    let set = MatchmakerSet::new(scalars.generation, scalars.members.clone());
+                    // The set as the store holds it, with its endpoints, so
+                    // the ledger compares whole sets.
+                    let set = crate::matchmaker::resolved_set(scalars, &[]);
                     let succeeded = MatchmakerGeneration(scalars.generation.0 - 1);
                     self.ledger.observe_authoritative(&set, "activation");
                     self.ledger.assert_majority_voted(succeeded, &set);
@@ -1168,7 +1172,7 @@ impl World {
                     if self
                         .node(to)
                         .reconfigurer
-                        .start(&believed, target.clone())
+                        .start_naming(&believed, target.clone(), named(&target))
                         .is_ok()
                     {
                         self.started.insert(target);
@@ -1386,7 +1390,7 @@ impl World {
         let started = self
             .node(node)
             .reconfigurer
-            .start(&believed, target.clone())
+            .start_naming(&believed, target.clone(), named(&target))
             .is_ok();
         if started {
             self.started.insert(target);
@@ -1658,7 +1662,7 @@ impl World {
         if self
             .node(node)
             .reconfigurer
-            .start(&top, target.clone())
+            .start_naming(&top, target.clone(), named(&target))
             .is_ok()
         {
             self.started.insert(target);
@@ -1933,6 +1937,16 @@ impl Site {
 
 /// The campaign: every seed's schedule holds the three safety invariants at
 /// every step and converges once the faults stop.
+/// The endpoint of each of `target`, as a deployment names them: every
+/// handover of the model names its target's endpoints, so the decree, the
+/// stores and the ledger carry them (#1869 (pool refills)).
+fn named(target: &[MatchmakerId]) -> BTreeMap<MatchmakerId, Endpoint> {
+    target
+        .iter()
+        .map(|id| (*id, Endpoint(format!("mm-{}", id.0).into_bytes())))
+        .collect()
+}
+
 #[test]
 fn handover_holds_under_seeded_chaos_and_converges() {
     let seeds = env_or("HANDOVER_MODEL_SEEDS", SEEDS);

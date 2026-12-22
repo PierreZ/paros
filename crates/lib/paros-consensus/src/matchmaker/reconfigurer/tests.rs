@@ -1561,3 +1561,27 @@ fn a_refusal_of_a_member_that_does_not_serve_publishes_without_its_bootstrap() {
     assert_eq!(successor, &chosen);
     assert!(!boot_acks.contains(&MatchmakerId(5)));
 }
+
+/// A target names the endpoint of each of its members or of none: a map
+/// that misses a member, or names one outside the target, starts nothing
+/// (#1869 (pool refills)).
+#[test]
+fn a_handover_whose_endpoints_do_not_match_its_target_does_not_start() {
+    let current = set(0, &[0, 1, 2]);
+    let endpoint = |id: u64| (MatchmakerId(id), Endpoint(format!("mm-{id}").into_bytes()));
+    let mut r = MatchmakerReconfigurer::new(NodeId(9), 1);
+    for endpoints in [
+        vec![endpoint(0), endpoint(1)],
+        vec![endpoint(0), endpoint(1), endpoint(3), endpoint(4)],
+    ] {
+        assert_eq!(
+            r.start_naming(&current, ids(&[0, 1, 3]), endpoints.into_iter().collect()),
+            Err(StartRefusal::Endpoints)
+        );
+        assert!(!r.is_busy(), "a refused start leaves the reconfigurer idle");
+    }
+    let named = [endpoint(0), endpoint(1), endpoint(3)]
+        .into_iter()
+        .collect();
+    assert_eq!(r.start_naming(&current, ids(&[0, 1, 3]), named), Ok(()));
+}

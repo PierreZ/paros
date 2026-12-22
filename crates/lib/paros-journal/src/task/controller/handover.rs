@@ -178,6 +178,8 @@ impl<N: Network> Controller<'_, N> {
             Err(StartRefusal::Busy) => {
                 return Some(ClientAnswer::ChangeRefused(ChangeRefusal::HandingOver));
             }
+            // The endpoints come from the same pool as the target, so
+            // `Endpoints` does not happen here; it reads as an unknown member.
             Err(StartRefusal::Empty | StartRefusal::Endpoints) => {
                 return Some(ClientAnswer::ChangeRefused(ChangeRefusal::UnknownMember));
             }

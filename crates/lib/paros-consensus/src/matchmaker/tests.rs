@@ -1708,3 +1708,42 @@ fn no_belief_is_released_below_a_zero_floor() {
         MatchOutcome::Registered { .. }
     ));
 }
+
+/// A decree over generation 0 chooses the set of generation 1: a vote
+/// for a set of any other generation is not a value of this decree, so it
+/// is refused and nothing is recorded (#1869 (pool refills)).
+#[test]
+fn a_decree_vote_for_another_generation_is_refused_and_records_nothing() {
+    let mut mm = fresh(0);
+    mm.step_reconfigure(ReconfigureRequest {
+        from: NodeId(5),
+        purpose: ReconfigurePurpose::Stop { generation: G0 },
+    });
+    drain_reconfigure(&mut mm);
+    for generation in [0, 2] {
+        mm.step_reconfigure(ReconfigureRequest {
+            from: NodeId(5),
+            purpose: ReconfigurePurpose::DecreeAccept {
+                generation: G0,
+                ballot: ballot(1, 5),
+                successor: set(generation, &[0, 1, 3]),
+            },
+        });
+        let (writes, replies) = drain_reconfigure(&mut mm);
+        assert!(writes.is_empty(), "a refused vote writes nothing");
+        assert!(matches!(replies[0], ReconfigureOutcome::Refused { .. }));
+    }
+    assert_eq!(mm.hard_state().decree.vote, None);
+    // The set of the next generation is a value: it is recorded.
+    mm.step_reconfigure(ReconfigureRequest {
+        from: NodeId(5),
+        purpose: ReconfigurePurpose::DecreeAccept {
+            generation: G0,
+            ballot: ballot(1, 5),
+            successor: set(1, &[0, 1, 3]),
+        },
+    });
+    let (writes, replies) = drain_reconfigure(&mut mm);
+    assert_eq!(writes.len(), 1, "a vote is durable");
+    assert!(matches!(replies[0], ReconfigureOutcome::Accepted { .. }));
+}
