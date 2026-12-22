@@ -241,26 +241,19 @@ pub(super) async fn create<P: LocalStorageProvider>(
     Journal::create(provider, dir, id, with_shard(id, config), meta).await
 }
 
-/// Deletes every file of `dir`, durably. A format calls it to start from
-/// nothing: a format that a crash interrupted left a part of a journal
-/// there. A program calls it on a store that is lost ([`is_damage`]), so
-/// that no later start reads what is left of it.
+/// Deletes the store in `dir`, durably ([`moonpool_journal::destroy`]): a
+/// crash that cuts the deletion leaves nothing that opens as a store. A
+/// format calls it to start from nothing: a format that a crash interrupted
+/// left a part of a journal there. A program calls it on a store that is
+/// lost ([`is_damage`]), so that no later start reads what is left of it.
 ///
 /// # Errors
 ///
 /// The provider failed.
 pub async fn clear<P: LocalStorageProvider>(provider: &P, dir: &str) -> io::Result<()> {
-    let device = |e: io::Error| device_failed("a format does not clear its directory", &e, &e);
-    if provider.exists(dir).await.map_err(device)? {
-        for name in provider.list_dir(dir).await.map_err(device)? {
-            provider
-                .delete(&format!("{dir}/{name}"))
-                .await
-                .map_err(device)?;
-        }
-        provider.sync_dir(dir).await.map_err(device)?;
-    }
-    Ok(())
+    moonpool_journal::destroy(provider, dir)
+        .await
+        .map_err(|e| device_failed("a store is not deleted", &e, &e))
 }
 
 /// Merges the oldest file pairs of `journal` when it holds more than

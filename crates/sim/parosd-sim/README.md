@@ -28,8 +28,8 @@ tenants and the same journals.
 - **One state**: a machine that is asked for a created journal says that there is
   none, or gives another booking. The client names the position of the creation,
   or none, as a new client.
-- **Format**: the store of a matchmaker that was written is new again, or a
-  node finds its store gone and no fault took it.
+- **Format**: a matchmaker does not read back all that it wrote to its store,
+  or a node finds its store gone and no fault took it.
 - **Ready**: `cell init` says that the cell is ready, but a journal lost most of
   its first members with their disks, or the reverse.
 - **Lost task**: a task runs again after its machine lost its disk.

@@ -461,16 +461,18 @@ async fn no_majority(
         rounds: 1,
         ..Patience::DEFAULT
     };
-    let calls = Calls::new(providers.clone(), rpc.clone(), vec![up], once);
-    let list = async || {
+    let ask = |patience| Calls::new(providers.clone(), rpc.clone(), vec![up], patience);
+    // The network loses a call now and then, and a machine whose read is slow
+    // says "not ready": a client asks again (`Patience::DEFAULT`). Only the
+    // time of one answer is judged with one call.
+    let (calls, one_call) = (ask(Patience::DEFAULT), ask(once));
+    let list = async |calls: &Calls<SimProviders>| {
         calls
             .catalog(|at| at.list_tenants(), &ListTenantsRequest::default())
             .await
     };
     // It read the control journal one time.
-    while list().await.is_err() {
-        ctx.time().sleep(POLL).await.map_err(failed)?;
-    }
+    assert!(list(&calls).await.is_ok(), "the machine reads");
     let down = Life {
         fault: Some(Fault::Down),
         ..FIRST
@@ -480,7 +482,7 @@ async fn no_majority(
     }
     for _ in 0..10 {
         let asked = ctx.time().now();
-        assert_eq!(list().await.err(), Some(CallError::NoAnswer));
+        assert_eq!(list(&one_call).await.err(), Some(CallError::NoAnswer));
         let answered = ctx.time().now() < asked + once.call;
         assert!(answered, "the call ended with no answer");
     }
@@ -493,7 +495,7 @@ async fn no_majority(
         machines.start(ctx, *node, FIRST).await?;
     }
     ctx.time().sleep(LONG).await.map_err(failed)?;
-    assert!(list().await.is_ok(), "the machine reads again");
+    assert!(list(&calls).await.is_ok(), "the machine reads again");
     Ok(())
 }
 

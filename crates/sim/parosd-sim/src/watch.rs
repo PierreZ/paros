@@ -11,7 +11,7 @@ use journal_sim::under_test::recorded::{
 };
 use moonpool_sim::SimContext;
 use paros_consensus::WriteOp;
-use paros_consensus::matchmaker::{MatchmakerHardState, MatchmakerWriteOp, RegistryStorage};
+use paros_consensus::matchmaker::{MatchmakerWriteOp, MemRegistry, RegistryStorage};
 use paros_control::cell::{MachineId, Task};
 use paros_journal::config::{Address, Role};
 use paros_journal::ports::{Network, Storage};
@@ -226,8 +226,7 @@ impl<S: Storage> Storage for Losing<S> {
     }
 }
 
-/// The store of a matchmaker, judged: once it was written, it is never new
-/// again.
+/// The store of a matchmaker, judged: it reads back what it wrote.
 pub struct Formats<S> {
     inner: S,
     task: Task,
@@ -244,17 +243,16 @@ where
 
     async fn load(&mut self) -> io::Result<S::Image> {
         let image = self.inner.load().await?;
-        let new = image.initial_state() == MatchmakerHardState::formatted()
-            && image.registrations().is_empty();
-        self.record.read(self.task, new);
+        let registrations = image.registrations().into_iter().collect();
+        let found = MemRegistry::new(image.initial_state(), registrations);
+        self.record.read(self.task, found);
         Ok(image)
     }
 
     async fn persist(&mut self, writes: &[MatchmakerWriteOp]) -> io::Result<()> {
+        self.record.writes(self.task, writes);
         self.inner.persist(writes).await?;
-        if !writes.is_empty() {
-            self.record.wrote(self.task);
-        }
+        self.record.wrote(self.task);
         Ok(())
     }
 
