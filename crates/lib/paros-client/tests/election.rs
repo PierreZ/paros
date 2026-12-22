@@ -13,14 +13,15 @@ use futures::FutureExt;
 use moonpool_sim::{
     SimContext, SimProviders, SimulationBuilder, SimulationResult, TimeProvider, Workload,
 };
-use paros_client::Election;
-use paros_client::election::command::Command;
-use paros_client::election::{Config, Lost};
+use paros_client::election::command::{CandidateId, Command};
+use paros_client::election::{Config, Lost, State};
+use paros_client::{Election, Term};
 use paros_consensus::Value;
 use paros_consensus::journal::{JournalView, LeaderUuid, Seq, WriterMode};
 use paros_journal_port::mem::MemJournal;
 use paros_replicated_state_machine::journal::{CallError, Journal, Page, Written};
 use paros_replicated_state_machine::record::Record;
+use paros_replicated_state_machine::{Member, Tunables};
 
 /// The largest drift of the timer of moonpool.
 const DRIFT: Duration = Duration::from_millis(150);
@@ -38,6 +39,8 @@ enum Mode {
     Hangs,
     /// A truncate gets no answer, and does nothing.
     NoTruncate,
+    /// This many reads answer, and then none does.
+    Reads(usize),
 }
 
 struct Inner {
@@ -62,6 +65,13 @@ impl TestJournal {
         self.lock().mode = mode;
     }
 
+    /// Writes `command` beside every candidate.
+    async fn command(&self, command: Command) {
+        let record = Record::Command(command.encode()).encode();
+        let written = self.write(LeaderUuid::UNSET, Seq(0), vec![record]).await;
+        written.expect("the journal answers");
+    }
+
     /// How many records of the journal are a `kind`.
     fn count(&self, kind: impl Fn(&Record) -> bool) -> usize {
         let inner = self.lock();
@@ -74,8 +84,12 @@ impl TestJournal {
 
     /// A candidate that `name` names.
     fn election(&self, name: &str) -> Election<SimProviders, Self> {
+        self.election_with(name, config())
+    }
+
+    fn election_with(&self, name: &str, config: Config) -> Election<SimProviders, Self> {
         let data = name.as_bytes().to_vec();
-        Election::new(self.ctx.providers().clone(), self.clone(), data, config())
+        Election::new(self.ctx.providers().clone(), self.clone(), data, config)
     }
 
     async fn sleep(&self, time: Duration) {
@@ -118,6 +132,10 @@ impl Journal for TestJournal {
         if mode == Mode::ReadOnly {
             return Err(CallError::Unknown);
         }
+        // Each record of a checkpoint goes in a write of its own.
+        if records.len() > 1 {
+            return Err(CallError::TooLarge);
+        }
         let answer = {
             let mut inner = self.lock();
             inner.written.extend(records.iter().cloned());
@@ -131,7 +149,11 @@ impl Journal for TestJournal {
 
     async fn read(&self, from: Seq, max: usize) -> Result<Page, CallError> {
         self.hangs().await;
-        now(self.lock().journal.read(from, max))
+        let mut inner = self.lock();
+        if let Mode::Reads(left) = inner.mode {
+            inner.mode = Mode::Reads(left.checked_sub(1).ok_or(CallError::Unknown)?);
+        }
+        now(inner.journal.read(from, max))
     }
 
     async fn set_leader(
@@ -337,11 +359,9 @@ fn a_leader_whose_truncate_gets_no_answer_does_not_repeat_its_checkpoint() {
 fn a_join_that_lands_after_its_candidate_left_holds_the_turn_for_a_timeout() {
     run(|journal| {
         Box::pin(async move {
-            let candidate = paros_client::election::command::CandidateId(7);
+            let candidate = CandidateId(7);
             let data = b"gone".to_vec();
-            let join = Record::Command(Command::Join { candidate, data }.encode()).encode();
-            let written = journal.write(LeaderUuid::UNSET, Seq(0), vec![join]).await;
-            written.expect("the journal answers");
+            journal.command(Command::Join { candidate, data }).await;
             let start = journal.ctx.time().now();
             let mut b = journal.election("b");
             b.lead().await.expect("the journal answers");
@@ -353,4 +373,181 @@ fn a_join_that_lands_after_its_candidate_left_holds_the_turn_for_a_timeout() {
             );
         })
     });
+}
+
+/// Ends the only session of the journal of `term`, as a candidate whose clock
+/// runs fast does it.
+fn expire(term: &Term<'_, SimProviders, TestJournal>) -> (CandidateId, Command) {
+    let state = term.election().state().expect("a leader knows the state");
+    let (session, row) = state.sessions().next().expect("the session of the leader");
+    let last = row.last;
+    (row.candidate, Command::Expire { session, last })
+}
+
+/// The work of the first term can still run and ask its lease.
+#[test]
+fn no_lease_of_a_session_outlives_its_resignation() {
+    run(|journal| {
+        Box::pin(async move {
+            let mut a = journal.election("a");
+            let old = a.lead().await.expect("nobody else leads").lease();
+            let term = a.lead().await.expect("the turn is still here");
+            assert!(old.held());
+            term.resign().await.expect("the journal answers");
+            assert!(!old.held());
+        })
+    });
+}
+
+#[test]
+fn no_lease_of_a_session_outlives_its_end_by_another() {
+    run(|journal| {
+        Box::pin(async move {
+            let mut a = journal.election("a");
+            let old = a.lead().await.expect("nobody else leads").lease();
+            let mut term = a.lead().await.expect("the turn is still here");
+            journal.command(expire(&term).1).await;
+            assert_eq!(term.lost().await, Ok(Lost::Ended));
+            assert!(!old.held());
+        })
+    });
+}
+
+/// The case: a join with no answer lands after a later join of the same
+/// candidate got its answer and its session ended.
+#[test]
+fn a_resignation_gives_up_a_session_that_an_older_join_opened() {
+    run(|journal| {
+        Box::pin(async move {
+            let mut a = journal.election("a");
+            let term = a.lead().await.expect("nobody else leads");
+            let (candidate, expire) = expire(&term);
+            journal.command(expire).await;
+            let data = b"a".to_vec();
+            journal.command(Command::Join { candidate, data }).await;
+            term.resign().await.expect("the journal answers");
+            assert_eq!(journal.leader().await, None);
+        })
+    });
+}
+
+/// The answer of a later join says nothing about the first one.
+#[test]
+fn a_resignation_reads_the_journal_while_a_join_has_no_answer() {
+    run(|journal| {
+        Box::pin(async move {
+            let mut a = journal.election("a");
+            journal.set(Mode::ReadOnly);
+            let time = journal.ctx.time();
+            let led = time.timeout(config().poll / 2, a.lead()).await;
+            assert!(led.is_err(), "the join got no answer");
+            journal.set(Mode::Well);
+            let term = a.lead().await.expect("nobody else leads");
+            let (candidate, expire) = expire(&term);
+            journal.command(expire).await;
+            assert_eq!(a.leader().await, Ok(None));
+            // Now the first join lands.
+            let data = b"a".to_vec();
+            journal.command(Command::Join { candidate, data }).await;
+            a.resign().await.expect("the journal answers");
+            assert_eq!(journal.leader().await, None);
+        })
+    });
+}
+
+/// A round that writes a renewal and a checkpoint of three records starts
+/// late in the lease. It takes longer than what is left then, and less than a
+/// whole lease.
+#[test]
+fn a_slow_leader_ends_its_checkpoints() {
+    run(|journal| {
+        Box::pin(async move {
+            let heartbeat = Duration::from_millis(2_500);
+            let slow = Config {
+                heartbeat,
+                ..config()
+            };
+            let mut a = journal.election_with("a", slow);
+            let mut term = a.lead().await.expect("nobody else leads");
+            journal.set(Mode::Slow(slow.lease / 8));
+            let time = journal.ctx.time();
+            let lost = time.timeout(Duration::from_secs(300), term.lost()).await;
+            assert!(lost.is_err(), "the renewals land");
+            let begins = journal.count(|record| matches!(record, Record::Begin { .. }));
+            let ends = journal.count(|record| matches!(record, Record::End { .. }));
+            assert!(begins >= 2, "{begins} checkpoints");
+            assert!(ends + 1 >= begins, "{ends} of {begins} checkpoints ended");
+        })
+    });
+}
+
+/// The fold of a candidate starts again from the checkpoint at the floor,
+/// and the reads stop inside it. It knows no session then, and its own is
+/// still open.
+#[test]
+fn a_candidate_inside_a_checkpoint_opens_no_session() {
+    run(|journal| {
+        Box::pin(async move {
+            let member = Tunables {
+                read_max: 1,
+                ..Tunables::DEFAULT
+            };
+            let mut a = journal.election_with("a", Config { member, ..config() });
+            let term = a.lead().await.expect("nobody else leads");
+            let expire = expire(&term).1;
+            // A record that does nothing puts the floor past the fold of `a`.
+            let Command::Expire { session, .. } = expire else {
+                unreachable!("{expire:?}");
+            };
+            journal.command(Command::Renew { session, number: 0 }).await;
+            let many = WriterMode::Multi;
+            let mut other = Member::new(journal.clone(), many, State::default(), member);
+            other.checkpoint().await.expect("nobody else writes");
+            other.truncate().await.expect("the journal answers");
+            let mut inside = 0;
+            for reads in [1, 2, 1, 1, 1] {
+                journal.set(Mode::Reads(reads));
+                let time = journal.ctx.time();
+                let _ = time.timeout(config().poll, a.lead()).await;
+                inside += usize::from(a.state().is_none());
+            }
+            assert!(inside > 0, "a read stops inside the checkpoint");
+            journal.set(Mode::Well);
+            a.lead().await.expect("the journal answers");
+            let is_join = |record: &Record| match record {
+                Record::Command(bytes) => {
+                    matches!(Command::decode(bytes), Some(Command::Join { .. }))
+                }
+                _ => false,
+            };
+            assert_eq!(journal.count(is_join), 1);
+        })
+    });
+}
+
+#[test]
+fn a_config_leaves_time_for_the_renewals() {
+    let valid = config();
+    assert!(valid.valid() && Config::DEFAULT.valid());
+    // A leader renews once in this time, at worst.
+    let heartbeat = valid.lease.saturating_sub(2 * valid.poll);
+    assert!(!Config { heartbeat, ..valid }.valid());
+    // So does a candidate that waits while a checkpoint is due.
+    let poll = Duration::from_millis(1_850);
+    let heartbeat = Duration::from_millis(100);
+    let timeout = valid.lease + Duration::from_millis(100);
+    let slow = Config {
+        poll,
+        heartbeat,
+        timeout,
+        ..valid
+    };
+    assert!(!slow.valid());
+    assert!(
+        Config {
+            timeout: 2 * valid.lease,
+            ..slow
+        }
+        .valid()
+    );
 }

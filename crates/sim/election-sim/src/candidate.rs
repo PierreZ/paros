@@ -18,11 +18,11 @@ use std::time::Duration;
 use async_trait::async_trait;
 use journal_sim::under_test::{JournalHandle, Opened, ParosJournal};
 use moonpool_sim::{
-    Process, RandomProvider, SimContext, SimProviders, SimulationResult, TimeProvider,
-    swarm_op_enabled,
+    Process, RandomProvider, SimContext, SimProviders, SimTimeProvider, SimulationResult,
+    TimeProvider, swarm_op_enabled,
 };
 use paros_client::election::command::{Command, Session};
-use paros_client::election::{Config, Error, Leader, Lost, State};
+use paros_client::election::{Config, Error, Leader, Lease, Lost, State};
 use paros_client::{Election, Term};
 use paros_consensus::journal::{LeaderUuid, Seq};
 use paros_replicated_state_machine::Tunables;
@@ -247,6 +247,9 @@ type OnLine<'a> = &'a Line<JournalHandle>;
 /// One candidate of the simulation.
 type Candidate<'a> = Election<SimProviders, OnLine<'a>>;
 
+/// The lease of a leader of the simulation.
+type Held = Lease<SimTimeProvider>;
+
 /// What a candidate does after one try to lead.
 #[derive(PartialEq, Eq)]
 enum Next {
@@ -331,13 +334,20 @@ impl<'a> Program<'a> {
     async fn candidate(&self) {
         loop {
             let (mut election, life) = self.new_election();
-            while self.reign(&mut election, life).await == Next::Again {}
+            let mut leases = Vec::new();
+            while self.reign(&mut election, life, &mut leases).await == Next::Again {}
             self.count("forgot its session");
         }
     }
 
-    /// Tries to lead once, and leads.
-    async fn reign(&self, election: &mut Candidate<'a>, life: Life) -> Next {
+    /// Tries to lead once, and leads. `leases` are the leases that `election`
+    /// gave so far: the work of an old term can still run and ask its lease.
+    async fn reign(
+        &self,
+        election: &mut Candidate<'a>,
+        life: Life,
+        leases: &mut Vec<(Turn, Held)>,
+    ) -> Next {
         let since = self.registry.len();
         let patience = if self.draws(0.5) {
             self.below(3 * self.pace.config.timeout)
@@ -367,6 +377,7 @@ impl<'a> Program<'a> {
                     0 | 1 => {
                         let known = self.registry.end();
                         let resigned = election.resign().await;
+                        self.all_over(leases, "a resignation");
                         self.resigned(election, resigned, known, life, None).await
                     }
                     2 => Next::Forget,
@@ -375,6 +386,10 @@ impl<'a> Program<'a> {
             }
         };
         let turn = (term.number().0.0, life);
+        if leases.iter().any(|(_, lease)| lease.held()) {
+            self.count("led again while the old lease held");
+        }
+        leases.push((turn, term.lease()));
         self.state(term.election());
         self.registry.record(Event::Won {
             at: self.registry.now(),
@@ -386,10 +401,11 @@ impl<'a> Program<'a> {
             self.ended_while_cut(&term, turn).await;
             return Next::Again;
         }
-        self.hold(&mut term, turn).await;
+        self.hold(&mut term, turn, leases).await;
         if self.draws(0.6) {
             let known = self.registry.end();
             let resigned = term.resign().await;
+            self.all_over(leases, "a resignation");
             return self
                 .resigned(election, resigned, known, life, Some(turn))
                 .await;
@@ -443,8 +459,12 @@ impl<'a> Program<'a> {
     }
 
     /// Leads until the term is lost, or until the leader has enough.
-    async fn hold(&self, term: &mut Term<'_, SimProviders, OnLine<'a>>, turn: Turn) {
-        let lease = term.lease();
+    async fn hold(
+        &self,
+        term: &mut Term<'_, SimProviders, OnLine<'a>>,
+        turn: Turn,
+        leases: &[(Turn, Held)],
+    ) {
         let timeout = self.pace.config.timeout;
         // The lease that is too long shows only when its leader is cut for
         // longer than the timeout, and does not leave.
@@ -462,10 +482,10 @@ impl<'a> Program<'a> {
         let enough = self.ctx.time().now() + up_to(3 * timeout);
         let work = async {
             while self.registry.quiet() || self.ctx.time().now() < enough {
-                if lease.held() {
+                for (turn, _) in leases.iter().filter(|(_, lease)| lease.held()) {
                     self.registry.record(Event::Believes {
                         at: self.registry.now(),
-                        turn,
+                        turn: *turn,
                     });
                 }
                 self.sleep(LOOK).await;
@@ -481,9 +501,16 @@ impl<'a> Program<'a> {
             Ok(Lost::Silent) => self.count("term lost by silence"),
             Err(error) => self.broken("a term", &error).await,
         }
-        if lease.held() {
-            let why = format!("term {} was lost, and its lease holds", turn.0);
-            self.registry.record(Event::Broken(self.me, why));
+        self.all_over(leases, &format!("the loss of term {}", turn.0));
+    }
+
+    /// Records each lease that holds after `end`: none outlives its session.
+    fn all_over(&self, leases: &[(Turn, Held)], end: &str) {
+        for ((term, _), lease) in leases {
+            if lease.held() {
+                let why = format!("a lease of term {term} holds after {end}");
+                self.registry.record(Event::Broken(self.me, why));
+            }
         }
     }
 

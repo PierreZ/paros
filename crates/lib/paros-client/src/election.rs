@@ -52,8 +52,9 @@ pub mod state;
 mod clock;
 
 use std::fmt;
+use std::pin::pin;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use moonpool_core::{LocalProviders, LocalTimeProvider, RandomProvider, TimeError};
@@ -82,15 +83,17 @@ pub struct Config {
     /// landed. Floor: above `heartbeat` and two times `poll`, the longest
     /// time between two renewals on a journal that answers at once. Keep it
     /// above that and two call timeouts of the journal: below that, one call
-    /// with no answer ends a term.
+    /// with no answer ends a term. The leader renews before a checkpoint and
+    /// not inside it, so keep it above the time to write one too.
     pub lease: Duration,
     /// How long a session is silent before another candidate ends it.
     /// Floor: above `lease`, by more than the clocks of two machines drift
-    /// apart in this time.
+    /// apart in this time, and above half of `lease` and two times `poll`,
+    /// the longest time between two renewals of a candidate that waits.
     pub timeout: Duration,
     /// The leader writes a checkpoint at this many records after the last
-    /// one, and then truncates to it. Floor: 8, more than the records of the checkpoint of a small
-    /// state.
+    /// one, and then truncates to it. Floor: 8, more than the records of the
+    /// checkpoint of a small state.
     pub checkpoint_every: u64,
     /// How the election reads the journal and cuts its checkpoints.
     pub member: Tunables,
@@ -115,6 +118,8 @@ impl Config {
             && !self.heartbeat.is_zero()
             && self.heartbeat + 2 * self.poll < self.lease
             && self.lease < self.timeout
+            // A candidate that waits renews at half of the lease.
+            && self.lease / 2 + 2 * self.poll < self.timeout
             && self.checkpoint_every >= 8
     }
 }
@@ -182,6 +187,9 @@ pub struct Lease<T> {
     time: T,
     /// Microseconds on the clock of the leader. Zero once the term ended.
     until: Arc<AtomicU64>,
+    /// The session is over. Every lease of one session shares this, so none
+    /// outlives it.
+    over: Arc<AtomicBool>,
 }
 
 impl<T: LocalTimeProvider> Lease<T> {
@@ -189,6 +197,7 @@ impl<T: LocalTimeProvider> Lease<T> {
         Self {
             time,
             until: Arc::new(AtomicU64::new(0)),
+            over: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -204,6 +213,9 @@ impl<T: LocalTimeProvider> Lease<T> {
     /// How long the leader leads if no other renewal lands.
     #[must_use]
     pub fn left(&self) -> Duration {
+        if self.over.load(Ordering::Relaxed) {
+            return Duration::ZERO;
+        }
         Duration::from_micros(self.until.load(Ordering::Relaxed)).saturating_sub(self.time.timer())
     }
 
@@ -212,16 +224,18 @@ impl<T: LocalTimeProvider> Lease<T> {
         self.until.store(until, Ordering::Relaxed);
     }
 
-    fn end(&self) {
-        self.set(Duration::ZERO);
+    /// Ends every lease of the session.
+    fn end_session(&self) {
+        self.over.store(true, Ordering::Relaxed);
     }
 
-    /// A lease that ends at the same time, and that is renewed apart from
-    /// this one.
+    /// A lease of the same session that ends at the same time, and that is
+    /// renewed apart from this one.
     fn renew_apart(&self) -> Self {
         Self {
             time: self.time.clone(),
             until: Arc::new(AtomicU64::new(self.until.load(Ordering::Relaxed))),
+            over: Arc::clone(&self.over),
         }
     }
 }
@@ -252,7 +266,8 @@ pub struct Election<P: LocalProviders, J> {
     data: Vec<u8>,
     silence: Silence,
     own: Option<Own<P::Time>>,
-    /// The candidate sent a join, and does not know yet what it did.
+    /// A join got no answer. It can be in the journal, also when a later
+    /// join of this candidate got its answer.
     joining: bool,
     /// The session that the candidate gives up: it is never renewed again.
     leaving: Option<Session>,
@@ -304,6 +319,7 @@ impl<P: LocalProviders, J: Journal> Election<P, J> {
     ///
     /// [`Error::NoAnswer`] or [`Error::Journal`].
     pub async fn leader(&mut self) -> Result<Option<Leader>, Error> {
+        self.leave_the_old_lease();
         self.read().await?.ok_or(Error::NoAnswer)?;
         // A read that ended inside a checkpoint shows no state yet.
         Ok(self.state().ok_or(Error::NoAnswer)?.leader())
@@ -317,14 +333,7 @@ impl<P: LocalProviders, J: Journal> Election<P, J> {
     ///
     /// [`Error::Journal`] or [`Error::Shutdown`].
     pub async fn lead(&mut self) -> Result<Term<'_, P, J>, Error> {
-        // The lease of an earlier term runs out: nothing renews it again.
-        if let Some(Own {
-            term: Some((_, lease)),
-            ..
-        }) = &mut self.own
-        {
-            *lease = lease.renew_apart();
-        }
+        self.leave_the_old_lease();
         loop {
             // Only a read of this call shows the turn: an older one can be
             // wrong by now.
@@ -354,26 +363,42 @@ impl<P: LocalProviders, J: Journal> Election<P, J> {
     ///
     /// [`Error::Journal`] or [`Error::Shutdown`].
     pub async fn resign(&mut self) -> Result<(), Error> {
-        // A read shows the session that an unknown join opened.
-        while self.joining {
-            if self.read().await?.is_some() && self.state().is_some() {
-                self.joining = false;
-            } else {
-                self.pause().await?;
+        loop {
+            // The lease ends before the resignation is on its way.
+            if let Some(own) = &self.own {
+                own.end();
+                self.leaving = Some(own.session);
             }
-        }
-        self.leaving = self.own.as_ref().map(|own| own.session);
-        if let Some(own) = &self.own {
-            own.end();
-        }
-        while let Some(session) = self.leaving {
-            self.propose(&Command::Resign { session }).await?;
-            if self.leaving.is_some() {
+            // A read shows the session that a join with no answer opened.
+            if self.joining || self.state().is_none() {
+                if self.read().await?.is_some() && self.state().is_some() {
+                    self.joining = false;
+                } else {
+                    self.pause().await?;
+                }
+                continue;
+            }
+            let Some(session) = self.leaving else {
+                return Ok(());
+            };
+            // The answer can show one more session: an older join landed.
+            if self.propose(&Command::Resign { session }).await?.is_none() {
                 self.pause().await?;
                 self.read().await?;
             }
         }
-        Ok(())
+    }
+
+    /// Nothing renews the lease of an earlier term again: it runs out, or
+    /// ends with the session.
+    fn leave_the_old_lease(&mut self) {
+        if let Some(Own {
+            term: Some((_, lease)),
+            ..
+        }) = &mut self.own
+        {
+            *lease = lease.renew_apart();
+        }
     }
 
     /// One round of a candidate: it reads the journal, writes what keeps or
@@ -401,6 +426,7 @@ impl<P: LocalProviders, J: Journal> Election<P, J> {
     async fn propose(&mut self, command: &Command) -> Result<Option<Applied<Outcome>>, Error> {
         let sent = self.now();
         let joins = matches!(command, Command::Join { .. });
+        let before = self.joining;
         // Before the write: the caller can drop this call.
         self.joining |= joins;
         let applied = answered(self.member.propose(command).await);
@@ -411,7 +437,7 @@ impl<P: LocalProviders, J: Journal> Election<P, J> {
             _ => None,
         };
         if joins && matches!(applied, Ok(Some(_))) {
-            self.joining = false;
+            self.joining = before;
         }
         self.learn(opened);
         applied
@@ -569,7 +595,7 @@ impl<T: LocalTimeProvider> Own<T> {
     /// The session is over for its own candidate.
     fn end(&self) {
         if let Some((_, lease)) = &self.term {
-            lease.end();
+            lease.end_session();
         }
     }
 }
@@ -616,23 +642,34 @@ impl<P: LocalProviders, J: Journal> Term<'_, P, J> {
             if self.election.turn().map(|(number, _)| number) != Some(self.number) {
                 return Ok(Lost::Ended);
             }
-            let left = self.lease.left();
-            if left.is_zero() {
+            if !self.lease.held() {
+                self.election.leave_the_old_lease();
                 return Ok(Lost::Silent);
             }
             let time = self.election.providers.time().clone();
-            // A round that is cut short leaves a write with no answer.
-            let round = async {
-                self.election.round().await?;
-                self.election.pause().await
-            };
-            let ended = match time.timeout(left, round).await {
-                Ok(ended) => ended,
-                Err(TimeError::Elapsed) => Ok(()),
-                Err(TimeError::Shutdown) => Err(Error::Shutdown),
+            let ended = {
+                let mut round = pin!(async {
+                    self.election.round().await?;
+                    self.election.pause().await
+                });
+                // A renewal inside the round moves the end of the lease. So
+                // a checkpoint on a slow journal comes to its end.
+                loop {
+                    let left = self.lease.left();
+                    if left.is_zero() {
+                        // The round is cut short. A write of it has no answer.
+                        break Ok(());
+                    }
+                    match time.timeout(left, round.as_mut()).await {
+                        Ok(ended) => break ended,
+                        Err(TimeError::Elapsed) => {}
+                        Err(TimeError::Shutdown) => break Err(Error::Shutdown),
+                    }
+                }
             };
             if let Err(error) = ended {
-                self.lease.end();
+                self.election.leave_the_old_lease();
+                self.lease.set(Duration::ZERO);
                 return Err(error);
             }
             self.election.learn(None);
