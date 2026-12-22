@@ -1,6 +1,11 @@
 //! The loop of a matchmaker: a `Matchmaker` of paros-consensus, its storage
-//! and its network. A matchmaker only answers, the requests of the nodes
-//! and the questions of a journal controller: it has no clock.
+//! and its network. A matchmaker answers the requests of the nodes and the
+//! questions of a journal controller. Its clock serves one thing: while no
+//! controller asks it for feedback, it tells each controller where it is, so
+//! a matchmaker that joined under a new id gets known (#1869 (pool
+//! refills)).
+
+use std::collections::BTreeMap;
 
 use moonpool_buggify::hint;
 use paros_consensus::Matchmaker;
@@ -8,9 +13,10 @@ use paros_consensus::matchmaker::{MatchmakerPhase, MatchmakerWriteOp, RegistrySt
 use paros_consensus::membership::MatchmakerId;
 
 use crate::config::{Address, AddressBook, JournalConfig, Role};
-use crate::ports::{Network, Storage};
+use crate::ports::{Clock, Network, Storage};
+use crate::race::{First, first};
 use crate::shard;
-use crate::task::TaskError;
+use crate::task::{TaskError, announce_to, next_beat_after};
 use crate::wire::{Feedback, Packet};
 
 /// Runs matchmaker `id` of the journal until its storage or its network
@@ -18,7 +24,12 @@ use crate::wire::{Feedback, Packet};
 ///
 /// Each request is one batch: the matchmaker steps it, the loop writes the
 /// batch and waits until it is durable, and only then sends the answers. A
-/// request that comes meanwhile waits in the network.
+/// request that comes meanwhile waits in the network. At each tick of
+/// [`Tunables::tick`](crate::config::Tunables::tick), it announces itself
+/// ([`Feedback::MatchmakerAnnounce`]) to each controller that did not ask
+/// it for feedback for
+/// [`Tunables::announce_ticks`](crate::config::Tunables::announce_ticks)
+/// ticks.
 ///
 /// # Errors
 ///
@@ -34,16 +45,18 @@ use crate::wire::{Feedback, Packet};
 ///
 /// [`Tunables::storage_timeout`]: crate::config::Tunables::storage_timeout
 /// [`Tunables::assert_valid`]: crate::config::Tunables::assert_valid
-pub async fn run_matchmaker<S, N>(
+pub async fn run_matchmaker<S, N, C>(
     config: &JournalConfig,
     id: MatchmakerId,
     mut storage: S,
     network: N,
+    clock: C,
 ) -> Result<(), TaskError>
 where
     S: Storage<Write = MatchmakerWriteOp>,
     S::Image: RegistryStorage,
     N: Network,
+    C: Clock,
 {
     if !config.matchmakers.contains_key(&id) {
         return Err(TaskError::NotInJournal(Role::Matchmaker(id)));
@@ -54,14 +67,36 @@ where
         Matchmaker::new(&config.matchmaker_config(id), &image, config.core_limits());
     drop(image);
     report(config, &matchmaker, &network);
+    let me = config.matchmakers[&id].clone();
+    let tick = config.tunables.tick;
+    let mut next_beat = clock.now() + tick;
+    let mut ticks = 0;
+    // The tick of the last ask of each controller, or of the last
+    // announcement to it.
+    let mut asked: BTreeMap<Address, u64> = BTreeMap::new();
     loop {
-        let packet = network.receive().await.map_err(TaskError::Network)?;
+        let wait = next_beat.saturating_sub(clock.now());
+        let packet = if wait.is_zero() {
+            None
+        } else {
+            match first(network.receive(), clock.sleep(wait)).await {
+                First::Left(packet) => Some(packet.map_err(TaskError::Network)?),
+                First::Right(()) => None,
+            }
+        };
+        let Some(packet) = packet else {
+            ticks += 1;
+            next_beat = next_beat_after(next_beat, tick, clock.now());
+            announce(config, id, &me, &network, &mut asked, ticks).await;
+            continue;
+        };
         // A request of a node, or a controller that asks for the feedback,
         // reaches a matchmaker. Anything else is not for it: a correct peer
         // does not send it here.
         let (request, reply_to) = match packet {
             Packet::ToMatchmaker { request, reply_to } => (request, reply_to),
             Packet::AskFeedback { reply_to, ask } => {
+                asked.insert(reply_to.clone(), ticks);
                 let feedback = Feedback::Matchmaker(matchmaker.feedback());
                 let _ = network
                     .send(&reply_to, Packet::Feedback { ask, feedback })
@@ -87,6 +122,47 @@ where
         for (_, reply) in replies {
             let _ = network.send(&reply_to, Packet::FromMatchmaker(reply)).await;
         }
+    }
+}
+
+/// Tells each controller of `config` that did not ask matchmaker `id` for
+/// feedback for [`Tunables::announce_ticks`] ticks that it is at `me`
+/// (#1869 (pool refills)). A controller that knows a matchmaker asks it at
+/// each beat, so the announcement goes only to a controller that is down
+/// or does not know it.
+///
+/// [`Tunables::announce_ticks`]: crate::config::Tunables::announce_ticks
+async fn announce<N: Network>(
+    config: &JournalConfig,
+    id: MatchmakerId,
+    me: &Address,
+    network: &N,
+    asked: &mut BTreeMap<Address, u64>,
+    now: u64,
+) {
+    let controllers = announce_to(
+        config.controllers.values(),
+        asked,
+        now,
+        config.tunables.announce_ticks(),
+    );
+    if controllers.is_empty() {
+        return;
+    }
+    probe!(
+        reachable,
+        "paros-journal: a matchmaker announces itself to the controllers"
+    );
+    let packet = Packet::Feedback {
+        ask: 0,
+        feedback: Feedback::MatchmakerAnnounce {
+            matchmaker: id,
+            at: me.clone(),
+        },
+    };
+    for address in controllers {
+        asked.insert(address.clone(), now);
+        let _ = network.send(&address, packet.clone()).await;
     }
 }
 
@@ -183,12 +259,95 @@ mod tests {
         }
     }
 
+    impl Clock for Idle {
+        fn now(&self) -> std::time::Duration {
+            std::time::Duration::ZERO
+        }
+
+        fn sleep(&self, _duration: std::time::Duration) -> impl Future<Output = ()> {
+            std::future::pending()
+        }
+    }
+
+    /// A network that keeps what it sends.
+    #[derive(Default)]
+    struct Recording(std::cell::RefCell<Vec<(Address, Packet)>>);
+
+    impl Network for Recording {
+        fn send(&self, to: &Address, packet: Packet) -> impl Future<Output = io::Result<()>> {
+            self.0.borrow_mut().push((to.clone(), packet));
+            std::future::ready(Ok(()))
+        }
+
+        fn receive(&self) -> impl Future<Output = io::Result<Packet>> {
+            std::future::pending()
+        }
+
+        fn host(&self, address: &Address) -> String {
+            address.0.clone()
+        }
+    }
+
+    /// A matchmaker tells each controller that did not ask it for
+    /// `announce_ticks` ticks where it is, and none that asked since
+    /// (#1869 (pool refills)).
+    #[test]
+    fn a_matchmaker_announces_itself_to_each_controller_that_did_not_ask_it() {
+        let nodes = [1, 2, 3].map(|n| (NodeId(n), Address(format!("node-{n}"))));
+        let matchmakers = [0, 1, 2, 9].map(|m| (MatchmakerId(m), Address(format!("mm-{m}"))));
+        let config = JournalConfig::new(JournalId(1), nodes, matchmakers).with_controllers(
+            [(100, "ctl-100"), (101, "ctl-101")].map(|(id, at)| (NodeId(id), Address::from(at))),
+        );
+        let every = config.tunables.announce_ticks();
+        let network = Recording::default();
+        let me = Address::from("mm-9");
+        let mut asked = BTreeMap::new();
+        let run = |asked: &mut BTreeMap<Address, u64>, now: u64| {
+            let announce = announce(&config, MatchmakerId(9), &me, &network, asked, now);
+            assert!(
+                pin!(announce)
+                    .as_mut()
+                    .poll(&mut Context::from_waker(Waker::noop()))
+                    .is_ready(),
+                "a send to a recording network is at once"
+            );
+        };
+        let announced = |network: &Recording| -> Vec<Address> {
+            network
+                .0
+                .take()
+                .into_iter()
+                .filter(|(_, packet)| {
+                    matches!(
+                        packet,
+                        Packet::Feedback {
+                            feedback: Feedback::MatchmakerAnnounce { matchmaker, at },
+                            ..
+                        } if *matchmaker == MatchmakerId(9) && *at == Address::from("mm-9")
+                    )
+                })
+                .map(|(to, _)| to)
+                .collect()
+        };
+        run(&mut asked, 1);
+        assert_eq!(
+            announced(&network),
+            ["ctl-100", "ctl-101"].map(Address::from)
+        );
+        // Controller 100 asks: only 101 hears it again once the pace is due.
+        asked.insert(Address::from("ctl-100"), 1 + every);
+        run(&mut asked, 1 + every);
+        assert_eq!(announced(&network), [Address::from("ctl-101")]);
+        run(&mut asked, 2 + every);
+        assert_eq!(announced(&network), Vec::<Address>::new());
+    }
+
     #[test]
     fn a_matchmaker_whose_storage_times_out_stops() {
         let nodes = [1, 2, 3].map(|n| (NodeId(n), Address(format!("node-{n}"))));
         let matchmakers = [0, 1, 2].map(|m| (MatchmakerId(m), Address(format!("mm-{m}"))));
         let config = JournalConfig::new(JournalId(1), nodes, matchmakers);
-        let run = run_matchmaker(&config, MatchmakerId(0), Hung, Idle);
+        let run = run_matchmaker(&config, MatchmakerId(0), Hung, Idle, Idle);
         let Poll::Ready(result) = pin!(run)
             .as_mut()
             .poll(&mut Context::from_waker(Waker::noop()))

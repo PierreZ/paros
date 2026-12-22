@@ -95,7 +95,7 @@ impl<N: Network> Controller<'_, N> {
     ) -> Result<(), StartRefusal> {
         if !target
             .iter()
-            .all(|id| self.config.matchmakers.contains_key(id))
+            .all(|id| self.addresses.matchmaker(*id).is_some())
         {
             return Err(StartRefusal::Empty);
         }
@@ -103,7 +103,7 @@ impl<N: Network> Controller<'_, N> {
         // so that a task that learns the successor can reach it.
         let endpoints = target
             .iter()
-            .map(|id| (*id, endpoint_of(&self.config.matchmakers[id])))
+            .filter_map(|id| Some((*id, endpoint_of(self.addresses.matchmaker(*id)?))))
             .collect();
         self.handover.start_naming(set, target, endpoints)?;
         self.saw_vote = false;
@@ -151,7 +151,7 @@ impl<N: Network> Controller<'_, N> {
         if matchmakers.is_empty()
             || !matchmakers
                 .iter()
-                .all(|id| self.config.matchmakers.contains_key(id))
+                .all(|id| self.addresses.matchmaker(*id).is_some())
         {
             return Some(ClientAnswer::ChangeRefused(ChangeRefusal::UnknownMember));
         }
@@ -329,7 +329,7 @@ impl<N: Network> Controller<'_, N> {
         let Some(generation) = set.generation.0.checked_sub(1) else {
             return;
         };
-        let Some(address) = self.config.matchmakers.get(&to) else {
+        let Some(address) = self.addresses.matchmaker(to) else {
             return;
         };
         hint!("paros-journal: a controller tells a matchmaker the set in force").await;
@@ -440,7 +440,7 @@ impl<N: Network> Controller<'_, N> {
         self.declare_matchmakers();
         self.book_target();
         for (to, request) in requests {
-            if let Some(address) = self.config.matchmakers.get(&to) {
+            if let Some(address) = self.addresses.matchmaker(to) {
                 let packet = Packet::ToMatchmaker {
                     request: ToMatchmaker::Reconfigure(request),
                     reply_to: self.me.clone(),

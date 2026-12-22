@@ -342,7 +342,13 @@ impl Machine {
             MoonpoolClock(ctx.time().clone()),
             MoonpoolRandom(ctx.random().clone()),
         );
-        let matchmaker = run_matchmaker(&config, matchmaker, matchmaker_store, matchmaker_network);
+        let matchmaker = run_matchmaker(
+            &config,
+            matchmaker,
+            matchmaker_store,
+            matchmaker_network,
+            MoonpoolClock(ctx.time().clone()),
+        );
         moonpool_sim::select! {
             stopped = Box::pin(node) => stopped,
             stopped = Box::pin(matchmaker) => stopped,

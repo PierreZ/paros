@@ -167,7 +167,13 @@ impl Process for Machine {
                 MoonpoolClock(ctx.time().clone()),
                 MoonpoolRandom(ctx.random().clone()),
             ),
-            run_matchmaker(&config, matchmaker, matchmaker_disk, matchmaker_network),
+            run_matchmaker(
+                &config,
+                matchmaker,
+                matchmaker_disk,
+                matchmaker_network,
+                MoonpoolClock(ctx.time().clone()),
+            ),
         );
         let stopped = std::pin::pin!(ctx.shutdown().cancelled());
         match beside(driver, future::select(stopped, std::pin::pin!(tasks))).await? {

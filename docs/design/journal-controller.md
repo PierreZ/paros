@@ -118,7 +118,12 @@ in the set, like a configuration). A handover names the address of each member o
 (`MatchmakerReconfigurer::start_naming`), the decree chooses the set with them, and each member
 stores them with its set; the address book of a task learns a matchmaker from each set it sees,
 and a node reaches a matchmaker through it. The bootstrap set of generation 0 names no address:
-every `JournalConfig` knows its members.
+every `JournalConfig` knows its members. A matchmaker that joins under a new id tells each
+controller that did not ask it for feedback for two controller beats where it is
+(`Feedback::MatchmakerAnnounce`), so the controller asks it from then on, offers it as a spare
+matchmaker and names its address in a handover onto it. A handle, a batcher or a node that asks
+the matchmakers for their feedback learns the set in force and its successor with their
+addresses, so a task that knows only lost matchmakers finds the live ones.
 The controller keeps no durable state for it: a controller that restarts learns the new node from
 its next announcement, or from the configurations in the feedback of the nodes.
 

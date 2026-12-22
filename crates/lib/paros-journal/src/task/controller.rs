@@ -388,6 +388,12 @@ impl<'a, N: Network> Controller<'a, N> {
                 self.addresses.admit(node, at);
             }
             Packet::Feedback {
+                feedback: Feedback::MatchmakerAnnounce { matchmaker, at },
+                ..
+            } => {
+                self.addresses.admit_matchmaker(matchmaker, at);
+            }
+            Packet::Feedback {
                 feedback: Feedback::Lost(node),
                 ..
             } if self.addresses.knows(node) => {
@@ -396,7 +402,14 @@ impl<'a, N: Network> Controller<'a, N> {
             Packet::Feedback {
                 feedback: Feedback::Matchmaker(feedback),
                 ..
-            } if self.config.matchmakers.contains_key(&feedback.id) => {
+            } if self.addresses.matchmaker(feedback.id).is_some() => {
+                // The set and its successor name where their members are:
+                // a matchmaker that joined under a new id is in no
+                // `JournalConfig` (#1869 (pool refills)).
+                self.addresses.learn_matchmakers(&feedback.set);
+                if let Some(successor) = &feedback.successor {
+                    self.addresses.learn_matchmakers(successor);
+                }
                 // A node that a matchmaker holds retired is no spare: rule 6
                 // finishes its retirement.
                 self.held_retired.extend(feedback.retired.iter().copied());
@@ -423,7 +436,7 @@ impl<'a, N: Network> Controller<'a, N> {
             .addresses
             .nodes()
             .values()
-            .chain(self.config.matchmakers.values());
+            .chain(self.addresses.matchmakers().values());
         for address in tasks {
             let _ = self.network.send(address, ask.clone()).await;
         }
@@ -446,21 +459,23 @@ impl<'a, N: Network> Controller<'a, N> {
 
     /// What the controller offers: the spare nodes of [`Self::spare_nodes`]
     /// whose last feedback said that their store is whole, the other spares
-    /// as spares that wait (departure M12), and every matchmaker of the journal, the spare matchmakers
-    /// ([`JournalConfig::spare_matchmakers`]) first. The rules take the
+    /// as spares that wait (departure M12), and every matchmaker that the
+    /// controller knows, those outside the first set first: the spare
+    /// matchmakers of its `JournalConfig` and each one that announced itself
+    /// or that a set named since (#1869 (pool refills)). The rules take the
     /// first one outside the set in force that answers (item M2 of
     /// `paros_controller::rules`). A matchmaker that left an earlier set, or
     /// that a stuck store left inactive, is a spare as a fresh one is: a
     /// handover gives it the state of the set that it joins, whole.
     fn spares(&self) -> Spares {
-        let spare_matchmakers = self.config.spare_matchmakers();
-        let others = self
-            .config
-            .matchmakers
+        // The matchmakers outside the first set first: those of the
+        // `JournalConfig` and those that joined later under a new id.
+        let (others, spare_matchmakers): (Vec<MatchmakerId>, Vec<MatchmakerId>) = self
+            .addresses
+            .matchmakers()
             .keys()
-            .copied()
-            .filter(|id| !spare_matchmakers.contains(id));
-        let matchmakers = spare_matchmakers.iter().copied().chain(others).collect();
+            .partition(|id| self.config.matchmaker_members.contains(id));
+        let matchmakers = spare_matchmakers.into_iter().chain(others).collect();
         let (nodes, waiting) = self
             .spare_nodes()
             .into_iter()
@@ -1129,6 +1144,48 @@ mod tests {
         // A node that reports as a node again is no longer lost.
         take(&mut controller, node_packet(feedback(&config, 4)));
         assert_eq!(controller.spare_nodes(), [NodeId(4), NodeId(5)]);
+    }
+
+    /// A matchmaker that joined the journal under a new id announces
+    /// itself: the controller asks it for feedback from then on, offers it
+    /// as a spare matchmaker, and a handover onto it names its address
+    /// (#1869 (pool refills)).
+    #[test]
+    fn a_matchmaker_that_announces_itself_is_asked_and_offered() {
+        let config = journal();
+        let mut controller = controller(&config);
+        let joined = Address::from("mm-9");
+        let announce = |at: &Address| Packet::Feedback {
+            ask: 0,
+            feedback: Feedback::MatchmakerAnnounce {
+                matchmaker: MatchmakerId(9),
+                at: at.clone(),
+            },
+        };
+        assert!(!controller.spares().matchmakers.contains(&MatchmakerId(9)));
+        take(&mut controller, announce(&joined));
+        assert_eq!(
+            controller.addresses.matchmaker(MatchmakerId(9)),
+            Some(&joined)
+        );
+        // A matchmaker that announces again keeps its address.
+        take(&mut controller, announce(&Address::from("elsewhere")));
+        assert_eq!(
+            controller.addresses.matchmaker(MatchmakerId(9)),
+            Some(&joined)
+        );
+        assert!(controller.spares().matchmakers.contains(&MatchmakerId(9)));
+        done(controller.beat(&Counter::default()));
+        let asked = controller
+            .network
+            .0
+            .borrow()
+            .iter()
+            .any(|(to, packet)| *to == joined && matches!(packet, Packet::AskFeedback { .. }));
+        assert!(
+            asked,
+            "the controller asks the matchmaker that announced itself"
+        );
     }
 
     /// A node that joined the journal after the `JournalConfig` of the
