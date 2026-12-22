@@ -73,11 +73,22 @@ is_observation() {
 
 status=0
 
-# Leaves out the line of the crate of the fault marks for a crate that may
-# mark fault points (`FAULT_MARKS` of scripts/layers.sh).
+# Succeeds when the crate of the fault marks may be below a crate: the crate
+# may mark fault points (`FAULT_MARKS` of scripts/layers.sh), or it does not
+# depend on the marks itself and only stands on a crate that does.
+marks_below() {
+  may_mark "$1" && return 0
+  local direct
+  # A `cargo tree` that fails lets nothing through.
+  direct="$(cargo tree -q -e normal,dev --depth 1 --prefix none -f '{p}' -p "$1" --all-features)" ||
+    return 1
+  ! grep -q "^$MARKS_CRATE " <<<"$direct"
+}
+
+# Leaves out the line of the crate of the fault marks where it may be.
 without_marks() {
   local crate="$1"
-  if may_mark "$crate"; then
+  if marks_below "$crate"; then
     grep -v "^$MARKS_CRATE " || true
   else
     cat
@@ -106,7 +117,7 @@ check_observation_only() {
   while IFS= read -r line; do
     [ -z "$line" ] && continue
     name="${line%% *}"
-    if [ "$name" = "$MARKS_CRATE" ] && may_mark "$crate"; then
+    if [ "$name" = "$MARKS_CRATE" ] && marks_below "$crate"; then
       continue
     fi
     if ! is_observation "$name"; then

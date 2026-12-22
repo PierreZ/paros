@@ -113,10 +113,14 @@ while IFS= read -r crate; do
     [ "$higher" = paros ] && continue
     [ "$(layer_of "$higher")" -gt "$own" ] || continue
     ident="${higher//-/_}"
+    # `parosd` is also the name of the product, so prose may say it. An item of
+    # a crate with a one-word name needs a path or a `use`.
+    pattern="$ident"
+    [ "$ident" = "$higher" ] && pattern="$ident::.*|(use|extern crate) $ident"
     while IFS= read -r hit; do
       echo "check-layers: $hit: $crate (layer $own) names $ident (layer $(layer_of "$higher"))" >&2
       status=1
-    done < <(grep -rnwE --include='*.rs' "$ident" "$src" | cut -d: -f1,2 || true)
+    done < <(grep -rnwE --include='*.rs' "$pattern" "$src" | cut -d: -f1,2 || true)
   done < <(table_crates)
 done < <(crates_in_layers 0 6)
 
