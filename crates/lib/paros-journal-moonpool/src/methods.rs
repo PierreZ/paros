@@ -4,7 +4,8 @@
 //! The packets of [`paros_journal::wire`] are fifteen methods: a message
 //! between nodes, the three requests to a matchmaker (match, clean up,
 //! reconfigure), the read of a handle, one for the calls of an operator
-//! that changes the members (read the members, reconfigure, retire), the
+//! or a controller (read the members, reconfigure, retire, hand over the
+//! matchmakers, step down, publish a matchmaker set), the
 //! two kinds of answers (of a matchmaker, of a node to a handle), the two
 //! packets between a task and a journal controller (the question and the
 //! feedback), and the five packets of the request path (a request to a
@@ -57,7 +58,9 @@ pub enum Kind {
     MatchmakerAnswer,
     /// The answer of a node to a handle.
     CallAnswer,
-    /// A call of an operator: read the members, reconfigure, retire.
+    /// A call of an operator or a controller: read the members,
+    /// reconfigure, retire, hand over the matchmakers, step down, publish a
+    /// matchmaker set.
     Operate,
     /// A journal controller asks a task for its feedback.
     AskFeedback,

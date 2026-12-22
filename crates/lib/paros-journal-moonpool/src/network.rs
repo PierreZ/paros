@@ -10,8 +10,15 @@
 //! [`RpcNetwork`] of one of them.
 //!
 //! The endpoints are well-known, so a sender reaches a task again after the
-//! task restarts at the same address. The endpoints are public: stage 1 has
-//! one journal, no tenant and no token.
+//! task restarts at the same address. The endpoints are public: there is no
+//! tenant and no token.
+//!
+//! **Many journals on one runtime.** The journal id of a packet and the name
+//! of its task pick the mailbox together, so two journals may use the same
+//! task names on the same socket. The frame of the runtime is fixed when the
+//! runtime starts, and [`JournalRpc::network`] refuses a journal whose
+//! packets can be larger. So a cell fixes the write limits once, for all its
+//! journals ([`crate::frame`]).
 //!
 //! Each packet leaves as a one-way moonpool-rpc request, which keeps the
 //! contract of the `RequestStream::send` of `FoundationDB`: delivered zero or one
