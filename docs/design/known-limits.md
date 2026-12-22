@@ -183,7 +183,10 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23 and L28 ar
     wipe erased counts as no copy, also when a later call names it, and a damage of the store's
     bytes that hold no record costs each copy, since the store then refuses its whole disk
     (#1839 (damage in a node store does not cost its registration shards)). A host counts once
-    any node store of the journal on it holds the claim, also a store of another node. A host
+    any node store of the journal on it holds the claim, also a store of another node. So a
+    registration does not name a member whose store is lost (`paros_journal::shard::lose_node`):
+    its machine can run a new node by then, whose store is no copy of the lost one (#1917 (old
+    configuration registered again)). A booking names no lost node. A host
     whose wipe is decided but not landed at the call counts as lost, and stays lost.
   - A caller books only a call fenced by the latest configuration that it read in force, and
     sends no call fenced below it: every leader that knows a later fence refuses such a call.
