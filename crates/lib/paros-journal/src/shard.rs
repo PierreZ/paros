@@ -259,7 +259,7 @@ struct Pool {
     asked: BTreeSet<String>,
     /// The hosts that every journal controller offered at one time, or
     /// that left the configuration of the highest leader, and that are no
-    /// member and not gone since. A spare that counted keeps
+    /// member and not gone or asked to retire since. A spare that counted keeps
     /// counting when one controller stops offering it for a time (its
     /// feedback is late, or the controller restarted): the engine may
     /// have struck a member on its account, so it must stay a copy of the
@@ -276,7 +276,7 @@ type PoolShard = (Vec<String>, Option<Vec<String>>, usize);
 
 impl Pool {
     /// Adds to the counted spares each host that every controller offers
-    /// now, and drops each counted host that is gone or a member of the
+    /// now, and drops each counted host that is gone, asked to retire, or a member of the
     /// configuration that the highest leader declared. A
     /// controller with an older view may offer a spare that the one that
     /// acts no longer takes, so a spare starts to count only when all
@@ -360,8 +360,11 @@ impl Pool {
         let need = targets
             .iter()
             .map(|target| target.len())
-            .fold(members.len(), usize::max);
-        let need = need.max((need + held.len()).min(before.len()).min(after.len()));
+            .fold(members.len(), usize::max)
+            // Each held node is in both lists. The engine caps the need at
+            // the length of each list, so a cap here would give the slack of
+            // the longer list to a member that leaves.
+            + held.len();
         let next = (after != before).then(|| after.into_iter().cloned().collect());
         (before.into_iter().cloned().collect(), next, need)
     }
@@ -1937,8 +1940,8 @@ mod tests {
         ledger.lead(&[names(&["a", "b", "c"]), names(&["a", "b", "c", "d"])]);
         assert_eq!(
             ledger.pool_change(),
-            Some((names(&["a", "b", "c", "d"]), None, 4)),
-            "a growing move needs it"
+            Some((names(&["a", "b", "c", "d"]), None, 5)),
+            "a growing move needs every node"
         );
         ledger.lead(&[names(&["a", "b", "c"]), names(&["a", "b", "d"])]);
         assert_eq!(
@@ -1946,9 +1949,10 @@ mod tests {
             Some((
                 names(&["a", "b", "c", "d"]),
                 Some(names(&["a", "b", "d"])),
-                3
+                4
             )),
-            "every node of the target of a swap is needed"
+            "a swap keeps the node that leaves too: the asked node can still \
+             retire and refuse the move"
         );
         ledger.offer(&Address::from("controller 1"), &names(&["e"]), &[]);
         assert_eq!(
