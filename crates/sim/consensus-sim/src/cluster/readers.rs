@@ -14,7 +14,7 @@
 
 use moonpool_walk::{Cx, sometimes};
 use paros_consensus::contract::limits::READ_TTL_TICKS;
-use paros_consensus::membership::ReaderId;
+use paros_consensus::membership::{QuorumSystem, ReaderId};
 use paros_consensus::quorum_read::{ReadBasis, ReadOpen, ReadState};
 use paros_consensus::reader::Reader;
 use paros_consensus::{Ballot, Message, NodeId, Slot};
@@ -143,13 +143,57 @@ impl Cluster {
     /// A linearizable read with the fresh token `ctx` at the reader of the
     /// live host `host`, served by `target`.
     fn linearizable_read(&mut self, host: NodeId, target: NodeId, ctx: u64, cx: &mut Cx<'_, Self>) {
+        // The reader keeps its own basis when it is newer than the host's:
+        // judge the row on the basis the read opens on.
+        let opens_on = self.reader(host).basis().cloned();
+        let row = self.unwarned_row(opens_on.as_ref());
+        let later = self
+            .pool
+            .iter()
+            .filter_map(|id| self.node(*id).live.as_ref())
+            .map(|n| n.acceptor().promised())
+            .max();
+        sometimes!(
+            row.is_some() && later > opens_on.as_ref().map(|b| b.since),
+            reach::UNWARNED_ROW
+        );
         assert_ne!(
-            self.reader(host).read(ctx, target, None),
+            self.reader(host).read(ctx, target, row),
             ReadOpen::TokenInUse,
             "the walk draws a fresh token for each read"
         );
         self.reads.started(ctx);
         self.pump_reader(host, cx);
+    }
+
+    /// [`Steer::LaggingReader`] on a grid: a row of the basis's
+    /// configuration of which every member is live and promised no ballot
+    /// above the basis, the first such row (a member that is down may hold
+    /// a later promise on its disk). A read on that row learns of no later
+    /// leadership from its answers: only the seal of every row of a prior
+    /// configuration (`AcceptorConfig::has_phase1_seal`) keeps it from
+    /// missing what that leadership chose. `None` on another walk, or when
+    /// every row holds such a member.
+    fn unwarned_row(&self, basis: Option<&ReadBasis<NodeId>>) -> Option<usize> {
+        let basis = basis?;
+        let QuorumSystem::Grid { rows, .. } = basis.config().quorum_system() else {
+            return None;
+        };
+        if self.flavor.steer != Steer::LaggingReader {
+            return None;
+        }
+        (0..rows).find(|row| {
+            basis
+                .config()
+                .phase1_addressees(Some(*row))
+                .iter()
+                .all(|member| {
+                    self.node(*member)
+                        .live
+                        .as_ref()
+                        .is_some_and(|n| n.acceptor().promised() <= basis.since)
+                })
+        })
     }
 
     /// The read basis of the live host `host`, a node or a replica.
