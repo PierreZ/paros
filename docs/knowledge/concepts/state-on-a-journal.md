@@ -81,6 +81,8 @@ appends and then plays the log until that entry and returns the result" ([LSP §
 - Runs for different positions do not touch each other. Whether a run is whole depends only on its
   own records, and all of them land at `c` or later, so every member decides the same. The
   checkpoint of a member only rises, and a member that holds a state keeps it.
+- At most four runs are open at once. One more drops the run for the lowest position, for every
+  member that can take that run, because each other `Begin` lands above that position.
 - A truncate goes only to the position of a run that the fold took, so that run is above the floor,
   and a new member gets the whole state.
 - A deposed writer changes nothing: the journal refuses its writes and truncates
