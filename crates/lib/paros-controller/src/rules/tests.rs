@@ -2322,3 +2322,31 @@ fn rule_2_orders_the_leader_down_when_a_member_is_stranded_above_it() {
         })
     );
 }
+
+/// Rule 12 builds `C'` with the `f` of `C`.
+///
+/// The promise: rule 12 of `rules.rs` ("`C'` is `C` with the spare in place
+/// of the silent member"), and departure D8 of
+/// `docs/design/paper-departures.md` ("A configuration names its f ... the
+/// floor point (D7) and the tier sizes read it"; `AcceptorConfig::with_failures`:
+/// "Two configurations that differ only in `f` are two configurations").
+#[test]
+fn rule_12_keeps_the_failures_of_the_configuration() {
+    // Five acceptors on a majority, built to survive two failures.
+    let config = majority(&[1, 2, 3, 4, 5]).with_failures(2);
+    assert_eq!(config.failures(), 2);
+    // Node 5 is silent; node 6 is a fresh spare.
+    let mut view = view_of(&config, &[(5, 2)], &[1, 2, 3, 4]);
+    view.observe_node(follower(6, &config));
+    let Decision::Order(Order::Configure { config: next, .. }) =
+        evaluate(&view, &nodes(&[NodeId(6)]), &POLICY)
+    else {
+        panic!("rule 14 replaces the silent member");
+    };
+    assert_eq!(next.members(), ids(&[1, 2, 3, 4, 6]));
+    assert_eq!(
+        next.failures(),
+        config.failures(),
+        "the replacement keeps the f that the configuration was built for"
+    );
+}
