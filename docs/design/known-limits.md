@@ -119,11 +119,15 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23, L24 and L
   by Pierre on 2026-12-12). These limits are choices, not faults. Each one is lifted only for a
   user that needs it: parosd is their user. (Many writers, the first one, was lifted by #1837
   (many writers in paros-journal and journal-sim).)
-  - **A majority only.** Each configuration of nodes and each matchmaker set uses majority
-    quorums (`QuorumSystem::Majority`). The core builds grids, but the journal and its
-    controller do not use them. So the holds of rules 11 and 13 of `paros-controller` (a
-    spare outside a pool, and a new configuration that loses a column) never fire in this
-    journal: it has one pool for every node, and only majorities.
+  - **Grids: one silent member at a time, no 3 by 3.** A journal may choose an acceptor grid
+    for its configurations (`JournalConfig::quorum`), and every configuration is built with
+    it (`JournalConfig::configuration`, checked by `scripts/check-journal-quorum.sh`).
+    journal-sim runs 2 by 2, 2 by 3 and 3 by 2 grids, which tolerate one failure; no seed has
+    the processes of a 3 by 3 grid. The controller replaces one silent member at a time, so
+    with two silent members of a grid it holds (rule 13) until one answers again; the rule
+    12 that replaces several is #1868 (roles in the journal), step 2. The hold of rule 11 (a
+    spare outside a pool) never fires: every node has the one pool of the journal. Each
+    matchmaker set uses majority quorums.
   - **A lost matchmaker store is not healed under its id.** A wiped node never runs again
     under its id, and the controller moves the journal onto a spare. A matchmaker store with
     no identity mark refuses every bootstrap, so it never serves again under its id, and item

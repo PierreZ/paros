@@ -156,7 +156,7 @@ use moonpool_buggify::shard::Keep;
 
 use paros_consensus::journal::JournalId;
 use paros_consensus::membership::{
-    AcceptorConfig, MatchmakerGeneration, MatchmakerId, MatchmakerSet, QuorumSystem,
+    MatchmakerGeneration, MatchmakerId, MatchmakerSet, QuorumSystem,
 };
 use paros_consensus::{Ballot, NodeId};
 
@@ -902,7 +902,7 @@ impl Bookings {
         }
         shard!(
             booking(config.journal, by, since, members),
-            keep = Keep::Majority,
+            keep = keep_of(config),
             members = hosts
         );
         declare_node_pool(config);
@@ -982,6 +982,29 @@ pub(crate) fn settles_booking(answer: &ClientAnswer) -> bool {
     )
 }
 
+/// What the faults must leave of each configuration of the journal of
+/// `config`, the rule of every shard whose members are the nodes of one
+/// configuration (the nodes, a registration, a booking): a majority on a
+/// majority journal, and all but the failures that the grid tolerates on a
+/// grid journal (`QuorumSystem::tolerated_failures`, `min(rows, cols) - 1`).
+/// With fewer losses than rows, each column keeps a copy of a chosen value
+/// and one row stays whole for Phase 1; with fewer than columns, one column
+/// stays whole for Phase 2.
+#[must_use]
+pub fn keep_of(config: &JournalConfig) -> Keep {
+    keep_for(config.quorum, config.members.len())
+}
+
+/// What the faults must leave of a configuration of `members` nodes under
+/// `quorum` ([`keep_of`]).
+#[must_use]
+pub fn keep_for(quorum: QuorumSystem, members: usize) -> Keep {
+    match quorum {
+        QuorumSystem::Majority => Keep::Majority,
+        grid @ QuorumSystem::Grid { .. } => Keep::AllBut(grid.tolerated_failures(members)),
+    }
+}
+
 /// Whether a call of the journal of `config` onto `members` can start a
 /// move at some node: the target has the shape of a configuration (a
 /// member at least), and the journal is replicated and the target names
@@ -989,7 +1012,7 @@ pub(crate) fn settles_booking(answer: &ClientAnswer) -> bool {
 /// target from the target alone (`UnknownMember`, `Replication`), or finds
 /// it unchanged, so a call onto it needs no booking.
 pub(crate) fn may_start(config: &JournalConfig, members: &[NodeId]) -> bool {
-    AcceptorConfig::try_new(members.to_vec(), QuorumSystem::Majority).is_ok_and(|target| {
+    config.configuration(members.to_vec()).is_ok_and(|target| {
         config.replication() == Replication::Replicated
             && target.members().len() >= Replication::LEAST
     })
@@ -1020,7 +1043,7 @@ pub fn lose_node(config: &JournalConfig, id: NodeId) {
 }
 
 /// Declares the shard of the registration of `members` by `node`: it must
-/// keep as many copies as a majority of `members`, among the members whose
+/// keep as many copies as [`keep_of`] the journal asks of `members`, among the members whose
 /// store is not lost ([`lose_node`]), or every one of those when fewer are
 /// left. `host` names the process of an address.
 fn shard_registration(
@@ -1037,7 +1060,7 @@ fn shard_registration(
     .unwrap_or_default();
     shard!(
         registration(config.journal, node, members),
-        keep = Keep::AtLeast(Keep::Majority.needs(members.len())),
+        keep = Keep::AtLeast(keep_of(config).needs(members.len())),
         members = hosts(book, &held, host)
     );
 }
@@ -1107,8 +1130,8 @@ pub(crate) fn report_matchmaker(
 
 /// Declares the nodes of the journal of `config`: `sets`, the hosts of each
 /// configuration in force, oldest first, and last the one the leader leads
-/// with or the target of its move. Each set keeps a majority: Phase 1 needs
-/// a quorum of every configuration in force.
+/// with or the target of its move. Each set keeps what [`keep_of`] asks:
+/// Phase 1 needs a quorum of every configuration in force.
 ///
 /// `ballot` is the ballot of the leader, which must have won its Phase 1,
 /// or `None` for the first declaration of a run ([`declare_first`]). The
@@ -1124,10 +1147,10 @@ pub(crate) fn declare_nodes(
 ) -> bool {
     let name = nodes(config.journal);
     match ballot {
-        None => shard!(name, keep = Keep::Majority, sets = sets),
+        None => shard!(name, keep = keep_of(config), sets = sets),
         Some(ballot) => shard!(
             name,
-            keep = Keep::Majority,
+            keep = keep_of(config),
             sets = sets,
             epoch = leader_epoch(ballot)
         ),
@@ -1664,6 +1687,30 @@ mod tests {
         // A chosen set met with no set before keeps every member.
         assert!(booking.add(&ids(&[1, 2, 3]), 0, 2, &[]));
         assert_eq!(booking.target_slack(), 0);
+    }
+
+    #[test]
+    fn a_configuration_keeps_what_its_quorum_system_tolerates() {
+        let nodes = (1..=9).map(|n| (NodeId(n), Address(format!("node-{n}"))));
+        let journal = JournalConfig::new(
+            JournalId(1),
+            nodes,
+            [(MatchmakerId(0), Address::from("mm-0"))],
+        );
+        assert_eq!(keep_of(&journal), Keep::Majority);
+        let grid = |rows, cols| {
+            journal
+                .clone()
+                .with_members((1..=rows * cols).map(|n| NodeId(n as u64)))
+                .with_quorum(QuorumSystem::Grid { rows, cols })
+        };
+        assert_eq!(keep_of(&grid(2, 2)), Keep::AllBut(1));
+        assert_eq!(keep_of(&grid(2, 3)), Keep::AllBut(1));
+        // A majority of nine would let four go, past what a 3 by 3 grid
+        // tolerates: every row would lose a member and Phase 1 would die.
+        assert_eq!(keep_of(&grid(3, 3)), Keep::AllBut(2));
+        assert!(!may_start(&grid(2, 2), &[NodeId(1), NodeId(2), NodeId(3)]));
+        assert!(may_start(&grid(2, 2), &[1, 2, 3, 5].map(NodeId)));
     }
 
     #[test]
