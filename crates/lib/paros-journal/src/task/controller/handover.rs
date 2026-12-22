@@ -295,6 +295,7 @@ impl<N: Network> Controller<'_, N> {
         }
         mark_step(&step);
         self.answer_handover(&step).await;
+        self.tell_served_set().await;
         if let ReconfigurerStep::Done { successor } = &step {
             // Every member serves the set now: each one holds a whole copy.
             let _ = self.declare(successor, successor.members(), None);
@@ -320,6 +321,59 @@ impl<N: Network> Controller<'_, N> {
             }
         }
         self.flush_handover().await;
+    }
+
+    /// Tells the chosen set to its members while a stop waits, once a member
+    /// of the stopped set refused the stop because it serves that set.
+    ///
+    /// The owner that chose the set can be gone before its `Chosen` reached
+    /// the other members. When too few frozen members of the stopped set are
+    /// left (one member of three moved on and another is lost for good), the
+    /// stop can never close. While this handover runs, the controller
+    /// publishes nothing else (item M3), so no other step tells those
+    /// members. A member that holds the bootstrap serves the set after the
+    /// `Chosen`. The owner tells each one at most once for each re-send of
+    /// the handover ([`Controller::told`]).
+    ///
+    /// A member of the stopped set that did not freeze yet is not told: it
+    /// may have missed the publication of the stopped set, and a later set
+    /// would end the bootstrap that it needs to serve, and stop, that one
+    /// ([`Self::take_handover_reply`]).
+    async fn tell_served_set(&mut self) {
+        let ReconfigurerPhase::Stopping {
+            old,
+            target,
+            acks,
+            activated,
+            ..
+        } = self.handover.phase()
+        else {
+            return;
+        };
+        if activated.is_empty() {
+            return;
+        }
+        // A member that moved on made the run take the set it serves as its
+        // target (`MatchmakerReconfigurer::on_reply`).
+        let generation = MatchmakerGeneration(old.generation.0 + 1);
+        let chosen = MatchmakerSet::new(generation, target.clone());
+        let missing: Vec<MatchmakerId> = target
+            .iter()
+            .copied()
+            .filter(|member| !old.contains(*member) || acks.contains_key(member))
+            .collect();
+        // The run may have taken a new target: it is booked before a member
+        // learns it from this owner.
+        self.book_target();
+        for member in missing {
+            if self.told.insert(member) {
+                probe!(
+                    reachable,
+                    "paros-journal: handover: a stop tells the set a member serves"
+                );
+                self.publish_to_matchmaker(&chosen, member).await;
+            }
+        }
     }
 
     /// Tells matchmaker `to` that `set` was chosen (item M3 of
@@ -386,6 +440,7 @@ impl<N: Network> Controller<'_, N> {
         self.resend_in = random.between(low, high);
         self.told.clear();
         self.handover.resend();
+        self.tell_served_set().await;
         self.flush_handover().await;
     }
 

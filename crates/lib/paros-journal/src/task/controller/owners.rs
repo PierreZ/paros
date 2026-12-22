@@ -816,6 +816,112 @@ fn an_owner_tells_a_chosen_set_again_when_its_publish_is_lost() {
     world.assert_shards_settled(&chosen);
 }
 
+/// Whether `packet` is a `Chosen` request to a matchmaker other than 1.
+fn chosen_past_1(to: &Address, packet: &Packet) -> bool {
+    to.0 != "mm-1" && is_chosen(packet)
+}
+
+/// Whether `packet` is a `Chosen` request.
+fn is_chosen(packet: &Packet) -> bool {
+    matches!(
+        packet,
+        Packet::ToMatchmaker {
+            request: ToMatchmaker::Reconfigure(ReconfigureRequest {
+                purpose: ReconfigurePurpose::Chosen { .. },
+                ..
+            }),
+            ..
+        }
+    )
+}
+
+/// The matchmakers that a `Chosen` in flight goes to.
+fn told(world: &World<'_>) -> BTreeSet<String> {
+    let queue = world.queue.borrow();
+    let chosen = queue.iter().filter(|(_, packet)| is_chosen(packet));
+    chosen.map(|(to, _)| to.0.clone()).collect()
+}
+
+/// The handover from {0, 1, 2} to {1, 2, 3} chose its set, only matchmaker 1
+/// learned it, the owner stopped, and matchmaker 0 is lost. The next owner
+/// stops {0, 1, 2} again (item M1b), with the same target or another one:
+/// the stop needs 1 and 2, but 1 serves the later set and names no
+/// successor. The owner tells 2 and 3 the set that 1 serves, and tells them
+/// again when its first `Chosen` requests are lost.
+#[test]
+fn an_owner_whose_stop_meets_a_member_that_moved_on_tells_the_later_set() {
+    for target in [[1, 2, 3], [1, 2, 4]] {
+        let config = journal();
+        let mut world = World::recorded(&config);
+        world.lose = chosen_past_1;
+        world.boot(100, 1);
+        world.run(100, &first_set(), [1, 2, 3]);
+        while world.deliver(false) {}
+        world.stop(100);
+        let serves = |world: &World<'_>, member| {
+            let feedback = world.matchmakers[&MatchmakerId(member)].feedback();
+            feedback.active && feedback.set.generation == MatchmakerGeneration(1)
+        };
+        assert!(serves(&world, 1), "1 learned the set");
+        assert!(!serves(&world, 2) && !serves(&world, 3), "2 and 3 missed");
+        world.down.push(MatchmakerId(0));
+        world.boot(101, 1_000);
+        world.run(101, &first_set(), target);
+        let mut first = BTreeSet::new();
+        while world.deliver(false) {
+            first.append(&mut told(&world));
+        }
+        assert_eq!(
+            first,
+            ["mm-2", "mm-3"].map(String::from).into(),
+            "the refusal of 1 makes the owner tell 2 and 3"
+        );
+        assert!(!serves(&world, 2), "the first `Chosen` is lost");
+        world.lose = |_, _| false;
+        world.settle(0);
+        let chosen = world.chosen();
+        assert_eq!(chosen.members(), [1, 2, 3].map(MatchmakerId));
+        world.assert_shards_settled(&chosen);
+    }
+}
+
+/// Matchmaker 2 missed the `Chosen` of {1, 2, 3}, and holds only the
+/// bootstrap of that set. The next handover chose {1, 2, 4}, only 1 serves
+/// it, and 4 is lost. The stop of {1, 2, 3} needs 2 and 3, so the owner
+/// tells 2 the set {1, 2, 3} and never {1, 2, 4}, which would end the
+/// bootstrap of 2. The stop closes, and 2 takes a new bootstrap.
+#[test]
+fn an_owner_tells_a_member_that_did_not_freeze_the_stopped_set_first() {
+    let config = journal();
+    let mut world = World::recorded(&config);
+    world.lose = |to, packet| to.0 == "mm-2" && is_chosen(packet);
+    world.boot(100, 1);
+    world.run(100, &first_set(), [1, 2, 3]);
+    while world.deliver(false) {}
+    let second = MatchmakerSet::new(
+        MatchmakerGeneration(1),
+        [1, 2, 3].map(MatchmakerId).to_vec(),
+    );
+    world.stop(100);
+    world.lose = |to, packet| to.0 == "mm-2" || chosen_past_1(to, packet);
+    world.boot(100, 500);
+    world.run(100, &second, [1, 2, 4]);
+    while world.deliver(false) {}
+    world.stop(100);
+    let generation = |world: &World<'_>, member| {
+        let feedback = world.matchmakers[&MatchmakerId(member)].feedback();
+        (feedback.active, feedback.set.generation.0)
+    };
+    assert_eq!(generation(&world, 1), (true, 2), "1 serves the last set");
+    assert!(!generation(&world, 2).0, "2 serves no set");
+    world.down.push(MatchmakerId(4));
+    world.lose = |_, _| false;
+    world.boot(101, 1_000);
+    world.run(101, &second, [1, 2, 4]);
+    world.settle(0);
+    assert_eq!(world.chosen_at(2).members(), [1, 2, 4].map(MatchmakerId));
+}
+
 /// An operator that read the set of generation 1 asks a controller whose
 /// view still shows generation 0 to hand generation 0 over. The handover
 /// starts, meets the chosen successor, and the call is answered `Stale`,
