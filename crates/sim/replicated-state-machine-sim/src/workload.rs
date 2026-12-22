@@ -248,8 +248,16 @@ impl Workload for MembersWorkload {
             .iter()
             .filter(|event| matches!(event, Event::Boot(_)))
             .count();
-        self.tally
-            .count("member restarted", boots.saturating_sub(count) as u64);
+        let ends = events
+            .iter()
+            .filter(|event| matches!(event, Event::Ends(_)))
+            .count();
+        // The boots left over are those after a fault of the process.
+        self.tally.count("member stopped by itself", ends as u64);
+        self.tally.count(
+            "member restarted",
+            boots.saturating_sub(count + ends) as u64,
+        );
         // The promises, the votes and the client table of the journal
         // below: a break there explains a red judge above it.
         let journal: Vec<Box<dyn judge::Judge>> = vec![

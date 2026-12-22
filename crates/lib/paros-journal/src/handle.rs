@@ -170,8 +170,10 @@ struct Inner<N, C> {
     requests: Mutex<BTreeMap<(ClientId, RequestId), Mailbox<Heard>>>,
     /// The pseudonyms that no request uses now.
     idle: Mutex<Vec<Pseudonym>>,
-    /// The last request of the handle that ended, ended with no reply: the
-    /// node that the handle or its batchers believe leads may be gone.
+    /// A wait of a request ended with no reply, and since then no request
+    /// started and none got a reply: the node that the handle or its
+    /// batchers believe leads may be gone. The next request that starts
+    /// takes it.
     silent: AtomicBool,
     /// The state of the generator that draws a batcher for each copy of a
     /// request and the client id of each new pseudonym (splitmix64, seeded
@@ -832,7 +834,7 @@ impl<N: Network, C: Clock> Handle<N, C> {
         // a re-send still finds a new leader, and the other requests of
         // the handle still share batches.
         let after_silence = inner.silent.swap(false, Ordering::Relaxed);
-        let mut asking = Asking::new(inner);
+        let mut asking = Asking::new(inner, &speaking.answered);
         let copies = &speaking.copies;
         if after_silence {
             copies.fetch_max(1, Ordering::Relaxed);
@@ -1064,15 +1066,17 @@ struct Asking<'a, N, C> {
     inner: &'a Inner<N, C>,
     /// The node that got the last copy, when it went to one node only.
     alone: Option<NodeId>,
-    answered: bool,
+    /// The request got its reply, in this wait or in another one on the
+    /// same ticket ([`Speaking::answered`]).
+    answered: &'a AtomicBool,
 }
 
 impl<'a, N, C> Asking<'a, N, C> {
-    fn new(inner: &'a Inner<N, C>) -> Self {
+    fn new(inner: &'a Inner<N, C>, answered: &'a AtomicBool) -> Self {
         Self {
             inner,
             alone: None,
-            answered: false,
+            answered,
         }
     }
 
@@ -1090,17 +1094,18 @@ impl<'a, N, C> Asking<'a, N, C> {
         }
     }
 
-    fn answered(&mut self) {
-        self.answered = true;
+    fn answered(&self) {
+        self.answered.store(true, Ordering::Relaxed);
     }
 }
 
 impl<N, C> Drop for Asking<'_, N, C> {
     fn drop(&mut self) {
-        if !self.answered {
+        let answered = self.answered.load(Ordering::Relaxed);
+        if !answered {
             self.leave_silent_node();
         }
-        self.inner.silent.store(!self.answered, Ordering::Relaxed);
+        self.inner.silent.store(!answered, Ordering::Relaxed);
     }
 }
 
@@ -1220,6 +1225,9 @@ struct Speaking<N, C> {
     /// wait of its ticket. A request after silence counts from 1: its first
     /// copy is copy 2.
     copies: AtomicU32,
+    /// A wait of the ticket got the reply: another wait on it that ends
+    /// with none is no silence.
+    answered: AtomicBool,
 }
 
 impl<N, C> Speaking<N, C> {
@@ -1239,6 +1247,7 @@ impl<N, C> Speaking<N, C> {
             id: pseudonym.next,
             mailbox,
             copies: AtomicU32::new(0),
+            answered: AtomicBool::new(false),
         }
     }
 
@@ -2328,6 +2337,21 @@ mod tests {
             .collect();
         assert_eq!(copies, [1, 2, 1, 1]);
         drop(calls);
+        close(&handle);
+    }
+
+    #[test]
+    fn a_dropped_wait_on_an_answered_ticket_is_no_silence() {
+        let handle = path(1, Box::new(|_, _| None));
+        handle.inner.clock.frozen.store(true, Ordering::Relaxed);
+        let speaking = Speaking::new(&handle.inner);
+        let one = Asking::new(&handle.inner, &speaking.answered);
+        let two = Asking::new(&handle.inner, &speaking.answered);
+        one.answered();
+        drop(one);
+        drop(two);
+        assert!(!handle.inner.silent.load(Ordering::Relaxed));
+        drop(speaking);
         close(&handle);
     }
 

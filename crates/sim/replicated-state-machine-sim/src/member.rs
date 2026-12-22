@@ -128,7 +128,7 @@ pub fn call_timeout(ctx: &SimContext) -> Option<Duration> {
 }
 
 /// The odds that a member stops by itself some time after its start and
-/// loses everything, at the levels that take processes down.
+/// loses everything, at the levels whose faults restart few processes.
 const STOPS: f64 = 0.4;
 
 /// The longest life of such a member, in milliseconds.
@@ -172,7 +172,7 @@ impl Process for MemberProcess {
             moonpool_sim::select! {
                 () = ctx.shutdown().cancelled() => return Ok(()),
                 () = run(ctx, opened, self.planted, me) => {},
-                () = life(ctx, self.level) => {},
+                () = life(ctx, self.level, me) => {},
             }
         }
     }
@@ -182,12 +182,14 @@ impl Process for MemberProcess {
 /// starts again with an empty memory and a new handle, as after a crash of
 /// its process. The faults of the low levels crash few processes, so this
 /// makes a restart frequent there.
-async fn life(ctx: &SimContext, level: Level) {
+async fn life(ctx: &SimContext, level: Level, me: MemberId) {
     let random = ctx.random();
-    if level >= Level::Reboot && random.random_bool(STOPS) {
+    if (Level::Reboot..Level::LongDown).contains(&level) && random.random_bool(STOPS) {
         let life = Duration::from_millis(random.random_range(1_000..LIFE_MS));
         let _ = ctx.time().sleep(life).await;
-        if !Registry::of(ctx.state()).phase().quiet {
+        let registry = Registry::of(ctx.state());
+        if !registry.phase().quiet {
+            registry.record(Event::Ends(me));
             return;
         }
     }

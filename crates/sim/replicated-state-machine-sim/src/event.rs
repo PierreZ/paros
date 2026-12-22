@@ -64,6 +64,9 @@ pub enum Event {
     Members(usize),
     /// A process started a member, with an empty memory.
     Boot(MemberId),
+    /// The member stops by itself and loses everything. Its next event is a
+    /// boot.
+    Ends(MemberId),
     /// A member is about to propose a transfer.
     Proposed(MemberId, Transfer),
     /// The member learned that its transfer applied at `seq`.

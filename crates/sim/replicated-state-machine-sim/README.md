@@ -18,7 +18,10 @@ journal.
    another member, writes a checkpoint, truncates. It also makes calls that
    must be refused, and lets a foreign program write records that the fold
    must void. The line between a member and its handle loses answers, and
-   stops a member after a write so that another one can take over.
+   stops a member after a write so that another one can take over. At the
+   levels reboot to cuts, whose faults restart few processes, a member also
+   stops by itself, with odds 0.4 for each life after 1 to 40 s, and starts
+   again with an empty memory.
 2. **Faults off, moves on** (15 s). The faults of the journal stop. The
    members go on, so every level reaches the moves that need many calls.
 3. **Quiet tail.** The journal settles. Each member in turn takes the writer,

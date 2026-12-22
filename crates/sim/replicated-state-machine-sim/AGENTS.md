@@ -13,7 +13,8 @@ red seed is a finding.
 - `src/judge.rs`: the five judges. A judge is never made less strict to pass
   a level.
 - `src/member.rs`: the program of a member (`Program`): `any_move` until the
-  quiet tail, `turn` in it. Every answer of a call has an arm: one that the
+  quiet tail, `turn` in it. `life` ends a member before the quiet tail, at
+  the levels reboot to cuts. Every answer of a call has an arm: one that the
   contract excludes becomes `Event::Broken`. `Pace` and `call_timeout` are
   drawn once per seed.
 - `src/line.rs`: the faults between a member and its handle: a lost answer,
@@ -26,7 +27,7 @@ red seed is a finding.
 - `src/workload.rs`: the phases. The quiet tail uses `journal_sim::workload::settle`.
 - `src/system.rs`: the journal and the group of the members as one `System`
   of `journal-sim`; `campaign` makes the campaign of a level.
-- `src/lib.rs`: `MOVES` and `FAULTY_MOVES`, the moves that a campaign must
+- `src/lib.rs`: `MOVES`, `FAULTY_MOVES` and `restart`, the moves that a campaign must
   reach. A move that a level does not reach gets a steer, never an exception.
 - `src/bin/campaign.rs`: runs seeds by hand and every night
   (`.github/workflows/journal-sim-nightly.yml`).

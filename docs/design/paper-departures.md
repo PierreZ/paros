@@ -117,7 +117,7 @@ paros for a change of members, a disk fault or a compaction is paper-silent.
   and one copy to every node reaches the leader whatever number of nodes are down. A batch can then
   land twice; the client table runs each request once, and answers a copy of the client's last
   request with the outcome of its first run. A copy to every node goes alone in its batch, so
-  during a change of leader each client resend, and one request after each silent one, costs one
+  during a change of leader each client resend, and the next request after a silence, costs one
   slot and one packet to each node. Check: [`specs/tla/batcher/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/batcher/)
   (`batch` passes; the control `table_none`, with no client table, fails), the judge `once` of
   journal-sim, and its judge `answered`: a write sent while the journal is settled in one

@@ -53,8 +53,7 @@ const MOVES: [&str; 13] = [
 
 /// What the members must do on some seed, at every level that takes
 /// processes down.
-const FAULTY_MOVES: [&str; 7] = [
-    "member restarted",
+const FAULTY_MOVES: [&str; 6] = [
     "write with no answer",
     "settled",
     "settled a checkpoint write",
@@ -63,6 +62,18 @@ const FAULTY_MOVES: [&str; 7] = [
     "checkpoint write with no answer",
 ];
 
+/// How a member restarts on some seed, at every level that takes processes
+/// down. From level longdown on, the power of a whole group goes too, so a
+/// fault of the process restarts a member on most seeds. The faults of the
+/// levels below restart few, so there a member also stops by itself.
+fn restart(level: Level) -> &'static str {
+    if level >= Level::LongDown {
+        "member restarted"
+    } else {
+        "member stopped by itself"
+    }
+}
+
 /// The moves that no seed of the campaign `report` did: a judge that reads
 /// no such move proves nothing about it.
 #[must_use]
@@ -70,9 +81,11 @@ pub fn unreached(report: &Report) -> Vec<&'static str> {
     let faulty = FAULTY_MOVES
         .into_iter()
         .filter(|_| report.level >= Level::Reboot);
+    let restart = (report.level >= Level::Reboot).then(|| restart(report.level));
     MOVES
         .into_iter()
         .chain(faulty)
+        .chain(restart)
         .filter(|kind| report.answered(kind) == 0)
         .collect()
 }
