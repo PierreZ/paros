@@ -619,7 +619,9 @@ const FREED_POLL: Duration = Duration::from_millis(500);
 /// lost nodes, as an operator hands a repaired machine back once the
 /// journal no longer needs it. A booking or a registration that keeps
 /// naming a lost node keeps the machine out until the iteration ends: the
-/// node pool still keeps a spare for each lost member. Returns early when
+/// node pool still keeps a spare for each lost member. A registration that
+/// comes later names no lost node (`paros_journal::shard::lose_node`), so a
+/// machine that joined and restarts does not wait for its own. Returns early when
 /// the iteration ends.
 async fn freed(ctx: &SimContext, lost: &[Task]) {
     let hosts: Vec<String> = lost
@@ -1494,6 +1496,9 @@ impl ParosJournal {
             };
             match ended {
                 Ended::Lost if !self.rebook_wiped => {
+                    // Before the machine can join again: from now on no
+                    // registration counts a copy of this node.
+                    paros_journal::shard::lose_node(&config, node_id(node.id));
                     lost.push(serve_lost(ctx, config, node));
                 }
                 // The planted break formats the blank disk again under the

@@ -339,7 +339,9 @@ where
 /// and no vote, so it takes no part in the journal. Without it the node is
 /// only silent, and a controller cannot tell it from a node that restarts:
 /// it would replace whichever silent member comes first, and a spare that
-/// healed a restart is no longer there for the lost node.
+/// healed a restart is no longer there for the lost node. A program that runs
+/// a new node on the same machine first says that this one is lost
+/// ([`crate::shard::lose_node`]).
 ///
 /// # Errors
 ///
@@ -664,8 +666,8 @@ where
     /// dropped it.
     fn declare_registration(&self, ballot: Ballot, bound: Option<Ballot>, members: &[NodeId]) {
         let host = |address: &Address| self.network.host(address);
-        let hosts = shard::hosts(&self.book, members, &host);
-        if shard::declare_registration(self.config, self.id, ballot, bound, members, &hosts) {
+        let at = (ballot, bound);
+        if shard::declare_registration(self.config, &self.book, self.id, at, members, &host) {
             probe!(
                 reachable,
                 "paros-journal: a node declares the shard of its registration"
@@ -1959,10 +1961,10 @@ mod tests {
     }
 
     /// A matchmaker that refuses a campaign names the newest configuration
-    /// it keeps: a node whose `JournalConfig` names no live node learns the
-    /// members in force there, or nowhere.
+    /// it keeps: a node whose `JournalConfig` names no live node learns its
+    /// members there, or nowhere.
     #[test]
-    fn a_node_learns_the_members_in_force_from_a_refusal() {
+    fn a_node_learns_the_members_that_a_refusal_names() {
         let refused = |refusal| {
             Packet::FromMatchmaker(FromMatchmaker::Match(MatchReply {
                 matchmaker: MatchmakerId(0),
