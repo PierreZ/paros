@@ -317,6 +317,7 @@ fn serve_catchup_sends_nothing_below_the_floor() {
     leader.step(Message::CatchUpRequest {
         from: NodeId(1),
         from_slot: Slot(0),
+        table_from: None,
     });
     let out = drain(leader);
     assert!(
@@ -328,6 +329,7 @@ fn serve_catchup_sends_nothing_below_the_floor() {
     leader.step(Message::CatchUpRequest {
         from: NodeId(1),
         from_slot: Slot(2),
+        table_from: None,
     });
     let out = drain(leader);
     assert!(
@@ -352,6 +354,7 @@ fn below_floor_catchup_request_is_answered_with_the_trim_point() {
     n.step(Message::CatchUpRequest {
         from: NodeId(1),
         from_slot: Slot(0), // below our floor
+        table_from: None,
     });
     let out = drain(n);
     assert!(
@@ -362,6 +365,83 @@ fn below_floor_catchup_request_is_answered_with_the_trim_point() {
     assert!(
         !sends(&out, "CatchUpResponse"),
         "a below-floor request is answered by the trim point, not a replay"
+    );
+}
+
+/// A client table larger than one page crosses in several `TrimmedTo` of
+/// one point: the node asks for each next page from its cursor, and jumps
+/// only with the last one, holding the whole table.
+#[test]
+fn a_trim_point_jump_waits_for_every_page_of_the_client_table() {
+    use crate::journal::state::{Executed, JournalState, Outcome};
+    use crate::journal::{ClientId, RequestId};
+    let row = |c: u64| Executed {
+        id: RequestId(c),
+        outcome: Outcome::Accepted {
+            seq: Seq(c),
+            count: 1,
+        },
+    };
+    let scalars = JournalState {
+        leader: Some(LeaderUuid(7)),
+        term: 1,
+        next_seq: Seq(4),
+        first_seq: Seq(2),
+        clients: std::collections::BTreeMap::default(),
+    };
+    let mut first = scalars.clone();
+    first.clients.insert(ClientId(1), row(1));
+    let mut second = scalars.clone();
+    second.clients.insert(ClientId(2), row(2));
+
+    let mut n = node(1, &[0, 1, 2]);
+    let _ = n.catch_up_request(Slot(0));
+    let _ = drain(&mut n);
+    n.step(Message::TrimmedTo {
+        from: NodeId(0),
+        point: Slot(6),
+        state: first,
+        start: None,
+        next: Some(ClientId(2)),
+    });
+    assert_eq!(
+        n.hard_state().chosen_index,
+        None,
+        "no jump on the first page"
+    );
+    let out = drain(&mut n);
+    assert!(
+        out.iter().any(|(to, m)| *to == NodeId(0)
+            && matches!(
+                m,
+                Message::CatchUpRequest {
+                    table_from: Some(ClientId(2)),
+                    ..
+                }
+            )),
+        "the node asks the same peer for the next page"
+    );
+    n.step(Message::TrimmedTo {
+        from: NodeId(0),
+        point: Slot(6),
+        state: second,
+        start: Some(ClientId(2)),
+        next: None,
+    });
+    assert_eq!(
+        n.hard_state().chosen_index,
+        Some(Slot(5)),
+        "the last page jumps"
+    );
+    assert_eq!(
+        n.replica()
+            .journal()
+            .clients
+            .keys()
+            .copied()
+            .collect::<Vec<_>>(),
+        [ClientId(1), ClientId(2)],
+        "the jump holds the whole table"
     );
 }
 
@@ -386,6 +466,8 @@ fn a_trim_point_jump_moves_the_prefix_and_never_the_promise() {
             first_seq: Seq(2),
             clients: std::collections::BTreeMap::default(),
         },
+        start: None,
+        next: None,
     });
     assert_eq!(
         n.hard_state().chosen_index,
@@ -423,6 +505,8 @@ fn a_trim_point_jump_moves_the_prefix_and_never_the_promise() {
         from: NodeId(0),
         point: Slot(4),
         state: crate::journal::JournalState::default(),
+        start: None,
+        next: None,
     });
     assert_eq!(n.hard_state().chosen_index, Some(Slot(5)));
     assert_eq!(n.acceptor().first_slot(), Slot(6));
@@ -452,6 +536,8 @@ fn a_trim_point_jump_advances_over_an_out_of_order_chosen_slot() {
         from: NodeId(2),
         point: Slot(10),
         state: crate::journal::JournalState::default(),
+        start: None,
+        next: None,
     });
     let _ = drain(&mut x);
 
@@ -572,6 +658,8 @@ fn a_jump_during_a_campaign_keeps_its_slot_out_of_the_repair_probe() {
         from: NodeId(4),
         point: Slot(1),
         state: crate::journal::JournalState::default(),
+        start: None,
+        next: None,
     });
     assert_eq!(c.acceptor().first_slot(), Slot(1));
     c.step(promise(2, b));

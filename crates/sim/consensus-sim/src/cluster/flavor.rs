@@ -770,8 +770,8 @@ impl Flavor {
     }
 
     /// The same flavor with every page at its floor: a `Promise`, a
-    /// recovery, an apply walk and a registry answer each carry
-    /// one item before a continuation (`paros_consensus::contract::limits`).
+    /// recovery, an apply walk, a registry answer and the client table of
+    /// a trim point each carry one item before a continuation (`paros_consensus::contract::limits`).
     /// The paging branches of the core run only when a page is full.
     #[must_use]
     pub fn paged(self) -> Self {
@@ -781,6 +781,7 @@ impl Flavor {
                 promise_page: 1,
                 apply_page: 1,
                 registry_page: 1,
+                table_page: 1,
                 ..Limits::DEFAULT
             },
             ..self

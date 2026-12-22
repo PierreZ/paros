@@ -1230,8 +1230,7 @@ where
         }
         let held = self.config.tunables.held_calls;
         let new_reader = !self.readers.contains_key(&reader);
-        if self.reading.len() + pages.len() > held || (new_reader && self.readers.len() >= held)
-        {
+        if self.reading.len() + pages.len() > held || (new_reader && self.readers.len() >= held) {
             probe!(
                 reachable,
                 "paros-journal: a node that holds as many reads as it keeps refuses one"
@@ -2401,9 +2400,15 @@ mod tests {
         // a second copy of a call it remembers is still dropped once.
         let (_, sent) = run_on(&config, vec![call(1), call(2), call(3), call(2)]);
         let answers = answers_to(&sent, &handle);
-        assert_eq!(answers.len(), 3, "one answer per call taken or refused: {sent:?}");
+        assert_eq!(
+            answers.len(),
+            3,
+            "one answer per call taken or refused: {sent:?}"
+        );
         assert!(
-            answers[..2].iter().all(|(_, answer)| *answer != ClientAnswer::Busy),
+            answers[..2]
+                .iter()
+                .all(|(_, answer)| *answer != ClientAnswer::Busy),
             "the first two calls are taken: {answers:?}"
         );
         assert_eq!(answers[2], (3, ClientAnswer::Busy), "the third is refused");

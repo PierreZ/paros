@@ -1,14 +1,51 @@
 use super::{BTreeMap, Ballot, ColocatedNode, Command, Message, NodeId, Slot};
 use crate::contract::write::WriteOp;
+use crate::journal::ClientId;
 use crate::journal::state::JournalState;
+use crate::replica::catch_up::Page;
 use crate::replica::catch_up::serve::{Served, serve};
 
-use crate::contract::limits::CATCHUP_BATCH;
+use crate::contract::limits::{CATCHUP_BATCH, TABLE_PAGE};
+
+/// One page of the client table of a trim point, as a `TrimmedTo` carries
+/// it: the state with the rows from `start` on, and the first client of
+/// the next page.
+struct TablePage {
+    state: JournalState,
+    start: Option<ClientId>,
+    next: Option<ClientId>,
+}
 
 impl ColocatedNode {
+    /// Route one catch-up message: a request, a page of decided slots or
+    /// a trim point.
+    pub(super) fn step_catch_up(&mut self, msg: Message) {
+        match msg {
+            Message::CatchUpRequest {
+                from,
+                from_slot,
+                table_from,
+            } => self.on_catchup_request(from, from_slot, table_from),
+            Message::CatchUpResponse { from, entries } => self.on_catchup_response(from, entries),
+            Message::TrimmedTo {
+                from,
+                point,
+                state,
+                start,
+                next,
+            } => self.on_trimmed_to(from, point, TablePage { state, start, next }),
+            _ => unreachable!("step routes only catch-up messages here"),
+        }
+    }
+
     /// Serve a lagging peer's catch-up request by replaying the decided range.
     #[cfg_attr(feature = "tracing", tracing::instrument(level = "trace", skip_all, fields(node = self.config.id.0, from = from.0, from_slot = from_slot.0)))]
-    pub(super) fn on_catchup_request(&mut self, from: NodeId, from_slot: Slot) {
+    pub(super) fn on_catchup_request(
+        &mut self,
+        from: NodeId,
+        from_slot: Slot,
+        table_from: Option<ClientId>,
+    ) {
         // Wire hygiene: history is served to a node of the pool, or, on a
         // deployment with a replica tier, to a replica (its id is outside the
         // pool by construction), never to an arbitrary id.
@@ -17,7 +54,7 @@ impl ColocatedNode {
         }
         let writes = self.pending_writes.len();
         let promised = self.acceptor.promised();
-        self.serve_catchup(from, from_slot);
+        self.serve_catchup(from, from_slot, table_from);
         // Negative space: serving history is a pure reply.
         assert!(
             self.pending_writes.len() == writes,
@@ -37,21 +74,35 @@ impl ColocatedNode {
     /// ([`Message::CatchUpRequest`]) and to push a decided prefix to a peer whose
     /// heartbeat `commit` shows it is behind us.
     #[cfg_attr(feature = "tracing", tracing::instrument(level = "trace", skip_all, fields(node = self.config.id.0, to = to.0, from_slot = from_slot.0)))]
-    pub(super) fn serve_catchup(&mut self, to: NodeId, from_slot: Slot) {
+    pub(super) fn serve_catchup(
+        &mut self,
+        to: NodeId,
+        from_slot: Slot,
+        table_from: Option<ClientId>,
+    ) {
         let me = self.config.id;
         match serve(
             &self.replica,
             &self.learned,
             from_slot,
+            table_from,
             self.limits.page_bytes,
+            self.limits.table_page,
         ) {
-            Some(Served::Trimmed { point, state }) => {
+            Some(Served::Trimmed {
+                point,
+                state,
+                start,
+                next,
+            }) => {
                 self.send(
                     to,
                     Message::TrimmedTo {
                         from: me,
                         point,
                         state,
+                        start,
+                        next,
                     },
                 );
             }
@@ -111,10 +162,19 @@ impl ColocatedNode {
     /// `301b57d:specs/tla/truncation/`). A node that jumps keeps the promise it made, and a
     /// candidate campaigning here still collects promises by Phase 1.
     #[cfg_attr(feature = "tracing", tracing::instrument(level = "trace", skip_all, fields(node = self.config.id.0, point = point.0)))]
-    pub(super) fn on_trimmed_to(&mut self, from: NodeId, point: Slot, state: JournalState) {
+    ///
+    /// A client table larger than one page crosses in several `TrimmedTo`
+    /// of one point ([`TablePage`]): the node gathers them, asks the same
+    /// peer for each next page, and jumps only with the last one.
+    fn on_trimmed_to(&mut self, from: NodeId, point: Slot, page: TablePage) {
         // Wire hygiene: a jump drops every record below `point`, so only a
-        // pooled peer's or a tier replica's trim point moves the floor.
-        if !self.is_reply_addressable(from) || point <= self.learned.floor() {
+        // pooled peer's or a tier replica's trim point moves the floor. A
+        // correct peer cuts each page at `TABLE_PAGE` rows, so a longer
+        // page is ignored whole.
+        if !self.is_reply_addressable(from)
+            || point <= self.learned.floor()
+            || page.state.clients.len() > TABLE_PAGE
+        {
             return;
         }
         // A jump is taken only as the answer to an open request of this node
@@ -128,6 +188,21 @@ impl ColocatedNode {
             self.send(from, request);
             return;
         }
+        let state = match self
+            .catch_up
+            .take_page(point, page.state, page.start, page.next)
+        {
+            Page::Whole(state) => state,
+            Page::More(_) | Page::Restart => {
+                probe!(
+                    reachable,
+                    "catch-up: a trim point crosses in several pages of the client table"
+                );
+                let request = self.catch_up_request(self.catch_up_need());
+                self.send(from, request);
+                return;
+            }
+        };
         let promised = self.acceptor.promised();
         let old_floor = self.learned.floor();
         let old_chosen_index = self.replica.chosen_index();

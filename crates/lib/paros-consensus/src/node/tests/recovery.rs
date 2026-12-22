@@ -422,6 +422,7 @@ fn serve_catchup_stops_at_the_servers_own_faulty_hole() {
     n.step(Message::CatchUpRequest {
         from: NodeId(2),
         from_slot: Slot(0),
+        table_from: None,
     });
     let msgs = drain(&mut n);
     let served: Vec<Slot> = msgs
@@ -460,6 +461,8 @@ fn a_trim_point_jump_drops_a_faulty_record_below_it() {
         from: NodeId(0),
         point: Slot(2),
         state: crate::journal::JournalState::default(),
+        start: None,
+        next: None,
     });
     assert!(
         n.learned().faulty().is_empty(),
@@ -743,6 +746,8 @@ fn a_trim_point_jump_resolves_a_blocked_repair_below_it() {
         from: NodeId(1),
         point: Slot(1),
         state: crate::journal::JournalState::default(),
+        start: None,
+        next: None,
     });
     assert_eq!(n.counters().blocked_repairs, 0, "the jump resolved slot 0");
     assert!(n.proposer().probe().is_none(), "the probe closed");

@@ -15,6 +15,8 @@
 //!   `Limits::promise_page` and [`CATCHUP_BATCH`] entries, and at most one
 //!   write's worth of bytes (`JournalConfig::core_limits`); a registry page
 //!   carries at most `Limits::registry_page` configurations of the pool;
+//!   a trim point (`TrimmedTo`) carries at most `Limits::table_page` rows of
+//!   the client table;
 //! - an address is at most [`ADDRESS_BYTES`] bytes, and the reply address
 //!   of a request at most `REPLY_ADDRESS_BYTES` (the node drops a batch
 //!   with a longer one).
@@ -35,22 +37,20 @@
 //! start can chain [`rpc_config`], one call for each journal: the result
 //! carries every one.
 //!
-//! Three kinds of packet carry data that the core does not page yet: the
-//! client table of the journal state that `TrimmedTo` carries (one entry
-//! for each client that ever sent a request, L31), the
+//! Two kinds of packet carry data that the core does not page yet: the
 //! registry that a handover of the matchmakers hands over
 //! (`ReconfigureOutcome::Stopped`, `ReconfigurePurpose::Bootstrap`), and
 //! the earlier configurations of the leader feedback
 //! (`LeaderFeedback::prior`). Both hold the registrations above the
 //! garbage-collection watermark, so only the garbage collection bounds
-//! the last two (L21 of `docs/design/known-limits.md`). A packet
+//! them (L21 of `docs/design/known-limits.md`). A packet
 //! larger than the frame of the runtime is refused with
 //! [`crate::PacketTooLarge`], never sent to be lost.
 
 use moonpool_rpc::RpcConfig;
 use moonpool_rpc::protocol::request_envelope_len;
 use paros_consensus::contract::limits::CATCHUP_BATCH;
-use paros_journal::config::{JournalConfig, REPLY_ADDRESS_BYTES};
+use paros_journal::config::{JournalConfig, REPLY_ADDRESS_BYTES, TABLE_ROW_BYTES};
 
 /// The most bytes of the socket part of an address, `ip:port`. The
 /// longest text of a socket is an IPv6 address with a scope id and a port
@@ -80,6 +80,14 @@ const ENTRY_FIXED: usize = 4 * VARINT + UUID + 3 * VARINT;
 /// request id, and the address that its client listens at, with its
 /// length.
 const REQUEST_FIXED: usize = 3 * VARINT + REPLY_ADDRESS_BYTES;
+
+/// The most bytes of one row of the client table: its client and request
+/// ids, the tags of its outcome (a repeat wraps one outcome), and the
+/// journal view of the outcome (its leader and two positions).
+const TABLE_ROW: usize = 2 * VARINT + 2 * VARINT + 1 + UUID + 2 * VARINT;
+
+// The journal sizes a page of the table with a bound at least as large.
+const _: () = assert!(TABLE_ROW <= TABLE_ROW_BYTES);
 
 // A handle's own address is a reply address that a node takes.
 const _: () = assert!(ADDRESS_BYTES <= REPLY_ADDRESS_BYTES);
@@ -171,6 +179,10 @@ pub fn body_bytes(config: &JournalConfig) -> usize {
     let registrations = limits
         .registry_page
         .saturating_mul(ENTRY_FIXED + configuration);
+    // A page of the client table of a trim point: at most one write's
+    // worth of rows, or one row. A trim point carries no command, so the
+    // larger of the two pages bounds a packet.
+    let table = limits.table_page.saturating_mul(TABLE_ROW);
     // Beside its pages, a packet carries at most a few configurations (an
     // `Accept` with its configuration, a matchmaker answer with its set, a
     // matchmaker's feedback with its set, the successor, the newest
@@ -179,6 +191,7 @@ pub fn body_bytes(config: &JournalConfig) -> usize {
     let beside =
         4 * configuration + pool * 2 * VARINT + 2 * (VARINT + ADDRESS_BYTES) + PACKET_FIXED;
     commands
+        .max(table)
         .saturating_add(registrations)
         .saturating_add(beside)
 }
@@ -193,6 +206,7 @@ mod tests {
     use paros_consensus::contract::limits::READ_BATCH;
     use paros_consensus::contract::message::ReadAt;
     use paros_consensus::contract::reply::{Reply, ResultBatch};
+    use paros_consensus::journal::state::{Executed, JournalState};
     use paros_consensus::journal::{
         ClientAddress, ClientId, Command, Entry, JournalId, JournalView, LeaderUuid, Op, Outcome,
         Request, RequestId, Seq,
@@ -368,6 +382,13 @@ mod tests {
                 from: NodeId(u64::MAX),
                 entries: page(CATCHUP_BATCH),
             }),
+            peer(Message::TrimmedTo {
+                from: NodeId(u64::MAX),
+                point: Slot(u64::MAX),
+                state: table(config.core_limits().table_page, view),
+                start: Some(ClientId(u64::MAX - 1)),
+                next: Some(ClientId(u64::MAX)),
+            }),
             peer(Message::Accept {
                 reply_to: Party::Node(NodeId(u64::MAX)),
                 leader: NodeId(u64::MAX),
@@ -406,6 +427,27 @@ mod tests {
         .chain(reads(&whole, &reply_to_read))
         .chain(control(config))
         .collect()
+    }
+
+    /// The largest page of a client table: `rows` rows with the largest ids,
+    /// each a repeat of an outcome with the largest view.
+    fn table(rows: usize, view: JournalView) -> JournalState {
+        let clients = (0..rows)
+            .map(|i| {
+                let row = Executed {
+                    id: RequestId(u64::MAX),
+                    outcome: Outcome::Repeat(Box::new(Outcome::LeaderRefused(view))),
+                };
+                (ClientId(u64::MAX - 2 - i as u64), row)
+            })
+            .collect();
+        JournalState {
+            leader: Some(LeaderUuid(u128::MAX)),
+            term: u64::MAX,
+            next_seq: Seq(u64::MAX),
+            first_seq: Seq(u64::MAX),
+            clients,
+        }
     }
 
     /// The largest packets of a reader: a full `Read` with its pages, and

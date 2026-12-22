@@ -6,8 +6,8 @@
 use std::collections::BTreeMap;
 
 use crate::contract::limits::CATCHUP_BATCH;
-use crate::journal::Command;
 use crate::journal::state::JournalState;
+use crate::journal::{ClientId, Command};
 use crate::replica::learned::LearnedLog;
 use crate::replica::{ChosenLog, Replica};
 use crate::types::{Ballot, Slot, Weigh};
@@ -20,15 +20,22 @@ pub(crate) enum Served {
     Trimmed {
         /// The learner's floor.
         point: Slot,
-        /// The journal state its log folded to below `point`.
+        /// The journal state its log folded to below `point`, with one page
+        /// of its client table: the rows from `start` on.
         state: JournalState,
+        /// The first client of the page, as the request asked.
+        start: Option<ClientId>,
+        /// The first client of the next page, `None` on the last.
+        next: Option<ClientId>,
     },
     /// The decided `(ballot, command)` of each slot from the request's.
     Page(BTreeMap<Slot, (Ballot, Command)>),
 }
 
 /// The answer of a learner with `replica` over `log` to a request from
-/// `from_slot`: its trim point when the slot is below its floor, else a
+/// `from_slot`: its trim point when the slot is below its floor, with the
+/// page of its client table from `table_from`, of at most `table_page`
+/// rows ([`page_of_table`]), else a
 /// page of its chosen prefix from the slot, bounded by
 /// [`CATCHUP_BATCH`] and `page_bytes` (a page always holds its first
 /// entry), and cut at the learner's own faulty record. `None` when it holds
@@ -42,7 +49,9 @@ pub(crate) fn serve(
     replica: &Replica,
     log: &LearnedLog,
     from_slot: Slot,
+    table_from: Option<ClientId>,
     page_bytes: u64,
+    table_page: usize,
 ) -> Option<Served> {
     let ci = replica.chosen_index()?;
     // Below the floor the decided entries were trimmed away, so no page can
@@ -51,9 +60,12 @@ pub(crate) fn serve(
     // ballot: the requester's promise does not move (#180).
     let point = log.floor();
     if from_slot < point {
+        let (state, next) = page_of_table(replica.journal_base(), table_from, table_page);
         return Some(Served::Trimmed {
             point,
-            state: replica.journal_base(),
+            state,
+            start: table_from,
+            next,
         });
     }
     if from_slot > ci {
@@ -130,4 +142,32 @@ pub(crate) fn serve(
         "a catch-up page stops only at its bound, its byte budget, the prefix's end or a hole"
     );
     Some(Served::Page(entries))
+}
+
+/// The page of the client table of `state` from `from` (the first row when
+/// `None`), of at most `rows` rows: `state` with only those rows, and the
+/// first client of the next page, `None` when the page holds the last row.
+///
+/// # Panics
+///
+/// If `rows` is zero: a page with no row never moves its cursor.
+pub(crate) fn page_of_table(
+    mut state: JournalState,
+    from: Option<ClientId>,
+    rows: usize,
+) -> (JournalState, Option<ClientId>) {
+    assert!(rows > 0, "a table page carries at least one row");
+    let mut page = state.clients.split_off(&from.unwrap_or(ClientId(0)));
+    let next = page.keys().nth(rows).copied();
+    if let Some(next) = next {
+        page.split_off(&next);
+    }
+    assert!(page.len() <= rows, "a table page holds at most its rows");
+    assert!(
+        page.keys()
+            .all(|client| from.is_none_or(|from| *client >= from)),
+        "a table page starts at its cursor"
+    );
+    state.clients = page;
+    (state, next)
 }

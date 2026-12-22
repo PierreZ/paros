@@ -418,7 +418,11 @@ fn other_receipt(to: NodeId, message: &Message, before: &NodeSnapshot) -> String
             "{node} receives the watermark of replica {}: it holds every slot below slot {}.",
             replica.0, watermark.0
         ),
-        Message::CatchUpRequest { from, from_slot } => format!(
+        Message::CatchUpRequest {
+            from,
+            from_slot,
+            table_from: None,
+        } => format!(
             "{node} receives a catch-up request from node {}: it is missing everything from slot \
              {}.",
             from.0, from_slot.0

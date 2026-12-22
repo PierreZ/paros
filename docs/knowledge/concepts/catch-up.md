@@ -73,6 +73,13 @@ leadership (the `on_heartbeat` comment).
   ballot**. The requester jumps (`on_trimmed_to`): it raises its floor to `point`, marks
   everything below chosen, takes the state if its own fold is behind. The walk and the next
   catch-up continue from `point`. **The promise does not move** (#180): a trim point says nothing about a ballot.
+- **A client table larger than one page.** The journal state carries the client table, which
+  grows with the clients that ever sent a request. A `TrimmedTo` carries at most
+  `Limits::table_page` rows of it, from the cursor `start` up to the first client of the next
+  page, `next`. The requester gathers the pages of one point (`CatchUp::take_page`): it asks the
+  same peer for each next page (`CatchUpRequest::table_from`) and jumps only with the last one.
+  A page of another point, another cursor or other scalars drops what it gathered, and it asks
+  from the first page again (#1874 (bound the client table)).
 - **A stalled pull.** If the pulls at one chosen index outlast one election timeout (at least
   `PULL_FALLBACK_BEATS` = 3 beats), the follower broadcasts the request to the whole pool, and any
   holder serves it (#641, commit `c1df74f`).
@@ -154,7 +161,7 @@ and in the comments of `on_heartbeat`.
 - etcd-raft's leader **probes** each follower and pushes appends ([etcd-raft replication §2]).
   paros's follower **pulls**, because paros tracks slots, not followers.
 - [PML §5.5] and [PMMC §4.2] install an application snapshot. paros runs no application, so a
-  `TrimmedTo` carries only the floor and the journal state.
+  `TrimmedTo` carries only the floor and the journal state, its client table in pages.
 - `TrimmedTo` carries no ballot, so a jump cannot move a promise (#180).
 
 ## 10. Pitfalls

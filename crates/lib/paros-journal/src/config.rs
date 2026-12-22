@@ -92,6 +92,11 @@ impl Address {
 /// ([`Tunables::fits_batch`]): the network bounds its frames with it.
 pub const REPLY_ADDRESS_BYTES: usize = 129;
 
+/// The most bytes of one row of the client table on the wire: its client
+/// and request ids and its outcome. A trim point carries at most one
+/// write's worth of rows ([`JournalConfig::core_limits`]).
+pub const TABLE_ROW_BYTES: usize = 80;
+
 /// One task of a journal: the consensus role that it runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Role {
@@ -484,14 +489,18 @@ impl JournalConfig {
 
     /// The limits that the core runs under: [`JournalConfig::limits`], with
     /// a page byte budget (`Limits::page_bytes`) of at most
-    /// [`Tunables::write_bytes`]. A promise page or a catch-up page then
-    /// carries at most one write's worth of bytes, whatever its count of
-    /// entries.
+    /// [`Tunables::write_bytes`], and a page of the client table
+    /// (`Limits::table_page`) of at most as many rows as one write holds
+    /// ([`TABLE_ROW_BYTES`]), one at least. A promise page, a catch-up page
+    /// or a trim point then carries at most one write's worth of bytes,
+    /// whatever its count of entries.
     #[must_use]
     pub fn core_limits(&self) -> Limits {
         let write_bytes = u64::try_from(self.tunables.write_bytes).unwrap_or(u64::MAX);
+        let rows = (self.tunables.write_bytes / TABLE_ROW_BYTES).max(1);
         Limits {
             page_bytes: self.limits.page_bytes.min(write_bytes),
+            table_page: self.limits.table_page.min(rows),
             ..self.limits
         }
     }
@@ -750,6 +759,23 @@ mod tests {
             config.core_limits().promise_page,
             config.limits.promise_page
         );
+    }
+
+    #[test]
+    fn a_page_of_the_client_table_holds_at_most_one_write() {
+        let mut config = journal();
+        assert_eq!(
+            config.core_limits().table_page,
+            config.limits.table_page,
+            "a 10 MB write holds a default page"
+        );
+        config.tunables.write_bytes = 10 * TABLE_ROW_BYTES;
+        assert_eq!(config.core_limits().table_page, 10);
+        config.tunables.write_bytes = 1;
+        assert_eq!(config.core_limits().table_page, 1, "a page holds a row");
+        config.tunables.write_bytes = 10 * TABLE_ROW_BYTES;
+        config.limits.table_page = 3;
+        assert_eq!(config.core_limits().table_page, 3, "a smaller page stays");
     }
 
     #[test]

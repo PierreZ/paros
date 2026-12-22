@@ -736,7 +736,7 @@ fn a_replica_with_a_faulty_record_pulls_from_every_acceptor_until_healed() {
     assert_eq!(addressees(&out), vec![0, 1, 2]);
     assert!(out.iter().all(|(_, m)| matches!(
         m,
-        Message::CatchUpRequest { from, from_slot } if *from == NodeId(10) && *from_slot == Slot(1)
+        Message::CatchUpRequest { from, from_slot, table_from: None } if *from == NodeId(10) && *from_slot == Slot(1)
     )));
     assert_eq!(tier.replicas[0].counters().catch_up_requests, 3);
     tier.deliver(out, |_, _| true);
@@ -1108,6 +1108,8 @@ fn a_trim_point_at_or_below_the_floor_is_a_no_op() {
         from: NodeId(0),
         point: Slot(0),
         state: JournalState::default(),
+        start: None,
+        next: None,
     });
     let ready = replica.ready();
     assert!(
@@ -1352,6 +1354,8 @@ fn a_replica_takes_a_trim_point_only_as_an_answer() {
         from: NodeId(from),
         point: Slot(4),
         state: JournalState::default(),
+        start: None,
+        next: None,
     };
     let mut replica = plain_replica(Limits::DEFAULT);
     replica.step(trimmed(0));
@@ -1377,6 +1381,8 @@ fn a_replica_takes_a_trim_point_only_as_an_answer() {
         from: NodeId(0),
         point: Slot(0),
         state: JournalState::default(),
+        start: None,
+        next: None,
     });
     assert_eq!(
         replica.counters().ignored,
@@ -1399,6 +1405,8 @@ fn a_replica_request_answered_by_entries_closes_the_trim_point_gate() {
         from: NodeId(0),
         point: Slot(4),
         state: JournalState::default(),
+        start: None,
+        next: None,
     });
     let _ = sent(&mut replica);
     let entries: BTreeMap<Slot, (Ballot, Command)> =
@@ -1413,6 +1421,8 @@ fn a_replica_request_answered_by_entries_closes_the_trim_point_gate() {
         from: NodeId(0),
         point: Slot(8),
         state: JournalState::default(),
+        start: None,
+        next: None,
     });
     assert_eq!(
         replica.first_slot(),
@@ -1526,6 +1536,7 @@ fn a_replica_serves_a_peer_a_page_of_its_learned_log() {
     replica.step(Message::CatchUpRequest {
         from: NodeId(11),
         from_slot: Slot(0),
+        table_from: None,
     });
     let out = sent_all(&mut replica);
     let expected: BTreeMap<Slot, (Ballot, Command)> =
@@ -1546,6 +1557,7 @@ fn a_replica_serves_a_peer_a_page_of_its_learned_log() {
     replica.step(Message::CatchUpRequest {
         from: NodeId(10),
         from_slot: Slot(0),
+        table_from: None,
     });
     assert_eq!(sent_all(&mut replica), Vec::new());
     assert_eq!(replica.counters().ignored, ignored + 1);
