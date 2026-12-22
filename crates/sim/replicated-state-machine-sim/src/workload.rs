@@ -5,7 +5,7 @@
 //! The faults of the journal stop first, and the members go on for a while.
 //! The quiet tail then waits until the journal settled, as journal-sim does
 //! ([`journal_sim::workload::settle`]). Each member in turn then takes the
-//! writer, applies one transfer, writes a checkpoint and truncates. Once
+//! writer (on a journal with one), applies one transfer, writes a checkpoint and truncates. Once
 //! the journal settled again, nobody writes any more, and a new member
 //! starts from the checkpoint at the floor. Every member must reach the end
 //! that the new one read.
@@ -15,7 +15,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use journal_sim::event::Registry as JournalRegistry;
 use journal_sim::judge;
-use journal_sim::operation::{Answer, Block, Digest, LeaderUuid, Operation};
+use journal_sim::operation::{Answer, Block, Digest, LeaderUuid, Operation, Seq, Writers};
 use journal_sim::system::{Connection, JournalClient, System};
 use journal_sim::under_test::{Opened, ParosJournal};
 use journal_sim::workload::{
@@ -47,17 +47,24 @@ const LATE: Duration = Duration::from_secs(10);
 /// The workload of the members.
 pub struct MembersWorkload {
     journal: ParosJournal,
+    writers: Writers,
     planted: Option<Break>,
     tally: Tally,
 }
 
 impl MembersWorkload {
-    /// A workload for members on `journal`. At the end of each seed it adds
+    /// A workload for members on `journal`, in the writer mode `writers`. At the end of each seed it adds
     /// what the members did to `tally`.
     #[must_use]
-    pub fn new(journal: ParosJournal, planted: Option<Break>, tally: Tally) -> Self {
+    pub fn new(
+        journal: ParosJournal,
+        writers: Writers,
+        planted: Option<Break>,
+        tally: Tally,
+    ) -> Self {
         Self {
             journal,
+            writers,
             planted,
             tally,
         }
@@ -79,6 +86,7 @@ impl MembersWorkload {
             let mut one = OneBlock {
                 ctx,
                 journal: client.as_ref(),
+                writers: self.writers,
             };
             let system: &dyn System = &self.journal;
             settle(
@@ -130,12 +138,17 @@ impl MembersWorkload {
             config,
             driver,
         } = self.journal.open(ctx, call_timeout(ctx)).await?;
-        let journal = Planted::new(Line::new(handle, count, ctx), self.planted, count, ctx);
+        let journal = Planted::new(
+            Line::new(handle, count, self.writers, ctx),
+            self.planted,
+            count,
+            ctx,
+        );
         let limits = Limits {
             records: config.tunables.write_records,
             bytes: config.tunables.write_bytes,
         };
-        let mut program = Program::new(ctx, &journal, limits, self.planted, count);
+        let mut program = Program::new(ctx, &journal, limits, self.writers, self.planted, count);
         let reads = async {
             while !program.sync().await {
                 let _ = ctx.time().sleep(POLL).await;
@@ -160,17 +173,42 @@ impl MembersWorkload {
 }
 
 /// The write that the journal asks for while it settles
-/// ([`OneWrite`]): a block of journal-sim, under a new writer. It is a
+/// ([`OneWrite`]): a block of journal-sim, under a new writer on a journal
+/// with one. It is a
 /// foreign record for the members.
 struct OneBlock<'a> {
     ctx: &'a SimContext,
     journal: &'a dyn JournalClient,
+    writers: Writers,
+}
+
+impl OneBlock<'_> {
+    /// Writes one block at `seq` as `leader`.
+    async fn write(&self, leader: LeaderUuid, seq: Seq, timeout: Duration) {
+        let block = Block {
+            n: seq.0 + 1,
+            prev: Digest::EMPTY,
+            nonce: self.ctx.random().random(),
+            pad: 0,
+        };
+        let write = Operation::Write {
+            leader,
+            seq,
+            blocks: vec![block],
+        };
+        self.journal.call(&write, timeout).await;
+    }
 }
 
 #[async_trait]
 impl OneWrite for OneBlock<'_> {
     async fn try_write(&mut self, end: u64) {
         let timeout = Duration::from_millis(end.saturating_sub(now_ms(self.ctx)));
+        if self.writers == Writers::Many {
+            // Zero is the unset uuid. The journal takes the write at its
+            // end, whatever position it names.
+            return self.write(LeaderUuid(0), Seq(0), timeout).await;
+        }
         let new = LeaderUuid(self.ctx.random().random::<u128>().max(1));
         // The refusal names the writer, and the next call replaces it.
         let mut old = None;
@@ -179,19 +217,7 @@ impl OneWrite for OneBlock<'_> {
             match self.journal.call(&lead, timeout).await {
                 Answer::LeaderRefused(view) => old = view.leader,
                 Answer::Leader(view) => {
-                    let block = Block {
-                        n: view.next_seq.0 + 1,
-                        prev: Digest::EMPTY,
-                        nonce: self.ctx.random().random(),
-                        pad: 0,
-                    };
-                    let write = Operation::Write {
-                        leader: new,
-                        seq: view.next_seq,
-                        blocks: vec![block],
-                    };
-                    self.journal.call(&write, timeout).await;
-                    return;
+                    return self.write(new, view.next_seq, timeout).await;
                 }
                 _ => return,
             }

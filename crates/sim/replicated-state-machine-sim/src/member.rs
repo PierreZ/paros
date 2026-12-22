@@ -9,6 +9,9 @@
 //! ([`crate::foreign`]). In the quiet tail it does its turn, and then reads
 //! to the end of the journal ([`crate::workload`]).
 //!
+//! These are the moves on a journal with one writer. `many` holds those that
+//! differ on a journal with many writers.
+//!
 //! A member keeps nothing on a disk: each boot starts a new one from
 //! position 0, or from the checkpoint at the floor of the journal. A
 //! transfer whose member crashed has no known fate, as for any client.
@@ -17,6 +20,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use journal_sim::level::Level;
+use journal_sim::operation::Writers;
 use journal_sim::under_test::{JournalHandle, Opened, ParosJournal};
 use moonpool_sim::{
     Process, RandomProvider, SimContext, SimulationResult, TimeProvider, swarm_op_enabled,
@@ -31,6 +35,8 @@ use crate::foreign;
 use crate::ledger::{ACCOUNTS, Command, Ledger, START};
 use crate::line::Line;
 use crate::planted::{Break, Planted};
+
+mod many;
 
 /// The group of the processes of the members, and the name of each one.
 pub const GROUP: &str = "member";
@@ -138,17 +144,24 @@ const LIFE_MS: u64 = 40_000;
 pub struct MemberProcess {
     journal: ParosJournal,
     level: Level,
+    writers: Writers,
     planted: Option<Break>,
 }
 
 impl MemberProcess {
-    /// A process that keeps its state on `journal` under the faults of
-    /// `level`, with a planted break or none.
+    /// A process that keeps its state on `journal`, in the writer mode
+    /// `writers`, under the faults of `level`, with a planted break or none.
     #[must_use]
-    pub fn new(journal: ParosJournal, level: Level, planted: Option<Break>) -> Self {
+    pub fn new(
+        journal: ParosJournal,
+        level: Level,
+        writers: Writers,
+        planted: Option<Break>,
+    ) -> Self {
         Self {
             journal,
             level,
+            writers,
             planted,
         }
     }
@@ -171,7 +184,7 @@ impl Process for MemberProcess {
             let opened = self.journal.open(ctx, call_timeout(ctx)).await?;
             moonpool_sim::select! {
                 () = ctx.shutdown().cancelled() => return Ok(()),
-                () = run(ctx, opened, self.planted, me) => {},
+                () = run(ctx, opened, self.writers, self.planted, me) => {},
                 () = life(ctx, self.level, me) => {},
             }
         }
@@ -201,18 +214,24 @@ async fn life(ctx: &SimContext, level: Level, me: MemberId) {
 /// # Panics
 ///
 /// When the network of the handle stops: the seed is red.
-async fn run(ctx: &SimContext, opened: Opened, planted: Option<Break>, me: MemberId) {
+async fn run(
+    ctx: &SimContext,
+    opened: Opened,
+    writers: Writers,
+    planted: Option<Break>,
+    me: MemberId,
+) {
     let Opened {
         handle,
         config,
         driver,
     } = opened;
-    let journal = Planted::new(Line::new(handle, me, ctx), planted, me, ctx);
+    let journal = Planted::new(Line::new(handle, me, writers, ctx), planted, me, ctx);
     let limits = Limits {
         records: config.tunables.write_records,
         bytes: config.tunables.write_bytes,
     };
-    let mut program = Program::new(ctx, &journal, limits, planted, me);
+    let mut program = Program::new(ctx, &journal, limits, writers, planted, me);
     program.registry.record(Event::Boot(me));
     moonpool_sim::select! {
         () = driver => panic!("the network runtime of member {me} stopped"),
@@ -245,12 +264,15 @@ pub struct Program<'a> {
     journal: &'a Planted<Line<JournalHandle>>,
     limits: Limits,
     pace: Pace,
+    writers: Writers,
     member: Member<&'a Planted<Line<JournalHandle>>, Ledger>,
     /// The write with no answer: the end of the journal where it goes, and
     /// the transfer that it carries (none for a checkpoint run).
     waits: Option<(u64, Option<u64>)>,
     /// The uuid of a [`Member::lead`] with no answer: it goes again.
     leading: Option<LeaderUuid>,
+    /// What it waits for on a journal with many writers.
+    many: many::Many,
     /// The next step of its turn.
     step: Step,
     /// The last position at which it recorded the digest of its state.
@@ -260,16 +282,22 @@ pub struct Program<'a> {
 }
 
 impl<'a> Program<'a> {
-    /// Member `me` on `journal`, at position 0.
+    /// Member `me` on `journal`, in the writer mode `writers`, at position 0.
     pub fn new(
         ctx: &'a SimContext,
         journal: &'a Planted<Line<JournalHandle>>,
         limits: Limits,
+        writers: Writers,
         planted: Option<Break>,
         me: MemberId,
     ) -> Self {
         let pace = Pace::of(ctx, limits.bytes);
-        let lossy = planted == Some(Break::LossyCheckpoint);
+        let ledger = Ledger::new(planted == Some(Break::LossyCheckpoint));
+        let (mode, ledger) = match writers {
+            Writers::One => (WriterMode::Single, ledger),
+            Writers::Many if planted == Some(Break::ForgetsIds) => (WriterMode::Multi, ledger),
+            Writers::Many => (WriterMode::Multi, ledger.by_id()),
+        };
         Self {
             ctx,
             registry: Registry::of(ctx.state()),
@@ -277,14 +305,11 @@ impl<'a> Program<'a> {
             journal,
             limits,
             pace,
-            member: Member::new(
-                journal,
-                WriterMode::Single,
-                Ledger::new(lossy),
-                pace.tunables,
-            ),
+            writers,
+            member: Member::new(journal, mode, ledger, pace.tunables),
             waits: None,
             leading: None,
+            many: many::Many::default(),
             step: Step::Propose,
             recorded: None,
             ended: false,
@@ -336,13 +361,16 @@ impl<'a> Program<'a> {
     /// One move before the quiet tail.
     async fn any_move(&mut self) {
         if self.draws(self.pace.foreign) {
-            match foreign::write(self.ctx, self.journal, self.limits.records).await {
+            let per_write = self.journal.inner().part(self.limits.records);
+            match foreign::write(self.ctx, self.journal, self.writers, per_write).await {
                 Ok(()) => self.count("foreign records"),
                 Err(CallError::Unexpected | CallError::WrongMode(_) | CallError::TooLarge) => {
                     self.broken("a foreign write", &"in a refusal of its shape");
                 }
                 Err(_) => {}
             }
+        } else if self.writers == Writers::Many {
+            self.many_move().await;
         } else if self.draws(self.pace.odd) {
             self.odd().await;
         } else if self.waits.is_some() {
@@ -396,19 +424,8 @@ impl<'a> Program<'a> {
     async fn odd(&mut self) {
         match self.ctx.random().random_range(0..4u8) {
             0 | 1 => {
-                // From one byte below the limit to one above it. A record
-                // at a large limit is a load on the network that proves no
-                // more, so there it goes above only: the handle refuses it
-                // and sends nothing.
-                let small = self.limits.bytes <= 64 * 1024;
-                let plain = Record::Command(Ledger::encode(&self.command(0))).encode();
-                let edge = self.limits.bytes - plain.len() + 1;
-                let under = if small {
-                    self.ctx.random().random_range(0..3usize)
-                } else {
-                    0
-                };
-                self.propose(edge - under).await;
+                let pad = self.pad_at_the_limit();
+                self.propose(pad).await;
             }
             2 => self.lead().await,
             _ => {
@@ -417,11 +434,32 @@ impl<'a> Program<'a> {
         }
     }
 
+    /// The padding of a record from one byte below the write limit to one
+    /// above it. A record at a large limit is a load on the network that
+    /// proves no more, so there it goes above only: the handle refuses it
+    /// and sends nothing.
+    fn pad_at_the_limit(&self) -> usize {
+        let small = self.limits.bytes <= 64 * 1024;
+        let plain = Record::Command(Ledger::encode(&self.command(0))).encode();
+        let edge = self.limits.bytes - plain.len() + 1;
+        let under = if small {
+            self.ctx.random().random_range(0..3usize)
+        } else {
+            0
+        };
+        edge - under
+    }
+
+    /// Is the record of `command` above the write limit?
+    fn above_the_limit(&self, command: &Command) -> bool {
+        Record::Command(Ledger::encode(command)).encode().len() > self.limits.bytes
+    }
+
     /// Its turn in the quiet tail: one step for each call.
     async fn turn(&mut self) {
         if self.waits.is_some() {
             self.settle().await;
-        } else if self.member.writer().is_none() {
+        } else if self.writers == Writers::One && self.member.writer().is_none() {
             self.lead().await;
         } else {
             match self.step {
@@ -544,6 +582,9 @@ impl<'a> Program<'a> {
     /// Proposes a transfer whose record carries `pad` bytes of padding.
     /// True when it applied.
     async fn propose(&mut self, pad: usize) -> bool {
+        if self.writers == Writers::Many {
+            return self.many_propose(pad).await;
+        }
         let command = self.command(pad);
         let id = command.transfer.id;
         self.registry
@@ -591,9 +632,7 @@ impl<'a> Program<'a> {
                 self.count("outcome not read");
                 self.registry.record(Event::Landed(self.me, id));
             }
-            Err(Error::Journal(CallError::TooLarge))
-                if Record::Command(Ledger::encode(&command)).encode().len() > self.limits.bytes =>
-            {
+            Err(Error::Journal(CallError::TooLarge)) if self.above_the_limit(&command) => {
                 self.count("record too large");
                 self.registry.record(Event::NeverApplies(self.me, id));
             }
@@ -645,6 +684,7 @@ impl<'a> Program<'a> {
         match self.member.checkpoint().await {
             Ok(_) => {
                 self.count("checkpoint");
+                self.many_taken();
                 return true;
             }
             Err(Error::Unsettled { seq }) => {
@@ -655,7 +695,8 @@ impl<'a> Program<'a> {
                 self.count("checkpoint cut by another writer");
                 self.deposed(held, &view);
             }
-            Err(Error::Journal(CallError::Unknown)) => {}
+            Err(Error::NotTaken) if self.writers == Writers::Many => self.many_dropped(),
+            Err(Error::Journal(CallError::Unknown)) => self.count("checkpoint with no answer"),
             Err(error) => self.broken("a checkpoint", &error),
         }
         false

@@ -109,12 +109,28 @@ fn a_run_behind_other_records_is_not_taken() {
 }
 
 #[test]
-fn a_record_inside_a_run_drops_it() {
-    let mut fold = Fold::new(Sum::default());
-    let mut records = run_of(0, 7);
-    records.insert(2, add(1));
-    fold_all(&mut fold, &records);
-    assert_eq!((fold.state(), fold.checkpoint()), (Some(&Sum(1)), None));
+fn a_command_inside_a_run_applies_and_stays_in_its_state() {
+    // The run at 1 covers the command at 0. A command and a record of no
+    // format land inside it, in a journal with many writers.
+    let mut records = vec![add(7)];
+    records.extend(run_of(1, 7));
+    records.insert(3, add(1));
+    records.insert(4, vec![9]);
+    records.push(add(2));
+    let mut whole = Fold::new(Sum::default());
+    let folded = fold_all(&mut whole, &records);
+    assert_eq!(folded[3], Ok(Folded::Applied(8)));
+    assert_eq!(whole.state(), Some(&Sum(10)));
+    assert_eq!(whole.checkpoint(), Some(Seq(1)));
+    // A fold from the floor at 1 gets the same state.
+    let mut late = Fold::<Sum>::from_floor(Seq(1));
+    let folded = fold_all(&mut late, &records[1..]);
+    assert!(folded.iter().all(Result::is_ok));
+    assert_eq!(folded[2], Ok(Folded::InRun));
+    assert_eq!(
+        (late.state(), late.checkpoint()),
+        (whole.state(), whole.checkpoint())
+    );
 }
 
 #[test]
@@ -160,7 +176,7 @@ fn a_run_with_no_end_or_a_wrong_end_is_never_taken() {
 #[test]
 fn the_records_of_another_run_do_not_complete_the_open_one() {
     // Two writers, each with its run cut into several writes: the run of B
-    // begins at 1, a command at 2 drops it, the run of A begins at 3, and
+    // begins at 1, a command lands at 2, the run of A begins at 3, and
     // the chunks and the end of the run of B land after it. Taken by the
     // run of A, they would give a state that misses the command at 2.
     let mut records = vec![add(5)];
@@ -175,9 +191,8 @@ fn the_records_of_another_run_do_not_complete_the_open_one() {
     assert_eq!((fold.state(), fold.checkpoint()), (Some(&Sum(12)), None));
     // A new member from the floor at 3 takes nothing either.
     let mut late = Fold::<Sum>::from_floor(Seq(3));
-    let folded = fold_all(&mut late, &records[3..]);
-    assert!(folded.iter().any(Result::is_err));
-    assert_eq!(late.state(), None);
+    fold_all(&mut late, &records[3..]);
+    assert_eq!((late.state(), late.checkpoint()), (None, None));
 }
 
 #[test]
@@ -189,10 +204,15 @@ fn a_fold_from_a_floor_with_no_run_there_refuses_and_stays() {
     );
     assert_eq!(fold.next(), Seq(3));
     let records = run_of(3, 5);
-    let mut no_end = Fold::<Sum>::from_floor(Seq(3));
-    fold_all(&mut no_end, &records[..records.len() - 1]);
+    let mut wrong_end = Fold::<Sum>::from_floor(Seq(3));
+    fold_all(&mut wrong_end, &records[..records.len() - 1]);
+    let end = Record::End {
+        covers_up_to: Seq(3),
+        chunks: 99,
+        checksum: 0,
+    };
     assert_eq!(
-        no_end.apply(no_end.next(), &add(1)),
+        wrong_end.apply(wrong_end.next(), &end.encode()),
         Err(FoldError::NoCheckpointAtFloor { at: Seq(7) })
     );
 }

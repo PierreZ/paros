@@ -8,9 +8,10 @@
 //!
 //! 1. The run counts only when its `Begin` lands at `covers_up_to`: a run
 //!    behind other records would skip them.
-//! 2. Any other record inside a run (a command, a new `Begin`, a `Chunk`
-//!    or an `End` that names another run, a record of no format) drops
-//!    the run.
+//! 2. A command can land inside a run, when the journal has many writers. It
+//!    does not end the run: the fold applies it, and applies it once more to
+//!    the state of the run at its `End`. A new `Begin` at its own
+//!    `covers_up_to` drops the open run, and any other record is void.
 //! 3. A run whose `End` gives another count of chunks or another checksum,
 //!    or whose state does not restore, is never taken.
 //! 4. A fold that starts at the floor of a truncated journal holds no state
@@ -35,7 +36,8 @@ pub enum Folded<O> {
     /// The record changed nothing: no record of this format, a command that
     /// does not decode, or a record of a run that the fold does not take.
     Void,
-    /// The record is part of an open run.
+    /// The record is part of an open run, or it landed inside one while the
+    /// fold holds no state: a command then applies at the end of the run.
     InRun,
     /// The record ended a run, and the fold took its state.
     Restored {
@@ -62,6 +64,8 @@ struct Run {
     covers_up_to: Seq,
     chunks: u64,
     state: Vec<u8>,
+    /// The commands that landed inside the run, with their positions.
+    commands: Vec<(Seq, Vec<u8>)>,
 }
 
 /// The fold of one journal into the state of `S`.
@@ -147,6 +151,7 @@ impl<S: StateMachine> Fold<S> {
                     covers_up_to,
                     chunks: 0,
                     state: Vec::new(),
+                    commands: Vec::new(),
                 });
                 Folded::InRun
             }
@@ -166,7 +171,12 @@ impl<S: StateMachine> Fold<S> {
             }) if self.in_run(covers_up_to) => {
                 let run = self.run.take().expect("a run is open");
                 match S::restore(&run.state) {
-                    Some(state) if run.chunks == chunks && crc32c(0, &run.state) == checksum => {
+                    Some(mut state)
+                        if run.chunks == chunks && crc32c(0, &run.state) == checksum =>
+                    {
+                        for (at, bytes) in run.commands {
+                            apply_to(&mut state, at, &bytes);
+                        }
                         self.state = Some(state);
                         self.checkpoint = Some(run.covers_up_to);
                         Folded::Restored {
@@ -176,32 +186,34 @@ impl<S: StateMachine> Fold<S> {
                     _ => Folded::Void,
                 }
             }
-            Some(Record::Command(bytes)) if self.state.is_some() => {
-                self.run = None;
-                match S::decode(&bytes) {
-                    Some(command) => Folded::Applied(
-                        self.state
-                            .as_mut()
-                            .expect("the fold holds a state")
-                            .apply(at, command),
-                    ),
-                    None => Folded::Void,
+            Some(Record::Command(bytes)) => {
+                let folded = match &mut self.state {
+                    Some(state) => {
+                        apply_to(state, at, &bytes).map_or(Folded::Void, Folded::Applied)
+                    }
+                    None => Folded::InRun,
+                };
+                if let Some(run) = &mut self.run {
+                    run.commands.push((at, bytes));
                 }
+                folded
             }
-            _ => {
-                self.run = None;
-                Folded::Void
-            }
+            _ if self.state.is_none() => Folded::InRun,
+            _ => Folded::Void,
         };
         // Rule 4: before its first run, a fold from a floor takes only the
-        // records of the run that begins at the floor.
-        if self.state.is_none() && !matches!(folded, Folded::InRun) {
-            self.run = None;
+        // records from the `Begin` to the `End` of the run at the floor.
+        if self.state.is_none() && self.run.is_none() {
             return Err(FoldError::NoCheckpointAtFloor { at });
         }
         self.next = Seq(at.0 + 1);
         Ok(folded)
     }
+}
+
+/// Applies the command in `bytes` to `state`. `None` when they hold none.
+fn apply_to<S: StateMachine>(state: &mut S, at: Seq, bytes: &[u8]) -> Option<S::Outcome> {
+    S::decode(bytes).map(|command| state.apply(at, command))
 }
 
 #[cfg(test)]

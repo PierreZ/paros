@@ -1,12 +1,13 @@
 # replicated-state-machine-sim
 
-Test only. The members of `paros-replicated-state-machine` with one writer on
-the whole journal of `journal-sim`. `README.md` has the phases of a run and
+Test only. The members of `paros-replicated-state-machine`, with one writer
+and with many, on the whole journal of `journal-sim`. `README.md` has the phases of a run and
 the table of the judges. The absolute rule of the root `AGENTS.md` applies: a
 red seed is a finding.
 
-- `src/ledger.rs`: the state machine. It deduplicates nothing, so a transfer
-  that lands twice shows in its history.
+- `src/ledger.rs`: the state machine. With one writer it deduplicates
+  nothing, so a transfer that lands twice shows in its history. With many
+  writers it applies a transfer once by its id.
 - `src/event.rs`: the event stream (`Registry`) in the state of the
   iteration, and the `Phase` that the members follow. Own types: they copy no
   type of a paros crate.
@@ -17,6 +18,7 @@ red seed is a finding.
   the levels reboot to cuts. Every answer of a call has an arm: one that the
   contract excludes becomes `Event::Broken`. `Pace` and `call_timeout` are
   drawn once per seed.
+- `src/member/many.rs`: the moves with many writers.
 - `src/line.rs`: the faults between a member and its handle: a lost answer,
   and a stop after a write. While a member is stopped, another one takes the
   writer, checkpoints and truncates (`Program::any_move`), so the floor
@@ -27,7 +29,7 @@ red seed is a finding.
 - `src/workload.rs`: the phases. The quiet tail uses `journal_sim::workload::settle`.
 - `src/system.rs`: the journal and the group of the members as one `System`
   of `journal-sim`; `campaign` makes the campaign of a level.
-- `src/lib.rs`: `MOVES`, `FAULTY_MOVES` and `restart`, the moves that a campaign must
+- `src/lib.rs`: `unreached`, the moves that a campaign of each writer mode must
   reach. A move that a level does not reach gets a steer, never an exception.
 - `src/bin/campaign.rs`: runs seeds by hand and every night
   (`.github/workflows/journal-sim-nightly.yml`).

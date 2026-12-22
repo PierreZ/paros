@@ -62,7 +62,9 @@ appends and then plays the log until that entry and returns the result" ([LSP §
 
 - **A write with no answer.** With one writer, the member sends the same records again at the
   same position (`Member::settle`). The journal answers a copy of a write it took as a duplicate,
-  under any writer (`docs/design/journal-calls.md`), so the command applies once.
+  under any writer (`docs/design/journal-calls.md`), so the command applies once. With many
+  writers, the journal knows no copy: the member never sends the records again. The program
+  proposes the command again, and the state machine applies it once by an id in the command.
 - **A new member.** It reads from position 0; a journal that was truncated answers `Truncated`
   with its floor, and the member starts again from the floor, where a checkpoint run begins.
 - **A new writer.** `Member::lead` is a compare-and-set on the writer it saw
@@ -73,8 +75,9 @@ appends and then plays the log until that entry and returns the result" ([LSP §
 - Same records in the same order, deterministic `apply` ⇒ same state at the same position
   ([PMS §3]).
 - A checkpoint run counts only when its `Begin` lands at the position it covers. Each `Chunk`
-  and `End` names its run by that position, and any other record inside the run (a record of
-  another run too) drops it ([`docs/architecture/` at 7c5f3ab](https://github.com/PierreZ/paros/tree/7c5f3ab/docs/architecture) §3.9; the rule `ViewTrue` of the
+  and `End` names its run by that position, and a run that begins inside another one drops it. A
+  command that lands inside a run (with many writers) applies at its place, and once more to the
+  state of the run at its `End` ([`docs/architecture/` at 7c5f3ab](https://github.com/PierreZ/paros/tree/7c5f3ab/docs/architecture) §3.9; the rule `ViewTrue` of the
   coordination store in [`docs/architecture/04-roles.md` at 7c5f3ab](https://github.com/PierreZ/paros/blob/7c5f3ab/docs/architecture/04-roles.md)). So a run never skips a record, with one
   writer or many.
 - A truncate goes only to a run that the fold took, so the first record above the floor begins a
@@ -86,7 +89,7 @@ appends and then plays the log until that entry and returns the result" ([LSP §
 
 - A `sync` reads to the end of the journal at its first read, so it ends under steady writes.
 - With many writers, a checkpoint can starve: a record that lands between the read and the run
-  drops the run. This is an open point of the coordination store (§12, L14).
+  drops the run, and one inside the run does not. This is an open point of the coordination store (§12, L14).
 
 ## 8. Costs
 
@@ -101,8 +104,8 @@ appends and then plays the log until that entry and returns the result" ([LSP §
   `record.rs` (`Record`, `MAGIC`, `crc32c`).
 - `crates/lib/paros-journal-port`: the trait `Journal` of the four calls, which the `Handle` of
   paros-journal implements, and `MemJournal`.
-- Judges: `tests/scenarios.rs` of paros-replicated-state-machine on `MemJournal`. `crates/sim/replicated-state-machine-sim` runs members with
-  one writer on the whole journal under faults, with five judges: agreement, once, fresh,
+- Judges: `tests/scenarios.rs` of paros-replicated-state-machine on `MemJournal`. `crates/sim/replicated-state-machine-sim` runs members
+  in both writer modes on the whole journal under faults, with five judges: agreement, once, fresh,
   contract and converge.
 - Divergence from Delos: no LocalStore and no playback cursor on disk. A member keeps its state
   in memory and rebuilds it from the journal, as a stateless coordinator does
@@ -121,7 +124,10 @@ appends and then plays the log until that entry and returns the result" ([LSP §
 - A deposed writer gets `Truncated` (judged before the fence) once the new writer truncated
   above its tail; the member treats any refusal that names another writer as deposed.
 - A state machine whose `checkpoint` depends on history breaks "restored equals folded".
-- With many writers, a write sent again can land two times: the member never sends it again.
+- With many writers, a write sent again can land two times: the member never sends it again, and a
+  state machine whose program proposes again carries its own id (`Ledger::by_id` of the simulation).
+- A read from a new member can meet a truncate of another member: the fold then holds no state at
+  the end of the read, and `Member::sync` reads on from the new floor.
 
 ## 11. Relatives
 

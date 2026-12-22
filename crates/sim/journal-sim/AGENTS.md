@@ -166,7 +166,7 @@ journal plan: <https://claude.ai/artifact/MwHhXTvf22h5sRTFfnHhZS>, tab
   nothing starts a fix by itself.
 - `src/system.rs`, `src/campaign.rs`: what a system under test gives, and
   the run of many seeds at one level. `Campaign::workload` runs another
-  workload under the same levels, and `ParosJournal::one_writer` with
+  workload under the same levels, and `ParosJournal::of_program` with
   `ParosJournal::open` gives it a handle of the journal:
   `replicated-state-machine-sim` builds on them.
 - `src/under_test.rs` and `src/under_test/`: the system under test, one

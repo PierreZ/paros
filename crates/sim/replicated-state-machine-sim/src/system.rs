@@ -1,4 +1,4 @@
-//! The system: the journal of journal-sim with one writer, and the members
+//! The system: the journal of journal-sim with one writer or many, and the members
 //! above it in a group of processes of their own.
 //!
 //! The members hold nothing on a disk, so the fault engine takes any of
@@ -10,6 +10,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use journal_sim::campaign::Campaign;
 use journal_sim::level::Level;
+use journal_sim::operation::Writers;
 use journal_sim::system::{Connection, System};
 use journal_sim::under_test::ParosJournal;
 use moonpool_sim::{GroupFaults, SimContext, SimulationBuilder, SimulationResult};
@@ -26,29 +27,33 @@ const MEMBERS: std::ops::RangeInclusive<usize> = 2..=4;
 pub struct Members {
     journal: ParosJournal,
     level: Level,
+    writers: Writers,
     planted: Option<Break>,
 }
 
 impl Members {
-    /// The members, with a planted break or none.
+    /// The members of a journal in the writer mode `writers`, with a
+    /// planted break or none.
     #[must_use]
-    pub fn new(planted: Option<Break>) -> Self {
+    pub fn new(writers: Writers, planted: Option<Break>) -> Self {
         Self {
-            journal: ParosJournal::one_writer(RECORD_FLOOR),
+            journal: ParosJournal::of_program(writers, RECORD_FLOOR),
             level: Level::default(),
+            writers,
             planted,
         }
     }
 }
 
-/// A campaign of the members at `level`, with a planted break or none.
+/// A campaign of the members at `level` on a journal in the writer mode
+/// `writers`, with a planted break or none.
 #[must_use]
-pub fn campaign(level: Level, planted: Option<Break>) -> Campaign {
-    let members = Members::new(planted);
+pub fn campaign(level: Level, writers: Writers, planted: Option<Break>) -> Campaign {
+    let members = Members::new(writers, planted);
     Campaign::new(members, level).workload(move |_, level, tally| {
         let mut journal = members.journal;
         journal.at_level(level);
-        Box::new(MembersWorkload::new(journal, planted, tally))
+        Box::new(MembersWorkload::new(journal, writers, planted, tally))
     })
 }
 
@@ -77,12 +82,13 @@ impl System for Members {
         let Self {
             journal,
             level,
+            writers,
             planted,
         } = *self;
         journal
             .processes(builder)
             .processes(MEMBERS, move || {
-                Box::new(MemberProcess::new(journal, level, planted))
+                Box::new(MemberProcess::new(journal, level, writers, planted))
             })
             .faults(GroupFaults::Random)
             .only(&level.kinds())

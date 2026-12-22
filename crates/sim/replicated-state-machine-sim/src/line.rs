@@ -8,6 +8,7 @@
 
 use std::time::Duration;
 
+use journal_sim::operation::Writers;
 use moonpool_sim::{
     RandomProvider, SimContext, SimRandomProvider, SimTimeProvider, TimeProvider, swarm_op_enabled,
 };
@@ -27,10 +28,20 @@ const HALT: u8 = 13;
 /// member writes few of them.
 const LOSE_CHECKPOINT: f64 = 0.3;
 
+/// The same for each write of a run before its last one: most of the runs
+/// that go in several writes end.
+const LOSE_PART: f64 = 0.1;
+
 /// The longest stop of a member after a write. It ends before that when
 /// another member took the writer, wrote a checkpoint and truncated
 /// ([`crate::member`]).
 const STOP: Duration = Duration::from_secs(8);
+
+/// The odds that a member waits between two writes of one checkpoint run,
+/// and the longest wait, in milliseconds: on a journal with many writers,
+/// the records of the other members land inside the run then.
+const SPLIT: f64 = 0.8;
+const SPLIT_MS: u64 = 400;
 
 /// The time between two looks of a stopped member at the event stream.
 const POLL: Duration = Duration::from_millis(100);
@@ -47,11 +58,17 @@ pub struct Line<J> {
     /// The odds that the member stops before it reads the answer of a
     /// write.
     stop: f64,
+    /// The most records of one write of a checkpoint run: a larger one is
+    /// too large. `None` for the limit of the journal alone.
+    part: Option<usize>,
 }
 
 impl<J: Journal> Line<J> {
-    /// The journal `inner` of member `me`, behind a line whose odds the seed draws.
-    pub fn new(inner: J, me: MemberId, ctx: &SimContext) -> Self {
+    /// The journal `inner` of member `me`, behind a line whose odds the seed
+    /// draws. On a journal with many writers (`writers`), half of the
+    /// members can write only a few records of a checkpoint run at a time,
+    /// as with a small write limit.
+    pub fn new(inner: J, me: MemberId, writers: Writers, ctx: &SimContext) -> Self {
         let random = ctx.random().clone();
         let odds = |id: u8, most: f64| {
             if swarm_op_enabled(id) {
@@ -61,6 +78,8 @@ impl<J: Journal> Line<J> {
             }
         };
         let (lose, stop) = (odds(LOSE, 0.6), odds(HALT, 0.6));
+        let part = (writers == Writers::Many && random.random_bool(0.5))
+            .then(|| random.random_range(1..4usize));
         Self {
             inner,
             me,
@@ -69,7 +88,14 @@ impl<J: Journal> Line<J> {
             registry: Registry::of(ctx.state()),
             lose,
             stop,
+            part,
         }
+    }
+
+    /// The most records of one write that holds no command first, under the
+    /// limit `records` of the journal.
+    pub fn part(&self, records: usize) -> usize {
+        self.part.map_or(records, |part| part.min(records))
     }
 
     /// Does a fault with `odds` strike now? One member stops at a time, and
@@ -91,11 +117,24 @@ impl<J: Journal> Journal for Line<J> {
             records.first().and_then(|record| Record::decode(record)),
             Some(Record::Command(_))
         );
+        if !is_command && self.part.is_some_and(|most| records.len() > most) {
+            return Err(CallError::TooLarge);
+        }
+        let run_goes_on = matches!(
+            records.last().and_then(|record| Record::decode(record)),
+            Some(Record::Begin { .. } | Record::Chunk { .. })
+        );
         let answer = self.inner.write(leader, seq, records).await;
+        if run_goes_on && answer.is_ok() && self.strikes(SPLIT) {
+            let wait = Duration::from_millis(self.random.random_range(1..SPLIT_MS));
+            let _ = self.time.sleep(wait).await;
+        }
         // A handle refuses a record above its limit itself: no answer of the
         // journal is lost.
         let lose = if is_command {
             self.lose
+        } else if run_goes_on {
+            LOSE_PART
         } else {
             LOSE_CHECKPOINT
         };
