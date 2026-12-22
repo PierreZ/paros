@@ -2009,6 +2009,35 @@ fn a_handover_outside_the_pool_that_starts_is_red() {
 }
 
 #[test]
+fn a_handover_to_a_matchmaker_that_joined_is_judged_in_the_pool() {
+    // Matchmaker 9 is outside the pool of the first `Members` answer, and
+    // joins it later: a handover that names it may be refused as stale.
+    let handover = |joined: u64| {
+        let (mut h, _) = start();
+        h.push(Event::Change {
+            change: Change::Members,
+            answer: members(),
+        });
+        h.push(Event::MatchmakerJoined {
+            matchmaker: MatchmakerRef(joined),
+        });
+        let at = h.push(Event::Change {
+            change: Change::HandOver {
+                generation: 0,
+                matchmakers: vec![TaskId(4), TaskId(9)],
+            },
+            answer: ChangeAnswer::Refused("stale"),
+        });
+        (h, at)
+    };
+    let (h, _) = handover(9);
+    assert_eq!(h.verdict("inputs"), Verdict::Green);
+    // Another matchmaker joined: 9 is still outside the pool.
+    let (h, at) = handover(10);
+    h.assert_red("inputs", at, "outside the matchmaker pool");
+}
+
+#[test]
 fn a_move_with_no_member_that_starts_is_red() {
     let (h, at) = change_answered(
         Change::Reconfigure {
