@@ -452,12 +452,9 @@ where
             self.spare = spare;
             self.passes = 2;
         }
-        if self
-            .storage
-            .scrub(spare)
-            .await
-            .map_err(TaskError::Storage)?
-        {
+        // A move waits only for the pass that a spare still owes.
+        let soon = spare && self.passes > 0;
+        if self.storage.scrub(soon).await.map_err(TaskError::Storage)? {
             self.passes = self.passes.saturating_sub(1);
         }
         Ok(())
@@ -1699,7 +1696,7 @@ mod tests {
         fn persist(&mut self, _writes: &[WriteOp]) -> impl Future<Output = io::Result<()>> {
             std::future::ready(Err(io::Error::other("this test boots only")))
         }
-        fn scrub(&mut self, _spare: bool) -> impl Future<Output = io::Result<bool>> {
+        fn scrub(&mut self, _soon: bool) -> impl Future<Output = io::Result<bool>> {
             std::future::ready(Ok(true))
         }
     }
@@ -1773,7 +1770,7 @@ mod tests {
             std::future::pending()
         }
 
-        fn scrub(&mut self, _spare: bool) -> impl Future<Output = io::Result<bool>> {
+        fn scrub(&mut self, _soon: bool) -> impl Future<Output = io::Result<bool>> {
             std::future::pending()
         }
     }
@@ -1829,7 +1826,7 @@ mod tests {
             std::future::ready(Ok(()))
         }
 
-        fn scrub(&mut self, _spare: bool) -> impl Future<Output = io::Result<bool>> {
+        fn scrub(&mut self, _soon: bool) -> impl Future<Output = io::Result<bool>> {
             std::future::ready(Ok(true))
         }
     }
@@ -1996,6 +1993,77 @@ mod tests {
             .map(|(_, _, done)| *done)
             .collect();
         assert_eq!(promises, [1, 1, 1]);
+    }
+
+    /// A node storage that ends its first pass at the third scrub, then one at
+    /// each scrub, and keeps what each one was asked.
+    struct Scrubbed<'a> {
+        image: Option<MemStorage>,
+        soon: &'a Mutex<Vec<bool>>,
+    }
+
+    impl Storage for Scrubbed<'_> {
+        type Image = Option<MemStorage>;
+        type Write = WriteOp;
+
+        fn load(&mut self) -> impl Future<Output = io::Result<Option<MemStorage>>> {
+            std::future::ready(Ok(self.image.take()))
+        }
+
+        fn persist(&mut self, _writes: &[WriteOp]) -> impl Future<Output = io::Result<()>> {
+            std::future::ready(Ok(()))
+        }
+
+        fn scrub(&mut self, soon: bool) -> impl Future<Output = io::Result<bool>> {
+            let mut asked = self.soon.lock().unwrap();
+            asked.push(soon);
+            std::future::ready(Ok(asked.len() >= 3))
+        }
+    }
+
+    /// A clock whose every wait ends at the next poll.
+    struct NextPoll;
+
+    impl Clock for NextPoll {
+        fn now(&self) -> Duration {
+            Duration::ZERO
+        }
+
+        async fn sleep(&self, _duration: Duration) {
+            let mut waited = false;
+            std::future::poll_fn(|_| {
+                if std::mem::replace(&mut waited, true) {
+                    Poll::Ready(())
+                } else {
+                    Poll::Pending
+                }
+            })
+            .await;
+        }
+    }
+
+    /// A spare asks for the end of a pass soon until the pass that it owes
+    /// ended, and no more after it. A member never does.
+    #[test]
+    fn a_spare_scrubs_at_the_pace_of_a_member_once_its_pass_ended() {
+        let config = journal(1).with_members([2, 3].map(NodeId));
+        for (node, first) in [(1, true), (2, false)] {
+            let node = NodeId(node);
+            let soon = Mutex::default();
+            let storage = Scrubbed {
+                image: Some(MemStorage::new(config.node_config(node))),
+                soon: &soon,
+            };
+            let run = run_node(&config, node, storage, Unused, NextPoll, Unused);
+            let mut run = pin!(run);
+            let mut cx = Context::from_waker(Waker::noop());
+            while soon.lock().unwrap().len() < 6 {
+                assert!(run.as_mut().poll(&mut cx).is_pending(), "the node runs");
+            }
+            let soon = soon.lock().unwrap();
+            assert_eq!(soon[..3], [first; 3], "node {node:?} until its pass ended");
+            assert_eq!(soon[3..6], [false; 3], "node {node:?} after its pass");
+        }
     }
 
     /// The decision of `slot`, from node 2 at round 1.
