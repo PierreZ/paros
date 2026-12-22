@@ -281,6 +281,7 @@ fn a_machine_that_lost_its_disk_counts_in_no_number() {
     };
     machines.insert(id(6), replacement);
     set_health(&mut facts, 6, Health::Answers);
+    facts.controller.as_mut().expect("a controller").socket = socket(4);
     // The address answers: it is the replacement, and the old members are
     // gone.
     assert_eq!(value(&facts, "Machines"), "5");
@@ -291,11 +292,31 @@ fn a_machine_that_lost_its_disk_counts_in_no_number() {
     assert_eq!(line(&report(&facts), "acme/orders").spares, Some(1));
     let text = print_details(&report(&facts));
     assert!(
-        text.contains("  10.0.0.4:4500   answers         0 members   0 spares\n"),
+        text.contains("  10.0.0.4:4500   answers         0 members   0 spares   controller\n"),
         "{text}"
     );
     assert!(text.contains("  10.0.0.4:4500   lost its disk\n"), "{text}");
+    assert!(
+        text.find("4:4500   answers") < text.find("4:4500   lost"),
+        "{text}"
+    );
     assert_eq!(ending(&facts), "The cell is available.\n");
+}
+
+#[test]
+fn with_no_list_of_machines_the_silent_addresses_still_show() {
+    let mut facts = well();
+    facts.machines = None;
+    kill(&mut facts, 4);
+    assert_eq!(value(&facts, "Machines"), "unknown");
+    assert_eq!(
+        ending(&facts),
+        "The cell is available. The list of its machines is unknown. 1 machine needs attention:
+  10.0.0.4:4500 does not answer
+"
+    );
+    let text = print_details(&report(&facts));
+    assert!(text.contains("\nMachines:\n  unknown\n"), "{text}");
 }
 
 #[test]
@@ -326,6 +347,10 @@ fn a_member_that_the_description_does_not_hold_is_unknown() {
     assert_eq!(state(&facts, "acme/users"), JournalState::Unknown);
 
     let mut facts = well();
+    users_now(&mut facts).pool.push(NodeId(77));
+    assert_eq!(state(&facts, "acme/users"), JournalState::Unknown);
+
+    let mut facts = well();
     let set = vec![MatchmakerId(11), MatchmakerId(77), MatchmakerId(15)];
     users_now(&mut facts).matchmakers = MatchmakerSet::new(MatchmakerGeneration::default(), set);
     assert_eq!(state(&facts, "acme/users"), JournalState::Unknown);
@@ -350,6 +375,19 @@ fn a_journal_in_a_move_heals() {
 }
 
 #[test]
+fn a_move_makes_the_fault_tolerance_unknown() {
+    // Machine 4 died, and `users` moves from 1, 4 and 5 to 1, 2 and 5. The
+    // old configuration still counts: one more stop of 1 or 5 breaks it.
+    let mut facts = well();
+    kill(&mut facts, 4);
+    *users(&mut facts) = journal([1, 2, 5], [3, 4]);
+    users_now(&mut facts).moving = true;
+    let report = report(&facts);
+    assert_eq!(line(&report, "acme/users").tolerance, None);
+    assert_eq!(value(&facts, "Fault tolerance"), "unknown");
+}
+
+#[test]
 fn a_journal_with_a_dead_matchmaker_heals() {
     let mut facts = well();
     // The nodes left machine 4, and the matchmakers did not yet.
@@ -365,6 +403,9 @@ fn a_journal_with_a_dead_matchmaker_heals() {
     );
     // Spare nodes: 3. Spare matchmakers: 2 and 3.
     assert_eq!(users.spares, Some(1), "the nodes are the weak half");
+    // Machine 2 holds a node of `users` and a spare matchmaker: a member.
+    let machines = report.machines.as_ref().expect("the machines");
+    assert_eq!(machines[1].journals, Some((5, 0)));
 }
 
 #[test]

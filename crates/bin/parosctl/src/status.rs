@@ -15,7 +15,9 @@
 //!   matchmakers, each on its machine.
 //! - **The fault tolerance** is the one of the weakest journal, the two
 //!   journals of the cell included: the machines that can stop with no
-//!   journal that stops.
+//!   journal that stops. While a journal moves, the configuration before the
+//!   move is still in force and [`Members`] does not name it, so the fault
+//!   tolerance is unknown.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -137,11 +139,12 @@ pub struct JournalLine {
     pub state: JournalState,
     /// The addresses of its nodes in force.
     pub members: Option<Vec<SocketAddr>>,
-    /// The spares that can still replace a member: the smaller number of the
-    /// nodes and of the matchmakers.
+    /// The spares that answer: the smaller number of the nodes and of the
+    /// matchmakers. A spare that left the journal for good still counts,
+    /// because no call tells it apart.
     pub spares: Option<usize>,
     /// The machines that can stop, whichever they are, with no stop of the
-    /// journal.
+    /// journal. `None` while the journal moves: see the module.
     pub tolerance: Option<usize>,
 }
 
@@ -161,7 +164,8 @@ pub enum Controller {
 pub struct Report {
     /// Each address that the tool asked, and whether it answered.
     pub asked: BTreeMap<SocketAddr, bool>,
-    /// Every machine, in the order of the addresses.
+    /// Every machine, in the order of the addresses. A machine that lost its
+    /// disk comes after the one that took its address.
     pub machines: Option<Vec<MachineLine>>,
     /// The controller.
     pub controller: Controller,
@@ -235,8 +239,8 @@ struct Seats {
 }
 
 impl Seats {
-    /// `None` when a call got no answer, or when the journal names a member
-    /// that its description does not hold.
+    /// `None` when a call got no answer, or when the journal names a node or
+    /// a matchmaker that its description does not hold.
     fn of(fact: &JournalFact) -> Option<Self> {
         let (booking, now) = (fact.description.as_ref()?.booking(), fact.members.as_ref()?);
         let nodes: BTreeMap<_, _> = booking.nodes.all().collect();
@@ -246,8 +250,8 @@ impl Seats {
         let spare_matchmakers = matchmakers.iter().filter(|(id, _)| !set.contains(id));
         Some(Self {
             spare_nodes: spare_nodes
-                .filter_map(|id| nodes.get(id).copied())
-                .collect(),
+                .map(|id| nodes.get(id).copied())
+                .collect::<Option<_>>()?,
             spare_matchmakers: spare_matchmakers.map(|(_, on)| *on).collect(),
             nodes: (now.members.iter())
                 .map(|id| Some((id.0, *nodes.get(id)?)))
@@ -299,8 +303,8 @@ impl Facts {
         let Some(controller) = &self.controller else {
             return match asked {
                 Some(false) => MachineState::Silent,
-                // The answer came from the address. It is the one of this
-                // machine only if no other machine took the address.
+                // The answer names no machine. A replacement that the list
+                // of the machines does not hold yet reads as this machine.
                 Some(true) if known.is_some() => MachineState::Answers,
                 _ => MachineState::Unknown,
             };
@@ -368,7 +372,7 @@ impl Facts {
             let Some(margins) = margins else {
                 return line;
             };
-            line.tolerance = margins.into_iter().min();
+            line.tolerance = margins.into_iter().min().filter(|_| !now.moving);
             line.state = if !seats.members().all(may_answer) {
                 JournalState::Healing(Healing::Silent)
             } else if !seats.members().all(answers) {
@@ -561,14 +565,19 @@ fn last_sentences(report: &Report) -> String {
             "a create does not answer."
         });
     }
-    let attention = report.machines.iter().flatten();
-    let attention: Vec<String> = attention
-        .filter_map(|line| match line.state {
-            MachineState::Silent => Some(format!("{} does not answer", line.socket)),
+    let silent = |socket: &SocketAddr| format!("{socket} does not answer");
+    let attention: Vec<String> = if let Some(machines) = &report.machines {
+        let wrong = machines.iter().filter_map(|line| match line.state {
+            MachineState::Silent => Some(silent(&line.socket)),
             MachineState::Unknown => Some(format!("{} is unknown", line.socket)),
             MachineState::Answers | MachineState::Lost => None,
-        })
-        .collect();
+        });
+        wrong.collect()
+    } else {
+        text.push_str(" The list of its machines is unknown.");
+        let asked = report.asked.iter().filter(|(_, answered)| !**answered);
+        asked.map(|(socket, _)| silent(socket)).collect()
+    };
     if !attention.is_empty() {
         let who = count(attention.len(), "machine needs", "machines need");
         write!(text, " {who} attention:").expect("a String takes every text");
