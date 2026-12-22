@@ -5,10 +5,12 @@
 //! The journal `acme/orders' has been created
 //! ```
 //!
-//! The library holds the commands and runs them on a [`Client`]. It opens no
-//! socket: the program that does comes later. The output has the style of
+//! The library holds the commands and runs them on a [`Client`]. [`program`]
+//! makes that client and runs one command. The output has the style of
 //! `fdbcli`: short sections, one `name - value` on each line, and addresses
 //! and names in place of ids.
+
+pub mod program;
 
 use std::fmt::{self, Write as _};
 use std::net::SocketAddr;
@@ -45,6 +47,10 @@ pub struct Reach {
         required = true
     )]
     pub machines: Vec<SocketAddr>,
+    /// The address where the machines reach this command: a journal sends
+    /// its answers there. Port 0 takes a free port.
+    #[arg(long, value_name = "IP:PORT", default_value = "127.0.0.1:0")]
+    pub listen: SocketAddr,
 }
 
 /// The name of a journal as a person types it: `tenant/journal`.

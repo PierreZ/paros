@@ -1,11 +1,37 @@
 # parosd
 
-The machine of a parosd cell, as a library. The program does not exist yet.
+The machine of a parosd cell: a library, and the program `parosd` on tokio.
+
+```
+parosd --listen 127.0.0.1:4501 --data ./cell/1 --cell 127.0.0.1:4501,127.0.0.1:4502,127.0.0.1:4503
+```
+
+- `--listen` is the address of the machine for ever. The machine refuses to
+  start at another one, and it refuses port 0 and `0.0.0.0`.
+- `--data` is the directory of its disk. One process at a time uses it: the
+  program locks the file `LOCK` in it.
+- `--cell`, or `PAROS_CELL`, names the machines of the cell. A machine that lost
+  its disk asks them for the plan.
+
+The program prints one line when it starts and one when it fails. SIGINT and
+SIGTERM end it at once with code 0. The other exit codes:
+
+| Code | Meaning |
+|---|---|
+| 75 | the disk or the network failed: start the same command again |
+| 70 | a wrong flag or a bug: the same command fails again |
+
+Whoever runs the program starts it again after 75. `scripts/demo-cell.sh` has
+the loop, and runs five machines on one host.
+
+The library:
+
 `parosd::run(providers, settings, watch)` is one process of a machine, and it
 returns only on an error.
 
 - `src/machine.rs`: `run`. It opens the disk, starts the tasks that the
   manifest names, and answers the calls of the cell.
+- `src/flags.rs` and `src/main.rs`: the program.
 - `src/disk.rs`: the manifest and the directory of each store, with the format
   rule.
 - `src/tasks.rs`: runs the tasks of paros-journal, each on its own store.
@@ -43,6 +69,10 @@ answers. Run it with `cargo run -p parosd --example cell_sim`.
 
 ## Limits
 
+- No credential and no encryption: use `127.0.0.1`, or a network that you trust.
+- Linux is the tested system. On macOS, a flush does not reach the drive, so a
+  power cut can lose an acknowledged write.
+- The program logs nothing between its first line and its end.
 - The machine does not read the control journal yet. It runs only the two
   journals of the cell, and it answers "not ready" to `open`, `list` and
   `list_tenants`.

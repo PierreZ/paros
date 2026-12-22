@@ -44,9 +44,14 @@ it again with the same machines: it goes on with the plan that it gave.
 
 A journal is always `tenant/journal`.
 
-The crate is a library: it reads a command line, runs the command on a
-`Client` of paros-client and answers the text to print. The program does not
-exist yet. The example `cell_sim` of `crates/bin/parosd` runs the commands
+The program prints the text on stdout, or `ERROR:` and the reason on stderr with
+code 1. It listens, because a journal sends its answers to the address of the
+client: with machines on other hosts, give `--listen` an address of this host
+that they can call. The default is a free port of `127.0.0.1`.
+
+The library holds everything but the process: `program::run` takes the
+providers of moonpool from its caller, so a simulation runs the same program.
+The example `cell_sim` of `crates/bin/parosd` runs the commands
 under moonpool-sim.
 
 ## Limits
