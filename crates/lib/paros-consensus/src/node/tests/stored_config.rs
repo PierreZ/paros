@@ -169,8 +169,12 @@ fn a_leader_moves_to_an_order() {
     assert_eq!(nodes[0].role(), NodeRole::Leader);
     assert_eq!(nodes[0].ballot(), b);
     assert_eq!(
-        nodes[0].stored_config().map(|s| s.config.clone()),
-        Some(ordered.clone())
+        nodes[0].stored_config(),
+        Some(&StoredConfig {
+            bound: Bound::Heard(b.next_step()),
+            config: ordered.clone(),
+        }),
+        "the order is bound to the move that registers it"
     );
     let requests = drain_match_requests(&mut nodes[0]);
     assert!(
@@ -426,4 +430,139 @@ fn an_outsider_on_the_bootstrap_waits_two_timeouts() {
     let requests = drain_match_requests(&mut n);
     assert_ne!(requests, vec![]);
     assert!(requests.iter().all(|(_, r)| r.config == cfg(&[0, 1, 2])));
+}
+
+/// The nodes that run, their disks and the matchmakers of one deployment.
+struct Deployment {
+    nodes: Vec<Option<ColocatedNode>>,
+    disks: Vec<MemStorage>,
+    matchmakers: Vec<Matchmaker>,
+}
+
+impl Deployment {
+    /// Nodes 0 to 5, three matchmakers, and the bootstrap {0, 1, 2}.
+    fn new() -> Self {
+        let disks: Vec<MemStorage> = (0..6)
+            .map(|id| {
+                let mut storage = MemStorage::for_node(id, &[0, 1, 2]);
+                storage.config.nodes = (0..6).map(NodeId).collect();
+                storage.config.matchmakers = (0..3).map(MatchmakerId).collect();
+                storage
+            })
+            .collect();
+        Self {
+            nodes: disks
+                .iter()
+                .map(|disk| Some(ColocatedNode::new(disk, Limits::DEFAULT)))
+                .collect(),
+            disks,
+            matchmakers: registries(3),
+        }
+    }
+
+    fn node(&mut self, at: usize) -> &mut ColocatedNode {
+        self.nodes[at].as_mut().expect("the node runs")
+    }
+
+    /// Delivers until no node sends anything.
+    fn settle(&mut self) {
+        loop {
+            let mut wire = Vec::new();
+            let mut answers = Vec::new();
+            for (n, disk) in self.nodes.iter_mut().zip(&mut self.disks) {
+                let Some(n) = n else { continue };
+                disk.apply(n.ready().writes());
+                let (messages, requests) = drain_with(n, |r| r.to_matchmakers().clone());
+                wire.extend(messages);
+                for (matchmaker, request) in requests {
+                    let at = usize::try_from(matchmaker.0).expect("a small id");
+                    let matchmaker = &mut self.matchmakers[at];
+                    matchmaker.step(request);
+                    let ready = matchmaker.ready();
+                    answers.extend(ready.replies());
+                    ready.advance();
+                }
+            }
+            if wire.is_empty() && answers.is_empty() {
+                return;
+            }
+            let at = |to: NodeId| usize::try_from(to.0).expect("a small id");
+            for (to, answer) in answers {
+                if let Some(n) = &mut self.nodes[at(to)] {
+                    n.step_matchmaker(answer);
+                }
+            }
+            for (to, message) in wire {
+                if let Some(n) = &mut self.nodes[at(to)] {
+                    n.step(message);
+                }
+            }
+        }
+    }
+
+    /// The election clock of a node fires, and everything it sends arrives.
+    fn elect(&mut self, at: usize) {
+        fire_election(self.node(at));
+        self.settle();
+    }
+}
+
+/// A leader starts the move it was ordered and dies before a registration
+/// leaves it. Another node leads, moves elsewhere, and its GC floor passes
+/// the dead move, so the faults may take the spare that only the dead move
+/// names. The old leader restarts and campaigns: the matchmakers refuse the
+/// order as released, and the live majority of the configuration in force
+/// elects a leader that commits.
+#[test]
+fn a_restart_after_a_started_move_registers_no_released_order() {
+    let mut run = Deployment::new();
+    run.elect(2);
+    let OrderResult::Started(dead) = run.node(2).order_configuration(&cfg(&[1, 2, 3])) else {
+        panic!("the move starts");
+    };
+    let writes = run.node(2).ready().writes().to_vec();
+    run.disks[2].apply(&writes);
+    run.nodes[2] = None;
+    run.elect(1);
+    let moved = run.node(1).order_configuration(&cfg(&[0, 1, 5]));
+    assert!(matches!(moved, OrderResult::Started(_)));
+    run.settle();
+    for _ in 0..3 {
+        run.node(1).set_election_timeout(NO_CHECK_QUORUM);
+        run.node(1).tick();
+        run.settle();
+    }
+    assert!(
+        run.matchmakers.iter().all(|m| m.gc_watermark() > dead),
+        "the floor passed the dead move"
+    );
+    // One member of {0, 1, 5} and the spare 3 are lost.
+    run.nodes[1] = None;
+    run.nodes[3] = None;
+    run.nodes[2] = Some(ColocatedNode::new(&run.disks[2], Limits::DEFAULT));
+    let stored = StoredConfig {
+        bound: Bound::Heard(dead),
+        config: cfg(&[1, 2, 3]),
+    };
+    assert_eq!(run.node(2).stored_config(), Some(&stored));
+    run.elect(2);
+    assert!(
+        run.matchmakers
+            .iter()
+            .all(|m| m.registry().values().all(|r| r.config != stored.config)),
+        "no matchmaker registers the released order"
+    );
+    for at in [0, 5, 2, 0, 5] {
+        if !run.node(at).is_leader() {
+            run.elect(at);
+        }
+        if run.node(at).is_leader() {
+            let _ = run.node(at).propose_entry(entry(1, 1, 1));
+            run.settle();
+            if run.node(at).hard_state().chosen_index.is_some() {
+                return;
+            }
+        }
+    }
+    panic!("no leader commits");
 }

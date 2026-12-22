@@ -560,20 +560,16 @@ fn a_trim_point_jump_keeps_only_the_blocked_slots_above_it() {
     p.probe_retain_from(Slot(1));
     assert_eq!(blocked_slots(&p), vec![Slot(1)]);
     assert_eq!(p.probe_elapsed(), Some(1), "the clock runs on");
-    // Node 4 reports a value at the dropped slot 0: the probe ignores it.
+    // Node 4 answers a `Prepare` from before the jump, with a value at the
+    // dropped slot 0. The probe ignores that page and asks again from the
+    // jump on.
     let mut have = BTreeMap::new();
     have.insert(Slot(0), (ballot(0, 2), cmd(6)));
-    assert_eq!(
-        p.fold_probe_promise(
-            NodeId(4),
-            ballot(1, 0),
-            Slot(0),
-            &have,
-            &BTreeMap::new(),
-            None,
-        ),
-        PromiseFold::Answered
-    );
+    let mut answer = |from, have: &BTreeMap<_, _>| {
+        p.fold_probe_promise(NodeId(4), ballot(1, 0), from, have, &BTreeMap::new(), None)
+    };
+    assert_eq!(answer(Slot(0), &have), PromiseFold::Ignored);
+    assert_eq!(answer(Slot(1), &BTreeMap::new()), PromiseFold::Answered);
     assert_eq!(
         p.resolve_probe(),
         vec![ProbeDecision {
@@ -592,6 +588,28 @@ fn a_trim_point_jump_keeps_only_the_blocked_slots_above_it() {
     assert_eq!(p.probe_elapsed(), None);
     p.probe_retain_from(Slot(3));
     assert!(p.probe().is_none(), "no probe: the jump changes nothing");
+}
+
+/// A raised first slot takes the cursors at or below it with it, and keeps
+/// the ones past it.
+#[test]
+fn a_raised_tally_asks_no_slot_below_its_first() {
+    let mut tally = PromiseTally::new(ballot(1, 0), Slot(0), BTreeSet::new());
+    for (from, next) in [(1, 2), (2, 3), (3, 4)] {
+        tally.close_page(NodeId(from), Some(Slot(next)));
+    }
+    let cursors =
+        |tally: &PromiseTally<NodeId>| [1, 2, 3, 4].map(|from| tally.cursor(NodeId(from)).0);
+    tally.raise_from(Slot(0));
+    assert_eq!(cursors(&tally), [2, 3, 4, 0]);
+    tally.raise_from(Slot(3));
+    assert_eq!(cursors(&tally), [3, 3, 4, 3]);
+    tally.raise_from(Slot(1));
+    assert_eq!(
+        cursors(&tally),
+        [3, 3, 4, 3],
+        "a first slot never goes back"
+    );
 }
 
 /// Phase 1 is a conversation with `C_b` and `H_b` alone: a `Promise` from
