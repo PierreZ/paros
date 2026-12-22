@@ -4,7 +4,7 @@ A state kept on a journal (step S1 of stage 2 of the journal plan:
 <https://claude.ai/artifact/QRgahNHBiDdKCCwMU9Y8U6>). Layer 2 of
 `scripts/layers.sh`: pure, no runtime, no clock, no random value. It reaches
 a journal only through `paros-journal-port::Journal`; it never depends on
-paros-journal (Pierre, 2026-12-12).
+paros-journal.
 
 - `src/machine.rs` → `StateMachine` (`Command`, `Outcome`, `encode`,
   `decode`, `apply`, `checkpoint`, `restore`). `apply` is deterministic and

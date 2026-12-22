@@ -1,0 +1,208 @@
+//! A campaign: many seeds of the cell at one fault level.
+//!
+//! The runner draws the seeds. A red seed is a finding: replay it with
+//! [`Campaign::replay`].
+
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+use journal_sim::campaign::spread;
+use journal_sim::level::Level;
+use moonpool_sim::{GroupFaults, SimulationBuilder};
+
+use crate::machine::Machine;
+use crate::planted::Break;
+use crate::program::{Program, RUN_FOR};
+use crate::rot::StoreRot;
+use crate::{GROUP, MACHINES};
+
+type Counts = BTreeMap<&'static str, u64>;
+
+/// How often each thing happened, over all the seeds, and the story of the
+/// last one.
+#[derive(Clone, Default)]
+pub(crate) struct Tally(Arc<Mutex<(Counts, Vec<String>)>>);
+
+impl Tally {
+    pub(crate) fn add(&self, counts: &Counts, story: Vec<String>) {
+        let mut all = self.lock();
+        for (what, count) in counts {
+            *all.0.entry(what).or_default() += count;
+        }
+        all.1 = story;
+    }
+
+    fn lock(&self) -> MutexGuard<'_, (Counts, Vec<String>)> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// The run of many seeds at one level.
+#[derive(Clone, Copy, Debug)]
+pub struct Campaign {
+    level: Level,
+    seeds: usize,
+    replay: Option<u64>,
+    canary: bool,
+    planted: Option<Break>,
+}
+
+/// What a campaign found.
+#[derive(Clone, Debug)]
+pub struct Report {
+    /// The fault level.
+    pub level: Level,
+    /// How many seeds ran.
+    pub seeds: usize,
+    /// Each seed that failed or stalled, with the cause.
+    pub red: Vec<(u64, String)>,
+    /// How often each thing happened, over all the seeds.
+    pub counts: Counts,
+    /// What happened in the replayed seed, in order.
+    pub story: Vec<String>,
+}
+
+impl Campaign {
+    /// A campaign of `seeds` seeds at `level`.
+    #[must_use]
+    pub fn new(level: Level, seeds: usize) -> Self {
+        Self {
+            level,
+            seeds,
+            replay: None,
+            canary: false,
+            planted: None,
+        }
+    }
+
+    /// Runs only `seed`, which a report named.
+    #[must_use]
+    pub fn replay(mut self, seed: u64) -> Self {
+        self.replay = Some(seed);
+        self
+    }
+
+    /// Runs each seed two times. A seed that draws differently is red.
+    #[must_use]
+    pub fn check_determinism(mut self) -> Self {
+        self.canary = true;
+        self
+    }
+
+    /// Plants `planted` in every machine.
+    #[must_use]
+    pub fn plant(mut self, planted: Break) -> Self {
+        self.planted = Some(planted);
+        self
+    }
+
+    /// Runs every seed.
+    #[must_use]
+    pub fn run(self) -> Report {
+        let tally = Tally::default();
+        let parts = match self.replay {
+            Some(_) => vec![self.part(1, 0, &tally)],
+            None => spread(self.seeds, |seeds, base| self.part(seeds, base, &tally)),
+        };
+        let mut report = Report {
+            level: self.level,
+            seeds: 0,
+            red: Vec::new(),
+            counts: Counts::new(),
+            story: Vec::new(),
+        };
+        for (seeds, red) in parts {
+            report.seeds += seeds;
+            report.red.extend(red);
+        }
+        let (counts, story) = tally.lock().clone();
+        report.counts = counts;
+        if self.replay.is_some() {
+            report.story = story;
+        }
+        report
+    }
+
+    /// Runs `seeds` seeds drawn from `base` in this thread.
+    fn part(&self, seeds: usize, base: u64, tally: &Tally) -> (usize, Vec<(u64, String)>) {
+        let Self { level, planted, .. } = *self;
+        let builder = SimulationBuilder::new()
+            .processes(MACHINES, move || Box::new(Machine { level, planted }))
+            .faults(GroupFaults::Dynamic)
+            .only(&level.kinds());
+        let tally = tally.clone();
+        let builder = level
+            .apply_to(true, &[GROUP], builder)
+            .workload_factory(move || {
+                Box::new(Program {
+                    tally: tally.clone(),
+                })
+            })
+            .chaos_duration(2 * RUN_FOR + Duration::from_secs(10))
+            .chaos_until_run_ends();
+        let builder = if level >= Level::Rot {
+            builder.fault_factory(|| Box::new(StoreRot))
+        } else {
+            builder
+        };
+        let builder = if self.canary {
+            builder.check_determinism()
+        } else {
+            builder
+        };
+        let builder = match self.replay {
+            Some(seed) => builder.set_debug_seeds(vec![seed]).set_iterations(1),
+            None => builder.base_seed(base).set_iterations(seeds),
+        };
+        let report = builder.run().expect("the simulation is configured");
+        let failed = report.seeds_failing.iter().map(|seed| {
+            let cause = report.failure_causes.get(seed).cloned();
+            (*seed, cause.unwrap_or_else(|| "no cause".to_owned()))
+        });
+        let stalled = report.seeds_stalled.iter();
+        let stalled = stalled.map(|seed| (*seed, "stalled".to_owned()));
+        (report.iterations, failed.chain(stalled).collect())
+    }
+}
+
+impl Report {
+    /// Did every seed run and stay green?
+    #[must_use]
+    pub fn is_green(&self) -> bool {
+        self.red.is_empty() && self.seeds > 0
+    }
+
+    /// Did a seed turn red with a cause that names `rule`?
+    #[must_use]
+    pub fn turned_red(&self, rule: &str) -> bool {
+        self.red.iter().any(|(_, cause)| cause.contains(rule))
+    }
+
+    /// How often `what` happened.
+    #[must_use]
+    pub fn count(&self, what: &str) -> u64 {
+        self.counts.get(what).copied().unwrap_or_default()
+    }
+
+    /// The report as text: one line for each red seed, then the counts.
+    #[must_use]
+    pub fn text(&self) -> String {
+        let level = format!("{:?}", self.level).to_lowercase();
+        let mut text = String::new();
+        for line in &self.story {
+            let _ = writeln!(text, "{line}");
+        }
+        for (seed, cause) in &self.red {
+            let cause = cause.replace('\n', " ");
+            let _ = writeln!(text, "parosd-sim red seed: {level} {seed}: {cause}");
+        }
+        let red = self.red.len();
+        let _ = writeln!(text, "{level}: {} seeds, {red} red", self.seeds);
+        for (what, count) in &self.counts {
+            let _ = writeln!(text, "  {count:>6} {what}");
+        }
+        text
+    }
+}

@@ -12,6 +12,8 @@
 //! - [`MatchmakerStore`]: the store of a matchmaker. One registration is
 //!   one position, its ballot is the id, and the scalars are one more entry
 //!   at [`SCALARS`], written in the same batch as the registrations.
+//! - [`EntryList`]: no store of a task, but a short list that a program
+//!   keeps for itself, such as the manifest of a machine.
 //!
 //! **What a batch keeps after a crash.** moonpool keeps the entries of a
 //! batch whole or absent. It writes the metainfo after the entries, so a
@@ -110,10 +112,12 @@
 
 pub mod bounded;
 mod files;
+mod list;
 mod matchmaker;
 mod node;
 
-pub use files::{StoreKind, is_damage, journal_id, refuses};
+pub use files::{StoreKind, clear, is_damage, journal_id, refuses};
+pub use list::EntryList;
 pub use matchmaker::{MatchmakerStore, SCALARS};
 pub use node::{NodeImage, NodeRecord, NodeStore};
 
@@ -123,9 +127,9 @@ pub const MERGE_ABOVE: usize = 4;
 /// The bytes that one merge call may copy.
 pub const MERGE_BUDGET: u64 = 64 << 10;
 
-/// The node store of a member scrubs its journal once every this many
-/// beats of its node. The store of a spare scrubs at every beat, this many
-/// times [`SCRUB_BUDGET`]: it serves no traffic, and a move may name it
+/// A node store scrubs its journal once every this many beats of its node.
+/// The store of a spare that still owes a pass scrubs at every beat, this
+/// many times [`SCRUB_BUDGET`]: it serves no traffic, and a move may name it
 /// only once a pass read its whole store.
 pub const SCRUB_EVERY: u64 = 8;
 

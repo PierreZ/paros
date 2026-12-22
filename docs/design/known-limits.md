@@ -28,7 +28,8 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23, L24 and L
   again (`node/gc.rs`), so a floor becomes effective, and a node retires, later. The pairs walk one step per round only
   while one leader campaigns again; a round that jumps (a refusal raises the round floor) can
   land on the same dead pair again. A rule that skips a pair the leader
-  knows is dead is a change to the paper and needs a TLA+ check and Pierre's go.
+  knows is dead is a change to the paper: it needs a simulation judge with a red control and
+  Pierre's go.
 
 ## The journal controller
 
@@ -51,7 +52,8 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23, L24 and L
   (`PacketTooLarge`) and journal-sim fails the seed. A frame of 10 MB holds tens of thousands
   of registrations. Also, a journal that restarts with lower write limits can hold a write
   above them; nothing checks it. A page of the handover transfer, like the registry pages of
-  matchmaking, is a change of the handover protocol: it needs a TLA+ check and Pierre's go.
+  matchmaking, is a change of the handover protocol: it needs a simulation judge with a
+  red control and Pierre's go.
 - **L25. A node takes each operator call once only while it remembers it** (#1731 (a repeated
   Truncate trims an acknowledged block)). The network delivers a packet at most once and a
   handle never reuses a call id; as defence in depth, a node takes only the first copy of an
@@ -163,11 +165,12 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23, L24 and L
   leaves its registrations only until the next floor, and a caller ends the bookings of its
   earlier runs at the same address. journal-sim checks the views: a journal settles only once
   the view of its leader names no next or older configuration. Six gaps stay:
-  - The shard of a registration ends only once a floor above its ballot is effective. A stale
-    campaign (a node outside the configuration in force) that every matchmaker refuses or never
-    hears leaves its shard until the next floor, which a steady leader never makes: a matchmaker
-    outside the quorum that took the floor would register a late copy of the request (#1853
-    (stale registration and booking shards)).
+  - The shard of a registration ends once a floor above its ballot is effective, or once every
+    matchmaker of the latest set reported a floor above its bound and none keeps its
+    configuration; a node then opens no new one. An order, or a stale campaign (a node outside
+    the configuration in force) while one matchmaker has not taken the floor, keeps its shard
+    until then: that matchmaker would register a late copy of the request (#1853 (stale
+    registration and booking shards)).
   - A registration and a booking have no records. Each node
     store claims them (`paros_journal::shard::node_families`), so a host whose node store a
     wipe erased counts as no copy, also when a later call names it, and a damage of the store's
@@ -222,7 +225,7 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23, L24 and L
   twin: a node that loses it to rot needs a peer, and a journal of one node does not heal it. No frame bound counts it,
   and a table larger than a frame stops the catch-up of a node that is below the floor. Forgetting a client is a rule that the papers
   do not give (a late copy of a forgotten client's request would run again), so it needs a
-  model first.
+  simulation judge with a red control first.
 - **L33. A ticket lives in the memory of its handle** (#1872 (resume a request after
   `Unknown`)). On a many-writer journal (`JournalConfig::writer_mode`) the log does not
   deduplicate: only the client table runs a request once. A caller that waits on its `Ticket`

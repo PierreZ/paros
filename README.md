@@ -46,9 +46,9 @@ is being built on the journal:
 | [`crates/lib/paros-consensus`](crates/lib/paros-consensus) | the sans-IO Paxos roles (proposer, acceptor, replica, matchmaker, proxy leader, quorum reads) and `ColocatedNode`; std-only, wasm-safe, zero deps with `default-features = false` |
 | [`crates/lib/paros-control`](crates/lib/paros-control) | the control level of parosd, pure: the commands and the state of a cell, the placement of a journal, what a machine runs |
 | [`crates/lib/paros-protocol`](crates/lib/paros-protocol) | the calls of a cell on moonpool-rpc, and their messages |
-| [`crates/lib/paros-client`](crates/lib/paros-client) | the client of a cell: it creates a journal, lists the journals and opens one by name |
-| [`crates/bin/parosctl`](crates/bin/parosctl) | the command line of a cell, as a library; no program yet |
-| [`crates/bin/parosd`](crates/bin/parosd) | the machine of a cell: its answers to the calls, as a library; no program yet |
+| [`crates/lib/paros-client`](crates/lib/paros-client) | the client of a cell: it forms the cell, creates a journal, lists the journals and opens one by name |
+| [`crates/bin/parosctl`](crates/bin/parosctl) | the command line of a cell: a library and the program `parosctl` |
+| [`crates/bin/parosd`](crates/bin/parosd) | the machine of a cell: its manifest, its tasks and its answers; a library and the program `parosd` |
 | [`crates/lib/paros-controller`](crates/lib/paros-controller) | the journal controller: a pure function over the feedback of the deployments of one journal that orders a spare in place of a silent acceptor, or the retirement of a node that left; wasm-safe |
 | [`crates/lib/paros-journal`](crates/lib/paros-journal) | the journal as a library: the tasks of one journal, the handle with its four calls, the traits a program implements |
 | [`crates/lib/paros-journal-moonpool`](crates/lib/paros-journal-moonpool) | the journal's network, clock and storage on moonpool |
@@ -57,6 +57,7 @@ is being built on the journal:
 | [`crates/lib/paros`](crates/lib/paros) | the facade a program depends on |
 | [`crates/sim/consensus-sim`](crates/sim/consensus-sim) | the random walks, the Specular trace harness and the coverage gate of the core |
 | [`crates/sim/journal-sim`](crates/sim/journal-sim) | the journal under deterministic simulation, with its judges |
+| [`crates/sim/parosd-sim`](crates/sim/parosd-sim) | a cell of five machines under deterministic simulation: `cell init`, restarts, lost disks |
 | [`crates/sim/replicated-state-machine-sim`](crates/sim/replicated-state-machine-sim) | a replicated state machine on that journal, under the same faults, with its judges |
 | [`crates/support/paros-wasm`](crates/support/paros-wasm) | the engine of the step-through diagrams of the site's Paxos pages |
 | [`crates/support/paros-authz-biscuit`](crates/support/paros-authz-biscuit) | Biscuit tokens: root keys, offline mint and derive, the verifier of a request |

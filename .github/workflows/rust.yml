@@ -29,12 +29,14 @@ env:
   # The tests of the journal crates: all that the `test` job runs when a pull
   # request changes only journal crates (`consensus` of `scope`). Keep in step
   # with `JOURNAL` of `scripts/ci-plan.py`.
-  JOURNAL: package(journal-sim) | package(parosctl) | package(parosd) | package(paros-client) | package(paros-control) | package(paros-journal) | package(paros-journal-moonpool) | package(paros-journal-port) | package(paros-protocol) | package(paros-replicated-state-machine) | package(replicated-state-machine-sim)
-  # The campaigns of journal-sim and of replicated-state-machine-sim: many
-  # seeds of the whole journal on the simulated disk and network, too slow in debug for the `test` job. They
-  # run in the `journal-sim` job, in the `campaigns` profile of Cargo.toml:
-  # release code with debug assertions and overflow checks on.
-  CAMPAIGNS: (package(journal-sim) & binary(paros_journal)) | (package(replicated-state-machine-sim) & binary(campaigns))
+  JOURNAL: package(journal-sim) | package(parosd-sim) | package(replicated-state-machine-sim) | package(parosctl) | package(parosd) | package(paros-client) | package(paros-control) | package(paros-journal) | package(paros-journal-moonpool) | package(paros-journal-port) | package(paros-protocol) | package(paros-replicated-state-machine)
+  # The campaigns of journal-sim, parosd-sim and replicated-state-machine-sim:
+  # many seeds of the whole journal, of a cell of five machines and of a
+  # replicated state machine, on the simulated disk and network, too slow in
+  # debug for the `test` job. They run in the `journal-sim` job, in the
+  # `campaigns` profile of Cargo.toml: release code with debug assertions and
+  # overflow checks on.
+  CAMPAIGNS: (package(journal-sim) & binary(paros_journal)) | (package(parosd-sim) & binary(campaigns)) | (package(replicated-state-machine-sim) & binary(campaigns))
 
 jobs:
   # Which jobs a pull request needs (`scripts/ci-plan.py rust`). `rust` is
@@ -94,12 +96,10 @@ jobs:
       # scripts/check.sh: cargo fmt, the module style, the paros-consensus layers, the pure
       # crates' dependencies, the crate layers, the examples of the composing crates, what a
       # user of the published crates meets first, the dead paths and limit numbers of the
-      # docs, cargo clippy and the unit tests of the pure crates. The Stop hook of a cloud
+      # docs, cargo clippy, the rustdoc links and the unit tests of the pure crates. The Stop hook of a cloud
       # session runs the same script (.claude/hooks/on-stop.sh), so both judge alike.
       - name: Run scripts/check.sh
         run: scripts/check.sh
-      - name: Check the rustdoc links of the core, the controller and the journal
-        run: RUSTDOCFLAGS="-D warnings" nix develop --command cargo doc -p paros-consensus -p paros-controller -p paros-journal -p paros-journal-moonpool -p paros-control -p paros-protocol -p paros-client -p parosctl -p parosd --no-deps
       # The examples (`crates/lib/paros-consensus/examples/`) drive the deployments as a
       # driver does (`grow`; `single_decree` drives `Decree`), and assert the property each one
       # shows, so running them is a test of the public API's shape as much as of the protocol. The example of the
@@ -150,6 +150,13 @@ jobs:
       # dead process (`crates/bin/parosd/examples/`).
       - name: Run cell_sim
         run: nix develop --command cargo run -p parosd --example cell_sim
+      # The programs parosd and parosctl on real sockets and a real disk: five machines form a
+      # cell, die together and come back. Each time, the two journals of the cell get a leader
+      # and answer a read (`crates/bin/parosd/examples/cell_journals.rs`).
+      - name: Run a cell of five processes
+        run: |
+          nix develop --command cargo build -p parosd -p parosctl --bins --example cell_journals
+          nix develop --command scripts/demo-cell.sh target/debug
       # nextest runs no doc test, so the examples of the rustdoc run here.
       - name: Run the doc examples
         run: nix develop --command cargo test --doc -p paros-consensus -p paros-controller
@@ -199,14 +206,14 @@ jobs:
           fi
           nix develop --command cargo nextest run --profile ci -E "$filter"
 
-  # The campaigns of journal-sim and replicated-state-machine-sim
+  # The campaigns of journal-sim, parosd-sim and replicated-state-machine-sim
   # (`CAMPAIGNS`), in the `campaigns` profile (release with debug assertions and overflow checks): each runs dozens
   # of seeds of the whole journal, and in debug they took most of the 30
   # minutes of the `test` job. Its inputs are those of `test` (every crate
   # the journal builds on, the consensus core included), so it runs when
   # `test` runs. A campaign runs its seeds on every core, and the campaigns
-  # split over two shards (`--partition count`): their sum fills four cores
-  # for about 30 minutes. A runner so holds up to cores x cores
+  # split over three shards (`--partition count`): their sum fills four
+  # cores for more than 30 minutes. A runner so holds up to cores x cores
   # simulations at once (about 260 MB for one campaign).
   journal-sim:
     needs: scope
@@ -216,8 +223,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2]
-    name: journal-sim (${{ matrix.shard }}/2)
+        shard: [1, 2, 3]
+    name: journal-sim (${{ matrix.shard }}/3)
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/nix
@@ -226,7 +233,7 @@ jobs:
           key: journal-sim
           cache-on-failure: true
       - name: Run the campaigns
-        run: nix develop --command cargo nextest run --profile ci --cargo-profile campaigns -p journal-sim -p replicated-state-machine-sim -E "$CAMPAIGNS" --partition count:${{ matrix.shard }}/2
+        run: nix develop --command cargo nextest run --profile ci --cargo-profile campaigns -p journal-sim -p parosd-sim -p replicated-state-machine-sim -E "$CAMPAIGNS" --partition count:${{ matrix.shard }}/3
 
   # Mutation testing of the pull request's diff (Pierre, 2026-12-10: the only
   # mutation testing; no nightly, no full run). cargo-mutants mutates the

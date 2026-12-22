@@ -166,8 +166,7 @@ quorum drawn mostly from `C1` can miss every Phase-2 quorum of `C2`.
 | The acceptor side | `paros-consensus/src/node/acceptor.rs`: `on_prepare` |
 
 The rule is stated in the doc comments of `Election` (cross-configuration completion),
-`Recovery`, `try_become_leader` (the gap-fill block) and `record_own_round`. AGENTS.md
-lists two of them under "Protocol invariants to remember".
+`Recovery`, `try_become_leader` (the gap-fill block) and `record_own_round`.
 
 **Judges today:**
 

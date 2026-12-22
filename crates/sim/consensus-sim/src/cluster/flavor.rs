@@ -168,7 +168,10 @@ pub enum Steer {
     /// ordered: before the settle rounds, half the orders that start a move
     /// reboot the leader at once, so it boots with the order as its stored
     /// configuration and campaigns with it. The crash keeps what an fsync
-    /// covered, and the node boots again at once.
+    /// covered, and the node boots again at once. Half those orders go to a
+    /// member of the new configuration that does not lead too, as an owner may
+    /// order any node of the pool: it campaigns with the order, or reboots on
+    /// it first.
     OrderedRestart,
 }
 
@@ -745,7 +748,8 @@ impl Flavor {
     /// retirement check ends before the replacement (#1589). The operator makes no move:
     /// each reconfiguration and each retirement is a controller's order.
     /// Steered ([`Steer::OrderedRestart`]): before the settle rounds, half
-    /// the orders that start a move reboot the leader at once.
+    /// the orders that start a move reboot the leader at once, and half go to
+    /// a follower too.
     #[must_use]
     pub fn healing() -> Self {
         Self {
@@ -758,6 +762,7 @@ impl Flavor {
                 reach::CONTROL_RECONFIGURE,
                 reach::CONTROL_STARTED,
                 reach::ORDERED_RESTART,
+                reach::ORDERED_FOLLOWER,
                 reach::CONTROL_STALE_ORDER,
                 reach::CONTROL_RETIRE,
                 reach::CONTROL_RETIRED,
@@ -917,6 +922,11 @@ pub enum Mutant {
     /// against the trace refuses the compaction itself (a Specular control; hand trace spec
     /// `301b57d:specs/tla/node/TruncationTrace.tla`).
     CompactPastFold,
+    /// The disk raises its acceptor floor with each compaction, to a floor
+    /// that one learner holds (the control `floor_top` of
+    /// `301b57d:specs/tla/replica-watermark/`). Caught by
+    /// [`FLOOR_HELD`](crate::oracle::ledger::FLOOR_HELD).
+    FloorOnCompaction,
     /// The network rewrites the command of each `Commit` it delivers to a
     /// replica. Caught by
     /// [`LEARNED_CHOSEN`](crate::oracle::ledger::LEARNED_CHOSEN).
@@ -928,9 +938,9 @@ pub enum Mutant {
     CorruptTrimJump,
     /// The network raises by one the acceptor floor of each `Nack` it
     /// delivers: the receiver drops its votes at a slot that its sender
-    /// does not know chosen. A model checked against the trace refuses the taught raise
-    /// (a Specular control; `TaughtFloor` of
-    /// `301b57d:specs/tla/node/NodeTrace.tla`).
+    /// does not know chosen (`TaughtFloor` of
+    /// `301b57d:specs/tla/node/NodeTrace.tla`). Caught by
+    /// [`FLOOR_HELD`](crate::oracle::ledger::FLOOR_HELD).
     InflateNackFloor,
     /// The network empties the client table of the journal state that a
     /// trim-point jump carries. A copy of a request that ran below the

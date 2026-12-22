@@ -4,12 +4,17 @@
 //!   `create`, `list`, `describe` and `open` for its journals.
 //! - [`calls`]: [`Calls`], the calls of a cell, repeated until a machine
 //!   answers.
+//! - [`init`]: how [`Client::init`] forms a cell.
+//! - [`forming`]: what a cell or a journal that is being formed declares to a simulation.
 
 pub mod calls;
 pub mod client;
+pub mod forming;
+pub mod init;
 
 pub use calls::{CallError, Calls, Patience};
 pub use client::{Client, ClientError, JournalHandle, JournalReceiver, Tenant, rpc_config};
+pub use init::{Formed, InitError};
 pub use paros_consensus::journal::JournalId;
 pub use paros_control::cell::{
     Description, JournalName, MachineId, RequestId, TenantId, TenantName, WriteLimits,

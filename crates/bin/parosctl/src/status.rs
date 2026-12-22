@@ -1,0 +1,662 @@
+//! What `parosctl status` says of a cell: the rules and the text.
+//!
+//! ```text
+//! Facts -> report() -> Report -> print() or print_details() -> String
+//! ```
+//!
+//! Nothing here makes a call. [`Facts`] holds the answer of each call, with
+//! `None` for a call that got no answer. A fact that is not known stays
+//! unknown up to the text: it never becomes a good value.
+//!
+//! - **A machine** answers when the controller says so and it did not leave
+//!   a call of the tool with no answer. With no controller, the call of the
+//!   tool alone decides.
+//! - **A journal** is judged from its members in force: the nodes and the
+//!   matchmakers, each on its machine.
+//! - **The fault tolerance** is the one of the weakest journal, the two
+//!   journals of the cell included: the machines that can stop with no
+//!   journal that stops. While a journal moves, the configuration before the
+//!   move is still in force and [`Members`] does not name it, so the fault
+//!   tolerance is unknown. A journal that is unavailable has none left, in a
+//!   move too.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
+use std::net::SocketAddr;
+
+use paros_client::{Description, JournalName, MachineId, TenantName};
+use paros_consensus::membership::{AcceptorConfig, QuorumSystem};
+use paros_control::cell::placement::{MEMBERS, SPARES};
+use paros_journal::wire::Members;
+use paros_protocol::Health;
+
+/// What the calls answered.
+#[derive(Clone, Debug)]
+pub struct Facts {
+    /// Each address that the tool asked with `WhereIs`, and whether it
+    /// answered.
+    pub asked: BTreeMap<SocketAddr, bool>,
+    /// Every machine of the cell, or `None` when no machine gave them.
+    pub machines: Option<BTreeMap<MachineId, MachineFact>>,
+    /// The controller, or `None` when no machine answered as one.
+    pub controller: Option<ControllerFact>,
+    /// The control journal.
+    pub control: JournalFact,
+    /// The journal of the election.
+    pub election: JournalFact,
+    /// The tenants, each with its journals. `None` is a list that no machine
+    /// gave.
+    pub tenants: Option<BTreeMap<TenantName, Option<BTreeMap<JournalName, JournalFact>>>>,
+}
+
+/// One machine, as the cell holds it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MachineFact {
+    /// Its address.
+    pub socket: SocketAddr,
+    /// `false` once it lost its disk and another machine took its address.
+    pub in_service: bool,
+}
+
+/// The controller, and what it knows.
+#[derive(Clone, Debug)]
+pub struct ControllerFact {
+    /// Its address.
+    pub socket: SocketAddr,
+    /// The health of the machines in service.
+    pub health: BTreeMap<MachineId, Health>,
+}
+
+/// What the calls answered for one journal.
+#[derive(Clone, Debug)]
+pub struct JournalFact {
+    /// Its machines, or `None` when `open` got no answer.
+    pub description: Option<Description>,
+    /// Its members in force, or `None` when the journal did not answer.
+    pub members: Option<Members>,
+}
+
+/// The state of a machine.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MachineState {
+    /// It answers.
+    Answers,
+    /// It does not answer.
+    Silent,
+    /// It lost its disk: another machine has its address.
+    Lost,
+    /// Nobody could say.
+    Unknown,
+}
+
+/// The state of a journal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum JournalState {
+    /// Every member in force answers, and no move runs.
+    Healthy,
+    /// It works, and it is not whole.
+    Healing(Healing),
+    /// Too many members are on machines that do not answer.
+    Unavailable,
+    /// The journal, or the call that opens it, gave no answer.
+    NoAnswer,
+    /// The journal answered, and the state of its machines is not known well
+    /// enough to judge it.
+    Unknown,
+}
+
+/// Why a journal is not whole.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Healing {
+    /// A member does not answer.
+    Silent,
+    /// The state of a member is unknown.
+    Unknown,
+    /// Every member answers, and a move runs.
+    Moving,
+}
+
+/// One machine of a [`Report`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MachineLine {
+    /// Its address.
+    pub socket: SocketAddr,
+    /// Its state.
+    pub state: MachineState,
+    /// The journals where it holds a member in force, and those where it
+    /// holds a spare and no member. `None` when one journal is not known.
+    pub journals: Option<(usize, usize)>,
+    /// Whether it is the controller.
+    pub controller: bool,
+}
+
+/// One journal of a [`Report`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct JournalLine {
+    /// Its name with the one of its tenant. The tenant of the two journals
+    /// of the cell is `(cell)`.
+    pub name: String,
+    /// Its state.
+    pub state: JournalState,
+    /// The addresses of its nodes in force.
+    pub members: Option<Vec<SocketAddr>>,
+    /// The spares that answer: the smaller number of the nodes and of the
+    /// matchmakers. A spare that left the journal for good still counts,
+    /// because no call tells it apart.
+    pub spares: Option<usize>,
+    /// The machines that can stop, whichever they are, with no stop of the
+    /// journal. `None` while the journal moves (see the module), and zero
+    /// for a journal that is unavailable.
+    pub tolerance: Option<usize>,
+}
+
+/// Who controls the cell.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Controller {
+    /// The machine at this address.
+    At(SocketAddr),
+    /// Machines answered, and none of them as the controller.
+    None,
+    /// No machine answered.
+    Unknown,
+}
+
+/// The state of a cell.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Report {
+    /// Each address that the tool asked, and whether it answered.
+    pub asked: BTreeMap<SocketAddr, bool>,
+    /// Every machine, in the order of the addresses. A machine that lost its
+    /// disk comes after the one that took its address.
+    pub machines: Option<Vec<MachineLine>>,
+    /// The controller.
+    pub controller: Controller,
+    /// The number of tenants.
+    pub tenants: Option<usize>,
+    /// The number of journals of the tenants.
+    pub count: Option<usize>,
+    /// Each journal that is known: the two of the cell, then those of the
+    /// tenants. It is every journal when [`Report::count`] is known.
+    pub journals: Vec<JournalLine>,
+    /// The smallest [`JournalLine::tolerance`].
+    pub tolerance: Option<usize>,
+    /// The smallest [`JournalLine::spares`].
+    pub spares: Option<usize>,
+}
+
+/// The state of the cell that `facts` show.
+#[must_use]
+pub fn report(facts: &Facts) -> Report {
+    let mut named = vec![
+        ("(cell)/control".to_owned(), &facts.control),
+        ("(cell)/election".to_owned(), &facts.election),
+    ];
+    let mut count = facts.tenants.as_ref().map(|_| 0);
+    for (tenant, journals) in facts.tenants.iter().flatten() {
+        count = count.zip(journals.as_ref()).map(|(n, of)| n + of.len());
+        for (name, fact) in journals.iter().flatten() {
+            named.push((format!("{tenant}/{name}"), fact));
+        }
+    }
+    let seats: Vec<Option<Seats>> = named.iter().map(|(_, fact)| Seats::of(fact)).collect();
+    let journals: Vec<JournalLine> = named
+        .into_iter()
+        .zip(&seats)
+        .map(|((name, fact), seats)| facts.journal(name, fact, seats.as_ref()))
+        .collect();
+    // One journal that is not known makes each number of the cell unknown.
+    let known = count.and_then(|_| seats.into_iter().collect::<Option<Vec<Seats>>>());
+    let smallest = |of: fn(&JournalLine) -> Option<usize>| {
+        let every: Option<Vec<usize>> = journals.iter().map(of).collect();
+        count.and(every)?.into_iter().min()
+    };
+    let controller = match &facts.controller {
+        Some(controller) => Controller::At(controller.socket),
+        None if facts.asked.values().any(|answered| *answered) => Controller::None,
+        None => Controller::Unknown,
+    };
+    Report {
+        asked: facts.asked.clone(),
+        machines: facts.machine_lines(known.as_deref()),
+        controller,
+        tenants: facts.tenants.as_ref().map(BTreeMap::len),
+        count,
+        tolerance: smallest(|line| line.tolerance),
+        spares: smallest(|line| line.spares),
+        journals,
+    }
+}
+
+/// The machine of each task of a journal. An id is there once for each task,
+/// so a machine can be there two times.
+struct Seats {
+    /// The nodes in force.
+    nodes: BTreeMap<u64, MachineId>,
+    /// The matchmakers in force.
+    matchmakers: BTreeMap<u64, MachineId>,
+    /// The nodes that can replace one.
+    spare_nodes: Vec<MachineId>,
+    /// The matchmakers that can replace one.
+    spare_matchmakers: Vec<MachineId>,
+}
+
+impl Seats {
+    /// `None` when a call got no answer, or when the journal names a node or
+    /// a matchmaker that its description does not hold.
+    fn of(fact: &JournalFact) -> Option<Self> {
+        let (booking, now) = (fact.description.as_ref()?.booking(), fact.members.as_ref()?);
+        let nodes: BTreeMap<_, _> = booking.nodes.all().collect();
+        let matchmakers: BTreeMap<_, _> = booking.matchmakers.all().collect();
+        let set = now.matchmakers.members();
+        let spare_nodes = now.pool.iter().filter(|id| !now.members.contains(id));
+        let spare_matchmakers = matchmakers.iter().filter(|(id, _)| !set.contains(id));
+        Some(Self {
+            spare_nodes: spare_nodes
+                .map(|id| nodes.get(id).copied())
+                .collect::<Option<_>>()?,
+            spare_matchmakers: spare_matchmakers.map(|(_, on)| *on).collect(),
+            nodes: (now.members.iter())
+                .map(|id| Some((id.0, *nodes.get(id)?)))
+                .collect::<Option<_>>()?,
+            matchmakers: (set.iter())
+                .map(|id| Some((id.0, *matchmakers.get(id)?)))
+                .collect::<Option<_>>()?,
+        })
+    }
+
+    fn members(&self) -> impl Iterator<Item = MachineId> + '_ {
+        self.nodes
+            .values()
+            .chain(self.matchmakers.values())
+            .copied()
+    }
+
+    fn spares(&self) -> impl Iterator<Item = MachineId> + '_ {
+        let every = self.spare_nodes.iter().chain(&self.spare_matchmakers);
+        every.copied()
+    }
+}
+
+/// How many of the members in `up` can stop while the others are a quorum of
+/// `members`, or `None` when `up` is no quorum. The nodes and the
+/// matchmakers of a cell both use majorities, so it does not matter which
+/// ones stop.
+fn margin(members: &BTreeMap<u64, MachineId>, up: impl Fn(MachineId) -> bool) -> Option<usize> {
+    let every = members.keys().copied().collect();
+    let config = AcceptorConfig::try_new(every, QuorumSystem::Majority).ok()?;
+    let up = members.iter().filter(|(_, on)| up(**on));
+    let mut up: BTreeSet<u64> = up.map(|(id, _)| *id).collect();
+    let all = up.len();
+    while config.has_phase1_quorum(&up) {
+        up.pop_last();
+    }
+    // The loop took one member too many.
+    (all - up.len()).checked_sub(1)
+}
+
+impl Facts {
+    /// The state of the machine `id` at `socket`.
+    fn machine(&self, id: MachineId, socket: SocketAddr) -> MachineState {
+        let known = self.machines.as_ref().and_then(|all| all.get(&id));
+        if known.is_some_and(|machine| !machine.in_service) {
+            return MachineState::Lost;
+        }
+        let asked = self.asked.get(&socket);
+        let Some(controller) = &self.controller else {
+            return match asked {
+                Some(false) => MachineState::Silent,
+                // The answer names no machine. A replacement that the list
+                // of the machines does not hold yet reads as this machine.
+                Some(true) if known.is_some() => MachineState::Answers,
+                _ => MachineState::Unknown,
+            };
+        };
+        match controller.health.get(&id) {
+            // The controller sees the death of a machine a little later.
+            Some(Health::Answers) if asked != Some(&false) => MachineState::Answers,
+            Some(Health::Silent) => MachineState::Silent,
+            Some(Health::Answers | Health::Unknown) | None => MachineState::Unknown,
+        }
+    }
+
+    fn machine_lines(&self, seats: Option<&[Seats]>) -> Option<Vec<MachineLine>> {
+        let line = |(id, machine): (&MachineId, &MachineFact)| {
+            let state = self.machine(*id, machine.socket);
+            let holds = |seats: &Seats| seats.members().any(|on| on == *id);
+            let waits = |seats: &Seats| !holds(seats) && seats.spares().any(|on| on == *id);
+            let count = |all: &[Seats]| {
+                let members = all.iter().filter(|seats| holds(seats)).count();
+                (members, all.iter().filter(|seats| waits(seats)).count())
+            };
+            let at = self.controller.as_ref().map(|one| one.socket);
+            MachineLine {
+                socket: machine.socket,
+                state,
+                journals: seats.map(count),
+                controller: machine.in_service && at == Some(machine.socket),
+            }
+        };
+        let mut lines: Vec<MachineLine> = self.machines.as_ref()?.iter().map(line).collect();
+        lines.sort_by_key(|line| (line.socket, line.state == MachineState::Lost));
+        Some(lines)
+    }
+
+    fn journal(&self, name: String, fact: &JournalFact, seats: Option<&Seats>) -> JournalLine {
+        let mut line = JournalLine {
+            name,
+            state: JournalState::Unknown,
+            members: None,
+            spares: None,
+            tolerance: None,
+        };
+        let (Some(description), Some(now)) = (&fact.description, &fact.members) else {
+            line.state = JournalState::NoAnswer;
+            return line;
+        };
+        let Some(seats) = seats else {
+            return line;
+        };
+        let sockets = description.machines();
+        let state = |on: MachineId| self.machine(on, sockets[&on]);
+        let answers = |on: MachineId| state(on) == MachineState::Answers;
+        let may_answer = |on: MachineId| answers(on) || state(on) == MachineState::Unknown;
+
+        let mut members: Vec<_> = seats.nodes.values().map(|on| sockets[on]).collect();
+        members.sort_unstable();
+        line.members = Some(members);
+        let roles = [&seats.nodes, &seats.matchmakers];
+        if roles.iter().any(|role| margin(role, may_answer).is_none()) {
+            line.state = JournalState::Unavailable;
+            line.tolerance = Some(0);
+        } else {
+            let margins: Option<Vec<usize>> =
+                roles.iter().map(|role| margin(role, answers)).collect();
+            let Some(margins) = margins else {
+                return line;
+            };
+            line.tolerance = margins.into_iter().min().filter(|_| !now.moving);
+            line.state = if !seats.members().all(may_answer) {
+                JournalState::Healing(Healing::Silent)
+            } else if !seats.members().all(answers) {
+                JournalState::Healing(Healing::Unknown)
+            } else if now.moving {
+                JournalState::Healing(Healing::Moving)
+            } else {
+                JournalState::Healthy
+            };
+        }
+        let spares = [&seats.spare_nodes, &seats.spare_matchmakers];
+        let ready = spares.map(|role| role.iter().filter(|on| answers(**on)).count());
+        line.spares = ready.into_iter().min();
+        line
+    }
+}
+
+/// What `parosctl status` prints.
+#[must_use]
+pub fn print(report: &Report) -> String {
+    let mut text = summary(report);
+    text.push('\n');
+    text.push_str(&last_sentences(report));
+    text
+}
+
+/// What `parosctl status details` prints: [`print()`], with one line for each
+/// machine and one for each journal.
+#[must_use]
+pub fn print_details(report: &Report) -> String {
+    let mut text = summary(report);
+    text.push_str("\nMachines:\n");
+    match &report.machines {
+        Some(machines) => text.push_str(&table(machines.iter().map(machine_row))),
+        None => text.push_str("  unknown\n"),
+    }
+    text.push_str("\nJournals:\n");
+    text.push_str(&table(report.journals.iter().map(journal_row)));
+    if report.count.is_none() {
+        text.push_str("  the list of the journals is unknown\n");
+    }
+    text.push('\n');
+    text.push_str(&last_sentences(report));
+    text
+}
+
+fn summary(report: &Report) -> String {
+    let controller = match report.controller {
+        Controller::At(socket) => socket.to_string(),
+        Controller::None => "none".to_owned(),
+        Controller::Unknown => "unknown".to_owned(),
+    };
+    let tolerance = report.tolerance.map(|n| count(n, "machine", "machines"));
+    let sections = [
+        (
+            "Configuration",
+            vec![
+                ("Members per journal", MEMBERS.to_string()),
+                ("Spares per journal", SPARES.to_string()),
+            ],
+        ),
+        (
+            "Cell",
+            vec![
+                ("Machines", machines(report)),
+                ("Controller", controller),
+                ("Fault tolerance", or_unknown(tolerance)),
+            ],
+        ),
+        (
+            "Journals",
+            vec![
+                ("Tenants", or_unknown(report.tenants)),
+                ("Count", or_unknown(report.count)),
+                ("Health", health(report)),
+                ("Fewest spares left", or_unknown(report.spares)),
+            ],
+        ),
+    ];
+    let mut text = String::new();
+    for (n, (title, lines)) in sections.into_iter().enumerate() {
+        let gap = if n == 0 { "" } else { "\n" };
+        writeln!(text, "{gap}{title}:").expect("a String takes every text");
+        for (name, value) in lines {
+            writeln!(text, "  {name:<22} - {value}").expect("a String takes every text");
+        }
+    }
+    text
+}
+
+/// The machines in service, with those that do not answer.
+fn machines(report: &Report) -> String {
+    let Some(machines) = &report.machines else {
+        return "unknown".to_owned();
+    };
+    let of = |state| machines.iter().filter(|line| line.state == state).count();
+    let mut notes = Vec::new();
+    if let silent @ 1.. = of(MachineState::Silent) {
+        notes.push(count(silent, "does not answer", "do not answer"));
+    }
+    if let unknown @ 1.. = of(MachineState::Unknown) {
+        notes.push(format!("{unknown} unknown"));
+    }
+    let in_service = machines.len() - of(MachineState::Lost);
+    if notes.is_empty() {
+        in_service.to_string()
+    } else {
+        format!("{in_service} ({})", notes.join(", "))
+    }
+}
+
+/// The state of the worst journal, and how many journals share it.
+fn health(report: &Report) -> String {
+    let of = |state| {
+        report
+            .journals
+            .iter()
+            .filter(|line| line.state == state)
+            .count()
+    };
+    let unavailable = of(JournalState::Unavailable);
+    let unknown = of(JournalState::NoAnswer) + of(JournalState::Unknown);
+    let [silent, unsure, moving] = [Healing::Silent, Healing::Unknown, Healing::Moving]
+        .map(|why| of(JournalState::Healing(why)));
+    if unavailable > 0 {
+        let who = count(unavailable, "journal has", "journals have");
+        format!("Unavailable ({who} no majority that answers)")
+    } else if unknown > 0 {
+        let who = count(unknown, "journal", "journals");
+        format!("Unknown (the state of {who})")
+    } else if report.count.is_none() {
+        "Unknown".to_owned()
+    } else if silent > 0 {
+        let who = count(silent, "journal has", "journals have");
+        format!("Healing ({who} a member that does not answer)")
+    } else if unsure > 0 {
+        let who = count(unsure, "journal has", "journals have");
+        format!("Healing ({who} a member whose state is unknown)")
+    } else if moving > 0 {
+        let who = count(moving, "journal changes its", "journals change their");
+        format!("Healing ({who} members)")
+    } else {
+        "Healthy".to_owned()
+    }
+}
+
+/// Whether the cell works, then what a person must look at.
+fn last_sentences(report: &Report) -> String {
+    let list = |lines: Vec<String>| -> String {
+        let lines = lines.iter().map(|line| format!("  {line}\n"));
+        lines.collect()
+    };
+    if !report.asked.values().any(|answered| *answered) {
+        let asked = report.asked.keys().map(ToString::to_string).collect();
+        let who = list(asked);
+        return format!("The cell is unavailable. No machine answered:\n{who}");
+    }
+    let of = |state| {
+        report
+            .journals
+            .iter()
+            .filter(|line| line.state == state)
+            .count()
+    };
+    let mut wrong = Vec::new();
+    if let silent @ 1.. = of(JournalState::Unavailable) + of(JournalState::NoAnswer) {
+        wrong.push(count(
+            silent,
+            "journal does not answer",
+            "journals do not answer",
+        ));
+    }
+    if let unknown @ 1.. = of(JournalState::Unknown) {
+        let who = count(unknown, "journal", "journals");
+        wrong.push(format!("the state of {who} is unknown"));
+    }
+    if report.count.is_none() {
+        wrong.push("the list of its journals is unknown".to_owned());
+    }
+    let mut text = if wrong.is_empty() {
+        "The cell is available.".to_owned()
+    } else {
+        format!("The cell is degraded: {}.", wrong.join(", and "))
+    };
+    if report.controller == Controller::None {
+        text.push_str(" The cell has no controller: ");
+        text.push_str(if wrong.is_empty() {
+            "the journals answer, and a create does not."
+        } else {
+            "a create does not answer."
+        });
+    }
+    let silent = |socket: &SocketAddr| format!("{socket} does not answer");
+    let attention: Vec<String> = if let Some(machines) = &report.machines {
+        let wrong = machines.iter().filter_map(|line| match line.state {
+            MachineState::Silent => Some(silent(&line.socket)),
+            MachineState::Unknown => Some(format!("{} is unknown", line.socket)),
+            MachineState::Answers | MachineState::Lost => None,
+        });
+        wrong.collect()
+    } else {
+        text.push_str(" The list of its machines is unknown.");
+        let asked = report.asked.iter().filter(|(_, answered)| !**answered);
+        asked.map(|(socket, _)| silent(socket)).collect()
+    };
+    if !attention.is_empty() {
+        let who = count(attention.len(), "machine needs", "machines need");
+        write!(text, " {who} attention:").expect("a String takes every text");
+    }
+    text.push('\n');
+    text.push_str(&list(attention));
+    text
+}
+
+fn machine_row(line: &MachineLine) -> Vec<String> {
+    let state = match line.state {
+        MachineState::Answers => "answers",
+        MachineState::Silent => "does not answer",
+        MachineState::Lost => "lost its disk",
+        MachineState::Unknown => "unknown",
+    };
+    let mut row = vec![line.socket.to_string(), state.to_owned()];
+    // A machine that lost its disk counts in no number.
+    if line.state != MachineState::Lost {
+        match line.journals {
+            Some((members, spares)) => {
+                row.push(count(members, "member", "members"));
+                row.push(count(spares, "spare", "spares"));
+            }
+            None => row.extend(["members unknown".to_owned(), "spares unknown".to_owned()]),
+        }
+    }
+    if line.controller {
+        row.push("controller".to_owned());
+    }
+    row
+}
+
+fn journal_row(line: &JournalLine) -> Vec<String> {
+    let state = match line.state {
+        JournalState::Healthy => "healthy",
+        JournalState::Healing(_) => "healing",
+        JournalState::Unavailable => "unavailable",
+        JournalState::NoAnswer | JournalState::Unknown => "unknown",
+    };
+    let members = line.members.as_ref().map(|members| {
+        let members: Vec<String> = members.iter().map(ToString::to_string).collect();
+        members.join(", ")
+    });
+    vec![
+        line.name.clone(),
+        state.to_owned(),
+        format!("members {}", or_unknown(members)),
+        format!("spares {}", or_unknown(line.spares)),
+    ]
+}
+
+/// Rows in columns, with two spaces before each row.
+fn table(rows: impl Iterator<Item = Vec<String>>) -> String {
+    let rows: Vec<Vec<String>> = rows.collect();
+    let mut widths: Vec<usize> = Vec::new();
+    for row in &rows {
+        widths.resize(widths.len().max(row.len()), 0);
+        for (width, cell) in widths.iter_mut().zip(row) {
+            *width = (*width).max(cell.len());
+        }
+    }
+    let mut text = String::new();
+    for row in &rows {
+        let cells = row.iter().zip(&widths);
+        let line: Vec<String> = cells
+            .map(|(cell, width)| format!("{cell:<width$}"))
+            .collect();
+        writeln!(text, "  {}", line.join("   ").trim_end()).expect("a String takes every text");
+    }
+    text
+}
+
+fn count(n: usize, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
+}
+
+fn or_unknown(value: Option<impl ToString>) -> String {
+    value.map_or_else(|| "unknown".to_owned(), |value| value.to_string())
+}

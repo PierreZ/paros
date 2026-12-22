@@ -32,6 +32,7 @@ use paros_protocol::{
 };
 
 use crate::calls::{CallError, Calls, Patience};
+use crate::init::{Formed, InitError, init};
 
 /// The handle of a journal on the network of the client.
 pub type JournalHandle<P> = Handle<RpcNetwork<P>, MoonpoolClock<<P as LocalProviders>::Time>>;
@@ -73,6 +74,8 @@ pub enum ClientError {
     UnknownTenant,
     /// The tenant has no journal with this name.
     NotFound,
+    /// The cell is not formed ([`Client::init`]).
+    Init(InitError),
     /// The runtime of the client cannot carry the journal: its frame is too
     /// small ([`rpc_config`]).
     Runtime(std::io::Error),
@@ -88,6 +91,7 @@ impl fmt::Display for ClientError {
             Self::NameTaken => f.write_str("another request took this name"),
             Self::UnknownTenant => f.write_str("no tenant has this name"),
             Self::NotFound => f.write_str("no journal has this name"),
+            Self::Init(error) => error.fmt(f),
             Self::Runtime(error) => write!(f, "the runtime cannot carry the journal: {error}"),
             Self::Version => f.write_str("the client and the cell have different versions"),
         }
@@ -98,8 +102,15 @@ impl std::error::Error for ClientError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Runtime(error) => Some(error),
+            Self::Init(error) => Some(error),
             _ => None,
         }
+    }
+}
+
+impl From<InitError> for ClientError {
+    fn from(error: InitError) -> Self {
+        Self::Init(error)
     }
 }
 
@@ -119,8 +130,8 @@ impl From<CallError> for ClientError {
 /// A client of one cell.
 ///
 /// The program owns the moonpool-rpc runtime and polls its driver. What the
-/// client created is in every later answer to the same `Client`, from any
-/// machine. Another `Client` can ask a machine that did not read it yet.
+/// client created is in every later answer, from any machine: a machine reads
+/// the control journal again before it says what the cell does not hold.
 pub struct Client<P: RpcProviders> {
     calls: Calls<P>,
     journals: JournalRpc<P>,
@@ -150,6 +161,21 @@ impl<P: RpcProviders> Client<P> {
             me,
             read: AtomicU64::new(0),
         }
+    }
+
+    /// Forms the cell of the machines of this client, which are its first
+    /// machines. It gives one plan to all of them, and each one then runs
+    /// its part of the journals of the cell. `limits` are the write limits
+    /// of every journal of the cell, and each machine must run with them.
+    ///
+    /// A run that finds a plan goes on with it, so a run that stopped in the
+    /// middle is finished by the next one with the same machines.
+    ///
+    /// # Errors
+    ///
+    /// [`InitError`]
+    pub async fn init(&self, limits: WriteLimits) -> Result<Vec<(SocketAddr, Formed)>, InitError> {
+        init(&self.calls, limits).await
     }
 
     /// The journals of the tenant `name`. It makes no call: a tenant that

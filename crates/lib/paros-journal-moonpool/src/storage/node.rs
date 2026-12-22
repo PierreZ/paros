@@ -180,8 +180,8 @@ struct Sealed {
 /// The entry and the metainfo of a batch are not one write: a crash keeps
 /// the entries and can lose the metainfo. So the entry carries the two
 /// floors of its batch. The acceptor's floor and the chosen index of `meta`
-/// are raised to what it proves: the acceptor's floor never lies below the
-/// replica's, and every slot below the replica's floor is chosen. Its id
+/// are raised to what it proves: the acceptor's floor as the batch had it,
+/// and every slot below the replica's floor is chosen. Its id
 /// holds the promise of its batch: a vote below the floor that proved the
 /// promise is no longer read ([`NodeImage::raise_promise`]).
 ///
@@ -638,12 +638,12 @@ impl<P: LocalStorageProvider> Storage for NodeStore<P> {
         }
     }
 
-    async fn scrub(&mut self, spare: bool) -> io::Result<bool> {
+    async fn scrub(&mut self, soon: bool) -> io::Result<bool> {
         self.beats += 1;
-        if !spare && !self.beats.is_multiple_of(SCRUB_EVERY) {
+        if !soon && !self.beats.is_multiple_of(SCRUB_EVERY) {
             return Ok(false);
         }
-        let budget = if spare {
+        let budget = if soon {
             SCRUB_BUDGET * SCRUB_EVERY
         } else {
             SCRUB_BUDGET

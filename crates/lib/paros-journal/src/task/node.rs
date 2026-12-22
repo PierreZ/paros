@@ -11,7 +11,7 @@ use moonpool_buggify::{buggify_with_prob, hint};
 use paros_consensus::contract::limits::{READ_BATCH, READ_TTL_TICKS};
 use paros_consensus::contract::reply::ResultBatch;
 use paros_consensus::contract::write::Bound;
-use paros_consensus::journal::{Command, Op, Request};
+use paros_consensus::journal::{ClientId, Command, Op, Request, RequestId};
 use paros_consensus::membership::{AcceptorConfig, QuorumSystem, ReaderId};
 use paros_consensus::node::{OrderResult, ProposeResult, ReconfigureRefusal};
 use paros_consensus::replica::LogRead;
@@ -33,7 +33,7 @@ use crate::wire::{
 /// leads with or the target of its move.
 type Declared = Vec<Vec<String>>;
 
-/// A batch that this node proposed, until its slot is chosen or for
+/// A batch that this node proposed, until its replica applies the slot or for
 /// [`Tunables::pending_ticks`](crate::config::Tunables::pending_ticks).
 struct Proposed {
     command: Command,
@@ -43,6 +43,44 @@ struct Proposed {
     members: Vec<NodeId>,
     /// The tick of the node when the batch came.
     since: u64,
+    /// The ballot that this node led at when it proposed the batch.
+    ballot: Ballot,
+}
+
+/// The requests of `requests` that no slot of `proposed` at or above
+/// `unchosen`, the first slot this node does not know chosen, holds at
+/// `ballot`, the ballot that the node leads at now. A handle sends a
+/// request again after `Tunables::resend` with no reply, and a batcher
+/// sends each copy on: a leader that proposed each copy in a new slot
+/// would fill its pipeline with copies when a persist is slower than the
+/// resend, and each write would wait behind the copies of the others. A
+/// request of a slot that this node proposed at its current ballot is in
+/// flight: the slot is chosen with it or the node leaves that ballot (a
+/// new round of `node/recover.rs` of paros-consensus is a new ballot), so
+/// its reply comes from that slot. A slot below `unchosen` is chosen, and
+/// this node may never walk it (a `TrimmedTo` jumps past it), so its
+/// requests go on and the client table answers a copy. A request of no client
+/// ([`paros_consensus::journal::ClientId::UNSET`]) has no identity and
+/// always goes on.
+fn not_in_flight(
+    proposed: &BTreeMap<Slot, Proposed>,
+    ballot: Ballot,
+    unchosen: Slot,
+    requests: Vec<Request>,
+) -> Vec<Request> {
+    let in_flight: BTreeSet<(ClientId, RequestId)> = proposed
+        .range(unchosen..)
+        .map(|(_, proposed)| proposed)
+        .filter(|proposed| proposed.ballot == ballot)
+        .flat_map(|proposed| proposed.command.requests())
+        .map(|request| (request.client, request.id))
+        .collect();
+    requests
+        .into_iter()
+        .filter(|request| {
+            request.client == ClientId::UNSET || !in_flight.contains(&(request.client, request.id))
+        })
+        .collect()
 }
 
 /// A read of a handle's reader that this node holds until its replica
@@ -151,6 +189,9 @@ struct Node<'a, S, N> {
     /// Whether a leader lasted since the last draw of a timeout, after this
     /// node waited longer than the first range.
     lasts: bool,
+    /// Whether the node drained a batch since it last opened a page
+    /// ([`Node::drain_and_open_page`]): the core may have one more.
+    drained: bool,
 }
 
 /// What the loop does after an input.
@@ -273,56 +314,14 @@ where
         relayed_to: BTreeMap::new(),
         patience,
         lasts: false,
+        drained: false,
     };
     // The configurations that the node stores name the nodes that joined
     // after the journal started: the pool of the core admits them again at
     // each boot (`ColocatedNode::restore_stored`), and the book learns
     // where they are.
     node.learn_from_core();
-    let tick = config.tunables.tick;
-    let mut next_beat = clock.now() + tick;
-    loop {
-        if let Some((low, high)) = node.election_range() {
-            node.core
-                .set_election_timeout(random.between(low, high.max(low + 1)));
-        }
-        node.drain().await?;
-        node.declare();
-        let wait = next_beat.saturating_sub(clock.now());
-        // A due beat goes first: `first` polls the network before the clock,
-        // so steady traffic would otherwise starve the beats (heartbeats,
-        // resends, election timeouts, the expiry of calls).
-        if wait.is_zero() {
-            node.beat();
-            node.announce().await;
-            node.scrub().await?;
-            next_beat = next_beat_after(next_beat, tick, clock.now());
-            if node.retires_on_its_own().await {
-                return Ok(());
-            }
-            continue;
-        }
-        match first(node.network.receive(), clock.sleep(wait)).await {
-            First::Left(packet) => {
-                let packet = packet.map_err(TaskError::Network)?;
-                if node.take(packet).await? == Flow::Retired {
-                    return Ok(());
-                }
-                if node.take_waiting().await? == Flow::Retired {
-                    return Ok(());
-                }
-            }
-            First::Right(()) => {
-                node.beat();
-                node.announce().await;
-                node.scrub().await?;
-                next_beat = next_beat_after(next_beat, tick, clock.now());
-                if node.retires_on_its_own().await {
-                    return Ok(());
-                }
-            }
-        }
-    }
+    node.run(clock, random).await
 }
 
 /// Runs the answer of node `id` of the journal of `config` whose store is
@@ -491,12 +490,9 @@ where
             self.spare = spare;
             self.passes = 2;
         }
-        if self
-            .storage
-            .scrub(spare)
-            .await
-            .map_err(TaskError::Storage)?
-        {
+        // A move waits only for the pass that a spare still owes.
+        let soon = spare && self.passes > 0;
+        if self.storage.scrub(soon).await.map_err(TaskError::Storage)? {
             self.passes = self.passes.saturating_sub(1);
         }
         Ok(())
@@ -662,7 +658,8 @@ where
     /// Declares the configuration of the campaign of this node, if it has
     /// one ([`Self::declare_registration`]). The loop declares after the
     /// persist of a batch and before its send, so the registration of the
-    /// campaign leaves only once the simulation holds on it.
+    /// campaign leaves only once the simulation holds on it, or once every
+    /// matchmaker refuses it.
     fn declare_campaign(&mut self) {
         if !moonpool_buggify::shard::is_active() {
             return;
@@ -681,7 +678,8 @@ where
     /// Declares the configuration `members` that this node registers at
     /// `ballot`, in a shard of its own, until a garbage-collection floor
     /// above the highest ballot that registered it is effective
-    /// ([`Self::end_passed_registrations`]). Until then each later campaign
+    /// ([`Self::end_passed_registrations`]), or until every matchmaker
+    /// refuses it. Until then each later campaign
     /// that meets the registration at one matchmaker needs a majority of
     /// `members` (MMP §3.2), whoever leads: the shard of the nodes names
     /// only what the leader knows is in force. A stale campaign (a node
@@ -761,6 +759,17 @@ where
         self.retiring
             .iter()
             .any(|floor| self.core.may_retire(*floor))
+    }
+
+    /// What each beat does, and whether the node retired at it.
+    async fn beat_and_scrub(&mut self) -> Result<Flow, TaskError> {
+        self.beat();
+        self.announce().await;
+        self.scrub().await?;
+        if self.retires_on_its_own().await {
+            return Ok(Flow::Retired);
+        }
+        Ok(Flow::Go)
     }
 
     /// After a beat: a node that a retirement asked to check retires once
@@ -1236,6 +1245,27 @@ where
         if !self.config.tunables.fits_batch(&requests) {
             return;
         }
+        let requests = if self.core.is_leader() {
+            let count = requests.len();
+            let requests = not_in_flight(
+                &self.proposed,
+                self.core.ballot(),
+                self.core.replica().first_unchosen(),
+                requests,
+            );
+            if requests.len() < count {
+                probe!(
+                    reachable,
+                    "paros-journal: a leader drops a copy of a request in flight"
+                );
+            }
+            if requests.is_empty() {
+                return;
+            }
+            requests
+        } else {
+            requests
+        };
         let command = Command::Batch(requests.clone());
         match self.core.propose(requests.clone()) {
             ProposeResult::Accepted(slot) => {
@@ -1246,6 +1276,7 @@ where
                         command,
                         members: self.core.acceptors().members().to_vec(),
                         since: self.core.ticks(),
+                        ballot: self.core.ballot(),
                     },
                 );
             }
@@ -1260,6 +1291,87 @@ where
                 let _ = self.network.send(&reply_to, packet).await;
             }
         }
+    }
+
+    /// The main loop of [`run_node`]: drain the core, then a beat when one is
+    /// due, or the packets that wait, until the node retires or fails.
+    async fn run(&mut self, clock: impl Clock, random: impl Random) -> Result<(), TaskError> {
+        let tick = self.config.tunables.tick;
+        let mut next_beat = clock.now() + tick;
+        loop {
+            if let Some((low, high)) = self.election_range() {
+                self.core
+                    .set_election_timeout(random.between(low, high.max(low + 1)));
+            }
+            self.drain_and_open_page().await?;
+            self.declare();
+            let wait = next_beat.saturating_sub(clock.now());
+            // A due beat goes first: `first` polls the network before the clock,
+            // so steady traffic would otherwise starve the beats (heartbeats,
+            // resends, election timeouts, the expiry of calls).
+            if wait.is_zero() {
+                let flow = self.beat_and_scrub().await?;
+                next_beat = next_beat_after(next_beat, tick, clock.now());
+                if flow == Flow::Retired {
+                    return Ok(());
+                }
+                // The packets that wait go before the next beat, also when each
+                // persist takes longer than a beat: the election clock must not
+                // run while the beats of a live leader stay unread.
+                if self.take_waiting().await? == Flow::Retired {
+                    return Ok(());
+                }
+                continue;
+            }
+            // A long recovery runs over many pages: between two of them the node
+            // takes the packets that already wait, and it sleeps only once no
+            // page is left.
+            let more = self.drained;
+            let woken = if more {
+                first(self.network.receive(), std::future::ready(())).await
+            } else {
+                first(self.network.receive(), clock.sleep(wait)).await
+            };
+            match woken {
+                First::Left(packet) => {
+                    let packet = packet.map_err(TaskError::Network)?;
+                    if self.take(packet).await? == Flow::Retired {
+                        return Ok(());
+                    }
+                    if self.take_waiting().await? == Flow::Retired {
+                        return Ok(());
+                    }
+                }
+                First::Right(()) if more => {}
+                First::Right(()) => {
+                    let flow = self.beat_and_scrub().await?;
+                    next_beat = next_beat_after(next_beat, tick, clock.now());
+                    if flow == Flow::Retired {
+                        return Ok(());
+                    }
+                }
+            }
+        }
+    }
+
+    /// Drains the core, then opens the next page of a recovery or of an
+    /// apply walk, if one runs, and drains it.
+    ///
+    /// One page, not all of them: a new leader proposes the log that its
+    /// Phase 1 found again, page by page, and each page is a persist. A node
+    /// that drains them all in one call sends no beat and counts no vote
+    /// until the last one. Its followers then see a log that does not move,
+    /// ask for a new round (`Recover`), and the leader drops the round that
+    /// was about to decide the log.
+    ///
+    /// The page is drained at once, so what the node answers between two
+    /// pages comes from a durable state.
+    async fn drain_and_open_page(&mut self) -> Result<(), TaskError> {
+        self.drain().await?;
+        if std::mem::take(&mut self.drained) {
+            self.core.advance_recovery();
+        }
+        self.drain().await
     }
 
     /// Drains the batches of the core until it has nothing more to do: for
@@ -1284,6 +1396,7 @@ where
                 ready.advance();
                 return Ok(());
             }
+            self.drained = true;
             let writes = ready.writes().to_vec();
             let messages = ready.messages().to_vec();
             let to_matchmakers = ready.to_matchmakers();
@@ -1360,7 +1473,6 @@ where
             for batch in results {
                 self.send_results(batch).await;
             }
-            self.core.advance_recovery();
             let mut answers = Vec::new();
             for read in served {
                 if let Some(reading) = self.reading.remove(&read) {
@@ -1622,7 +1734,7 @@ mod tests {
     use std::time::Duration;
 
     use paros_consensus::Value;
-    use paros_consensus::contract::MemStorage;
+    use paros_consensus::contract::{MemStorage, Party};
     use paros_consensus::journal::{ClientAddress, Entry, JournalId, LeaderUuid, Seq};
     use paros_consensus::matchmaker::{FromMatchmaker, MatchOutcome, MatchRefusal, MatchReply};
     use paros_consensus::membership::{MatchmakerGeneration, MatchmakerId, MatchmakerSet};
@@ -1644,7 +1756,7 @@ mod tests {
         fn persist(&mut self, _writes: &[WriteOp]) -> impl Future<Output = io::Result<()>> {
             std::future::ready(Err(io::Error::other("this test boots only")))
         }
-        fn scrub(&mut self, _spare: bool) -> impl Future<Output = io::Result<bool>> {
+        fn scrub(&mut self, _soon: bool) -> impl Future<Output = io::Result<bool>> {
             std::future::ready(Ok(true))
         }
     }
@@ -1718,7 +1830,7 @@ mod tests {
             std::future::pending()
         }
 
-        fn scrub(&mut self, _spare: bool) -> impl Future<Output = io::Result<bool>> {
+        fn scrub(&mut self, _soon: bool) -> impl Future<Output = io::Result<bool>> {
             std::future::pending()
         }
     }
@@ -1774,7 +1886,7 @@ mod tests {
             std::future::ready(Ok(()))
         }
 
-        fn scrub(&mut self, _spare: bool) -> impl Future<Output = io::Result<bool>> {
+        fn scrub(&mut self, _soon: bool) -> impl Future<Output = io::Result<bool>> {
             std::future::ready(Ok(true))
         }
     }
@@ -1785,9 +1897,10 @@ mod tests {
 
     /// A network that hands out its packets once, then waits for ever, and
     /// keeps every packet that the node sends, with the persists of its
-    /// [`Sink`] done before it.
+    /// [`Sink`] done before it. A packet arrives only after as many persists
+    /// as its number says.
     struct Script<'a> {
-        inbox: Mutex<VecDeque<Packet>>,
+        inbox: Mutex<VecDeque<(usize, Packet)>>,
         sent: Mutex<Vec<Sent>>,
         persists: &'a Cell<usize>,
     }
@@ -1800,9 +1913,14 @@ mod tests {
         }
 
         async fn receive(&self) -> io::Result<Packet> {
-            let next = self.inbox.lock().unwrap().pop_front();
+            let done = self.persists.get();
+            let next = self
+                .inbox
+                .lock()
+                .unwrap()
+                .pop_front_if(|(after, _)| *after <= done);
             match next {
-                Some(packet) => Ok(packet),
+                Some((_, packet)) => Ok(packet),
                 None => std::future::pending().await,
             }
         }
@@ -1815,9 +1933,36 @@ mod tests {
     /// Node 1 of `config` takes `packets`, which all wait when it starts:
     /// the number of its persists, and the packets that it sent.
     fn run_on(config: &JournalConfig, packets: Vec<Packet>) -> (usize, Vec<Sent>) {
+        let packets = packets.into_iter().map(|packet| (0, packet));
+        run_script(config, Duration::ZERO, packets)
+    }
+
+    /// A clock that only a persist moves, by the time that one takes.
+    struct Working<'a> {
+        persists: &'a Cell<usize>,
+        persist: Duration,
+    }
+
+    impl Clock for Working<'_> {
+        fn now(&self) -> Duration {
+            self.persist * u32::try_from(self.persists.get()).expect("few persists")
+        }
+
+        fn sleep(&self, _duration: Duration) -> impl Future<Output = ()> {
+            std::future::pending()
+        }
+    }
+
+    /// Like [`run_on`], where each packet arrives after its number of
+    /// persists, and each persist takes `persist`.
+    fn run_script(
+        config: &JournalConfig,
+        persist: Duration,
+        packets: impl IntoIterator<Item = (usize, Packet)>,
+    ) -> (usize, Vec<Sent>) {
         let persists = Cell::new(0);
         let script = Script {
-            inbox: Mutex::new(packets.into()),
+            inbox: Mutex::new(packets.into_iter().collect()),
             sent: Mutex::default(),
             persists: &persists,
         };
@@ -1825,7 +1970,11 @@ mod tests {
             image: Some(MemStorage::new(config.node_config(NodeId(1)))),
             persists: &persists,
         };
-        let run = run_node(config, NodeId(1), storage, &script, Unused, Unused);
+        let clock = Working {
+            persists: &persists,
+            persist,
+        };
+        let run = run_node(config, NodeId(1), storage, &script, clock, Unused);
         let mut run = pin!(run);
         let mut cx = Context::from_waker(Waker::noop());
         for _ in 0..8 {
@@ -1904,6 +2053,172 @@ mod tests {
             .map(|(_, _, done)| *done)
             .collect();
         assert_eq!(promises, [1, 1, 1]);
+    }
+
+    /// A node storage that ends its first pass at the third scrub, then one at
+    /// each scrub, and keeps what each one was asked.
+    struct Scrubbed<'a> {
+        image: Option<MemStorage>,
+        soon: &'a Mutex<Vec<bool>>,
+    }
+
+    impl Storage for Scrubbed<'_> {
+        type Image = Option<MemStorage>;
+        type Write = WriteOp;
+
+        fn load(&mut self) -> impl Future<Output = io::Result<Option<MemStorage>>> {
+            std::future::ready(Ok(self.image.take()))
+        }
+
+        fn persist(&mut self, _writes: &[WriteOp]) -> impl Future<Output = io::Result<()>> {
+            std::future::ready(Ok(()))
+        }
+
+        fn scrub(&mut self, soon: bool) -> impl Future<Output = io::Result<bool>> {
+            let mut asked = self.soon.lock().unwrap();
+            asked.push(soon);
+            std::future::ready(Ok(asked.len() >= 3))
+        }
+    }
+
+    /// A clock whose every wait ends at the next poll.
+    struct NextPoll;
+
+    impl Clock for NextPoll {
+        fn now(&self) -> Duration {
+            Duration::ZERO
+        }
+
+        async fn sleep(&self, _duration: Duration) {
+            let mut waited = false;
+            std::future::poll_fn(|_| {
+                if std::mem::replace(&mut waited, true) {
+                    Poll::Ready(())
+                } else {
+                    Poll::Pending
+                }
+            })
+            .await;
+        }
+    }
+
+    /// A spare asks for the end of a pass soon until the pass that it owes
+    /// ended, and no more after it. A member never does.
+    #[test]
+    fn a_spare_scrubs_at_the_pace_of_a_member_once_its_pass_ended() {
+        let config = journal(1).with_members([2, 3].map(NodeId));
+        for (node, first) in [(1, true), (2, false)] {
+            let node = NodeId(node);
+            let soon = Mutex::default();
+            let storage = Scrubbed {
+                image: Some(MemStorage::new(config.node_config(node))),
+                soon: &soon,
+            };
+            let run = run_node(&config, node, storage, Unused, NextPoll, Unused);
+            let mut run = pin!(run);
+            let mut cx = Context::from_waker(Waker::noop());
+            while soon.lock().unwrap().len() < 6 {
+                assert!(run.as_mut().poll(&mut cx).is_pending(), "the node runs");
+            }
+            let soon = soon.lock().unwrap();
+            assert_eq!(soon[..3], [first; 3], "node {node:?} until its pass ended");
+            assert_eq!(soon[3..6], [false; 3], "node {node:?} after its pass");
+        }
+    }
+
+    /// The decision of `slot`, from node 2 at round 1.
+    fn decided(slot: u64) -> Packet {
+        Packet::Peer {
+            from: NodeId(2),
+            message: Message::Commit {
+                from: Party::Node(NodeId(2)),
+                ballot: LED,
+                slot: Slot(slot),
+                command: Command::Noop,
+            },
+        }
+    }
+
+    /// The ballot that node 2 leads at.
+    const LED: Ballot = Ballot {
+        round: 1,
+        node: NodeId(2),
+        step: 0,
+    };
+
+    /// A walk over many pages, here the apply of 200 slots that the decision
+    /// of the first one releases, does not keep a packet waiting until its
+    /// last page.
+    #[test]
+    fn a_packet_goes_between_two_pages_of_a_recovery() {
+        let packets = (0..200).rev().map(|slot| (0, decided(slot)));
+        let (persists, sent) = run_script(
+            &journal(1),
+            Duration::ZERO,
+            packets.chain([(5, prepare(3))]),
+        );
+        let promised = sent
+            .iter()
+            .find(|(_, packet, _)| {
+                matches!(
+                    packet,
+                    Packet::Peer {
+                        message: Message::Promise { .. },
+                        ..
+                    }
+                )
+            })
+            .map(|(_, _, done)| *done)
+            .expect("the node promises");
+        assert!(
+            promised < persists,
+            "the promise left after persist {promised} of {persists}"
+        );
+    }
+
+    /// A persist that takes longer than a beat makes a beat due after each
+    /// page. The node still reads the beats of its leader between two pages:
+    /// it does not campaign against it.
+    #[test]
+    fn a_long_walk_on_a_slow_disk_does_not_campaign() {
+        const BEATS: usize = 58;
+        let config = journal(1);
+        let beat = || Packet::Peer {
+            from: NodeId(2),
+            message: Message::Heartbeat {
+                from: NodeId(2),
+                ballot: LED,
+                commit: None,
+                config: None,
+                fence: None,
+                gc_floor: None,
+                floor: Slot(0),
+            },
+        };
+        // The node stores the decisions in about 30 persists, then applies
+        // them in 30 pages and more. The leader beats once in each of the
+        // first `BEATS` persists, so until then the node may not campaign.
+        let slots = 30 * 64;
+        let packets = (0..slots).rev().flat_map(|slot| {
+            let beat = (slot % 32 == 0).then(|| (0, beat()));
+            std::iter::once((0, decided(slot))).chain(beat)
+        });
+        let beats = (0..BEATS).map(|persists| (persists, beat()));
+        let slow = config.tunables.tick + Duration::from_millis(10);
+        let (persists, sent) = run_script(&config, slow, packets.chain(beats));
+        assert!(persists > BEATS, "only {persists} persists");
+        let campaign = sent.iter().find(|(_, packet, done)| {
+            *done <= BEATS
+                && matches!(
+                    packet,
+                    Packet::ToMatchmaker { .. }
+                        | Packet::Peer {
+                            message: Message::Prepare { .. },
+                            ..
+                        }
+                )
+        });
+        assert!(campaign.is_none(), "the node campaigned: {campaign:?}");
     }
 
     /// A node learns a node of no `JournalConfig` of its own from a
@@ -2315,6 +2630,64 @@ mod tests {
                 }
             ),
             Some(ClientAnswer::HandingOver(MatchmakerGeneration(0)))
+        );
+    }
+
+    #[test]
+    fn a_leader_proposes_no_copy_of_a_request_in_flight_at_its_ballot() {
+        let at = |round: u64| Ballot {
+            round,
+            node: NodeId(1),
+            step: 0,
+        };
+        let write = |client: u64, id: u64| Request {
+            client: ClientId(client),
+            id: RequestId(id),
+            reply_to: Address::from("handle").to_client(),
+            op: Op::Write(Entry {
+                leader: LeaderUuid(1),
+                seq: Seq(0),
+                records: vec![Value::new(vec![1])],
+            }),
+        };
+        let anonymous = Request::anonymous(Op::Write(Entry {
+            leader: LeaderUuid(1),
+            seq: Seq(0),
+            records: vec![Value::new(vec![2])],
+        }));
+        let mut proposed = BTreeMap::new();
+        proposed.insert(
+            Slot(4),
+            Proposed {
+                command: Command::Batch(vec![write(7, 1), anonymous.clone()]),
+                members: nodes(&[1, 2, 3]),
+                since: 0,
+                ballot: at(2),
+            },
+        );
+        // The copy of request 1 of client 7 is in flight; its next request
+        // and the request of another client go on, and so does a request
+        // of no client.
+        assert_eq!(
+            not_in_flight(
+                &proposed,
+                at(2),
+                Slot(4),
+                vec![write(7, 1), write(7, 2), write(8, 1), anonymous.clone()]
+            ),
+            vec![write(7, 2), write(8, 1), anonymous.clone()]
+        );
+        // At a later ballot this node cannot tell that the slot still
+        // carries it: the copy goes on.
+        assert_eq!(
+            not_in_flight(&proposed, at(3), Slot(4), vec![write(7, 1)]),
+            vec![write(7, 1)]
+        );
+        // The slot is chosen and this node may never walk it: the copy goes
+        // on, and the client table answers it.
+        assert_eq!(
+            not_in_flight(&proposed, at(2), Slot(5), vec![write(7, 1)]),
+            vec![write(7, 1)]
         );
     }
 

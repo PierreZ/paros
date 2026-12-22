@@ -2,8 +2,10 @@
 //! one process that holds data for a while, then gives the room back.
 //!
 //! A full disk refuses every write that needs new space with `ENOSPC`, and
-//! none of its bytes land. paros answers a failed disk call with a crash of
-//! its own (fsyncgate): the task stops, and its process crashes and
+//! none of its bytes land. The store goes on while the batch still fits:
+//! it writes without growing its file ahead, or uses the space that it
+//! keeps in reserve. A batch that does not fit fails, and paros answers
+//! with a crash of its own: the task stops, and its process crashes and
 //! restarts. While the disk stays full, the process cannot grow its stores,
 //! so its copy of the journal is lost for that time, and the journal goes
 //! on with the other copies. When the episode ends, the process writes

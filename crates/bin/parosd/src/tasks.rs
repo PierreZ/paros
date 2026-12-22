@@ -1,0 +1,136 @@
+//! The tasks of a machine: each one runs beside the others until the
+//! process ends.
+
+use std::pin::pin;
+
+use futures::channel::mpsc::UnboundedReceiver;
+use futures::stream::{FuturesUnordered, StreamExt};
+use moonpool_core::LocalStorageProvider;
+use moonpool_rpc::RpcProviders;
+use paros_control::cell::{Description, Task};
+use paros_journal::config::Role;
+use paros_journal::task::{
+    Policy, TaskError, run_controller, run_lost_node, run_matchmaker, run_node,
+};
+use paros_journal_moonpool::storage::{self, JournalConfig, StoreKind, journal_id};
+use paros_journal_moonpool::{
+    JournalRpc, MatchmakerStore, MoonpoolClock, MoonpoolRandom, NodeStore,
+};
+
+use crate::disk::store_dir;
+use crate::machine::MachineError;
+use crate::watch::Watch;
+
+/// A task to run, from its store.
+pub(crate) struct Job {
+    pub(crate) task: Task,
+    pub(crate) journal: Description,
+    /// The store of the node is lost with an earlier life of the machine.
+    pub(crate) lost: bool,
+}
+
+/// What every task of the machine needs.
+pub(crate) struct Runner<'a, P: RpcProviders, S, W> {
+    pub(crate) providers: P,
+    pub(crate) journals: JournalRpc<P>,
+    pub(crate) storage: S,
+    pub(crate) dir: String,
+    pub(crate) store: JournalConfig,
+    pub(crate) policy: Policy,
+    pub(crate) watch: &'a W,
+}
+
+impl<P: RpcProviders, S: LocalStorageProvider, W: Watch> Runner<'_, P, S, W> {
+    /// Runs each job of `jobs`, until one fails.
+    pub(crate) async fn run(&self, mut jobs: UnboundedReceiver<Job>) -> MachineError {
+        let mut running = FuturesUnordered::new();
+        loop {
+            futures::select_biased! {
+                job = jobs.next() => match job {
+                    Some(job) => running.push(self.one(job)),
+                    None => return MachineError::Broken("the machine stopped".to_owned()),
+                },
+                ended = running.select_next_some() => if let Err(error) = ended {
+                    return error;
+                },
+            }
+        }
+    }
+
+    /// Runs one task. It returns when the task has nothing more to do: a
+    /// node that retired, or a matchmaker whose store is lost.
+    async fn one(&self, job: Job) -> Result<(), MachineError> {
+        let Job {
+            task,
+            journal,
+            lost,
+        } = job;
+        let config = journal.config();
+        let me = config.address(task.role).expect("a task of its journal");
+        // The next network of a task takes the place of the one before.
+        let network = || {
+            let network = self.journals.network(&config, me)?;
+            Ok::<_, std::io::Error>(self.watch.network(task, network))
+        };
+        let clock = MoonpoolClock(self.providers.time().clone());
+        let random = MoonpoolRandom(self.providers.random().clone());
+        let (storage, store) = (self.storage.clone(), self.store.clone());
+        let dir = store_dir(&self.dir, task);
+        match task.role {
+            Role::Node(id) => {
+                let of = journal_id(task.journal, StoreKind::Node, id.0);
+                if !lost {
+                    let kept = NodeStore::new(storage, &dir, of, store);
+                    let kept = self.watch.node(task, kept);
+                    let node = run_node(&config, id, kept, network()?, clock, random);
+                    let ended = Box::pin(node).await;
+                    if !self.is_lost(&dir, &ended).await? {
+                        return Ok(ended?);
+                    }
+                }
+                Ok(run_lost_node(&config, id, network()?).await?)
+            }
+            Role::Matchmaker(id) => {
+                let of = journal_id(task.journal, StoreKind::Matchmaker, id.0);
+                let blank =
+                    !storage.exists(&dir).await? || storage.list_dir(&dir).await?.is_empty();
+                if blank {
+                    return Ok(());
+                }
+                let kept = MatchmakerStore::new(storage, &dir, of, store);
+                let kept = self.watch.matchmaker(task, kept);
+                let matchmaker = run_matchmaker(&config, id, kept, network()?, clock);
+                let ended = Box::pin(matchmaker).await;
+                // It never serves again, and the journal replaces it.
+                if self.is_lost(&dir, &ended).await? {
+                    return Ok(());
+                }
+                Ok(ended?)
+            }
+            Role::Controller(id) => {
+                let policy = self.policy;
+                let run = run_controller(&config, id, network()?, clock, random, policy);
+                Ok(Box::pin(run).await?)
+            }
+            Role::Batcher(_) | Role::Unbatcher(_) => unreachable!("a cell books no batcher"),
+        }
+    }
+
+    /// Whether the task `ended` because its store is lost. What is left of
+    /// the store is then deleted, so that no later start reads it.
+    async fn is_lost(
+        &self,
+        dir: &str,
+        ended: &Result<(), TaskError>,
+    ) -> Result<bool, MachineError> {
+        match ended {
+            Err(TaskError::Blank(_)) => Ok(true),
+            Err(TaskError::Storage(error)) if storage::is_damage(error) => {
+                let clear = pin!(storage::clear(&self.storage, dir));
+                clear.await?;
+                Ok(true)
+            }
+            _ => Ok(false),
+        }
+    }
+}
