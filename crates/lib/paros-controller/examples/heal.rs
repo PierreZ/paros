@@ -107,7 +107,7 @@ fn matchmaker(id: u64, config: &AcceptorConfig, since: Ballot) -> MatchmakerFeed
         lost: false,
         retired: Vec::new(),
         reconfigured: Some((since, config.clone())),
-        registered: Some(since),
+        registered: Some((since, config.clone())),
     }
 }
 

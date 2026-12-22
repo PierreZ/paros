@@ -44,6 +44,12 @@
 //! node. Such a call that gets no answer in time is
 //! [`CallError::Unknown`], and the handle never sends it again.
 //!
+//! Every node that a handle knows may be lost for good while the journal
+//! lives on new ones. So a handle that gets no answer in time (a read
+//! window, a resend, a call) asks the matchmakers, whose feedback names the
+//! newest configurations they keep with the address of each member, and
+//! goes on at the nodes it learned.
+//!
 //! A handle has its own address. Its answers come through a [`Receiver`],
 //! which the program runs beside its calls.
 //!
@@ -78,7 +84,7 @@ use crate::config::{Address, AddressBook, JournalConfig};
 use crate::ports::{Clock, Network, Random};
 use crate::race::{First, Mailbox, first};
 use crate::shard;
-use crate::task::after;
+use crate::task::{after, ask_matchmakers, learn_members};
 use crate::wire::{ChangeRefusal, ClientAnswer, ClientCall, Members, Packet, PageAsk, RetireWait};
 
 pub use paros_journal_port::{Page, Written};
@@ -178,8 +184,9 @@ struct Inner<N, C> {
     /// The page that each open read asks for, by its token.
     pages: Mutex<BTreeMap<u64, PageAsk>>,
     /// Where each node is: the nodes of `config`, each node that an
-    /// operator admitted ([`Handle::admit`]), and each node that a hint or
-    /// a configuration named with its address (#1869 (pool refills)).
+    /// operator admitted ([`Handle::admit`]), and each node that a hint, a
+    /// configuration or a matchmaker named with its address (#1869 (pool
+    /// refills)).
     book: Mutex<AddressBook>,
 }
 
@@ -432,7 +439,8 @@ impl<N: Network, C: Clock> Handle<N, C> {
                     reachable,
                     "paros-journal: a client reads again at the next node"
                 );
-                target = after(&nodes, target);
+                ask_matchmakers(&inner.network, &inner.config, &inner.me).await;
+                target = after(&inner.nodes(), target);
                 continue;
             };
             pending.answered();
@@ -452,7 +460,7 @@ impl<N: Network, C: Clock> Handle<N, C> {
                 ClientAnswer::NotServed => {
                     // The node does not hold the records: read at the next
                     // node, and the next call starts past this one too.
-                    let next = after(&nodes, target);
+                    let next = after(&inner.nodes(), target);
                     {
                         let mut first = inner.first_mut();
                         if first.is_none_or(|node| node == target) {
@@ -649,8 +657,8 @@ impl<N: Network, C: Clock> Handle<N, C> {
     /// node that joined the journal after its [`JournalConfig`], which an
     /// operator now names in a [`Handle::reconfigure`] (#1869 (pool
     /// refills)). A node that the handle knows keeps its address. The
-    /// handle also learns a node from a hint and from a configuration that
-    /// a node sends it.
+    /// handle also learns a node from a hint, from a configuration that a
+    /// node sends it, and from the matchmakers when it hears no node.
     pub fn admit(&self, node: NodeId, address: Address) {
         self.inner.book().admit(node, address);
     }
@@ -931,6 +939,7 @@ impl<N: Network, C: Clock> Handle<N, C> {
                     for address in inner.addresses() {
                         let _ = inner.network.send(&address, packet.clone()).await;
                     }
+                    ask_matchmakers(&inner.network, &inner.config, &inner.me).await;
                 }
                 To::One(node) => {
                     if let Some(address) = inner.address(node) {
@@ -989,6 +998,9 @@ impl<N: Network, C: Clock> Handle<N, C> {
             // A call that left and got no answer may be applied: never send
             // it again.
             let First::Left(answer) = answer else {
+                // The node may be lost, and each node that the handle
+                // knows with it: the next call may need another one.
+                ask_matchmakers(&inner.network, &inner.config, &inner.me).await;
                 return Err(CallError::Unknown);
             };
             // The node answered: the guard leaves the node that the next
@@ -1400,8 +1412,9 @@ impl<N: Network, C: Clock> Inner<N, C> {
 
 impl<N, C> Inner<N, C> {
     /// Hands `packet` to the call, the request or the reader that waits for
-    /// it. Only answers, replies, refused requests and the answers of
-    /// nodes to the reader come to a handle; anything else is not for it.
+    /// it. Only answers, replies, refused requests, the answers of nodes to
+    /// the reader and the feedback of the matchmakers
+    /// ([`ask_matchmakers`]) come to a handle; anything else is not for it.
     fn deliver(&self, packet: Packet) {
         match packet {
             Packet::Answer { id, answer } => {
@@ -1424,6 +1437,7 @@ impl<N, C> Inner<N, C> {
                 }
                 self.reader().0.step(message);
             }
+            Packet::Feedback { feedback, .. } => learn_members(&mut self.book(), &feedback),
             Packet::NotLeader {
                 from,
                 hint,
@@ -1616,6 +1630,7 @@ mod tests {
     use paros_consensus::membership::{AcceptorConfig, MatchmakerId, QuorumSystem};
 
     use super::*;
+    use crate::task::tests::feedback_naming_node_9;
 
     /// A network that records where each packet goes and delivers nothing.
     #[derive(Default)]
@@ -1711,6 +1726,13 @@ mod tests {
             .poll(&mut Context::from_waker(Waker::noop()))
     }
 
+    /// Whether `to` is a matchmaker: a handle that hears no node asks them
+    /// where the members are.
+    fn is_matchmaker(to: &Address) -> bool {
+        to.0.starts_with("matchmaker-")
+    }
+
+    /// Where each packet to a node went.
     fn sent(handle: &Handle<Silent, Still>) -> Vec<String> {
         handle
             .inner
@@ -1719,6 +1741,7 @@ mod tests {
             .lock()
             .unwrap()
             .iter()
+            .filter(|to| !is_matchmaker(to))
             .map(|a| a.0.clone())
             .collect()
     }
@@ -1844,6 +1867,7 @@ mod tests {
             .lock()
             .unwrap()
             .iter()
+            .filter(|to| !is_matchmaker(to))
             .map(|a| a.0.clone())
             .collect();
         // Node 1 refuses, node 2 is silent: the next call asks node 3.
@@ -1944,10 +1968,12 @@ mod tests {
         handle
     }
 
-    /// Where each packet went, and the requests that it carried.
+    /// Where each packet to a node or a batcher went, and the requests that
+    /// it carried.
     fn trail(handle: &Handle<Path, Ticking>) -> Vec<(String, Vec<(ClientId, RequestId)>)> {
         let sent = handle.inner.network.sent.lock().unwrap();
         sent.iter()
+            .filter(|(to, _)| !is_matchmaker(to))
             .map(|(to, packet)| {
                 let requests = match packet {
                     Packet::Propose { requests, .. } => requests.clone(),
@@ -2447,7 +2473,7 @@ mod tests {
     fn visited(handle: &Handle<Path, Ticking>) -> Vec<String> {
         let mut nodes: Vec<String> = Vec::new();
         for (to, _) in handle.inner.network.sent.lock().unwrap().iter() {
-            if nodes.last() != Some(&to.0) {
+            if nodes.last() != Some(&to.0) && !is_matchmaker(to) {
                 nodes.push(to.0.clone());
             }
         }
@@ -2643,6 +2669,113 @@ mod tests {
         assert!(handle.inner.pages().is_empty(), "no page is left");
         // The next read starts past the last silent node.
         assert_eq!(handle.inner.first(), Some(NodeId(1)));
+        close(&handle);
+    }
+
+    /// A journal whose nodes 1, 2 and 3 are lost and that lives on node 9,
+    /// which only the matchmaker names.
+    fn moved() -> Handle<Path, Ticking> {
+        path(
+            0,
+            Box::new(|to, packet| {
+                let read = match (to.0.as_str(), packet) {
+                    ("matchmaker-0", Packet::AskFeedback { .. }) => {
+                        return Some(feedback_naming_node_9());
+                    }
+                    ("node-9", Packet::Propose { requests, .. }) => {
+                        let request = &requests[0];
+                        return Some(Packet::Reply(paros_consensus::contract::reply::Reply {
+                            client: request.client,
+                            id: request.id,
+                            reply_to: request.reply_to.clone(),
+                            slot: Slot(4),
+                            outcome: Outcome::Accepted {
+                                seq: Seq(0),
+                                count: 1,
+                            },
+                        }));
+                    }
+                    ("node-9", Packet::Read { message, .. }) => message,
+                    _ => return None,
+                };
+                let from = NodeId(9);
+                let message = match read {
+                    Message::Read {
+                        ctxs,
+                        at: ReadAt::Basis,
+                        ..
+                    } => Message::ReadRefused {
+                        from,
+                        ctxs: ctxs.clone(),
+                        config: AcceptorConfig::new(vec![from], QuorumSystem::Majority),
+                        since: Ballot::zero(),
+                        fence: None,
+                    },
+                    Message::PreRead { ctx, .. } => Message::PreReadAck {
+                        from,
+                        ctx: *ctx,
+                        watermark: None,
+                        config_since: None,
+                    },
+                    Message::Read { ctxs, .. } => {
+                        return Some(Packet::Answer {
+                            id: ctxs[0],
+                            answer: ClientAnswer::Records {
+                                from: Seq(0),
+                                records: Vec::new(),
+                                view: PLAYED,
+                            },
+                        });
+                    }
+                    _ => return None,
+                };
+                Some(Packet::Peer { from, message })
+            }),
+        )
+    }
+
+    /// Every node that the handle knows is lost: the matchmaker names the
+    /// member in force, and a read reaches it once each lost node had its
+    /// turn.
+    #[test]
+    fn a_read_reaches_a_member_that_a_matchmaker_named() {
+        let handle = moved();
+        let first = poll_once(handle.read(Seq(0), 1));
+        assert_eq!(first, Poll::Ready(Err(CallError::Unknown)));
+        let second = poll_once(handle.read(Seq(0), 1));
+        assert!(matches!(second, Poll::Ready(Ok(_))), "{second:?}");
+        assert_eq!(
+            visited(&handle)[..4],
+            ["node-1", "node-2", "node-3", "node-9"],
+            "the read goes on at the member that the matchmaker named"
+        );
+        close(&handle);
+    }
+
+    /// The same for a request: its next copy to every node goes to the
+    /// member that the matchmaker named.
+    #[test]
+    fn a_request_reaches_a_member_that_a_matchmaker_named() {
+        let handle = moved();
+        let answer = poll_once(handle.write(LeaderUuid(1), Seq(0), one_write()));
+        assert!(matches!(answer, Poll::Ready(Ok(_))), "{answer:?}");
+        assert_eq!(
+            *handle.inner.clock.now.lock().unwrap(),
+            Duration::from_millis(1000),
+            "two resend periods: one to ask, one to reach the member"
+        );
+        close(&handle);
+    }
+
+    /// A call of an operator that hears no node asks the matchmaker, for
+    /// the next call.
+    #[test]
+    fn a_call_with_no_answer_learns_the_members_from_a_matchmaker() {
+        let handle = moved();
+        assert!(!handle.inner.knows(NodeId(9)));
+        let answer = poll_once(handle.members());
+        assert!(matches!(answer, Poll::Ready(Err(CallError::Unknown))));
+        assert!(handle.inner.knows(NodeId(9)));
         close(&handle);
     }
 }
