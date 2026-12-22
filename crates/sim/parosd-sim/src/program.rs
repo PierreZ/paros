@@ -52,6 +52,7 @@ use paros_journal_moonpool::address::host;
 use paros_journal_moonpool::{JournalRpc, MoonpoolClock, MoonpoolRandom, address};
 use paros_protocol::{Health, HealthRequest, OpenRequest};
 use paros_replicated_state_machine::journal::Page;
+use parosctl::status::MachineState;
 use parosd::join;
 
 use crate::campaign::Tally;
@@ -424,13 +425,36 @@ impl Runtime {
         Ok(())
     }
 
-    /// `status` comes to the truth: `run` says which machines run.
-    async fn true_status(&self, run: &BTreeMap<SocketAddr, bool>) -> SimulationResult<()> {
+    /// `status` comes to the truth: `truth` says of each machine of `cell` in
+    /// service whether it answers. One that does not is held down, or a new
+    /// machine has its address.
+    async fn true_status(
+        &self,
+        cell: &Cell,
+        truth: &BTreeMap<u64, Health>,
+    ) -> SimulationResult<()> {
+        let states = truth.iter().map(|(id, health)| {
+            let machine = cell.machines()[&MachineId(*id)];
+            let state = if *health == Health::Answers {
+                MachineState::Answers
+            } else if self.record.is_held(&machine.socket.ip().to_string()) {
+                MachineState::Silent
+            } else {
+                MachineState::New
+            };
+            (machine.socket, state)
+        });
+        let states: BTreeMap<SocketAddr, MachineState> = states.collect();
         let end = self.ctx.time().now() + HEALTH_FOR;
         loop {
             let said = self.looker.look(&self.client).await;
-            let Some(why) = status::untrue(&said, run) else {
-                self.record.count("status of a whole cell");
+            let Some(why) = status::untrue(&said, &states) else {
+                let silent = truth.values().any(|health| *health == Health::Silent);
+                self.record.count(if silent {
+                    "status showed a silent machine"
+                } else {
+                    "status showed a whole cell"
+                });
                 return Ok(());
             };
             if self.over(end) {
@@ -893,6 +917,8 @@ impl Runtime {
                 },
             );
         }
+        // Before a machine stops, `status` knows the cell as it is.
+        self.true_status(cell, &truth).await?;
         let whole = truth.values().all(|health| *health == Health::Answers);
         if whole && self.ctx.random().random_bool(0.5) {
             let pick = self.ctx.random().random_range(0..truth.len());
@@ -926,11 +952,7 @@ impl Runtime {
             }
             self.sleep_up_to(POLL).await?;
         }
-        let run = truth.iter().map(|(id, health)| {
-            let machine = cell.machines()[&MachineId(*id)];
-            (machine.socket, *health == Health::Answers)
-        });
-        self.true_status(&run.collect()).await
+        self.true_status(cell, &truth).await
     }
 
     /// [`Runtime::settles`], through a handle of its own.

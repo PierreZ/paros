@@ -60,6 +60,9 @@ end.
 - **Health**: after the faults stop, the controller says of a machine that it
   answers when it does not, or the reverse. On some seeds the harness holds
   one machine down for this judge.
+- **Status**: `parosctl status` shows as one that answers a machine that was
+  down for the whole command, or one whose address a new machine has. After the
+  faults stop, it does not come to the truth.
 - A machine stops with no fault of its disk, or an assert fails.
 
 At the levels with rot, `src/rot.rs` also damages every copy of one record of
@@ -76,7 +79,10 @@ start, and then only when a client asks for something that it does not hold.
 `LeadsWithoutTerm` takes the control journal with no turn. `StopsOnRefusal` is a
 controller that keeps its turn after a refusal and does nothing more.
 `NewIdOnRepeat` writes another request id than the one of the client.
-`NeverSilent` is a controller that never says that a machine is silent. A judge
+`NeverSilent` is a controller that never says that a machine is silent.
+`StatusTrustsSilence`, `StatusTrustsAddress` and `StatusKeepsController` are a
+`parosctl status` that takes no answer for an answer, does not look which machine
+has an address, and believes the first controller for ever. A judge
 must turn each one red.
 
 ## Run it

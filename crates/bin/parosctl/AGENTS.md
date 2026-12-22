@@ -10,6 +10,8 @@ paros-client and the crates below it, never on parosd.
   exit code, and nothing else.
 - `src/status.rs` → what `status` says: `Facts`, `report`, `print`,
   `print_details`. It is pure: a call never goes in this file.
+- `src/status/gather.rs` → the calls of `status`, which fill `Facts`. A call with
+  no answer leaves its fact unknown. `crates/sim/parosd-sim` judges it.
 - `tests/status.rs` → each rule of `status` from facts made by hand, and its
   two texts.
 - `tests/commands.rs` → the grammar and the text of each command.

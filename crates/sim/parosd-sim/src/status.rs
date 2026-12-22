@@ -152,27 +152,25 @@ fn lies(
     lies
 }
 
-/// What `said` says wrong of a cell whose machines `run` or not, by the
-/// address of each machine in service. `None` when it is the whole truth.
-pub(crate) fn untrue(said: &Report, run: &BTreeMap<SocketAddr, bool>) -> Option<String> {
+/// What `said` says wrong of a cell whose machines have the states `truth`, by
+/// the address of each machine in service. `None` when it is the whole truth.
+pub(crate) fn untrue(said: &Report, truth: &BTreeMap<SocketAddr, MachineState>) -> Option<String> {
     let machines = said.machines.iter().flatten();
     let seen: BTreeMap<SocketAddr, MachineState> = machines
         .filter(|line| line.state != MachineState::Lost)
         .map(|line| (line.socket, line.state))
         .collect();
-    let state = |runs: &bool| {
-        if *runs {
-            MachineState::Answers
-        } else {
-            MachineState::Silent
-        }
-    };
-    let truth = run.iter().map(|(socket, runs)| (*socket, state(runs)));
     let available = parosctl::status::print(said).contains("The cell is available.");
     let healthy = |line: &parosctl::status::JournalLine| line.state == JournalState::Healthy;
-    let is_true = seen == truth.collect()
+    // A machine that is not registered can have the turn.
+    let runs = |at| {
+        truth
+            .get(at)
+            .is_some_and(|state| *state != MachineState::Silent)
+    };
+    let is_true = seen == *truth
         && said.journals.iter().all(healthy)
-        && matches!(said.controller, Controller::At(at) if run.get(&at) == Some(&true))
+        && matches!(said.controller, Controller::At(at) if runs(&at))
         && available;
-    (!is_true).then(|| format!("the machines run {run:?}, in:\n{}", print_details(said)))
+    (!is_true).then(|| format!("the truth is {truth:?}, in:\n{}", print_details(said)))
 }

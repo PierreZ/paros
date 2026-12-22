@@ -33,7 +33,31 @@ Journal `acme/orders':
   Controllers            - 10.0.1.1:4500, 10.0.1.2:4500, 10.0.1.3:4500
 
 The cell booked these machines when it created the journal.
+
+$ parosctl --cell 10.0.1.1:4500 status
+Configuration:
+  Members per journal    - 3
+  Spares per journal     - 2
+
+Cell:
+  Machines               - 5 (1 does not answer)
+  Controller             - 10.0.1.3:4500
+  Fault tolerance        - 1 machine
+
+Journals:
+  Tenants                - 1
+  Count                  - 1
+  Health                 - Healthy
+  Fewest spares left     - 1
+
+The cell is available. 1 machine needs attention:
+  10.0.1.4:4500 does not answer
 ```
+
+`status` needs one machine that answers, and no controller. A fact that it could
+not read prints as `unknown`. `status details` adds one line for each machine
+and one for each journal. A machine or a journal that does not answer costs some
+seconds, 16 journals at the same time.
 
 `--cell` takes several machines with commas between them. The variable
 `PAROS_CELL` stands for it.
@@ -58,6 +82,8 @@ under moonpool-sim.
 
 - `show` prints what the cell booked at the birth of the journal. It does not
   know which spares replaced a member.
-- The commands `status`, `write` and `read` do not exist yet. The module
-  `status` holds the rules and the text of `status`, and no call fills its
-  facts.
+- The commands `write` and `read` do not exist yet.
+- `status` reads the members in force of a journal, and the two journals of the
+  cell from the plan. It does not know the spares that replace a lost machine
+  (#1912, new spares).
+- `status` prints no metrics.

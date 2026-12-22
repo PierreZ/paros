@@ -283,16 +283,19 @@ fn a_new_machine_at_an_address_is_not_the_old_one() {
         facts.controller = controller;
         let now = report(&facts);
         assert_eq!(machine(&now, 4), MachineState::New);
-        let healing = JournalState::Healing(Healing::Unknown);
+        // The members of the old one are gone.
+        let healing = JournalState::Healing(Healing::Silent);
         assert_eq!(state(&facts, "acme/users"), healing);
-        assert_eq!(value(&facts, "Machines"), "5 (1 unknown)");
-        let new = "10.0.0.4:4500 is unknown (a new machine, not registered)\n";
+        assert_eq!(value(&facts, "Machines"), "5 (1 not registered)");
+        let new = "10.0.0.4:4500 is a new machine, not registered\n";
         assert!(print(&now).contains(new), "{}", print(&now));
     }
-    // The controller knows that the old one is gone.
+    // The controller knows that the old one is gone, and the new one can even
+    // be the controller.
     facts.controller = well().controller;
     set_health(&mut facts, 4, Health::Silent);
-    assert_eq!(machine(&report(&facts), 4), MachineState::Silent);
+    facts.controller.as_mut().expect("a controller").socket = socket(4);
+    assert_eq!(machine(&report(&facts), 4), MachineState::New);
 }
 
 #[test]

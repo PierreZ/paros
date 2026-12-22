@@ -101,17 +101,10 @@ pub enum MachineState {
     /// It lost its disk: another machine has its address.
     Lost,
     /// Another machine answers at its address, and the cell does not hold
-    /// that one yet. So the state of this one is unknown.
+    /// that one yet. So this one lost its disk, and never answers again.
     New,
     /// Nobody could say.
     Unknown,
-}
-
-impl MachineState {
-    /// Whether the machine can be one that answers.
-    fn is_unknown(self) -> bool {
-        matches!(self, Self::New | Self::Unknown)
-    }
 }
 
 /// The state of a journal.
@@ -330,8 +323,8 @@ impl Facts {
         }
         let health = (self.controller.as_ref()).map(|controller| controller.health.get(&id));
         match (health, self.asked.get(&socket)) {
-            (Some(Some(Health::Silent)), _) | (None, Some(Asked::Silent)) => MachineState::Silent,
             (_, Some(Asked::Is(other))) if *other != id => MachineState::New,
+            (Some(Some(Health::Silent)), _) | (None, Some(Asked::Silent)) => MachineState::Silent,
             (None, Some(Asked::Is(_))) if known.is_some() => MachineState::Answers,
             // The controller sees the death of a machine a little later.
             (Some(Some(Health::Answers)), asked) if asked != Some(&Asked::Silent) => {
@@ -381,7 +374,7 @@ impl Facts {
         let sockets = description.machines();
         let state = |on: MachineId| self.machine(on, sockets[&on]);
         let answers = |on: MachineId| state(on) == MachineState::Answers;
-        let may_answer = |on: MachineId| answers(on) || state(on).is_unknown();
+        let may_answer = |on: MachineId| answers(on) || state(on) == MachineState::Unknown;
 
         let mut members: Vec<_> = seats.nodes.values().map(|on| sockets[on]).collect();
         members.sort_unstable();
@@ -415,7 +408,7 @@ impl Facts {
 }
 
 /// The text of [`MachineState::New`].
-const NEW: &str = "unknown (a new machine, not registered)";
+const NEW: &str = "new machine, not registered";
 
 /// What `parosctl status` prints.
 #[must_use]
@@ -500,8 +493,11 @@ fn machines(report: &Report) -> String {
     if let silent @ 1.. = of(MachineState::Silent) {
         notes.push(count(silent, "does not answer", "do not answer"));
     }
-    if let unknown @ 1.. = of(MachineState::Unknown) + of(MachineState::New) {
+    if let unknown @ 1.. = of(MachineState::Unknown) {
         notes.push(format!("{unknown} unknown"));
+    }
+    if let new @ 1.. = of(MachineState::New) {
+        notes.push(format!("{new} not registered"));
     }
     let in_service = machines.len() - of(MachineState::Lost);
     if notes.is_empty() {
@@ -596,7 +592,7 @@ fn last_sentences(report: &Report) -> String {
     let attention: Vec<String> = if let Some(machines) = &report.machines {
         let wrong = machines.iter().filter_map(|line| match line.state {
             MachineState::Silent => Some(silent(&line.socket)),
-            MachineState::New => Some(format!("{} is {NEW}", line.socket)),
+            MachineState::New => Some(format!("{} is a {NEW}", line.socket)),
             MachineState::Unknown => Some(format!("{} is unknown", line.socket)),
             MachineState::Answers | MachineState::Lost => None,
         });
