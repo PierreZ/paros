@@ -325,6 +325,16 @@ fn a_read_goes_past_the_rows_that_the_refusals_stop() {
     assert_eq!(row(1, None, &[in_first]), Some(1));
     assert_eq!(row(0, Some(0), &[in_first]), Some(0), "a named row stands");
     assert_eq!(row(2, None, &[1, 2, 3, 4, 5, 6]), Some(2));
+
+    // Two rows of four are stopped: the tokens of the first one share the
+    // two rows that are left.
+    let grid = AcceptorConfig::new((1..=8).map(NodeId).collect(), QuorumSystem::grid(4, 2));
+    let stopped = [0, 1]
+        .into_iter()
+        .flat_map(|row| grid.phase1_addressees(Some(row)))
+        .collect();
+    let rows = [0, 4, 8, 12].map(|ctx| grid.read_row(ctx, None, &stopped));
+    assert_eq!(rows, [2, 3, 2, 3].map(Some));
 }
 
 /// Every order of `items`.
