@@ -195,6 +195,10 @@ pub struct CreateRequest {
     /// The name of the tenant.
     #[prost(string, tag = "3")]
     pub tenant: String,
+    /// As in [`OpenRequest`]. A controller that lost its place, and does not
+    /// know it yet, never says that a new tenant is unknown.
+    #[prost(uint64, optional, tag = "4")]
+    pub position: Option<u64>,
 }
 
 /// The answer to [`CreateRequest`] and to [`CreateTenantRequest`].

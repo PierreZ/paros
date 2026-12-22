@@ -442,8 +442,20 @@ fn only_machines_that_answer_get_a_journal() {
     let Ok(Creation::Write(Command::Create { booking, .. })) = with(&[1, 3, 4]) else {
         panic!("three machines carry a journal");
     };
-    let on: BTreeSet<MachineId> = booking.tasks().map(|(_, on)| on).collect();
-    assert_eq!(on, BTreeSet::from([1, 3, 4].map(MachineId)));
+    let on = |seats: Vec<&MachineId>| seats.into_iter().map(|on| on.0).collect::<BTreeSet<u64>>();
+    let answering = BTreeSet::from([1, 3, 4]);
+    assert_eq!(on(booking.nodes.members.values().collect()), answering);
+    assert_eq!(on(booking.controllers.values().collect()), answering);
+    // A booking is for ever, so the journal gets its two spares all the same.
+    let silent = BTreeSet::from([2, 5]);
+    assert_eq!(on(booking.nodes.spares.values().collect()), silent);
+    assert_eq!(on(booking.matchmakers.spares.values().collect()), silent);
+    // With one more machine that answers, it is the first spare.
+    let Ok(Creation::Write(Command::Create { booking, .. })) = with(&[1, 2, 3, 4]) else {
+        panic!("four machines carry a journal");
+    };
+    let spares: Vec<u64> = booking.nodes.spares.values().map(|on| on.0).collect();
+    assert_eq!((spares.len(), spares[1]), (2, 5));
     // A name that exists needs no machine.
     let known = cell.create(&acme, &name("before"), RequestId(1), JournalId(7), |_| {
         false
@@ -662,6 +674,80 @@ fn a_team_with_a_lost_machine_gets_no_new_journal() {
     // The old bookings stay.
     assert_eq!(teams(&cell).len(), before + 50);
     assert!(teams(&cell).iter().any(carries));
+}
+
+#[test]
+fn silent_machines_add_few_overlaps() {
+    let mut cell = formed(&plan(30));
+    create_many(&mut cell, "steady", 100);
+    for silent in 1..=30 {
+        for n in 0..10 {
+            let text = format!("s{silent}-{n}");
+            let answers = |id| id != MachineId(silent);
+            let (acme, one) = (tenant("acme"), name(&text));
+            let asked = cell.create(&acme, &one, RequestId(1), drawn(&text), answers);
+            let Ok(Creation::Write(record)) = asked else {
+                panic!("29 machines answer");
+            };
+            assert!(apply(&mut cell, record).is_ok());
+            let booking = &entry(&cell, &text).booking;
+            assert!(booking.tasks().all(|(_, on)| on != MachineId(silent)));
+        }
+    }
+    let groups: BTreeSet<BTreeSet<MachineId>> =
+        teams(&cell).into_iter().map(|team| team.0).collect();
+    // The cell wants 50 groups when every machine answers.
+    assert!(groups.len() <= 65, "{} groups", groups.len());
+    let groups: Vec<_> = groups.into_iter().collect();
+    let overlaps = |(at, one): (usize, &BTreeSet<MachineId>)| {
+        let others = groups[at + 1..].iter();
+        others
+            .filter(|other| one.intersection(other).count() > 1)
+            .count()
+    };
+    let overlaps: usize = groups.iter().enumerate().map(overlaps).sum();
+    assert_eq!(overlaps, 0);
+}
+
+#[test]
+fn a_state_that_no_record_builds_is_refused() {
+    let cell = full();
+    let bytes = cell.checkpoint();
+    let with = |at: usize, value: u64| {
+        let mut bytes = bytes.clone();
+        bytes[at..at + 8].copy_from_slice(&value.to_le_bytes());
+        Cell::restore(&bytes)
+    };
+    // The version and the limits, then the next id, then the last position.
+    assert_eq!(with(9, u64::MAX), None);
+    let mut unread = bytes.clone();
+    assert_eq!(unread[17], 1);
+    unread[17] = 0;
+    assert_eq!(Cell::restore(&unread), None);
+    // Machine 5 lost its disk, and machine 50 is at its address: only one of
+    // them is in service. Its flag is the byte before the next machine.
+    let next = 50_u64.to_le_bytes();
+    let next = bytes.windows(8).position(|window| window == next);
+    let flag = next.expect("machine 50") - 1;
+    let mut both = bytes.clone();
+    assert_eq!(both[flag], 0);
+    both[flag] = 1;
+    assert_eq!(Cell::restore(&both), None);
+    // One task id in two journals: the last controller of one becomes the
+    // one of another.
+    let id = |booking: &Booking| *booking.controllers.keys().next_back().expect("one");
+    let (used, other) = (id(cell.control()), id(cell.election()));
+    let find = |id: NodeId| {
+        let id = id.0.to_le_bytes();
+        bytes
+            .windows(8)
+            .rposition(|window| window == id)
+            .expect("the id")
+    };
+    let mut twice = bytes.clone();
+    let at = find(other);
+    twice[at..at + 8].copy_from_slice(&used.0.to_le_bytes());
+    assert_eq!(Cell::restore(&twice), None);
 }
 
 #[test]

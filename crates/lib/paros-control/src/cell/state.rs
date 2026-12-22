@@ -14,7 +14,7 @@ use super::bytes::{Reader, Writer};
 use super::command::{Command, Created, Done, Refusal};
 use super::description::Description;
 use super::id::{JournalName, MachineId, RequestId, TenantId, TenantName};
-use super::placement::{self, Booking, Fault, MEMBERS, Wanted};
+use super::placement::{self, Booking, Fault, LAST_ID, MEMBERS, Wanted};
 use super::plan::{FIRST_ID, Plan, WriteLimits};
 
 /// A machine of the cell.
@@ -161,7 +161,8 @@ impl Cell {
 
     /// What `create(name)` in `tenant` under `request` asks the controller
     /// to do. `drawn` is a random id for a new journal. `answers` says which
-    /// machines the controller knows to answer: only they get the journal.
+    /// machines the controller knows to answer: only they are members. A
+    /// machine that does not answer can be a spare when no other one is left.
     ///
     /// # Errors
     ///
@@ -185,7 +186,7 @@ impl Cell {
         }
         self.new_journal_id(drawn)?;
         let in_service = self.machines.iter().filter(|(_, one)| one.in_service);
-        let machines = in_service.map(|(id, _)| *id).filter(|id| answers(*id));
+        let machines = in_service.map(|(id, _)| (*id, answers(*id)));
         let wanted = Wanted {
             tenant: tenant.id,
             journal: drawn,
@@ -336,12 +337,22 @@ impl Cell {
         // A machine leaves the service only for its replacement, so a cell
         // never has fewer machines in service than its plan names.
         let in_service = self.machines.values().filter(|one| one.in_service);
-        if in_service.count() < MEMBERS {
+        let sockets: BTreeSet<SocketAddr> = in_service.clone().map(|one| one.socket).collect();
+        if sockets.len() < MEMBERS {
             return Err(Fault::WrongCount);
+        }
+        if sockets.len() < in_service.count() {
+            return Err(Fault::SharedMachine);
         }
         let writers = (self.control.writers, self.election.writers);
         if writers != (WriterMode::Single, WriterMode::Multi) {
             return Err(Fault::WrongWriters);
+        }
+        let entries = self.tenants.values().flat_map(|one| one.journals.values());
+        let written = self.tenants.values().map(|one| one.at);
+        let mut written = written.chain(entries.map(|entry| entry.at));
+        if self.next_id > LAST_ID + 1 || written.any(|at| !self.read(at)) {
+            return Err(Fault::UsedId);
         }
         let mut tenants = BTreeSet::from([TenantId(0), self.control.tenant]);
         for tenant in self.tenants.values() {
@@ -352,9 +363,11 @@ impl Cell {
             }
         }
         let mut journals = BTreeSet::from([JournalId(0)]);
+        let mut tasks = BTreeSet::new();
         for booking in self.bookings() {
             booking.check(|machine| self.machines.contains_key(&machine))?;
-            if !journals.insert(booking.journal) || booking.ids_from(FIRST_ID)? > self.next_id {
+            let new = journals.insert(booking.journal) && booking.ids().all(|id| tasks.insert(id));
+            if !new || booking.ids_from(FIRST_ID)? > self.next_id {
                 return Err(Fault::UsedId);
             }
         }

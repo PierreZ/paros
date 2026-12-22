@@ -263,6 +263,7 @@ impl<P: RpcProviders> Tenant<'_, P> {
             tenant: self.name.to_string(),
             name: name.to_string(),
             request: request.0.to_le_bytes().to_vec(),
+            position: self.client.position(),
         };
         let reply = self.client.calls.controller(|at| at.create(), &request);
         Ok(JournalId(self.client.created(&reply.await?)))

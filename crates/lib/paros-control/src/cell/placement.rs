@@ -72,7 +72,7 @@ pub struct Booking {
 }
 
 /// The last id that a cell gives to a task. The placement never comes near it.
-const LAST_ID: u64 = u64::MAX / 2;
+pub(super) const LAST_ID: u64 = u64::MAX / 2;
 
 /// Why a booking does not fit a cell.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -119,7 +119,7 @@ impl Booking {
     }
 
     /// The ids of the tasks.
-    fn ids(&self) -> impl Iterator<Item = u64> + '_ {
+    pub(super) fn ids(&self) -> impl Iterator<Item = u64> + '_ {
         let nodes = self.nodes.all().map(|(id, _)| id.raw());
         let matchmakers = self.matchmakers.all().map(|(id, _)| id.raw());
         let controllers = self.controllers.keys().map(|id| id.raw());
@@ -173,15 +173,15 @@ pub(super) struct Wanted {
 }
 
 /// Books the journal `wanted` on a team of `machines`, next to the journals
-/// of `booked`, with task ids from `next`. `None` with fewer than
-/// [`MEMBERS`] machines.
+/// of `booked`, with task ids from `next`. `None` when fewer than
+/// [`MEMBERS`] machines answer: `machines` says it for each one.
 ///
 /// The nodes and the matchmakers have the same members and the same
 /// spares, so a journal has one copyset, not two. The controllers hold no
-/// data: they take the machines of the team with the fewest tasks.
+/// data: they take the machines of the team that answer and have the fewest tasks.
 pub(super) fn place<'a>(
     wanted: Wanted,
-    machines: impl Iterator<Item = MachineId>,
+    machines: impl Iterator<Item = (MachineId, bool)>,
     booked: impl Iterator<Item = &'a Booking> + Clone,
     next: u64,
 ) -> Option<Booking> {
@@ -192,7 +192,7 @@ pub(super) fn place<'a>(
     let nodes = seats(&team, || NodeId(id()));
     let matchmakers = seats(&team, || MatchmakerId(id()));
     let mut quiet: Vec<MachineId> = team.machines().collect();
-    quiet.sort_by_key(|machine| (loads.tasks(*machine), *machine));
+    quiet.sort_by_key(|machine| (loads.silent(*machine), loads.tasks(*machine), *machine));
     let controllers = quiet.into_iter().take(CONTROLLERS);
     Some(Booking {
         tenant: wanted.tenant,

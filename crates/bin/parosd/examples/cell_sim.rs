@@ -132,6 +132,9 @@ impl CellController for Machine {
             };
         };
         let cell = self.journals.fold(None).await.0;
+        let Some(cell) = answer::current(Some(&cell), request.position) else {
+            return CreateReply::default();
+        };
         let outcome = loop {
             let drawn = JournalId(self.providers.random().random());
             // Every machine answers here.

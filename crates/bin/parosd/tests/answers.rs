@@ -172,6 +172,7 @@ fn a_bad_request_is_refused() {
         tenant: "acme".to_owned(),
         name: name.to_owned(),
         request: vec![1; bytes],
+        position: None,
     };
     let id = RequestId(u128::from_le_bytes([1; 16]));
     let good = answer::creation(&create("orders", 16));
@@ -231,6 +232,9 @@ fn a_machine_behind_the_client_is_not_ready() {
             position,
         };
         assert_eq!(answer::open(Some(&cell), &open).status(), status);
+        // The controller asks the same before it places a journal.
+        let ready = answer::current(Some(&cell), position).is_some();
+        assert_eq!(ready, status == Status::Done);
         let mut list = page_after("");
         list.position = position;
         assert_eq!(answer::list(Some(&cell), &list).status(), status);

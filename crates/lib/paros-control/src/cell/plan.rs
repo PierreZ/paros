@@ -164,8 +164,13 @@ impl Plan {
                 journal,
                 writers,
             };
-            placement::place(wanted, machines.keys().copied(), booked.iter(), next)
-                .ok_or(PlanError::TooFewMachines)
+            placement::place(
+                wanted,
+                machines.keys().map(|id| (*id, true)),
+                booked.iter(),
+                next,
+            )
+            .ok_or(PlanError::TooFewMachines)
         };
         let control = place(ids.control, WriterMode::Single, &[], FIRST_ID)?;
         let next = control

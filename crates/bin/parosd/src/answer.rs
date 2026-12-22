@@ -37,8 +37,10 @@ pub fn plan(plan: Option<&Plan>) -> PlanReply {
     }
 }
 
-/// The cell, when this copy read the record at `position`.
-fn current(cell: Option<&Cell>, position: Option<u64>) -> Option<&Cell> {
+/// The cell, when this copy read the record at `position` of a request. With
+/// `None` the answer is [`Status::NotReady`].
+#[must_use]
+pub fn current(cell: Option<&Cell>, position: Option<u64>) -> Option<&Cell> {
     cell.filter(|cell| position.is_none_or(|position| cell.read(Seq(position))))
 }
 
@@ -134,7 +136,8 @@ pub fn tenant_creation(request: &CreateTenantRequest) -> Option<(TenantName, Req
 }
 
 /// The journal that `request` asks the controller to create, or `None` for a
-/// bad request ([`Status::BadRequest`]).
+/// bad request ([`Status::BadRequest`]). The controller places it in the cell
+/// that [`current`] gives for the position of the request.
 #[must_use]
 pub fn creation(request: &CreateRequest) -> Option<(TenantName, JournalName, RequestId)> {
     Some((

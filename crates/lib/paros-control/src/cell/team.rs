@@ -10,11 +10,16 @@
 //! 2. While the cell has fewer teams, a new journal gets a new team. It
 //!    starts with the machine that is in the fewest teams. The two others
 //!    are the pair that shares the fewest teams with it and with each other,
-//!    then the pair in the fewest teams. In a cell of 14 machines or more,
-//!    two teams share at most one machine.
+//!    then the pair in the fewest teams. In a cell of 14 machines or more
+//!    that all answer, two teams share at most one machine.
 //! 3. After that, a new journal takes the team that has the least load.
-//! 4. A team with a lost or a silent machine gets no new journal, and no longer counts:
-//!    the cell builds another one.
+//! 4. A team with a lost machine, or with a silent member, gets no new
+//!    journal and is not one of the teams of rule 1: the cell builds another
+//!    one, away from the pairs of every team that still carries a journal. So
+//!    a cell whose machines were silent has more teams, and some of them can
+//!    share two machines.
+//! 5. A silent machine is a spare only when too few machines answer: a
+//!    journal with a late spare heals, and one with no spare does not.
 //!
 //! No command and no state names a team. The bookings are the teams, as the
 //! key ranges of `FoundationDB` are its teams after a restart. So the rules
@@ -74,6 +79,8 @@ impl Team {
 /// What a machine carries.
 #[derive(Clone, Copy, Default)]
 struct Load {
+    /// Whether the machine answers.
+    answers: bool,
     /// Its nodes and matchmakers that are members of their journal.
     members: usize,
     /// All its tasks.
@@ -85,11 +92,18 @@ pub(super) struct Loads(BTreeMap<MachineId, Load>);
 
 impl Loads {
     pub(super) fn new<'a>(
-        machines: impl Iterator<Item = MachineId>,
+        machines: impl Iterator<Item = (MachineId, bool)>,
         booked: impl Iterator<Item = &'a Booking>,
     ) -> Self {
-        let mut loads: BTreeMap<MachineId, Load> =
-            machines.map(|machine| (machine, Load::default())).collect();
+        let mut loads: BTreeMap<MachineId, Load> = machines
+            .map(|(machine, answers)| {
+                let load = Load {
+                    answers,
+                    ..Load::default()
+                };
+                (machine, load)
+            })
+            .collect();
         for booking in booked {
             for (_, machine) in booking.tasks() {
                 if let Some(load) = loads.get_mut(&machine) {
@@ -114,8 +128,15 @@ impl Loads {
         self.0.get(&machine).map_or(0, |load| load.members)
     }
 
-    fn machines(&self) -> impl Iterator<Item = MachineId> + '_ {
-        self.0.keys().copied()
+    /// Whether `machine` does not answer.
+    pub(super) fn silent(&self, machine: MachineId) -> bool {
+        !self.0.get(&machine).is_some_and(|load| load.answers)
+    }
+
+    /// The machines that answer.
+    fn answering(&self) -> impl Iterator<Item = MachineId> + '_ {
+        let answering = self.0.iter().filter(|(_, load)| load.answers);
+        answering.map(|(machine, _)| *machine)
     }
 
     /// The spares that a team can have.
@@ -124,10 +145,16 @@ impl Loads {
     }
 
     /// Whether a new journal can go on `team`: every machine is in service,
-    /// and the team has all the spares that the cell can give.
+    /// every member answers, and the team has all the spares that the cell can
+    /// give, silent ones only when too few machines answer.
     fn fits(&self, team: &Team) -> bool {
-        team.spares.len() == self.spares()
+        let spares = self.spares();
+        let answering = self.answering().count().saturating_sub(MEMBERS);
+        let silent = team.spares.iter().filter(|spare| self.silent(**spare));
+        team.spares.len() == spares
+            && silent.count() <= spares.saturating_sub(answering)
             && team.machines().all(|machine| self.0.contains_key(&machine))
+            && !team.members.iter().any(|member| self.silent(*member))
     }
 }
 
@@ -135,20 +162,23 @@ impl Loads {
 struct Usage {
     /// The teams with this machine as a member.
     teams: BTreeMap<MachineId, usize>,
-    /// The teams with both machines as members, the lower id first.
+    /// The groups of members with both machines, the lower id first. The
+    /// groups of teams that get no new journal count too: they are copysets.
     shared: BTreeMap<(MachineId, MachineId), usize>,
 }
 
 impl Usage {
-    fn new(teams: &BTreeSet<Team>) -> Self {
+    fn new(teams: &BTreeSet<Team>, groups: &BTreeSet<[MachineId; MEMBERS]>) -> Self {
         let mut usage = Self {
             teams: BTreeMap::new(),
             shared: BTreeMap::new(),
         };
-        for team in teams {
-            for (rank, one) in team.members.iter().enumerate() {
-                *usage.teams.entry(*one).or_default() += 1;
-                for other in &team.members[rank + 1..] {
+        for machine in teams.iter().flat_map(|team| team.members) {
+            *usage.teams.entry(machine).or_default() += 1;
+        }
+        for group in groups {
+            for (rank, one) in group.iter().enumerate() {
+                for other in &group[rank + 1..] {
                     *usage.shared.entry((*one, *other)).or_default() += 1;
                 }
             }
@@ -167,17 +197,16 @@ impl Usage {
 }
 
 /// The team of a new journal: see the module. `None` with fewer than
-/// [`MEMBERS`] machines.
+/// [`MEMBERS`] machines that answer.
 pub(super) fn choose<'a>(loads: &Loads, booked: impl Iterator<Item = &'a Booking>) -> Option<Team> {
-    let count = loads.0.len();
+    let count = loads.answering().count();
     if count < MEMBERS {
         return None;
     }
-    let teams: BTreeSet<Team> = booked
-        .filter_map(Team::of)
-        .filter(|team| loads.fits(team))
-        .collect();
-    let usage = Usage::new(&teams);
+    let mut teams: BTreeSet<Team> = booked.filter_map(Team::of).collect();
+    let groups: BTreeSet<_> = teams.iter().map(|team| team.members).collect();
+    teams.retain(|team| loads.fits(team));
+    let usage = Usage::new(&teams, &groups);
     let wanted = (TEAMS_PER_MACHINE * count).div_ceil(MEMBERS);
     let new = (teams.len() < wanted)
         .then(|| build(loads, &teams, &usage))
@@ -199,8 +228,8 @@ pub(super) fn choose<'a>(loads: &Loads, booked: impl Iterator<Item = &'a Booking
 fn build(loads: &Loads, teams: &BTreeSet<Team>, usage: &Usage) -> Option<Team> {
     let known: BTreeSet<[MachineId; MEMBERS]> = teams.iter().map(|team| team.members).collect();
     let rank = |machine: &MachineId| (usage.teams(*machine), loads.members(*machine), *machine);
-    let first = loads.machines().min_by_key(rank)?;
-    let others: Vec<MachineId> = loads.machines().filter(|other| *other != first).collect();
+    let first = loads.answering().min_by_key(rank)?;
+    let others: Vec<MachineId> = loads.answering().filter(|other| *other != first).collect();
     let mut best = None;
     for (at, second) in others.iter().enumerate() {
         for third in &others[at + 1..] {
@@ -222,10 +251,12 @@ fn build(loads: &Loads, teams: &BTreeSet<Team>, usage: &Usage) -> Option<Team> {
     }
     let (.., members) = best?;
     let mut spares: Vec<MachineId> = loads
-        .machines()
+        .0
+        .keys()
+        .copied()
         .filter(|machine| !members.contains(machine))
         .collect();
-    spares.sort_by_key(|machine| (loads.tasks(*machine), *machine));
+    spares.sort_by_key(|machine| (loads.silent(*machine), loads.tasks(*machine), *machine));
     spares.truncate(loads.spares());
     Some(Team { members, spares })
 }

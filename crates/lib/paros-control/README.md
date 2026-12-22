@@ -87,9 +87,11 @@ and `src/cell/bytes.rs` hold small types and the bytes. They can wait.
    of the placement never moves the control journal.
 8. **A client reads what it created.** The answer of a creation carries the
    position of its record. The client sends the highest one with each later
-   call, and a machine that did not read it says "not ready".
+   call that reads the cell, and a machine that did not read it says "not ready".
 9. **A new journal goes to machines that answer.** The controller says which
-   ones do. With fewer than three, `create` says "not ready".
+   ones do, and only they are members. A machine that does not answer is a
+   spare when no other one is left. With fewer than three that answer, `create`
+   says "not ready".
 
 ## Copysets
 
@@ -114,7 +116,9 @@ et al., USENIX ATC 2013).
   random teams and keeps the best one. This crate has no random value, so it
   looks at every pair.
 - When the cell has its teams, a new journal takes the team with the least
-  load. A team with a lost or a silent machine gets no new journal.
+  load. A team with a lost machine or a silent member gets no new
+  journal. The cell builds another one, so it can have more teams after some
+  machines were silent.
 - No record names a team: the bookings show them. So the number of teams can
   change later.
 
@@ -141,6 +145,7 @@ exists for them on this branch.
 | `machine_dies_before_its_manifest` | It formats the task again, and the task made no promise before |
 | `machine_loses_its_disk` | It comes back under a new id, and each journal heals on its spares |
 | `too_few_machines_answer` | `create` says "not ready", and works again when three machines answer |
+| `create_right_after_a_takeover` | The new controller knows few machines, and the journal still has its spares |
 | `machine_joins_with_no_controller` | A new machine gets the plan from any machine, and reads the control journal |
 | `first_machine_loses_its_disk` | It never forms an empty copy of the control journal |
 | `late_register_of_a_lost_machine` | A late first call of a lost id does not leave the cell without a stable state |
@@ -156,8 +161,8 @@ exists for them on this branch.
   answer. A machine that dies right after that can be a member of the new
   journal, and the spares then heal it.
 - No code uses the journal of the election yet: #1909 (the election) does.
-- A journal heals two times at most for its nodes and two times for its
-  matchmakers. #1869 (a pool that refills) lifts it.
+- A journal heals only on the spares that it got at its birth, two at most.
+  #1912 (new spares) lifts it, inside the MVP.
 - The address of a machine never changes.
 - A machine that joins and loses its disk before its first call lands can
   put its replacement out of service: the late call is the newest one at the

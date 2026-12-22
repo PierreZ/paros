@@ -20,7 +20,8 @@ use moonpool_sim::{
     Workload,
 };
 use paros_client::{
-    Client, ClientError, JournalId, JournalName, Patience, TenantName, WriteLimits, rpc_config,
+    Client, ClientError, JournalId, JournalName, Patience, RequestId, TenantName, WriteLimits,
+    rpc_config,
 };
 use paros_control::cell::{Cell, CellIds, MachineId, Plan, TenantId};
 use paros_journal_moonpool::JournalRpc;
@@ -83,11 +84,15 @@ async fn use_cell(client: &Client<SimProviders>) -> Result<(), ClientError> {
     let orders = JournalName::new("orders").expect("a name");
     let early = tenant.create(&orders).await;
     assert!(matches!(early, Err(ClientError::UnknownTenant)));
-    client.create_tenant(&acme).await?;
+    let first = RequestId(1);
+    let tenant_id = client.create_tenant_as(&acme, first).await?;
     println!("create_tenant: tenant {acme} exists");
 
     let id = tenant.create(&orders).await?;
     println!("create: journal {orders} exists");
+
+    // The answer to an old request does not make the client forget the journal.
+    assert_eq!(client.create_tenant_as(&acme, first).await?, tenant_id);
 
     let again = tenant.create(&orders).await;
     assert!(matches!(again, Err(ClientError::NameTaken)), "{again:?}");
@@ -171,7 +176,9 @@ impl Catalog for Machine {
 impl CellController for Machine {
     async fn create(&self, request: CreateRequest) -> CreateReply {
         let mut names = self.names.lock().await;
-        let status = if names.tenant.as_ref() == Some(&request.tenant) {
+        let status = if names.tenant.is_some() && request.position.is_none() {
+            Status::NotReady
+        } else if names.tenant.as_ref() == Some(&request.tenant) {
             let wanted = request.request;
             let first = names.journals.entry(request.name);
             // An answer can be lost: the same request again is no conflict.
