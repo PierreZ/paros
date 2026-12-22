@@ -113,6 +113,12 @@ batcher that gets no answer in time asks the matchmakers for their feedback, whi
 newest registration and the newest reconfiguration that each one keeps, and learns where the
 members of both are. It needs both: a late campaign can register an old configuration above the
 reconfiguration that names the live members.
+A matchmaker set carries addresses the same way (Pierre's choice, #1869 step 4: the address
+in the set, like a configuration). A handover names the address of each member of its target
+(`MatchmakerReconfigurer::start_naming`), the decree chooses the set with them, and each member
+stores them with its set; the address book of a task learns a matchmaker from each set it sees,
+and a node reaches a matchmaker through it. The bootstrap set of generation 0 names no address:
+every `JournalConfig` knows its members.
 The controller keeps no durable state for it: a controller that restarts learns the new node from
 its next announcement, or from the configurations in the feedback of the nodes.
 
@@ -283,6 +289,16 @@ Steps 1 to 6 of #1564 (journal controller, version 1) built version 1. Each item
     `Policy::install_ticks` ticks. A refusal of a member that names the chosen set turns the run
     to that set, the reconstruction of the frozen majority is its bootstrap (any frozen majority
     gives a valid one), and the run publishes the set until every member serves it.
+    The stop needs a majority of the set before that is still frozen. With a set of three, one
+    member lost for good and another that already serves the chosen set leave one, so the stop can
+    never close. The run then knows the chosen set from the refusal of the member that serves it.
+    It sends the `Chosen` to the other members, at that refusal and at each re-send
+    (`Controller::tell_served_set`), since no `Publish` of M3 goes out while the run lives. A
+    member that holds the bootstrap needs nothing more. A member of the set before that is not
+    frozen yet is not told: it may still need its bootstrap of that set. The run itself does not
+    see that the set serves. It ends when the controller gives it up
+    (`Tunables::handover_stall_ticks`), and an item M2 or a handover of the operator waits for
+    that.
     [`specs/tla/handover-rebuild/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/handover-rebuild/) checks it: `knower` passes when the engine keeps a frozen majority
     of the set before, and the control `norebuild` leaves the set unserved.
   - **M2, a stuck member** (#1736 (no component replaces a matchmaker that stays Inactive in

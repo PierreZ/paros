@@ -218,7 +218,7 @@ That reason stopped holding once the core was decomposed into roles (`acceptor.r
 then **the same `Proposer` + `Acceptor` over a one-slot log**, and that is what it now is:
 `decree.rs` opens Phase 1 at slot zero over `M_g` as an `AcceptorConfig<MatchmakerId>`,
 closes it into the P2c-selected value, and runs one Phase-2 round; each matchmaker answers
-through the same `Acceptor<Vec<MatchmakerId>>`, reconstructed over the two durable scalars of
+through the same `Acceptor<MatchmakerSet>`, reconstructed over the two durable scalars of
 its `DecreeRecord`. There is no second value-selection rule to keep in agreement, and the
 kernel is deleted.
 

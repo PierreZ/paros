@@ -485,14 +485,16 @@ pub enum ReconfigurePurpose {
         /// The decree ballot.
         ballot: Ballot,
     },
-    /// Phase 2a of the successor decree: accept `members` as the successor.
+    /// Phase 2a of the successor decree: accept `successor` as the
+    /// successor.
     DecreeAccept {
         /// The generation whose successor is being decided.
         generation: MatchmakerGeneration,
         /// The decree ballot.
         ballot: Ballot,
-        /// The proposed successor membership.
-        members: Vec<MatchmakerId>,
+        /// The proposed successor set, one generation above `generation`,
+        /// with the endpoints its owner named.
+        successor: MatchmakerSet,
     },
     /// The successor of `generation` was chosen: a member of `generation`
     /// records it (and freezes, if it had not), a member of the successor
@@ -572,7 +574,7 @@ pub enum ReconfigureOutcome {
         /// The promised ballot.
         ballot: Ballot,
         /// The highest-ballot vote held, if any.
-        vote: Option<(Ballot, Vec<MatchmakerId>)>,
+        vote: Option<(Ballot, MatchmakerSet)>,
     },
     /// Phase 2b: accepted `ballot`'s proposal.
     Accepted {

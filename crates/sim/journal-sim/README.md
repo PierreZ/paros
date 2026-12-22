@@ -274,6 +274,7 @@ every node, and only majorities).
 | mark | `paros-journal: handover: a reply of another phase is ignored` | a late reply changes nothing |
 | mark | `paros-journal: handover: a stalled handover is given up` | a handover with no progress is given up |
 | mark | `paros-journal: handover: a stale member learns the set` | a member that missed a publication learns the set when it refuses a stop, so the stop can close |
+| mark | `paros-journal: handover: a stop tells the set a member serves` | a stop that meets a member of the chosen set tells the other members of that set |
 | mark | `paros-journal: handover: a frozen gc answer waits` | a node whose gc meets a frozen set waits for the controller |
 | mark | `journal-sim: the operator hands the matchmakers over` | the operator asks for a handover |
 | mark | `journal-sim: the matchmakers handed over` | the leader reaches the new set |

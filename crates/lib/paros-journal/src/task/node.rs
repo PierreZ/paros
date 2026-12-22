@@ -1247,6 +1247,12 @@ where
     /// and the loop gives it back only after the persist.
     async fn drain(&mut self) -> Result<(), TaskError> {
         loop {
+            // The set that the core believes in force names where its
+            // members are: a matchmaker that joined under a new id is in
+            // no `JournalConfig` (#1869 (pool refills)).
+            if let Some(set) = self.core.matchmaker_set() {
+                self.book.learn_matchmakers(set);
+            }
             let pool = self.core.pool().to_vec();
             let ready = self.core.ready();
             if ready.is_empty() {
@@ -1303,7 +1309,7 @@ where
             }
             let me = self.book.get(self.id).cloned();
             for (to, request) in to_matchmakers {
-                if let (Some(address), Some(me)) = (self.config.matchmakers.get(&to), &me) {
+                if let (Some(address), Some(me)) = (self.book.matchmaker(to), &me) {
                     let packet = Packet::ToMatchmaker {
                         request,
                         reply_to: me.clone(),
