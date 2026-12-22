@@ -33,7 +33,7 @@ const GOALS_MD = `${REPO}/blob/main/docs/design/goals.md`;
 
   <aside class="callout" data-tag="What it does not do">
     <ul>
-      <li>parosd is not built. Of its parts, the tree holds the consensus core, its proofs, the journal controller (<code>paros-controller</code>), the journal library (<code>paros-journal</code>, <code>paros-journal-moonpool</code>), the trait of the four journal calls (<code>paros-journal-port</code>), a state kept on a journal (<code>paros-replicated-state-machine</code>) and the Biscuit tokens (<code>paros-authz-biscuit</code>).</li>
+      <li>parosd is not built. Of its parts, the tree holds the consensus core, its proofs, the journal controller (<code>paros-controller</code>), the journal library (<code>paros-journal</code>, <code>paros-journal-moonpool</code>), the journal trait (<code>paros-journal-port</code>), a state kept on a journal (<code>paros-replicated-state-machine</code>), the cell rules (<code>paros-control</code>, <code>paros-control-moonpool</code>) and the Biscuit tokens (<code>paros-authz-biscuit</code>).</li>
       <li>No page here shows a run of parosd. The layers, the machines, the tokens and the universe are in the parked design (<a href={`${A}/04-roles.md`}><code>04-roles.md</code></a> and the <code>03-*</code> files).</li>
     </ul>
   </aside>
