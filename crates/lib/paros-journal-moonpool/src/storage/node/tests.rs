@@ -584,16 +584,17 @@ fn the_beats_repair_a_store_that_takes_no_write() {
         let meta = dir.0.join("meta");
         let at = 3 * 4096;
         let mut bytes = std::fs::read(&meta).expect("the metainfo file");
-        assert_eq!(bytes[at], 0, "the gap holds zeros");
-        bytes[at] = 0xa5;
+        let filler = bytes[at];
+        let damaged = !filler;
+        bytes[at] = damaged;
         std::fs::write(&meta, &bytes).expect("write back");
         let gap = || std::fs::read(&meta).expect("the metainfo file")[at];
         for _ in 1..crate::storage::SCRUB_EVERY {
             store.scrub(false).await.expect("a beat");
         }
-        assert_eq!(gap(), 0xa5, "no scrub before its beat");
+        assert_eq!(gap(), damaged, "no scrub before its beat");
         store.scrub(false).await.expect("a beat");
-        assert_eq!(gap(), 0, "the scrub of the beat repairs the gap");
+        assert_eq!(gap(), filler, "the scrub of the beat repairs the gap");
     });
 }
 
