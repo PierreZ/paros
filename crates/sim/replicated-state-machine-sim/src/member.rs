@@ -1,0 +1,670 @@
+//! The program of one member, in a process of its own.
+//!
+//! Until the quiet tail, a member draws its moves: it reads to the end of
+//! the journal, proposes transfers, settles a write with no answer, takes
+//! the writer from another member, writes checkpoints and truncates. It
+//! also makes the calls that must be refused (a proposal of a member that
+//! does not hold the writer, a proposal while a write waits, a record above
+//! the write limit), and it lets a foreign program write
+//! ([`crate::foreign`]). In the quiet tail it does its turn, and then reads
+//! to the end of the journal ([`crate::workload`]).
+//!
+//! A member keeps nothing on a disk: each boot starts a new one from
+//! position 0, or from the checkpoint at the floor of the journal. A
+//! transfer whose member crashed has no known fate, as for any client.
+
+use std::time::Duration;
+
+use async_trait::async_trait;
+use journal_sim::under_test::{JournalHandle, Opened, ParosJournal};
+use moonpool_sim::{
+    Process, RandomProvider, SimContext, SimulationResult, TimeProvider, swarm_op_enabled,
+};
+use paros_consensus::journal::{JournalView, LeaderUuid, WriterMode};
+use paros_replicated_state_machine::journal::CallError;
+use paros_replicated_state_machine::record::Record;
+use paros_replicated_state_machine::{Applied, Error, Member, Settled, StateMachine, Tunables};
+
+use crate::event::{Event, MemberId, Outcome, Registry, Transfer};
+use crate::foreign;
+use crate::ledger::{ACCOUNTS, Command, Ledger, START};
+use crate::line::Line;
+use crate::planted::{Break, Planted};
+
+/// The group of the processes of the members, and the name of each one.
+pub const GROUP: &str = "member";
+
+/// The least size of a record that every seed must be able to write: a
+/// transfer, and a chunk of a checkpoint run with a few entries.
+pub const RECORD_FLOOR: u64 = 128;
+
+/// The bytes of a chunk record that are not the state: the format of a
+/// record, and the run that the chunk names.
+const CHUNK_HEADER: usize = 14;
+
+/// The longest pause between two moves of a member, in milliseconds.
+const PAUSE_MS: u64 = 200;
+
+/// The swarm ids of the moves that a seed may turn off, after the ids of
+/// journal-sim (0 to 7).
+const CHECKPOINT: u8 = 8;
+const TRUNCATE: u8 = 9;
+const FOREIGN: u8 = 10;
+const ODD: u8 = 11;
+
+/// The key of the pace of a seed in its state.
+const PACE: &str = "replicated-state-machine-sim pace";
+
+/// How the members of a seed run, drawn once per seed.
+#[derive(Clone, Copy, Debug)]
+struct Pace {
+    tunables: Tunables,
+    /// The odds that a member that does not hold the writer takes it.
+    lead: f64,
+    checkpoint: f64,
+    truncate: f64,
+    foreign: f64,
+    /// The odds of a call that must be refused.
+    odd: f64,
+}
+
+impl Pace {
+    fn of(ctx: &SimContext, write_bytes: usize) -> Self {
+        if let Some(pace) = ctx.state().get::<Self>(PACE) {
+            return pace;
+        }
+        let random = ctx.random();
+        let chunk_max = write_bytes.min(8 * 1024 + CHUNK_HEADER) - CHUNK_HEADER;
+        let odds = |id: u8, most: f64| {
+            if swarm_op_enabled(id) {
+                most * random.random::<f64>()
+            } else {
+                0.0
+            }
+        };
+        let pace = Self {
+            tunables: Tunables {
+                read_max: if random.random_bool(0.5) {
+                    Tunables::DEFAULT.read_max
+                } else {
+                    random.random_range(1..9usize)
+                },
+                // A state of the longest run fits in about a hundred chunks.
+                chunk_bytes: random.random_range(64..chunk_max + 1),
+            },
+            // Most seeds let a writer reign for a while.
+            lead: 0.01 + 0.3 * random.random::<f64>() * random.random::<f64>(),
+            checkpoint: odds(CHECKPOINT, 0.3),
+            truncate: odds(TRUNCATE, 0.3),
+            foreign: odds(FOREIGN, 0.1),
+            odd: odds(ODD, 0.4),
+        };
+        ctx.state().publish(PACE, pace);
+        pace
+    }
+}
+
+/// The key of the call timeout of a seed in its state.
+const CALL_TIMEOUT: &str = "replicated-state-machine-sim call timeout";
+
+/// How long the handle of a member waits for an answer: the default of the
+/// journal on half of the seeds, and less on the others, so that more calls
+/// end with no answer. The least is two re-send periods: the first try can
+/// go to a node that is gone, and the copy that asks every node then has a
+/// whole period for its answer. A handle with less time than a settled
+/// journal needs can end every call with no answer, for ever.
+#[must_use]
+pub fn call_timeout(ctx: &SimContext) -> Option<Duration> {
+    if let Some(timeout) = ctx.state().get::<Option<Duration>>(CALL_TIMEOUT) {
+        return timeout;
+    }
+    let random = ctx.random();
+    let timeout = random.random_bool(0.5).then(|| {
+        let resend = paros_journal::config::Tunables::DEFAULT.resend;
+        resend * 2 + resend.mul_f64(random.random::<f64>())
+    });
+    ctx.state().publish(CALL_TIMEOUT, timeout);
+    timeout
+}
+
+/// The process of one member. moonpool creates a new one at each boot.
+pub struct MemberProcess {
+    journal: ParosJournal,
+    planted: Option<Break>,
+}
+
+impl MemberProcess {
+    /// A process that keeps its state on `journal`, with a planted break or
+    /// none.
+    #[must_use]
+    pub fn new(journal: ParosJournal, planted: Option<Break>) -> Self {
+        Self { journal, planted }
+    }
+}
+
+#[async_trait]
+impl Process for MemberProcess {
+    fn name(&self) -> &str {
+        GROUP
+    }
+
+    async fn run(&mut self, ctx: &SimContext) -> SimulationResult<()> {
+        let mut ips = ctx.topology().ips_in_group(GROUP);
+        ips.sort();
+        let me = ips
+            .iter()
+            .position(|ip| ip == ctx.my_ip())
+            .expect("a member runs in a process of its group");
+        let opened = self.journal.open(ctx, call_timeout(ctx)).await?;
+        moonpool_sim::select! {
+            () = ctx.shutdown().cancelled() => Ok(()),
+            () = run(ctx, opened, self.planted, me) => Ok(()),
+        }
+    }
+}
+
+/// Runs member `me` on `opened`, for ever.
+///
+/// # Panics
+///
+/// When the network of the handle stops: the seed is red.
+async fn run(ctx: &SimContext, opened: Opened, planted: Option<Break>, me: MemberId) {
+    let Opened {
+        handle,
+        config,
+        driver,
+    } = opened;
+    let journal = Planted::new(Line::new(handle, me, ctx), planted, me, ctx);
+    let limits = Limits {
+        records: config.tunables.write_records,
+        bytes: config.tunables.write_bytes,
+    };
+    let mut program = Program::new(ctx, &journal, limits, planted, me);
+    program.registry.record(Event::Boot(me));
+    moonpool_sim::select! {
+        () = driver => panic!("the network runtime of member {me} stopped"),
+        () = program.live() => {},
+    }
+}
+
+/// The write limits of the journal.
+#[derive(Clone, Copy, Debug)]
+pub struct Limits {
+    /// The most records of one write.
+    pub records: usize,
+    /// The most bytes of one write.
+    pub bytes: usize,
+}
+
+/// A step of the turn of a member in the quiet tail.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Step {
+    Propose,
+    Checkpoint,
+    Truncate,
+}
+
+/// One member, and what it waits for.
+pub struct Program<'a> {
+    ctx: &'a SimContext,
+    registry: Registry,
+    me: MemberId,
+    journal: &'a Planted<Line<JournalHandle>>,
+    limits: Limits,
+    pace: Pace,
+    member: Member<&'a Planted<Line<JournalHandle>>, Ledger>,
+    /// The write with no answer: the end of the journal where it goes, and
+    /// the transfer that it carries (none for a checkpoint run).
+    waits: Option<(u64, Option<u64>)>,
+    /// The uuid of a [`Member::lead`] with no answer: it goes again.
+    leading: Option<LeaderUuid>,
+    /// The next step of its turn.
+    step: Step,
+    /// The last position at which it recorded the digest of its state.
+    recorded: Option<u64>,
+    /// It recorded its state at the tail.
+    ended: bool,
+}
+
+impl<'a> Program<'a> {
+    /// Member `me` on `journal`, at position 0.
+    pub fn new(
+        ctx: &'a SimContext,
+        journal: &'a Planted<Line<JournalHandle>>,
+        limits: Limits,
+        planted: Option<Break>,
+        me: MemberId,
+    ) -> Self {
+        let pace = Pace::of(ctx, limits.bytes);
+        let lossy = planted == Some(Break::LossyCheckpoint);
+        Self {
+            ctx,
+            registry: Registry::of(ctx.state()),
+            me,
+            journal,
+            limits,
+            pace,
+            member: Member::new(
+                journal,
+                WriterMode::Single,
+                Ledger::new(lossy),
+                pace.tunables,
+            ),
+            waits: None,
+            leading: None,
+            step: Step::Propose,
+            recorded: None,
+            ended: false,
+        }
+    }
+
+    fn draws(&self, odds: f64) -> bool {
+        self.ctx.random().random_bool(odds)
+    }
+
+    async fn pause(&self) {
+        let pause = Duration::from_millis(self.ctx.random().random_range(0..PAUSE_MS));
+        // The sleep fails only when the process stops, which drops this
+        // future.
+        let _ = self.ctx.time().sleep(pause).await;
+    }
+
+    fn count(&self, kind: &'static str) {
+        self.registry.record(Event::Count(kind));
+    }
+
+    /// Records that `call` ended in a way that its contract excludes.
+    fn broken(&self, call: &str, error: &impl std::fmt::Debug) {
+        self.registry
+            .record(Event::Broken(self.me, format!("{call} ended {error:?}")));
+    }
+
+    /// Lives until the process stops.
+    async fn live(&mut self) {
+        loop {
+            self.pause().await;
+            let phase = self.registry.phase();
+            if !phase.quiet {
+                self.any_move().await;
+            } else if phase.turn == Some(self.me) {
+                self.turn().await;
+            } else if self.waits.is_some() {
+                self.settle().await;
+            } else {
+                self.sync().await;
+                if let Some(tail) = phase.tail {
+                    self.end_at(tail);
+                }
+            }
+            self.record_state();
+        }
+    }
+
+    /// One move before the quiet tail.
+    async fn any_move(&mut self) {
+        if self.draws(self.pace.foreign) {
+            match foreign::write(self.ctx, self.journal, self.limits.records).await {
+                Ok(()) => self.count("foreign records"),
+                Err(CallError::Unexpected | CallError::WrongMode(_) | CallError::TooLarge) => {
+                    self.broken("a foreign write", &"in a refusal of its shape");
+                }
+                Err(_) => {}
+            }
+        } else if self.draws(self.pace.odd) {
+            self.odd().await;
+        } else if self.waits.is_some() {
+            match self.ctx.random().random_range(0..10u8) {
+                0..6 => self.settle().await,
+                6..9 => {
+                    self.sync().await;
+                }
+                // Refused: the write that waits comes first.
+                _ => {
+                    self.propose(0).await;
+                }
+            }
+        } else if self.another_stopped() && self.draws(0.5) {
+            // Another member stopped after a write: this one takes the
+            // writer, and moves the floor above the write.
+            if self.member.writer().is_none() {
+                self.lead().await;
+            } else if self.checkpoint().await {
+                self.truncate().await;
+            }
+        } else if self.member.writer().is_none() {
+            if self.draws(self.pace.lead) {
+                self.lead().await;
+            } else {
+                self.sync().await;
+            }
+        } else if self.draws(self.pace.checkpoint) {
+            self.checkpoint().await;
+        } else if self.draws(self.pace.truncate) {
+            self.truncate().await;
+        } else if self.draws(0.1) {
+            self.sync().await;
+        } else {
+            let pad = self.ctx.random().random_range(0..64usize);
+            self.propose(pad).await;
+        }
+    }
+
+    /// Did another member stop?
+    fn another_stopped(&self) -> bool {
+        self.registry
+            .phase()
+            .stopped
+            .is_some_and(|stopped| stopped != self.me)
+    }
+
+    /// A call that a careful program never makes: a proposal with no
+    /// writer or while a write waits, a record around the write limit, and
+    /// a lead by the member that holds the writer.
+    async fn odd(&mut self) {
+        let small = self.limits.bytes <= 64 * 1024;
+        match self.ctx.random().random_range(0..4u8) {
+            0 | 1 if small => {
+                // From one byte below the limit to one above it.
+                let plain = Record::Command(Ledger::encode(&self.command(0))).encode();
+                let edge = self.limits.bytes - plain.len() - 1;
+                let pad = edge + self.ctx.random().random_range(0..3usize);
+                self.propose(pad).await;
+            }
+            2 => self.lead().await,
+            _ => {
+                self.propose(0).await;
+            }
+        }
+    }
+
+    /// Its turn in the quiet tail: one step for each call.
+    async fn turn(&mut self) {
+        if self.waits.is_some() {
+            self.settle().await;
+        } else if self.member.writer().is_none() {
+            self.lead().await;
+        } else {
+            match self.step {
+                Step::Propose => {
+                    if self.propose(0).await {
+                        self.step = Step::Checkpoint;
+                    }
+                }
+                Step::Checkpoint => {
+                    if self.checkpoint().await {
+                        self.step = Step::Truncate;
+                    }
+                }
+                Step::Truncate => {
+                    if self.truncate().await {
+                        self.registry.record(Event::TurnDone(self.me));
+                    }
+                }
+            }
+        }
+    }
+
+    fn command(&self, pad: usize) -> Command {
+        let random = self.ctx.random();
+        let account = || {
+            // An account that does not exist, at times.
+            random.random_range(0..u32::try_from(ACCOUNTS).expect("a few accounts") + 1)
+        };
+        Command {
+            transfer: Transfer {
+                id: self.registry.new_id(),
+                from: account(),
+                to: account(),
+                amount: if random.random_bool(0.05) {
+                    u64::MAX
+                } else {
+                    random.random_range(0..START)
+                },
+            },
+            pad,
+        }
+    }
+
+    /// Reads to the end of the journal. True when it did.
+    pub async fn sync(&mut self) -> bool {
+        let since = self.registry.len();
+        match self.member.sync().await {
+            Ok(position) => {
+                self.registry.record(Event::Synced {
+                    member: self.me,
+                    since,
+                    position: position.0,
+                });
+                true
+            }
+            Err(Error::Journal(CallError::Unknown)) => false,
+            Err(error) => {
+                self.broken("a sync", &error);
+                false
+            }
+        }
+    }
+
+    async fn lead(&mut self) {
+        let since = self.registry.len();
+        let new = self
+            .leading
+            .take()
+            .unwrap_or_else(|| LeaderUuid(self.ctx.random().random::<u128>().max(1)));
+        match self.member.lead(new).await {
+            Ok(_) => {
+                self.count("led");
+                self.registry.record(Event::Led {
+                    member: self.me,
+                    since,
+                    position: self.member.position().0,
+                });
+            }
+            Err(Error::Journal(CallError::Unknown)) => self.leading = Some(new),
+            Err(Error::Journal(CallError::LeaderRefused(_))) => self.count("lead refused"),
+            Err(Error::Deposed(view)) => self.deposed(&view),
+            Err(Error::Unsettled { .. }) if self.waits.is_some() => {}
+            Err(error) => self.broken("a lead", &error),
+        }
+    }
+
+    fn deposed(&mut self, view: &JournalView) {
+        self.count("deposed");
+        if self.member.writer().is_some() || self.member.view().is_none() {
+            self.broken("a call of a deposed member", view);
+        }
+    }
+
+    /// Records that the transfer `id` applied.
+    fn applied(&self, id: u64, applied: &Settled<Outcome>) {
+        self.registry.record(Event::Applied {
+            member: self.me,
+            id,
+            seq: applied.seq.0,
+            outcome: applied.outcome,
+        });
+    }
+
+    /// Records what a write of the transfer `id` that was sent for the
+    /// position `at` or above learned from the refusal of another writer.
+    /// A refusal says that the write never lands, unless the floor of the
+    /// journal passed its position: then nobody can know.
+    fn refused(&mut self, id: Option<u64>, at: u64, view: &JournalView) {
+        self.deposed(view);
+        if let Some(id) = id
+            && view.first_seq.0 <= at
+        {
+            self.registry.record(Event::NeverApplies(self.me, id));
+        }
+    }
+
+    /// Proposes a transfer whose record carries `pad` bytes of padding.
+    /// True when it applied.
+    async fn propose(&mut self, pad: usize) -> bool {
+        let command = self.command(pad);
+        let id = command.transfer.id;
+        self.registry
+            .record(Event::Proposed(self.me, command.transfer));
+        let held = self.member.writer().is_some();
+        let at = self.member.position().0;
+        match self.member.propose(&command).await {
+            Ok(Applied { seq, outcome }) => {
+                self.count(if outcome.taken {
+                    "applied"
+                } else {
+                    "refused by the ledger"
+                });
+                self.applied(
+                    id,
+                    &Settled {
+                        seq,
+                        outcome: Some(outcome),
+                    },
+                );
+                return true;
+            }
+            Err(Error::NotWriter) if !held => {
+                self.count("proposal with no writer");
+                self.registry.record(Event::NeverApplies(self.me, id));
+            }
+            Err(Error::Unsettled { seq }) => {
+                if self.waits.is_some() {
+                    self.count("proposal while a write waits");
+                    self.registry.record(Event::NeverApplies(self.me, id));
+                } else {
+                    self.count("write with no answer");
+                    self.waits = Some((seq.0, Some(id)));
+                }
+            }
+            Err(Error::Deposed(view)) => self.refused(Some(id), at, &view),
+            // The write landed, and a checkpoint above it came first.
+            Err(Error::Jumped { seq }) => {
+                self.count("outcome jumped");
+                self.applied(id, &Settled { seq, outcome: None });
+            }
+            // The write landed, and the read of its outcome got no answer:
+            // the member does not say where.
+            Err(Error::Journal(CallError::Unknown)) => self.count("outcome not read"),
+            Err(Error::Journal(CallError::TooLarge))
+                if Record::Command(Ledger::encode(&command)).encode().len() > self.limits.bytes =>
+            {
+                self.count("record too large");
+                self.registry.record(Event::NeverApplies(self.me, id));
+            }
+            Err(error) => self.broken("a proposal", &error),
+        }
+        false
+    }
+
+    async fn settle(&mut self) {
+        let Some((at, id)) = self.waits.take() else {
+            return;
+        };
+        match (self.member.settle().await, id) {
+            (Ok(Some(settled)), Some(id)) if settled.outcome.is_some() => {
+                self.count("settled");
+                self.applied(id, &settled);
+            }
+            (Ok(Some(settled)), None) if settled.outcome.is_none() => {
+                self.count("settled a checkpoint write");
+            }
+            (Err(Error::Unsettled { .. }), id) => self.waits = Some((at, id)),
+            (Err(Error::Deposed(view)), id) => {
+                self.count("settled as refused");
+                self.refused(id, at, &view);
+            }
+            // The write landed, and a read of another call folded it.
+            (Err(Error::Jumped { seq }), Some(id)) => {
+                self.count("settled with no outcome");
+                self.applied(id, &Settled { seq, outcome: None });
+            }
+            (Err(Error::Journal(CallError::Unknown)), Some(_)) => self.count("outcome not read"),
+            (other, _) => self.broken("a settle", &other),
+        }
+    }
+
+    /// Writes a checkpoint. True when the fold took it.
+    async fn checkpoint(&mut self) -> bool {
+        match self.member.checkpoint().await {
+            Ok(_) => {
+                self.count("checkpoint");
+                return true;
+            }
+            Err(Error::Unsettled { seq }) => {
+                self.count("checkpoint write with no answer");
+                self.waits = Some((seq.0, None));
+            }
+            Err(Error::Deposed(view)) => {
+                self.count("checkpoint cut by another writer");
+                self.deposed(&view);
+            }
+            Err(Error::Journal(CallError::Unknown)) => {}
+            Err(error) => self.broken("a checkpoint", &error),
+        }
+        false
+    }
+
+    /// Truncates to the last checkpoint. True when the journal did.
+    async fn truncate(&mut self) -> bool {
+        let taken = self.member.checkpoint_taken();
+        match self.member.truncate().await {
+            Ok(_) => {
+                self.count("truncate");
+                self.registry.record(Event::Truncated(self.me));
+                return true;
+            }
+            Err(Error::NoCheckpoint) if taken.is_none() => {}
+            Err(Error::Deposed(view)) => self.deposed(&view),
+            Err(Error::Journal(CallError::Unknown)) => {}
+            Err(error) => self.broken("a truncate", &error),
+        }
+        false
+    }
+
+    /// Records the digest of the state, once at each position.
+    fn record_state(&mut self) {
+        let position = self.position();
+        if self.recorded == Some(position) {
+            return;
+        }
+        let Some(digest) = self.member.state().map(Ledger::digest) else {
+            return;
+        };
+        self.registry.record(Event::State {
+            member: self.me,
+            position,
+            digest,
+        });
+        self.recorded = Some(position);
+    }
+
+    /// The next position to fold.
+    #[must_use]
+    pub fn position(&self) -> u64 {
+        self.member.position().0
+    }
+
+    /// Did the member start from a checkpoint: does the journal it read no
+    /// longer hold its first record?
+    #[must_use]
+    pub fn started_from_a_checkpoint(&self) -> bool {
+        self.member.state().is_some() && self.member.view().is_some_and(|view| view.first_seq.0 > 0)
+    }
+
+    /// Records the whole state, once, when the member reached `tail`.
+    pub fn end_at(&mut self, tail: u64) {
+        if self.ended || self.position() < tail {
+            return;
+        }
+        let Some(state) = self.member.state().map(Ledger::snapshot) else {
+            return;
+        };
+        self.ended = true;
+        self.record_state();
+        self.registry.record(Event::Final {
+            member: self.me,
+            position: self.position(),
+            state,
+        });
+    }
+}

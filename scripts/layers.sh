@@ -8,7 +8,8 @@
 # build for wasm32-unknown-unknown. Layer 6 holds the adapters, the only crates
 # that may depend on a crate outside the workspace for what they do. Layer 7
 # holds the programs and the facade, layer 8 the crates that only test or show
-# the others (the walks and the site's wasm tool).
+# the others (the walks and the site's wasm tool), and layer 9 the walk that
+# runs on top of another walk.
 #
 # The table is the one of #1409 with today's crates. A crate of the workspace
 # that is not here fails `scripts/check-layers.sh`, and so does a row whose
@@ -28,6 +29,7 @@ LAYER_TABLE='
 8 consensus-sim
 8 journal-sim
 8 paros-wasm
+9 replicated-state-machine-sim
 '
 
 # The highest pure layer.

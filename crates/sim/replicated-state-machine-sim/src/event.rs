@@ -1,0 +1,241 @@
+//! The event stream of a run: what each member asked, and what it learned.
+//!
+//! The stream lives in the state of the iteration, outside the simulated
+//! processes, so it survives every crash. The place of an event in the
+//! stream is the real order of the run: no judge reads a clock, because the
+//! clocks of the processes drift apart. The types are the simulation's own:
+//! they copy no type of a paros crate.
+
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use moonpool_sim::StateHandle;
+
+/// A transfer between two accounts, with an id that no other one has.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Transfer {
+    /// The id.
+    pub id: u64,
+    /// The account that pays. It may not exist: the ledger then refuses.
+    pub from: u32,
+    /// The account that is paid. It may not exist either.
+    pub to: u32,
+    /// How much.
+    pub amount: u64,
+}
+
+/// What applying a transfer did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Outcome {
+    /// The transfer moved its amount. Else the ledger refused it.
+    pub taken: bool,
+    /// The number of transfers in the history, this one included.
+    pub nth: u64,
+}
+
+/// One transfer in the history of a ledger.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Entry {
+    /// The position of its record in the journal.
+    pub seq: u64,
+    /// Its id.
+    pub id: u64,
+    /// The ledger took it.
+    pub taken: bool,
+}
+
+/// The whole state of a member.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Snapshot {
+    /// The balance of each account.
+    pub accounts: Vec<u64>,
+    /// Every transfer applied, in order.
+    pub history: Vec<Entry>,
+}
+
+/// A member: the number of its process. The new member at the end of the
+/// run takes the next number.
+pub type MemberId = usize;
+
+/// One event of a run. `since` is the place in the stream where a call
+/// started ([`Registry::len`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Event {
+    /// The run has members `0..count`, and the new member `count`.
+    Members(usize),
+    /// A process started a member, with an empty memory.
+    Boot(MemberId),
+    /// A member is about to propose a transfer.
+    Proposed(MemberId, Transfer),
+    /// The member learned that its transfer applied at `seq`.
+    Applied {
+        /// The member.
+        member: MemberId,
+        /// The transfer.
+        id: u64,
+        /// The position of its record.
+        seq: u64,
+        /// The outcome, when the member learned it too.
+        outcome: Option<Outcome>,
+    },
+    /// The member learned that its transfer never applies: the journal
+    /// refused its write, or the member never sent it.
+    NeverApplies(MemberId, u64),
+    /// The member read to the end of the journal, and folds next at
+    /// `position`.
+    Synced {
+        /// The member.
+        member: MemberId,
+        /// Where the call started.
+        since: usize,
+        /// Its next position to fold.
+        position: u64,
+    },
+    /// The member won the writer, and holds the state at the end `position`
+    /// of the journal that it won.
+    Led {
+        /// The member.
+        member: MemberId,
+        /// Where the call started.
+        since: usize,
+        /// Its next position to fold.
+        position: u64,
+    },
+    /// The digest of the state of a member at its next position to fold.
+    State {
+        /// The member.
+        member: MemberId,
+        /// Its next position to fold.
+        position: u64,
+        /// The digest of its state.
+        digest: u64,
+    },
+    /// Something else happened that a campaign counts, and no judge reads.
+    Count(&'static str),
+    /// A call of a member ended in a way that its contract excludes.
+    Broken(MemberId, String),
+    /// The member stopped after a write, before it read the answer.
+    Stopped(MemberId),
+    /// The member that stopped goes on.
+    Resumed(MemberId),
+    /// The member truncated the journal.
+    Truncated(MemberId),
+    /// The faults of the journal stopped, and the moves of the members
+    /// stop now.
+    Quiet,
+    /// The quiet tail gives the turn to a member: it takes the writer,
+    /// applies one transfer, writes a checkpoint and truncates.
+    Turn(MemberId),
+    /// The member did its turn.
+    TurnDone(MemberId),
+    /// Every turn is done and nobody writes any more: the end of the
+    /// journal.
+    Tail(u64),
+    /// The whole state of a member that reached the tail.
+    Final {
+        /// The member.
+        member: MemberId,
+        /// Its next position to fold.
+        position: u64,
+        /// Its state.
+        state: Snapshot,
+    },
+}
+
+/// The key of the registry in the state of the iteration.
+const REGISTRY: &str = "replicated-state-machine-sim registry";
+
+/// What the members do now, and what the quiet tail asks of them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Phase {
+    /// The faults and the moves of the members stopped.
+    pub quiet: bool,
+    /// The member that stopped after a write, until it goes on, starts
+    /// again, or another member truncated the journal.
+    pub stopped: Option<MemberId>,
+    /// The member that has the turn.
+    pub turn: Option<MemberId>,
+    /// The end of the journal, once nobody writes any more.
+    pub tail: Option<u64>,
+}
+
+#[derive(Default)]
+struct Stream {
+    events: Vec<Event>,
+    phase: Phase,
+    next_id: u64,
+}
+
+/// The event stream of a run. A clone shares the same stream.
+#[derive(Clone, Default)]
+pub struct Registry(Arc<Mutex<Stream>>);
+
+impl Registry {
+    /// The registry of this iteration, created on the first call.
+    #[must_use]
+    pub fn of(state: &StateHandle) -> Self {
+        if let Some(registry) = state.get::<Registry>(REGISTRY) {
+            return registry;
+        }
+        let registry = Registry::default();
+        state.publish(REGISTRY, registry.clone());
+        registry
+    }
+
+    /// Adds `event` to the stream.
+    pub fn record(&self, event: Event) {
+        let mut stream = self.lock();
+        match &event {
+            Event::Stopped(member) => stream.phase.stopped = Some(*member),
+            Event::Resumed(member) | Event::Boot(member)
+                if stream.phase.stopped == Some(*member) =>
+            {
+                stream.phase.stopped = None;
+            }
+            Event::Truncated(member) if stream.phase.stopped != Some(*member) => {
+                stream.phase.stopped = None;
+            }
+            Event::Quiet => stream.phase.quiet = true,
+            Event::Turn(member) => stream.phase.turn = Some(*member),
+            Event::TurnDone(_) => stream.phase.turn = None,
+            Event::Tail(tail) => stream.phase.tail = Some(*tail),
+            _ => {}
+        }
+        stream.events.push(event);
+    }
+
+    /// The place of the next event.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.lock().events.len()
+    }
+
+    /// Is the stream empty?
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.lock().events.is_empty()
+    }
+
+    /// The phase of the run.
+    #[must_use]
+    pub fn phase(&self) -> Phase {
+        self.lock().phase
+    }
+
+    /// An id for a transfer that no other transfer of the run has.
+    #[must_use]
+    pub fn new_id(&self) -> u64 {
+        let mut stream = self.lock();
+        stream.next_id += 1;
+        stream.next_id
+    }
+
+    /// Every event so far.
+    #[must_use]
+    pub fn events(&self) -> Vec<Event> {
+        self.lock().events.clone()
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Stream> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}

@@ -126,7 +126,7 @@ pub const RUN_FOR: Duration = Duration::from_secs(30);
 const CALL_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// How long the quiet tail may take to read the whole journal back.
-const QUIET_FOR: Duration = Duration::from_secs(120);
+pub const QUIET_FOR: Duration = Duration::from_secs(120);
 
 /// The pause of the quiet tail before it tries again: a call that ended
 /// unknown, or a change that cannot start yet. It is the default resend
@@ -211,6 +211,20 @@ impl Tally {
             .lock()
             .expect("the tally lock: a prior task panicked")
             .clone()
+    }
+
+    /// Adds `n` to the count of `kind`: for a workload of another crate
+    /// ([`Campaign::workload`](crate::campaign::Campaign::workload)).
+    ///
+    /// # Panics
+    ///
+    /// A task panicked while it held the tally.
+    pub fn count(&self, kind: &'static str, n: u64) {
+        let mut counts = self
+            .0
+            .lock()
+            .expect("the tally lock: a prior task panicked");
+        *counts.entry(kind).or_default() += n;
     }
 
     /// Counts what the system declared with `shard!` in one seed: the
@@ -1832,22 +1846,8 @@ impl Workload for JournalWorkload {
 
     async fn run(&mut self, ctx: &SimContext) -> SimulationResult<()> {
         let registry = Registry::of(ctx.state());
-        let limits = WriteLimits::of(ctx);
-        registry.record(now_ms(ctx), Event::Limits(limits));
-        if let Some(pool) = self.system.pool(ctx) {
-            registry.record(now_ms(ctx), Event::Pool(pool));
-        }
-        if let Some(tasks) = self.system.write_path(ctx) {
-            registry.record(now_ms(ctx), Event::WritePath(tasks));
-        }
-        if let Some(pool) = self.system.matchmaker_pool(ctx) {
-            registry.record(now_ms(ctx), Event::MatchmakerPool(pool));
-        }
-        if let Some(members) = self.system.first_members(ctx) {
-            registry.record(now_ms(ctx), Event::FirstMembers(members));
-        }
+        record_drawn(ctx, self.system.as_ref());
         let writers = self.system.writers(ctx);
-        registry.record(now_ms(ctx), Event::Writers(writers));
         let connection = self.system.connect(ctx).await?;
         let calls = AtomicU64::new(0);
         let edges = Edges::draw(ctx.random(), &Kind::enabled());
@@ -1891,9 +1891,7 @@ impl Workload for JournalWorkload {
 
     async fn check(&mut self, ctx: &SimContext) -> SimulationResult<()> {
         let registry = Registry::of(ctx.state());
-        let window_ms = u64::try_from(self.system.window().as_millis()).unwrap_or(u64::MAX);
-        registry.record(now_ms(ctx), Event::Pace { window_ms });
-        registry.record(now_ms(ctx), Event::Quiet);
+        record_quiet(ctx, self.system.as_ref());
         let connection = self.system.connect(ctx).await?;
         let calls = AtomicU64::new(ctx.state().get::<u64>(CALLS).unwrap_or(1 << 32));
         let end = now_ms(ctx) + u64::try_from(QUIET_FOR.as_millis()).unwrap_or(u64::MAX);
@@ -1981,6 +1979,50 @@ impl Workload for JournalWorkload {
                 red.join("; ")
             ))),
         }
+    }
+}
+
+/// Records what the seed drew for `system`: the first events of a run,
+/// which the judges read.
+pub fn record_drawn(ctx: &SimContext, system: &dyn System) {
+    let registry = Registry::of(ctx.state());
+    let record = |event| registry.record(now_ms(ctx), event);
+    record(Event::Limits(WriteLimits::of(ctx)));
+    if let Some(pool) = system.pool(ctx) {
+        record(Event::Pool(pool));
+    }
+    if let Some(tasks) = system.write_path(ctx) {
+        record(Event::WritePath(tasks));
+    }
+    if let Some(pool) = system.matchmaker_pool(ctx) {
+        record(Event::MatchmakerPool(pool));
+    }
+    if let Some(members) = system.first_members(ctx) {
+        record(Event::FirstMembers(members));
+    }
+    record(Event::Writers(system.writers(ctx)));
+}
+
+/// Records that the faults stopped: the quiet tail starts.
+pub fn record_quiet(ctx: &SimContext, system: &dyn System) {
+    let registry = Registry::of(ctx.state());
+    let window_ms = u64::try_from(system.window().as_millis()).unwrap_or(u64::MAX);
+    registry.record(now_ms(ctx), Event::Pace { window_ms });
+    registry.record(now_ms(ctx), Event::Quiet);
+}
+
+/// The one write that [`settle`] asks for while a spare is not whole.
+#[async_trait]
+pub trait OneWrite: Send {
+    /// Tries to write to the journal until `end`, in milliseconds of
+    /// simulated time. A write that gets no answer fails nothing.
+    async fn try_write(&mut self, end: u64);
+}
+
+#[async_trait]
+impl OneWrite for Client<'_> {
+    async fn try_write(&mut self, end: u64) {
+        let _ = self.write_once(end).await;
     }
 }
 
@@ -2093,12 +2135,17 @@ fn down_processes(ctx: &SimContext) -> Vec<String> {
 /// and crashes itself onto a replacement disk. A node that a wipe
 /// left blank answers that it is lost only once its process runs, and the
 /// journal controllers count it as gone only once they hear that.
-async fn settle(
+///
+/// # Errors
+///
+/// The journal did not settle before `end`: the error names what is still
+/// open.
+pub async fn settle(
     ctx: &SimContext,
     registry: &Registry,
     system: &dyn System,
     journal: &dyn JournalClient,
-    reader: &mut Client<'_>,
+    writer: &mut dyn OneWrite,
     tail: &mut Tail,
     end: u64,
 ) -> SimulationResult<()> {
@@ -2192,7 +2239,7 @@ async fn settle(
         // write after the settle must be acknowledged.
         if !judge.spares_not_whole().is_empty() {
             let call = u64::try_from(CALL_TIMEOUT.as_millis()).unwrap_or(u64::MAX);
-            let _ = reader.write_once(end.min(now_ms(ctx) + call)).await;
+            writer.try_write(end.min(now_ms(ctx) + call)).await;
         }
         let _ = ctx.time().sleep(PAUSE).await;
     }
@@ -2257,7 +2304,7 @@ async fn book_again(
 
 /// What the quiet tail booked ([`settle`]).
 #[derive(Default)]
-struct Tail {
+pub struct Tail {
     /// The nodes that served as members of a settled configuration since
     /// the faults stopped: each one is a usable spare once it leaves.
     proven: BTreeSet<TaskId>,

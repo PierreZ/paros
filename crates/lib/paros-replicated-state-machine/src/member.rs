@@ -350,15 +350,14 @@ impl<J: Journal, S: StateMachine> Member<J, S> {
             }
             WriterMode::Multi => self.sync().await?,
         };
-        // A fold that started at a floor where the journal holds no record
-        // took no run: another client truncated the whole journal.
-        let state = self
-            .fold
-            .state()
-            .ok_or(Error::Fold(FoldError::NoCheckpointAtFloor {
-                at: self.fold.next(),
-            }))?
-            .checkpoint();
+        // The fold holds no state when the floor passed the end of what this
+        // member wrote: a new writer truncated above it. A fold with no
+        // state under the member's own uuid means that another client
+        // truncated the whole journal.
+        let Some(state) = self.fold.state().map(StateMachine::checkpoint) else {
+            let at = self.fold.next();
+            return Err(self.replaced_or(Error::Fold(FoldError::NoCheckpointAtFloor { at })));
+        };
         let mut records: Vec<Value> = record::run(covers_up_to, &state, self.tunables.chunk_bytes)
             .iter()
             .map(Record::encode)
@@ -389,7 +388,9 @@ impl<J: Journal, S: StateMachine> Member<J, S> {
         if self.fold.checkpoint() == Some(covers_up_to) {
             Ok(covers_up_to)
         } else {
-            Err(Error::NotTaken)
+            // With one writer, a run that landed is missing from the fold
+            // only when a new writer truncated above it.
+            Err(self.replaced_or(Error::NotTaken))
         }
     }
 
@@ -445,6 +446,22 @@ impl<J: Journal, S: StateMachine> Member<J, S> {
         }
     }
 
+    /// [`Error::Deposed`] when the member holds the journal but the last
+    /// view it read names another writer, or else `error`.
+    fn replaced_or(&mut self, error: Error) -> Error {
+        match (self.writer, self.view) {
+            (Some(writer), Some(view)) if view.leader != Some(writer) => self.deposed(view),
+            _ => error,
+        }
+    }
+
+    /// The member no longer holds the journal: `view` names another writer.
+    fn deposed(&mut self, view: JournalView) -> Error {
+        self.writer = None;
+        self.unsettled = None;
+        Error::Deposed(view)
+    }
+
     /// The error of a refused call: a refusal that names another writer
     /// deposes the member.
     fn refusal(&mut self, error: CallError) -> Error {
@@ -459,11 +476,7 @@ impl<J: Journal, S: StateMachine> Member<J, S> {
                 | CallError::LeaderRefused(view)
                 | CallError::TruncateRefused(view),
                 Some(writer),
-            ) if view.leader != Some(writer) => {
-                self.writer = None;
-                self.unsettled = None;
-                Error::Deposed(*view)
-            }
+            ) if view.leader != Some(writer) => self.deposed(*view),
             // A write refused under the member's own uuid: the end of the
             // journal is not where the member thought. It writes at the end
             // the journal names next time, never at the same position again.
