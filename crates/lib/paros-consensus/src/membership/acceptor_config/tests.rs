@@ -369,9 +369,9 @@ fn a_tier_needs_two_members_and_more_than_f() {
     assert!(!raw(5, 0, 2, 2).is_well_formed(), "a replica tier of f");
 }
 
-/// A wire configuration with no `failures` field gets the default `f`, the
-/// smaller of one and what the quorum system tolerates: one for five
-/// members, zero for one member.
+/// A wire configuration with no `failures` field gets the default `f`,
+/// what the quorum system tolerates: two for five members, one for three,
+/// zero for one member.
 #[cfg(feature = "serde")]
 #[test]
 fn a_wire_configuration_with_no_f_gets_the_default_f() {
@@ -388,7 +388,8 @@ fn a_wire_configuration_with_no_f_gets_the_default_f() {
         })
         .map(|config| config.failures())
     };
-    assert_eq!(wire(5), Ok(1));
+    assert_eq!(wire(5), Ok(2));
+    assert_eq!(wire(3), Ok(1));
     assert_eq!(wire(1), Ok(0));
 }
 
