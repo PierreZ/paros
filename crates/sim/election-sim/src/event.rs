@@ -164,6 +164,8 @@ struct Stream {
     /// The last first and next position of the journal that a read showed.
     journal: (u64, u64),
     next_life: Life,
+    /// The highest term that an answer named.
+    term: u64,
     /// The clock of a workload: it reads the time of the world.
     world: Option<SimTimeProvider>,
 }
@@ -211,6 +213,13 @@ impl Registry {
     pub fn record(&self, event: Event) {
         let mut stream = self.lock();
         stream.quiet |= event == Event::Quiet;
+        if let Event::Won { turn, .. }
+        | Event::Leader {
+            turn: Some(turn), ..
+        } = &event
+        {
+            stream.term = stream.term.max(turn.0);
+        }
         stream.events.push(event);
     }
 
@@ -257,6 +266,12 @@ impl Registry {
     #[must_use]
     pub fn floor(&self) -> u64 {
         self.lock().journal.0
+    }
+
+    /// The highest term that an answer named.
+    #[must_use]
+    pub fn term(&self) -> u64 {
+        self.lock().term
     }
 
     /// Did the program of `member` stop for good?

@@ -58,6 +58,10 @@ const LOOK: Duration = Duration::from_millis(100);
 /// The longest time between two questions of an observer, in milliseconds.
 const ASK_MS: u64 = 600;
 
+/// The odds that another candidate, whose clock runs fast, ends a new leader
+/// that is cut from the journal.
+const ENDED_WHILE_CUT: f64 = 0.15;
+
 /// The key of the pace of a seed in its state.
 const PACE: &str = "election-sim pace";
 
@@ -368,6 +372,10 @@ impl<'a> Program<'a> {
             turn,
             position: term.election().position().0,
         });
+        if self.draws(ENDED_WHILE_CUT) {
+            self.ended_while_cut(&term, turn).await;
+            return Next::Again;
+        }
         self.hold(&mut term, turn).await;
         if self.draws(0.6) {
             return self.resign(term.resign().await, Some(turn)).await;
@@ -377,6 +385,37 @@ impl<'a> Program<'a> {
         } else {
             Next::Again
         }
+    }
+
+    /// Another candidate, whose clock runs fast, ends the session of this
+    /// leader, and the leader is cut from the journal just then. It stops to
+    /// lead once the next term is known, while its own lease still holds: its
+    /// next call must not name the old term.
+    async fn ended_while_cut(&self, term: &Term<'_, SimProviders, OnLine<'a>>, turn: Turn) {
+        let leader = term.election().state().and_then(|s| s.sessions().next());
+        if let Some((session, row)) = leader {
+            let last = row.last;
+            self.write(Command::Expire { session, last }.encode()).await;
+        }
+        self.line.cut(self.pace.config.timeout);
+        let lease = term.lease();
+        while lease.held() {
+            if self.registry.term() > turn.0 {
+                self.count("leader ended while cut");
+                return;
+            }
+            self.sleep(LOOK / 2).await;
+        }
+    }
+
+    /// Writes the command in `bytes` beside the election, which learns from
+    /// the journal what it did.
+    async fn write(&self, bytes: Vec<u8>) {
+        let record = Record::Command(bytes).encode();
+        let _ = self
+            .line
+            .write(LeaderUuid::UNSET, Seq(0), vec![record])
+            .await;
     }
 
     /// Leads until the term is lost, or until the leader has enough.
@@ -523,12 +562,7 @@ impl<'a> Program<'a> {
                     .collect()
             }
         };
-        let record = Record::Command(bytes).encode();
-        // The election learns from the journal what this did.
-        let _ = self
-            .line
-            .write(LeaderUuid::UNSET, Seq(0), vec![record])
-            .await;
+        self.write(bytes).await;
         self.count("write of the nemesis");
     }
 }

@@ -31,7 +31,7 @@ use journal_sim::level::Level;
 
 /// What the members and the journal must do on some seed of a campaign, at
 /// every level.
-const MOVES: [&str; 26] = [
+const MOVES: [&str; 27] = [
     // The candidates.
     "won",
     "leader resigned",
@@ -53,6 +53,7 @@ const MOVES: [&str; 26] = [
     "record of an ended session",
     // The line and the nemesis.
     "leader cut",
+    "leader ended while cut",
     "answer lost",
     "late write landed",
     "write of the nemesis",

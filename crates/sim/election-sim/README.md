@@ -15,7 +15,7 @@ new candidate.
 1. **Faults on** (30 s). A candidate waits for its turn, leads for a while, and
    resigns, waits again with the same session, or forgets its session. It also
    gives up a wait. A leader is cut from the journal at times, for longer than
-   the timeout too. On about half of the seeds one member stops for good. The
+   the timeout too, and another member can end its session just then. On about half of the seeds one member stops for good. The
    observer also ends a session that is alive, copies old records and writes
    garbage. The line between a member and its handle loses answers, lands a
    write late, slows a checkpoint and leaves a truncate with no answer.
