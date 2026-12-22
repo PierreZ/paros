@@ -48,6 +48,10 @@ second
 `--cell` takes several machines with commas between them. The variable
 `PAROS_CELL` stands for it.
 
+A command gives up after 30 seconds, or after `--timeout SECONDS`. The error
+says what it knows: no machine answered, or the machines answer and the cell is
+not ready, for example because it has no controller now.
+
 `init` forms the cell from the machines that `--cell` names, and the operator
 runs it one time. Name every machine. When the command stops in the middle, run
 it again with the same machines: it goes on with the plan that it gave.

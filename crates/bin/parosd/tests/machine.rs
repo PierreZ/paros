@@ -512,21 +512,20 @@ async fn no_majority(
         .find(|at| !nodes.contains(at))
         .expect("a machine with no first node of the control journal");
     let once = Patience {
-        rounds: 1,
+        total: Duration::ZERO,
         ..Patience::DEFAULT
     };
-    let ask = |patience| Calls::new(providers.clone(), rpc.clone(), vec![up], patience);
-    // The network loses a call now and then, and a machine whose read is slow
-    // says "not ready": a client asks again (`Patience::DEFAULT`). Only the
-    // time of one answer is judged with one call.
-    let (calls, one_call) = (ask(Patience::DEFAULT), ask(once));
+    let calls = |patience| Calls::new(providers.clone(), rpc.clone(), vec![up], patience);
+    let (one_try, calls) = (calls(once), calls(Patience::DEFAULT));
     let list = async |calls: &Calls<SimProviders>| {
         calls
             .catalog(|at| at.list_tenants(), &ListTenantsRequest::default())
             .await
     };
     // It read the control journal one time.
-    assert!(list(&calls).await.is_ok(), "the machine reads");
+    while list(&calls).await.is_err() {
+        ctx.time().sleep(POLL).await.map_err(failed)?;
+    }
     let down = Life {
         fault: Some(Fault::Down),
         ..FIRST
@@ -536,7 +535,14 @@ async fn no_majority(
     }
     for _ in 0..10 {
         let asked = ctx.time().now();
-        assert_eq!(list(&one_call).await.err(), Some(CallError::NoAnswer));
+        // The network can refuse one try at once. The machine still has to
+        // answer in the time of one call.
+        let mut said = list(&one_try).await.err();
+        while said == Some(CallError::NoAnswer) && ctx.time().now() < asked + once.call {
+            ctx.time().sleep(POLL).await.map_err(failed)?;
+            said = list(&one_try).await.err();
+        }
+        assert_eq!(said, Some(CallError::NotReady));
         let answered = ctx.time().now() < asked + once.call;
         assert!(answered, "the call ended with no answer");
     }

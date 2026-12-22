@@ -134,6 +134,10 @@ quorum drawn mostly from `C1` can miss every Phase-2 quorum of `C2`.
   paros breaks the tie with randomized election timeouts in `[T, 2T)`. The floor of `T`
   is one Phase-1 round trip with its `fsync`s (`election_timeout_base`, 10 ticks,
   `paros-tunables/src/floors.rs`).
+- A node outside its campaign configuration waits two timeouts, so that a member campaigns
+  first. On a matchmaker deployment a `Prepare` of its campaign (a keep-alive too) does not
+  restart a member's clock (`prepare_restarts_clock`, `node/acceptor.rs`): otherwise several such nodes
+  campaigning in turn keep every member from campaigning, and each nacks the one before.
 - A long suffix pages: the `Promise` comes in bounded pages (`promise_page`). The paging
   campaign keeps its promisers quiet with `keep_alive_from` (#428). That is the
   paging card's subject.

@@ -35,6 +35,10 @@ pub enum Break {
     /// its id ([`Ledger::by_id`](crate::ledger::Ledger::by_id)): a proposal
     /// that goes again applies two times. The judge `once` turns red.
     ForgetsIds,
+    /// A member whose truncate is refused while a write waits forgets the
+    /// write ([`crate::member`]). The judge of the contract turns red: the
+    /// member then settles nothing.
+    ForgetsWaiting,
     /// Some reads of member 0 say that the journal ends where the read
     /// starts. The judge `fresh` turns red.
     StaleRead,

@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::matchmaker::{MatchPurpose, RegistrationKind};
+use crate::node::OrderResult;
 
 fn accept_targets(msgs: &[(NodeId, Message)]) -> Vec<NodeId> {
     let mut targets = sent_to(msgs, "Accept");
@@ -714,4 +715,51 @@ fn a_nack_of_an_old_member_deposes_a_leader_with_an_open_fence() {
     assert!(leader.is_leader(), "node 4 is in no configuration");
     leader.step(nack(1));
     assert!(!leader.is_leader(), "the fence asks node 1");
+}
+
+/// A replica tier, once deployed, keeps its size (#1976 (a learner that
+/// leaves the replica tier), L35): a move that drops the tier or changes
+/// its size is refused, as a leader's move and as an owner's order. A
+/// first tier on a configuration with none, and a move that keeps the
+/// size, are allowed.
+#[test]
+fn a_deployed_replica_tier_keeps_its_size() {
+    let (mut nodes, mut mms) = deployed_cluster();
+    let tiered = cfg(&[0, 1, 2]).with_counts(0, 2);
+    assert!(matches!(
+        nodes[0].reconfigure(&tiered),
+        ReconfigureResult::Started(_)
+    ));
+    let requests = drain_match_requests(&mut nodes[0]);
+    for reply in matchmake(&mut mms, requests) {
+        nodes[0].on_match_reply(reply);
+    }
+    let fence = drain(&mut nodes[0]);
+    deliver_all(&mut nodes, fence);
+    pump(&mut nodes, 0);
+    assert!(nodes[0].is_leader());
+    assert_eq!(nodes[0].belief.config(), &tiered, "the tier is in force");
+    for changed in [
+        cfg(&[0, 1, 2]),
+        cfg(&[0, 1, 2]).with_counts(0, 3),
+        cfg(&[0, 1, 3]).with_counts(0, 3),
+    ] {
+        assert_eq!(
+            nodes[0].reconfigure(&changed),
+            ReconfigureResult::Refused(ReconfigureRefusal::TierChange),
+            "a move that changes a deployed tier is refused"
+        );
+        assert_eq!(
+            nodes[1].order_configuration(&changed),
+            OrderResult::Refused(ReconfigureRefusal::TierChange),
+            "an order that changes a deployed tier is refused"
+        );
+    }
+    assert!(
+        matches!(
+            nodes[0].reconfigure(&cfg(&[0, 1, 3]).with_counts(0, 2)),
+            ReconfigureResult::Started(_)
+        ),
+        "a move that keeps the size of the tier runs"
+    );
 }

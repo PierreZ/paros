@@ -18,7 +18,7 @@ paros-journal.
 - `src/member.rs` → `Member` (`sync`, `lead`, `propose`, `settle`,
   `checkpoint`, `truncate`), `Tunables`, `Applied`, `Settled`, `Error`. One
   writer: `writer` and `tail`, an `Unsettled` write blocks every other
-  write until `settle`. Many writers: no retry.
+  write, `lead` and `truncate` until `settle`. Many writers: no retry.
 - `examples/kv.rs` → the one example, run by the `checks` job.
 - `tests/scenarios.rs` → one test for each rule, on `MemJournal` and three
   wrappers (`Lossy` loses write answers, `Busy` cuts a record in before a
