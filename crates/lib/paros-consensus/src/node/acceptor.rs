@@ -95,7 +95,9 @@ impl ColocatedNode {
                     );
                     self.become_follower(None);
                 }
-                self.election_elapsed = 0;
+                if self.prepare_restarts_clock(ballot, config.as_ref()) {
+                    self.election_elapsed = 0;
+                }
                 // The configuration this ballot was registered with: what this
                 // node's own next campaign registers (a matchmaker deployment).
                 self.follow_ballot(ballot, config);
@@ -331,5 +333,24 @@ impl ColocatedNode {
             self.pending_messages.len() == queued + 1,
             "a Nack queues one message"
         );
+    }
+
+    /// Whether a Prepare at `ballot`, carrying `config`, that this node
+    /// promised restarts its election clock. A node outside the
+    /// configuration waits two election timeouts, so that a member
+    /// campaigns first (`election_window`). On a matchmaker deployment a
+    /// Prepare of its campaign does not restart the clock of a member,
+    /// its keep-alive (#428 (paging livelock)) and its re-sends included:
+    /// the campaigns of several spares in turn would keep every member from
+    /// campaigning for good. The candidate is judged on the configuration
+    /// its Prepare carries (a member's campaign may register a newer one).
+    fn prepare_restarts_clock(&self, ballot: Ballot, config: Option<&AcceptorConfig>) -> bool {
+        if !self.config.has_matchmakers() {
+            return true;
+        }
+        let own = self.campaign_config();
+        let candidate_is_member =
+            config.map_or_else(|| own.contains(ballot.node), |c| c.contains(ballot.node));
+        candidate_is_member || !own.contains(self.config.id)
     }
 }

@@ -182,7 +182,7 @@ fn a_follower_does_not_pull_on_a_report() {
         replica: crate::membership::ReplicaId(0),
         watermark: Slot(5),
     });
-    assert!(drain_tier(&mut n).is_empty());
+    assert_eq!(drain_tier(&mut n), Vec::new());
 }
 
 /// The floor point stops at the leader's own prefix only on a matchmaker

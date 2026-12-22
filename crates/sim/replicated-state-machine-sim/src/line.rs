@@ -4,8 +4,12 @@
 //! [`Journal`]: [`CallError::Unknown`] says nothing about the write, and no
 //! call has a time limit for its caller. The line makes them frequent, so
 //! each seed meets the writes that wait, and the outcomes that a checkpoint
-//! of another writer passes. In the quiet tail it passes every call on.
+//! of another writer passes. In the quiet tail it passes every call on, but
+//! some members get no answer to the first transfer and to the first
+//! checkpoint write of their turn, as when the journal answers more slowly
+//! than the member waits.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use journal_sim::operation::Writers;
@@ -65,6 +69,9 @@ pub struct Line<J> {
     /// The most records of one write of a checkpoint run: a larger one is
     /// too large. `None` for the limit of the journal alone.
     part: Option<usize>,
+    /// Whether the line still loses an answer in the turn of the member:
+    /// that of a transfer, and that of a write of a checkpoint run.
+    late: [AtomicBool; 2],
 }
 
 impl<J: Journal> Line<J> {
@@ -88,9 +95,11 @@ impl<J: Journal> Line<J> {
             Writers::One => LOSE_CHECKPOINT,
             Writers::Many => LOSE_PART,
         };
+        let late = [(); 2].map(|()| AtomicBool::new(random.random_bool(0.5)));
         Self {
             inner,
             me,
+            late,
             random,
             time: ctx.time().clone(),
             registry: Registry::of(ctx.state()),
@@ -105,6 +114,13 @@ impl<J: Journal> Line<J> {
     /// limit `records` of the journal.
     pub fn part(&self, records: usize) -> usize {
         self.part.map_or(records, |part| part.min(records))
+    }
+
+    /// Does the member get no answer to this write of its turn, a transfer
+    /// or a write of a checkpoint run? Once for each of the two.
+    fn is_late(&self, is_command: bool) -> bool {
+        self.registry.phase().turn == Some(self.me)
+            && self.late[usize::from(is_command)].swap(false, Ordering::Relaxed)
     }
 
     /// Does a fault with `odds` strike now? One member stops at a time, and
@@ -147,7 +163,9 @@ impl<J: Journal> Journal for Line<J> {
         } else {
             LOSE_CHECKPOINT
         };
-        if !matches!(answer, Err(CallError::TooLarge)) && self.strikes(lose) {
+        if !matches!(answer, Err(CallError::TooLarge))
+            && (self.strikes(lose) || self.is_late(is_command))
+        {
             return Err(CallError::Unknown);
         }
         if self.strikes(self.stop) {
