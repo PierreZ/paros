@@ -423,6 +423,22 @@ configuration"). A node also takes a configuration from a matchmaker's refusal: 
   moves, and answers come in one page. The liveness model also makes Phase 1 one step, loses no
   passed request after the faults stop, and lets a campaign after the faults use only a
   configuration bound at its own ballot, so M4 refuses none of those campaigns there.
+- **M14. A Prepare of a node outside the configuration does not restart a member's election
+  clock.** Neither paper gives an election timer: both take the leader election from outside.
+  paros: on a matchmaker deployment, a member restarts its election clock on a
+  `Prepare` only when the candidate is a member of the configuration that the `Prepare` carries
+  (or, with none, of the member's campaign configuration); a keep-alive of a paging campaign
+  (#428) counts the same. A node outside its configuration restarts its own clock on any
+  `Prepare` (`prepare_restarts_clock` in `node/acceptor.rs`). The promise is unchanged, and the
+  plain deployment is unchanged. Why: a node outside the configuration waits two timeouts so that
+  a member campaigns first (`election_window`). With several such nodes, each one's `Prepare`
+  restarted the clock of every member, no member campaigned again, and each campaign was nacked
+  by the next: in journal-sim (top 16937844895035511969) no node led for the whole quiet tail.
+  Liveness rests on a driver whose election timeout grows after each lost campaign (the
+  `Patience` of paros-journal, L34) and on M15: with a fixed timeout range and a paged campaign, the
+  nodes outside the configuration end the members' campaigns, because no `Prepare` of a member
+  reaches them. Check: no Specular run checked the rule (Specular is postponed). journal-sim is
+  the control: the seed has no leader without the rule; `node/tests/election.rs` pins the rule.
 - **M15. A long campaign keeps the nodes outside its configurations quiet.** MMP §3: a candidate
   sends Phase 1 to the acceptors of the configurations in `H_b`, and to no other node. A `Promise`
   has no pages there. paros: while a candidate reads a paged `Promise` (M10), its keep-alive
