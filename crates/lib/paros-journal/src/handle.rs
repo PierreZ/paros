@@ -447,7 +447,7 @@ impl<N: Network, C: Clock> Handle<N, C> {
                     reachable,
                     "paros-journal: a client reads again at the next node"
                 );
-                ask_matchmakers(&inner.network, &inner.config, &inner.me).await;
+                ask_matchmakers(&inner.network, inner.matchmakers(), &inner.me).await;
                 target = after(&inner.nodes(), target);
                 continue;
             };
@@ -758,7 +758,7 @@ impl<N: Network, C: Clock> Handle<N, C> {
         generation: MatchmakerGeneration,
         matchmakers: Vec<MatchmakerId>,
     ) -> Result<MatchmakerGeneration, CallError> {
-        if !inside(&matchmakers, &self.inner.config.matchmakers) {
+        if !inside(&matchmakers, self.inner.book().matchmakers()) {
             return Err(CallError::ChangeRefused(ChangeRefusal::UnknownMember));
         }
         let inner = &self.inner;
@@ -961,7 +961,7 @@ impl<N: Network, C: Clock> Handle<N, C> {
                     for address in inner.addresses() {
                         let _ = inner.network.send(&address, packet.clone()).await;
                     }
-                    ask_matchmakers(&inner.network, &inner.config, &inner.me).await;
+                    ask_matchmakers(&inner.network, inner.matchmakers(), &inner.me).await;
                 }
                 To::One(node) => {
                     if let Some(address) = inner.address(node) {
@@ -1022,7 +1022,7 @@ impl<N: Network, C: Clock> Handle<N, C> {
             let First::Left(answer) = answer else {
                 // The node may be lost, and each node that the handle
                 // knows with it: the next call may need another one.
-                ask_matchmakers(&inner.network, &inner.config, &inner.me).await;
+                ask_matchmakers(&inner.network, inner.matchmakers(), &inner.me).await;
                 return Err(CallError::Unknown);
             };
             // The node answered: the guard leaves the node that the next
@@ -1587,6 +1587,11 @@ impl<N, C> Inner<N, C> {
 
     fn book(&self) -> std::sync::MutexGuard<'_, AddressBook> {
         self.book.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The address of each matchmaker that the handle knows, in id order.
+    fn matchmakers(&self) -> Vec<Address> {
+        self.book().matchmakers().values().cloned().collect()
     }
 
     /// Every node that the handle knows, in id order.
@@ -2328,7 +2333,9 @@ mod tests {
             let second = copies(&handle);
             if batchers == 0 {
                 assert_eq!(first, sent(&[("node-1", 0)]));
-                assert_eq!(second, sent(&[("node-1", 0), ("node-2", 0), ("node-3", 0)]));
+                // Every node may be lost, so the matchmaker is asked too.
+                let every = ["node-1", "node-2", "node-3", "matchmaker-0"];
+                assert_eq!(second, sent(&every.map(|to| (to, 0))));
             } else {
                 assert_eq!(first, sent(&[("batcher-0", 1)]));
                 assert_eq!(second, sent(&[("batcher-0", 2)]));

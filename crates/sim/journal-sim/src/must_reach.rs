@@ -161,6 +161,11 @@ pub const MUST_REACH: &[Must] = &[
          where it is",
     ),
     mark(
+        "paros-journal: a matchmaker announces itself to the controllers",
+        "a matchmaker tells each controller that did not ask it for feedback for two controller \
+         beats where it is",
+    ),
+    mark(
         "paros-journal: a node gives a batch back",
         "a node that does not lead gives a batch back to its sender, with a hint",
     ),
@@ -510,6 +515,10 @@ pub const MUST_REACH: &[Must] = &[
     mark(
         "paros-journal: handover: a stale member learns the set",
         "a member that missed a publication learns the set when it refuses a stop, so the stop can close",
+    ),
+    mark(
+        "paros-journal: handover: a stop tells the set a member serves",
+        "a stop that meets a member of the chosen set tells the other members of that set",
     ),
     mark(
         "paros-journal: handover: a frozen gc answer waits",
