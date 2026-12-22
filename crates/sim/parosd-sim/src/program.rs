@@ -185,7 +185,7 @@ async fn receiving<T>(
 fn seen<T>(answer: Result<T, ClientError>) -> SimulationResult<Option<T>> {
     match answer {
         Ok(answer) => Ok(Some(answer)),
-        Err(ClientError::NoAnswer) => Ok(None),
+        Err(ClientError::NoAnswer | ClientError::NotReady) => Ok(None),
         Err(error) => Err(failed(format!("one state: {error}"))),
     }
 }
@@ -436,8 +436,10 @@ impl Runtime {
         let reply = loop {
             match calls.catalog(|at| at.open(), &request).await {
                 Ok(reply) => break reply,
-                Err(CallsError::NoAnswer) if self.over(end) => return Ok(None),
-                Err(CallsError::NoAnswer) => {}
+                Err(CallsError::NoAnswer | CallsError::NotReady) if self.over(end) => {
+                    return Ok(None);
+                }
+                Err(CallsError::NoAnswer | CallsError::NotReady) => {}
                 Err(error) => {
                     let why = format!("one state: open {id:?} after its creation: {error}");
                     return Err(failed(why));
@@ -753,7 +755,7 @@ impl Runtime {
                 let of = client.tenant(created.tenant);
                 let listed = loop {
                     match of.list().await {
-                        Err(ClientError::NoAnswer) if !self.over(end) => {}
+                        Err(ClientError::NoAnswer | ClientError::NotReady) if !self.over(end) => {}
                         listed => break listed,
                     }
                 };
