@@ -39,7 +39,9 @@ A campaign runs in one of the two writer modes of the journal:
 2. **Faults off, moves on** (15 s). The faults of the journal stop. The
    members go on, so every level reaches the moves that need many calls.
 3. **Quiet tail.** The journal settles. Each member in turn takes the writer
-   (with one writer), applies one transfer, writes a checkpoint and truncates. A new member then
+   (with one writer), applies one transfer, writes a checkpoint and truncates.
+   Some members get no answer to the first write of a step: they learn later
+   that it landed, and go on. A new member then
    starts from the checkpoint at the floor, and every member must reach the
    end that it read.
 

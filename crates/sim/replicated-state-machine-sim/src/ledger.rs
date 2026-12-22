@@ -82,6 +82,19 @@ impl Ledger {
         }
     }
 
+    /// The outcome of the transfer `id`, when it applied.
+    #[must_use]
+    pub fn outcome(&self, id: u64) -> Option<Outcome> {
+        (1..)
+            .zip(&self.history)
+            .find(|(_, entry)| entry.id == id)
+            .map(|(nth, first)| Outcome {
+                taken: first.taken,
+                nth,
+                at: first.seq,
+            })
+    }
+
     /// The state as the judges read it.
     #[must_use]
     pub fn snapshot(&self) -> Snapshot {
@@ -179,13 +192,9 @@ impl StateMachine for Ledger {
             amount,
         } = command.transfer;
         if self.by_id
-            && let Some((nth, first)) = (1..).zip(&self.history).find(|(_, entry)| entry.id == id)
+            && let Some(first) = self.outcome(id)
         {
-            return Outcome {
-                taken: first.taken,
-                nth,
-                at: first.seq,
-            };
+            return first;
         }
         let from = usize::try_from(from).unwrap_or(usize::MAX);
         let to = usize::try_from(to).unwrap_or(usize::MAX);

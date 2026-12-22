@@ -276,6 +276,11 @@ pub struct Program<'a> {
     many: many::Many,
     /// The next step of its turn.
     step: Step,
+    /// It proposed in its turn: a transfer that it learns later to have
+    /// applied ends the step.
+    proposed: bool,
+    /// The position that its last checkpoint with no answer covers.
+    wrote: Option<Seq>,
     /// The last position at which it recorded the digest of its state.
     recorded: Option<u64>,
     /// The last checkpoint that its fold took, as it recorded it.
@@ -325,6 +330,8 @@ impl<'a> Program<'a> {
             leading: None,
             many: many::Many::default(),
             step: Step::Propose,
+            proposed: false,
+            wrote: None,
             recorded: None,
             taken: None,
             ended: false,
@@ -390,7 +397,9 @@ impl<'a> Program<'a> {
             self.odd().await;
         } else if self.waits.is_some() {
             match self.ctx.random().random_range(0..10u8) {
-                0..5 => self.settle().await,
+                0..5 => {
+                    self.settle().await;
+                }
                 5..8 => {
                     self.sync().await;
                 }
@@ -473,21 +482,36 @@ impl<'a> Program<'a> {
         Record::Command(Ledger::encode(command)).encode().len() > self.limits.bytes
     }
 
-    /// Its turn in the quiet tail: one step for each call.
+    /// Its turn in the quiet tail: one step for each call. A call can end
+    /// with no answer in a quiet journal too: the journal answers more
+    /// slowly than the member waits. So a write that the member learns
+    /// later to have landed ends its step.
     async fn turn(&mut self) {
         if self.waits.is_some() {
-            self.settle().await;
+            if self.settle().await && self.step == Step::Propose && self.proposed {
+                self.count("turn went on after a lost answer");
+                self.proposed_once();
+            }
         } else if self.writers == Writers::One && self.member.writer().is_none() {
             self.lead().await;
         } else {
             match self.step {
                 Step::Propose => {
+                    if self.proposed && self.many_found().await {
+                        self.count("turn went on after a lost answer");
+                        self.proposed_once();
+                        return;
+                    }
+                    self.proposed = true;
                     if self.propose(0).await {
-                        self.step = Step::Checkpoint;
+                        self.proposed_once();
                     }
                 }
                 Step::Checkpoint => {
-                    if self.checkpoint().await {
+                    if self.run_found().await {
+                        self.count("turn went on after a lost answer");
+                        self.step = Step::Truncate;
+                    } else if self.checkpoint().await {
                         self.step = Step::Truncate;
                     }
                 }
@@ -498,6 +522,21 @@ impl<'a> Program<'a> {
                 }
             }
         }
+    }
+
+    /// The transfer of its turn applied: the checkpoint is next.
+    fn proposed_once(&mut self) {
+        self.step = Step::Checkpoint;
+        self.wrote = None;
+    }
+
+    /// Reads to the end of the journal, and says whether the fold took the
+    /// last checkpoint of this member that got no answer.
+    async fn run_found(&mut self) -> bool {
+        let Some(covers) = self.wrote else {
+            return false;
+        };
+        self.sync().await && self.member.checkpoint_taken() == Some(covers)
     }
 
     fn command(&self, pad: usize) -> Command {
@@ -659,15 +698,18 @@ impl<'a> Program<'a> {
         false
     }
 
-    async fn settle(&mut self) {
+    /// Sends the write that waits again. True when it was a transfer, and
+    /// it applied.
+    async fn settle(&mut self) -> bool {
         let Some((at, id)) = self.waits.take() else {
-            return;
+            return false;
         };
         let held = self.member.writer();
         match (self.member.settle().await, id) {
             (Ok(Some(settled)), Some(id)) if settled.outcome.is_some() => {
                 self.count("settled");
                 self.applied(id, &settled);
+                return true;
             }
             (Ok(Some(settled)), None) if settled.outcome.is_none() => {
                 self.count("settled a checkpoint write");
@@ -694,6 +736,7 @@ impl<'a> Program<'a> {
             }
             (other, _) => self.broken("a settle", &other),
         }
+        false
     }
 
     /// Writes a checkpoint. True when the fold took it.
@@ -707,6 +750,7 @@ impl<'a> Program<'a> {
             }
             Err(Error::Unsettled { seq }) => {
                 self.count("checkpoint write with no answer");
+                self.wrote = Some(self.member.position());
                 self.waits = Some((seq.0, None));
             }
             Err(Error::Deposed(view)) => {
@@ -714,7 +758,10 @@ impl<'a> Program<'a> {
                 self.deposed(held, &view);
             }
             Err(Error::NotTaken) if self.writers == Writers::Many => self.many_dropped(),
-            Err(Error::Journal(CallError::Unknown)) => self.count("checkpoint with no answer"),
+            Err(Error::Journal(CallError::Unknown)) => {
+                self.count("checkpoint with no answer");
+                self.wrote = Some(self.member.position());
+            }
             Err(error) => self.broken("a checkpoint", &error),
         }
         false

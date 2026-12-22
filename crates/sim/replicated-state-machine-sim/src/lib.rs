@@ -37,7 +37,7 @@ use journal_sim::operation::Writers;
 
 /// What the members must do on some seed of a campaign, at every level and
 /// in both writer modes.
-const MOVES: [&str; 8] = [
+const MOVES: [&str; 9] = [
     "applied",
     "refused by the ledger",
     "checkpoint",
@@ -46,6 +46,7 @@ const MOVES: [&str; 8] = [
     "foreign records",
     "record too large",
     "outcome jumped",
+    "turn went on after a lost answer",
 ];
 
 /// The same, on a journal with one writer.

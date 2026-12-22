@@ -120,6 +120,30 @@ impl Program<'_> {
         false
     }
 
+    /// Reads to the end of the journal, and says whether the transfer whose
+    /// proposal got no answer applied: the ledger holds it by its id.
+    pub(super) async fn many_found(&mut self) -> bool {
+        let Some(command) = self.many.again else {
+            return false;
+        };
+        let id = command.transfer.id;
+        if !self.sync().await {
+            return false;
+        }
+        let Some(outcome) = self.member.state().and_then(|ledger| ledger.outcome(id)) else {
+            return false;
+        };
+        self.many.again = None;
+        self.applied(
+            id,
+            &Settled {
+                seq: paros_consensus::journal::Seq(outcome.at),
+                outcome: Some(outcome),
+            },
+        );
+        true
+    }
+
     /// The fold took a checkpoint of the member.
     pub(super) fn many_taken(&mut self) {
         if std::mem::take(&mut self.many.dropped) {
