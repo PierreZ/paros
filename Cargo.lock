@@ -752,17 +752,17 @@ dependencies = [
 [[package]]
 name = "moonpool-assertions"
 version = "0.9.0"
-source = "git+https://github.com/PierreZ/moonpool?rev=167007299f1a080b8cff3b9335f614cefe4bf883#167007299f1a080b8cff3b9335f614cefe4bf883"
+source = "git+https://github.com/PierreZ/moonpool?rev=fb0988e4daa4cc609736aa77d6c5765e1ebecd2f#fb0988e4daa4cc609736aa77d6c5765e1ebecd2f"
 
 [[package]]
 name = "moonpool-buggify"
 version = "0.9.0"
-source = "git+https://github.com/PierreZ/moonpool?rev=167007299f1a080b8cff3b9335f614cefe4bf883#167007299f1a080b8cff3b9335f614cefe4bf883"
+source = "git+https://github.com/PierreZ/moonpool?rev=fb0988e4daa4cc609736aa77d6c5765e1ebecd2f#fb0988e4daa4cc609736aa77d6c5765e1ebecd2f"
 
 [[package]]
 name = "moonpool-core"
 version = "0.9.0"
-source = "git+https://github.com/PierreZ/moonpool?rev=167007299f1a080b8cff3b9335f614cefe4bf883#167007299f1a080b8cff3b9335f614cefe4bf883"
+source = "git+https://github.com/PierreZ/moonpool?rev=fb0988e4daa4cc609736aa77d6c5765e1ebecd2f#fb0988e4daa4cc609736aa77d6c5765e1ebecd2f"
 dependencies = [
  "futures",
  "libc",
@@ -776,7 +776,7 @@ dependencies = [
 [[package]]
 name = "moonpool-explorer"
 version = "0.9.0"
-source = "git+https://github.com/PierreZ/moonpool?rev=167007299f1a080b8cff3b9335f614cefe4bf883#167007299f1a080b8cff3b9335f614cefe4bf883"
+source = "git+https://github.com/PierreZ/moonpool?rev=fb0988e4daa4cc609736aa77d6c5765e1ebecd2f#fb0988e4daa4cc609736aa77d6c5765e1ebecd2f"
 dependencies = [
  "libc",
  "moonpool-assertions",
@@ -785,7 +785,7 @@ dependencies = [
 [[package]]
 name = "moonpool-journal"
 version = "0.9.0"
-source = "git+https://github.com/PierreZ/moonpool?rev=167007299f1a080b8cff3b9335f614cefe4bf883#167007299f1a080b8cff3b9335f614cefe4bf883"
+source = "git+https://github.com/PierreZ/moonpool?rev=fb0988e4daa4cc609736aa77d6c5765e1ebecd2f#fb0988e4daa4cc609736aa77d6c5765e1ebecd2f"
 dependencies = [
  "crc32c",
  "moonpool-buggify",
@@ -796,7 +796,7 @@ dependencies = [
 [[package]]
 name = "moonpool-rpc"
 version = "0.9.0"
-source = "git+https://github.com/PierreZ/moonpool?rev=167007299f1a080b8cff3b9335f614cefe4bf883#167007299f1a080b8cff3b9335f614cefe4bf883"
+source = "git+https://github.com/PierreZ/moonpool?rev=fb0988e4daa4cc609736aa77d6c5765e1ebecd2f#fb0988e4daa4cc609736aa77d6c5765e1ebecd2f"
 dependencies = [
  "futures",
  "moonpool-buggify",
@@ -811,7 +811,7 @@ dependencies = [
 [[package]]
 name = "moonpool-rpc-derive"
 version = "0.9.0"
-source = "git+https://github.com/PierreZ/moonpool?rev=167007299f1a080b8cff3b9335f614cefe4bf883#167007299f1a080b8cff3b9335f614cefe4bf883"
+source = "git+https://github.com/PierreZ/moonpool?rev=fb0988e4daa4cc609736aa77d6c5765e1ebecd2f#fb0988e4daa4cc609736aa77d6c5765e1ebecd2f"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -821,7 +821,7 @@ dependencies = [
 [[package]]
 name = "moonpool-sim"
 version = "0.9.0"
-source = "git+https://github.com/PierreZ/moonpool?rev=167007299f1a080b8cff3b9335f614cefe4bf883#167007299f1a080b8cff3b9335f614cefe4bf883"
+source = "git+https://github.com/PierreZ/moonpool?rev=fb0988e4daa4cc609736aa77d6c5765e1ebecd2f#fb0988e4daa4cc609736aa77d6c5765e1ebecd2f"
 dependencies = [
  "async-task",
  "async-trait",
@@ -848,12 +848,12 @@ dependencies = [
 [[package]]
 name = "moonpool-tla"
 version = "0.9.0"
-source = "git+https://github.com/PierreZ/moonpool?rev=167007299f1a080b8cff3b9335f614cefe4bf883#167007299f1a080b8cff3b9335f614cefe4bf883"
+source = "git+https://github.com/PierreZ/moonpool?rev=fb0988e4daa4cc609736aa77d6c5765e1ebecd2f#fb0988e4daa4cc609736aa77d6c5765e1ebecd2f"
 
 [[package]]
 name = "moonpool-walk"
 version = "0.9.0"
-source = "git+https://github.com/PierreZ/moonpool?rev=167007299f1a080b8cff3b9335f614cefe4bf883#167007299f1a080b8cff3b9335f614cefe4bf883"
+source = "git+https://github.com/PierreZ/moonpool?rev=fb0988e4daa4cc609736aa77d6c5765e1ebecd2f#fb0988e4daa4cc609736aa77d6c5765e1ebecd2f"
 dependencies = [
  "moonpool-assertions",
  "moonpool-buggify",
@@ -1134,6 +1134,8 @@ dependencies = [
  "paros-control",
  "paros-journal",
  "paros-journal-moonpool",
+ "paros-protocol",
+ "paros-replicated-state-machine",
  "parosd",
 ]
 

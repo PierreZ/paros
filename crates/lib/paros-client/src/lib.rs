@@ -5,7 +5,7 @@
 //! - [`calls`]: [`Calls`], the calls of a cell, repeated until a machine
 //!   answers.
 //! - [`init`]: how [`Client::init`] forms a cell.
-//! - [`forming`]: what a cell that is being formed declares to a simulation.
+//! - [`forming`]: what a cell or a journal that is being formed declares to a simulation.
 
 pub mod calls;
 pub mod client;

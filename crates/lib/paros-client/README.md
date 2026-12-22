@@ -40,6 +40,4 @@ with `cargo run -p paros-client --example client`.
   `InitError::LostMajority`, and each later run gives it too. The journals can
   still run, if they moved to their spares in time. Else the operator empties
   the machines and starts again.
-- Two clients do not share what they created: the second one can ask a machine
-  that did not read it yet. Each command of `parosctl` is a new client.
 - The cell has no access token: a tenant is a name space, not a wall.

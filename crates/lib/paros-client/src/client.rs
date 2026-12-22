@@ -130,8 +130,8 @@ impl From<CallError> for ClientError {
 /// A client of one cell.
 ///
 /// The program owns the moonpool-rpc runtime and polls its driver. What the
-/// client created is in every later answer to the same `Client`, from any
-/// machine. Another `Client` can ask a machine that did not read it yet.
+/// client created is in every later answer, from any machine: a machine reads
+/// the control journal again before it says what the cell does not hold.
 pub struct Client<P: RpcProviders> {
     calls: Calls<P>,
     journals: JournalRpc<P>,

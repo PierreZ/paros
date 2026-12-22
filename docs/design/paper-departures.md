@@ -129,7 +129,11 @@ paros for a change of members, a disk fault or a compaction is paper-silent.
   land twice; the client table runs each request once, and answers a copy of the client's last
   request with the outcome of its first run. A copy to every node goes alone in its batch, so
   during a change of leader each client resend, and the next request after a silence, costs one
-  slot and one packet to each node. Check: [`specs/tla/batcher/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/batcher/)
+  slot and one packet to each node. A leader proposes no copy of a request that a slot it proposed
+  at its current ballot holds, above the first slot it knows chosen: that slot is chosen with the
+  request or the leader leaves the ballot, so the copy would only take a slot behind the writes of
+  other clients (`paros-journal/src/task/node.rs`, `not_in_flight`; check: the judge `answered`,
+  red on a slow disk with three writers without it). Check: [`specs/tla/batcher/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/batcher/)
   (`batch` passes; the control `table_none`, with no client table, fails), the judge `once` of
   journal-sim, and its judge `answered`: a write sent while the journal is settled in one
   leadership gets its answer within the call timeout of its handle.
