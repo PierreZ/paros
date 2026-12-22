@@ -72,7 +72,11 @@ test them.
    it gives no right.
 4. **A new machine at a known address replaces the old one.** A machine that
    lost its disk comes back with a new id. The cell gives the old id no new
-   journal. The old bookings stay, and the spares of each journal heal them.
+   journal. The old bookings stay, and the new machine takes the seats of the
+   old one: a new spare node, a new spare matchmaker and a new controller, with
+   new ids. So a journal stays on the addresses of its birth.
+   The record names the machine that it replaces, and the state refuses it
+   when another one is there by then.
 5. **Journals share copysets.** See the next section.
 6. **Two services and one fixed call.** Every machine serves `open`, `list`,
    `list_tenants` and `plan`. Only the controller serves `create_tenant`,
@@ -119,10 +123,11 @@ et al., USENIX ATC 2013).
   looks at every pair.
 - When the cell has its teams, a new journal takes the team with the least
   load. A machine that is in fewer than two teams gets a new team first.
-- A team gets no new journal while it has a lost machine, a silent member, a
-  silent spare that another machine can replace, or too few spares. The cell
-  builds another team, so it can have more teams after some machines were
-  silent.
+- A team is a set of addresses: the replacement of a lost machine is in the
+  same teams.
+- A team gets no new journal while it has a silent member, a silent spare that
+  another machine can replace, or too few spares. The cell builds another team,
+  so it can have more teams after some machines were silent.
 - No record names a team: the bookings show them. So the number of teams can
   change later.
 
@@ -163,8 +168,9 @@ covers the first three of this list, and `machine_reads_an_old_state`,
 ## Limits
 
 - No code elects a controller, and no code checks the health of a machine.
-  The rules on the health come with #1898 (the cell controller), as pure
-  rules in `paros-control` and a loop in `parosd`.
+  The rules exist, pure, in `paros-control`: when the controller may write
+  (`cell/reign.rs`) and which machines answer (`cell/health.rs`). The loop
+  that runs them comes in `parosd` with #1898 (the cell controller).
 - The placement knows only what its caller says about the machines that
   answer. A machine that dies right after that can be a member of the new
   journal, and the spares then heal it.
@@ -173,12 +179,23 @@ covers the first three of this list, and `machine_reads_an_old_state`,
   The journals can still run, if they moved to their spares in time. Else the
   operator empties the machines and starts again.
 - No code uses the journal of the election yet: #1909 (the election) does.
-- A journal heals only on the spares that it got at its birth, two at most.
-  #1912 (new spares) lifts it, inside the MVP.
+- A journal heals only on the spares that it got at its birth, two at most. The
+  rule that gives it new ones exists, pure (`Cell::missing` in
+  `paros-control`). The controller that writes them comes with #1912 (new
+  spares), inside the MVP.
+- A machine that is gone and never comes back gets no replacement: its journals
+  heal on the spares that are left.
+- A booking grows by two or three ids each time that one of its machines loses
+  its disk, with no bound.
+- A journal that healed on a spare stays there when the replacement comes. So
+  its members in force can differ from the ones of its team, and the journals
+  of one team can be on more than one copyset.
 - The address of a machine never changes.
 - A machine that joins and loses its disk before its first call lands can
-  put its replacement out of service: the late call is the newest one at the
-  address. The replacement runs what it has, and gets no new journal.
+  put its replacement out of service: the controller takes the late call for
+  the one of a new machine. It must ask the address for its id first (#1898,
+  the cell controller). The replacement runs what it has, and gets no new
+  journal.
 - One set of write limits holds for the whole cell, from its birth.
 - A tenant is a name space, not a wall: there is no access token, so any
   client reads every tenant. There is no quota either.

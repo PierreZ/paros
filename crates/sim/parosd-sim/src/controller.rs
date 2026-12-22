@@ -306,7 +306,7 @@ fn position(cell: &Cell, command: &Command) -> Option<Seq> {
             let mut entries = tenants.flat_map(|tenant| tenant.journals.values());
             Some(entries.find(|entry| entry.request == *request)?.at)
         }
-        Command::Register { .. } => None,
+        Command::Register { .. } | Command::Seat { .. } => None,
     }
 }
 
