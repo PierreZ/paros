@@ -96,7 +96,9 @@ where
         let (request, reply_to) = match packet {
             Packet::ToMatchmaker { request, reply_to } => (request, reply_to),
             Packet::AskFeedback { reply_to, ask } => {
-                asked.insert(reply_to.clone(), ticks);
+                if config.controllers.values().any(|at| *at == reply_to) {
+                    asked.insert(reply_to.clone(), ticks);
+                }
                 let feedback = Feedback::Matchmaker(matchmaker.feedback());
                 let _ = network
                     .send(&reply_to, Packet::Feedback { ask, feedback })
@@ -340,6 +342,157 @@ mod tests {
         assert_eq!(announced(&network), [Address::from("ctl-101")]);
         run(&mut asked, 2 + every);
         assert_eq!(announced(&network), Vec::<Address>::new());
+    }
+
+    /// A disk that holds a formatted store and keeps every write at once.
+    struct Formatted;
+
+    impl Storage for Formatted {
+        type Image = MemRegistry;
+        type Write = MatchmakerWriteOp;
+
+        fn load(&mut self) -> impl Future<Output = io::Result<MemRegistry>> {
+            std::future::ready(Ok(MemRegistry::formatted()))
+        }
+
+        fn persist(
+            &mut self,
+            _writes: &[MatchmakerWriteOp],
+        ) -> impl Future<Output = io::Result<()>> {
+            std::future::ready(Ok(()))
+        }
+
+        fn scrub(&mut self, _spare: bool) -> impl Future<Output = io::Result<bool>> {
+            std::future::pending()
+        }
+    }
+
+    /// A network that hands out the packets of its queue, then nothing,
+    /// and keeps what it sends.
+    #[derive(Default)]
+    struct Queued {
+        inbox: std::cell::RefCell<std::collections::VecDeque<Packet>>,
+        sent: Recording,
+    }
+
+    impl Network for Queued {
+        fn send(&self, to: &Address, packet: Packet) -> impl Future<Output = io::Result<()>> {
+            self.sent.send(to, packet)
+        }
+
+        fn receive(&self) -> impl Future<Output = io::Result<Packet>> {
+            let next = self.inbox.borrow_mut().pop_front();
+            async move {
+                match next {
+                    Some(packet) => Ok(packet),
+                    None => std::future::pending().await,
+                }
+            }
+        }
+
+        fn host(&self, address: &Address) -> String {
+            address.0.clone()
+        }
+    }
+
+    impl Network for &Queued {
+        fn send(&self, to: &Address, packet: Packet) -> impl Future<Output = io::Result<()>> {
+            (*self).send(to, packet)
+        }
+
+        fn receive(&self) -> impl Future<Output = io::Result<Packet>> {
+            (*self).receive()
+        }
+
+        fn host(&self, address: &Address) -> String {
+            (*self).host(address)
+        }
+    }
+
+    impl Clock for &Ticking {
+        fn now(&self) -> std::time::Duration {
+            (*self).now()
+        }
+
+        fn sleep(&self, duration: std::time::Duration) -> impl Future<Output = ()> {
+            (*self).sleep(duration)
+        }
+    }
+
+    /// A clock whose sleeps end at once, for `left` sleeps, then never.
+    struct Ticking {
+        now: std::cell::Cell<std::time::Duration>,
+        left: std::cell::Cell<u64>,
+    }
+
+    impl Clock for Ticking {
+        fn now(&self) -> std::time::Duration {
+            self.now.get()
+        }
+
+        // A sleep counts only once it runs: one that loses the race with a
+        // packet is dropped unpolled.
+        async fn sleep(&self, duration: std::time::Duration) {
+            if self.left.get() == 0 {
+                std::future::pending::<()>().await;
+            }
+            self.left.set(self.left.get() - 1);
+            self.now.set(self.now.get() + duration);
+        }
+    }
+
+    /// The loop: a controller that asks the matchmaker for feedback hears
+    /// no announcement while it keeps asking, and a controller that never
+    /// asks hears one at each `announce_ticks` ticks. A client that asks
+    /// changes nothing.
+    #[test]
+    fn the_loop_announces_only_to_the_controllers_that_do_not_ask() {
+        let nodes = [1, 2, 3].map(|n| (NodeId(n), Address(format!("node-{n}"))));
+        let matchmakers = [0, 1, 2].map(|m| (MatchmakerId(m), Address(format!("mm-{m}"))));
+        let config = JournalConfig::new(JournalId(1), nodes, matchmakers).with_controllers(
+            [(100, "ctl-100"), (101, "ctl-101")].map(|(id, at)| (NodeId(id), Address::from(at))),
+        );
+        let ask = |from: &str| Packet::AskFeedback {
+            reply_to: Address::from(from),
+            ask: 1,
+        };
+        let network = Queued::default();
+        network
+            .inbox
+            .borrow_mut()
+            .extend([ask("ctl-100"), ask("client-7")]);
+        let ticks = config.tunables.announce_ticks();
+        let clock = Ticking {
+            now: std::cell::Cell::new(std::time::Duration::ZERO),
+            left: std::cell::Cell::new(ticks - 1),
+        };
+        let run = run_matchmaker(&config, MatchmakerId(0), Formatted, &network, &clock);
+        assert!(
+            pin!(run)
+                .as_mut()
+                .poll(&mut Context::from_waker(Waker::noop()))
+                .is_pending(),
+            "the matchmaker waits for its next packet"
+        );
+        let announced: Vec<Address> = network
+            .sent
+            .0
+            .take()
+            .into_iter()
+            .filter(|(_, packet)| {
+                matches!(
+                    packet,
+                    Packet::Feedback {
+                        feedback: Feedback::MatchmakerAnnounce { .. },
+                        ..
+                    }
+                )
+            })
+            .map(|(to, _)| to)
+            .collect();
+        // Within fewer than `announce_ticks` ticks of its ask, controller
+        // 100 hears nothing; 101, which never asked, hears it once.
+        assert_eq!(announced, [Address::from("ctl-101")]);
     }
 
     #[test]

@@ -750,7 +750,7 @@ impl<N: Network, C: Clock> Handle<N, C> {
         generation: MatchmakerGeneration,
         matchmakers: Vec<MatchmakerId>,
     ) -> Result<MatchmakerGeneration, CallError> {
-        if !inside(&matchmakers, &self.inner.config.matchmakers) {
+        if !inside(&matchmakers, self.inner.book().matchmakers()) {
             return Err(CallError::ChangeRefused(ChangeRefusal::UnknownMember));
         }
         let inner = &self.inner;

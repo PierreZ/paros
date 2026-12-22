@@ -103,7 +103,13 @@ impl<N: Network> Controller<'_, N> {
         // so that a task that learns the successor can reach it.
         let endpoints = target
             .iter()
-            .filter_map(|id| Some((*id, endpoint_of(self.addresses.matchmaker(*id)?))))
+            .map(|id| {
+                let at = self
+                    .addresses
+                    .matchmaker(*id)
+                    .expect("every member of the target is in the book, checked above");
+                (*id, endpoint_of(at))
+            })
             .collect();
         self.handover.start_naming(set, target, endpoints)?;
         self.saw_vote = false;

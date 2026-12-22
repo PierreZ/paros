@@ -41,7 +41,7 @@ use crate::config::{Address, AddressBook, JournalConfig, Role};
 use crate::ports::{Clock, Network, Random};
 use crate::race::{First, first};
 use crate::shard;
-use crate::task::TaskError;
+use crate::task::{TaskError, learn_matchmaker_sets};
 use crate::wire::{ChangeRefusal, ClientAnswer, ClientCall, Feedback, Packet};
 
 /// Runs the journal controller `id` of the journal of `config`, at its
@@ -406,10 +406,11 @@ impl<'a, N: Network> Controller<'a, N> {
                 // The set and its successor name where their members are:
                 // a matchmaker that joined under a new id is in no
                 // `JournalConfig` (#1869 (pool refills)).
-                self.addresses.learn_matchmakers(&feedback.set);
-                if let Some(successor) = &feedback.successor {
-                    self.addresses.learn_matchmakers(successor);
-                }
+                learn_matchmaker_sets(
+                    &mut self.addresses,
+                    &feedback.set,
+                    feedback.successor.as_ref(),
+                );
                 // A node that a matchmaker holds retired is no spare: rule 6
                 // finishes its retirement.
                 self.held_retired.extend(feedback.retired.iter().copied());

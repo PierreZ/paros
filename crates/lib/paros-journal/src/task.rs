@@ -56,6 +56,7 @@ use paros_consensus::NodeId;
 use paros_consensus::contract::feedback::MatchmakerFeedback;
 use paros_consensus::contract::reply::Reply;
 use paros_consensus::journal::JournalId;
+use paros_consensus::membership::MatchmakerSet;
 
 use crate::config::{Address, AddressBook, Role};
 use crate::ports::Network;
@@ -168,6 +169,19 @@ pub(crate) fn announce_to<'a>(
         .collect()
 }
 
+/// Learns where the matchmakers of `set` and of its `successor` are, from
+/// the feedback of a matchmaker: a matchmaker that joined under a new id is
+/// in no `JournalConfig` (#1869 (pool refills)).
+pub(crate) fn learn_matchmaker_sets(
+    book: &mut AddressBook,
+    set: &MatchmakerSet,
+    successor: Option<&MatchmakerSet>,
+) {
+    for set in std::iter::once(set).chain(successor) {
+        book.learn_matchmakers(set);
+    }
+}
+
 /// Learns where the members of the configurations of `feedback` are, when it
 /// is the feedback of a matchmaker ([`ask_matchmakers`]): of its newest
 /// registration and of its newest reconfiguration. Neither is enough alone.
@@ -186,12 +200,7 @@ pub(crate) fn learn_members(book: &mut AddressBook, feedback: &Feedback) {
     else {
         return;
     };
-    // The set and its successor name where their matchmakers are: a
-    // matchmaker that joined under a new id is in no `JournalConfig`
-    // (#1869 (pool refills)).
-    for set in std::iter::once(set).chain(successor) {
-        book.learn_matchmakers(set);
-    }
+    learn_matchmaker_sets(book, set, successor.as_ref());
     for (_, config) in registered.iter().chain(reconfigured) {
         if !book.learn(config).is_empty() {
             probe!(
