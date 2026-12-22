@@ -390,3 +390,29 @@ configuration"). A node also takes a configuration from a matchmaker's refusal: 
   chooses more slots. So such a spare stays not whole while the journal is idle, and a client
   write heals it. The quiet tail of journal-sim writes while a spare is not whole
   (`Settle::spares_not_whole`).
+- **M13. A candidate passes a GC floor on.** MMP §3.4: the leader of ballot `b` sends
+  `GarbageA⟨b⟩` to the matchmakers, and waits for f + 1 `GarbageB⟨b⟩`. Neither the paper nor
+  frankenpaxos says what a matchmaker does that missed the message when that leader is gone.
+  paros: a candidate whose matchmaker quorum reports two floors sends the highest one to each
+  matchmaker that answered with a lower one (`ColocatedNode::pass_floor_on`), and a leader that
+  moves does the same. A leader's tally still takes only a matchmaker that holds the leader's own
+  floor. Why (#1917 (an old configuration registered again)): the matchmaker that missed the
+  floor goes on reporting a configuration that the floor collected, and it alone still registers
+  a stored configuration bound below that floor (M4). A candidate then finds the configuration
+  below the highest floor and in an abandoned ballot above it, so it may not drop it (M5). When
+  its members are gone, which the floor permits, no candidate wins, and only a leader sends a GC
+  request again. The rule is safe because it invents no floor: a matchmaker holds a floor only
+  because the leader of that floor could collect, and what may be forgotten is a fact about the
+  whole cell. So the floor is also true for a member of a later matchmaker set, which that leader
+  never asked: a handover keeps the highest floor for the same reason. Check: two TLC models, whose text and results are in the PR that
+  added this entry; no Specular run checked it yet. Safety: `Abandon.tla` of
+  [`specs/tla/abandoned-ballot/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/abandoned-ballot/)
+  with the new step passes, and each new step is a GC step of the old model; the control, a
+  candidate that sends its own ballot, breaks `Agreement`. Liveness: after the faults stop, one of
+  two campaigns wins (`live` passes; the control `live_none`, with no such step, ends with no
+  leader). The models leave these out or take them as given: the owner of an abandoned ballot still answers
+  (M5 needs its testimony, so an owner lost for good can still stop every election), a floor is
+  collected on a chosen value (scenario 1 of MMP §3.5), the matchmaker set does not change, no leader
+  moves, and answers come in one page. The liveness model also makes Phase 1 one step, loses no
+  passed request after the faults stop, and lets a campaign after the faults use only a
+  configuration bound at its own ballot, so M4 refuses none of those campaigns there.
