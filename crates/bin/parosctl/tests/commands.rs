@@ -6,9 +6,10 @@ use std::net::SocketAddr;
 
 use clap::error::ErrorKind;
 use clap::{CommandFactory, Parser};
-use paros_client::{JournalId, JournalName, MachineId, RequestId, WriteLimits};
-use paros_control::cell::{self, Cell, Creation, Plan};
-use parosctl::{Cli, Command, Reach, list, show};
+use paros_client::{MachineId, TenantId, TenantName, WriteLimits};
+use paros_consensus::journal::JournalId;
+use paros_control::cell::{Cell, CellIds, Plan};
+use parosctl::{Cli, Command, JournalPath, Reach, TenantCommand, numbered, show};
 
 fn parse(line: &str) -> Result<Cli, ErrorKind> {
     Cli::try_parse_from(line.split(' ')).map_err(|error| error.kind())
@@ -18,21 +19,22 @@ fn socket(n: u8) -> SocketAddr {
     SocketAddr::from(([10, 0, 1, n], 4500))
 }
 
-fn name(text: &str) -> JournalName {
-    JournalName::new(text).expect("a name")
+fn path(text: &str) -> JournalPath {
+    text.parse().expect("a path")
 }
 
-/// What `show orders` prints in a cell of `count` machines.
+/// What `show acme/orders` prints for the first journal of a cell of
+/// `count` machines.
 fn shown(count: u8) -> String {
     let machines = (1..=count).map(|n| (MachineId(u64::from(n)), socket(n)));
-    let cell = Cell::formed(&Plan::new(machines, WriteLimits::DEFAULT).expect("a plan"));
-    let name = name("orders");
-    let Ok(Creation::Write(cell::Command::Create { booking, .. })) =
-        cell.create(&name, RequestId(1))
-    else {
-        panic!("a new name");
+    let ids = CellIds {
+        tenant: TenantId(1),
+        control: JournalId(2),
+        election: JournalId(3),
     };
-    show(&name, &cell.describe(&booking))
+    let plan = Plan::new(ids, machines, WriteLimits::DEFAULT);
+    let cell = Cell::formed(&plan.expect("a plan"));
+    show(&path("acme/orders"), &cell.describe(cell.control()))
 }
 
 #[test]
@@ -42,11 +44,17 @@ fn the_definition_is_sound() {
 
 #[test]
 fn a_person_types_a_command() {
-    let orders = || name("orders");
+    let acme = || TenantName::new("acme").expect("a name");
+    let journal = || path("acme/orders");
     for (line, command) in [
-        ("create orders", Command::Create { name: orders() }),
-        ("list", Command::List),
-        ("show orders", Command::Show { name: orders() }),
+        (
+            "tenant create acme",
+            Command::Tenant(TenantCommand::Create { name: acme() }),
+        ),
+        ("tenant list", Command::Tenant(TenantCommand::List)),
+        ("create acme/orders", Command::Create { journal: journal() }),
+        ("list acme", Command::List { tenant: acme() }),
+        ("show acme/orders", Command::Show { journal: journal() }),
     ] {
         let line = format!("parosctl --cell 10.0.1.1:4500,10.0.1.2:4500 {line}");
         let machines = vec![socket(1), socket(2)];
@@ -58,13 +66,21 @@ fn a_person_types_a_command() {
 #[test]
 fn a_bad_line_is_refused() {
     for (line, kind) in [
-        ("--cell machine-1 list", ErrorKind::ValueValidation),
+        ("--cell machine-1 tenant list", ErrorKind::ValueValidation),
         (
             "--cell 10.0.1.1:4500 create",
             ErrorKind::MissingRequiredArgument,
         ),
         (
-            "--cell 10.0.1.1:4500 create a/b",
+            "--cell 10.0.1.1:4500 create orders",
+            ErrorKind::ValueValidation,
+        ),
+        (
+            "--cell 10.0.1.1:4500 create a/b/c",
+            ErrorKind::ValueValidation,
+        ),
+        (
+            "--cell 10.0.1.1:4500 tenant create a/b",
             ErrorKind::ValueValidation,
         ),
         (
@@ -77,20 +93,18 @@ fn a_bad_line_is_refused() {
 }
 
 #[test]
-fn list_prints_the_names() {
-    assert_eq!(list(&[]), "The cell has no journals\n");
-    let journals = [
-        (name("bills"), JournalId(15)),
-        (name("orders"), JournalId(1)),
-    ];
-    assert_eq!(list(&journals), "  1. bills\n  2. orders\n");
+fn a_list_numbers_its_names() {
+    assert_eq!(numbered(std::iter::empty::<&str>()), None);
+    let names = ["acme/bills", "acme/orders"].map(path);
+    let text = numbered(names.iter());
+    assert_eq!(text.as_deref(), Some("  1. acme/bills\n  2. acme/orders\n"));
 }
 
 #[test]
 fn show_prints_the_machines() {
     let three = "10.0.1.1:4500, 10.0.1.2:4500, 10.0.1.3:4500";
     let expected = format!(
-        "Journal `orders':
+        "Journal `acme/orders':
   Nodes                  - {three}
   Spare nodes            - none
   Matchmakers            - {three}

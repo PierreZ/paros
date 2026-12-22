@@ -6,11 +6,12 @@ use std::net::SocketAddr;
 use moonpool_rpc::{AccessClass, Endpoint, EndpointToken, Incarnation};
 use paros_consensus::journal::{JournalId, Seq};
 use paros_control::cell::{
-    Cell, Command, Creation, Description, JournalName, MachineId, Plan, Refusal, RequestId,
-    Service, WriteLimits,
+    Cell, CellIds, Created, Creation, Description, Done, JournalName, MachineId, Plan, Refusal,
+    RequestId, TenantId, TenantName, WriteLimits,
 };
 use paros_protocol::{
-    CatalogRef, CellControllerRef, CreateRequest, ListRequest, OpenRequest, RegisterRequest, Status,
+    CatalogRef, CellControllerRef, CreateRequest, ListRequest, ListTenantsRequest, OpenRequest,
+    RegisterRequest, Status,
 };
 use paros_replicated_state_machine::StateMachine;
 use parosd::answer;
@@ -21,23 +22,53 @@ fn socket(n: u8) -> SocketAddr {
 
 fn plan(limits: WriteLimits) -> Plan {
     let machines = (1..=5).map(|n| (MachineId(u64::from(n)), socket(n)));
-    Plan::new(machines, limits).expect("a plan")
+    let ids = CellIds {
+        tenant: TenantId(1),
+        control: JournalId(2),
+        election: JournalId(3),
+    };
+    Plan::new(ids, machines, limits).expect("a plan")
 }
 
 fn name(text: &str) -> JournalName {
     JournalName::new(text).expect("a name")
 }
 
-/// A cell with `journals`.
+fn tenant(text: &str) -> TenantName {
+    TenantName::new(text).expect("a name")
+}
+
+/// Creates the tenant `text`, with this id.
+fn found(cell: &mut Cell, text: &str, id: u64) {
+    let written = cell.create_tenant(&tenant(text), RequestId(1), TenantId(id));
+    let Ok(Creation::Write(create)) = written else {
+        panic!("a new name");
+    };
+    assert!(cell.apply(Seq(0), create).is_ok());
+}
+
+/// A cell with the tenant `acme`, and `journals` in it.
 fn cell(limits: WriteLimits, journals: impl IntoIterator<Item = String>) -> Cell {
     let mut cell = Cell::formed(&plan(limits));
-    for journal in journals {
-        let Ok(Creation::Write(create)) = cell.create(&name(&journal), RequestId(1)) else {
+    found(&mut cell, "acme", 2);
+    for (id, journal) in (10..).zip(journals) {
+        let (acme, journal) = (tenant("acme"), name(&journal));
+        let written = cell.create(&acme, &journal, RequestId(1), JournalId(id), |_| true);
+        let Ok(Creation::Write(create)) = written else {
             panic!("a new name");
         };
         assert!(cell.apply(Seq(0), create).is_ok());
     }
     cell
+}
+
+/// Asks for the journals of `acme` after a name.
+fn page_after(after: &str) -> ListRequest {
+    ListRequest {
+        after: after.to_owned(),
+        tenant: "acme".to_owned(),
+        position: None,
+    }
 }
 
 fn endpoint(token: u64) -> Endpoint {
@@ -48,11 +79,15 @@ fn endpoint(token: u64) -> Endpoint {
 #[test]
 fn a_machine_that_read_nothing_never_says_not_found() {
     let open = OpenRequest {
+        tenant: "acme".to_owned(),
         name: "orders".to_owned(),
+        position: None,
     };
     assert_eq!(answer::open(None, &open).status(), Status::NotReady);
-    let list = answer::list(None, &ListRequest::default());
+    let list = answer::list(None, &page_after(""));
     assert_eq!(list.status(), Status::NotReady);
+    let tenants = answer::list_tenants(None, &ListTenantsRequest::default());
+    assert_eq!(tenants.status(), Status::NotReady);
 
     let empty = cell(WriteLimits::DEFAULT, []);
     let missing = answer::open(Some(&empty), &open);
@@ -63,12 +98,15 @@ fn a_machine_that_read_nothing_never_says_not_found() {
 fn open_answers_the_journal() {
     let cell = cell(WriteLimits::DEFAULT, ["orders".to_owned()]);
     let ask = |name: &str| OpenRequest {
+        tenant: "acme".to_owned(),
         name: name.to_owned(),
+        position: None,
     };
     let reply = answer::open(Some(&cell), &ask("orders"));
     assert_eq!(reply.status(), Status::Done);
     let described = Description::from_bytes(&reply.description);
-    assert_eq!(described, cell.open(&name("orders")));
+    let known = cell.open(&tenant("acme"), &name("orders"));
+    assert_eq!(described, known.expect("a known tenant"));
     let bad = answer::open(Some(&cell), &ask("no name"));
     assert_eq!(bad.status(), Status::BadRequest);
 }
@@ -80,26 +118,64 @@ fn a_long_list_comes_in_pages() {
         WriteLimits::DEFAULT,
         (0..journals).map(|n| format!("j-{n}")),
     );
-    let first = answer::list(Some(&cell), &ListRequest::default());
-    assert_eq!((first.journals.len(), first.more), (answer::PAGE, true));
-    let after = first.journals.last().expect("a full page").name.clone();
-    let second = answer::list(Some(&cell), &ListRequest { after });
-    assert_eq!((second.journals.len(), second.more), (1, false));
-    let mut names: Vec<&str> = first.journals.iter().map(|one| one.name.as_str()).collect();
-    names.extend(second.journals.iter().map(|one| one.name.as_str()));
-    let known: Vec<&str> = cell.journals().keys().map(JournalName::as_str).collect();
+    let first = answer::list(Some(&cell), &page_after(""));
+    assert_eq!((first.page.len(), first.more), (answer::PAGE, true));
+    let after = first.page.last().expect("a full page").name.clone();
+    let second = answer::list(Some(&cell), &page_after(&after));
+    assert_eq!((second.page.len(), second.more), (1, false));
+    let mut names: Vec<&str> = first.page.iter().map(|one| one.name.as_str()).collect();
+    names.extend(second.page.iter().map(|one| one.name.as_str()));
+    let known: Vec<&str> = cell.tenants()[&tenant("acme")]
+        .journals
+        .keys()
+        .map(JournalName::as_str)
+        .collect();
     assert_eq!(names, known);
+}
+
+#[test]
+fn a_tenant_sees_only_its_journals() {
+    let mut cell = cell(WriteLimits::DEFAULT, ["orders".to_owned()]);
+    found(&mut cell, "zeta", 3);
+    let of = |tenant: &str| {
+        let request = ListRequest {
+            tenant: tenant.to_owned(),
+            ..ListRequest::default()
+        };
+        let reply = answer::list(Some(&cell), &request);
+        (reply.status(), reply.page.len())
+    };
+    assert_eq!(of("acme"), (Status::Done, 1));
+    assert_eq!(of("zeta"), (Status::Done, 0));
+    assert_eq!(of("nobody"), (Status::UnknownTenant, 0));
+    assert_eq!(of("a/b"), (Status::BadRequest, 0));
+    for (tenant, status) in [
+        ("zeta", Status::NotFound),
+        ("nobody", Status::UnknownTenant),
+    ] {
+        let request = OpenRequest {
+            tenant: tenant.to_owned(),
+            name: "orders".to_owned(),
+            position: None,
+        };
+        assert_eq!(answer::open(Some(&cell), &request).status(), status);
+    }
+    // The cell tenant has no name, so it is not in the list.
+    let tenants = answer::list_tenants(Some(&cell), &ListTenantsRequest::default());
+    let names: Vec<&str> = tenants.page.iter().map(|one| one.name.as_str()).collect();
+    assert_eq!(names, ["acme", "zeta"]);
 }
 
 #[test]
 fn a_bad_request_is_refused() {
     let create = |name: &str, bytes: usize| CreateRequest {
+        tenant: "acme".to_owned(),
         name: name.to_owned(),
         request: vec![1; bytes],
     };
     let id = RequestId(u128::from_le_bytes([1; 16]));
     let good = answer::creation(&create("orders", 16));
-    assert_eq!(good, Some((name("orders"), id)));
+    assert_eq!(good, Some((tenant("acme"), name("orders"), id)));
     assert_eq!(answer::creation(&create("orders", 15)), None);
     assert_eq!(answer::creation(&create("", 16)), None);
     let register = |socket: &str| RegisterRequest {
@@ -114,39 +190,77 @@ fn a_bad_request_is_refused() {
 #[test]
 fn an_outcome_becomes_an_answer() {
     let taken = answer::created(Err(Refusal::NameTaken));
-    assert_eq!((taken.status(), taken.journal), (Status::NameTaken, 0));
-    let done = paros_control::cell::Done::Created(JournalId(15));
-    let created = answer::created(Ok(done));
-    assert_eq!((created.status(), created.journal), (Status::Done, 15));
+    assert_eq!((taken.status(), taken.id), (Status::NameTaken, 0));
+    let (id, at) = (JournalId(15), Seq(40));
+    let created = answer::created(Ok(Done::Created(Created { id, at })));
+    assert_eq!((created.status(), created.id), (Status::Done, 15));
+    assert_eq!(created.position, 40);
 
-    let plan = plan(WriteLimits::DEFAULT);
-    let joined = answer::registered(Ok(paros_control::cell::Done::Registered), &plan);
-    assert_eq!(Plan::from_bytes(&joined.plan), Some(plan.clone()));
+    let (id, at) = (TenantId(9), Seq(41));
+    let created = answer::created(Ok(Done::CreatedTenant(Created { id, at })));
+    assert_eq!((created.status(), created.id), (Status::Done, 9));
+    assert_eq!(created.position, 41);
+    let few = answer::created(Err(Refusal::TooFewMachines));
+    assert_eq!(few.status(), Status::NotReady);
+    let unknown = answer::created(Err(Refusal::UnknownTenant));
+    assert_eq!(unknown.status(), Status::UnknownTenant);
+
+    let joined = answer::registered(Ok(Done::Registered));
+    assert_eq!(joined.status(), Status::Done);
     for (refusal, status) in [
         (Refusal::Moved, Status::Moved),
         (Refusal::Replaced, Status::Replaced),
     ] {
-        let refused = answer::registered(Err(refusal), &plan);
-        assert_eq!((refused.status(), refused.plan.len()), (status, 0));
+        let refused = answer::registered(Err(refusal));
+        assert_eq!(refused.status(), status);
     }
 }
 
 #[test]
-fn a_renewal_carries_the_reference_of_the_controller() {
+fn a_machine_behind_the_client_is_not_ready() {
+    // Every record of this cell is at the position 0.
+    let cell = cell(WriteLimits::DEFAULT, ["orders".to_owned()]);
+    for (position, status) in [
+        (None, Status::Done),
+        (Some(0), Status::Done),
+        (Some(1), Status::NotReady),
+    ] {
+        let open = OpenRequest {
+            tenant: "acme".to_owned(),
+            name: "orders".to_owned(),
+            position,
+        };
+        assert_eq!(answer::open(Some(&cell), &open).status(), status);
+        let mut list = page_after("");
+        list.position = position;
+        assert_eq!(answer::list(Some(&cell), &list).status(), status);
+        let tenants = ListTenantsRequest {
+            position,
+            ..ListTenantsRequest::default()
+        };
+        assert_eq!(answer::list_tenants(Some(&cell), &tenants).status(), status);
+    }
+}
+
+#[test]
+fn a_machine_serves_the_plan_that_it_holds() {
+    let plan = plan(WriteLimits::DEFAULT);
+    let served = answer::plan(Some(&plan));
+    assert_eq!(served.status(), Status::Done);
+    assert_eq!(Plan::from_bytes(&served.plan), Some(plan));
+    let none = answer::plan(None);
+    assert_eq!((none.status(), none.plan.len()), (Status::NotReady, 0));
+}
+
+#[test]
+fn where_is_names_the_controller_of_the_election() {
     let catalog = CatalogRef::new(endpoint(1), AccessClass::Public);
     let controller = CellControllerRef::new(endpoint(2), AccessClass::Public);
-    let mut cell = cell(WriteLimits::DEFAULT, []);
-    let known = |cell: Option<&Cell>| answer::where_is(&catalog, cell).controller;
-    assert_eq!(known(None), None);
-    assert_eq!(known(Some(&cell)), None);
-    let mut renew = |service: Service| {
-        let machine = MachineId(1);
-        assert!(
-            cell.apply(Seq(3), Command::Renew { machine, service })
-                .is_ok()
-        );
-        known(Some(&cell))
-    };
-    assert_eq!(renew(answer::service(&controller)), Some(controller));
-    assert_eq!(renew(Service(vec![0xFF; 5])), None);
+    let nobody = answer::where_is(&catalog, None);
+    assert_eq!(
+        (nobody.catalog, nobody.controller),
+        (Some(catalog.clone()), None)
+    );
+    let elected = answer::where_is(&catalog, Some(&controller));
+    assert_eq!(elected.controller, Some(controller));
 }

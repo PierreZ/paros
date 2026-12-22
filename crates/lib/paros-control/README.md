@@ -1,13 +1,12 @@
 # paros-control
 
 The control level of parosd. A **cell** is a group of machines that serves
-journals by name: a client creates the journal `orders`, opens it, and then
-reads and writes it with no help from the cell.
+journals by name: a client creates the journal `orders` of the tenant `acme`,
+opens it, and then reads and writes it with no help from the cell.
 
 The crate is pure: no clock, no I/O, no random value. It holds the commands
 of a cell, the state that they build, the placement of a journal, and what
-each machine must run. The program
-that runs a machine does not exist yet.
+each machine must run. The program that runs a machine does not exist yet.
 
 The crates of a cell have the shape of those of FoundationDB:
 
@@ -15,20 +14,23 @@ The crates of a cell have the shape of those of FoundationDB:
 |---|---|---|
 | `paros-control` | the rules of a cell, pure | the rules of data distribution |
 | `paros-protocol` | the calls of a cell and their messages | the interfaces in `fdbclient` |
-| `paros-client` | the client: create, list, open | `fdbclient` |
+| `paros-client` | the client: tenants, create, list, open | `fdbclient` |
 | `parosd` | the machine: today only its answers | `fdbserver` |
 | `parosctl` | the commands and what they print | `fdbcli` |
 
 ## How a cell works
 
 - **One control journal.** The state of the cell is the fold of one paros
-  journal. Every machine reads it and holds the same state. The cell books
-  this journal on its first machines.
+  journal. Every machine reads it and holds the same state. The plan of the
+  cell books this journal, and the journal of the election, on the first
+  machines.
 - **One controller at a time.** The writer of the control journal is the
-  controller. It answers `create` and `register`, and writes a renewal at a
-  fixed interval. The renewal tells where it answers. How a machine becomes
-  the controller is provisional: #1909 (the election) decides it, and whether
-  the command `Renew` stays.
+  controller. It answers `create_tenant`, `create` and `register`. How a
+  machine becomes the controller comes with #1909 (the election).
+- **Tenants.** Each journal belongs to one tenant, and its name is unique in
+  that tenant. A tenant and a journal have a name, a string, and an id, a
+  `u64`. The two journals of the cell belong to the **cell tenant**, which has
+  no name: no client reaches them.
 - **No order to a machine.** A machine compares the state with its own
   manifest and starts what the state books on it.
 - **A machine starts from its own disk.** Its manifest names the tasks that
@@ -42,7 +44,8 @@ The crates of a cell have the shape of those of FoundationDB:
 
 1. `examples/cell.rs`: a cell of five machines from its birth to a new
    controller. Run it with `cargo run -p paros-control --example cell`.
-2. `src/cell/command.rs`: the three commands, their answers and refusals.
+2. `src/cell/command.rs`: the three commands (`Register`, `CreateTenant`,
+   `Create`), their answers and refusals.
 3. `src/cell/state.rs`: the state, and the rule of each command.
 4. `src/cell/placement.rs`, then `src/cell/team.rs`: which machines carry a
    new journal, and the copysets that the journals share.
@@ -56,8 +59,8 @@ The crates of a cell have the shape of those of FoundationDB:
 11. `crates/bin/parosd/examples/cell_sim.rs`: the commands against a cell
     whose controller dies.
 
-`src/cell/plan.rs`, `src/cell/id.rs` and `src/cell/bytes.rs` hold small
-types and the bytes. They can wait.
+`src/cell/plan.rs` (what `cell init` gives to each machine), `src/cell/id.rs`
+and `src/cell/bytes.rs` hold small types and the bytes. They can wait.
 
 ## Decisions
 
@@ -66,17 +69,27 @@ types and the bytes. They can wait.
 2. **The record carries the placement.** The controller chooses the machines
    and writes them in the command. The state only checks them. A later
    version can place in another way, and old records keep their meaning.
-3. **One counter gives every id.** Journals, nodes, matchmakers and
-   controllers of journals share it, so an id is never used again in the
-   whole cell.
+3. **The ids of tenants and journals are random.** The controller draws them,
+   and the state refuses one that is zero or used in the cell. The ids of the
+   tasks of a journal come from one counter of the cell. An id is an address:
+   it gives no right.
 4. **A new machine at a known address replaces the old one.** A machine that
    lost its disk comes back with a new id. The cell gives the old id no new
    journal. The old bookings stay, and the spares of each journal heal them.
 5. **Journals share copysets.** See the next section.
-6. **Two services and one fixed call.** Every machine serves `open` and
-   `list`. Only the controller serves `create`, `register` and `health`. The fixed
-   call `WhereIs` gives a reference to both. The reference of the controller
-   dies when its machine stops being the controller, or restarts.
+6. **Two services and one fixed call.** Every machine serves `open`, `list`,
+   `list_tenants` and `plan`. Only the controller serves `create_tenant`,
+   `create`, `register` and `health`. The fixed call `WhereIs` gives a
+   reference to both. The reference of the controller dies when its machine
+   stops being the controller, or restarts.
+7. **The plan holds the place of the two journals of the cell.** The machines
+   keep the plan, not a rule that computes the place again. So a new version
+   of the placement never moves the control journal.
+8. **A client reads what it created.** The answer of a creation carries the
+   position of its record. The client sends the highest one with each later
+   call, and a machine that did not read it says "not ready".
+9. **A new journal goes to machines that answer.** The controller says which
+   ones do. With fewer than three, `create` says "not ready".
 
 ## Copysets
 
@@ -101,12 +114,12 @@ et al., USENIX ATC 2013).
   random teams and keeps the best one. This crate has no random value, so it
   looks at every pair.
 - When the cell has its teams, a new journal takes the team with the least
-  load. A team that lost a machine gets no new journal.
+  load. A team with a lost or a silent machine gets no new journal.
 - No record names a team: the bookings show them. So the number of teams can
   change later.
 
-A cell of five machines has ten groups of three, and the rule wants nine of
-them. Copysets start to matter in a larger cell.
+A cell of five machines has ten possible groups of three, and the rule wants
+nine of them. Copysets start to matter in a larger cell.
 
 ## Scenarios of the simulation
 
@@ -117,15 +130,18 @@ exists for them on this branch.
 |---|---|
 | `cell_forms_while_machines_restart` | A cell forms once, also when a machine restarts at any step of `cell init` |
 | `cell_restarts_as_a_whole` | Every task comes back from the manifests, before the control journal answers |
+| `two_tenants_use_one_name` | Each tenant opens its own journal, and lists only its own |
 | `create_answer_is_lost` | A repeat under the same request id gives the same journal, never a second one |
 | `two_clients_create_one_name` | One request gets the name, and the other one is refused |
 | `controller_dies_after_its_write` | The next controller answers the journal that the old one created |
 | `controller_is_slow_not_dead` | An old controller that comes back writes nothing more |
 | `controllers_race_for_the_takeover` | One of them leads after the faults stop |
 | `reference_of_a_dead_process` | A call never reaches a later process at the same address |
-| `machine_reads_an_old_state` | It answers "not ready" or a state that was true, and stops no task |
+| `machine_reads_an_old_state` | It answers "not ready", or a state that holds all that the client created. It stops no task |
 | `machine_dies_before_its_manifest` | It formats the task again, and the task made no promise before |
 | `machine_loses_its_disk` | It comes back under a new id, and each journal heals on its spares |
+| `too_few_machines_answer` | `create` says "not ready", and works again when three machines answer |
+| `machine_joins_with_no_controller` | A new machine gets the plan from any machine, and reads the control journal |
 | `first_machine_loses_its_disk` | It never forms an empty copy of the control journal |
 | `late_register_of_a_lost_machine` | A late first call of a lost id does not leave the cell without a stable state |
 | `open_while_the_journal_heals` | The client reads and writes from the configuration that `open` gave |
@@ -136,8 +152,10 @@ exists for them on this branch.
 - No code elects a controller, and no code checks the health of a machine.
   The rules on the health come with #1898 (the cell controller), as pure
   rules in this crate and a loop in `parosd`.
-- The placement does not know which machine is dead. A new journal can get a
-  dead member, and its spares then heal it.
+- The placement knows only what its caller says about the machines that
+  answer. A machine that dies right after that can be a member of the new
+  journal, and the spares then heal it.
+- No code uses the journal of the election yet: #1909 (the election) does.
 - A journal heals two times at most for its nodes and two times for its
   matchmakers. #1869 (a pool that refills) lifts it.
 - The address of a machine never changes.
@@ -145,5 +163,7 @@ exists for them on this branch.
   put its replacement out of service: the late call is the newest one at the
   address. The replacement runs what it has, and gets no new journal.
 - One set of write limits holds for the whole cell, from its birth.
-- The cell has no delete, no move, no tenant and no access token.
+- A tenant is a name space, not a wall: there is no access token, so any
+  client reads every tenant. There is no quota either.
+- The cell deletes and moves no journal and no tenant.
 - The format of the bytes is version 0.

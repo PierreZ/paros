@@ -16,11 +16,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use paros_consensus::NodeId;
-use paros_consensus::journal::JournalId;
+use paros_consensus::journal::{JournalId, WriterMode};
 use paros_consensus::membership::MatchmakerId;
 use paros_journal::config::Role;
 
-use super::id::{MachineId, TaskId};
+use super::id::{MachineId, TaskId, TenantId};
 use super::team::{Loads, Team, choose};
 
 /// The members of a journal at its birth, for the nodes and for the
@@ -56,8 +56,13 @@ impl<I: Copy + Ord> Seats<I> {
 /// id again.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Booking {
-    /// The id of the journal.
+    /// The tenant of the journal. With the id of the journal, it is the key
+    /// of the journal everywhere above paros-journal.
+    pub tenant: TenantId,
+    /// The id of the journal, a random value.
     pub journal: JournalId,
+    /// Who may write the journal, for ever.
+    pub writers: WriterMode,
     /// The nodes.
     pub nodes: Seats<NodeId>,
     /// The matchmakers.
@@ -66,8 +71,7 @@ pub struct Booking {
     pub controllers: BTreeMap<NodeId, MachineId>,
 }
 
-/// The last id that a cell gives. The placement never comes near it, so an
-/// id that the fold accepts always leaves room for the next journals.
+/// The last id that a cell gives to a task. The placement never comes near it.
 const LAST_ID: u64 = u64::MAX / 2;
 
 /// Why a booking does not fit a cell.
@@ -79,6 +83,8 @@ pub enum Fault {
     /// Not [`MEMBERS`] members, more than [`SPARES`] spares, or not
     /// [`CONTROLLERS`] controllers.
     WrongCount,
+    /// A journal of the cell itself has the wrong writer mode.
+    WrongWriters,
     /// Two tasks of one kind share a machine.
     SharedMachine,
     /// A machine is not in service in the cell.
@@ -90,6 +96,7 @@ impl fmt::Display for Fault {
         match self {
             Self::UsedId => f.write_str("an id is not new"),
             Self::WrongCount => f.write_str("the number of tasks is wrong"),
+            Self::WrongWriters => f.write_str("a journal of the cell has the wrong writers"),
             Self::SharedMachine => f.write_str("two tasks of one kind share a machine"),
             Self::NotInService(machine) => write!(f, "{machine} is not in service"),
         }
@@ -111,15 +118,12 @@ impl Booking {
         nodes.chain(matchmakers).chain(controllers)
     }
 
-    /// The ids, the one of the journal first.
+    /// The ids of the tasks.
     fn ids(&self) -> impl Iterator<Item = u64> + '_ {
         let nodes = self.nodes.all().map(|(id, _)| id.raw());
         let matchmakers = self.matchmakers.all().map(|(id, _)| id.raw());
         let controllers = self.controllers.keys().map(|id| id.raw());
-        std::iter::once(self.journal.0)
-            .chain(nodes)
-            .chain(matchmakers)
-            .chain(controllers)
+        nodes.chain(matchmakers).chain(controllers)
     }
 
     /// The first free id after this booking, when each of its ids is new:
@@ -160,42 +164,44 @@ impl Booking {
     }
 }
 
-/// Books a journal on a team of `machines`, next to the journals of
-/// `booked`, with ids from `next`.
+/// What a new journal is, before it has a place.
+#[derive(Clone, Copy)]
+pub(super) struct Wanted {
+    pub(super) tenant: TenantId,
+    pub(super) journal: JournalId,
+    pub(super) writers: WriterMode,
+}
+
+/// Books the journal `wanted` on a team of `machines`, next to the journals
+/// of `booked`, with task ids from `next`. `None` with fewer than
+/// [`MEMBERS`] machines.
 ///
 /// The nodes and the matchmakers have the same members and the same
 /// spares, so a journal has one copyset, not two. The controllers hold no
 /// data: they take the machines of the team with the fewest tasks.
-///
-/// The placement does not see whether a machine is alive.
-///
-/// # Panics
-///
-/// With fewer than [`MEMBERS`] machines: a cell always has them.
 pub(super) fn place<'a>(
+    wanted: Wanted,
     machines: impl Iterator<Item = MachineId>,
     booked: impl Iterator<Item = &'a Booking> + Clone,
     next: u64,
-) -> Booking {
-    let mut loads = Loads::new(machines, booked.clone());
-    let team = choose(&loads, booked);
+) -> Option<Booking> {
+    let loads = Loads::new(machines, booked.clone());
+    let team = choose(&loads, booked)?;
     let mut ids = next..;
     let mut id = || ids.next().expect("a cell never uses every u64");
-    let journal = JournalId(id());
     let nodes = seats(&team, || NodeId(id()));
     let matchmakers = seats(&team, || MatchmakerId(id()));
-    for machine in team.machines() {
-        loads.add_tasks(machine, 2);
-    }
     let mut quiet: Vec<MachineId> = team.machines().collect();
     quiet.sort_by_key(|machine| (loads.tasks(*machine), *machine));
     let controllers = quiet.into_iter().take(CONTROLLERS);
-    Booking {
-        journal,
+    Some(Booking {
+        tenant: wanted.tenant,
+        journal: wanted.journal,
+        writers: wanted.writers,
         nodes,
         matchmakers,
         controllers: controllers.map(|machine| (NodeId(id()), machine)).collect(),
-    }
+    })
 }
 
 /// The seats of one kind on `team`. The spares keep the order of the team:

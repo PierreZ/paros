@@ -6,7 +6,7 @@ use std::net::SocketAddr;
 use moonpool_rpc::RpcProviders;
 use paros_client::{CallError, Calls};
 use paros_control::cell::{MachineId, Plan};
-use paros_protocol::{RegisterRequest, Status};
+use paros_protocol::{PlanRequest, RegisterRequest, Status};
 
 /// Why a machine is not in the cell.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -31,26 +31,36 @@ impl fmt::Display for JoinError {
 
 impl std::error::Error for JoinError {}
 
-/// Brings `machine` in the cell, and answers the plan of the cell. A machine
-/// calls it at each start: the same machine gets the same answer.
+/// The plan of the cell. A new machine takes it first: the plan is enough to
+/// read the control journal, also when the cell has no controller.
+///
+/// # Errors
+///
+/// [`CallError`]
+pub async fn plan<P: RpcProviders>(calls: &Calls<P>) -> Result<Plan, CallError> {
+    let reply = calls.catalog(|at| at.plan(), &PlanRequest {}).await?;
+    Plan::from_bytes(&reply.plan).ok_or(CallError::Version)
+}
+
+/// Registers `machine` in the cell. A machine calls it at each start: the
+/// same machine gets the same answer.
 ///
 /// # Errors
 ///
 /// [`JoinError`]
-pub async fn join<P: RpcProviders>(
+pub async fn register<P: RpcProviders>(
     calls: &Calls<P>,
     machine: MachineId,
     socket: SocketAddr,
-) -> Result<Plan, JoinError> {
+) -> Result<(), JoinError> {
     let request = RegisterRequest {
         machine: machine.0,
         socket: socket.to_string(),
     };
     let reply = calls.controller(|at| at.register(), &request).await;
-    let reply = reply.map_err(|error| match error {
+    reply.map(|_| ()).map_err(|error| match error {
         CallError::Refused(Status::Moved) => JoinError::Moved,
         CallError::Refused(Status::Replaced) => JoinError::Replaced,
         error => JoinError::Call(error),
-    })?;
-    Plan::from_bytes(&reply.plan).ok_or(JoinError::Call(CallError::Version))
+    })
 }

@@ -977,6 +977,7 @@ dependencies = [
  "paros-journal",
  "paros-journal-moonpool",
  "paros-protocol",
+ "paros-replicated-state-machine",
 ]
 
 [[package]]
@@ -1077,6 +1078,7 @@ dependencies = [
  "clap",
  "moonpool-rpc",
  "paros-client",
+ "paros-consensus",
  "paros-control",
 ]
 
@@ -1087,6 +1089,7 @@ dependencies = [
  "async-trait",
  "clap",
  "futures",
+ "moonpool-core",
  "moonpool-rpc",
  "moonpool-sim",
  "paros-client",

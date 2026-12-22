@@ -77,9 +77,12 @@ status=0
 # may mark fault points (`FAULT_MARKS` of scripts/layers.sh), or it does not
 # depend on the marks itself and only stands on a crate that does.
 marks_below() {
-  may_mark "$1" ||
-    ! cargo tree -q -e normal,dev --depth 1 --prefix none -f '{p}' -p "$1" --all-features |
-      grep -q "^$MARKS_CRATE "
+  may_mark "$1" && return 0
+  local direct
+  # A `cargo tree` that fails lets nothing through.
+  direct="$(cargo tree -q -e normal,dev --depth 1 --prefix none -f '{p}' -p "$1" --all-features)" ||
+    return 1
+  ! grep -q "^$MARKS_CRATE " <<<"$direct"
 }
 
 # Leaves out the line of the crate of the fault marks where it may be.

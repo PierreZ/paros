@@ -4,27 +4,47 @@
 use std::net::SocketAddr;
 
 use moonpool_rpc::{RpcConfig, RpcInterface, WellKnownId};
-use paros_client::{Description, JournalName, MachineId, RequestId, WriteLimits, rpc_config};
-use paros_control::cell::{Cell, Command, Creation, Plan};
-use paros_journal::config::Role;
+use paros_client::{
+    Description, JournalName, MachineId, RequestId, TenantId, TenantName, WriteLimits, rpc_config,
+};
+use paros_consensus::journal::{JournalId, Seq};
+use paros_control::cell::{Cell, CellIds, Creation, Plan, Task};
 use paros_journal_moonpool::methods::Kind;
 use paros_journal_moonpool::{address, frame_bytes};
 use paros_protocol::{CatalogInterface, CellControllerInterface, WHERE_IS};
+use paros_replicated_state_machine::StateMachine;
 
 fn socket(n: u8) -> SocketAddr {
     SocketAddr::from(([10, 0, 1, n], 4500))
 }
 
-/// The control journal and a new journal of a cell of five machines.
-fn journals(limits: WriteLimits) -> [Description; 2] {
+/// The two journals of a cell of five machines, and a new one.
+fn journals(limits: WriteLimits) -> [Description; 3] {
     let machines = (1..=5).map(|n| (MachineId(u64::from(n)), socket(n)));
-    let cell = Cell::formed(&Plan::new(machines, limits).expect("a plan"));
-    let name = JournalName::new("orders").expect("a name");
-    let Ok(Creation::Write(Command::Create { booking, .. })) = cell.create(&name, RequestId(1))
-    else {
+    let ids = CellIds {
+        tenant: TenantId(u64::MAX),
+        control: JournalId(2),
+        election: JournalId(3),
+    };
+    let plan = Plan::new(ids, machines, limits).expect("a plan");
+    let mut cell = Cell::formed(&plan);
+    let (acme, orders) = (TenantName::new("acme"), JournalName::new("orders"));
+    let (acme, orders) = (acme.expect("a name"), orders.expect("a name"));
+    let Ok(Creation::Write(tenant)) = cell.create_tenant(&acme, RequestId(1), TenantId(7)) else {
         panic!("a new name");
     };
-    [cell.describe(cell.control()), cell.describe(&booking)]
+    assert!(cell.apply(Seq(0), tenant).is_ok());
+    let drawn = JournalId(u64::MAX);
+    let written = cell.create(&acme, &orders, RequestId(1), drawn, |_| true);
+    let Ok(Creation::Write(journal)) = written else {
+        panic!("a new name");
+    };
+    assert!(cell.apply(Seq(1), journal).is_ok());
+    let opened = cell.open(&acme, &orders);
+    let opened = opened.expect("a tenant").expect("a journal");
+    let own = [cell.control(), cell.election()].map(|booking| cell.describe(booking));
+    let [control, election] = own;
+    [control, election, opened]
 }
 
 #[test]
@@ -32,13 +52,12 @@ fn an_address_of_the_cell_is_an_address_of_the_network() {
     for journal in journals(WriteLimits::DEFAULT) {
         let config = journal.config();
         for (role, machine) in journal.booking().tasks() {
-            let id = match role {
-                Role::Node(id) | Role::Controller(id) => id.0,
-                Role::Matchmaker(id) => id.0,
-                Role::Batcher(_) | Role::Unbatcher(_) => panic!("not booked"),
+            let task = Task {
+                tenant: journal.booking().tenant,
+                journal: journal.booking().journal,
+                role,
             };
-            let at = journal.machines()[&machine];
-            let expected = address(at, &format!("{}-{id}", role.name()));
+            let expected = address(journal.machines()[&machine], &task.name());
             assert_eq!(config.address(role), Some(&expected));
         }
     }

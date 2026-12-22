@@ -4,21 +4,18 @@
 //! holds the same cell at the same position. An id is never used again,
 //! and a booking is never withdrawn.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
 
-use paros_consensus::journal::{JournalId, Seq};
+use paros_consensus::journal::{JournalId, Seq, WriterMode};
 use paros_replicated_state_machine::StateMachine;
 
 use super::bytes::{Reader, Writer};
-use super::command::{Command, Done, Refusal};
+use super::command::{Command, Created, Done, Refusal};
 use super::description::Description;
-use super::id::{JournalName, MachineId, RequestId, Service};
-use super::placement::{self, Booking, Fault, MEMBERS};
-use super::plan::{Plan, WriteLimits};
-
-/// The first id that a cell gives. Zero is no id.
-const FIRST_ID: u64 = 1;
+use super::id::{JournalName, MachineId, RequestId, TenantId, TenantName};
+use super::placement::{self, Booking, Fault, MEMBERS, Wanted};
+use super::plan::{FIRST_ID, Plan, WriteLimits};
 
 /// A machine of the cell.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -30,32 +27,36 @@ pub struct Machine {
     pub in_service: bool,
 }
 
-/// A journal of the cell.
+/// A tenant of the cell: its own names for its journals.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Tenant {
+    /// Its id.
+    pub id: TenantId,
+    /// The request that created it.
+    pub request: RequestId,
+    /// The position of the record that created it.
+    pub at: Seq,
+    /// Its journals by name.
+    pub journals: BTreeMap<JournalName, JournalEntry>,
+}
+
+/// A journal of a tenant.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct JournalEntry {
     /// The request that created it.
     pub request: RequestId,
+    /// The position of the record that created it.
+    pub at: Seq,
     /// Its ids and its machines.
     pub booking: Booking,
 }
 
-/// The last renewal of the controller.
+/// What the controller does with a request to create a tenant or a journal.
+/// `I` is the id of what it creates.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Renewal {
-    /// Its position in the control journal. A machine that sees the
-    /// position move knows that a controller is alive.
-    pub at: Seq,
-    /// The machine that the controller runs on.
-    pub machine: MachineId,
-    /// Where the controller answers calls.
-    pub service: Service,
-}
-
-/// What the controller does with a request to create a journal.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Creation {
-    /// The journal exists already, by this request: answer its id.
-    Done(JournalId),
+pub enum Creation<I> {
+    /// It exists already, by this request: give the same answer.
+    Done(Created<I>),
     /// Write this command, then answer its outcome.
     Write(Command),
 }
@@ -66,24 +67,17 @@ pub struct Cell {
     limits: WriteLimits,
     next_id: u64,
     machines: BTreeMap<MachineId, Machine>,
+    last: Option<Seq>,
     control: Booking,
-    journals: BTreeMap<JournalName, JournalEntry>,
-    renewal: Option<Renewal>,
+    election: Booking,
+    tenants: BTreeMap<TenantName, Tenant>,
 }
 
 impl Cell {
     /// The cell before the first record of the control journal: the
-    /// machines of `plan`, and the control journal booked on them. Each
-    /// machine computes the same one.
-    ///
-    /// # Panics
-    ///
-    /// Never: a [`Plan`] names enough machines for one journal.
+    /// machines and the two journals of `plan`.
     #[must_use]
     pub fn formed(plan: &Plan) -> Self {
-        let machines = plan.machines().keys().copied();
-        let control = placement::place(machines, std::iter::empty(), FIRST_ID);
-        let next_id = control.ids_from(FIRST_ID).expect("the first ids are new");
         let machines = plan.machines().iter().map(|(id, socket)| {
             let machine = Machine {
                 socket: *socket,
@@ -93,11 +87,12 @@ impl Cell {
         });
         Self {
             limits: plan.limits(),
-            next_id,
+            next_id: plan.free_id(),
             machines: machines.collect(),
-            control,
-            journals: BTreeMap::new(),
-            renewal: None,
+            last: None,
+            control: plan.control().clone(),
+            election: plan.election().clone(),
+            tenants: BTreeMap::new(),
         }
     }
 
@@ -107,16 +102,18 @@ impl Cell {
         &self.machines
     }
 
-    /// The journals by name. The control journal is not one of them.
+    /// The tenants by name, with their journals. The cell tenant has no name
+    /// and is not one of them.
     #[must_use]
-    pub fn journals(&self) -> &BTreeMap<JournalName, JournalEntry> {
-        &self.journals
+    pub fn tenants(&self) -> &BTreeMap<TenantName, Tenant> {
+        &self.tenants
     }
 
-    /// The last renewal of the controller, or `None` before the first one.
+    /// Whether this copy read the record at `position`, the one of a
+    /// [`Created`].
     #[must_use]
-    pub fn renewal(&self) -> Option<&Renewal> {
-        self.renewal.as_ref()
+    pub fn read(&self, position: Seq) -> bool {
+        self.last.is_some_and(|last| last >= position)
     }
 
     /// The booking of the control journal.
@@ -125,24 +122,77 @@ impl Cell {
         &self.control
     }
 
-    /// Every booking, the one of the control journal first.
-    pub fn bookings(&self) -> impl Iterator<Item = &Booking> + Clone {
-        let journals = self.journals.values().map(|entry| &entry.booking);
-        std::iter::once(&self.control).chain(journals)
+    /// The booking of the journal of the election.
+    #[must_use]
+    pub fn election(&self) -> &Booking {
+        &self.election
     }
 
-    /// What `create(name)` under `request` asks the controller to do.
+    /// Every booking, the ones of the cell tenant first.
+    pub fn bookings(&self) -> impl Iterator<Item = &Booking> + Clone {
+        let journals = self.tenants.values().flat_map(|one| one.journals.values());
+        let journals = journals.map(|entry| &entry.booking);
+        [&self.control, &self.election].into_iter().chain(journals)
+    }
+
+    /// What `create_tenant(name)` under `request` asks the controller to do.
+    /// `drawn` is a random id for a new tenant.
     ///
     /// # Errors
     ///
-    /// [`Refusal::NameTaken`]: another request created the journal.
-    pub fn create(&self, name: &JournalName, request: RequestId) -> Result<Creation, Refusal> {
-        if let Some(created) = self.created(name, request) {
-            return created.map(Creation::Done);
+    /// - [`Refusal::NameTaken`]: another request created the tenant.
+    /// - [`Refusal::UsedId`]: draw another id and ask again.
+    pub fn create_tenant(
+        &self,
+        name: &TenantName,
+        request: RequestId,
+        drawn: TenantId,
+    ) -> Result<Creation<TenantId>, Refusal> {
+        if let Some(known) = self.tenants.get(name) {
+            return repeated(known.request, request, known.id, known.at).map(Creation::Done);
         }
+        self.new_tenant_id(drawn)?;
+        Ok(Creation::Write(Command::CreateTenant {
+            name: name.clone(),
+            request,
+            tenant: drawn,
+        }))
+    }
+
+    /// What `create(name)` in `tenant` under `request` asks the controller
+    /// to do. `drawn` is a random id for a new journal. `answers` says which
+    /// machines the controller knows to answer: only they get the journal.
+    ///
+    /// # Errors
+    ///
+    /// - [`Refusal::UnknownTenant`]: the cell has no such tenant.
+    /// - [`Refusal::NameTaken`]: another request created the journal.
+    /// - [`Refusal::UsedId`]: draw another id and ask again.
+    /// - [`Refusal::TooFewMachines`]: fewer than [`MEMBERS`] machines
+    ///   answer. Ask again later.
+    pub fn create(
+        &self,
+        tenant: &TenantName,
+        name: &JournalName,
+        request: RequestId,
+        drawn: JournalId,
+        answers: impl Fn(MachineId) -> bool,
+    ) -> Result<Creation<JournalId>, Refusal> {
+        let tenant = self.tenants.get(tenant).ok_or(Refusal::UnknownTenant)?;
+        if let Some(known) = tenant.journals.get(name) {
+            let journal = known.booking.journal;
+            return repeated(known.request, request, journal, known.at).map(Creation::Done);
+        }
+        self.new_journal_id(drawn)?;
         let in_service = self.machines.iter().filter(|(_, one)| one.in_service);
-        let machines = in_service.map(|(id, _)| *id);
-        let booking = placement::place(machines, self.bookings(), self.next_id);
+        let machines = in_service.map(|(id, _)| *id).filter(|id| answers(*id));
+        let wanted = Wanted {
+            tenant: tenant.id,
+            journal: drawn,
+            writers: WriterMode::Single,
+        };
+        let booking = placement::place(wanted, machines, self.bookings(), self.next_id)
+            .ok_or(Refusal::TooFewMachines)?;
         Ok(Creation::Write(Command::Create {
             name: name.clone(),
             request,
@@ -150,26 +200,20 @@ impl Cell {
         }))
     }
 
-    /// The answer to `request` when a journal already has this name.
-    fn created(
+    /// What a client needs to reach the journal `name` of `tenant`.
+    ///
+    /// # Errors
+    ///
+    /// [`Refusal::UnknownTenant`] when the cell has no such tenant. `None`
+    /// when the tenant has no such journal.
+    pub fn open(
         &self,
+        tenant: &TenantName,
         name: &JournalName,
-        request: RequestId,
-    ) -> Option<Result<JournalId, Refusal>> {
-        let entry = self.journals.get(name)?;
-        let same = entry.request == request;
-        Some(
-            same.then_some(entry.booking.journal)
-                .ok_or(Refusal::NameTaken),
-        )
-    }
-
-    /// What a client needs to reach the journal `name`, or `None` when the
-    /// cell has no such journal.
-    #[must_use]
-    pub fn open(&self, name: &JournalName) -> Option<Description> {
-        let entry = self.journals.get(name)?;
-        Some(self.describe(&entry.booking))
+    ) -> Result<Option<Description>, Refusal> {
+        let tenant = self.tenants.get(tenant).ok_or(Refusal::UnknownTenant)?;
+        let entry = tenant.journals.get(name);
+        Ok(entry.map(|entry| self.describe(&entry.booking)))
     }
 
     /// The description of the journal of `booking`, one of
@@ -186,7 +230,7 @@ impl Cell {
             .expect("the cell knows each machine of a booking")
     }
 
-    /// Whether `machine` can get a booking or carry the controller.
+    /// Whether `machine` can get a booking.
     fn in_service(&self, machine: MachineId) -> Result<(), Refusal> {
         match self.machines.get(&machine) {
             None => Err(Refusal::UnknownMachine(machine)),
@@ -215,25 +259,76 @@ impl Cell {
         Ok(Done::Registered)
     }
 
+    /// Whether `id` can name a new tenant.
+    fn new_tenant_id(&self, id: TenantId) -> Result<(), Refusal> {
+        let mut used = self.tenants.values().map(|tenant| tenant.id);
+        let bad = id == TenantId(0) || id == self.control.tenant || used.any(|one| one == id);
+        if bad { Err(Refusal::UsedId) } else { Ok(()) }
+    }
+
+    /// Whether `id` can name a new journal. The id is unique in the cell, not
+    /// only in the tenant.
+    fn new_journal_id(&self, id: JournalId) -> Result<(), Refusal> {
+        let used = self.bookings().any(|booking| booking.journal == id);
+        if used || id == JournalId(0) {
+            Err(Refusal::UsedId)
+        } else {
+            Ok(())
+        }
+    }
+
+    fn found(
+        &mut self,
+        at: Seq,
+        name: TenantName,
+        request: RequestId,
+        id: TenantId,
+    ) -> Result<Done, Refusal> {
+        if let Some(known) = self.tenants.get(&name) {
+            return repeated(known.request, request, known.id, known.at).map(Done::CreatedTenant);
+        }
+        self.new_tenant_id(id)?;
+        let tenant = Tenant {
+            id,
+            request,
+            at,
+            journals: BTreeMap::new(),
+        };
+        self.tenants.insert(name, tenant);
+        Ok(Done::CreatedTenant(Created { id, at }))
+    }
+
     fn book(
         &mut self,
+        at: Seq,
         name: JournalName,
         request: RequestId,
         booking: Booking,
     ) -> Result<Done, Refusal> {
         let journal = booking.journal;
-        if let Some(created) = self.created(&name, request) {
-            return created.map(Done::Created);
+        let mut tenants = self.tenants.values();
+        let tenant = tenants.find(|tenant| tenant.id == booking.tenant);
+        if let Some(known) = tenant.ok_or(Refusal::UnknownTenant)?.journals.get(&name) {
+            let journal = known.booking.journal;
+            return repeated(known.request, request, journal, known.at).map(Done::Created);
         }
+        self.new_journal_id(journal)?;
         booking
             .check(|machine| self.in_service(machine).is_ok())
             .map_err(Refusal::BadBooking)?;
         self.next_id = booking
             .ids_from(self.next_id)
             .map_err(Refusal::BadBooking)?;
-        self.journals
-            .insert(name, JournalEntry { request, booking });
-        Ok(Done::Created(journal))
+        let mut tenants = self.tenants.values_mut();
+        let tenant = tenants.find(|tenant| tenant.id == booking.tenant);
+        let journals = &mut tenant.ok_or(Refusal::UnknownTenant)?.journals;
+        let entry = JournalEntry {
+            request,
+            at,
+            booking,
+        };
+        journals.insert(name, entry);
+        Ok(Done::Created(Created { id: journal, at }))
     }
 
     /// Whether a state read from bytes keeps the rules of the fold.
@@ -244,14 +339,41 @@ impl Cell {
         if in_service.count() < MEMBERS {
             return Err(Fault::WrongCount);
         }
+        let writers = (self.control.writers, self.election.writers);
+        if writers != (WriterMode::Single, WriterMode::Multi) {
+            return Err(Fault::WrongWriters);
+        }
+        let mut tenants = BTreeSet::from([TenantId(0), self.control.tenant]);
+        for tenant in self.tenants.values() {
+            let mut journals = tenant.journals.values();
+            if !tenants.insert(tenant.id) || journals.any(|entry| entry.booking.tenant != tenant.id)
+            {
+                return Err(Fault::UsedId);
+            }
+        }
+        let mut journals = BTreeSet::from([JournalId(0)]);
         for booking in self.bookings() {
             booking.check(|machine| self.machines.contains_key(&machine))?;
-            if booking.ids_from(FIRST_ID)? > self.next_id {
+            if !journals.insert(booking.journal) || booking.ids_from(FIRST_ID)? > self.next_id {
                 return Err(Fault::UsedId);
             }
         }
         Ok(())
     }
+}
+
+/// The answer to `request` for a name that `first` took at the position `at`:
+/// the same answer when it is the same request.
+fn repeated<I>(
+    first: RequestId,
+    request: RequestId,
+    id: I,
+    at: Seq,
+) -> Result<Created<I>, Refusal> {
+    let created = Created { id, at };
+    (first == request)
+        .then_some(created)
+        .ok_or(Refusal::NameTaken)
 }
 
 impl StateMachine for Cell {
@@ -267,29 +389,29 @@ impl StateMachine for Cell {
     }
 
     fn apply(&mut self, at: Seq, command: Command) -> Self::Outcome {
-        match command {
+        let done = match command {
             Command::Register { machine, socket } => self.register(machine, socket),
+            Command::CreateTenant {
+                name,
+                request,
+                tenant,
+            } => self.found(at, name, request, tenant),
             Command::Create {
                 name,
                 request,
                 booking,
-            } => self.book(name, request, booking),
-            Command::Renew { machine, service } => {
-                self.in_service(machine)?;
-                self.renewal = Some(Renewal {
-                    at,
-                    machine,
-                    service,
-                });
-                Ok(Done::Renewed)
-            }
-        }
+            } => self.book(at, name, request, booking),
+        }?;
+        self.last = Some(at);
+        Ok(done)
     }
 
     fn checkpoint(&self) -> Vec<u8> {
         let mut out = Writer::new();
         out.limits(self.limits);
         out.u64(self.next_id);
+        out.u8(u8::from(self.last.is_some()));
+        out.u64(self.last.map_or(0, |last| last.0));
         out.count(self.machines.len());
         for (id, machine) in &self.machines {
             out.u64(id.0);
@@ -297,17 +419,20 @@ impl StateMachine for Cell {
             out.u8(u8::from(machine.in_service));
         }
         out.booking(&self.control);
-        out.count(self.journals.len());
-        for (name, entry) in &self.journals {
-            out.name(name);
-            out.u128(entry.request.0);
-            out.booking(&entry.booking);
-        }
-        out.u8(u8::from(self.renewal.is_some()));
-        if let Some(renewal) = &self.renewal {
-            out.u64(renewal.at.0);
-            out.u64(renewal.machine.0);
-            out.bytes(&renewal.service.0);
+        out.booking(&self.election);
+        out.count(self.tenants.len());
+        for (name, tenant) in &self.tenants {
+            out.text(name.as_str());
+            out.u64(tenant.id.0);
+            out.u128(tenant.request.0);
+            out.u64(tenant.at.0);
+            out.count(tenant.journals.len());
+            for (name, entry) in &tenant.journals {
+                out.text(name.as_str());
+                out.u128(entry.request.0);
+                out.u64(entry.at.0);
+                out.booking(&entry.booking);
+            }
         }
         out.finish()
     }
@@ -317,6 +442,11 @@ impl StateMachine for Cell {
         let cell = Self {
             limits: input.limits()?,
             next_id: input.u64()?,
+            last: {
+                let read = input.flag()?;
+                let last = Seq(input.u64()?);
+                read.then_some(last)
+            },
             machines: input.map(|input| {
                 let id = MachineId(input.u64()?);
                 let machine = Machine {
@@ -326,23 +456,25 @@ impl StateMachine for Cell {
                 Some((id, machine))
             })?,
             control: input.booking()?,
-            journals: input.map(|input| {
-                let name = input.name()?;
-                let entry = JournalEntry {
+            election: input.booking()?,
+            tenants: input.map(|input| {
+                let name = TenantName::new(input.text()?)?;
+                let tenant = Tenant {
+                    id: TenantId(input.u64()?),
                     request: RequestId(input.u128()?),
-                    booking: input.booking()?,
-                };
-                Some((name, entry))
-            })?,
-            renewal: if input.flag()? {
-                Some(Renewal {
                     at: Seq(input.u64()?),
-                    machine: MachineId(input.u64()?),
-                    service: Service(input.bytes()?.to_vec()),
-                })
-            } else {
-                None
-            },
+                    journals: input.map(|input| {
+                        let name = JournalName::new(input.text()?)?;
+                        let entry = JournalEntry {
+                            request: RequestId(input.u128()?),
+                            at: Seq(input.u64()?),
+                            booking: input.booking()?,
+                        };
+                        Some((name, entry))
+                    })?,
+                };
+                Some((name, tenant))
+            })?,
         };
         input.end()?;
         cell.check().ok()?;

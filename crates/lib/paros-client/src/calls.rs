@@ -10,19 +10,20 @@ use moonpool_rpc::{
     AccessClass, BootstrapAddress, RpcHandle, RpcMethod, RpcProviders, ServiceClient, WellKnownRef,
 };
 use paros_protocol::{
-    CatalogClient, CellControllerClient, CreateReply, HealthReply, ListReply, OpenReply,
+    CatalogClient, CellControllerClient, CreateReply, HealthReply, ListReply, OpenReply, PlanReply,
     RegisterReply, Status, WHERE_IS, WhereIs, WhereReply, WhereRequest,
 };
 
 /// How long a call is tried.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Patience {
-    /// The longest wait for one answer.
+    /// The longest wait for one answer. Floor: above zero, and above the
+    /// round trip to a machine: a shorter one never gets an answer.
     pub call: Duration,
     /// The shortest pause after every machine was asked. The pause is
-    /// random, up to two times this.
+    /// random, up to two times this. Floor: above zero.
     pub pause: Duration,
-    /// How many times every machine is asked.
+    /// How many times every machine is asked. Floor: 1.
     pub rounds: u32,
 }
 
@@ -79,7 +80,8 @@ answer!(
     ListReply,
     CreateReply,
     RegisterReply,
-    HealthReply
+    HealthReply,
+    PlanReply
 );
 
 /// The calls of one cell, through any of its machines.
@@ -95,6 +97,10 @@ pub struct Calls<P: RpcProviders> {
 
 impl<P: RpcProviders> Calls<P> {
     /// The calls of the cell that has `machines`, on the runtime `rpc`.
+    ///
+    /// # Panics
+    ///
+    /// When a field of `patience` is zero: a programmer error.
     #[must_use]
     pub fn new(
         providers: P,
@@ -102,6 +108,10 @@ impl<P: RpcProviders> Calls<P> {
         machines: Vec<SocketAddr>,
         patience: Patience,
     ) -> Self {
+        assert!(
+            !patience.call.is_zero() && !patience.pause.is_zero() && patience.rounds > 0,
+            "a call is tried once, waits for its answer, and pauses"
+        );
         Self {
             providers,
             rpc,

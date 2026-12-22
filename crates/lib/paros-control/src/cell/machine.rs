@@ -22,17 +22,41 @@ use std::net::SocketAddr;
 use paros_consensus::journal::JournalId;
 use paros_journal::config::{JournalConfig, Role};
 
-use super::id::MachineId;
+use super::id::{MachineId, TenantId};
 use super::plan::Plan;
 use super::state::Cell;
 
 /// One task of one journal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Task {
+    /// The tenant of the journal.
+    pub tenant: TenantId,
     /// The journal.
     pub journal: JournalId,
     /// The role in the journal.
     pub role: Role,
+}
+
+impl Task {
+    /// The name of the task, unique on its machine: the last part of its
+    /// address, and the directory of its store.
+    ///
+    /// The ids are in hexadecimal, so the longest name has 61 bytes. The
+    /// network of a journal takes 64.
+    ///
+    /// # Panics
+    ///
+    /// When a cell books no task of this role: a programmer error.
+    #[must_use]
+    pub fn name(&self) -> String {
+        let id = match self.role {
+            Role::Node(id) | Role::Controller(id) => id.0,
+            Role::Matchmaker(id) => id.0,
+            Role::Batcher(_) | Role::Unbatcher(_) => panic!("a cell books no batcher"),
+        };
+        let (tenant, journal) = (self.tenant.0, self.journal.0);
+        format!("{tenant:016x}-{journal:x}-{}-{id:x}", self.role.name())
+    }
 }
 
 /// What a machine keeps on its disk, in the same place as its random id:
@@ -86,7 +110,8 @@ impl Manifest {
     }
 
     /// Records that the store of `task` is formatted: from here on the
-    /// task starts from its store, with this configuration.
+    /// task starts from its store, with this configuration. The first
+    /// configuration stays.
     pub fn started(&mut self, task: Task, config: JournalConfig) {
         self.tasks.entry(task).or_insert(config);
     }
@@ -157,12 +182,16 @@ pub fn work(manifest: &Manifest, cell: Option<&Cell>) -> BTreeMap<Task, Work> {
                 if machine != manifest.machine {
                     continue;
                 }
-                let journal = booking.journal;
+                let task = Task {
+                    tenant: booking.tenant,
+                    journal: booking.journal,
+                    role,
+                };
                 let first = || Work {
                     config: cell.describe(booking).config(),
                     start: Start::First,
                 };
-                work.entry(Task { journal, role }).or_insert_with(first);
+                work.entry(task).or_insert_with(first);
             }
         }
     }

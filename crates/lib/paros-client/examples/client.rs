@@ -1,5 +1,5 @@
-//! A program that uses a cell: it creates a journal, lists the journals and
-//! opens one.
+//! A program that uses a cell: it creates a tenant and a journal, lists the
+//! journals of the tenant and opens one.
 //!
 //! The network and the client are the real ones, under moonpool-sim. One
 //! machine is played: it answers from a cell that it keeps in memory, and
@@ -7,6 +7,7 @@
 //!
 //! Run it with `cargo run -p paros-client --example client`.
 
+use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::pin::pin;
 
@@ -19,14 +20,15 @@ use moonpool_sim::{
     Workload,
 };
 use paros_client::{
-    Client, ClientError, JournalId, JournalName, Patience, WriteLimits, rpc_config,
+    Client, ClientError, JournalId, JournalName, Patience, TenantName, WriteLimits, rpc_config,
 };
-use paros_control::cell::{Cell, MachineId, Plan};
+use paros_control::cell::{Cell, CellIds, MachineId, Plan, TenantId};
 use paros_journal_moonpool::JournalRpc;
 use paros_protocol::{
     Catalog, CatalogServer, CellController, CellControllerServer, CreateReply, CreateRequest,
-    HealthReply, HealthRequest, ListReply, ListRequest, Listed, OpenReply, OpenRequest,
-    RegisterReply, RegisterRequest, Status, WHERE_IS, WhereIs, WhereReply,
+    CreateTenantRequest, HealthReply, HealthRequest, ListReply, ListRequest, ListTenantsRequest,
+    Listed, OpenReply, OpenRequest, PlanReply, PlanRequest, RegisterReply, RegisterRequest, Status,
+    WHERE_IS, WhereIs, WhereReply,
 };
 
 fn failed(error: impl std::fmt::Display) -> SimulationError {
@@ -76,39 +78,61 @@ impl Workload for Program {
 }
 
 async fn use_cell(client: &Client<SimProviders>) -> Result<(), ClientError> {
+    let acme = TenantName::new("acme").expect("a name");
+    let tenant = client.tenant(acme.clone());
     let orders = JournalName::new("orders").expect("a name");
-    let id = client.create(&orders).await?;
+    let early = tenant.create(&orders).await;
+    assert!(matches!(early, Err(ClientError::UnknownTenant)));
+    client.create_tenant(&acme).await?;
+    println!("create_tenant: tenant {acme} exists");
+
+    let id = tenant.create(&orders).await?;
     println!("create: journal {orders} exists");
 
-    let again = client.create(&orders).await;
+    let again = tenant.create(&orders).await;
     assert!(matches!(again, Err(ClientError::NameTaken)), "{again:?}");
     println!("create again: the name is taken");
 
-    assert_eq!(client.list().await?, [(orders.clone(), id)]);
+    assert_eq!(tenant.list().await?, [(orders.clone(), id)]);
     println!("list: one journal");
 
     // The handle has the four calls of a journal. A program that makes them
     // runs `receiver.run()` beside them.
-    let (_handle, _receiver) = client.open(&orders).await?;
+    let (_handle, _receiver) = tenant.open(&orders).await?;
     println!("open: a handle on journal {orders}");
 
     let unknown = JournalName::new("unknown").expect("a name");
-    let missing = client.open(&unknown).await.map(|_| ());
+    let missing = tenant.open(&unknown).await.map(|_| ());
     assert!(matches!(missing, Err(ClientError::NotFound)), "{missing:?}");
     println!("open unknown: no such journal");
     Ok(())
 }
 
-/// The played machine. Each journal has the machines of the control journal.
+/// The played machine. It keeps the names of one tenant, and each journal
+/// has the machines of the control journal.
 struct Machine {
     cell: Cell,
-    names: Mutex<Vec<String>>,
+    names: Mutex<Names>,
 }
+
+#[derive(Default)]
+struct Names {
+    tenant: Option<String>,
+    /// The name of each journal, and the request that created it.
+    journals: BTreeMap<String, Vec<u8>>,
+}
+
+/// The positions of the two records. The program reads after it wrote both, so
+/// a call that does not name the last one gets no answer.
+const TENANT_AT: u64 = 0;
+const JOURNAL_AT: u64 = 1;
 
 impl Catalog for Machine {
     async fn open(&self, request: OpenRequest) -> OpenReply {
-        let known = self.names.lock().await.contains(&request.name);
-        let status = if known {
+        let known = self.names.lock().await.journals.contains_key(&request.name);
+        let status = if request.position != Some(JOURNAL_AT) {
+            Status::NotReady
+        } else if known {
             Status::Done
         } else {
             Status::NotFound
@@ -119,36 +143,60 @@ impl Catalog for Machine {
         }
     }
 
-    async fn list(&self, _: ListRequest) -> ListReply {
+    async fn list(&self, request: ListRequest) -> ListReply {
+        if request.position != Some(JOURNAL_AT) {
+            return ListReply::default();
+        }
         let names = self.names.lock().await;
-        let journals = names.iter().map(|name| Listed {
+        let page = names.journals.keys().map(|name| Listed {
             name: name.clone(),
-            journal: self.cell.control().journal.0,
+            id: self.cell.control().journal.0,
         });
         ListReply {
             status: Status::Done.into(),
-            journals: journals.collect(),
+            page: page.collect(),
             more: false,
         }
+    }
+
+    fn plan(&self, _: PlanRequest) -> impl Future<Output = PlanReply> {
+        future::ready(PlanReply::default())
+    }
+
+    fn list_tenants(&self, _: ListTenantsRequest) -> impl Future<Output = ListReply> {
+        future::ready(ListReply::default())
     }
 }
 
 impl CellController for Machine {
     async fn create(&self, request: CreateRequest) -> CreateReply {
         let mut names = self.names.lock().await;
-        let taken = names.contains(&request.name);
-        if !taken {
-            names.push(request.name);
-        }
-        let status = if taken {
-            Status::NameTaken
+        let status = if names.tenant.as_ref() == Some(&request.tenant) {
+            let wanted = request.request;
+            let first = names.journals.entry(request.name);
+            // An answer can be lost: the same request again is no conflict.
+            if *first.or_insert_with(|| wanted.clone()) == wanted {
+                Status::Done
+            } else {
+                Status::NameTaken
+            }
         } else {
-            Status::Done
+            Status::UnknownTenant
         };
-        let JournalId(journal) = self.cell.control().journal;
+        let JournalId(id) = self.cell.control().journal;
         CreateReply {
             status: status.into(),
-            journal,
+            id,
+            position: JOURNAL_AT,
+        }
+    }
+
+    async fn create_tenant(&self, request: CreateTenantRequest) -> CreateReply {
+        self.names.lock().await.tenant = Some(request.name);
+        CreateReply {
+            status: Status::Done.into(),
+            id: 4,
+            position: TENANT_AT,
         }
     }
 
@@ -171,7 +219,12 @@ impl Process for MachineProcess {
 
     async fn run(&mut self, ctx: &SimContext) -> SimulationResult<()> {
         let machines = (1..=3).map(|n| (MachineId(u64::from(n)), socket(n)));
-        let plan = Plan::new(machines, WriteLimits::DEFAULT).map_err(failed)?;
+        let ids = CellIds {
+            tenant: TenantId(1),
+            control: JournalId(2),
+            election: JournalId(3),
+        };
+        let plan = Plan::new(ids, machines, WriteLimits::DEFAULT).map_err(failed)?;
         let machine = Machine {
             cell: Cell::formed(&plan),
             names: Mutex::default(),

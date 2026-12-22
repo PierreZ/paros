@@ -6,12 +6,21 @@ crate has no rule and depends on no other crate of paros.
 | Service | Where | Calls |
 |---|---|---|
 | `WhereIs` | a fixed endpoint, on every machine | where the two others are |
-| `Catalog` | every machine | `open`, `list` |
-| `CellController` | the machine of the controller | `create`, `register`, `health` |
+| `Catalog` | every machine | `open`, `list`, `list_tenants`, `plan` |
+| `CellController` | the machine of the controller | `create_tenant`, `create`, `register`, `health` |
 
 `Catalog` and `CellController` are typed interfaces with dynamic references. A
 reference carries the identity of the process that made it, so it never
 reaches a later process at the same address.
+
+`plan` gives a new machine the plan of the cell. It needs no controller.
+
+The answer of `create_tenant` and `create` carries the position of the record.
+`open`, `list` and `list_tenants` can name a position: a machine that did not
+read it answers `NotReady`.
+
+A candidate can register `CellController` before it leads. It answers
+`NotReady` until then.
 
 `health` answers "unknown" for a machine that the controller did not check
 yet. No code checks a machine today.

@@ -1,16 +1,20 @@
 # paros-client
 
-The client of a parosd cell. It creates a journal, lists the journals and
-opens one by name. The rules of a cell and the reading order are in
+The client of a parosd cell. It creates a tenant and its journals, lists them
+and opens one by name. The rules of a cell and the reading order are in
 `crates/lib/paros-control`.
 
-- `Client::create(name)` draws a request id and answers the id of the
-  journal. `Client::create_as` takes the request id of the program.
-- `Client::list()` answers every journal.
-- `Client::open(name)` answers a `Handle` of paros-journal with its four
+- `Client::create_tenant(name)` creates a tenant, and `Client::tenants()`
+  lists them. `Client::tenant(name)` gives a `Tenant`, with the calls below.
+- `Tenant::create(name)` draws a request id and answers the id of the journal.
+  `Tenant::create_as` takes the request id of the program.
+- `Tenant::list()` answers every journal of the tenant.
+- `Tenant::open(name)` answers a `Handle` of paros-journal with its four
   calls. They go to the journal, never through the cell.
-- `Client::describe(name)` answers the machines that the cell booked for the
+- `Tenant::describe(name)` answers the machines that the cell booked for the
   journal.
+
+What a `Client` created is in each of its later answers, from any machine.
 
 The program owns the moonpool-rpc runtime. It runs with `rpc_config`, whose
 frame carries the largest write of the cell.
@@ -27,4 +31,6 @@ with `cargo run -p paros-client --example client`.
 
 - The client gives up after `Patience::rounds` rounds. A `create` may then
   have an effect: `create_as` with the same request id goes on.
-- The cell has no access token.
+- Two clients do not share what they created: the second one can ask a machine
+  that did not read it yet. Each command of `parosctl` is a new client.
+- The cell has no access token: a tenant is a name space, not a wall.

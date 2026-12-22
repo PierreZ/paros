@@ -1,8 +1,8 @@
 //! **parosctl**: the command line of a parosd cell.
 //!
 //! ```text
-//! $ parosctl --cell 10.0.1.1:4500,10.0.1.2:4500 create orders
-//! The journal `orders' has been created
+//! $ parosctl --cell 10.0.1.1:4500,10.0.1.2:4500 create acme/orders
+//! The journal `acme/orders' has been created
 //! ```
 //!
 //! The library holds the commands and runs them on a [`Client`]. It opens no
@@ -12,10 +12,11 @@
 
 use std::fmt::{self, Write as _};
 use std::net::SocketAddr;
+use std::str::FromStr;
 
 use clap::{Args, Parser, Subcommand};
 use moonpool_rpc::RpcProviders;
-use paros_client::{Client, ClientError, Description, JournalId, JournalName, MachineId};
+use paros_client::{Client, ClientError, Description, JournalName, MachineId, TenantName};
 
 /// Works with the journals of a parosd cell.
 #[derive(Clone, Debug, PartialEq, Eq, Parser)]
@@ -44,23 +45,70 @@ pub struct Reach {
     pub machines: Vec<SocketAddr>,
 }
 
+/// The name of a journal as a person types it: `tenant/journal`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct JournalPath {
+    /// The tenant.
+    pub tenant: TenantName,
+    /// The journal in the tenant.
+    pub journal: JournalName,
+}
+
+impl fmt::Display for JournalPath {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}/{}", self.tenant, self.journal)
+    }
+}
+
+impl FromStr for JournalPath {
+    type Err = BadName;
+
+    fn from_str(text: &str) -> Result<Self, BadName> {
+        let (tenant, journal) = text.split_once('/').ok_or(BadName::NoTenant)?;
+        Ok(Self {
+            tenant: tenant_name(tenant)?,
+            journal: JournalName::new(journal).ok_or(BadName::Letters)?,
+        })
+    }
+}
+
 /// A command.
 #[derive(Clone, Debug, PartialEq, Eq, Subcommand)]
 pub enum Command {
+    /// Create or list the tenants.
+    #[command(subcommand)]
+    Tenant(TenantCommand),
     /// Create a journal. The command fails when the name is taken.
     Create {
-        /// The name of the journal.
-        #[arg(value_parser = name)]
-        name: JournalName,
+        /// The journal, as in `acme/orders`.
+        #[arg(value_name = "TENANT/JOURNAL")]
+        journal: JournalPath,
     },
-    /// Print the name of each journal.
-    List,
+    /// Print the name of each journal of a tenant.
+    List {
+        /// The tenant.
+        #[arg(value_parser = tenant_name)]
+        tenant: TenantName,
+    },
     /// Print the machines that the cell booked for a journal.
     Show {
-        /// The name of the journal.
-        #[arg(value_parser = name)]
-        name: JournalName,
+        /// The journal, as in `acme/orders`.
+        #[arg(value_name = "TENANT/JOURNAL")]
+        journal: JournalPath,
     },
+}
+
+/// A command on the tenants.
+#[derive(Clone, Debug, PartialEq, Eq, Subcommand)]
+pub enum TenantCommand {
+    /// Create a tenant. The command fails when the name is taken.
+    Create {
+        /// The name of the tenant.
+        #[arg(value_parser = tenant_name)]
+        name: TenantName,
+    },
+    /// Print the name of each tenant.
+    List,
 }
 
 impl Command {
@@ -71,32 +119,46 @@ impl Command {
     /// The error of the call.
     pub async fn run<P: RpcProviders>(&self, client: &Client<P>) -> Result<String, ClientError> {
         Ok(match self {
-            Self::Create { name } => {
-                client.create(name).await?;
-                format!("The journal `{name}' has been created\n")
+            Self::Tenant(TenantCommand::Create { name }) => {
+                client.create_tenant(name).await?;
+                format!("The tenant `{name}' has been created\n")
             }
-            Self::List => list(&client.list().await?),
-            Self::Show { name } => show(name, &client.describe(name).await?),
+            Self::Tenant(TenantCommand::List) => {
+                let tenants = client.tenants().await?;
+                numbered(tenants.iter().map(|(name, _)| name))
+                    .unwrap_or_else(|| "The cell has no tenants\n".to_owned())
+            }
+            Self::Create { journal } => {
+                let tenant = client.tenant(journal.tenant.clone());
+                tenant.create(&journal.journal).await?;
+                format!("The journal `{journal}' has been created\n")
+            }
+            Self::List { tenant } => {
+                let journals = client.tenant(tenant.clone()).list().await?;
+                numbered(journals.iter().map(|(name, _)| format!("{tenant}/{name}")))
+                    .unwrap_or_else(|| format!("The tenant `{tenant}' has no journals\n"))
+            }
+            Self::Show { journal } => {
+                let tenant = client.tenant(journal.tenant.clone());
+                show(journal, &tenant.describe(&journal.journal).await?)
+            }
         })
     }
 }
 
-/// What [`Command::List`] prints.
+/// One line for each name, with its number, or `None` when there is no name.
 #[must_use]
-pub fn list(journals: &[(JournalName, JournalId)]) -> String {
-    if journals.is_empty() {
-        return "The cell has no journals\n".to_owned();
-    }
+pub fn numbered(names: impl Iterator<Item = impl fmt::Display>) -> Option<String> {
     let mut text = String::new();
-    for (n, (name, _)) in (1..).zip(journals) {
+    for (n, name) in (1..).zip(names) {
         writeln!(text, "  {n}. {name}").expect("a String takes every text");
     }
-    text
+    (!text.is_empty()).then_some(text)
 }
 
 /// What [`Command::Show`] prints.
 #[must_use]
-pub fn show(name: &JournalName, journal: &Description) -> String {
+pub fn show(name: &JournalPath, journal: &Description) -> String {
     let booking = journal.booking();
     let at = |machines: Vec<&MachineId>| {
         let sockets = machines.iter().map(|on| journal.machines()[on].to_string());
@@ -128,18 +190,26 @@ pub fn show(name: &JournalName, journal: &Description) -> String {
     text
 }
 
-/// Why a text is not the name of a journal.
+/// Why a text is no name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct BadName;
+pub enum BadName {
+    /// The name of a journal without its tenant.
+    NoTenant,
+    /// A letter that no name has, or too few or too many of them.
+    Letters,
+}
 
 impl fmt::Display for BadName {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("a name has 1 to 64 letters, digits, '-', '_' or '.'")
+        f.write_str(match self {
+            Self::NoTenant => "a journal is named with its tenant, as in acme/orders",
+            Self::Letters => "a name has 1 to 64 letters, digits, '-', '_' or '.'",
+        })
     }
 }
 
 impl std::error::Error for BadName {}
 
-fn name(text: &str) -> Result<JournalName, BadName> {
-    JournalName::new(text).ok_or(BadName)
+fn tenant_name(text: &str) -> Result<TenantName, BadName> {
+    TenantName::new(text).ok_or(BadName::Letters)
 }

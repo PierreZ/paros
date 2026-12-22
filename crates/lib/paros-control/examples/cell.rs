@@ -11,10 +11,10 @@ use std::net::SocketAddr;
 use std::pin::pin;
 use std::task::{Context, Poll, Waker};
 
-use paros_consensus::journal::LeaderUuid;
+use paros_consensus::journal::{JournalId, LeaderUuid};
 use paros_control::cell::{
-    Cell, Command, Creation, Done, JournalName, MachineId, Manifest, Plan, Refusal, RequestId,
-    Service, Start, WriteLimits, work,
+    Cell, CellIds, Command, Creation, Done, JournalName, MachineId, Manifest, Plan, Refusal,
+    RequestId, Start, TenantId, TenantName, WriteLimits, work,
 };
 use paros_replicated_state_machine::journal::mem::MemJournal;
 use paros_replicated_state_machine::journal::{Journal, WriterMode};
@@ -49,7 +49,12 @@ async fn run<J: Journal + Copy>(journal: J) {
     // `cell init`: five machines, each with the id it drew, get one plan.
     let ids = [0xA1, 0xB2, 0xC3, 0xD4, 0xE5].map(MachineId);
     let first = ids.into_iter().zip((1..=5).map(socket));
-    let plan = Plan::new(first.clone(), WriteLimits::DEFAULT).expect("five machines");
+    let own = CellIds {
+        tenant: TenantId(0xCE11),
+        control: JournalId(0xC0),
+        election: JournalId(0xE1),
+    };
+    let plan = Plan::new(own, first.clone(), WriteLimits::DEFAULT).expect("five machines");
     let mut manifests: Vec<Manifest> = first
         .map(|(id, socket)| Manifest::new(id, socket))
         .collect();
@@ -57,50 +62,57 @@ async fn run<J: Journal + Copy>(journal: J) {
         manifest
             .take(plan.clone())
             .expect("a machine without a cell");
-        // The plan alone names the tasks of the control journal: nobody
-        // read a record yet.
+        // The plan alone names the tasks of the two journals of the cell:
+        // nobody read a record yet.
         let started = start(manifest, None);
-        println!(
-            "{} starts {started} tasks of the control journal",
-            manifest.machine()
-        );
+        println!("{} starts {started} tasks of the cell", manifest.machine());
     }
 
     // The first machine wins the control journal: it is the controller.
-    // Its first record tells where it answers.
     let mut controller = follower(journal, &plan);
     controller
         .lead(LeaderUuid(1))
         .await
         .expect("a free journal");
-    let renew = Command::Renew {
-        machine: ids[0],
-        service: Service(b"the reference of its calls".to_vec()),
-    };
-    let renewed = controller.propose(&renew).await.expect("the writer writes");
-    assert_eq!(renewed.outcome, Ok(Done::Renewed));
 
-    // A client creates a journal. The controller places it and writes it.
+    // A client creates a tenant. The controller draws its id.
+    let acme = TenantName::new("acme").expect("a name");
+    let cell = controller.state().expect("the state is known");
+    let drawn = TenantId(0xACE);
+    let Ok(Creation::Write(tenant)) = cell.create_tenant(&acme, RequestId(76), drawn) else {
+        panic!("a new tenant");
+    };
+    let founded = controller.propose(&tenant).await.expect("a write");
+    let Ok(Done::CreatedTenant(new)) = founded.outcome else {
+        panic!("a new tenant is created: {:?}", founded.outcome);
+    };
+    assert_eq!(new.id, drawn);
+    println!("tenant {acme} exists");
+
+    // A client creates a journal in it. The controller draws an id, places
+    // the journal on machines that answer, and writes it.
     let orders = JournalName::new("orders").expect("a name");
     let request = RequestId(77);
+    let create =
+        |cell: &Cell, request| cell.create(&acme, &orders, request, JournalId(0x0DE5), |_| true);
     let cell = controller.state().expect("the state is known");
-    let Ok(Creation::Write(create)) = cell.create(&orders, request) else {
+    let Ok(Creation::Write(record)) = create(cell, request) else {
         panic!("a new name is placed");
     };
     let created = controller
-        .propose(&create)
+        .propose(&record)
         .await
         .expect("the writer writes");
-    let Ok(Done::Created(id)) = created.outcome else {
+    let Ok(Done::Created(new)) = created.outcome else {
         panic!("a placed journal is created: {:?}", created.outcome);
     };
-    println!("journal {orders} is born with id {}", id.0);
+    println!("journal {acme}/{orders} is born with id {:x}", new.id.0);
 
     // The client lost the answer and asks again: same answer, no record.
     let cell = controller.state().expect("the state is known");
-    assert_eq!(cell.create(&orders, request), Ok(Creation::Done(id)));
+    assert_eq!(create(cell, request), Ok(Creation::Done(new)));
     // Another request for the same name is refused.
-    let taken = cell.create(&orders, RequestId(78));
+    let taken = create(cell, RequestId(78));
     assert_eq!(taken, Err(Refusal::NameTaken));
 
     // Nobody sends an order. Each machine reads the control journal, and
@@ -134,15 +146,17 @@ async fn run<J: Journal + Copy>(journal: J) {
     // it at its next write, and stops.
     let mut next = follower(journal, &plan);
     next.lead(LeaderUuid(2)).await.expect("a takeover");
-    let late = controller.propose(&renew).await;
+    let late = controller.propose(&register).await;
     assert!(matches!(late, Err(Error::Deposed(_))));
     let cell = next.state().expect("the state is known");
-    assert_eq!(cell.create(&orders, request), Ok(Creation::Done(id)));
+    assert_eq!(create(cell, request), Ok(Creation::Done(new)));
     println!("the next controller gives the same answer for {orders}");
 
     // Any machine describes the journal to a client: the configuration is
     // all that a handle needs.
-    let config = cell.open(&orders).expect("a known journal").config();
+    let config = cell.open(&acme, &orders);
+    let opened = config.expect("a known tenant").expect("a known journal");
+    let config = opened.config();
     for (role, address) in config.tasks() {
         println!("  {:<10} {address}", role.name());
     }

@@ -2,8 +2,8 @@
 //!
 //! ```text
 //! WhereIs         fixed endpoint, on every machine   -> two references
-//! Catalog         on every machine                   open, list
-//! CellController  on the machine of the controller   create, register, health
+//! Catalog         on every machine                   open, list, list_tenants, plan
+//! CellController  on the machine of the controller   create, create_tenant, register, health
 //! ```
 //!
 //! [`WhereIs`] is the one well-known endpoint. The two others are dynamic:
@@ -13,13 +13,17 @@
 //!
 //! - A machine registers [`Catalog`] once in the life of its process. A
 //!   call through a reference of an earlier life is refused as stale.
-//! - A machine registers [`CellController`] when it becomes the controller, and
-//!   drops it when another one takes its place. A call never reaches a
+//! - A machine registers [`CellController`] when it asks to become the
+//!   controller, and answers `NotReady` until it is. It drops the service
+//!   when another one takes its place. A call never reaches a
 //!   machine that knows that it stopped being the controller.
 //!
 //! A caller that gets such a refusal asks [`WhereIs`] again. moonpool-rpc
 //! delivers a call at most once and never repeats it. Each call here is
 //! safe to repeat, so the caller repeats it.
+//!
+//! A caller sends the names of a tenant and of a journal. An id in an answer
+//! is an address, never a right.
 //!
 //! The crate depends on no other crate of paros. The client is in
 //! paros-client, and the answers are in parosd. The packets of one journal
@@ -46,14 +50,16 @@ pub enum Status {
     Done = 1,
     /// The request holds no value of its type.
     BadRequest = 2,
-    /// Another request created a journal with this name.
+    /// Another request took this name.
     NameTaken = 3,
-    /// No journal has this name.
+    /// The tenant has no journal with this name.
     NotFound = 4,
     /// The machine registered at another address before.
     Moved = 5,
     /// Another machine took the address of this one.
     Replaced = 6,
+    /// The cell has no tenant with this name.
+    UnknownTenant = 7,
 }
 
 /// Asks a machine where the calls of the cell are.
@@ -66,8 +72,8 @@ pub struct WhereReply {
     /// The catalog of the machine that answers.
     #[prost(message, optional, tag = "1")]
     pub catalog: Option<CatalogRef>,
-    /// The controller of the last renewal that the machine read. It may
-    /// be gone: the call then fails, and the caller asks again.
+    /// The controller, as the machine knows it. It may be gone: the call
+    /// then fails, and the caller asks again.
     #[prost(message, optional, tag = "2")]
     pub controller: Option<CellControllerRef>,
 }
@@ -86,15 +92,23 @@ impl RpcMethod for WhereIs {
 /// Asks to open a journal.
 #[derive(Clone, PartialEq, prost::Message)]
 pub struct OpenRequest {
-    /// The name of the journal.
+    /// The name of the journal in its tenant.
     #[prost(string, tag = "1")]
     pub name: String,
+    /// The name of the tenant.
+    #[prost(string, tag = "2")]
+    pub tenant: String,
+    /// The machine must have read the record at this position: the highest
+    /// one of a [`CreateReply`] that the caller got. A machine that did not
+    /// answers `NotReady`.
+    #[prost(uint64, optional, tag = "3")]
+    pub position: Option<u64>,
 }
 
 /// The answer to [`OpenRequest`].
 #[derive(Clone, PartialEq, prost::Message)]
 pub struct OpenReply {
-    /// `Done`, `NotFound`, `BadRequest` or `NotReady`.
+    /// `Done`, `UnknownTenant`, `NotFound`, `BadRequest` or `NotReady`.
     #[prost(enumeration = "Status", tag = "1")]
     pub status: i32,
     /// With `Done`: the bytes of a `paros_control::cell::Description`.
@@ -102,44 +116,66 @@ pub struct OpenReply {
     pub description: Vec<u8>,
 }
 
-/// Asks for a page of the journals, in the order of their names.
+/// Asks for a page of the journals of a tenant, in the order of their names.
 #[derive(Clone, PartialEq, prost::Message)]
 pub struct ListRequest {
     /// The page starts after this name. The first page starts after the
     /// empty text.
     #[prost(string, tag = "1")]
     pub after: String,
+    /// The name of the tenant.
+    #[prost(string, tag = "2")]
+    pub tenant: String,
+    /// The machine must have read the record at this position: the highest
+    /// one of a [`CreateReply`] that the caller got. A machine that did not
+    /// answers `NotReady`.
+    #[prost(uint64, optional, tag = "3")]
+    pub position: Option<u64>,
 }
 
-/// One journal of a page.
+/// Asks for a page of the tenants, in the order of their names.
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct ListTenantsRequest {
+    /// The page starts after this name. The first page starts after the
+    /// empty text.
+    #[prost(string, tag = "1")]
+    pub after: String,
+    /// The machine must have read the record at this position: the highest
+    /// one of a [`CreateReply`] that the caller got. A machine that did not
+    /// answers `NotReady`.
+    #[prost(uint64, optional, tag = "3")]
+    pub position: Option<u64>,
+}
+
+/// One tenant or one journal of a page.
 #[derive(Clone, PartialEq, prost::Message)]
 pub struct Listed {
-    /// The name of the journal.
+    /// Its name.
     #[prost(string, tag = "1")]
     pub name: String,
-    /// The id of the journal.
+    /// Its id.
     #[prost(uint64, tag = "2")]
-    pub journal: u64,
+    pub id: u64,
 }
 
-/// The answer to [`ListRequest`].
+/// The answer to [`ListRequest`] and to [`ListTenantsRequest`].
 #[derive(Clone, PartialEq, prost::Message)]
 pub struct ListReply {
-    /// `Done` or `NotReady`.
+    /// `Done`, `UnknownTenant`, `BadRequest` or `NotReady`.
     #[prost(enumeration = "Status", tag = "1")]
     pub status: i32,
     /// The page.
     #[prost(message, repeated, tag = "2")]
-    pub journals: Vec<Listed>,
-    /// Whether journals come after this page.
+    pub page: Vec<Listed>,
+    /// Whether names come after this page.
     #[prost(bool, tag = "3")]
     pub more: bool,
 }
 
-/// Asks to create a journal.
+/// Asks to create a tenant.
 #[derive(Clone, PartialEq, prost::Message)]
-pub struct CreateRequest {
-    /// The name of the journal.
+pub struct CreateTenantRequest {
+    /// The name of the tenant.
     #[prost(string, tag = "1")]
     pub name: String,
     /// The 16 bytes of the request id. A repeat carries the same ones.
@@ -147,15 +183,32 @@ pub struct CreateRequest {
     pub request: Vec<u8>,
 }
 
-/// The answer to [`CreateRequest`].
+/// Asks to create a journal.
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct CreateRequest {
+    /// The name of the journal in its tenant.
+    #[prost(string, tag = "1")]
+    pub name: String,
+    /// The 16 bytes of the request id. A repeat carries the same ones.
+    #[prost(bytes = "vec", tag = "2")]
+    pub request: Vec<u8>,
+    /// The name of the tenant.
+    #[prost(string, tag = "3")]
+    pub tenant: String,
+}
+
+/// The answer to [`CreateRequest`] and to [`CreateTenantRequest`].
 #[derive(Clone, PartialEq, prost::Message)]
 pub struct CreateReply {
-    /// `Done`, `NameTaken`, `BadRequest` or `NotReady`.
+    /// `Done`, `NameTaken`, `UnknownTenant`, `BadRequest` or `NotReady`.
     #[prost(enumeration = "Status", tag = "1")]
     pub status: i32,
-    /// With `Done`: the id of the journal.
+    /// With `Done`: the id of the tenant or of the journal.
     #[prost(uint64, tag = "2")]
-    pub journal: u64,
+    pub id: u64,
+    /// With `Done`: the position of its record in the control journal.
+    #[prost(uint64, tag = "3")]
+    pub position: u64,
 }
 
 /// Asks to bring a machine in the cell.
@@ -175,8 +228,20 @@ pub struct RegisterReply {
     /// `Done`, `Moved`, `Replaced`, `BadRequest` or `NotReady`.
     #[prost(enumeration = "Status", tag = "1")]
     pub status: i32,
+}
+
+/// Asks for the plan of the cell.
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct PlanRequest {}
+
+/// The answer to [`PlanRequest`].
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct PlanReply {
+    /// `Done`, or `NotReady` from a machine that has no plan.
+    #[prost(enumeration = "Status", tag = "1")]
+    pub status: i32,
     /// With `Done`: the bytes of the `paros_control::cell::Plan`, from which
-    /// the machine finds the control journal.
+    /// a new machine finds the control journal.
     #[prost(bytes = "vec", tag = "2")]
     pub plan: Vec<u8>,
 }
@@ -228,13 +293,20 @@ pub trait Catalog {
     /// How to reach the journal of a name.
     #[method(id = 1, schema = 1)]
     async fn open(&self, request: OpenRequest) -> OpenReply;
-    /// The journals of the cell, one page at a time.
+    /// The journals of a tenant, one page at a time.
     #[method(id = 2, schema = 1)]
     async fn list(&self, request: ListRequest) -> ListReply;
+    /// The tenants of the cell, one page at a time.
+    #[method(id = 3, schema = 1)]
+    async fn list_tenants(&self, request: ListTenantsRequest) -> ListReply;
+    /// The plan of the cell. It never changes, so any machine that has it
+    /// answers, with no controller.
+    #[method(id = 4, schema = 1)]
+    async fn plan(&self, request: PlanRequest) -> PlanReply;
 }
 
-/// What only the controller answers. It answers `create` and `register` once
-/// the control journal holds their record.
+/// What only the controller answers. It answers `create`,
+/// `create_tenant` and `register` once the control journal holds the record.
 #[moonpool_rpc::service(id = 0x7063_0002, version = 1)]
 pub trait CellController {
     /// Creates a journal, or answers the one that the same request created.
@@ -247,4 +319,7 @@ pub trait CellController {
     /// Which machines answer the controller.
     #[method(id = 3, schema = 1)]
     async fn health(&self, request: HealthRequest) -> HealthReply;
+    /// Creates a tenant, or answers the one that the same request created.
+    #[method(id = 4, schema = 1)]
+    async fn create_tenant(&self, request: CreateTenantRequest) -> CreateReply;
 }

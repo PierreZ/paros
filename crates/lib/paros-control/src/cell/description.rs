@@ -4,10 +4,11 @@
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
 
-use paros_journal::config::{Address, JournalConfig};
+use paros_journal::config::{Address, JournalConfig, Role};
 
 use super::bytes::{Reader, Writer};
 use super::id::MachineId;
+use super::machine::Task;
 use super::placement::Booking;
 use super::plan::WriteLimits;
 
@@ -52,25 +53,32 @@ impl Description {
     /// The configuration of the journal. This is the one place that builds
     /// a configuration from the state of a cell.
     ///
-    /// The address of a task is `ip:port/task-id`, on the one runtime of
-    /// its machine (the form of `address` in paros-journal-moonpool).
+    /// The address of a task is `ip:port/task`, on the one runtime of its
+    /// machine (the form of `address` in paros-journal-moonpool), with
+    /// [`Task::name`].
     #[must_use]
     pub fn config(&self) -> JournalConfig {
         let booking = &self.booking;
-        let at = |task: &str, id: u64, machine: MachineId| {
-            Address(format!("{}/{task}-{id}", self.sockets[&machine]))
+        let at = |role: Role, machine: MachineId| {
+            let task = Task {
+                tenant: booking.tenant,
+                journal: booking.journal,
+                role,
+            };
+            Address(format!("{}/{}", self.sockets[&machine], task.name()))
         };
         let nodes = booking.nodes.all();
         let matchmakers = booking.matchmakers.all();
         let controllers = booking.controllers.iter();
         let mut config = JournalConfig::new(
             booking.journal,
-            nodes.map(|(id, on)| (id, at("node", id.0, on))),
-            matchmakers.map(|(id, on)| (id, at("matchmaker", id.0, on))),
+            nodes.map(|(id, on)| (id, at(Role::Node(id), on))),
+            matchmakers.map(|(id, on)| (id, at(Role::Matchmaker(id), on))),
         )
+        .with_writer_mode(booking.writers)
         .with_members(booking.nodes.members.keys().copied())
         .with_matchmaker_members(booking.matchmakers.members.keys().copied())
-        .with_controllers(controllers.map(|(id, on)| (*id, at("controller", id.0, *on))));
+        .with_controllers(controllers.map(|(id, on)| (*id, at(Role::Controller(*id), *on))));
         config.tunables = self.limits.tunables();
         config
     }

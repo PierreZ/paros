@@ -4,11 +4,11 @@
 //! A reader is total: bytes that hold no value give `None`, never a panic.
 
 use std::collections::BTreeMap;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr, SocketAddrV6};
 
-use paros_consensus::journal::JournalId;
+use paros_consensus::journal::{JournalId, WriterMode};
 
-use super::id::{JournalName, MachineId, TaskId};
+use super::id::{MachineId, TaskId, TenantId};
 use super::placement::{Booking, Seats};
 use super::plan::WriteLimits;
 
@@ -52,11 +52,23 @@ impl Writer {
     }
 
     pub(super) fn socket(&mut self, socket: SocketAddr) {
-        self.bytes(socket.to_string().as_bytes());
+        match socket {
+            SocketAddr::V4(socket) => {
+                self.u8(4);
+                self.0.extend_from_slice(&socket.ip().octets());
+            }
+            SocketAddr::V6(socket) => {
+                self.u8(6);
+                self.0.extend_from_slice(&socket.ip().octets());
+                self.u32(socket.flowinfo());
+                self.u32(socket.scope_id());
+            }
+        }
+        self.0.extend_from_slice(&socket.port().to_le_bytes());
     }
 
-    pub(super) fn name(&mut self, name: &JournalName) {
-        self.bytes(name.as_str().as_bytes());
+    pub(super) fn text(&mut self, text: &str) {
+        self.bytes(text.as_bytes());
     }
 
     pub(super) fn limits(&mut self, limits: WriteLimits) {
@@ -81,7 +93,9 @@ impl Writer {
     }
 
     pub(super) fn booking(&mut self, booking: &Booking) {
+        self.u64(booking.tenant.0);
         self.u64(booking.journal.0);
+        self.u8(u8::from(booking.writers == WriterMode::Multi));
         self.seats(&booking.nodes.members);
         self.seats(&booking.nodes.spares);
         self.seats(&booking.matchmakers.members);
@@ -142,16 +156,24 @@ impl<'a> Reader<'a> {
         Some(head)
     }
 
-    fn text(&mut self) -> Option<&'a str> {
+    pub(super) fn text(&mut self) -> Option<&'a str> {
         std::str::from_utf8(self.bytes()?).ok()
     }
 
     pub(super) fn socket(&mut self) -> Option<SocketAddr> {
-        self.text()?.parse().ok()
-    }
-
-    pub(super) fn name(&mut self) -> Option<JournalName> {
-        JournalName::new(self.text()?)
+        let port = |input: &mut Self| input.take().map(u16::from_le_bytes);
+        match self.u8()? {
+            4 => {
+                let ip = IpAddr::from(self.take::<4>()?);
+                Some(SocketAddr::new(ip, port(self)?))
+            }
+            6 => {
+                let ip = self.take::<16>()?.into();
+                let (flow, scope) = (self.u32()?, self.u32()?);
+                Some(SocketAddrV6::new(ip, port(self)?, flow, scope).into())
+            }
+            _ => None,
+        }
     }
 
     pub(super) fn limits(&mut self) -> Option<WriteLimits> {
@@ -188,7 +210,13 @@ impl<'a> Reader<'a> {
 
     pub(super) fn booking(&mut self) -> Option<Booking> {
         Some(Booking {
+            tenant: TenantId(self.u64()?),
             journal: JournalId(self.u64()?),
+            writers: if self.flag()? {
+                WriterMode::Multi
+            } else {
+                WriterMode::Single
+            },
             nodes: Seats {
                 members: self.seats()?,
                 spares: self.seats()?,

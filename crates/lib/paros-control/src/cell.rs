@@ -1,11 +1,12 @@
-//! A cell: a group of machines that serves journals by name.
+//! A cell: a group of machines that serves journals by name. The names are
+//! those of a tenant: two tenants can both have a journal `orders`.
 //!
 //! The state of a cell is one paros journal, the **control journal**. One
 //! machine at a time writes it, the **controller**; every machine folds it
 //! into the same [`Cell`]:
 //!
 //! ```text
-//! client -- create("orders") --> controller -- Command::Create --> control journal
+//! client -- create("acme", "orders") --> controller -- Command::Create --> control journal
 //!                                                                    |
 //!            every machine reads the control journal  <--------------+
 //!            and starts what the fold books on it (work)
@@ -36,10 +37,10 @@ pub mod plan;
 pub mod state;
 pub mod team;
 
-pub use command::{Command, Done, Refusal};
+pub use command::{Command, Created, Done, Refusal};
 pub use description::Description;
-pub use id::{JournalName, MachineId, RequestId, Service};
+pub use id::{JournalName, MachineId, RequestId, TenantId, TenantName};
 pub use machine::{Manifest, Start, Task, Work, work};
 pub use placement::{Booking, Seats};
-pub use plan::{Plan, WriteLimits};
-pub use state::{Cell, Creation, JournalEntry, Machine, Renewal};
+pub use plan::{CellIds, Plan, WriteLimits};
+pub use state::{Cell, Creation, JournalEntry, Machine, Tenant};

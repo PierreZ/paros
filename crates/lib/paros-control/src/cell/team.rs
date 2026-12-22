@@ -4,15 +4,16 @@
 //! `DDTeamCollection`), with the words of the copysets paper:
 //!
 //! 1. A cell wants [`TEAMS_PER_MACHINE`] teams for each machine: `P` of the
-//!    paper. A machine then shares its journals with at most
-//!    `P * (MEMBERS - 1)` others, its scatter width.
+//!    paper. A machine is then in about that many teams, and shares the
+//!    membership of its journals with about `P * (MEMBERS - 1)` others, its
+//!    scatter width. The spares are not in this count.
 //! 2. While the cell has fewer teams, a new journal gets a new team. It
 //!    starts with the machine that is in the fewest teams. The two others
 //!    are the pair that shares the fewest teams with it and with each other,
-//!    then the pair in the fewest teams. So two teams share at most one
-//!    machine, as long as the size of the cell permits it.
+//!    then the pair in the fewest teams. In a cell of 14 machines or more,
+//!    two teams share at most one machine.
 //! 3. After that, a new journal takes the team that has the least load.
-//! 4. A team with a lost machine gets no new journal, and no longer counts:
+//! 4. A team with a lost or a silent machine gets no new journal, and no longer counts:
 //!    the cell builds another one.
 //!
 //! No command and no state names a team. The bookings are the teams, as the
@@ -105,12 +106,6 @@ impl Loads {
         Self(loads)
     }
 
-    pub(super) fn add_tasks(&mut self, machine: MachineId, tasks: usize) {
-        if let Some(load) = self.0.get_mut(&machine) {
-            load.tasks += tasks;
-        }
-    }
-
     pub(super) fn tasks(&self, machine: MachineId) -> usize {
         self.0.get(&machine).map_or(0, |load| load.tasks)
     }
@@ -171,32 +166,32 @@ impl Usage {
     }
 }
 
-/// The team of a new journal: see the module.
-///
-/// # Panics
-///
-/// With fewer than [`MEMBERS`] machines.
-pub(super) fn choose<'a>(loads: &Loads, booked: impl Iterator<Item = &'a Booking>) -> Team {
+/// The team of a new journal: see the module. `None` with fewer than
+/// [`MEMBERS`] machines.
+pub(super) fn choose<'a>(loads: &Loads, booked: impl Iterator<Item = &'a Booking>) -> Option<Team> {
     let count = loads.0.len();
-    assert!(count >= MEMBERS, "a cell has {MEMBERS} machines");
+    if count < MEMBERS {
+        return None;
+    }
     let teams: BTreeSet<Team> = booked
         .filter_map(Team::of)
         .filter(|team| loads.fits(team))
         .collect();
     let usage = Usage::new(&teams);
     let wanted = (TEAMS_PER_MACHINE * count).div_ceil(MEMBERS);
-    let unused = loads.machines().any(|machine| usage.teams(machine) == 0);
-    let new = (teams.len() < wanted || unused)
+    let new = (teams.len() < wanted)
         .then(|| build(loads, &teams, &usage))
         .flatten();
     new.or_else(|| {
-        let load = |team: &Team| -> usize {
+        // The members first, because they carry the data, then all tasks.
+        let load = |team: &Team| -> (usize, usize) {
             let members = team.members.iter();
-            members.map(|machine| loads.members(*machine)).sum()
+            let members = members.map(|machine| loads.members(*machine)).sum();
+            let tasks = team.machines().map(|machine| loads.tasks(machine)).sum();
+            (members, tasks)
         };
         teams.into_iter().min_by_key(load)
     })
-    .expect("a cell with no team can build one")
 }
 
 /// A new team, or `None` when every team with the least used machine
