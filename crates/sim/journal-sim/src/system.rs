@@ -12,6 +12,7 @@
 
 use std::collections::BTreeSet;
 use std::future::Future;
+use std::ops::Range;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
@@ -37,6 +38,13 @@ pub trait System: Send + Sync + 'static {
     /// Does the system survive a rotted record? A system with one copy of
     /// each record cannot: the levels never rot its disk.
     fn survives_rot(&self) -> bool;
+
+    /// The time between two wipes at a level that wipes disks, in
+    /// milliseconds; `None` for that of moonpool. The fault engine still
+    /// judges each wipe.
+    fn wipe_interval_ms(&self) -> Option<Range<usize>> {
+        None
+    }
 
     /// The system runs at `level`. A campaign calls it once, before it
     /// builds the simulation. A system that does nothing more at a higher
@@ -155,18 +163,20 @@ pub trait System: Send + Sync + 'static {
         true
     }
 
-    /// The sizes of a configuration that an operator's move may name: 3 or
-    /// 5 nodes for a system that sets no bound.
+    /// Does a move onto `nodes` keep what its quorum system needs of nodes
+    /// that are not lost (a majority, or all but the failures that a grid
+    /// tolerates)? The quiet tail asks this. A system that loses no node
+    /// says yes.
+    fn keeps_quorum(&self, ctx: &SimContext, nodes: &[TaskId]) -> bool {
+        let _ = (ctx, nodes);
+        true
+    }
+
+    /// The sizes of a configuration that a move of the operator names: 3
+    /// or 5 nodes, or the one size of a grid journal (`rows * cols`).
     fn move_sizes(&self, ctx: &SimContext) -> Vec<usize> {
         let _ = ctx;
         vec![3, 5]
-    }
-
-    /// Does a move onto `nodes` keep a majority of nodes that are not lost?
-    /// The quiet tail asks this. A system that loses no node says yes.
-    fn keeps_majority(&self, ctx: &SimContext, nodes: &[TaskId]) -> bool {
-        let _ = (ctx, nodes);
-        true
     }
 
     /// A connection to the system, for the workload.

@@ -24,14 +24,24 @@
 //! rule on a `Recover` below the watermark only saves a round: no control
 //! turns it off alone (D2 of `docs/design/paper-departures.md`).
 
-use super::{Ballot, ColocatedNode, Message, NodeRole, Slot};
+use super::{Ballot, ColocatedNode, Message, NodeId, NodeRole, Slot};
 use crate::matchmaker::RegistrationKind;
 
 /// The stall a node watches: the first unchosen slot it saw stalled and the
 /// ticks it stayed there. Volatile.
+///
+/// The count starts again with each new leadership, of this node or of the
+/// leader that it follows: a new leader proposes the slot in its own rounds,
+/// and those get a full timeout. If the count of a follower went on through
+/// the campaign, its `Recover` would end each new leadership at the first
+/// beat, again and again. So a `Prepare` starts no count, and a follower asks
+/// for no new round before a beat at its ballot.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct RecoverClock {
     at: Option<Slot>,
+    /// The leadership that the node has or follows, once it has won it or
+    /// heard a beat of it: the round and the leader. A move keeps both.
+    led: Option<(u64, NodeId)>,
     ticks: u64,
 }
 
@@ -45,11 +55,6 @@ impl RecoverClock {
         }
         self.ticks = self.ticks.saturating_add(1);
         self.ticks
-    }
-
-    /// The log moved or does not stall: nothing to watch.
-    fn clear(&mut self) {
-        *self = Self::default();
     }
 
     /// The stall at the watched slot was acted on: wait a full timeout
@@ -67,11 +72,24 @@ impl ColocatedNode {
             || (self.role == NodeRole::Leader && !self.proposer.rounds().by_slot().is_empty())
     }
 
+    /// This node won `ballot`, or heard a beat of its leader. The
+    /// count of the stall starts again with a new leadership. Below the
+    /// acceptor floor it goes on: no round heals that stall, and the pull that
+    /// does needs no leader.
+    pub(super) fn follow_leadership(&mut self, ballot: Ballot) {
+        let led = Some((ballot.round, ballot.node));
+        if self.recover.led != led {
+            self.recover.led = led;
+            if self.first_unchosen() >= self.acceptor.first_slot() {
+                self.recover.restart();
+            }
+        }
+    }
+
     /// Per-tick recover clock. A node without an election clock never
     /// recovers by itself: a test that elects by hand drives it.
     pub(super) fn tick_recover(&mut self) {
         if self.election_timeout == 0 || !self.log_stalls() {
-            self.recover.clear();
             return;
         }
         let at = self.first_unchosen();
@@ -110,6 +128,11 @@ impl ColocatedNode {
                     // No leader to ask: the election clock heals it.
                     return;
                 };
+                if self.recover.led != Some((self.ballot.round, self.ballot.node)) {
+                    // A campaign is under way. A `Recover` at its ballot could
+                    // end the leadership that it wins.
+                    return;
+                }
                 probe!(
                     reachable,
                     "recover: a learner whose log stalled asks its leader for a new round"

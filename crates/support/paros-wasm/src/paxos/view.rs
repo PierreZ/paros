@@ -840,6 +840,13 @@ fn other_shape(message: &paros_consensus::Message) -> Shape {
             None,
             format!("HeartbeatAck {}", show_ballot(*ballot)),
         ),
+        M::ProxyHeartbeatAck { ballot, .. } => (
+            "ProxyHeartbeatAck",
+            "heartbeat",
+            Some(*ballot),
+            None,
+            format!("ProxyHeartbeatAck {}", show_ballot(*ballot)),
+        ),
         M::ChosenWatermark { watermark, .. } => (
             "ChosenWatermark",
             "heartbeat",
@@ -960,6 +967,7 @@ fn is_reply(message: &paros_consensus::Message) -> bool {
             | M::Accepted { .. }
             | M::Nack { .. }
             | M::HeartbeatAck { .. }
+            | M::ProxyHeartbeatAck { .. }
             | M::CatchUpResponse { .. }
             | M::ChosenWatermark { .. }
             | M::TrimmedTo { .. }

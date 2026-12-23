@@ -337,6 +337,7 @@ mod invariants;
 mod matchmaking;
 mod phase2;
 mod pool;
+mod proxies;
 mod quorum_reads;
 mod reconfigure;
 mod recovery;

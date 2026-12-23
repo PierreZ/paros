@@ -30,7 +30,9 @@ mod old_leader;
 mod readers;
 mod removed;
 mod retire;
+mod seats;
 mod sites;
+mod steady;
 pub mod trace;
 mod writers;
 
@@ -62,14 +64,16 @@ use paros_consensus::{
 };
 
 use crate::cluster::sites::{MatchmakerSite, NodeSite, ProxySite, ReplicaSite};
-use crate::oracle::ledger::Ledger;
+use crate::oracle::ledger::{GC_HELD, Ledger};
 use crate::oracle::quorum::Phase2Rule;
 use crate::oracle::reads::Reads;
+use crate::oracle::seats::Seats;
 
 pub use cut_off::READ_PAST_REFUSAL;
 pub use flavor::{Flavor, Mutant, SEEDS, Steer};
 pub use readers::READ_ANSWERED;
 pub use removed::REMOVED_LEADER_ENDS;
+pub use steady::{PROXY_SERVES, STEADY_LEADER, WRITES_ADVANCE};
 pub use trace::{ClusterEvent, Cmd, Rule, Spec, TAUGHT};
 pub use writers::WRITER_ANSWERED;
 
@@ -133,6 +137,15 @@ pub mod reach {
         "cluster: a proxy forgot rounds below a watermark or a ballot";
     /// A proxy crashed with rounds open.
     pub const PROXY_CRASH: &str = "cluster: a proxy crashed with rounds open";
+    /// The leadership lasted while a proxy leader was too slow for a round.
+    pub const PROXY_TOO_SLOW: &str = "cluster: a leader lasted beside a proxy leader too slow";
+    /// A leader handed a proxy leader that is cut from the acceptors the slot of
+    /// another one, because its answers come first.
+    pub const PROXY_FIRST: &str = "cluster: a proxy leader that is cut off took another's slot";
+    /// The writes went on past a proxy leader that is cut from the acceptors.
+    pub const PROXY_CUT: &str = "cluster: the writes went on past a proxy leader that is cut off";
+    /// A proxy leader that came back after the faults ran a round.
+    pub const PROXY_SERVES_AGAIN: &str = "cluster: a proxy leader that came back ran a round";
     /// A replica applied a slot.
     pub const REPLICA_APPLIED: &str = "cluster: a replica applied a slot";
     /// A leaderless read was answered at an acceptor.
@@ -210,6 +223,17 @@ pub mod reach {
     pub const REPLICA_REPLIED: &str = "cluster: the replica of a slot answered a client";
     /// A replica answered a copy of a request in a slot of another replier.
     pub const REPLICA_REPLIED_COPY: &str = "cluster: a replica answered a copy in another's slot";
+    /// A replica lost its disk.
+    pub const REPLICA_WIPED: &str = "cluster: a replica lost its disk";
+    /// A leader heard less from a replica seated again than its lost store
+    /// reported.
+    pub const SEATED_REPORTS_LESS: &str = "cluster: a replica seated again reported less";
+    /// The answer of a replica seated again was lost on its way to a leader
+    /// that heard its lost store at an earlier ballot.
+    pub const SEATED_UNHEARD: &str = "cluster: a new ballot missed a seated replica's answer";
+    /// A leader asked for GC while a replica that had passed the fence before
+    /// it lost its disk was behind it again.
+    pub const GC_PAST_A_LOSS: &str = "cluster: a leader asked for GC past a lost replica store";
     /// A result batch named an unbatcher after the first: the turn moved.
     pub const LATER_UNBATCHER: &str = "cluster: a result batch went to a later unbatcher";
     /// A disk lost the value of a chosen record.
@@ -327,13 +351,26 @@ enum ProxyAnswers {
     Delivered,
     /// The network loses every one of them whose slot is `2` or `3` modulo
     /// `4` until `calm` ([`Steer::StalledProxyRounds`]). Each proxy gets
-    /// slots of both halves (the pair rule moves a slot from proxy to
+    /// slots of both halves (a new round moves a slot from proxy to
     /// proxy), so it still decides rounds in the chaos. A lost message is a
     /// fault the contract allows: the leader heals each stalled slot by a
     /// new round (`node/recover.rs`), and the proxies keep the pending
     /// rounds of the old ballots until a later ballot or a watermark passes
-    /// them.
+    /// them. A node that does not lead misses each `Commit` and each
+    /// catch-up page until `calm`, so a new leader starts below the
+    /// watermark that the leader before it taught a proxy, and learns the
+    /// slots below it from a peer while its own rounds for them stall.
     Lost,
+}
+
+impl ProxyAnswers {
+    /// What the chaos of a walk with `steer` does.
+    fn of(steer: Steer) -> Self {
+        match steer {
+            Steer::StalledProxyRounds => Self::Lost,
+            _ => Self::Delivered,
+        }
+    }
 }
 
 /// A party drains at most this many batches in a row.
@@ -496,6 +533,10 @@ pub struct Cluster {
     replicas: Vec<ReplicaSite>,
     matchmakers: Vec<MatchmakerSite>,
     ledger: Ledger,
+    /// The stores of the replica tier ([`crate::oracle::seats`]).
+    seats: Seats,
+    /// What the steer of a [`Steer::SeatedAgain`] walk does now.
+    losses: seats::Losses,
     reads: Reads,
     /// The next read token.
     next_ctx: u64,
@@ -511,6 +552,15 @@ pub struct Cluster {
     cut_off: cut_off::CutOff,
     /// The move of a [`Steer::RemovedLeader`] walk.
     removed_leader: removed::RemovedLeader,
+    /// The writes of a [`Steer::LostProxy`] walk.
+    steady: steady::Steady,
+    /// The slow proxy leaders of a [`Steer::LostProxy`] walk.
+    slow_proxies: Vec<steady::SlowProxy>,
+    /// The proxy leader of a [`Steer::LostProxy`] walk that reaches no
+    /// acceptor.
+    cut_proxy: Option<ProxyId>,
+    /// The newest beat that each proxy leader answered to a node.
+    proxy_beats: BTreeMap<ProxyId, (Ballot, u64)>,
     /// The hosts whose reader folded a refusal of the node that was cut off.
     refused_in_the_cut: BTreeSet<NodeId>,
     /// A reader's round carries up to this many reads, drawn per seed.
@@ -576,7 +626,8 @@ pub struct Cluster {
     /// The deposed leader and the members that hear no later ballot
     /// ([`Steer::OldLeader`]).
     old_side: Option<old_leader::OldSide>,
-    /// Whether the long timeouts of the old-leader steer ended.
+    /// Whether the long timeouts of the old-leader and seated-again steers
+    /// ended.
     settled_clocks: bool,
     /// The matchmaker that a [`Steer::HeldCheck`] walk holds down while a
     /// retirement check runs, and the node that asked the check
@@ -647,6 +698,14 @@ impl Model for Cluster {
         if !self.flavor.allows(action) {
             return;
         }
+        if self.a_loss_is_shielded()
+            && matches!(
+                action,
+                Action::StepDown | Action::Usurp | Action::Reconfigure
+            )
+        {
+            return;
+        }
         match action {
             Action::Tick => self.tick_all(cx),
             Action::Propose if self.flavor.steer == Steer::Compacting => {
@@ -669,6 +728,13 @@ impl Model for Cluster {
             // before node 0 stops.
             Action::Propose
                 if self.flavor.steer == Steer::BehindReplicas && cx.phase() == Phase::Quiet => {}
+            // A leader deposed while its followers lag: the next one starts
+            // below its watermark ([`ProxyAnswers::Lost`]).
+            Action::Propose
+                if self.flavor.steer == Steer::StalledProxyRounds && cx.rng().chance(1, 4) =>
+            {
+                self.usurp(cx);
+            }
             Action::Propose if self.flavor.writers == WriterMode::Multi => self.write_many(cx),
             Action::Propose => self.propose(cx),
             Action::Claim => self.claim(cx),
@@ -695,6 +761,9 @@ impl Model for Cluster {
             // The network loses what a held-back node would hear.
             return;
         }
+        if self.answers_unheard(&envelope) {
+            return;
+        }
         if self.learns_slowly(&envelope) {
             sometimes!(true, reach::SLOW_LEARNER);
             return;
@@ -708,7 +777,6 @@ impl Model for Cluster {
                 Wire::Paxos(msg @ (Message::PreReadAck { .. } | Message::ReadRefused { .. })),
             ) => self.reader_step(id, msg, cx),
             (Party::Node(id), wire) => {
-                let mutant = self.flavor.mutant;
                 if self.node(id).live.is_none() {
                     return;
                 }
@@ -716,21 +784,24 @@ impl Model for Cluster {
                     self.discover(id, reply, cx);
                 }
                 if let Wire::Paxos(msg) = &wire
-                    && (self.cut_from(id, msg) || self.deafens(id, msg))
+                    && (self.cut_from(id, msg)
+                        || self.deafens(id, msg)
+                        || self.lost_to_a_follower(id, msg))
                 {
                     return;
                 }
                 if self.starves_the_removed_leader(id, &wire) {
                     return;
                 }
+                if self.hides_a_proxy(&wire) {
+                    cx.record(ClusterEvent::Planted);
+                    return;
+                }
+                self.note_answer(&wire);
                 match wire {
                     Wire::Paxos(mut msg) => {
-                        if tamper(mutant, &mut msg, false) {
-                            cx.record(ClusterEvent::Planted);
-                        }
-                        if self.plant_floor(&mut msg) {
-                            cx.record(ClusterEvent::Planted);
-                        }
+                        self.plant_in(&mut msg, cx);
+                        self.hears_a_replica(id, &mut msg, cx);
                         self.judge_jump(id, &msg);
                         if let Message::Nack { from, floor, .. } = &msg {
                             self.tracer.taught(id, *from, *floor);
@@ -801,6 +872,8 @@ impl Model for Cluster {
     /// for the next fsync.
     fn node_weight(&self, party: &Party) -> u32 {
         match *party {
+            // One leader hears the lost store and the new one.
+            _ if self.a_loss_is_shielded() && self.is_up(party) => 0,
             Party::Node(id) if self.node(id).live.is_some() && self.node(id).unsynced() > 0 => 3,
             Party::Matchmaker(id)
                 if self.flavor.steer == Steer::StarvedMember
@@ -841,6 +914,9 @@ impl Model for Cluster {
                 }
                 let event = trace::Tracer::proxy_crash(id);
                 cx.record(event);
+            }
+            Party::Replica(id) if self.may_wipe_replica(id) && cx.rng().chance(1, 3) => {
+                self.wipe_replica(id);
             }
             Party::Replica(id) => {
                 let unsynced = self.replica(id).unsynced();
@@ -958,8 +1034,12 @@ impl Model for Cluster {
             self.admit_nodes_and_replicas();
         }
         self.stop_for_good(cx);
+        if self.flavor.steer == Steer::LostProxy {
+            self.lose_a_proxy(cx);
+            return;
+        }
         // Some proxies stay dead for the tail: a new round of the leader,
-        // which the pair rule gives a live proxy, is the only way their
+        // which gives the slot to a live proxy, is the only way their
         // rounds decide. At most `f` of them, and never every proxy: a
         // configuration survives `f` failures with `f + 1` proxies
         // (Compartmentalized Paxos §3.1), and with every proxy gone no slot
@@ -1022,6 +1102,7 @@ impl Model for Cluster {
         self.writers.idle()?;
         self.cut_healed()?;
         self.removed_leader_gone()?;
+        self.steady_leader()?;
         let leaders = self.leaders();
         let [leader] = leaders.as_slice() else {
             return Err(format!("{} leaders", leaders.len()));
@@ -1158,11 +1239,6 @@ impl Cluster {
             _ => 0..0,
         };
         let slow_learners = slow.map(|id| (NodeId(id), None)).collect();
-        let proxy_answers = if flavor.steer == Steer::StalledProxyRounds {
-            ProxyAnswers::Lost
-        } else {
-            ProxyAnswers::Delivered
-        };
         // A reader's round carries one to four reads.
         let flush_reads = 1 + Self::index(cx.rng().below(4));
         let mut cluster = Self {
@@ -1172,6 +1248,8 @@ impl Cluster {
             replicas: Vec::new(),
             matchmakers: Vec::new(),
             ledger: Ledger::new(rule, flavor.writers),
+            seats: Seats::default(),
+            losses: seats::Losses::default(),
             reads: Reads::default(),
             next_ctx: 1,
             readers: BTreeMap::new(),
@@ -1179,6 +1257,10 @@ impl Cluster {
             stopped_readers: BTreeMap::new(),
             cut_off: cut_off::CutOff::default(),
             removed_leader: removed::RemovedLeader::default(),
+            steady: steady::Steady::default(),
+            slow_proxies: Vec::new(),
+            cut_proxy: None,
+            proxy_beats: BTreeMap::new(),
             refused_in_the_cut: BTreeSet::new(),
             flush_reads,
             stepped_after_compaction: false,
@@ -1190,7 +1272,7 @@ impl Cluster {
             next_claim: 0,
             leading: BTreeMap::new(),
             crash_odds,
-            proxy_answers,
+            proxy_answers: ProxyAnswers::of(flavor.steer),
             leader_ballot: None,
             early_gc: BTreeSet::new(),
             tracer: trace::Tracer::default(),
@@ -1585,7 +1667,7 @@ impl Cluster {
     fn drain_node(&mut self, id: NodeId, cx: &mut Cx<'_, Self>) {
         let replicas = self.replica_ids();
         for _ in 0..DRAIN_LIMIT {
-            let chaos = cx.phase() == Phase::Chaos;
+            let chaos = cx.phase() == Phase::Chaos && !self.a_loss_is_shielded();
             let crash_before = chaos && cx.rng().chance(1, self.crash_odds);
             let crash_between = chaos && cx.rng().chance(1, CRASH_ODDS);
             let mutant = self.flavor.mutant;
@@ -1616,7 +1698,7 @@ impl Cluster {
             let flight = ready.release();
             self.fold_digest(digest);
             let led = self.led(id, seen.leading.is_some());
-            let planted = (mutant == Some(Mutant::EarlyGc)
+            let planted = ((mutant == Some(Mutant::EarlyGc) || self.a_lost_store_collects(id))
                 && self.early_gc(id, &seen, &mut gc, &mut out))
                 || planted;
             if planted {
@@ -1673,6 +1755,9 @@ impl Cluster {
             }
             let who = format!("node {}", id.0);
             for envelope in &out {
+                if let Wire::Gc(request) = &envelope.msg {
+                    self.gc_sent(id, request);
+                }
                 self.judge_sent(&who, envelope);
             }
             self.send_from(id, out, cx);
@@ -1685,6 +1770,14 @@ impl Cluster {
             if !self.after_batch(id) {
                 return;
             }
+        }
+    }
+
+    /// The planted bugs of the network in a message that reaches a node.
+    fn plant_in(&self, msg: &mut Message, cx: &mut Cx<'_, Self>) {
+        let tampered = tamper(self.flavor.mutant, msg, false);
+        if self.plant_floor(msg) || tampered {
+            cx.record(ClusterEvent::Planted);
         }
     }
 
@@ -1895,6 +1988,16 @@ impl Cluster {
             return;
         };
         let config = node.acceptors();
+        if self.flavor.replica_wipes && config.has_replicas() {
+            // Judged when the request left (`Cluster::gc_sent`).
+            assert!(
+                self.seats.judged_gc_of(node.ballot()),
+                "{GC_HELD}: node {} collected at {:?} with no request of its own",
+                id.0,
+                node.ballot()
+            );
+            return;
+        }
         let learners: Vec<String> = if config.has_replicas() {
             (REPLICA_BASE..)
                 .take(config.replica_count())
@@ -2012,6 +2115,7 @@ impl Cluster {
                 command,
                 ..
             } => self.ledger.proposed(who, *slot, *ballot, command),
+            Message::Heartbeat { .. } => self.beat_sent(msg),
             _ => {}
         }
     }
@@ -2245,6 +2349,18 @@ impl Cluster {
         );
     }
 
+    /// Whether the chaos loses `msg` on its way to node `id`, a `Commit` or a
+    /// catch-up page to a node that does not lead ([`ProxyAnswers::Lost`]).
+    fn lost_to_a_follower(&self, id: NodeId, msg: &Message) -> bool {
+        self.proxy_answers == ProxyAnswers::Lost
+            && !self.calmed
+            && matches!(
+                msg,
+                Message::Commit { .. } | Message::CatchUpResponse { .. }
+            )
+            && !self.leaders().contains(&id)
+    }
+
     /// Whether the chaos loses `msg` on its way to a proxy leader
     /// ([`ProxyAnswers::Lost`]).
     fn lost_to_a_proxy(&self, msg: &Message) -> bool {
@@ -2341,7 +2457,10 @@ impl Cluster {
                     WriteOp::TrimmedTo { point, state } => {
                         self.ledger.jumped(&who, *point, state);
                     }
-                    WriteOp::Report(watermark) => self.ledger.reported(&who, *watermark),
+                    WriteOp::Report(watermark) => {
+                        self.ledger.reported(&who, *watermark);
+                        self.seats.reported(id, *watermark);
+                    }
                     _ => {}
                 }
             }
@@ -2350,6 +2469,7 @@ impl Cluster {
                 self.ledger.synced(&who, index);
             }
             for envelope in out {
+                self.replica_sent(id, &envelope);
                 cx.send(envelope);
             }
             for c in &committed {
@@ -2406,6 +2526,7 @@ impl Cluster {
             self.admit_all();
             self.held_back = None;
             self.tick_removed_leader(cx);
+            self.tick_steady(cx);
             self.slow_learners.clear();
             if self.flavor.steer == Steer::BehindReplicas {
                 if self.control.dead.is_empty() {
@@ -2420,6 +2541,7 @@ impl Cluster {
         });
         self.release_held_check(cx.phase() == Phase::Settle);
         self.tick_old_side(cx);
+        self.tick_seats(cx);
         self.step_down_after_compaction(cx);
         for i in 0..self.proxies.len() {
             let id = ProxyId(i as u64);
@@ -2850,12 +2972,22 @@ impl Cluster {
         self.move_to(leader, members, cx);
     }
 
-    /// A message to proxy leader `id`, unless the walk loses it or no such
-    /// proxy runs.
-    fn deliver_to_proxy(&mut self, id: ProxyId, mut msg: Message, cx: &mut Cx<'_, Self>) {
+    /// A message to proxy leader `id`, unless the walk loses it or brings it
+    /// later.
+    fn deliver_to_proxy(&mut self, id: ProxyId, msg: Message, cx: &mut Cx<'_, Self>) {
         if self.lost_to_a_proxy(&msg) {
             return;
         }
+        if self.lost_to_the_cut_proxy(id, &msg, cx) {
+            return;
+        }
+        if let Some(msg) = self.hold_for_a_slow_proxy(id, msg, cx) {
+            self.step_proxy(id, msg, cx);
+        }
+    }
+
+    /// Proxy leader `id` steps `msg`, unless no such proxy runs.
+    fn step_proxy(&mut self, id: ProxyId, mut msg: Message, cx: &mut Cx<'_, Self>) {
         let mutant = self.flavor.mutant;
         let Some(proxy) = self.proxy_mut(id).live.as_mut() else {
             return;
@@ -2921,9 +3053,9 @@ impl Cluster {
 
     /// Whether the network loses `envelope`, which would teach a chosen
     /// slot to a slow learner ([`Steer::SlowLearners`],
-    /// [`Steer::BehindReplicas`]).
+    /// [`Steer::BehindReplicas`], [`Steer::SeatedAgain`]).
     fn learns_slowly(&self, envelope: &Envelope) -> bool {
-        matches!(envelope.to, Party::Node(id) if self.slow_learners.contains_key(&id))
+        matches!(envelope.to, Party::Node(id) | Party::Replica(id) if self.slow_learners.contains_key(&id))
             && matches!(
                 envelope.msg,
                 Wire::Paxos(

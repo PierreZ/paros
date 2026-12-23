@@ -411,10 +411,10 @@ impl<'a> Program<'a> {
             self.odd().await;
         } else if self.waits.is_some() {
             match self.ctx.random().random_range(0..10u8) {
-                0..5 => {
+                0..4 => {
                     self.settle().await;
                 }
-                5..8 => {
+                4..8 => {
                     self.sync().await;
                 }
                 // Refused: the write that waits comes first.
@@ -433,7 +433,7 @@ impl<'a> Program<'a> {
             } else if self.checkpoint().await {
                 self.truncate().await;
             }
-        } else if self.deposed_unaware() && self.draws(0.3) {
+        } else if self.deposed_unaware() && self.draws(0.6) {
             // It reads what the new writer wrote, and then writes a
             // checkpoint that the journal refuses.
             if self.sync().await {

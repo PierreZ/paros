@@ -42,7 +42,7 @@ pub use address_book::{AddressBook, address_of, endpoint_of};
 use paros_consensus::Config;
 use paros_consensus::journal::{ClientAddress, JournalId, Op, Request, WriterMode};
 use paros_consensus::matchmaker::MatchmakerConfig;
-use paros_consensus::membership::MatchmakerId;
+use paros_consensus::membership::{AcceptorConfig, MatchmakerId, QuorumSystem, ShapeError};
 use paros_consensus::{Limits, NodeId, Value};
 
 /// Where a task or a handle receives its packets. The network of the
@@ -187,7 +187,9 @@ pub struct Tunables {
     /// here once the matchmakers in the controller's view report a newer
     /// set. A controller that meets the stopped set finishes it later (item
     /// M1 of `paros_controller::rules`), and the operator can ask again.
-    /// Floor: above zero.
+    /// After lost rounds of the decree a controller waits up to 63 beats
+    /// before it opens the next one, so a value below 64 can give a handover
+    /// up during that wait. Floor: above zero.
     pub handover_stall_ticks: u64,
     /// The time between two beats of a journal controller: at each one it
     /// asks every task for its feedback and evaluates its rules once.
@@ -226,8 +228,9 @@ pub struct Tunables {
     /// the same request again: to another batcher, or, with no batcher, to
     /// every node of the journal. The client
     /// table runs a request once, however many copies reach the leader. It is
-    /// also the period at which an operator call with no answer asks the
-    /// matchmakers for the live nodes; the call itself goes once.
+    /// also the period at which a read with no page asks one more node, so a
+    /// short one lets a read wait on many nodes at once, and at which an operator call with no answer asks the matchmakers for the
+    /// live nodes; the call itself goes once.
     /// Floor: above zero, and below [`Tunables::call_timeout`].
     pub resend: Duration,
     /// The time limit of one I/O of the storage of a node or a matchmaker
@@ -240,6 +243,25 @@ pub struct Tunables {
     ///
     /// [`Storage`]: crate::ports::Storage
     pub storage_timeout: Duration,
+    /// How many times the time of a scrub a node then rests from it
+    /// ([`Storage::scrub`]). The beats alone would give the scrub the same
+    /// number of reads on every disk. A machine runs the nodes of many
+    /// journals on one disk, and on a slow one the votes and the reads of the
+    /// journals would wait behind these reads. With 15, the scrub of a member
+    /// waits for its disk a sixteenth of the time at most, while the rest is
+    /// below [`Tunables::scrub_rest_most`]. A spare that owes a pass does not
+    /// rest, because a move waits for it, unless its store waits for the write
+    /// of a damaged record: no pass can count before that write. Floor: none;
+    /// with zero a node never rests.
+    ///
+    /// [`Storage::scrub`]: crate::ports::Storage::scrub
+    pub scrub_rest: u32,
+    /// The longest rest after a scrub. It keeps the time of a pass over a
+    /// store bounded on any disk: for each part, this, the beats to the next
+    /// scrub of the storage, and the read. A larger value leaves rot on a
+    /// slow disk unread for longer. Floor: none; with zero a node never
+    /// rests.
+    pub scrub_rest_most: Duration,
 }
 
 impl Tunables {
@@ -250,8 +272,9 @@ impl Tunables {
     /// of at most 1,024 records and 10 MB (10,000,000 bytes, the size limit
     /// of a `FoundationDB` transaction), batches of at most 16 requests
     /// that wait 1 ms for more, a re-send of a request after 500 ms with no
-    /// reply, a node that holds at most 4,096 calls, reads and readers, and a
-    /// storage call that fails after 30 s.
+    /// reply, a node that holds at most 4,096 calls, reads and readers, a
+    /// storage call that fails after 30 s, and a rest of 15 times the time of
+    /// a scrub, 10 s at most.
     pub const DEFAULT: Self = Self {
         tick: Duration::from_millis(50),
         election_ticks: (10, 20),
@@ -267,6 +290,8 @@ impl Tunables {
         batch_delay: Duration::from_millis(1),
         resend: Duration::from_millis(500),
         storage_timeout: Duration::from_secs(30),
+        scrub_rest: 15,
+        scrub_rest_most: Duration::from_secs(10),
     };
 
     /// Whether a write of `records` is inside the write limits
@@ -367,7 +392,8 @@ impl Default for Tunables {
 /// handle.
 ///
 /// Every journal of this version has matchmakers (Matchmaker Paxos), runs
-/// on a majority, writes with one writer or many
+/// on the quorum system of [`JournalConfig::quorum`] (a majority or an
+/// acceptor grid), writes with one writer or many
 /// ([`JournalConfig::writer_mode`]), may hand Phase 2 to proxy leaders
 /// ([`JournalConfig::proxy_leaders`]), and has no replica. The nodes of a
 /// configuration are its acceptors.
@@ -411,11 +437,17 @@ pub struct JournalConfig {
     /// The address of each proxy leader (Compartmentalized Paxos §3.1), by
     /// its [`ProxyId`](paros_consensus::membership::ProxyId), the index
     /// here: the leader hands the Phase 2 of each slot to one of them
-    /// (`AcceptorConfig::proxy_of`), which sends the `Accept`s, folds the
+    /// (`AcceptorConfig::proxy_of`, past one that is behind), which sends the `Accept`s, folds the
     /// `Accepted`s and tells every node the slot is chosen. Every
     /// configuration of the journal names this many proxy leaders. Empty:
     /// the leader runs Phase 2 itself. A proxy leader keeps nothing on disk.
     pub proxy_leaders: Vec<Address>,
+    /// The quorum system of every configuration of the journal
+    /// ([`JournalConfig::with_quorum`]): [`QuorumSystem::Majority`] by
+    /// default, or an acceptor grid (Compartmentalized Paxos §3.2). It is
+    /// fixed for the life of the journal, so every configuration of a grid
+    /// journal names `rows * cols` nodes.
+    pub quorum: QuorumSystem,
     /// The limits of the core. The tasks run the core under
     /// [`JournalConfig::core_limits`]: these, with a page byte budget of
     /// at most one write.
@@ -485,6 +517,7 @@ impl JournalConfig {
             batchers: Vec::new(),
             unbatchers: Vec::new(),
             proxy_leaders: Vec::new(),
+            quorum: QuorumSystem::Majority,
             limits: Limits::DEFAULT,
             tunables: Tunables::DEFAULT,
             writer_mode: WriterMode::Single,
@@ -508,6 +541,10 @@ impl JournalConfig {
         assert!(
             members.iter().all(|id| self.nodes.contains_key(id)),
             "a member is a node of the journal"
+        );
+        assert!(
+            self.quorum.admits(members.len()),
+            "the quorum system of the journal admits the first configuration"
         );
         self.members = members.into_iter().collect();
         self
@@ -633,6 +670,40 @@ impl JournalConfig {
         self
     }
 
+    /// The same journal, with the quorum system `quorum` for every
+    /// configuration. Call it after [`JournalConfig::with_members`]; each
+    /// task checks the first configuration again when it builds its core
+    /// configuration ([`JournalConfig::node_config`]).
+    ///
+    /// # Panics
+    ///
+    /// If `quorum` does not admit the first configuration (a grid that does
+    /// not tile its members): a programmer error.
+    #[must_use]
+    pub fn with_quorum(mut self, quorum: QuorumSystem) -> Self {
+        assert!(
+            quorum.admits(self.members.len()),
+            "the quorum system admits the first configuration"
+        );
+        self.quorum = quorum;
+        self
+    }
+
+    /// The configuration of the journal over `members`: the quorum system
+    /// of the journal ([`JournalConfig::quorum`]) and its proxy leaders,
+    /// with no replica and no endpoint. Every place that builds a
+    /// configuration of the journal from its members builds it here, or
+    /// the error when `members` is no configuration of the journal (empty,
+    /// or a size that the grid does not tile).
+    ///
+    /// # Errors
+    ///
+    /// The [`ShapeError`] of the first rule that `members` breaks.
+    pub fn configuration(&self, members: Vec<NodeId>) -> Result<AcceptorConfig, ShapeError> {
+        AcceptorConfig::try_new(members, self.quorum)
+            .and_then(|config| config.try_with_counts(self.proxy_leaders.len(), 0))
+    }
+
     /// The same journal, with the writer mode `mode`.
     #[must_use]
     pub fn with_writer_mode(mut self, mode: WriterMode) -> Self {
@@ -724,6 +795,11 @@ impl JournalConfig {
     /// matchmaker is in its matchmaker pool. A storage of
     /// a node holds it from its creation, and gives it back at each boot
     /// (`paros_consensus::Storage::initial_state`).
+    ///
+    /// # Panics
+    ///
+    /// When the first configuration is no configuration of the journal
+    /// ([`JournalConfig::configuration`]): a programmer error.
     #[must_use]
     pub fn node_config(&self, id: NodeId) -> Config {
         let mut config = Config::new(id, self.journal).with_peers(self.members.iter().copied());
@@ -732,7 +808,13 @@ impl JournalConfig {
         config.matchmaker_pool = self.matchmakers.keys().copied().collect();
         config.unbatcher_count = self.unbatchers.len();
         config.proxy_count = self.proxy_leaders.len();
+        config.quorum_system = self.quorum;
         config.writer_mode = self.writer_mode;
+        assert!(
+            self.configuration(self.members.clone()).is_ok(),
+            "the first configuration is a configuration of the journal: its quorum system \
+             admits it, and its proxy leaders outnumber the failures that it tolerates"
+        );
         config.endpoints = self
             .members
             .iter()
@@ -797,6 +879,38 @@ mod tests {
             2,
             "a node delegates Phase 2 to the proxy leaders"
         );
+    }
+
+    #[test]
+    fn every_configuration_has_the_quorum_system_of_the_journal() {
+        let majority = journal();
+        assert_eq!(majority.quorum, QuorumSystem::Majority);
+        let three = majority.configuration(vec![NodeId(1), NodeId(2), NodeId(3)]);
+        assert_eq!(three.map(|c| c.quorum_system()), Ok(QuorumSystem::Majority));
+        let grid = QuorumSystem::Grid { rows: 2, cols: 2 };
+        let config = journal()
+            .with_proxy_leaders([Address::from("proxy-0"), Address::from("proxy-1")])
+            .with_quorum(grid);
+        assert_eq!(config.node_config(NodeId(1)).quorum_system, grid);
+        let four = config
+            .configuration([1, 2, 3, 4].map(NodeId).to_vec())
+            .expect("a 2 by 2 grid tiles four nodes");
+        assert_eq!(four.quorum_system(), grid);
+        assert_eq!(four.proxy_count(), 2, "and names the proxy leaders");
+        assert!(
+            config
+                .configuration(vec![NodeId(1), NodeId(2), NodeId(3)])
+                .is_err(),
+            "a grid journal has no configuration of three nodes"
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "the quorum system admits the first configuration")]
+    fn a_grid_tiles_the_first_configuration() {
+        let _ = journal()
+            .with_members([NodeId(1), NodeId(2), NodeId(3)])
+            .with_quorum(QuorumSystem::Grid { rows: 2, cols: 2 });
     }
 
     #[test]

@@ -134,7 +134,7 @@ impl Campaign {
             .only(&level.kinds());
         let tally = tally.clone();
         let builder = level
-            .apply_to(true, &[GROUP], builder)
+            .apply_to(true, &[GROUP], None, builder)
             .workload_factory(move || {
                 Box::new(Program {
                     tally: tally.clone(),

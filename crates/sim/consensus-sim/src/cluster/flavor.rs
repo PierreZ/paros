@@ -59,6 +59,10 @@ pub struct Flavor {
     /// matchmaker boots inactive (its store has no format marker) and waits
     /// for a handover to bring it back.
     pub matchmaker_wipes: bool,
+    /// A crash of a replica of the tier may wipe its disk while the faults
+    /// are on, once each replica wiped before holds the log again. The
+    /// replica is seated again, empty, under its id (`cluster/seats.rs`).
+    pub replica_wipes: bool,
     /// Who may write the journal: one leader, or many writers
     /// (`cluster/writers.rs`).
     pub writers: WriterMode,
@@ -84,6 +88,9 @@ pub struct Flavor {
     /// The chaos steps of each seed of the walk of this flavor in
     /// `tests/flavors.rs`.
     pub chaos_steps: u64,
+    /// How many messages one deliver step of the chaos takes: the speed of
+    /// the network against the clocks.
+    pub deliveries: u32,
 }
 
 /// The steer of a walk: the one rare protocol event that the walk moves
@@ -138,6 +145,10 @@ pub enum Steer {
     /// log first. Then only the replicas hold the slots that a new leader
     /// misses, and no vote or open round tells it about them.
     BehindReplicas,
+    /// Steered toward a replica that reports past the others of its tier,
+    /// loses its disk and is seated again, empty, under its id
+    /// (`cluster/seats.rs`).
+    SeatedAgain,
     /// Steered toward reconfigurations: a quarter of the client moves are
     /// reconfigurations. A proxy's `Commit` under a configuration that a
     /// reconfiguration selected needs a reconfiguration that a matchmaker
@@ -166,7 +177,10 @@ pub enum Steer {
     /// each stalled slot by a new round, and the proxies hold the pending
     /// rounds of old ballots until a later ballot or a watermark forgets
     /// them. A proxy round otherwise ends within a few beats by its
-    /// `Commit`, so a watermark seldom meets a pending round.
+    /// `Commit`, so a watermark seldom meets a pending round. The network
+    /// also loses each `Commit` and catch-up page to a node that does not
+    /// lead, and a quarter of the client writes are campaigns of another node
+    /// instead, so a new leader starts below the watermark of its proxies.
     StalledProxyRounds,
     /// Steered toward a handover of the set in force to itself
     /// (`301b57d:specs/tla/handover-heal/`, the control `noself`): at each handover
@@ -208,6 +222,9 @@ pub enum Steer {
     /// writes at it before every tick until it leads no more. In most walks
     /// the network loses the votes for its last rounds.
     RemovedLeader,
+    /// Steered toward a proxy leader that stays down or slow after the
+    /// faults, while a client keeps writing (`cluster/steady.rs`).
+    LostProxy,
 }
 
 /// The seeds of a flavor's walk in `tests/flavors.rs`: a seed takes a few
@@ -228,8 +245,11 @@ macro_rules! for_each_flavor {
             multi_paxos,
             grid,
             proxies,
+            lost_proxy,
             compartments,
             many_writers,
+            seated_again,
+            seated_again_moved,
             compaction,
             compartments_compacting,
             disk_faults,
@@ -297,6 +317,7 @@ impl Flavor {
             matchmaker_spares: 0,
             late_matchmakers: 0,
             matchmaker_wipes: false,
+            replica_wipes: false,
             writers: WriterMode::Single,
             limits: Limits::DEFAULT,
             failures: None,
@@ -305,6 +326,7 @@ impl Flavor {
             reach: &[reach::LOST_UNSYNCED],
             seeds: SEEDS,
             chaos_steps: CHAOS_STEPS,
+            deliveries: 3,
         }
     }
 
@@ -350,6 +372,27 @@ impl Flavor {
                 reach::PROXY_IGNORED,
                 reach::PROXY_FORGOTTEN,
                 reach::LOST_UNSYNCED,
+            ],
+            ..Self::multi_paxos()
+        }
+    }
+
+    /// Three proxy leaders over a majority of three, and one of them stays
+    /// down, slow or cut from the acceptors after the faults while a client
+    /// keeps writing
+    /// ([`Steer::LostProxy`]).
+    #[must_use]
+    pub fn lost_proxy() -> Self {
+        Self {
+            name: "lost-proxy",
+            proxies: 3,
+            steer: Steer::LostProxy,
+            reach: &[
+                reach::PROXY_COMMIT,
+                reach::PROXY_SERVES_AGAIN,
+                reach::PROXY_TOO_SLOW,
+                reach::PROXY_CUT,
+                reach::PROXY_FIRST,
             ],
             ..Self::multi_paxos()
         }
@@ -441,6 +484,68 @@ impl Flavor {
                 reach::LOST_UNSYNCED,
             ],
             ..Self::multi_paxos()
+        }
+    }
+
+    /// A replica that loses its disk is seated again, empty, under its id
+    /// ([`Steer::SeatedAgain`]), again and again. Three replicas on three
+    /// acceptors: the floor point needs two of them, so it goes on while
+    /// one is lost.
+    #[must_use]
+    pub fn seated_again() -> Self {
+        Self {
+            name: "seated-again",
+            acceptors: 3,
+            quorum: QuorumSystem::Majority,
+            proxies: 0,
+            replicas: 3,
+            replica_wipes: true,
+            steer: Steer::SeatedAgain,
+            // The reads would fill the network, and it then loses the reports.
+            options: &[Action::Truncate],
+            // A loss, its heal and the next one take longer than the default
+            // chaos.
+            chaos_steps: 4 * CHAOS_STEPS,
+            deliveries: 12,
+            seeds: SEEDS / 2,
+            reach: &[
+                reach::REPLICA_APPLIED,
+                reach::REPLICA_WIPED,
+                reach::SEATED_REPORTS_LESS,
+                reach::SEATED_UNHEARD,
+            ],
+            ..Self::compartments()
+        }
+    }
+
+    /// A replica seated again ([`Flavor::seated_again`]) while the operator
+    /// moves the members: GC waits for the floor point of the tier, and a
+    /// lost store does not count in it.
+    #[must_use]
+    pub fn seated_again_moved() -> Self {
+        Self {
+            name: "seated-again-moved",
+            acceptors: 3,
+            quorum: QuorumSystem::Majority,
+            spares: 2,
+            late: 0,
+            options: &[Action::Truncate, Action::Reconfigure],
+            replicas: 3,
+            proxies: 0,
+            replica_wipes: true,
+            steer: Steer::SeatedAgain,
+            chaos_steps: 4 * CHAOS_STEPS,
+            deliveries: 12,
+            seeds: SEEDS / 2,
+            reach: &[
+                reach::RECONFIGURED,
+                reach::GC_ACKED,
+                reach::REPLICA_WIPED,
+                reach::SEATED_REPORTS_LESS,
+                reach::SEATED_UNHEARD,
+                reach::GC_PAST_A_LOSS,
+            ],
+            ..Self::reconfigured_compartments()
         }
     }
 
@@ -1029,7 +1134,8 @@ impl Flavor {
     /// The same flavor with every page at its floor: a `Promise`, a
     /// recovery, an apply walk, a registry answer and the client table of
     /// a trim point each carry one item before a continuation (`paros_consensus::contract::limits`).
-    /// The paging branches of the core run only when a page is full.
+    /// The paging branches of the core run only when a page is full. A
+    /// learner gives up a trim point after two pages of a lower one.
     #[must_use]
     pub fn paged(self) -> Self {
         Self {
@@ -1039,6 +1145,7 @@ impl Flavor {
                 apply_page: 1,
                 registry_page: 1,
                 table_page: 1,
+                table_patience: 2,
                 ..Limits::DEFAULT
             },
             ..self
@@ -1138,6 +1245,23 @@ pub enum Mutant {
     /// they never decide and it never resigns. Caught by
     /// [`REMOVED_LEADER_ENDS`](crate::cluster::REMOVED_LEADER_ENDS).
     UndrainedLeader,
+    /// The network loses every answer of a proxy leader to a beat, so the
+    /// leader knows none that is behind and the pair rule stands alone.
+    /// Caught by [`STEADY_LEADER`](crate::cluster::STEADY_LEADER).
+    DeafToProxies,
+    /// The network loses every answer to a beat of a proxy leader that came
+    /// back, as a leader that never takes back one that was silent. Caught
+    /// by [`PROXY_SERVES`](crate::cluster::PROXY_SERVES).
+    DeafToReturned,
+    /// The beats to the slow proxy leader are not slow, so its answers do not
+    /// show how long a round through it takes. Caught by
+    /// [`STEADY_LEADER`](crate::cluster::STEADY_LEADER).
+    PromptBeats,
+    /// The network loses each `Phase2a` for a proxy leader that is behind the one
+    /// that is cut from the acceptors, as a leader that skips in every round
+    /// and hands that slot to the cut one. Caught by
+    /// [`WRITES_ADVANCE`](crate::cluster::WRITES_ADVANCE).
+    FirstTakesAll,
     /// The driver hides from a proxy leader each floor that does not move its
     /// watermark, as a proxy that forgets rounds only when the watermark
     /// moves. Caught by
@@ -1177,7 +1301,9 @@ pub enum Mutant {
     /// frontier. Safety breaks only if an old configuration then decides
     /// alone; a model checked against the trace refuses the request
     /// (a Specular control; hand trace spec
-    /// `301b57d:specs/tla/node/MatchmakerTrace.tla`).
+    /// `301b57d:specs/tla/node/MatchmakerTrace.tla`). On a walk whose
+    /// replicas lose stores, [`GC_HELD`](crate::oracle::ledger::GC_HELD)
+    /// catches it.
     EarlyGc,
     /// The driver writes the sender's belief ballot as the read fence of
     /// each `PreReadAck`, and not the higher of its promise and its belief
@@ -1284,6 +1410,19 @@ pub enum Mutant {
     /// against the trace refuses the bootstrap (a Specular control; hand trace spec
     /// `301b57d:specs/tla/generations/HandoverTrace.tla`).
     ShrinkBootstrap,
+    /// The network raises each report of a replica that was seated again to
+    /// the highest report of a store it lost, as if a leader kept the highest
+    /// report of each replica. Caught by
+    /// [`FLOOR_SEATED`](crate::oracle::seats::FLOOR_SEATED).
+    LostStoreCounts,
+    /// A leader that wins again counts the highest report of a lost store,
+    /// which did not answer its new ballot. Caught by
+    /// [`FLOOR_SEATED`](crate::oracle::seats::FLOOR_SEATED).
+    EarlierReportCounts,
+    /// The driver asks the matchmakers for GC once `f + 1` replicas passed the
+    /// fence, the ones that lost their store since included. Caught by
+    /// [`GC_HELD`](crate::oracle::ledger::GC_HELD).
+    LostStoreCollects,
     /// The beats of a deposed leader carry the highest slot that `f + 1`
     /// members of its side hold, also past its own prefix: slots that a later
     /// ballot chose. Caught by

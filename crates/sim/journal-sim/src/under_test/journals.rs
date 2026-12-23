@@ -19,7 +19,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use moonpool_sim::{SimContext, SimulationBuilder, SimulationResult};
 
-use super::{ParosJournal, nemeses};
+use super::{ParosJournal, nemeses, publish_quorum, quorum_of};
 use crate::campaign::Campaign;
 use crate::event::JournalRef;
 use crate::level::Level;
@@ -92,8 +92,15 @@ impl Tasks for ParosJournals {
         Tasks::groups(self.first())
     }
 
+    /// The first journal draws the tasks, and its quorum system, for all
+    /// of them: every journal of the run has the same shape.
     fn draw(&self, ctx: &SimContext) -> Shape {
-        self.first().draw(ctx)
+        let shape = self.first().draw(ctx);
+        let quorum = quorum_of(ctx, self.first().journal());
+        for journal in &self.journals[1..] {
+            publish_quorum(ctx, journal.journal(), quorum);
+        }
+        shape
     }
 
     fn journals(&self) -> Vec<JournalRef> {
