@@ -9,10 +9,10 @@
 //!
 //! - [`event`]: the event stream of a run, in memory outside the processes.
 //! - [`truth`]: the rules of the election, written a second time.
-//! - [`judge`]: the eight judges, pure functions of the stream.
+//! - [`judge`]: the nine judges, pure functions of the stream.
 //! - [`candidate`]: the program of one member: a candidate and an observer.
 //! - [`line`]: the line between a member and its handle: lost answers, late
-//!   writes, slow checkpoints, and cuts.
+//!   writes, slow checkpoints, cuts, and members that cannot read.
 //! - [`planted`]: the planted breaks, each of which a judge must turn red.
 //! - [`workload`]: the phases of a run, and the new candidate at its end.
 //! - [`system`]: the journal and the members, as one system of journal-sim.
@@ -31,7 +31,7 @@ use journal_sim::level::Level;
 
 /// What the members and the journal must do on some seed of a campaign, at
 /// every level.
-const MOVES: [&str; 29] = [
+const MOVES: [&str; 30] = [
     // The candidates.
     "won",
     "leader resigned",
@@ -54,6 +54,7 @@ const MOVES: [&str; 29] = [
     "record of an ended session",
     // The line and the nemesis.
     "leader cut",
+    "leader blind",
     "leader ended while cut",
     "answer lost",
     "late write landed",

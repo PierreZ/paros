@@ -29,7 +29,9 @@
 //! **When a term is lost.** [`Term::lost`] keeps the session alive, so the
 //! program polls it for as long as it leads. It ends when the journal shows
 //! that the turn moved, or when no renewal of the leader landed for
-//! [`Config::lease`]. A [`Lease`] says the same with no call, from the clock:
+//! [`Config::lease`]. A leader also stops its renewals when no read of it
+//! reached the end of the journal for that time: another candidate can then
+//! take the turn. A [`Lease`] says the same with no call, from the clock:
 //! a leader that was stopped for a while asks it before it goes on. The lease
 //! is shorter than the timeout of the others. So a leader stops before the
 //! others replace it, while its clock and theirs run at the same speed and no
@@ -76,7 +78,8 @@ pub struct Config {
     /// once. Floor: above zero.
     pub poll: Duration,
     /// The time between two renewals of the leader. A candidate that waits
-    /// renews less often, at half of `lease`. Floor: above zero.
+    /// renews at half of `lease`, or at this time when it is longer. Floor:
+    /// above zero.
     pub heartbeat: Duration,
     /// How long a leader leads after the last renewal of its own that
     /// landed. Floor: above `heartbeat` and two times `poll`, the longest
@@ -182,7 +185,8 @@ pub enum Lost {
     /// The journal shows that the turn moved: another candidate ended the
     /// session.
     Ended,
-    /// No renewal landed for [`Config::lease`]. The session may still be
+    /// No renewal landed for [`Config::lease`], or the leader sent none,
+    /// because it could not read the journal. The session may still be
     /// open: then [`Election::lead`] can win the same term again.
     Silent,
 }
@@ -490,8 +494,9 @@ impl<P: LocalProviders, J: Journal> Election<P, J> {
             .is_some_and(|at| now.saturating_sub(at) <= self.config.lease);
         let command = match (&mut self.own, landed) {
             (Some(own), Some(landed)) => {
-                // Without a read there is no fresh lease. The writes alone
-                // would keep the turn for a candidate that cannot lead.
+                // Only a read to the end of the journal gives a term. The
+                // writes alone would keep the turn for a candidate that
+                // cannot lead.
                 if !reads || !own.renewals.due(now, heartbeat) {
                     return Ok(());
                 }

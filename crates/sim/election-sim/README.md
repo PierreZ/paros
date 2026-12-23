@@ -15,7 +15,8 @@ new candidate.
 1. **Faults on** (30 s). A candidate waits for its turn, leads for a while, and
    resigns, waits again with the same session, or forgets its session. It also
    gives up a wait. A leader is cut from the journal at times, for longer than
-   the timeout too, and another member can end its session just then. A program
+   the timeout too, and another member can end its session just then. At other
+   times it is blind: its writes land, and its reads get no answer. A program
    also stops by itself at times, and starts again with nothing. On about half
    of the seeds one member stops for good. The observer also ends a session
    that is alive, copies old records and writes garbage. The line between a
@@ -41,6 +42,7 @@ by hand, and `tests/campaigns.rs` turns each one red with a planted break.
 | terms | a term has one holder, and a call never names a term lower than one known before it started, nor a term that was given up | a read says that the journal ends too early; a candidate takes the term of another one |
 | learns | a leader stops to believe that it leads at most one lease after a higher term is known | the lease of a member is longer than the timeout |
 | patient | a candidate ends the session of another one only after the timeout, except by a record that the nemesis wrote | the times of a member are a quarter of those of the others |
+| reads | a candidate renews its session no later than one lease after the last read that got an answer | the reads of a blind member say that nothing is new |
 | contract | no call ends in a way that its contract excludes, and two reads show the same record at a position | a truncate goes one record into the checkpoint |
 | stays | after the faults stop, one live candidate leads, keeps its term for two timeouts, and every member and a new candidate name it | no renewal lands; nobody ends a dead leader |
 | short | after the faults stop, the journal lets records go twice and ends short, and a new candidate starts from a checkpoint; a run has no more checkpoints than its records ask for | no truncate lands; no checkpoint ends |

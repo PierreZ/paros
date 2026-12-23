@@ -5,7 +5,7 @@
 //! while, and then resigns, waits again with the same session, or forgets all
 //! it knew and starts again as a new candidate, as after a crash. It also
 //! gives up a wait, and its whole program stops at times and starts again. A
-//! leader is cut from the journal at times, for longer than
+//! leader is cut from the journal or blind at times, for longer than
 //! the timeout too. On some seeds one member stops for good. The observer asks
 //! who leads, and writes what the fold must survive: it ends a session that is
 //! alive, copies old records, and writes garbage.
@@ -27,7 +27,6 @@ use paros_client::election::{Config, Error, Leader, Lease, Lost, State};
 use paros_client::{Election, Term};
 use paros_consensus::journal::{LeaderUuid, Seq};
 use paros_replicated_state_machine::Tunables;
-use paros_replicated_state_machine::journal::Journal;
 use paros_replicated_state_machine::record::Record;
 
 use crate::event::{Event, Life, MemberId, Registry, Turn};
@@ -488,7 +487,7 @@ impl<'a> Program<'a> {
         let record = Record::Command(bytes).encode();
         let _ = self
             .line
-            .write(LeaderUuid::UNSET, Seq(0), vec![record])
+            .send(LeaderUuid::UNSET, Seq(0), vec![record])
             .await;
     }
 
@@ -507,8 +506,14 @@ impl<'a> Program<'a> {
         let cut = async {
             if self.draws(if long { 1.0 } else { self.pace.cut }) {
                 self.sleep(self.below(timeout / 2)).await;
-                self.line.cut(up_to(4 * timeout));
-                self.count("leader cut");
+                let time = up_to(4 * timeout);
+                if !long && self.draws(0.5) {
+                    self.line.blind(time);
+                    self.count("leader blind");
+                } else {
+                    self.line.cut(time);
+                    self.count("leader cut");
+                }
             }
             std::future::pending::<()>().await;
         };
