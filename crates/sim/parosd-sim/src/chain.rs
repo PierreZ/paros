@@ -2,7 +2,7 @@
 //! of journal-sim, through [`Journal`]: the client that a user of a cell has.
 //!
 //! One to three clients share each journal, so they take the place of the
-//! writer from each other. A client makes random moves, and each seed turns
+//! writer from each other. A client makes random moves, and each journal turns
 //! some of them on:
 //!
 //! - it takes the place, reads the last block, and writes the next blocks of
@@ -19,6 +19,8 @@
 //!   it, so a hole, a swap or a block of an old writer shows;
 //! - a write that ended with [`JournalError::Deposed`] is not in the journal,
 //!   and never will be;
+//! - a client loses its place only to another one that took it at the same time
+//!   or later ([`Place`]);
 //! - after a client took the place, a read tells for good whether a write from
 //!   before it is there: all its blocks, or none and never.
 
@@ -35,8 +37,9 @@ use paros_journal::handle::CallError;
 
 use crate::creator::journal_name;
 use crate::failed;
-use crate::ledger::{Doubt, Ledger};
+use crate::ledger::{Doubt, Ledger, Place};
 use crate::planted::Break;
+use crate::program::seen;
 use crate::record::Record;
 
 /// The most clients of one journal.
@@ -48,6 +51,11 @@ const BLOCKS: u64 = 4;
 /// The most records of one read of a range.
 const RANGE: u64 = 16;
 
+/// The most time that a client which leaves waits for its write. A write with
+/// no fault takes a few milliseconds, so many of these clients leave before the
+/// answer.
+const LEAVES_IN: Duration = Duration::from_millis(100);
+
 /// The end of the chain, where the next block goes.
 #[derive(Clone, Copy, Debug)]
 struct Tail {
@@ -56,7 +64,7 @@ struct Tail {
     digest: Digest,
 }
 
-/// The moves that a client makes beside its writes.
+/// The moves that a client makes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Move {
     Write,
@@ -86,6 +94,10 @@ pub(crate) struct Writer<'a> {
     journal: Journal<'a, SimProviders>,
     /// Known while the client has the place, as far as it knows.
     tail: Option<Tail>,
+    /// The place of the writer that this client took last.
+    place: Option<Place>,
+    /// The last write that it sent, until it knows the end.
+    sent: Option<Doubt>,
     /// The digest after the last block that this client wrote, for a planted
     /// break.
     wrote: Option<Digest>,
@@ -119,15 +131,14 @@ impl Chain {
         let mut moves: Vec<Move> = on.filter(|_| self.ctx.random().random_bool(0.6)).collect();
         moves.extend([Move::Write; 4]);
         let moves = &moves;
-        let machines = client.calls().machines();
         let runs = (0..clients).map(|_| async move {
-            // Half of the clients make each call one time only, so more of
-            // their writes end with no answer.
-            let mut patience = Patience::DEFAULT;
-            if self.ctx.random().random_bool(0.5) {
-                patience.total = Duration::ZERO;
-            }
-            let client = &client.reaching(machines.to_vec(), patience);
+            // About half of the clients have no patience, so more of their
+            // writes end with no answer.
+            let client = if self.ctx.random().random_bool(0.5) {
+                &without_patience(client)
+            } else {
+                client
+            };
             while self.ctx.time().now() < end {
                 // A client that left comes back as a new one.
                 let life =
@@ -161,31 +172,21 @@ impl Chain {
         work: impl AsyncFnOnce(Writer<'_>) -> SimulationResult<T>,
     ) -> Ended<T> {
         let of = client.tenant(self.tenant.clone());
-        let (journal, receiving) = match of.journal(&journal_name()).await {
-            Ok(opened) => opened,
-            Err(ClientError::NoAnswer | ClientError::NotReady) => return Ok(None),
-            Err(error) => return Err(failed(format!("chain: open: {error}"))),
+        let Some((journal, receiving)) = seen(of.journal(&journal_name()).await)? else {
+            return Ok(None);
         };
         let writer = Writer {
             chain: self.clone(),
             journal,
             tail: None,
+            place: None,
+            sent: None,
             wrote: None,
         };
         match future::select(pin!(work(writer)), pin!(receiving.run())).await {
             Either::Left((ended, _)) => ended.map(Some),
             Either::Right((error, _)) => Err(failed(error)),
         }
-    }
-
-    /// The planted break: every write with no answer counts as written.
-    fn trusts_silence(&self) -> SimulationResult<()> {
-        if self.breaks(Break::ChainTrustsSilence) {
-            for doubt in self.ledger.doubts() {
-                self.ledger.took(&doubt).map_err(failed)?;
-            }
-        }
-        Ok(())
     }
 
     fn breaks(&self, planted: Break) -> bool {
@@ -198,20 +199,22 @@ impl Writer<'_> {
     async fn live(&mut self, moves: &[Move], clients: usize) -> SimulationResult<()> {
         let random = self.chain.ctx.random().clone();
         loop {
-            // The clients together write as often as one writer.
+            // More clients do not make more moves.
             let pause = self.chain.record.between_writes() * u32::try_from(clients).unwrap_or(1);
             let pause = pause.mul_f64(random.random_ratio());
             self.chain.ctx.time().sleep(pause).await.map_err(failed)?;
             match moves[random.random_range(0..moves.len())] {
                 Move::Write => self.write().await?,
                 Move::Leave => {
-                    let soon = self.chain.ctx.time().now()
-                        + Duration::from_millis(100).mul_f64(random.random_ratio());
+                    let Some(tail) = self.lead().await? else {
+                        continue;
+                    };
                     let chain = self.chain.clone();
-                    if chain.until(soon, self.write()).await?.is_none() {
+                    let leaves = LEAVES_IN.mul_f64(random.random_ratio());
+                    let leaves = chain.ctx.time().now() + leaves;
+                    if chain.until(leaves, self.append(tail, 1)).await?.is_none() {
                         chain.record.count("chain: a client left in a write");
-                        chain.trusts_silence()?;
-                        return Ok(());
+                        return self.trusts_silence();
                     }
                 }
                 Move::Read => self.read().await?,
@@ -223,19 +226,43 @@ impl Writer<'_> {
         }
     }
 
-    /// Writes one block more, before `end`. `false` when it did not.
+    /// The planted break: the last write, which has no answer, counts as
+    /// written.
+    fn trusts_silence(&self) -> SimulationResult<()> {
+        if let Some(sent) = &self.sent
+            && self.chain.breaks(Break::ChainTrustsSilence)
+        {
+            self.chain.ledger.took(sent).map_err(failed)?;
+        }
+        Ok(())
+    }
+
+    /// Another client took the place of this one.
+    fn is_deposed(&mut self) -> SimulationResult<()> {
+        self.tail = None;
+        let place = self.place.expect("only a client with the place loses it");
+        if !self.chain.ledger.has_rival(place) {
+            return Err(failed(
+                "chain: a client lost its place, and no other took it",
+            ));
+        }
+        self.chain.record.count("chain: a client lost its place");
+        Ok(())
+    }
+
+    /// Writes one block more. `false` when it did not before `end`. It looks at
+    /// the time only between two calls.
     pub(crate) async fn write_one(&mut self, end: Duration) -> SimulationResult<bool> {
-        let chain = self.chain.clone();
-        let one = async {
-            loop {
-                if let Some(tail) = self.lead().await?
-                    && self.append(tail, 1).await?
-                {
-                    return Ok(());
-                }
+        loop {
+            if let Some(tail) = self.lead().await?
+                && self.append(tail, 1).await?
+            {
+                return Ok(true);
             }
-        };
-        Ok(chain.until(end, one).await?.is_some())
+            if self.chain.ctx.time().now() >= end {
+                return Ok(false);
+            }
+        }
     }
 
     /// The end of the chain. The client takes the place if it does not have it.
@@ -262,8 +289,10 @@ impl Writer<'_> {
         // The writes that nobody knows the end of. None of them can land after
         // the next call returns.
         let doubts = self.chain.ledger.doubts();
+        // It ends also when this future is dropped.
+        let takes = self.chain.ledger.takes();
         let view = match self.journal.take_over().await {
-            Err(JournalError::Busy) => {
+            Err(JournalError::Busy) if self.chain.ledger.has_rival(takes.place()) => {
                 self.chain.record.count("chain: the place was busy");
                 return Ok(None);
             }
@@ -273,6 +302,8 @@ impl Writer<'_> {
             },
         };
         self.chain.record.count("chain: a client took the place");
+        self.place = Some(takes.place());
+        drop(takes);
         for doubt in doubts {
             if !self.ends(&doubt).await? {
                 return Ok(None);
@@ -367,8 +398,10 @@ impl Writer<'_> {
         // It is in doubt from here on: this future can be dropped.
         let doubt = chain.ledger.sends_at(tail.next.0, records);
         self.tail = None;
+        self.sent = Some(doubt.clone());
         match self.journal.write(values).await {
             Ok(at) if at == tail.next => {
+                self.sent = None;
                 chain.ledger.took(&doubt).map_err(failed)?;
                 chain.record.count(if in_chaos() {
                     "chain: write while the faults run"
@@ -384,8 +417,9 @@ impl Writer<'_> {
             }
             Ok(at) => Err(failed(format!("chain: {doubt:?} landed at {at:?}"))),
             Err(JournalError::Deposed) => {
+                self.sent = None;
                 chain.ledger.never(&doubt);
-                chain.record.count("chain: a client lost its place");
+                self.is_deposed()?;
                 Ok(false)
             }
             Err(JournalError::Trimmed(first)) => {
@@ -395,7 +429,7 @@ impl Writer<'_> {
             ended => {
                 known("write", ended)?;
                 chain.record.count("chain: a write got no answer");
-                chain.trusts_silence()?;
+                self.trusts_silence()?;
                 Ok(false)
             }
         }
@@ -442,7 +476,9 @@ impl Writer<'_> {
         let ended = self.journal.handle().truncate(me, up_to, tail.next).await;
         match ended {
             Ok(view) if view.first_seq >= up_to => chain.record.count("chain: truncate"),
-            Err(CallError::TruncateRefused(view)) if view.leader != Some(me) => self.tail = None,
+            Err(CallError::TruncateRefused(view)) if view.leader != Some(me) => {
+                self.is_deposed()?;
+            }
             Err(CallError::Unknown) => {}
             ended => return Err(failed(format!("chain: truncate to {up_to:?}: {ended:?}"))),
         }
@@ -459,6 +495,16 @@ impl Writer<'_> {
         self.chain.record.count("chain: a range was gone");
         Ok(())
     }
+}
+
+/// `client` with no patience: after one call with no answer it opens the
+/// journal again and makes the call one time more.
+pub(crate) fn without_patience(client: &Client<SimProviders>) -> Client<SimProviders> {
+    let patience = Patience {
+        total: Duration::ZERO,
+        ..Patience::DEFAULT
+    };
+    client.reaching(client.calls().machines().to_vec(), patience)
 }
 
 /// The answer of a call, or `None` when nobody answered in time. Every other

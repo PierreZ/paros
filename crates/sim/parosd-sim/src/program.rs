@@ -324,7 +324,7 @@ async fn receiving<T>(
 /// What a machine answered, or `None` when it gives no answer now. A machine
 /// that did not read what the cell holds says "not ready", so every other
 /// refusal is an error.
-fn seen<T>(answer: Result<T, ClientError>) -> SimulationResult<Option<T>> {
+pub(crate) fn seen<T>(answer: Result<T, ClientError>) -> SimulationResult<Option<T>> {
     match answer {
         Ok(answer) => Ok(Some(answer)),
         Err(ClientError::NoAnswer | ClientError::NotReady) => Ok(None),
@@ -1354,8 +1354,9 @@ impl Runtime {
         config: &JournalConfig,
         end: Duration,
     ) -> SimulationResult<()> {
+        let client = chain::without_patience(&self.client);
         while !self.over(end) {
-            let settled = chain.on_journal(&self.client, async |writer| {
+            let settled = chain.on_journal(&client, async |writer| {
                 let writer = Mutex::new(writer);
                 self.settles_alone(config, Pen::Client(&writer), end).await
             });

@@ -361,5 +361,9 @@ fn a_client_that_links_to_an_old_block_turns_red() {
 
 #[test]
 fn a_client_that_takes_silence_for_an_answer_turns_red() {
-    turns_red(Level::Calm, Break::ChainTrustsSilence, &[" holds "]);
+    turns_red(
+        Level::Calm,
+        Break::ChainTrustsSilence,
+        &["ledger: position"],
+    );
 }

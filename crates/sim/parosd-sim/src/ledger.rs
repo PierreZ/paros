@@ -11,7 +11,7 @@
 //!   equal records of two writes: there, a record is not there more times
 //!   than it was sent.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -30,6 +30,38 @@ pub struct Doubt {
     pub records: Vec<Vec<u8>>,
 }
 
+/// The place of the writer, as a client took it or tries to.
+///
+/// A client reads who has the place before it takes it. So one that ended
+/// before this one began never takes the place from it, also when its call
+/// comes late.
+#[derive(Clone, Copy, Debug)]
+pub struct Place {
+    number: u64,
+    /// Did another client try at the moment when this one began?
+    contested: bool,
+}
+
+/// A client that takes the place of the writer, until it is dropped.
+pub struct Taking {
+    ledger: Ledger,
+    place: Place,
+}
+
+impl Taking {
+    /// The place that it takes.
+    #[must_use]
+    pub fn place(&self) -> Place {
+        self.place
+    }
+}
+
+impl Drop for Taking {
+    fn drop(&mut self) {
+        self.ledger.lock().taking.remove(&self.place.number);
+    }
+}
+
 #[derive(Default)]
 struct Inner {
     /// How many times each record may be there.
@@ -38,6 +70,10 @@ struct Inner {
     acknowledged: BTreeMap<u64, Vec<u8>>,
     /// The writes that nobody knows the end of.
     doubts: Vec<Doubt>,
+    /// How many times a client began to take the place of the writer.
+    takes: u64,
+    /// The ones that did not end.
+    taking: BTreeSet<u64>,
     /// The highest floor that a writer asked for.
     truncated: u64,
 }
@@ -47,7 +83,7 @@ impl Ledger {
         self.inner.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The one writer of the journal sends `record` now, which no other write
+    /// A writer sends `record` now, which no other write
     /// holds. It can send the same write again.
     pub fn sends(&self, record: &[u8]) {
         self.lock().sent.insert(record.to_vec(), 1);
@@ -75,6 +111,28 @@ impl Ledger {
         let doubt = Doubt { at, records };
         self.lock().doubts.push(doubt.clone());
         doubt
+    }
+
+    /// A client begins to take the place of the writer.
+    #[must_use]
+    pub fn takes(&self) -> Taking {
+        let mut inner = self.lock();
+        inner.takes += 1;
+        let place = Place {
+            number: inner.takes,
+            contested: !inner.taking.is_empty(),
+        };
+        inner.taking.insert(place.number);
+        Taking {
+            ledger: self.clone(),
+            place,
+        }
+    }
+
+    /// Can another client have taken the place from the one of `place`?
+    #[must_use]
+    pub fn has_rival(&self, place: Place) -> bool {
+        place.contested || self.lock().takes > place.number
     }
 
     /// Every write that nobody knows the end of.
@@ -126,7 +184,7 @@ impl Ledger {
         }
         let first = first.escape_ascii().to_string();
         let record = record.escape_ascii().to_string();
-        Err(format!("position {at} holds {first} and {record}"))
+        Err(format!("ledger: position {at} holds {first} and {record}"))
     }
 
     /// The highest floor that a writer asked for.
@@ -260,6 +318,22 @@ mod tests {
         assert_eq!(ledger.judge(&before, 1, &rest), Ok(()));
         assert!(ledger.judge(&before, 1, &[]).is_err());
         assert!(ledger.judge(&before, 2, &[]).is_err());
+    }
+
+    #[test]
+    fn only_a_rival_takes_the_place() {
+        let ledger = Ledger::default();
+        let first = ledger.takes();
+        let alone = first.place();
+        assert!(!ledger.has_rival(alone));
+        // The second one begins before the first one ends.
+        let second = ledger.takes();
+        assert!(ledger.has_rival(alone));
+        drop(first);
+        assert!(ledger.has_rival(second.place()));
+        drop(second);
+        let last = ledger.takes().place();
+        assert!(!ledger.has_rival(last));
     }
 
     #[test]
