@@ -67,7 +67,7 @@ impl Truth {
             let before = truth.turns.last().copied().flatten();
             match *act {
                 Act::Begin { covers } if covers <= at && Some(covers) > taken => {
-                    started.insert(covers, at);
+                    started.entry(covers).or_insert(at);
                     if started.len() > OPEN_CHECKPOINTS {
                         started.pop_first();
                     }

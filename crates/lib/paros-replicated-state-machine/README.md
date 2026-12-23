@@ -9,7 +9,8 @@ state, which:
   the program: the journal has no call that waits;
 - proposes a command by a write, and learns the outcome when its own fold
   reaches the record (`Member::propose`);
-- writes a checkpoint run of the state (`Member::checkpoint`), and
+- writes a checkpoint run of the state (`Member::checkpoint`), which goes on
+  from what landed when an answer is lost, and
   truncates the journal only below a run that its fold took
   (`Member::truncate`);
 - starts, when it is new, from the floor of the journal: it restores the
@@ -32,11 +33,14 @@ memory of the tests, and a client of parosd later all fit.
   (`Member::lead`, a compare-and-set on the writer it saw). A write with no
   answer is sent again unchanged at the same position (`Member::settle`),
   and the journal answers the copy as a duplicate, so a command applies
-  once. A deposed member changes nothing.
+  once. When the copy gets no answer either, the member reads the journal to
+  learn what became of the write, so a journal that answers each write too
+  late does not stop it. A deposed member changes nothing.
 - **Many writers.** Every member writes, with no leader. The journal
-  deduplicates nothing, so a member never sends a write again; a state
-  machine that needs each command once carries its own id in the command
-  (the sessions of the coordination store). The mode of the journal is
+  deduplicates nothing, so a member never sends a command again; a
+  state machine that needs each command once carries its own id in the
+  command (the sessions of the coordination store). A record of a checkpoint
+  can go again, because the fold voids the copy. The mode of the journal is
   verified in the core and opened in paros-journal in steps S3 and S4 of
   the plan; the member already speaks it.
 
@@ -44,9 +48,11 @@ memory of the tests, and a client of parosd later all fit.
 
 - The program decides when to write a checkpoint; there is no trigger in
   the library.
-- With many writers, two members that write a run for the same position at
-  the same time can spoil both (`Error::NotTaken`). A command before a run or
-  inside it does not, and neither does a run for another position.
+- With many writers, a run is dropped (`Error::NotTaken`) when too many runs
+  for higher positions begin before it ends, or when another program writes
+  other bytes under its position. A command before a run or inside it does
+  not drop it, and two members that write the run for the same position end it
+  together.
 - Only the state machine truncates its journal. A journal that another
   client truncated to a position that no run covers stops a new member
   (`Error::Fold`).
@@ -56,8 +62,6 @@ memory of the tests, and a client of parosd later all fit.
   many begins.
 - A new member keeps every command from the floor on until the run for the
   floor ends.
-- A checkpoint in several writes starts again when the answer of one is lost:
-  #1985 (a checkpoint in several writes never ends when each answer is late).
 - The format of the records is version 0.
 
 ## Reading order

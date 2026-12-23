@@ -48,7 +48,9 @@ paros for a change of members, a disk fault or a compaction is paper-silent.
   paros: a proxy forgets the rounds below the leader's chosen watermark, which each delegation
   and each beat of the leader carries, and the rounds of a ballot below a later one. It ignores
   a delegation below its highest ballot, and a delegation below the watermark at a ballot no
-  higher than the one that moved the watermark (`proxy_leader.rs`). The leader beats its
+  higher than the last one whose leader taught the watermark (`proxy_leader.rs`). A later leader
+  that reaches the watermark of an earlier one teaches it again, so its rounds below it are
+  forgotten too. The leader beats its
   proxies, so that a proxy forgets the rounds of a leadership that ended. An acceptor ignores an
   `Accept` below its floor, and nobody sends an `Accept` again, so no round waits on it. Why:
   the memory of a proxy stays bounded. Forgetting only drops state, as a crash does, so the
@@ -56,7 +58,8 @@ paros for a change of members, a disk fault or a compaction is paper-silent.
   [`specs/tla/node/Node.tla` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/node/Node.tla)). Check: [`specs/tla/proxy-leader/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/proxy-leader/) (`code`, `code_any`, `live_beat`
   pass; the controls `reopen_nogate`, a forgotten round opened again, and `live_stale`, a late
   beat that forgets a round of a later ballot, fail; `reach_forget` and `reach_beat` show that
-  the rule runs).
+  the rule runs). In that model a proxy forgets only when the watermark moves; the watermark that
+  is taught again has no model yet.
 - **D4. A delegation carries its configuration.** Paper-silent: the paper has one configuration.
   paros: on a Matchmaker Paxos deployment, the `Accept` that delegates a round carries `C_b`,
   and the proxy counts its quorum over that configuration, with no belief of its own. Why: a
@@ -66,8 +69,11 @@ paros for a change of members, a disk fault or a compaction is paper-silent.
 - **D5. A read has a basis, a fence and a seal.** Paper-silent: SRSM §3.4 has one configuration.
   paros: a reader reads on the basis of a won leadership (its configuration and ballot). An
   acceptor's `PreReadAck` carries its read fence, and an answer whose fence is above the basis
-  ends the round; the read index is the maximum watermark raised to the basis's fence. Two rows
-  of a full-column grid never meet, so a Phase 1 of ballot b takes one promise in each row of
+  is not counted. The round ends once the rest of its row holds no quorum, and its reads try again
+  on the newest basis that the reader has. The reader keeps the acceptors that refused on its
+  basis, and a read that names no row goes to a row that they do not stop
+  while there is one (`AcceptorConfig::read_row`): an acceptor can promise a campaign that never wins. The read index
+  is the maximum watermark raised to the basis's fence. Two rows of a full-column grid never meet, so a Phase 1 of ballot b takes one promise in each row of
   each older configuration of `H_b` (the seal, #1209 (seal each row of a full grid),
   `AcceptorConfig::has_phase1_seal`). Why: a read on an old configuration can miss a write of a
   new one. A replica refuses a `Read` on a basis older than its own (`ReadRefused`) and names
@@ -76,7 +82,8 @@ paros for a change of members, a disk fault or a compaction is paper-silent.
   gone. Check:
   [`specs/tla/reads/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/reads/) (`grid_full_seal`, `grid_full_seal_others` pass; the control `grid_full`,
   with no seal, fails) and [`specs/tla/read-replica/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/read-replica/) (`client_stale`, `client_grid` pass; the
-  control `client_no_fence`, with no fence on the answers, fails).
+  control `client_no_fence`, with no fence on the answers, fails). In these models one answer
+  above the basis ends the round; the rule that goes on without the refusal has no model yet.
 - **D6. The vote watermark counts faulty votes and the floor.** SRSM §3.4: `w_i` "is the largest
   log entry it has voted in". paros: the watermark is the highest of the last vote, the last
   faulty vote (CTRL) and the slot below the compaction floor (`Acceptor::vote_watermark`). Why:
@@ -325,13 +332,20 @@ configuration"). A node also takes a configuration from a matchmaker's refusal: 
   - The move timeout (`tick_move`, `node/reconfigure.rs`): a move whose matchmaking or fence
     Phase 1 stays open for an election timeout ends the leadership, and a fresh campaign covers
     every configuration with a full Phase 1 (M6).
-  - A leader that its own reconfiguration removed drives the move to the end and then resigns
-    (#122 (removed leader), `ColocatedNode::tick`, `recover_by_new_round` in `node/recover.rs`),
-    so that a member leads the new configuration.
+  - A leader outside its configuration (its own reconfiguration removed it, or it won an election
+    from outside) ends its move and its recovery, then refuses each new batch, waits for its open
+    rounds and resigns (#122 (removed leader), `ColocatedNode::tick`,
+    `ColocatedNode::propose_in`, `recover_by_new_round` in `node/recover.rs`), so that a member
+    leads the new configuration. The refusal makes the wait end under a load that never
+    stops; a round that never decides ends the leadership at the election timeout. Check: no
+    model yet (runs are postponed, #1949 (questions for Specular)); `consensus-sim` judges it
+    (`REMOVED_LEADER_ENDS`, the control `Mutant::UndrainedLeader`).
   - The controller orders a leader to step down past a stranded node (`ColocatedNode::step_down`,
     rule 2 of `paros-controller`), while a matchmaker set is in force and the fresh nodes hold a
     Phase 1 quorum. Check: [`specs/tla/stranded/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/stranded/) (`belief` passes; the control
-    `outside` fails).
+    `outside` fails). The model reads the belief of the node; the rule reads the configuration
+    of its next campaign (`NodeFeedback::next_member`), which no model checked yet (#1949
+    (questions for Specular)).
   - The controller orders a leader to step down past a registration above it that no node above
     the leader campaigns for, and the node campaigns above it (`MatchmakerFeedback::registered`,
     rule 2 of `paros-controller`; #1880 (registration above the leader)), while the fresh nodes
@@ -341,9 +355,8 @@ configuration"). A node also takes a configuration from a matchmaker's refusal: 
     campaign above it. Check: no model yet (Pierre, 2026-12-21); journal-sim judges that every
     registration ends after the faults stop.
 
-  The repair timeout, the move timeout and the resignation of a removed leader have no control:
-  each one only ends a leadership, as a crash does, so safety never rests on it, and the
-  simulations judge the liveness.
+  The repair timeout and the move timeout have no control: each one only ends a leadership, as a
+  crash does, so safety never rests on it, and the simulations judge the liveness.
 - **M9. GC covers Region 2 with the acceptor floors (scenario 3), not with scenario 1.** MMP §4.5
   maps "Scenario 1 → Region 2 (after choosing its commands)". paros asks one thing for every slot
   at or below the election fence (the highest slot that a promise reported, so Regions 1 and 2): a

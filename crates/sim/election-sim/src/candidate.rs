@@ -44,7 +44,7 @@ pub const RECORD_FLOOR: u64 = 160;
 const CHUNK_FLOOR: usize = 128;
 
 /// The bytes of a chunk record that are not the state.
-const CHUNK_HEADER: usize = 14;
+const CHUNK_HEADER: usize = 22;
 
 /// The swarm ids of the moves that a seed may turn off, after the ids of the
 /// line ([`crate::line`]).

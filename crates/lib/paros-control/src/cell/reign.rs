@@ -137,9 +137,10 @@ impl Answer {
             return Some(Self::Done);
         };
         match error {
-            Error::Deposed(_) | Error::NotWriter | Error::Journal(CallError::LeaderRefused(_)) => {
-                Some(Self::Refused)
-            }
+            Error::Deposed(_)
+            | Error::Found { .. }
+            | Error::NotWriter
+            | Error::Journal(CallError::LeaderRefused(_)) => Some(Self::Refused),
             // A refusal under the uuid of the member itself: `Member` names
             // each other one `Deposed`.
             Error::Journal(

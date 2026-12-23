@@ -82,6 +82,7 @@ has its own; read them before you change the module.
 | what a flavor deploys, its steer, its limits, the planted bugs | `src/cluster/flavor.rs` |
 | disk faults; retirement and the pools; the controllers; the owners of the matchmaker set | `src/cluster/{faults,retire,control,handover}.rs` |
 | the writers of a multi-writer journal; the client readers | `src/cluster/{writers,readers}.rs` |
+| a member that is cut off; a leader that its own move removes | `src/cluster/{cut_off,removed}.rs` |
 | the steps of a walk as events, one view for each hand trace spec | `src/cluster/trace.rs`, `src/cluster/trace/` |
 | the single decree and the batcher, each under its own walk | `src/decree.rs`, `src/batcher.rs` |
 | the views and controls of the Specular trace harness | `src/specular.rs`, `src/trace.rs` |

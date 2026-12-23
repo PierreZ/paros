@@ -14,14 +14,18 @@
 //! 2. Runs that cover up to different positions do not touch each other, so
 //!    several can be open, at most [`OPEN_RUNS`]: one more drops the run for
 //!    the lowest position. The `Begin`s of the others all land above that
-//!    position, so every fold that can take the run drops it too. A second
-//!    `Begin` for the same position starts that run again. A `Chunk` or an
-//!    `End` of a run that is not open is void.
-//! 3. The fold takes a run at its `End`, when the `End` gives the right count
-//!    of chunks and the right checksum, and the state restores. Only the
-//!    records of the run decide that, so every fold that sees them all
-//!    decides the same. The checkpoint of the fold only rises: a run that
-//!    covers no more than the last one that the fold took is void.
+//!    position, so every fold that can take the run drops it too. A `Chunk`
+//!    counts when it starts where the bytes of its open run end, and an
+//!    `End` when the run holds the length that it names. Every other record
+//!    of a run is void, a copy too. So a member that does not know what
+//!    landed sends the rest again ([`Fold::landed`]), and two members that
+//!    write the same run help each other: a checkpoint is a function of the
+//!    state only.
+//! 3. The fold takes a run at that `End`, when the checksum is right and the
+//!    state restores; else it drops the run. Only the records of the run
+//!    decide that, so every fold that sees them all decides the same. The
+//!    checkpoint of the fold only rises: a run that covers no more than the
+//!    last one that the fold took is void.
 //! 4. A fold that holds a state keeps it: the run holds a part of the same
 //!    state. A fold that starts at the floor of a truncated journal holds no
 //!    state until it takes a run. It keeps the commands from the floor on,
@@ -74,13 +78,6 @@ pub enum FoldError {
 /// two folds of one journal can take different runs.
 pub const OPEN_RUNS: usize = 4;
 
-/// What landed of an open checkpoint run.
-#[derive(Clone, Debug, Default)]
-struct Run {
-    chunks: u64,
-    state: Vec<u8>,
-}
-
 /// The fold of one journal into the state of `S`.
 #[derive(Debug)]
 pub struct Fold<S> {
@@ -95,9 +92,11 @@ pub struct Fold<S> {
     run_below: Seq,
     /// While the fold holds no state: the commands from the floor on.
     waiting: Vec<(Seq, Vec<u8>)>,
-    /// The open runs, by their `covers_up_to`: each one covers more than the
-    /// last one that the fold took.
-    runs: BTreeMap<Seq, Run>,
+    /// The bytes of the open runs, by their `covers_up_to`: each one covers
+    /// more than the last one that the fold took.
+    runs: BTreeMap<Seq, Vec<u8>>,
+    /// The highest `covers_up_to` of a run that the fold dropped.
+    dropped: Option<Seq>,
     /// The `covers_up_to` of the last run that the fold took.
     checkpoint: Option<Seq>,
 }
@@ -114,6 +113,7 @@ impl<S: StateMachine> Fold<S> {
             run_below: Seq(0),
             waiting: Vec::new(),
             runs: BTreeMap::new(),
+            dropped: None,
             checkpoint: None,
         }
     }
@@ -131,6 +131,7 @@ impl<S: StateMachine> Fold<S> {
             run_below: next_seq,
             waiting: Vec::new(),
             runs: BTreeMap::new(),
+            dropped: None,
             checkpoint: None,
         }
     }
@@ -159,6 +160,23 @@ impl<S: StateMachine> Fold<S> {
     #[must_use]
     pub fn checkpoint(&self) -> Option<Seq> {
         self.checkpoint
+    }
+
+    /// The bytes of the open run for `covers_up_to` that landed. `None` when
+    /// the fold holds no such run: it never began, or the fold took it or
+    /// dropped it.
+    #[must_use]
+    pub fn landed(&self, covers_up_to: Seq) -> Option<&[u8]> {
+        self.runs.get(&covers_up_to).map(Vec::as_slice)
+    }
+
+    /// Can a run for `covers_up_to` that did not land still begin at the end
+    /// of the journal and stay open? Not when the fold dropped it, or one
+    /// that covers more, and not when [`OPEN_RUNS`] runs that cover more are
+    /// open.
+    #[must_use]
+    pub fn has_room(&self, covers_up_to: Seq) -> bool {
+        self.dropped < Some(covers_up_to) && self.runs.range(covers_up_to..).count() < OPEN_RUNS
     }
 
     /// Whether the fold can take a run for `covers_up_to` that begins at
@@ -196,31 +214,42 @@ impl<S: StateMachine> Fold<S> {
     pub fn apply(&mut self, at: Seq, record: &[u8]) -> Result<Folded<S::Outcome>, FoldError> {
         assert_eq!(at, self.next, "the fold takes each record once, in order");
         let folded = match Record::decode(record) {
-            Some(Record::Begin { covers_up_to }) if self.can_take(covers_up_to, at) => {
-                self.runs.insert(covers_up_to, Run::default());
+            Some(Record::Begin { covers_up_to })
+                if self.can_take(covers_up_to, at) && !self.runs.contains_key(&covers_up_to) =>
+            {
+                self.runs.insert(covers_up_to, Vec::new());
                 if self.runs.len() > OPEN_RUNS {
-                    self.runs.pop_first();
+                    let lowest = self.runs.pop_first().map(|(covers, _)| covers);
+                    self.dropped = self.dropped.max(lowest);
                 }
                 Folded::InRun
             }
             Some(Record::Chunk {
                 covers_up_to,
+                offset,
                 bytes,
-            }) if let Some(run) = self.runs.get_mut(&covers_up_to) => {
-                run.chunks += 1;
-                run.state.extend_from_slice(&bytes);
+            }) if let Some(run) = self.runs.get_mut(&covers_up_to)
+                && run.len() as u64 == offset =>
+            {
+                run.extend_from_slice(&bytes);
                 Folded::InRun
             }
             Some(Record::End {
                 covers_up_to,
-                chunks,
+                length,
                 checksum,
-            }) if let Some(run) = self.runs.remove(&covers_up_to) => {
-                let whole = run.chunks == chunks && crc32c(0, &run.state) == checksum;
-                if whole && let Some(restored) = S::restore(&run.state) {
+            }) if self
+                .landed(covers_up_to)
+                .is_some_and(|landed| landed.len() as u64 == length) =>
+            {
+                let run = self.runs.remove(&covers_up_to).unwrap_or_default();
+                if crc32c(0, &run) == checksum
+                    && let Some(restored) = S::restore(&run)
+                {
                     self.take(covers_up_to, restored);
                     Folded::Taken { covers_up_to }
                 } else {
+                    self.dropped = self.dropped.max(Some(covers_up_to));
                     Folded::Void
                 }
             }

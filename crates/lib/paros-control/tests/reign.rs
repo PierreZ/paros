@@ -187,6 +187,7 @@ fn every_error_of_a_member_has_its_answer() {
     assert_eq!(Answer::of(&Ok(())), Some(Answer::Done));
     for error in [
         Error::Deposed(view),
+        Error::Found { seq, view },
         Error::NotWriter,
         Error::Journal(CallError::LeaderRefused(view)),
     ] {

@@ -29,7 +29,8 @@
 //! 6. `select`: the first registration the node sends for a ballot;
 //!    `gcask`: the first GC request at a watermark;
 //! 7. `basis`: a read basis the node did not hold before; `readack`: the
-//!    first answer of the node to a read.
+//!    first answer of the node to a read, and each later one with another
+//!    fence.
 //!
 //! For a batch of a proxy: `fanout`, the proxy opened a round (slot,
 //! ballot), and `commit`, the proxy decided it. For a matchmaker: `register`, a
@@ -287,9 +288,15 @@ pub enum ClusterEvent {
         fence: Option<Ballot>,
     },
     /// The reader of the round `ctx` folded the answer of `acceptor`
-    /// (`PreReadAck` of `reads/`): counted, or the end of the round when
-    /// its fence is above the basis.
-    ReadFold { acceptor: NodeId, ctx: u64 },
+    /// (`PreReadAck` of `reads/`): counted, or `refused` when its fence is
+    /// above the basis of the round, which then never counts the acceptor.
+    ReadFold {
+        acceptor: NodeId,
+        ctx: u64,
+        watermark: Option<Slot>,
+        fence: Option<Ballot>,
+        refused: bool,
+    },
     /// The node or replica `at` served the reads of the round `ctx` at
     /// `index` (`ReadServe`).
     ReadServe {
@@ -453,8 +460,9 @@ pub(super) struct Tracer {
     gc_acked: BTreeSet<(MatchmakerId, Ballot)>,
     /// The read basis of each node, as the tracer recorded it.
     basis: BTreeMap<NodeId, (Ballot, Option<Slot>)>,
-    /// The answers the tracer recorded, by acceptor and round token.
-    read_acks: BTreeSet<(NodeId, u64)>,
+    /// The answers the tracer recorded, by acceptor, round token and
+    /// fence.
+    read_acks: BTreeSet<(NodeId, u64, Option<Ballot>)>,
     /// The next round token.
     next_read: u64,
     /// The token of each round, by reader and the reader's round number.

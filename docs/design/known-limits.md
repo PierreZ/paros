@@ -182,10 +182,17 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23, L24 and L
   the view of its leader names no next or older configuration. Six gaps stay:
   - The shard of a registration ends once a floor above its ballot is effective, or once every
     matchmaker of the latest set reported a floor above its bound and none keeps its
-    configuration; a node then opens no new one. An order, or a stale campaign (a node outside
-    the configuration in force) while one matchmaker has not taken the floor, keeps its shard
-    until then: that matchmaker would register a late copy of the request (#1853 (stale
-    registration and booking shards)).
+    configuration; a node then opens no new one. An order and the campaigns of one configuration
+    end apart, and the shard ends with the last of them. A registration that the ledger knows
+    only from the report of a matchmaker also ends once every member of a later set reported and
+    none keeps it. A campaign with an answer of the old set from before it stopped can have
+    heard one, or can still hear one there: it can lose its Phase 1, and the next one asks the
+    new set. An order, or a stale campaign (a node outside the configuration in force) while one
+    matchmaker has not taken the floor, keeps its shard until then: that matchmaker would
+    register a late copy of the request (#1853 (stale registration and booking shards)). A boot
+    of a node ends its orders that a crash lost before their persist. An order of a node that
+    never boots on its store again, and that no member of the matchmaker set in force keeps, has
+    no rule that ends it (#2011 (order of a lost node)).
   - A registration and a booking have no records. Each node
     store claims them (`paros_journal::shard::node_families`), so a host whose node store a
     wipe erased counts as no copy, also when a later call names it, and a damage of the store's

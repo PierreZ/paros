@@ -29,7 +29,6 @@ pub const CROWDED: &str = "run dropped by one too many";
 /// What the member read of a run.
 #[derive(Debug, Default)]
 struct Run {
-    chunks: u64,
     bytes: Vec<u8>,
     orders: BTreeSet<&'static str>,
 }
@@ -37,8 +36,8 @@ struct Run {
 impl Run {
     /// Is the run whole at its end? The run of a program that is no member
     /// holds no state.
-    fn is_whole(&self, chunks: u64, checksum: u32) -> bool {
-        self.chunks == chunks && crc32c(0, &self.bytes) == checksum && !self.is_foreign()
+    fn is_whole(&self, checksum: u32) -> bool {
+        crc32c(0, &self.bytes) == checksum && !self.is_foreign()
     }
 
     fn is_foreign(&self) -> bool {
@@ -121,19 +120,26 @@ impl Reading {
                 }
                 Some(Record::Chunk {
                     covers_up_to,
+                    offset,
                     bytes,
                 }) => {
-                    if let Some(run) = self.run(covers_up_to) {
-                        run.chunks += 1;
+                    if let Some(run) = self.run(covers_up_to)
+                        && run.bytes.len() as u64 == offset
+                    {
                         run.bytes.extend_from_slice(&bytes);
                     }
                 }
                 Some(Record::Command(_)) => self.command(index, &mut seen),
                 Some(Record::End {
                     covers_up_to,
-                    chunks,
+                    length,
                     checksum,
-                }) => self.end(covers_up_to, chunks, checksum, &mut seen),
+                }) if self
+                    .run(covers_up_to)
+                    .is_some_and(|run| run.bytes.len() as u64 == length) =>
+                {
+                    self.end(covers_up_to, checksum, &mut seen);
+                }
                 _ => {}
             }
         }
@@ -149,6 +155,9 @@ impl Reading {
 
     /// The run for `covers` begins at `at`.
     fn begin(&mut self, covers: Seq, at: u64, seen: &mut Seen) {
+        if self.run(covers).is_some() {
+            return;
+        }
         if self.last > Some(covers) {
             self.passed.insert(covers, Run::default());
             return;
@@ -168,7 +177,6 @@ impl Reading {
                 run.orders.insert(LATE_START);
             }
         }
-        self.open.remove(&covers);
         if !self.open.is_empty() {
             run.orders.insert(ACROSS);
         }
@@ -198,14 +206,14 @@ impl Reading {
         }
     }
 
-    /// The run for `covers` ends.
-    fn end(&mut self, covers: Seq, chunks: u64, checksum: u32, seen: &mut Seen) {
+    /// The run for `covers` ends, and it holds the length of its state.
+    fn end(&mut self, covers: Seq, checksum: u32, seen: &mut Seen) {
         if let Some(run) = self.passed.remove(&covers) {
-            if run.is_whole(chunks, checksum) {
+            if run.is_whole(checksum) {
                 seen.voided.insert(OLDER);
             }
         } else if let Some(run) = self.open.remove(&covers)
-            && run.is_whole(chunks, checksum)
+            && run.is_whole(checksum)
         {
             let above = self.open.split_off(&covers);
             self.passed.append(&mut self.open);

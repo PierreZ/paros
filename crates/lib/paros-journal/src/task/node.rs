@@ -2,6 +2,7 @@
 //! its network and its clock, and what the node does with the matchmaker
 //! set, which a journal controller owns ([`handover`]).
 
+mod counted;
 mod handover;
 mod patience;
 
@@ -9,6 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use moonpool_buggify::{buggify_with_prob, hint};
 use paros_consensus::contract::limits::{READ_BATCH, READ_TTL_TICKS};
+use paros_consensus::contract::message::Audience;
 use paros_consensus::contract::reply::ResultBatch;
 use paros_consensus::contract::write::Bound;
 use paros_consensus::journal::{ClientId, Command, Op, Request, RequestId};
@@ -23,6 +25,7 @@ use crate::ports::{Clock, Network, Random, Storage};
 use crate::race::{First, first};
 use crate::shard;
 use crate::task::{TaskError, announce_to, next_beat_after, send_reply};
+use counted::Counted;
 
 use crate::wire::{
     ChangeRefusal, ClientAnswer, ClientCall, Feedback, Members, Packet, PageAsk, RetireWait,
@@ -288,9 +291,16 @@ where
             of,
         });
     }
-    let core = ColocatedNode::new(&image, config.core_limits())
+    // The format marker records no count: the core boots with the counts
+    // of the journal now.
+    let counted = Counted {
+        image: &image,
+        proxy_count: config.proxy_leaders.len(),
+    };
+    let core = ColocatedNode::new(&counted, config.core_limits())
         .with_unbatcher_count(config.unbatchers.len());
     drop(image);
+    shard::boot_node(config, id, core.acceptor().promised());
     let spare = !core.is_acceptor();
     let patience = Patience::new(
         config.tunables.election_ticks,
@@ -390,7 +400,10 @@ where
                 break;
             };
             let packet = packet.map_err(TaskError::Network)?;
-            if matches!(packet, Packet::Peer { .. } | Packet::Propose { .. }) {
+            if matches!(
+                packet,
+                Packet::Peer { .. } | Packet::FromProxy { .. } | Packet::Propose { .. }
+            ) {
                 probe!(
                     reachable,
                     "paros-journal: a node persists the packets that wait at once"
@@ -408,7 +421,7 @@ where
     /// Steps one packet into the node.
     async fn take(&mut self, packet: Packet) -> Result<Flow, TaskError> {
         match packet {
-            Packet::Peer { message, .. } => {
+            Packet::Peer { message, .. } | Packet::FromProxy { message, .. } => {
                 if let Some(config) = message.config() {
                     self.learn_addresses(config);
                 }
@@ -634,9 +647,10 @@ where
     /// Declares to a simulation the move from `from` to `target` that this
     /// node just started ([`crate::shard`]). The registration of `target`
     /// has not left yet: once it reaches a matchmaker quorum, every later
-    /// leader needs a majority of `target` until a GC floor passes it, so the simulation must hold on `target` from now on, while
-    /// this node is a candidate and declares no view. It forgets what it
-    /// declared as the leader, so that it declares again when it leads.
+    /// leader needs a majority of `target` until the registration ends, so
+    /// the simulation must hold on `target` from now on, while this node is a
+    /// candidate and declares no view. It forgets what it declared as the
+    /// leader, so that it declares again when it leads.
     ///
     /// The call keeps every configuration in force (the view this node
     /// declared last as the leader, and the prior configurations of its
@@ -648,7 +662,12 @@ where
     /// round that no Phase 1 won yet (a campaign), and a round that never
     /// wins must not hide the view of the leader that wins instead. The
     /// target also gets the shard of a registration at `ballot`
-    /// ([`Self::declare_registration`]), also when the call is dropped.
+    /// ([`Self::declare_registration`]), also when the call is dropped. The
+    /// call comes before the persist of the move: a crash can leave the move
+    /// on the disk before the persist returns, and this node then campaigns
+    /// with the target after its boot. When the disk does not hold a move at
+    /// a fresh round, that boot ends the shard ([`shard::boot_node`]). A move
+    /// at the next step of `led` ends with the floor of the next leader.
     fn declare_reconfiguration(
         &mut self,
         led: Ballot,
@@ -707,10 +726,12 @@ where
     /// `ballot`, in a shard of its own, until a garbage-collection floor
     /// above the highest ballot that registered it is effective
     /// ([`Self::end_passed_registrations`]), or until every matchmaker
-    /// refuses it. Until then each later campaign
-    /// that meets the registration at one matchmaker needs a majority of
-    /// `members` (MMP §3.2), whoever leads: the shard of the nodes names
-    /// only what the leader knows is in force. A stale campaign (a node
+    /// refuses its stale campaigns as released and a floor passed each
+    /// order that registered it ([`shard::report_matchmaker`]). A boot ends
+    /// an order that the disk never held ([`shard::boot_node`]). Until then
+    /// each later campaign that meets the registration at one matchmaker
+    /// needs a majority of `members` (MMP §3.2), whoever leads: the shard of
+    /// the nodes names only what the leader knows is in force. A stale campaign (a node
     /// outside the configuration in force, with an old stored
     /// configuration) can register an old configuration above the floor of
     /// the leader, so a configuration is needed again after the leader
@@ -920,7 +941,10 @@ where
         if now.moving {
             return ClientAnswer::ChangeRefused(ChangeRefusal::Moving);
         }
-        let Ok(config) = AcceptorConfig::try_new(members, QuorumSystem::Majority) else {
+        // Every configuration of the journal names its proxy leaders.
+        let Ok(config) = AcceptorConfig::try_new(members, QuorumSystem::Majority)
+            .and_then(|config| config.try_with_counts(self.config.proxy_leaders.len(), 0))
+        else {
             return ClientAnswer::ChangeRefused(ChangeRefusal::UnknownMember);
         };
         // The call names where each member is. A member that this node did
@@ -1182,6 +1206,7 @@ where
             } => {
                 let answer = self.reconfigure(since, members, addresses);
                 if matches!(answer, ClientAnswer::Reconfiguring(_)) {
+                    hint!("paros-journal: a reconfiguration is declared, not durable").await;
                     // The round of the move is durable before the operator
                     // hears that it started.
                     self.drain().await?;
@@ -1325,6 +1350,47 @@ where
         }
     }
 
+    /// Sends `message` of the core to `audience`: a reader at the address
+    /// it last sent from, a proxy leader by its id, and the nodes of `pool`
+    /// that the audience names.
+    async fn send(&self, pool: &[NodeId], audience: &Audience, message: Message) {
+        // An answer to a reader goes to the address it last sent from.
+        if let Some(reader) = audience.reader() {
+            if let Some((address, _)) = self.readers.get(&reader) {
+                let packet = Packet::Peer {
+                    from: self.id,
+                    message,
+                };
+                let _ = self.network.send(address, packet).await;
+            }
+            return;
+        }
+        // A delegated `Accept`, or an acceptor's answer to a proxy
+        // leader, goes to the proxy leader by its id.
+        if let Some(proxy) = audience.proxy() {
+            if let Some(address) = usize::try_from(proxy.0)
+                .ok()
+                .and_then(|index| self.config.proxy_leaders.get(index))
+            {
+                let packet = Packet::Peer {
+                    from: self.id,
+                    message,
+                };
+                let _ = self.network.send(address, packet).await;
+            }
+            return;
+        }
+        for to in audience.resolve(pool, self.id) {
+            if let Some(address) = self.book.get(to) {
+                let packet = Packet::Peer {
+                    from: self.id,
+                    message: message.clone(),
+                };
+                let _ = self.network.send(address, packet).await;
+            }
+        }
+    }
+
     /// The main loop of [`run_node`]: drain the core, then a beat when one is
     /// due, or the packets that wait, until the node retires or fails.
     async fn run(&mut self, clock: impl Clock, random: impl Random) -> Result<(), TaskError> {
@@ -1455,27 +1521,7 @@ where
             self.declare();
             // 2. Send.
             for (audience, message) in messages {
-                // An answer to a reader goes to the address it last sent
-                // from.
-                if let Some(reader) = audience.reader() {
-                    if let Some((address, _)) = self.readers.get(&reader) {
-                        let packet = Packet::Peer {
-                            from: self.id,
-                            message,
-                        };
-                        let _ = self.network.send(address, packet).await;
-                    }
-                    continue;
-                }
-                for to in audience.resolve(&pool, self.id) {
-                    if let Some(address) = self.book.get(to) {
-                        let packet = Packet::Peer {
-                            from: self.id,
-                            message: message.clone(),
-                        };
-                        let _ = self.network.send(address, packet).await;
-                    }
-                }
+                self.send(&pool, &audience, message).await;
             }
             let me = self.book.get(self.id).cloned();
             for (to, request) in to_matchmakers {
@@ -1756,17 +1802,18 @@ fn mark_change_refused(refusal: ChangeRefusal) {
 
 #[cfg(test)]
 mod tests {
-    use std::cell::Cell;
+    use std::cell::{Cell, RefCell};
     use std::collections::VecDeque;
     use std::future::Future;
     use std::io;
     use std::pin::pin;
+    use std::rc::Rc;
     use std::sync::Mutex;
     use std::task::{Context, Poll, Waker};
     use std::time::Duration;
 
     use paros_consensus::Value;
-    use paros_consensus::contract::{MemStorage, Party};
+    use paros_consensus::contract::{AcceptorWrite, MemStorage, Party};
     use paros_consensus::journal::{ClientAddress, Entry, JournalId, LeaderUuid, Seq};
     use paros_consensus::matchmaker::{FromMatchmaker, MatchOutcome, MatchRefusal, MatchReply};
     use paros_consensus::membership::{MatchmakerGeneration, MatchmakerId, MatchmakerSet};
@@ -1842,6 +1889,139 @@ mod tests {
             Poll::Ready(result) => result,
             Poll::Pending => panic!("node 1 ran on a storage that is not its own"),
         }
+    }
+
+    /// The shards that ended.
+    struct Gone(Rc<RefCell<Vec<String>>>);
+
+    impl moonpool_buggify::shard::Sink for Gone {
+        fn declare(&self, declaration: moonpool_buggify::shard::Declaration) {
+            if declaration.sets.is_none() {
+                self.0.borrow_mut().push(declaration.name);
+            }
+        }
+    }
+
+    /// Node 1 declared an order at round 2, and crashed. Its next boot ends
+    /// the shard when the disk holds no promise of round 2, and only then.
+    #[test]
+    fn a_boot_ends_the_shard_of_an_order_that_the_disk_lost() {
+        let config = journal(1);
+        let target = nodes(&[1, 2]);
+        let ballot = Ballot {
+            round: 2,
+            node: NodeId(1),
+            step: 0,
+        };
+        let ended = |writes: &[WriteOp]| {
+            let gone = Rc::new(RefCell::new(Vec::new()));
+            let _clear = shard::tests::ClearSink::install(Box::new(Gone(Rc::clone(&gone))));
+            let host = |address: &Address| address.0.clone();
+            let book = AddressBook::new(&config);
+            let at = (ballot, None);
+            assert!(shard::declare_registration(
+                &config,
+                &book,
+                NodeId(1),
+                at,
+                &target,
+                &host
+            ));
+            let mut disk = MemStorage::new(config.node_config(NodeId(1)));
+            disk.apply(writes);
+            let run = run_node(
+                &config,
+                NodeId(1),
+                NodeDisk(Some(disk)),
+                Unused,
+                Unused,
+                Unused,
+            );
+            let poll = pin!(run)
+                .as_mut()
+                .poll(&mut Context::from_waker(Waker::noop()));
+            assert!(poll.is_pending(), "node 1 runs: {poll:?}");
+            gone.take()
+        };
+        let shard = shard::registration(config.journal, NodeId(1), &target);
+        assert_eq!(ended(&[]), vec![shard]);
+        assert_eq!(
+            ended(&[WriteOp::Acceptor(AcceptorWrite::SetPromise(ballot))]),
+            Vec::<String>::new()
+        );
+    }
+
+    /// A network that delivers one controller's ask for feedback, then
+    /// nothing, and records what the node sends.
+    struct AskOnce {
+        ask: Mutex<Option<Packet>>,
+        sent: Mutex<Vec<Packet>>,
+    }
+
+    impl Network for &AskOnce {
+        fn send(&self, _to: &Address, packet: Packet) -> impl Future<Output = io::Result<()>> {
+            self.sent.lock().expect("one thread").push(packet);
+            std::future::ready(Ok(()))
+        }
+
+        async fn receive(&self) -> io::Result<Packet> {
+            let next = self.ask.lock().expect("one thread").take();
+            match next {
+                Some(packet) => Ok(packet),
+                None => std::future::pending().await,
+            }
+        }
+
+        fn host(&self, address: &Address) -> String {
+            address.0.clone()
+        }
+    }
+
+    /// A store keeps the format marker, which records no count: a node
+    /// boots on it with the proxy leaders of its journal, and reports a
+    /// configuration that names them.
+    #[test]
+    fn a_node_boots_on_its_marker_with_the_proxy_leaders_of_its_journal() {
+        let config = journal(1)
+            .with_controllers([(NodeId(100), Address::from("controller"))])
+            .with_proxy_leaders([Address::from("proxy-0"), Address::from("proxy-1")]);
+        let marker = config.node_config(NodeId(1)).recorded();
+        assert_eq!(marker.proxy_count, 0, "the marker records no count");
+        let network = AskOnce {
+            ask: Mutex::new(Some(Packet::AskFeedback {
+                reply_to: Address::from("controller"),
+                ask: 1,
+            })),
+            sent: Mutex::new(Vec::new()),
+        };
+        let run = run_node(
+            &config,
+            NodeId(1),
+            NodeDisk(Some(MemStorage::new(marker))),
+            &network,
+            Unused,
+            Unused,
+        );
+        let poll = pin!(run)
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()));
+        assert!(poll.is_pending(), "node 1 runs: {poll:?}");
+        let sent = network.sent.lock().expect("one thread");
+        let acceptors = sent
+            .iter()
+            .find_map(|packet| match packet {
+                Packet::Feedback {
+                    feedback: Feedback::Node { node, .. },
+                    ..
+                } => Some(node.acceptors.clone()),
+                _ => None,
+            })
+            .expect("node 1 answers the ask");
+        assert_eq!(
+            acceptors.proxy_count(),
+            2,
+            "the configuration in force names the proxy leaders"
+        );
     }
 
     /// A storage whose I/O passes its time limit: a disk that hangs.
