@@ -6,8 +6,11 @@ use std::time::Duration;
 use async_trait::async_trait;
 use journal_sim::level::Level;
 use journal_sim::runner::disk_failed;
-use moonpool_sim::{Process, RandomProvider, RebootKind, SimContext, SimulationResult};
+use moonpool_sim::{
+    Process, RandomProvider, RebootKind, SimContext, SimulationResult, TimeProvider,
+};
 use paros_client::election::Config;
+use paros_control::cell::health::SILENT_AFTER;
 use paros_control::cell::reign::Rules;
 use paros_journal::config::Tunables;
 use paros_journal_moonpool::storage::JournalConfig;
@@ -108,7 +111,20 @@ fn settings(ctx: &SimContext, record: &Record, planted: Option<Break>) -> Settin
             Some(Break::StopsReading) => NEVER,
             _ => Settings::new(socket(me), DIR, Vec::new()).follow,
         },
+        silent_after: match planted {
+            Some(Break::NeverSilent) => u32::MAX,
+            _ => SILENT_AFTER,
+        },
         ..Settings::new(socket(me), DIR, others)
+    }
+}
+
+/// Waits until the harness holds this machine down.
+async fn held_down(ctx: &SimContext, record: &Record) {
+    while !record.is_held(ctx.my_ip()) {
+        if ctx.time().sleep(Duration::from_millis(100)).await.is_err() {
+            std::future::pending::<()>().await;
+        }
     }
 }
 
@@ -137,6 +153,12 @@ impl Process for Machine {
         let ended = moonpool_sim::select! {
             () = ctx.shutdown().cancelled() => return Ok(()),
             ended = life => ended,
+            () = held_down(ctx, &record) => {
+                ctx.crash_self(RebootKind::Crash, Some(NEVER))
+                    .expect("a machine crashes itself");
+                ctx.shutdown().cancelled().await;
+                return Ok(());
+            }
         };
         let me = ctx.my_ip();
         if let Err(error) = &ended {

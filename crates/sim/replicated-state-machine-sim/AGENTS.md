@@ -17,7 +17,7 @@ red seed is a finding.
   quiet tail, `turn` in it. `life` ends a member before the quiet tail, at
   the levels reboot to cuts. Every answer of a call has an arm: one that the
   contract excludes becomes `Event::Broken`. `Pace` and `call_timeout` are
-  drawn once per seed.
+  drawn once per seed, and the size of the chunks once per member.
 - `src/member/many.rs`: the moves with many writers.
 - `src/line.rs`: the faults between a member and its handle: a lost
   write, a lost answer, and a stop after a write. While a member is stopped, another one takes the

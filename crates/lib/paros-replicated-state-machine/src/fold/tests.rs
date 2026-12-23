@@ -1,3 +1,5 @@
+use std::iter::once;
+
 use paros_consensus::journal::Seq;
 
 use super::{Fold, FoldError, Folded, OPEN_RUNS};
@@ -403,14 +405,17 @@ fn a_run_goes_on_from_the_bytes_that_landed() {
     let mut fold = Fold::new(Sum::default());
     fold_all(&mut fold, &[add(5)]);
     assert_eq!(fold.landed(Seq(1)), None);
-    // The second chunk is lost: the third one and the end do not count.
+    // The second chunk is lost: the others count, and the end does not.
     fold_all(&mut fold, &[run[0].clone(), run[1].clone()]);
     fold_all(&mut fold, &run[3..]);
     assert_eq!(
-        (fold.landed(Seq(1)).map(<[u8]>::len), fold.checkpoint()),
-        (Some(3), None)
+        (
+            fold.landed(Seq(1)).map(|run| run.gaps(8)),
+            fold.checkpoint()
+        ),
+        (Some(once(3..6).collect()), None)
     );
-    let rest = rest(Seq(1), &5_u64.to_le_bytes(), 3, 2);
+    let rest = rest(Seq(1), &5_u64.to_le_bytes(), once(3..6), 2);
     let rest: Vec<_> = rest.iter().map(|r| r.encode().to_vec()).collect();
     fold_all(&mut fold, &rest);
     assert_eq!(
@@ -455,4 +460,80 @@ fn a_run_with_the_bytes_of_another_program_is_not_taken() {
 fn a_record_out_of_order_is_a_programmer_error() {
     let mut fold = Fold::new(Sum::default());
     let _ = fold.apply(Seq(1), &add(1));
+}
+
+/// Numbers that look random, from a seed.
+struct Draws(u64);
+
+impl Draws {
+    fn below(&mut self, end: usize) -> usize {
+        self.0 = self
+            .0
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        usize::try_from((self.0 >> 33) % end as u64).unwrap_or(0)
+    }
+}
+
+/// A record of a run for one of three positions, 16 records apart: a `Begin`, an `End`, or a
+/// piece of any size at any place. At times it holds other bytes, or stands
+/// past the end. `states` holds the state at each position.
+fn piece_of_a_run(draws: &mut Draws, states: &[u64]) -> Record {
+    let last = (states.len() - 1) / 16;
+    let covers = 16 * last.saturating_sub(draws.below(3));
+    let (covers_up_to, state) = (Seq(covers as u64), states[covers].to_le_bytes());
+    match draws.below(8) {
+        0 | 1 => Record::Begin { covers_up_to },
+        2 | 3 => Record::End {
+            covers_up_to,
+            length: 8,
+            checksum: crc32c(0, &state),
+        },
+        _ => {
+            let (from, foreign) = (draws.below(8), draws.below(40) == 0);
+            let to = from + 1 + draws.below(8 - from);
+            Record::Chunk {
+                covers_up_to,
+                offset: if foreign { from + 4 } else { from } as u64,
+                bytes: state[from..to].to_vec(),
+            }
+        }
+    }
+}
+
+/// Each run that a fold from the start takes, a fold from its floor takes too,
+/// and both hold the same state from there on: with pieces of any size, copies
+/// and foreign pieces, in any order.
+#[test]
+fn folds_from_the_start_and_from_a_floor_take_the_same_runs() {
+    let mut taken = 0;
+    for seed in 0..2_000 {
+        let mut draws = Draws(seed);
+        let (mut fold, mut states) = (Fold::new(Sum::default()), vec![0]);
+        let mut records = Vec::new();
+        let mut runs = Vec::new();
+        for at in 0..120_u64 {
+            let record = if draws.below(12) == 0 {
+                add(1 + u8::try_from(draws.below(200)).unwrap())
+            } else {
+                piece_of_a_run(&mut draws, &states).encode().to_vec()
+            };
+            if let Ok(Folded::Taken { covers_up_to }) = fold.apply(Seq(at), &record) {
+                runs.push((covers_up_to, Seq(at + 1)));
+            }
+            records.push(record);
+            states.push(fold.state().unwrap().0);
+        }
+        taken += runs.len();
+        for (floor, end) in runs {
+            let mut late = Fold::from_floor(floor, end);
+            let from = usize::try_from(floor.0).unwrap();
+            for folded in fold_all(&mut late, &records[from..]) {
+                folded.unwrap();
+            }
+            assert_eq!(late.state(), fold.state(), "seed {seed}, floor {floor:?}");
+            assert_eq!(late.checkpoint(), fold.checkpoint(), "seed {seed}");
+        }
+    }
+    assert!(taken > 1_000, "only {taken} runs");
 }

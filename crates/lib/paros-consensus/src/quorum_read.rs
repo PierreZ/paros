@@ -89,7 +89,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::membership::{AcceptorConfig, QuorumSystem, ReaderId};
+use crate::membership::{AcceptorConfig, Avoided, QuorumSystem, ReaderId};
 use crate::types::{Ballot, Slot};
 
 /// The **read basis** (#260): the configuration a quorum read is judged
@@ -190,8 +190,10 @@ pub struct QuorumRead<Id> {
     /// The acceptors whose answer named a ballot above the basis. None of
     /// them is counted, whatever else it answers.
     refused: BTreeSet<Id>,
-    /// Tick the round was opened on, for TTL garbage collection.
+    /// The tick of its oldest read, for TTL garbage collection.
     created_tick: u64,
+    /// The tick the round was opened on.
+    opened_tick: u64,
 }
 
 impl<Id: Copy + Ord> QuorumRead<Id> {
@@ -324,9 +326,10 @@ impl<Id: Copy + Ord> QuorumReads<Id> {
     /// Open a round at `ctx` over the basis's configuration. The round asks
     /// one row: the one the caller chose, or the default
     /// [`AcceptorConfig::row_of`] derives for `ctx` when the configuration
-    /// lacks it, past the rows that the acceptors of `refused` stop
-    /// ([`AcceptorConfig::read_row`]); a grid with full columns
-    /// reads one row, any other system the whole membership. Returns the
+    /// lacks it, past the rows that the acceptors of `avoided` stop
+    /// ([`AcceptorConfig::read_row`]); a grid with full columns reads one row,
+    /// any other system the whole membership. `created_tick` is the tick of the
+    /// oldest read of the round, and `opened_tick` is now. Returns the
     /// addressees the caller sends `PreRead` to.
     ///
     /// `None`, with nothing changed, when a round is already open at `ctx`.
@@ -340,8 +343,9 @@ impl<Id: Copy + Ord> QuorumReads<Id> {
         ctx: u64,
         row: Option<usize>,
         basis: ReadBasis<Id>,
-        refused: &BTreeSet<Id>,
+        avoided: &Avoided<Id>,
         created_tick: u64,
+        opened_tick: u64,
     ) -> Option<Vec<Id>> {
         if self.is_open(ctx) {
             return None;
@@ -351,7 +355,7 @@ impl<Id: Copy + Ord> QuorumReads<Id> {
             since,
             fence,
         } = basis;
-        let row = config.read_row(ctx, row, refused);
+        let row = config.read_row(ctx, row, avoided);
         assert!(
             row.is_some() == matches!(config.quorum_system(), QuorumSystem::Grid { .. }),
             "a read names a row exactly under a grid"
@@ -367,6 +371,7 @@ impl<Id: Copy + Ord> QuorumReads<Id> {
             watermarks: BTreeMap::new(),
             refused: BTreeSet::new(),
             created_tick,
+            opened_tick,
         });
         assert!(
             self.reads.len() == open + 1,
@@ -374,6 +379,30 @@ impl<Id: Copy + Ord> QuorumReads<Id> {
         );
         assert!(!addressees.is_empty(), "a round asks at least one acceptor");
         Some(addressees)
+    }
+
+    /// The acceptors that left a round with no answer for `ticks` ticks or
+    /// more at `now`. An acceptor that answered some round at a tick
+    /// (`answered`) is excused for each round opened up to that tick: one lost
+    /// message is no silence.
+    pub(crate) fn unanswered(
+        &self,
+        now: u64,
+        ticks: u64,
+        answered: &BTreeMap<Id, u64>,
+    ) -> BTreeSet<Id> {
+        let late = self.reads.iter();
+        let late = late.filter(|read| now.saturating_sub(read.opened_tick) >= ticks);
+        late.flat_map(|read| {
+            let asked = read.config.phase1_addressees(read.row).into_iter();
+            asked.filter(|id| {
+                let excused = answered
+                    .get(id)
+                    .is_some_and(|tick| *tick >= read.opened_tick);
+                !excused && !read.watermarks.contains_key(id) && !read.refused.contains(id)
+            })
+        })
+        .collect()
     }
 
     /// Whether a round is open at the token `ctx`.

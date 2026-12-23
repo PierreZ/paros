@@ -15,7 +15,8 @@
 # itself.
 #
 # The same job then runs seeds of parosd-sim (a cell of five machines) at its
-# level, about 10 seconds of one core each.
+# level, about 10 to 20 seconds of one core each: 100 seeds take at most
+# about 8 minutes. Then come 8 seeds in waves, about 80 seconds each: 3 minutes.
 #
 # A seed takes about 0.6 to 2 seconds on one core (reboot is the slowest:
 # 100 seeds in 199 s), so 1200 seeds on four cores take at most about 10
@@ -23,7 +24,7 @@
 # seconds a seed: 200 seeds (100 with one writer, 100 with many) take about
 # 4 minutes more. Two journals on the same machines take 5 to 15 seconds a
 # seed: 50 seeds take about 3 minutes more. The candidates of `election-sim`
-# take 2 minutes for 100 seeds. The runs have 30 minutes of the 45 of a job;
+# take 2 minutes for 100 seeds. The runs have 40 minutes of the 55 of a job;
 # the build and the upload have the rest.
 name: journal-sim nightly
 
@@ -45,7 +46,7 @@ permissions:
 jobs:
   level:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 55
     strategy:
       fail-fast: false
       matrix:
@@ -64,7 +65,7 @@ jobs:
       # A step that runs out of its own time fails, and the upload below
       # still runs. A job that runs out of time is cancelled, and loses it.
       - name: Run the level
-        timeout-minutes: 30
+        timeout-minutes: 40
         env:
           LEVEL: ${{ matrix.level }}
           SEEDS: ${{ inputs.seeds || '1200' }}
@@ -82,6 +83,9 @@ jobs:
           # draw the same both times.
           record -canary target/campaigns/nightly canary "$LEVEL" 20
           record -cell target/campaigns/cell run "$LEVEL" "$CELL_SEEDS"
+          # The faults in waves, which strike a controller that serves: a
+          # thirteenth of the seeds: each one is long.
+          record -cell-waves target/campaigns/cell waves "$LEVEL" "$((CELL_SEEDS / 13 + 1))"
           # The members of a replicated state machine on the same journal, at
           # the same level: a twelfth of the seeds in each writer mode, at
           # about three times the time of a seed.

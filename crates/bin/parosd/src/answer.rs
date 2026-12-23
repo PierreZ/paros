@@ -5,21 +5,23 @@
 //! cell below the position of the request answers the same.
 //!
 //! An answer that says what the cell does not hold (no such journal, no such
-//! tenant, a list) comes from a read that began after the request: any client
+//! tenant, a list of names) comes from a read that began after the request: any client
 //! may have created the journal since the last read.
 
 use std::collections::BTreeMap;
+use std::net::SocketAddr;
 
 use moonpool_rpc::IncomingRequest;
 use paros_consensus::journal::Seq;
 use paros_control::cell::health::TaskHealth;
 use paros_control::cell::{
-    Cell, Done, JournalName, MachineId, Plan, Refusal, RequestId, Task, TenantName,
+    self, Cell, Done, JournalName, MachineId, Plan, Refusal, RequestId, Task, TenantName, View,
 };
 use paros_protocol::{
     CatalogRef, CatalogRequest, CellControllerRef, CreateReply, CreateRequest, CreateTenantRequest,
-    FormationRef, ListReply, ListRequest, ListTenantsRequest, Listed, OpenReply, OpenRequest,
-    PlanReply, RegisterReply, RegisterRequest, ReportReply, Status, TaskReport, WhereReply,
+    FormationRef, Health, HealthReply, ListReply, ListRequest, ListTenantsRequest, Listed,
+    MachineHealth, MachineOf, MachinesReply, OpenReply, OpenRequest, PlanReply, RegisterReply,
+    RegisterRequest, ReportReply, Status, TaskReport, WhereReply,
 };
 
 /// The most names of one page of [`list`] and [`list_tenants`].
@@ -57,6 +59,41 @@ pub fn report(
         machine: machine.0,
         position: cell.map(|cell| cell.position().0),
         tasks,
+    }
+}
+
+/// The answer to `health`, from the view of the controller and the addresses
+/// of its machines. A view that did not ask every machine yet says nothing.
+#[must_use]
+pub fn health(seen: Option<(&View, &BTreeMap<MachineId, SocketAddr>)>) -> HealthReply {
+    let Some((view, sockets)) = seen.filter(|(view, _)| view.whole()) else {
+        return HealthReply::default();
+    };
+    let machine = |(id, socket): (&MachineId, &SocketAddr)| {
+        let seen = view.machines().get(id)?;
+        let health = match seen.health() {
+            cell::Health::Unknown => Health::Unknown,
+            cell::Health::Answers => Health::Answers,
+            cell::Health::Silent => Health::Silent,
+        };
+        let last = seen.last();
+        let tasks = last.into_iter().flat_map(|report| &report.tasks);
+        Some(MachineHealth {
+            machine: id.0,
+            socket: socket.to_string(),
+            health: health.into(),
+            position: last.and_then(|report| report.position).map(|at| at.0),
+            tasks: tasks
+                .map(|(name, health)| TaskReport {
+                    name: name.clone(),
+                    lost: *health == TaskHealth::Lost,
+                })
+                .collect(),
+        })
+    };
+    HealthReply {
+        status: Status::Done.into(),
+        machines: sockets.iter().filter_map(machine).collect(),
     }
 }
 
@@ -138,6 +175,23 @@ pub fn list_tenants(cell: Option<&Cell>, request: &ListTenantsRequest) -> ListRe
     )
 }
 
+/// The answer to `machines`.
+#[must_use]
+pub fn machines(cell: Option<&Cell>) -> MachinesReply {
+    let Some(cell) = cell else {
+        return MachinesReply::default();
+    };
+    let machines = cell.machines().iter().map(|(id, machine)| MachineOf {
+        machine: id.0,
+        socket: machine.socket.to_string(),
+        in_service: machine.in_service,
+    });
+    MachinesReply {
+        status: Status::Done.into(),
+        machines: machines.collect(),
+    }
+}
+
 /// The answer to `request` from `cell`.
 pub(crate) fn catalog(cell: Option<&Cell>, held: Option<&Plan>, request: CatalogRequest) {
     // A caller that left does not read its answer.
@@ -152,17 +206,18 @@ pub(crate) fn catalog(cell: Option<&Cell>, held: Option<&Plan>, request: Catalog
         CatalogRequest::ListTenants(IncomingRequest { request, reply }) => {
             reply.send(&list_tenants(cell, &request))
         }
+        CatalogRequest::Machines(IncomingRequest { reply, .. }) => reply.send(&machines(cell)),
         // The machine answers it itself, with `report`.
         CatalogRequest::Report(_) => return,
     };
 }
 
 /// Whether `cell`, an old state, is enough to answer `request`: it holds the
-/// journal to open, or the answer does not depend on the state. A journal
+/// journal to open, or the answer can come from an old state. A journal
 /// never goes away, but one that `cell` does not hold may be there now.
 pub(crate) fn is_enough(cell: &Cell, request: &CatalogRequest) -> bool {
     match request {
-        CatalogRequest::Plan(_) | CatalogRequest::Report(_) => true,
+        CatalogRequest::Plan(_) | CatalogRequest::Report(_) | CatalogRequest::Machines(_) => true,
         CatalogRequest::Open(IncomingRequest { request, .. }) => {
             let absent = [Status::NotFound, Status::UnknownTenant, Status::NotReady];
             let status = open(Some(cell), request).status;

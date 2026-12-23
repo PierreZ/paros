@@ -22,6 +22,7 @@
 //! - [`machine`]: the trait of the state machine.
 //! - [`member`]: the member and its calls.
 //! - [`fold`]: the fold of the records into the state, pure.
+//! - [`pieces`]: the bytes of a checkpoint run that landed.
 //! - [`record`]: the records of the journal (a command, a checkpoint run)
 //!   and their bytes.
 //!
@@ -34,6 +35,7 @@
 pub mod fold;
 pub mod machine;
 pub mod member;
+pub mod pieces;
 pub mod record;
 
 pub use paros_journal_port as journal;

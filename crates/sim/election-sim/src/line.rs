@@ -286,6 +286,7 @@ impl<J: Journal> Line<J> {
         if self.stopped(&records) {
             return Err(CallError::Unknown);
         }
+        let mut spoiled = false;
         let is_checkpoint = records.first().is_some_and(|record| {
             !matches!(Record::decode(record), Some(Record::Command(_)) | None)
         });
@@ -294,6 +295,7 @@ impl<J: Journal> Line<J> {
                 for record in &mut records {
                     if matches!(own_act(record), Act::End { .. }) {
                         *record = Value::from(vec![0]);
+                        spoiled = true;
                     }
                 }
             }
@@ -306,6 +308,9 @@ impl<J: Journal> Line<J> {
             return Err(CallError::Unknown);
         }
         let answer = self.inner.write(leader, seq, records).await;
+        if spoiled && answer.is_ok() {
+            return Err(CallError::Unknown);
+        }
         // A handle refuses a record above its limit itself: no answer of the
         // journal is lost.
         if !matches!(answer, Err(CallError::TooLarge)) && self.strikes(self.lose) {

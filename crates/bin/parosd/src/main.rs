@@ -7,10 +7,11 @@
 
 use std::fmt;
 use std::fs::{File, TryLockError};
-use std::io::Write as _;
+use std::io::IsTerminal as _;
 use std::path::Path;
 use std::pin::pin;
 use std::process::ExitCode;
+use std::time::{Duration, Instant};
 
 use clap::Parser;
 use futures::future::{Either, select};
@@ -19,6 +20,8 @@ use paros_control::cell::MachineId;
 use parosd::flags::Flags;
 use parosd::{Found, MachineError, Reports, Settings};
 use tokio::signal::unix::{SignalKind, signal};
+use tracing::level_filters::LevelFilter;
+use tracing::{error, info, warn};
 
 /// The disk or the network failed: start the program again (`EX_TEMPFAIL`).
 const AGAIN: u8 = 75;
@@ -39,10 +42,11 @@ fn main() -> ExitCode {
             };
         }
     };
+    log(flags.log);
     match machine(&flags) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            say(format_args!("ERROR: {error}"));
+            error!("{error}");
             ExitCode::from(match error {
                 MachineError::Failed(_) => AGAIN,
                 MachineError::Broken(_) => BROKEN,
@@ -51,29 +55,35 @@ fn main() -> ExitCode {
     }
 }
 
-/// Prints `line` on stderr. A log that takes no more text, on a full disk
-/// for example, does not change how the program ends.
-fn say(line: fmt::Arguments<'_>) {
-    let _ = writeln!(std::io::stderr(), "{line}");
+/// Prints each event on stderr from now on, with the time. A log that takes no
+/// more text, on a full disk for example, does not change how the program
+/// ends.
+fn log(level: LevelFilter) {
+    tracing_subscriber::fmt()
+        .with_max_level(level)
+        .with_target(false)
+        .with_ansi(std::io::stderr().is_terminal())
+        .with_writer(std::io::stderr)
+        .log_internal_errors(false)
+        .init();
 }
 
 /// Says which machine starts, before it deletes a store.
-fn found(machine: MachineId, found: Found) {
-    let id = machine.0;
+fn found(_: MachineId, found: Found) {
     match found {
-        Found::Manifest => say(format_args!("machine {id:x} starts again")),
+        Found::Manifest => info!("the machine starts again from its manifest"),
         Found::New {
             damaged: true,
             stores,
-        } => say(format_args!(
-            "WARNING: the manifest is damaged. This is now the new machine {id:x}. \
+        } => warn!(
+            "the manifest is damaged. This is now a new machine. \
              Stores of the old one that it deletes: {stores}"
-        )),
-        Found::New { stores: 0, .. } => say(format_args!("new machine {id:x}")),
-        Found::New { stores, .. } => say(format_args!(
-            "WARNING: no manifest. This is the new machine {id:x}. \
+        ),
+        Found::New { stores: 0, .. } => info!("a new machine starts"),
+        Found::New { stores, .. } => warn!(
+            "no manifest. This is a new machine. \
              Stores of an old one that it deletes: {stores}"
-        )),
+        ),
     }
 }
 
@@ -87,10 +97,12 @@ fn machine(flags: &Flags) -> Result<(), MachineError> {
     // The system frees the lock when the process is gone, and never before:
     // a disk call of this process can still run when this function returns.
     std::mem::forget(lock(&settings.dir)?);
-    say(format_args!(
-        "parosd {} in {}",
-        settings.socket, settings.dir
-    ));
+    info!("parosd {} in {}", settings.socket, settings.dir);
+    // Each store of the machine holds about four open files, and the usual
+    // soft limit of macOS is 256. A machine that cannot raise it still starts.
+    if let Err(error) = rlimit::increase_nofile_limit(u64::MAX) {
+        warn!("cannot raise the limit of open files: {error}");
+    }
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -117,15 +129,29 @@ async fn until_a_signal(settings: &Settings) -> Result<(), MachineError> {
     }
 }
 
+/// How long a new process waits for the directory. The one before it can hold
+/// the lock for a moment after it was killed.
+const LOCK_WAIT: Duration = Duration::from_secs(10);
+
 /// Takes the directory for this process, and makes it when it is not there.
 /// The lock lasts as long as the file.
 fn lock(dir: &str) -> Result<File, MachineError> {
     let at = Path::new(dir).join("LOCK");
     let made = std::fs::create_dir_all(dir).and_then(|()| File::create(&at));
     let file = made.map_err(|error| broken(format!("cannot use {dir}: {error}")))?;
-    match file.try_lock() {
-        Ok(()) => Ok(file),
-        Err(TryLockError::WouldBlock) => Err(broken(format!("another parosd uses {dir}"))),
-        Err(TryLockError::Error(error)) => Err(broken(format!("cannot lock {dir}: {error}"))),
+    let began = Instant::now();
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(file),
+            Err(TryLockError::WouldBlock) if began.elapsed() < LOCK_WAIT => {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            Err(TryLockError::WouldBlock) => {
+                return Err(broken(format!("another parosd uses {dir}")));
+            }
+            Err(TryLockError::Error(error)) => {
+                return Err(broken(format!("cannot lock {dir}: {error}")));
+            }
+        }
     }
 }
