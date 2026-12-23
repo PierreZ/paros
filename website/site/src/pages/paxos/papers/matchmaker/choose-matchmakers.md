@@ -18,6 +18,8 @@ second set. Its Phase 1 would miss a configuration.
 start.** Each matchmaker of `Mold` is also an acceptor for this decision. The value is the new
 set itself.
 
+The stop does not include this decision: a stopped matchmaker still votes in it.
+
 This is not a circle. The matchmakers change with plain Paxos: one fixed set of acceptors and one
 value.
 
@@ -28,10 +30,8 @@ The full order is:
 3. Choose the new set with a quorum of `Mold`.
 4. Tell the new set to start.
 
-Two points are our reading, because the paper does not discuss them:
-
-- A stopped matchmaker still takes part in this decision. It stops only its work for the rounds.
-- If more than `f` matchmakers of `Mold` are lost, the old set can neither stop nor decide.
+If more than `f` matchmakers of `Mold` are lost, the old set can neither stop nor decide (our
+reading).
 
 A new round must wait for the new set. The writes of a stable leader do not.
 

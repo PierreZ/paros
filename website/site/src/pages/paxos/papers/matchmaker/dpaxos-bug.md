@@ -10,8 +10,11 @@ DPaxos also lets each round use different acceptors, from one fixed set. The aut
 its garbage collection is not safe. Why?
 
 A proposer in DPaxos leaves an **intent** at the nodes that it asks: the nodes that will vote in
-its ballot. A later proposer that finds an intent must ask one of those nodes too. Our reading: an
-intent has the same purpose as an entry in the log of a matchmaker.
+its ballot (the word of DPaxos for a round). A later proposer that finds an intent must ask one of those nodes too.
+
+The example of the paper has three zones of three nodes. Two nodes of one zone choose a value, but
+a proposer asks two nodes in each of only two zones. So it can miss the zone that chose, and only
+an intent leads it there.
 
 <div data-scene="dpaxos-bug"><p class="aside">The animation needs JavaScript.</p></div>
 
@@ -23,11 +26,10 @@ In the drawing, only `G` voted in ballot 1, and proposer 3 asks `H`, which never
 Without the garbage collection, `D` and `E` would still report the intent `{B,C}`. Then proposer 3
 would ask `B` or `C` and find `x`.
 
-In the last step, the text of the paper says that `E` and `G` accept `z`. Its figure and the
-intent of proposer 3 say `E` and `F`, so the drawing shows these two.
+In the last step, the text of the paper names `E` and `G`. Its figure and the intent of proposer 3
+say `E` and `F`, as the drawing does.
 
-DPaxos also covers only one decision. Matchmaker MultiPaxos covers a log, and it needs no fixed
-set of acceptors.
+DPaxos also covers only one decision, not a log.
 
 <aside class="callout" data-tag="In paros">
 

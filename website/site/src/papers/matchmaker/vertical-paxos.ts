@@ -19,7 +19,7 @@ const scene: Scene = {
     { id: "M", title: "matchmakers", members: ["m1", "m2", "m3"], hidden: true },
   ],
   steps: [
-    { say: "Vertical Paxos needs an external master for its configurations. Here the leader asks it for a new one.",
+    { say: "Vertical Paxos needs an external master for its configurations. In our example, the leader asks it for a new one.",
       do: [{ op: "msg", from: "p", to: "x1", label: "new configuration?" }] },
     { say: "Vertical Paxos does not say how to build an efficient master. One way is state machine replication, with a log of its own.",
       do: [
@@ -54,8 +54,8 @@ const scene: Scene = {
       ] },
     { say: "`f+1 = 2` answers are sufficient. They also name the prior configurations, so no oracle is necessary.",
       do: [
-        { op: "msg", from: "m1", to: "p", label: "MatchB(1, {(0, C0)})" },
-        { op: "msg", from: "m2", to: "p", label: "MatchB(1, {(0, C0)})" },
+        { op: "msg", from: "m1", to: "p", label: "MatchB(1, {C0})" },
+        { op: "msg", from: "m2", to: "p", label: "MatchB(1, {C0})" },
         { op: "mark", id: "m1", state: "quorum" },
         { op: "mark", id: "m2", state: "quorum" },
         { op: "set", id: "p", lines: ["H1 = {C0}"] },

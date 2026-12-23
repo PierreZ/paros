@@ -13,7 +13,7 @@ const scene: Scene = {
     { id: "b", kind: "acceptor", label: "Cnew", at: [2, 2] },
   ],
   steps: [
-    { say: "The leader runs round `i` on `Cold`. Slots 0 and 1 are chosen, and slot 2 is in progress.",
+    { say: "Our example: the reconfiguration of Figure 6, with Phase 1 bypassing. The leader runs round `i` on `Cold`; slots 0 and 1 are chosen, and slot 2 is in progress.",
       do: [
         { op: "set", id: "a", lines: ["round i"] },
         { op: "slots", id: "p1", cells: [{ label: "0:u", state: "chosen" }, { label: "1:v", state: "chosen" }, { label: "2:w", state: "pending" }, { label: "3", state: "empty" }, { label: "4", state: "empty" }, { label: "5", state: "empty" }] },

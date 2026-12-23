@@ -19,7 +19,7 @@ const scene: Scene = {
     { id: "C1", title: "C1", members: ["b1", "b2"], hidden: true },
   ],
   steps: [
-    { say: "Round 0 uses the configuration `C0` of `f+1 = 2` acceptors. With `any`, each acceptor may vote for the value of a client.",
+    { say: "Our example: round 0 uses the configuration `C0` of `f+1 = 2` acceptors. With `any`, each acceptor may vote for the value of a client.",
       do: [
         { op: "set", id: "m", lines: ["0: C0"] },
         { op: "msg", from: "p", to: ["a1", "a2"], label: "Phase2A(0, any)" },
@@ -58,7 +58,7 @@ const scene: Scene = {
         { op: "mark", id: "a1", state: "voted" },
         { op: "mark", id: "a2", state: "voted" },
       ] },
-    { say: "No value has all the votes, so round 0 can choose no value. A proposer starts round 1 with a new configuration `C1`.",
+    { say: "No value has all the votes, so round 0 can choose no value. After some time with no decision, a proposer starts round 1 with a new configuration `C1`.",
       do: [{ op: "show", id: ["C1", "b1", "b2"] }, { op: "set", id: "p", lines: ["round 1"] }] },
     { do: [
         { op: "msg", from: "p", to: "m", label: "MatchA(1, C1)" },

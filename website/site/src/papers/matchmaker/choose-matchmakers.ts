@@ -16,7 +16,7 @@ const scene: Scene = {
   ],
   groups: [{ id: "Mold", title: "Mold, stopped", members: ["m0", "m1", "m2"] }],
   steps: [
-    { say: "`Mold` is stopped. Two proposers prepared two different new sets, and each set has the merged state.",
+    { say: "Our example, because the paper gives no rounds or messages for this decision. `Mold` is stopped, and two proposers prepared two different new sets with the merged state.",
       do: [
         { op: "set", id: "p1", lines: ["wants", "Mnew"] },
         { op: "set", id: "p2", lines: ["wants", "M'new"] },
@@ -60,7 +60,7 @@ const scene: Scene = {
         { op: "lit", set: "q", ids: ["m1", "m2"], title: "asked in round 2" },
         { op: "set", id: "p2", lines: ["must take", "Mnew"] },
       ] },
-    { say: "By the rule of Paxos, `p2` can only propose `Mnew` again. The set `M'new` never starts.",
+    { say: "`p2` must take the value of the highest vote that it finds, so it can only propose `Mnew` again. The set `M'new` never starts.",
       do: [
         { op: "mark", id: "q", state: "retired" },
         { op: "set", id: "q", lines: ["never active"] },

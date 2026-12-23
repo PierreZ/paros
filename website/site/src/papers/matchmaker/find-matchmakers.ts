@@ -13,12 +13,11 @@ const scene: Scene = {
     { id: "p2", kind: "proposer", label: "p2", at: [0, 2], hidden: true },
   ],
   steps: [
-    { say: "The matchmakers changed two times. The set `M2` is active, and each older set knows its successor.",
+    { say: "Our example: the matchmakers changed two times. The set `M2` is active, and each older set knows its successor.",
       do: [
         { op: "set", id: "m", lines: ["next: M1"] },
         { op: "set", id: "n", lines: ["next: M2"] },
         { op: "set", id: "q", lines: ["active"] },
-        { op: "mark", id: "q", state: "chosen" },
         { op: "set", id: "p1", lines: ["knows M0"] },
       ] },
     { say: "The proposer `p1` knows only `M0`, and it starts round 9.",
@@ -37,7 +36,7 @@ const scene: Scene = {
     { say: "`M2` is active. The matchmaking works as usual.",
       do: [{ op: "msg", from: "p1", to: "q", label: "MatchA(9, C9)" }] },
     { do: [{ op: "msg", from: "q", to: "p1", label: "MatchB(9, w, H9)" }] },
-    { say: "Now `M0` must shut down. First, a name service must store the successor of `M0`.",
+    { say: "Now `M0` must shut down. First, a name service must store the successor of `M0`; the paper does not say who writes it.",
       do: [
         { op: "msg", from: "m", to: "d", label: "after M0: M1" },
         { op: "set", id: "d", lines: ["M0 → M1"] },
@@ -47,7 +46,8 @@ const scene: Scene = {
     { say: "Another proposer `p2` still knows only `M0`. The name service gives it the next link.",
       do: [{ op: "show", id: "p2" }, { op: "set", id: "p2", lines: ["knows M0"] }] },
     { do: [{ op: "msg", from: "p2", to: "d", label: "after M0?" }] },
-    { do: [
+    { say: "Then `p2` asks `M1`, and it follows the chain to `M2` as `p1` did.",
+      do: [
         { op: "msg", from: "d", to: "p2", label: "M1" },
         { op: "set", id: "p2", lines: ["knows M1"] },
       ] },

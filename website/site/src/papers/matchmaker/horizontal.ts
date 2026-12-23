@@ -11,7 +11,7 @@ const scene: Scene = {
     { id: "q", kind: "acceptor", label: "N'", at: [1, 1] },
   ],
   steps: [
-    { say: "The leader chose `a`, `b` and `c` with the acceptors `N`. It must replace `N` with `N'`.",
+    { say: "Figure 8 of the paper: the leader chose `a`, `b` and `c` with the acceptors `N`. It must replace `N` with `N'`.",
       do: [
         { op: "slots", id: "p1", cells: [{ label: "0:a", state: "chosen" }, { label: "1:b", state: "chosen" }, { label: "2:c", state: "chosen" }, { label: "3", state: "empty" }, { label: "4", state: "empty" }, { label: "5", state: "empty" }, { label: "6", state: "empty" }, { label: "7", state: "empty" }, { label: "8", state: "empty" }] },
         { op: "set", id: "n", lines: ["slots 0 to …"] },
@@ -47,7 +47,7 @@ const scene: Scene = {
         { op: "msg", from: "q", to: "p1", label: "Phase2B(7-8)" },
         { op: "slots", id: "p1", cells: [{ label: "0:a", state: "chosen" }, { label: "1:b", state: "chosen" }, { label: "2:c", state: "chosen" }, { label: "3:N'", state: "chosen" }, { label: "4:d", state: "chosen" }, { label: "5:no-op", state: "chosen" }, { label: "6:no-op", state: "chosen" }, { label: "7:e", state: "chosen" }, { label: "8:f", state: "chosen" }] },
       ] },
-    { say: "Now `p1` fails. The new leader `p2` has an old log, and it never saw slot 3.",
+    { say: "Figure 8 ends here, and the rest is our example. `p1` fails, and the new leader `p2` has an old log that never saw slot 3.",
       do: [
         { op: "mark", id: "p1", state: "down" },
         { op: "show", id: "p2" },

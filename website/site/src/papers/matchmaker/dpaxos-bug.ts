@@ -29,7 +29,7 @@ const scene: Scene = {
     { id: "Z3", title: "zone 3", members: ["G", "H", "I"] },
   ],
   steps: [
-    { say: "Proposer 1 uses ballot 0. It leaves its intent at the nodes that it asks: `{B,C}`, the nodes that will vote.",
+    { say: "The example of Appendix D: proposer 1 uses ballot 0, and asks two nodes in each of two zones. It leaves its intent there: `{B,C}`, the nodes that will vote.",
       do: [
         { op: "set", id: "p1", lines: ["ballot 0"] },
         { op: "msg", from: "p1", to: ["A", "B", "D", "E"], label: "prepare(0)" },
@@ -37,6 +37,13 @@ const scene: Scene = {
         { op: "set", id: "B", lines: ["0:{B,C}"] },
         { op: "set", id: "D", lines: ["0:{B,C}"] },
         { op: "set", id: "E", lines: ["0:{B,C}"] },
+      ] },
+    { say: "The four nodes answer: no vote and no older intent. So proposer 1 can propose its own value `x`.",
+      do: [
+        { op: "msg", from: "A", to: "p1", label: "no vote" },
+        { op: "msg", from: "B", to: "p1", label: "no vote" },
+        { op: "msg", from: "D", to: "p1", label: "no vote" },
+        { op: "msg", from: "E", to: "p1", label: "no vote" },
       ] },
     { say: "`B` and `C` accept `x`. Two nodes of one zone are a replication quorum, so `x` is chosen.",
       do: [
@@ -55,8 +62,13 @@ const scene: Scene = {
         { op: "set", id: "H", lines: ["1:{G,H}"] },
         { op: "set", id: "I", lines: ["1:{G,H}"] },
       ] },
-    { say: "`E` reports the old intent `{B,C}`. So proposer 2 must also ask `B` or `C`.",
-      do: [{ op: "msg", from: "E", to: "p2", label: "intent 0:{B,C}" }] },
+    { say: "All four nodes answer, and `E` reports the old intent `{B,C}`. So proposer 2 must also ask `B` or `C`.",
+      do: [
+        { op: "msg", from: "E", to: "p2", label: "intent 0:{B,C}" },
+        { op: "msg", from: "F", to: "p2", label: "no vote" },
+        { op: "msg", from: "H", to: "p2", label: "no vote" },
+        { op: "msg", from: "I", to: "p2", label: "no vote" },
+      ] },
     { do: [
         { op: "msg", from: "p2", to: "C", label: "prepare(1)" },
         { op: "set", id: "C", lines: ["x in 0", "1:{G,H}"] },
@@ -79,7 +91,7 @@ const scene: Scene = {
         { op: "msg", from: "G", to: "gc", label: "x in 1" },
         { op: "set", id: "gc", lines: ["saw ballot 1"] },
       ] },
-    { say: "It tells all nodes to discard the intents below ballot 1. The intent `{B,C}` is gone, and this is the error.",
+    { say: "It tells all nodes to discard the intents below ballot 1; the drawing shows the four nodes that have one. The intent `{B,C}` is gone, and this is the error.",
       do: [
         { op: "msg", from: "gc", to: ["A", "B", "D", "E"], label: "discard below 1" },
         { op: "set", id: "A", lines: [] },
@@ -88,7 +100,7 @@ const scene: Scene = {
         { op: "mark", id: "gc", state: "wrong" },
         { op: "set", id: "E", lines: ["1:{G,H}"] },
       ] },
-    { say: "Proposer 3 uses ballot 2, with the intent `{E,F}`.",
+    { say: "Proposer 3 uses ballot 2, with the intent `{E,F}`. It asks two nodes in zone 2 and two in zone 3, so none in zone 1.",
       do: [{ op: "show", id: "p3" }, { op: "set", id: "p3", lines: ["ballot 2"] }] },
     { do: [
         { op: "msg", from: "p3", to: ["D", "E", "H", "I"], label: "prepare(2)" },
@@ -97,7 +109,7 @@ const scene: Scene = {
         { op: "set", id: "H", lines: ["1:{G,H}", "2:{E,F}"] },
         { op: "set", id: "I", lines: ["1:{G,H}", "2:{E,F}"] },
       ] },
-    { say: "The nodes report the intent `{G,H}` and no vote. Proposer 3 already asked `H`, so it asks no other node.",
+    { say: "No node reports a vote, and the only old intent is `{G,H}`. Proposer 3 already asked `H`, so it asks no other node.",
       do: [
         { op: "msg", from: "D", to: "p3", label: "no vote" },
         { op: "msg", from: "E", to: "p3", label: "no vote" },
