@@ -12,7 +12,7 @@
 //! fold running on another process: the leader hands it the very
 //! `Accept` it would have broadcast, with `reply_to` naming the proxy, and
 //! learns the decision from the proxy's `Commit` like any learner. On a
-//! proxy deployment every Phase 2 goes through the proxy of the pair rule,
+//! proxy deployment every Phase 2 goes through the proxy of `pick_proxy` (`node/proxies.rs`),
 //! settled leadership or not: a proposal, an election's recovery
 //! re-proposal or gap fill, a repair probe's decision (Compartmentalized
 //! Paxos §3.1). The one round that runs colocated is a round inside the
@@ -22,7 +22,8 @@
 //! under a dead proxy is the leader's: a stalled log opens a new round
 //! (`node/recover.rs`), and its ballot gives each slot the next pair of
 //! proxy leader and column (`AcceptorConfig::proxy_of`,
-//! `AcceptorConfig::column_of`). Safety never rests on a proxy: a new
+//! `AcceptorConfig::column_of`), past a proxy leader that is behind
+//! (`node/proxies.rs`). Safety never rests on a proxy: a new
 //! round's Phase 1 finds every vote.
 
 use super::{
@@ -81,7 +82,7 @@ impl ColocatedNode {
 
     /// The proxy `slot`'s round goes to under `delegation`: the driver's
     /// explicit choice, or the core's own pick for this ballot
-    /// ([`AcceptorConfig::proxy_of`](crate::membership::AcceptorConfig::proxy_of));
+    /// ([`ColocatedNode::pick_proxy`], which skips a proxy that is behind);
     /// `None` runs the round colocated (always the answer on a deployment
     /// without proxies — the `None` arm — and, whatever proxy of the
     /// deployment the driver named, for a round under an open fence and for
@@ -130,7 +131,7 @@ impl ColocatedNode {
         match delegation {
             Delegation::Colocated => None,
             Delegation::Auto => {
-                let proxy = self.belief.config().proxy_of(slot, self.ballot.round);
+                let proxy = self.pick_proxy(slot);
                 assert!(
                     proxy.is_some(),
                     "a proxy deployment delegates every automatic round"

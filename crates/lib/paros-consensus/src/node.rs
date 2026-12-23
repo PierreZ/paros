@@ -20,6 +20,7 @@ mod learn;
 mod matchmaking;
 mod phase2;
 mod policy;
+mod proxies;
 mod query;
 mod quorum_reads;
 pub mod ready;
@@ -57,7 +58,7 @@ use crate::proposer::Proposer;
 use crate::quorum_read::{HeldReads, ReadBasis, ReadState};
 use crate::replica::catch_up::CatchUp;
 use crate::replica::learned::LearnedLog;
-use crate::replica::report::Reports;
+use crate::replica::report::{Reports, TierReport};
 use crate::replica::{ChosenLog, Replica, UnbatcherTurn};
 use crate::types::{Ballot, NodeId, Slot};
 
@@ -160,8 +161,8 @@ pub enum ProposeResult {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Delegation {
     /// The core's own rule: the proxy of the pair rule for the slot and the
-    /// leader's round ([`AcceptorConfig::proxy_of`]), colocated on a
-    /// deployment without proxies.
+    /// leader's round ([`AcceptorConfig::proxy_of`]), or another one when that
+    /// one is behind; colocated on a deployment without proxies.
     #[default]
     Auto,
     /// Run this round on the leader whatever the deployment's proxy count
@@ -397,6 +398,12 @@ pub struct ColocatedNode {
     /// Ticks since the last leader contact (reset on `Prepare`/`Accept`/
     /// `Heartbeat`/`Commit` at a ballot `>=` ours, and on becoming Leader).
     election_elapsed: u64,
+    /// Whether this node campaigns after `SOON_TICKS` with no leader, not
+    /// after its election window: a jump past its acceptor floor ended its
+    /// own campaign or leadership (`end_past_floor`), so its followers may
+    /// still wait for it. Cleared when the clock fires, when the node hears
+    /// a leader or another campaign, and at each change of role.
+    campaign_soon: bool,
     /// Ticks since a leader opened its move (MMP §4.4) while the move is
     /// still open: its matchmaking, or its fence Phase 1. A move open for
     /// an election timeout ends the leadership, so a fresh campaign runs
@@ -419,9 +426,16 @@ pub struct ColocatedNode {
     /// incarnation, synced before it left (`WriteOp::Report`). Volatile: a
     /// restart reports again, with a sync.
     reported: Slot,
-    /// The highest report of each replica this node heard
-    /// ([`Reports`]): what its floor point counts while it leads.
+    /// The reports of the learners this node heard ([`Reports`]): what its
+    /// floor point counts while it leads.
     reports: Reports,
+    /// How many beats this node broadcast since it booted: the number of its
+    /// last one. A node that restarts leads again only at a new ballot, so
+    /// `(ballot, number)` names one beat. Volatile.
+    beats: u64,
+    /// The newest beat that each proxy leader answered (`node/proxies.rs`). It
+    /// outlives a leadership. Volatile.
+    answered: proxies::Answered,
     /// Driver-supplied randomized election timeout, in ticks. `0` disables the
     /// election clock (the sentinel until the driver seeds one).
     election_timeout: u64,
@@ -575,6 +589,7 @@ impl ColocatedNode {
                 fence,
                 gc_floor,
                 floor,
+                beat: _,
             } => {
                 self.hear_floor_point(from, floor);
                 self.on_heartbeat(from, ballot, commit, config, fence, gc_floor);
@@ -588,11 +603,19 @@ impl ColocatedNode {
             } => {
                 self.on_heartbeat_ack(from, ballot, floor, watermark, chosen_watermark);
             }
+            Message::ProxyHeartbeatAck { from, ballot, beat } => {
+                self.on_proxy_heartbeat_ack(from, ballot, beat);
+            }
             Message::ChosenWatermark {
                 from,
                 replica,
+                ballot,
+                beat,
                 watermark,
-            } => self.on_chosen_watermark(from, replica, watermark),
+            } => {
+                let report = TierReport::new(ballot, beat, watermark);
+                self.on_chosen_watermark(from, replica, report);
+            }
             Message::PreRead { reply_to, ctx } => self.on_pre_read(reply_to, ctx),
             Message::Read { reply_to, ctxs, at } => self.on_read(reply_to, &ctxs, at),
             // A reader's answers go to the reader, never to a node.
@@ -633,7 +656,7 @@ impl ColocatedNode {
     /// proposal's Phase 2 is addressed to (#141) and the **proxy** it is
     /// delegated to (#142): `Some(c)` overrides the core's own column of the
     /// pair rule ([`AcceptorConfig::column_of`]) for this one round, and
-    /// `delegation` overrides its proxy ([`AcceptorConfig::proxy_of`]); `None` and
+    /// `delegation` overrides its proxy (`node/proxies.rs`); `None` and
     /// [`Delegation::Auto`] are exactly [`ColocatedNode::propose`].
     ///
     /// **Always safe, which is why these are methods and not faults.** Every
@@ -883,6 +906,7 @@ impl ColocatedNode {
             }
             if self.election_timeout != 0 && self.election_elapsed >= self.election_window() {
                 self.election_elapsed = 0;
+                self.campaign_soon = false;
                 self.needs_election_timeout = true;
                 if self.matchmaking.is_some() && self.round_floor >= self.ballot.round {
                     // A `Stale` or `BelowWatermark` refusal raised the round
@@ -1186,8 +1210,10 @@ impl ColocatedNode {
                 Message::Commit { from, .. } => *from == Party::Node(me),
                 Message::Accept { leader, .. } => *leader == me,
                 // Only a replica of the tier sends its report alone, and
-                // only a reader asks for a read.
+                // only a reader asks for a read. A proxy leader answers a
+                // beat in its own name.
                 Message::ChosenWatermark { .. }
+                | Message::ProxyHeartbeatAck { .. }
                 | Message::PreRead { .. }
                 | Message::Read { .. } => false,
             }),

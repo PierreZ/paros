@@ -6,7 +6,9 @@
 //! The replica half of a node reports its watermark on each beat ack, and a
 //! [`crate::ReplicaNode`] answers each beat with a
 //! [`Message::ChosenWatermark`]. A leader keeps the highest report of each
-//! replica ([`Reports`]) and carries its floor point on its beats: the
+//! node and the latest one of each replica of the tier
+//! ([`Reports`](crate::replica::report::Reports)), and carries its floor
+//! point on its beats: the
 //! lowest watermark of the `f + 1` replicas that reported highest, over the
 //! replica tier of the configuration in force, or over its members when it
 //! has no tier. An acceptor raises its floor to a point it hears, and drops
@@ -18,7 +20,7 @@
 use super::{ColocatedNode, NodeId, NodeRole, Slot};
 use crate::contract::write::WriteOp;
 use crate::membership::{MAX_ROLE_COUNT, ReplicaId};
-use crate::replica::report::Reporter;
+use crate::replica::report::TierReport;
 
 impl ColocatedNode {
     /// The watermark this node's replica reports: its first slot that it
@@ -45,23 +47,17 @@ impl ColocatedNode {
         watermark
     }
 
-    /// A replica's report reached this node: keep it if it is the highest
-    /// of that replica. Only a pooled node's report, or a replica of the
-    /// tier cap's: a report is a fact, so it counts at any ballot, and a
-    /// replica outside the configuration in force is counted by no point.
-    pub(super) fn hear_report(&mut self, reporter: Reporter, watermark: Slot) {
-        let known = match reporter {
-            Reporter::Node(node) => self.in_pool(node),
-            Reporter::Replica(ReplicaId(id)) => {
-                usize::try_from(id).is_ok_and(|id| id < MAX_ROLE_COUNT)
-            }
-        };
-        if !known {
+    /// The report of a node's replica reached this node: keep it if it is
+    /// the highest of that node. Only a pooled node's report: it is a fact,
+    /// so it counts at any ballot, and a node outside the configuration in
+    /// force is counted by no point.
+    pub(super) fn hear_report(&mut self, node: NodeId, watermark: Slot) {
+        if !self.in_pool(node) {
             return;
         }
-        self.reports.hear(reporter, watermark);
+        self.reports.hear_node(node, watermark);
         assert!(
-            self.reports.of(reporter) >= Some(watermark),
+            self.reports.of_nodes([node]) >= vec![watermark],
             "a heard report is kept"
         );
     }
@@ -69,6 +65,12 @@ impl ColocatedNode {
     /// This leader's floor point: the `f + 1`-th highest report of the
     /// replica tier of the configuration in force, or of its members when
     /// it has no tier. Zero until `f + 1` of them reported.
+    ///
+    /// A report of the tier counts only for the leadership whose beat it
+    /// answers, and only until its place answers a later beat: a place can
+    /// get an empty store, and a move can give it to another replica. So
+    /// the point can fall when a leadership or a move starts, and when a
+    /// place reports less; an acceptor floor never falls with it.
     ///
     /// On a matchmaker deployment it is never above this leader's own chosen
     /// prefix (on plain Multi-Paxos no learner retires). A leader that a later
@@ -82,15 +84,11 @@ impl ColocatedNode {
     pub(super) fn floor_point(&self) -> Slot {
         let config = self.belief.config();
         let held = if config.has_replicas() {
-            let tier = (0..config.replica_count()).map(|id| {
-                Reporter::Replica(ReplicaId(
-                    u64::try_from(id).expect("a replica count fits a u64"),
-                ))
-            });
-            config.floor_point(self.reports.of_all(tier))
+            let tier = (0..config.replica_count())
+                .map(|id| ReplicaId(u64::try_from(id).expect("a replica count fits a u64")));
+            config.floor_point(self.reports.of_tier(self.ballot, tier))
         } else {
-            let members = config.members().iter().map(|m| Reporter::Node(*m));
-            config.floor_point(self.reports.of_all(members))
+            config.floor_point(self.reports.of_nodes(config.members().iter().copied()))
         };
         if !self.config.has_matchmakers() {
             return held;
@@ -169,25 +167,31 @@ impl ColocatedNode {
         }
     }
 
-    /// A [`crate::ReplicaNode`]'s report, its answer to this leader's beat.
+    /// A [`crate::ReplicaNode`]'s report, its answer to a beat of this node.
+    /// It counts only while this node leads at the ballot of that beat, and
+    /// only for a place below the tier cap.
     pub(super) fn on_chosen_watermark(
         &mut self,
         from: NodeId,
         replica: ReplicaId,
-        watermark: Slot,
+        report: TierReport,
     ) {
         // Only a replica of a tier answers: its id is outside the pool.
         if self.in_pool(from) || !self.belief.config().has_replicas() {
             return;
         }
-        self.hear_report(Reporter::Replica(replica), watermark);
+        let in_cap = usize::try_from(replica.0).is_ok_and(|id| id < MAX_ROLE_COUNT);
+        if !in_cap || self.role != NodeRole::Leader || report.ballot != self.ballot {
+            return;
+        }
+        self.reports.hear_replica(replica, report);
+        let watermark = report.watermark;
         // A member that is ahead of a leader's beat pushes what the leader
         // misses (`on_heartbeat`), and a replica only reports. So the
         // leader pulls: the log of an idle leader does not stall, and its GC
         // waits for its own prefix (`floor_point`). On plain Multi-Paxos
         // nothing waits for it, and the next write makes the log stall.
-        let behind = watermark > self.first_unchosen();
-        if behind && self.role == NodeRole::Leader && self.config.has_matchmakers() {
+        if watermark > self.first_unchosen() && self.config.has_matchmakers() {
             let request = self.catch_up_request(self.catch_up_need());
             self.send(from, request);
         }

@@ -6,15 +6,18 @@
 //! does not know it until it boots and reads less than it wrote. The judge
 //! of the stores ([`crate::judge::stores`]) must turn red at that boot, also
 //! when nothing that a client sees goes wrong.
+//!
+//! One break loses reads: the scrub of [`Loss::Scrub`] checks nothing. The
+//! judge of the reports of a whole store ([`super::whole`]) must turn red.
 
 use std::io;
 
 use paros_consensus::WriteOp;
 use paros_consensus::contract::AcceptorWrite;
 use paros_consensus::matchmaker::MatchmakerWriteOp;
-use paros_journal::ports::Storage;
+use paros_journal::ports::{Scrub, Storage};
 
-/// The kind of write that a broken store loses.
+/// What a broken store loses.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Loss {
     /// The promise of a node.
@@ -37,6 +40,9 @@ pub enum Loss {
     Won,
     /// Each registration of a matchmaker.
     Registrations,
+    /// No write, but each read of a scrub of a node: each call says that it
+    /// ended a pass over the whole store, and it read nothing.
+    Scrub,
     /// The scalars of a matchmaker: its phase, its successor and its decree.
     Scalars,
     /// The GC watermark of a matchmaker, when it is written alone.
@@ -105,7 +111,10 @@ impl<S: Storage<Write: Losable>> Storage for Lossy<S> {
         self.inner.persist(&kept).await
     }
 
-    async fn scrub(&mut self, soon: bool) -> io::Result<bool> {
+    async fn scrub(&mut self, soon: bool) -> io::Result<Scrub> {
+        if self.loss == Some(Loss::Scrub) {
+            return Ok(Scrub::UNCHECKED);
+        }
         self.inner.scrub(soon).await
     }
 }

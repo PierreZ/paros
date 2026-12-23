@@ -553,6 +553,7 @@ impl ColocatedNode {
         self.leader = leader;
         self.clear_leadership_state();
         self.election_elapsed = 0;
+        self.campaign_soon = false;
         self.needs_election_timeout = true;
         assert!(
             self.proposer.probe().is_none(),

@@ -150,6 +150,15 @@ pub const MUST_REACH: &[Must] = &[
         "paros-journal: a write is applied across a move",
         "a write proposed before a move is acknowledged after it",
     ),
+    // Acceptor grids (Compartmentalized Paxos §3.2).
+    mark(
+        "paros-journal: a grid journal chooses writes in every column",
+        "a node of a journal on an acceptor grid learns writes chosen in each column of the grid",
+    ),
+    mark(
+        "paros-journal: a grid leader leads with a prior configuration",
+        "a leader of a grid journal leads while a configuration before its own is in force: its Phase 1 sealed a row of it",
+    ),
     // The request path (Compartmentalized Paxos §3.3, §4.1, §4.2).
     mark(
         "paros-journal: a leader proposes a batch",
@@ -163,6 +172,15 @@ pub const MUST_REACH: &[Must] = &[
         "paros-journal: a node draws a timeout as it joins or leaves",
         "a node that a move puts into or takes out of the configuration of its next campaign \
          draws a new election timeout",
+    ),
+    mark(
+        "paros-journal: a leader outside waits like a member",
+        "a leader outside its configuration waits for a stalled slot as long as a member, and \
+         not for the widest election timeout of a spare",
+    ),
+    mark(
+        "recover: a leader outside its configuration resigns on a stalled log",
+        "a leader outside its configuration whose slot stays open for a timeout resigns",
     ),
     mark(
         "paros-journal: a node announces itself to the controllers",
@@ -362,6 +380,10 @@ pub const MUST_REACH: &[Must] = &[
         "paros-journal: a node at its read bound refuses a read",
         "a node that holds `held_calls` reads or readers answers a new read busy (L27)",
     ),
+    mark(
+        "paros-journal: a node rests from its scrub",
+        "a member leaves its disk to the journal after a scrub (`Tunables::scrub_rest`)",
+    ),
     // Each step of a matchmaker handover (MMP §5).
     mark(
         "paros-journal: handover: the operator starts one",
@@ -479,7 +501,7 @@ pub const MUST_REACH: &[Must] = &[
     ),
     mark(
         "paros-journal: a node declares the shard of its registration",
-        "each registered configuration keeps a majority, whoever leads next",
+        "each registered configuration keeps its quorum (`keep_of`), whoever leads next",
     ),
     mark(
         "paros-journal: a floor at every matchmaker ends a registration",
@@ -499,7 +521,7 @@ pub const MUST_REACH: &[Must] = &[
     ),
     mark(
         "paros-journal: a moving leader declares its target",
-        "a leader's move keeps its target a majority if the move times out",
+        "a leader's move keeps the quorum of its target (`keep_of`) if the move times out",
     ),
     mark(
         "paros-journal: a node answers a move once it is registered",
@@ -511,11 +533,11 @@ pub const MUST_REACH: &[Must] = &[
     ),
     mark(
         "paros-journal: a caller declares the move it books",
-        "a booked target keeps a majority before its leader declares it",
+        "a booked target keeps its quorum (`keep_of`) before its leader declares it",
     ),
     mark(
         "paros-journal: controller: declares the move it orders",
-        "a controller's target keeps a majority before its leader declares it",
+        "a controller's target keeps its quorum (`keep_of`) before its leader declares it",
     ),
     mark(
         "paros-journal: controller: drops a late feedback",
@@ -523,7 +545,7 @@ pub const MUST_REACH: &[Must] = &[
     ),
     mark(
         "paros-journal: controller: a quorum of the target answers",
-        "a controller calls a move only once a quorum of its target answered",
+        "a controller calls a move only once all but the failures that its target tolerates answered",
     ),
     mark(
         "paros-journal: a lost node answers it is lost",
@@ -617,6 +639,10 @@ pub const MUST_REACH: &[Must] = &[
     mark(
         "paros-journal: controller: hold, no spare",
         "rule 10: no spare, no order",
+    ),
+    mark(
+        "paros-journal: controller: hold, the target loses a column",
+        "rule 13: a grid configuration with the spare has a column with no fresh Phase-2 quorum, no order",
     ),
     mark(
         "paros-journal: controller: hold, phase 1 lost",

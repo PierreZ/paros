@@ -99,9 +99,11 @@ view and the records hold every write that the journal took before the call. The
 client reader of a leaderless read (Compartmentalized Paxos §3.4): it asks a node for its read
 basis, asks a row of the basis's acceptors for their vote watermarks, and sends the read with the
 page it asks for to one node at the maximum. That node answers the page once its replica executed
-the index. With no page within one read window (`READ_TTL_TICKS` ticks), or a `NotServed` from a
-node whose log no longer holds the records, the handle reads again at the next node, under a new
-token. A page holds at most the records and
+the index. While no page comes, the handle asks one more node each `resend` period, under a new
+token, and takes the first page of any of them. A node that is busy, or whose log no longer holds
+the records, says so, and the handle asks the next one after one tick. It asks in turn a member of
+the read basis, of the newest reconfiguration and of the newest registration that a matchmaker
+named, then the spares and the lost nodes. A page holds at most the records and
 the bytes that one write may hold, so a short page is not the end of the journal: read on from
 `from + records.len()` until `view.next_seq`.
 
@@ -160,7 +162,7 @@ writes during a handover. Both calls are refused with a `ChangeRefusal`; nothing
 |---|---|---|
 | `Stale` | both | The configuration in force is not bound to `since`, or the set that the controller sees in force is not of `generation`. Read `members()` again. |
 | `Unchanged` | move | The new configuration is the one in force. |
-| `UnknownMember` | both | The list names a member outside its pool, or is longer than the pool: the handle refuses it before it sends (as it refuses `retire` of a node outside the pool). A node refuses an empty list, and a configuration that the core cannot build or that changes the size of a replica tier (the journal builds none). |
+| `UnknownMember` | both | The list names a member outside its pool, or is longer than the pool: the handle refuses it before it sends (as it refuses `retire` of a node outside the pool). A node refuses an empty list, and a configuration that the core cannot build or that changes the size of a replica tier (the journal builds none): on a grid journal, a list whose size the grid does not tile (`rows * cols` nodes, `JournalConfig::configuration`). |
 | `Moving` | move | The last move is not done. One move runs at a time. |
 | `Retired` | move | The matchmakers hold a node of the new configuration retired. |
 | `Unproven` | handover | The controller has no fresh feedback that shows the set in force (it just started). Ask again after a beat. |

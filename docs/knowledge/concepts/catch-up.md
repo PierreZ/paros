@@ -74,7 +74,10 @@ leadership (the `on_heartbeat` comment).
   everything below chosen, takes the state if its own fold is behind. The walk and the next
   catch-up continue from `point`. **The promise does not move** (#180): a trim point says nothing about a ballot.
   For the same reason a leader or candidate of a matchmaker deployment that jumps past its chosen
-  prefix and past its acceptor floor becomes a follower (`end_past_floor`, `node/learn.rs`).
+  prefix and past its acceptor floor becomes a follower (`end_past_floor`, `node/learn.rs`). A member
+  then campaigns after two ticks with no leader (`SOON_TICKS`), not after its election timeout: its
+  followers may still wait for its beats. A live leader of a later ballot beats within that time and
+  stops its clock.
 - **A client table larger than one page.** The journal state carries the client table, which
   grows with the clients that ever sent a request. A `TrimmedTo` carries at most
   `Limits::table_page` rows of it, from the cursor `start` up to the first client of the next
@@ -83,8 +86,10 @@ leadership (the `on_heartbeat` comment).
   from any peer, since the pages of one point are the same everywhere, and jumps only with the
   last one.
   A duplicate, a page of a lower point or a page that does not follow is ignored, and the
-  learner keeps what it holds; only a later page of a higher point drops the held pages and
-  asks for the first page (#1874 (bound the client table)).
+  learner keeps what it holds; a later page of a higher point drops the held pages and
+  asks for the first page (#1874 (bound the client table)). The only peer at the held point can
+  be lost for good: after `Limits::table_patience` pages (32) of lower points with none of the held point, the learner drops
+  the held pages and gathers the point that its peers serve.
 - **A stalled pull.** If the pulls at one chosen index outlast one election timeout (at least
   `PULL_FALLBACK_BEATS` = 3 beats), the follower broadcasts the request to the whole pool, and any
   holder serves it (#641, commit `c1df74f`).
@@ -154,6 +159,7 @@ and in the comments of `on_heartbeat`.
 - `"catch-up: a replay stops at the server's own faulty chosen record"`.
 - `"catch-up: a trim-point jump resolves a repair probe's blocked slot"`.
 - `"catch-up: a trim point crosses in several pages of the client table"`.
+- `"catch-up: a learner gives up a trim point that no peer serves"`.
 
 **Judges today:**
 

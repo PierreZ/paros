@@ -554,7 +554,13 @@ mod tests {
             matchmakers: Some(paros_consensus::membership::MatchmakerGeneration(2)),
             leading: Some(LeaderFeedback {
                 settled: true,
-                prior: vec![config([1, 2, 4])],
+                prior: vec![
+                    config([1, 2, 4]),
+                    AcceptorConfig::new(
+                        [1, 2, 3, 4].map(NodeId).to_vec(),
+                        QuorumSystem::Grid { rows: 2, cols: 2 },
+                    ),
+                ],
                 gc_effective: Some(paros_consensus::Ballot::zero()),
                 missed: vec![(NodeId(4), 3)],
             }),

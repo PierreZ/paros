@@ -240,7 +240,9 @@ pub fn says_message(
         "Heartbeat" => {
             format!("{to} hears from the leader, {from}. The beat says how far the log is chosen.")
         }
-        "HeartbeatAck" => format!("{to} gets an answer to its beat from {from}."),
+        "HeartbeatAck" | "ProxyHeartbeatAck" => {
+            format!("{to} gets an answer to its beat from {from}.")
+        }
         "ChosenWatermark" => format!(
             "{to} learns that {from} holds every slot below slot {}.",
             message.slot.unwrap_or_default()

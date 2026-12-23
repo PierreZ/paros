@@ -528,6 +528,12 @@ pub enum Message {
         /// `f + 1` replicas reported.
         #[cfg_attr(feature = "serde", serde(default))]
         floor: Slot,
+        /// The number of this beat: how many beats its sender broadcast
+        /// since it booted, this one included. A replica of the tier echoes
+        /// it with the ballot ([`Message::ChosenWatermark`]), so the leader
+        /// orders the answers of a place of the tier.
+        #[cfg_attr(feature = "serde", serde(default))]
+        beat: u64,
     },
 
     // ---- Leaderless reads (Paxos Quorum Reads, #143) ----
@@ -645,13 +651,19 @@ pub enum Message {
     /// §3.3). Every slot below `watermark` is learned, readable and on disk
     /// at the replica, synced before this message left
     /// (`WriteOp::Report`). The leader's floor point counts the reports of
-    /// the tier of the configuration in force. No durable obligation at the
-    /// leader: a report is a fact, at any ballot.
+    /// the tier of the configuration in force that answer its own beats, and
+    /// keeps the answer to the latest beat of each place: a place of the
+    /// tier can get a new store, which holds less than the lost one. No
+    /// durable obligation at the leader.
     ChosenWatermark {
         /// The replica's address (outside the pool).
         from: NodeId,
         /// The replica's place in the tier.
         replica: ReplicaId,
+        /// The ballot of the beat it answers, echoed.
+        ballot: Ballot,
+        /// The number of the beat it answers, echoed.
+        beat: u64,
         /// The replica's watermark.
         watermark: Slot,
     },
@@ -674,6 +686,19 @@ pub enum Message {
         ballot: Ballot,
         /// The learner's first unchosen slot.
         slot: Slot,
+    },
+
+    /// Proxy leader → the leader whose beat it heard: it runs, and `beat` is
+    /// how far it heard. In half of the rounds the leader hands no slot to
+    /// a proxy leader that is behind the others (`node/proxies.rs`). No durable obligation: a proxy
+    /// leader holds nothing durable.
+    ProxyHeartbeatAck {
+        /// The proxy leader.
+        from: ProxyId,
+        /// The heartbeat's ballot, echoed.
+        ballot: Ballot,
+        /// The heartbeat's number, echoed.
+        beat: u64,
     },
 }
 
@@ -701,6 +726,7 @@ impl Message {
             }
             Message::Accept { reply_to, .. } => *reply_to,
             Message::Commit { from, .. } => *from,
+            Message::ProxyHeartbeatAck { from, .. } => Party::Proxy(*from),
             Message::Promise { from, .. }
             | Message::Accepted { from, .. }
             | Message::Nack { from, .. }
@@ -749,6 +775,7 @@ impl Message {
             | Message::PreReadAck { .. }
             | Message::Read { .. }
             | Message::HeartbeatAck { .. }
+            | Message::ProxyHeartbeatAck { .. }
             | Message::ChosenWatermark { .. } => None,
         }
     }
@@ -783,6 +810,7 @@ impl Message {
             Message::Read { .. } => "Read",
             Message::ReadRefused { .. } => "ReadRefused",
             Message::HeartbeatAck { .. } => "HeartbeatAck",
+            Message::ProxyHeartbeatAck { .. } => "ProxyHeartbeatAck",
             Message::ChosenWatermark { .. } => "ChosenWatermark",
         }
     }

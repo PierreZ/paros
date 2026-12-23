@@ -134,9 +134,10 @@ stops at its first fault, and an `n × 1` grid is a write-all.
 | What | Where |
 |---|---|
 | The quorum system | `paros-consensus/src/membership/quorum_system.rs`: `QuorumSystem::Grid`, `grid`, `column_of`, `row_of`, `is_phase1_quorum_in`, `is_phase2_quorum_in`, `phase2_addressees` |
-| The configuration's view | `paros-consensus/src/membership/acceptor_config.rs`: `has_phase1_quorum_in`, `has_phase2_quorum_in`, `column_of` |
+| The configuration's view | `paros-consensus/src/membership/acceptor_config.rs`: `has_phase1_quorum_in`, `has_phase2_quorum_in`, `column_of`, `tolerates_silence_of_the_rest` (the proof of a journal controller's move: all but `tolerated_failures` members answered) |
 | Moving a stuck slot | `paros-consensus/src/node/recover.rs`: a new round on a stalled log; `membership/acceptor_config.rs`: `column_of(slot, round)` |
 | The column choice | `ColocatedNode::propose_in`: a driver may name the column (D1 of [`paper-departures.md`](../../design/paper-departures.md)); only consensus-sim and paros-wasm use it |
+| The journal | `paros-journal/src/config.rs`: `JournalConfig::quorum` (fixed for the life of a journal), `JournalConfig::configuration` (every configuration of the journal); `paros-journal/src/shard.rs`: `keep_of`, all but `tolerated_failures` stores of a grid configuration |
 | The sim's draw | `paros-sim/src/shape/quorum.rs`: `QuorumPolicy::Grid`, `grid_layouts` (at the tag `v0.2.0-alpha.1`) |
 | The TLA+ models | [`specs/tla/grid/Grid.tla` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/grid/Grid.tla): the quorums as sets, shared by `reads/`, `multi-paxos/` and the other models of the core; `grid/GridCheck.tla`: `CrossIntersect` and `tolerated_failures` on every layout up to nine members (#1102 (rework 1.13)); `grid-recover/`: every slot meets a live column by new rounds |
 
@@ -152,6 +153,14 @@ stops at its first fault, and an `n × 1` grid is a write-all.
   a new round on a stalled log"; core probes "recover: a stalled log opens a new round" and
   "phase2: an Accepted from outside the round's column or configuration is not counted".
 - The trace rule "a ballot wins on half of its grid" (`cluster/trace/rules.rs`).
+- `journal-sim` runs grid journals (2 × 2, 2 × 3, 3 × 2) at every level, under the judges of
+  the journal and the marks "a grid journal chooses writes in every column" and "a grid leader
+  leads with a prior configuration in force"; its control `a_wipe_past_the_edge_turns_red_on_a_grid`
+  lets the fault engine take one store of each grid configuration more than the grid tolerates
+  (the node pool keeps its rule, and each seed has two spares or more) and turns red, and its
+  twin without the break, `a_grid_journal_heals_its_wipes`, is green. In both, a nemesis asks
+  for wipes of a whole column at one instant (`under_test/column_wipe.rs`). The seal of
+  a row is judged by consensus-sim (`lagging_grid_reads`), not by journal-sim.
 
 **Divergences from the sources:**
 

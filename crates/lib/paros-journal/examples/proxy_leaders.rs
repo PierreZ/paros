@@ -3,7 +3,7 @@
 //! leaders.
 //!
 //! The leader only puts each write in a slot. For each slot it sends one
-//! `Accept` to a proxy leader (`AcceptorConfig::proxy_of` picks it), and the
+//! `Accept` to a proxy leader (they take turns, past one that is behind), and the
 //! proxy leader sends the `Accept`s to the acceptors, folds their
 //! `Accepted`s and tells every node that the slot is chosen. A proxy leader
 //! votes on nothing and keeps nothing on disk: which one runs a slot cannot

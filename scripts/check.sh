@@ -67,6 +67,8 @@ run "limit numbers" bash -c 'python3 scripts/check-limit-numbers.py --self-test 
 run "commands of the demo page" bash -c 'scripts/check-demo.sh --self-test && scripts/check-demo.sh'
 # postcard does not describe itself: no field may be skipped when it serializes.
 run "serde shape of stores and wire" bash -c 'scripts/check-serde-shape.sh --self-test && scripts/check-serde-shape.sh'
+# Every configuration of a journal has the quorum system of the journal.
+run "one quorum system for each journal" bash -c 'scripts/check-journal-quorum.sh --self-test && scripts/check-journal-quorum.sh'
 run "cargo clippy" dev cargo clippy --all-targets -- --deny warnings
 # A link to a private or missing item is an error.
 run "rustdoc links" dev env RUSTDOCFLAGS="-D warnings" cargo doc --no-deps \

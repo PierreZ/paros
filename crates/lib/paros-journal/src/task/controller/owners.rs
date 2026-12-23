@@ -17,7 +17,7 @@ use std::task::{Context, Poll, Waker};
 
 use paros_consensus::matchmaker::{
     FromMatchmaker, MatchmakerPhase, MemRegistry, ReconfigureOutcome, ReconfigurePurpose,
-    ReconfigureReply, ReconfigureRequest, ToMatchmaker,
+    ReconfigureReply, ReconfigureRequest, ReconfigurerPhase, ToMatchmaker,
 };
 use paros_consensus::membership::{MatchmakerGeneration, MatchmakerId, MatchmakerSet};
 use paros_consensus::{Ballot, Matchmaker, NodeId, journal::JournalId};
@@ -1286,4 +1286,223 @@ fn a_set_of_five_hands_over_to_a_set_of_three_and_keeps_the_old_quorum() {
         let chosen = world.chosen();
         world.assert_shards_settled(&chosen);
     }
+}
+
+/// A random source with no pattern (`SplitMix64`), from its seed.
+struct Mixed(std::cell::Cell<u64>);
+
+impl Random for Mixed {
+    fn between(&self, low: u64, high: u64) -> u64 {
+        self.0.set(self.0.get().wrapping_add(0x9E37_79B9_7F4A_7C15));
+        let mut z = self.0.get();
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        low + (z ^ (z >> 31)) % (high - low)
+    }
+}
+
+/// Matchmakers 0 to 4 in the first set, 5 and 6 spares, and three
+/// controllers.
+fn wide_journal() -> JournalConfig {
+    let nodes = [1, 2, 3].map(|n| (NodeId(n), Address(format!("node-{n}"))));
+    let matchmakers = [0, 1, 2, 3, 4, 5, 6].map(|m| (MatchmakerId(m), Address(format!("mm-{m}"))));
+    JournalConfig::new(JournalId(1), nodes, matchmakers)
+        .with_members([1, 2, 3].map(NodeId))
+        .with_matchmaker_members([0, 1, 2, 3, 4].map(MatchmakerId))
+        .with_controllers([100, 101, 102].map(|c| (NodeId(c), Address(format!("controller-{c}")))))
+}
+
+/// Three controllers that run the decree of one set against each other, on
+/// a slow network and slow disks. The time runs in beats.
+struct Duel<'a> {
+    world: World<'a>,
+    random: Mixed,
+    beat: u64,
+    /// The most beats that a packet takes. It takes one at least.
+    slowest: u64,
+    /// The beats of a durable write of a matchmaker. Its next request waits.
+    persist: u64,
+    /// The packets on their way, by the beat that they arrive at and the
+    /// order that they left in.
+    on_the_way: BTreeMap<(u64, u64), (Address, Packet)>,
+    left: u64,
+    /// The requests that wait at each matchmaker, and the beat that its
+    /// write ends at.
+    waiting: BTreeMap<Address, (u64, VecDeque<Packet>)>,
+}
+
+impl<'a> Duel<'a> {
+    /// The three controllers of `config` start a handover of the first set
+    /// of five, whose member 0 is lost.
+    fn new(config: &'a JournalConfig, slowest: u64, persist: u64, seed: u64) -> Self {
+        let mut world = World::new(config);
+        world.down.push(MatchmakerId(0));
+        let first = config.matchmaker_members.clone();
+        let set = MatchmakerSet::new(MatchmakerGeneration(0), first);
+        for id in [100, 101, 102] {
+            world.boot(id, seed.wrapping_mul(1000) + id);
+            world.run(id, &set, [1, 2, 3, 4, 5]);
+        }
+        Duel {
+            world,
+            random: Mixed(std::cell::Cell::new(seed)),
+            beat: 0,
+            slowest,
+            persist,
+            on_the_way: BTreeMap::new(),
+            left: 0,
+            waiting: BTreeMap::new(),
+        }
+    }
+
+    /// The packets of the queue leave after `after` beats.
+    fn leave(&mut self, after: u64) {
+        for packet in self.world.queue.take() {
+            let at = self.beat + after + self.random.between(1, self.slowest + 1);
+            self.left += 1;
+            self.on_the_way.insert((at, self.left), packet);
+        }
+    }
+
+    /// Delivers `packet` alone. Whether a matchmaker wrote for it.
+    fn deliver(&mut self, to: Address, packet: Packet) -> bool {
+        let states = |world: &World<'_>| -> Vec<_> {
+            let cores = world.matchmakers.values();
+            cores.map(|core| core.hard_state().clone()).collect()
+        };
+        let before = states(&self.world);
+        self.world.queue.borrow_mut().push_back((to, packet));
+        self.world.deliver(false);
+        states(&self.world) != before
+    }
+
+    /// One beat: the packets arrive, each matchmaker takes its requests up
+    /// to one that it writes for, and each controller beats.
+    fn step(&mut self) {
+        self.leave(0);
+        self.beat += 1;
+        let later = self.on_the_way.split_off(&(self.beat + 1, 0));
+        for (to, packet) in std::mem::replace(&mut self.on_the_way, later).into_values() {
+            if self.world.config.matchmakers.values().any(|at| *at == to) {
+                self.waiting.entry(to).or_default().1.push_back(packet);
+            } else {
+                self.deliver(to, packet);
+                self.leave(0);
+            }
+        }
+        for (at, (mut free, mut requests)) in std::mem::take(&mut self.waiting) {
+            while free <= self.beat
+                && let Some(request) = requests.pop_front()
+            {
+                if self.deliver(at.clone(), request) {
+                    self.leave(self.persist);
+                    free = self.beat + self.persist;
+                    break;
+                }
+                self.leave(0);
+            }
+            self.waiting.insert(at, (free, requests));
+        }
+        for controller in self.world.controllers.values_mut() {
+            done(controller.beat_handover(&self.random));
+        }
+    }
+
+    /// The beats until a matchmaker serves the next set: `None` when none
+    /// does in `most`.
+    fn ends_in(mut self, most: u64) -> Option<u64> {
+        while self.beat < most {
+            self.step();
+            let mut cores = self.world.matchmakers.values();
+            if cores.any(|core| core.set().generation.0 > 0) {
+                return Some(self.beat);
+            }
+        }
+        None
+    }
+}
+
+/// Three owners end their duel in the time of a few rounds, also when a round
+/// takes longer than the longest wait between two re-sends. A round is four
+/// packets on their way and two writes of each matchmaker.
+#[test]
+fn three_owners_end_their_duel_on_a_slow_network() {
+    let config = wide_journal();
+    for (slowest, persist) in [(1, 1), (2, 1), (4, 2), (6, 3), (10, 4)] {
+        let round = 4 * slowest + 2 * persist;
+        for seed in 0..32 {
+            let ends = Duel::new(&config, slowest, persist, seed).ends_in(8 * round);
+            assert!(
+                ends.is_some(),
+                "the owners outbid each other: a packet takes up to {slowest} beats, a write \
+                 {persist}, seed {seed}"
+            );
+        }
+    }
+}
+
+/// Controller 100 runs the decree of the first set, and lost so many rounds
+/// that it waits long before the next one.
+fn waiting_after_lost_rounds(config: &JournalConfig) -> World<'_> {
+    let mut world = World::new(config);
+    world.boot(100, 1);
+    world.run(100, &first_set(), [0, 1, 3]);
+    let deciding = |world: &World<'_>| {
+        let phase = world.controllers[&NodeId(100)].handover.phase();
+        matches!(phase, ReconfigurerPhase::Deciding { .. })
+    };
+    while !deciding(&world) {
+        assert!(world.deliver(false), "the run opens its decree");
+    }
+    let controller = world.controllers.get_mut(&NodeId(100)).expect("it runs");
+    controller.lost_rounds = 5;
+    controller.lost_round = true;
+    controller.resend_in = 60;
+    world
+}
+
+/// A refusal ends the run of a controller that waits after lost rounds: it
+/// names another set as the chosen one, and the first `Chosen` requests to
+/// that set are lost. The controller sends them again at the pace of a
+/// re-send, not after the wait of the decree that ended.
+#[test]
+fn a_superseded_run_drops_its_wait_after_lost_rounds() {
+    let config = journal();
+    for seed in 0..16 {
+        let mut world = waiting_after_lost_rounds(&config);
+        let controller = world.controllers.get_mut(&NodeId(100)).expect("it runs");
+        done(controller.take_handover_reply(ReconfigureReply {
+            matchmaker: MatchmakerId(2),
+            outcome: ReconfigureOutcome::Refused {
+                current: handed_over(1, [2, 3, 4]),
+                phase: MatchmakerPhase::Active,
+                successor: None,
+            },
+        }));
+        assert!(!controller.handover.is_busy(), "another set was chosen");
+        world.queue.borrow_mut().clear();
+        let random = Mixed(std::cell::Cell::new(seed));
+        let mut beats = 0;
+        while told(&world).is_empty() {
+            let controller = world.controllers.get_mut(&NodeId(100)).expect("it runs");
+            done(controller.beat_handover(&random));
+            beats += 1;
+            assert!(beats <= 4, "the owner waits for a round that ended");
+        }
+    }
+}
+
+/// A run that starts after a lost round of the last one sends again at the
+/// next beat.
+#[test]
+fn a_new_run_takes_no_wait_from_the_last_one() {
+    let config = journal();
+    let mut world = waiting_after_lost_rounds(&config);
+    let controller = world.controllers.get_mut(&NodeId(100)).expect("it runs");
+    assert!(controller.handover.abandon(), "the run is given up");
+    world.run(100, &first_set(), [0, 1, 3]);
+    world.queue.borrow_mut().clear();
+    let controller = world.controllers.get_mut(&NodeId(100)).expect("it runs");
+    done(controller.beat_handover(&Mixed(std::cell::Cell::new(1))));
+    assert!(!world.queue.borrow().is_empty(), "the stop goes out again");
 }

@@ -38,6 +38,7 @@ fn hear_leader(
         fence: None,
         gc_floor,
         floor: Slot(0),
+        beat: 1,
     });
     node.ready().advance();
 }

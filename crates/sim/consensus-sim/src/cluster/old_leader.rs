@@ -26,9 +26,10 @@ const OLD_SIDE_TICKS: u64 = 150;
 const RETIRE_AFTER: u64 = 12;
 /// The election timeout of the old leader: longer than its side stays cut.
 const PATIENT: u64 = 1_000;
-/// What every election timeout grows by while an old side is cut. With
-/// the short clocks of the walk, the later leaders depose one another before
-/// one makes its GC floor effective.
+/// What every election timeout grows by while an old side is cut, and in the
+/// chaos of a [`Steer::SeatedAgain`] walk. With the short clocks of the walk,
+/// the later leaders depose one another before one makes its GC floor
+/// effective, or hears the reports of its replicas.
 const CALM: u64 = 20;
 /// The members of a configuration that a walk moves onto.
 pub(super) const MOVED_SIZE: usize = 3;
@@ -59,7 +60,12 @@ impl Cluster {
 
     /// What an election timeout drawn now grows by.
     pub(super) fn old_side_patience(&self) -> u64 {
-        if self.old_side.is_some() { CALM } else { 0 }
+        let seats = self.flavor.steer == Steer::SeatedAgain && !self.calmed;
+        if self.old_side.is_some() || seats {
+            CALM
+        } else {
+            0
+        }
     }
 
     /// Whether node `id` is on the old side.
@@ -117,6 +123,15 @@ impl Cluster {
         held.len().checked_sub(nth).map(|i| held[i])
     }
 
+    /// Each node that runs draws a new election timeout.
+    pub(super) fn draw_short_clocks(&mut self, cx: &mut Cx<'_, Self>) {
+        for site in &mut self.nodes {
+            if let Some(node) = site.live.as_mut() {
+                node.set_election_timeout(TIMEOUT_MIN + cx.rng().below(TIMEOUT_SPREAD));
+            }
+        }
+    }
+
     /// One tick of the steer.
     pub(super) fn tick_old_side(&mut self, cx: &mut Cx<'_, Self>) {
         if self.flavor.steer != Steer::OldLeader {
@@ -127,11 +142,7 @@ impl Cluster {
                 self.settled_clocks = true;
                 // The long election timeouts of the steer end with the
                 // faults: a member campaigns before a node that left.
-                for site in &mut self.nodes {
-                    if let Some(node) = site.live.as_mut() {
-                        node.set_election_timeout(TIMEOUT_MIN + cx.rng().below(TIMEOUT_SPREAD));
-                    }
-                }
+                self.draw_short_clocks(cx);
             }
             return;
         }

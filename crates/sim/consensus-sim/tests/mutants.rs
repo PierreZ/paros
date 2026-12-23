@@ -4,8 +4,8 @@
 
 use consensus_sim::campaign::try_campaign;
 use consensus_sim::cluster::{
-    Cluster, Flavor, Mutant, PROXY_FORGETS, READ_ANSWERED, READ_PAST_REFUSAL, REMOVED_LEADER_ENDS,
-    REPLIER, WRITER_ANSWERED,
+    Cluster, Flavor, Mutant, PROXY_FORGETS, PROXY_SERVES, READ_ANSWERED, READ_PAST_REFUSAL,
+    REMOVED_LEADER_ENDS, REPLIER, STEADY_LEADER, WRITER_ANSWERED, WRITES_ADVANCE,
 };
 use consensus_sim::oracle::healed::{HEALED, NO_FALSE_SILENCE};
 use consensus_sim::oracle::journal::{JOURNAL_FOLD, ONCE_IN_JOURNAL};
@@ -14,6 +14,7 @@ use consensus_sim::oracle::ledger::{
     PERSIST_BEFORE_SEND, PREFIX_SHRINKS, REPLY_RAN,
 };
 use consensus_sim::oracle::reads::READ_SEES_WRITES;
+use consensus_sim::oracle::seats::FLOOR_SEATED;
 use moonpool_walk::Walk;
 
 /// The seeds that every control walks, from seed 1: one bound for all, so
@@ -32,6 +33,7 @@ fn caught(flavor: Flavor, mutant: Mutant, oracle: &str) {
         .seeds(SEEDS)
         .env_prefix(None)
         .chaos_steps(flavor.chaos_steps)
+        .deliveries_per_step(flavor.deliveries, 8)
         .model(move |cx| Cluster::build(flavor.clone(), cx));
     match try_campaign(&walk, &[]) {
         Ok(coverage) => panic!(
@@ -173,6 +175,26 @@ fn a_removed_leader_that_never_drains_is_caught_by_the_judge_of_the_move() {
 }
 
 #[test]
+fn a_leader_that_hears_no_proxy_is_caught_by_the_judge_of_the_steady_leader() {
+    caught(Flavor::lost_proxy(), Mutant::DeafToProxies, STEADY_LEADER);
+}
+
+#[test]
+fn an_answer_that_hides_a_slow_proxy_is_caught_by_the_judge_of_the_steady_leader() {
+    caught(Flavor::lost_proxy(), Mutant::PromptBeats, STEADY_LEADER);
+}
+
+#[test]
+fn a_proxy_that_takes_every_slot_and_serves_none_is_caught_by_the_judge_of_the_writes() {
+    caught(Flavor::lost_proxy(), Mutant::FirstTakesAll, WRITES_ADVANCE);
+}
+
+#[test]
+fn a_leader_that_never_takes_a_proxy_back_is_caught_by_the_judge_of_its_return() {
+    caught(Flavor::lost_proxy(), Mutant::DeafToReturned, PROXY_SERVES);
+}
+
+#[test]
 fn a_proxy_that_keeps_a_chosen_round_is_caught_by_the_judge_of_the_proxies() {
     caught(Flavor::proxies(), Mutant::ProxyKeepsRound, PROXY_FORGETS);
 }
@@ -242,6 +264,38 @@ fn an_inflated_nack_floor_is_caught_by_the_floor_oracle() {
 #[test]
 fn a_floor_taken_as_a_report_is_caught_by_the_gc_oracle() {
     caught(Flavor::slow_learners(), Mutant::FloorAsReport, GC_HELD);
+}
+
+#[test]
+fn a_report_to_an_earlier_ballot_is_caught_by_the_seats_oracle() {
+    caught(
+        Flavor::seated_again(),
+        Mutant::EarlierReportCounts,
+        FLOOR_SEATED,
+    );
+}
+
+#[test]
+fn a_gc_that_waits_for_no_replica_is_caught_by_the_gc_oracle() {
+    caught(Flavor::seated_again_moved(), Mutant::EarlyGc, GC_HELD);
+}
+
+#[test]
+fn a_gc_that_counts_a_lost_store_is_caught_by_the_gc_oracle() {
+    caught(
+        Flavor::seated_again_moved(),
+        Mutant::LostStoreCollects,
+        GC_HELD,
+    );
+}
+
+#[test]
+fn a_lost_store_that_still_counts_is_caught_by_the_seats_oracle() {
+    caught(
+        Flavor::seated_again(),
+        Mutant::LostStoreCounts,
+        FLOOR_SEATED,
+    );
 }
 
 #[test]

@@ -181,9 +181,9 @@ covers the first three of this list, and `machine_reads_an_old_state`,
 `machine_joins_with_no_controller`, `first_machine_loses_its_disk` and
 `open_while_the_journal_heals`. The machines run the real controller, so it
 also covers `create_answer_is_lost`, `controller_dies_after_its_write`,
-`controller_is_slow_not_dead`, `controllers_race_for_the_takeover`,
-`reference_of_a_dead_process`, `too_few_machines_answer` and
-`create_right_after_a_takeover`.
+`controller_is_slow_not_dead`, `controllers_race_for_the_takeover` and
+`reference_of_a_dead_process`. No judge covers `too_few_machines_answer` and
+`create_right_after_a_takeover` yet.
 
 | Scenario | What must hold |
 |---|---|

@@ -84,6 +84,7 @@ fn beat(from: u64, b: Ballot, commit: Option<Slot>) -> Message {
         fence: None,
         gc_floor: None,
         floor: Slot(0),
+        beat: 1,
     }
 }
 
@@ -558,6 +559,7 @@ fn a_later_ballot_forgets_the_rounds_of_the_lower_ones() {
     assert_eq!(proxy.watermark(), Slot(5));
     assert_eq!(proxy.pending_rounds(), vec![(Slot(6), ballot(2, 1))]);
     assert_eq!(proxy.counters().forgotten, 3);
+    let _ = drain(&mut proxy);
     // A delegation below the highest ballot is ignored.
     proxy.step(delegation(0, ballot(1, 0), 8, cmd(8)));
     assert_eq!(drain(&mut proxy), []);
@@ -570,4 +572,24 @@ fn a_later_ballot_forgets_the_rounds_of_the_lower_ones() {
     proxy.step(delegation(0, ballot(3, 2), 7, cmd(7)));
     proxy.step(beat(2, ballot(3, 2), None));
     assert!(proxy.is_pending(Slot(7), ballot(3, 2)));
+}
+
+/// A proxy answers each beat of the highest ballot it heard, to the leader
+/// that sent it, and no beat below it: that leadership is over.
+#[test]
+fn a_proxy_answers_a_beat_and_no_older_one() {
+    let mut proxy = ProxyLeader::new(ProxyId(2), &plain(&majority(&[0, 1, 2])));
+    for _ in 0..2 {
+        proxy.step(beat(1, ballot(2, 1), None));
+        let answer = Message::ProxyHeartbeatAck {
+            from: ProxyId(2),
+            ballot: ballot(2, 1),
+            beat: 1,
+        };
+        assert_eq!(answer.sender(), Party::Proxy(ProxyId(2)));
+        assert_eq!(answer.kind(), "ProxyHeartbeatAck");
+        assert_eq!(drain(&mut proxy), [(Audience::Node(NodeId(1)), answer)]);
+    }
+    proxy.step(beat(0, ballot(1, 0), None));
+    assert_eq!(drain(&mut proxy), []);
 }

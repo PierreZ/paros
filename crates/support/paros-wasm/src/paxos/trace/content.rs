@@ -382,6 +382,13 @@ fn other_message(message: &Message) -> Content {
             fields: vec![field("ballot", ballot_text(*ballot))],
             voice: format!("I still follow ballot {}.", show_ballot(*ballot)),
         },
+        Message::ProxyHeartbeatAck { ballot, .. } => Content {
+            fields: vec![field("ballot", ballot_text(*ballot))],
+            voice: format!(
+                "I run, and I take rounds of ballot {}.",
+                show_ballot(*ballot)
+            ),
+        },
         Message::ChosenWatermark { watermark, .. } => Content {
             fields: vec![field("watermark", watermark.0.to_string())],
             voice: format!("I hold every slot below slot {} on my disk.", watermark.0),
@@ -1006,6 +1013,7 @@ mod tests {
                 fence: None,
                 gc_floor: None,
                 floor: Slot(0),
+                beat: 1,
             },
             true,
         );
@@ -1020,6 +1028,7 @@ mod tests {
                 fence: None,
                 gc_floor: None,
                 floor: Slot(0),
+                beat: 1,
             },
             true,
         );

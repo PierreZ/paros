@@ -616,6 +616,7 @@ fn heartbeat(
         fence,
         gc_floor: None,
         floor: Slot(0),
+        beat: 1,
     }
 }
 
@@ -1473,6 +1474,8 @@ fn a_replica_answers_a_beat_with_its_synced_watermark() {
             Message::ChosenWatermark {
                 from: NodeId(10),
                 replica: crate::membership::ReplicaId(0),
+                ballot: ballot(1),
+                beat: 1,
                 watermark: Slot(2),
             }
         )],
@@ -1706,6 +1709,61 @@ fn a_replica_outside_the_tier_answers_no_copy() {
     assert_eq!(batches(1, 2), 2, "the last replica of the tier");
     assert_eq!(batches(2, 2), 0, "the id is the count");
     assert_eq!(batches(0, 0), 0, "no tier");
+}
+
+/// Replica 11 learns the slots 3 and 4 alone and reports them, then its
+/// machine is lost and a new one takes its place, empty. Replica 10 learns
+/// the two slots late. The leader heard the empty store, so it does not count
+/// the report of the lost one: the acceptors keep their votes until the new
+/// store holds the slots.
+#[test]
+fn a_replica_seated_again_empty_is_not_counted_at_the_report_of_its_lost_store() {
+    let mut tier = Tier::new();
+    tier.elect();
+    for seq in 1..=3 {
+        tier.propose(seq, |_, _| true);
+    }
+    let not_to_10 = |to: NodeId, _: &Message| to != NodeId(10);
+    for seq in 4..=5 {
+        tier.propose(seq, not_to_10);
+    }
+    tier.beat(not_to_10);
+    assert_eq!(tier.replicas[1].replica().chosen_index(), Some(Slot(4)));
+    tier.disks[1] = MemStorage::new(config(11));
+    tier.replicas[1] = ReplicaNode::new(
+        crate::membership::ReplicaId(1),
+        &tier.disks[1],
+        Limits::DEFAULT,
+    );
+    // The new store answers a beat, and its catch-up is lost.
+    let no_history = |_: NodeId, m: &Message| {
+        !matches!(
+            m,
+            Message::CatchUpResponse { .. } | Message::TrimmedTo { .. }
+        )
+    };
+    tier.beat(no_history);
+    // Replica 10 heals from the beat's catch-up, and reports the slots.
+    let no_history_to_11 = |to: NodeId, m: &Message| to != NodeId(11) || no_history(to, m);
+    for _ in 0..3 {
+        tier.beat(no_history_to_11);
+    }
+    assert_eq!(tier.replicas[0].replica().chosen_index(), Some(Slot(4)));
+    assert_eq!(tier.replicas[1].replica().chosen_index(), None);
+    for node in &tier.nodes {
+        assert_eq!(
+            node.acceptor().first_slot(),
+            Slot(0),
+            "one replica holds the slots"
+        );
+    }
+    // The new store heals, and the point moves again.
+    for _ in 0..3 {
+        tier.beat(|_, _| true);
+    }
+    for node in &tier.nodes {
+        assert_eq!(node.acceptor().first_slot(), Slot(5));
+    }
 }
 
 /// A replica gathers the pages of a trim point as a node does: it asks the

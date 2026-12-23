@@ -99,7 +99,8 @@ sequenceDiagram
 - **The jump moves no promise** (#180). A trim point says nothing about a ballot, so a node that
   jumps keeps every promise it made, and a candidate still collects promises by Phase 1. The jump
   only raises the floor and the chosen index, which is the same fact the peer already holds. A leader
-  that jumps past its acceptor floor on a matchmaker deployment stops leading (`end_past_floor`).
+  that jumps past its acceptor floor on a matchmaker deployment stops leading (`end_past_floor`),
+  and a member campaigns again after two ticks with no leader.
 - **One decision for every node.** Because truncation is a decided command judged at apply, every
   node computes the same `first_seq` at the same slot. The floor itself may lag per node; the
   journal's view does not.
