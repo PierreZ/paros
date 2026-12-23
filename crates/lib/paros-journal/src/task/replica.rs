@@ -22,7 +22,7 @@ use crate::ports::{Clock, Network, Storage};
 use crate::race::{First, first};
 use crate::task::counted::Counted;
 use crate::task::reads::{Reads, page};
-use crate::task::{TaskError, next_beat_after, send_results};
+use crate::task::{TAKE_AT_ONCE, TaskError, next_beat_after, send_results};
 use crate::wire::Packet;
 
 /// Runs replica `index` of the journal ([`JournalConfig::replicas`]) on
@@ -125,29 +125,54 @@ where
         let tick = self.config.tunables.tick;
         let mut next_beat = clock.now() + tick;
         loop {
+            // One page of an apply walk after each batch, as a node opens
+            // one page of its recovery: packets that keep coming never
+            // hold the walk back, and the replica beats between two pages.
             let more = self.drain().await?;
+            if more {
+                self.core.advance_recovery();
+            }
             let wait = next_beat.saturating_sub(clock.now());
             if wait.is_zero() {
                 self.beat().await?;
                 next_beat = next_beat_after(next_beat, tick, clock.now());
                 continue;
             }
-            // A long apply walk runs over many pages: between two of them
-            // the replica takes the packets that already wait.
             let woken = if more {
                 first(self.network.receive(), std::future::ready(())).await
             } else {
                 first(self.network.receive(), clock.sleep(wait)).await
             };
             match woken {
-                First::Left(packet) => self.take(packet.map_err(TaskError::Network)?),
-                First::Right(()) if more => self.core.advance_recovery(),
+                First::Left(packet) => {
+                    self.take(packet.map_err(TaskError::Network)?);
+                    self.take_waiting().await?;
+                }
+                First::Right(()) if more => {}
                 First::Right(()) => {
                     self.beat().await?;
                     next_beat = next_beat_after(next_beat, tick, clock.now());
                 }
             }
         }
+    }
+
+    /// Takes the packets that already wait, up to [`TAKE_AT_ONCE`] with
+    /// the packet that woke the replica, so that one persist covers them.
+    /// A read is taken after a drain, so that it sees what is durable.
+    async fn take_waiting(&mut self) -> Result<(), TaskError> {
+        for _ in 1..TAKE_AT_ONCE {
+            let First::Left(packet) = first(self.network.receive(), std::future::ready(())).await
+            else {
+                break;
+            };
+            let packet = packet.map_err(TaskError::Network)?;
+            if !matches!(packet, Packet::Peer { .. } | Packet::FromProxy { .. }) {
+                self.drain().await?;
+            }
+            self.take(packet);
+        }
+        Ok(())
     }
 
     /// One beat: a tick of the core, the end of the reads that waited one
@@ -211,8 +236,8 @@ where
     }
 
     /// Drains one batch of the core: persist, then send, answer the clients
-    /// of its slots and the reads that it served. Returns whether a page of
-    /// an apply walk waits.
+    /// of its slots and the reads that it served. Returns whether the batch
+    /// held anything: then the next page of an apply walk may open.
     async fn drain(&mut self) -> Result<bool, TaskError> {
         let ready = self.core.ready();
         if ready.is_empty() {
@@ -222,7 +247,6 @@ where
         let writes = ready.writes().to_vec();
         let messages = ready.messages().to_vec();
         let results = ready.results().to_vec();
-        let applied = !ready.committed().is_empty();
         let served: Vec<(ReaderId, u64)> = ready
             .read_states()
             .iter()
@@ -254,7 +278,7 @@ where
                 let _ = self.network.send(&reply_to, packet).await;
             }
         }
-        Ok(applied)
+        Ok(true)
     }
 
     /// Sends `message` of the core to `audience`: a reader at the address

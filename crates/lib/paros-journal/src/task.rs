@@ -55,6 +55,10 @@ pub use proxy_leader::run_proxy_leader;
 pub use replica::run_replica;
 pub use unbatcher::run_unbatcher;
 
+/// The most packets that a node or a replica takes between two persists:
+/// the packet that wakes it, and the packets that already wait behind it.
+pub(crate) const TAKE_AT_ONCE: usize = 64;
+
 use std::collections::BTreeMap;
 use std::io;
 use std::time::Duration;

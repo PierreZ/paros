@@ -23,7 +23,7 @@ use crate::race::{First, first};
 use crate::shard;
 use crate::task::counted::Counted;
 use crate::task::reads::{Reads, page};
-use crate::task::{TaskError, announce_to, next_beat_after, send_results};
+use crate::task::{TAKE_AT_ONCE, TaskError, announce_to, next_beat_after, send_results};
 
 use crate::wire::{
     ChangeRefusal, ClientAnswer, ClientCall, Feedback, Members, Packet, PageAsk, RetireWait,
@@ -202,11 +202,6 @@ enum Flow {
     /// The node retired: the task ends.
     Retired,
 }
-
-/// The most packets that a node takes between two persists: the packet
-/// that wakes it, and the packets that already wait behind it
-/// ([`Node::take_waiting`]).
-const TAKE_AT_ONCE: usize = 64;
 
 /// Runs node `id` of the journal until it retires, or its storage or its
 /// network fails.
