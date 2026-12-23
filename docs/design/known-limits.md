@@ -16,20 +16,24 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23, L24 and L
   (`resize_during` of [`specs/tla/handover/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/handover/), at commit `6f74c3e` of main) left the tree with
   the register and the size of that model (#1669 (models judge the code)). It comes back with
   the caller that records the size.
-- **L32. The pair rule does not avoid a pair it knows is dead.** The paper draws the proxy of
-  each `Phase2a` at random (SRSM §3.1), and frankenpaxos counts the proxy round robin and draws
-  the column at random; neither avoids a dead proxy or a dead column. paros derives the pair from the slot
-  and the round (`AcceptorConfig::column_of`, #1787 (Compartmentalized C1), Pierre's choice
-  "shift by round", 2026-12-15). With one acceptor or one proxy down for good, within `f`,
-  about one slot in `cols` (or in `p`) of each round lands on it. Each such slot heals only by
-  a new round: a learner's `Recover`, or the leader's own clock, one election timeout later
-  (`node/recover.rs`). Every slot ends ([`specs/tla/grid-recover/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/grid-recover/)), but the leader campaigns
-  again often and refuses writes during each campaign. Each campaign also starts the GC tally
-  again (`node/gc.rs`), so a floor becomes effective, and a node retires, later. The pairs walk one step per round only
-  while one leader campaigns again; a round that jumps (a refusal raises the round floor) can
-  land on the same dead pair again. A rule that skips a pair the leader
-  knows is dead is a change to the paper: it needs a simulation judge with a red control and
-  Pierre's go.
+- **L32. The pair rule does not avoid a column it knows is dead** (#2027 (a dead grid column
+  makes the leader campaign without end)). The column of a round follows its slot and its round
+  (`AcceptorConfig::column_of`, D1 of `docs/design/paper-departures.md`). On a grid with one
+  acceptor down for good, within `f`, about one slot in `cols` of each round lands on its column.
+  Each such slot heals only by a new round: a learner's `Recover`, or the leader's own clock, one
+  election timeout later (`node/recover.rs`). Every slot ends ([`specs/tla/grid-recover/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/grid-recover/)),
+  but the leader campaigns again for as long as the clients write, and refuses writes during each
+  campaign. Each campaign also starts the GC tally again (`node/gc.rs`), so a floor becomes
+  effective, and a node retires, later. The pairs walk one step per round only while one leader
+  campaigns again; a round that jumps (a refusal raises the round floor) can land on the same dead
+  column again. A round that jumps by the same step each time can also keep a slot on a proxy
+  leader that reaches no acceptor and answers first. A controller that replaces the acceptor ends it; a cell with no spare acceptor
+  waits for one. A rule that skips a column needs a simulation judge with a red control and Pierre's
+  go. The leader skips a proxy leader that is down or slow (D14), but not one that answers the
+  leader and does not reach the acceptors. When that one answers before all the others, it takes
+  every slot for `p * cols` rounds, and nothing is chosen in them; in the next `p * cols` rounds the
+  pair rule gives it one slot in `p`, and the journal advances. Each such round lasts one election
+  timeout.
 
 - **L35. A replica tier, once deployed, keeps its size** (#1976 (a learner that leaves the
   replica tier)). The core has no rule for a learner that leaves the tier: a node takes catch-up

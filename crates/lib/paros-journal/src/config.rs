@@ -436,7 +436,7 @@ pub struct JournalConfig {
     /// The address of each proxy leader (Compartmentalized Paxos §3.1), by
     /// its [`ProxyId`](paros_consensus::membership::ProxyId), the index
     /// here: the leader hands the Phase 2 of each slot to one of them
-    /// (`AcceptorConfig::proxy_of`), which sends the `Accept`s, folds the
+    /// (`AcceptorConfig::proxy_of`, past one that is behind), which sends the `Accept`s, folds the
     /// `Accepted`s and tells every node the slot is chosen. Every
     /// configuration of the journal names this many proxy leaders. Empty:
     /// the leader runs Phase 2 itself. A proxy leader keeps nothing on disk.

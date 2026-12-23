@@ -76,8 +76,8 @@
 //!    down a call can draw it at each copy until its timeout; a reply that
 //!    an unbatcher that is down should carry is lost the same way. The
 //!    leader hands the Phase 2 of each slot to one proxy leader, by slot
-//!    and round: a slot of a proxy that is down stalls until a new round
-//!    moves it to the next proxy. So a
+//!    and round, past one that is behind the others: a slot that it handed to a proxy that
+//!    stops waits for a new round. So a
 //!    journal whose write path did not come back after the faults stopped
 //!    did not converge.
 //!
