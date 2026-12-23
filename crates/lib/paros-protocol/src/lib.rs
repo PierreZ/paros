@@ -305,7 +305,8 @@ pub struct FormReply {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, prost::Enumeration)]
 #[repr(i32)]
 pub enum Health {
-    /// The controller did not check it yet. A new controller knows nothing.
+    /// It never answered this controller, and did not miss enough rounds of
+    /// the health check to be silent. A new controller knows nothing.
     Unknown = 0,
     /// It answers.
     Answers = 1,
@@ -329,6 +330,13 @@ pub struct MachineHealth {
     /// What the controller knows of it.
     #[prost(enumeration = "Health", tag = "3")]
     pub health: i32,
+    /// The position of its last report ([`ReportReply::position`]). It stays
+    /// when the machine is silent.
+    #[prost(uint64, optional, tag = "4")]
+    pub position: Option<u64>,
+    /// The tasks of its last report.
+    #[prost(message, repeated, tag = "5")]
+    pub tasks: Vec<TaskReport>,
 }
 
 /// The answer to [`HealthRequest`].

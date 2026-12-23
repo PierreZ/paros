@@ -97,7 +97,7 @@ leader and for a read, on real sockets. `scripts/demo-cell.sh` runs it.
   power cut can lose an acknowledged write.
 - The program says what it found on its disk when it starts, and logs nothing
   more until its end.
-- The controller answers `register` and `health` with "not ready" (the next
+- The controller answers `register` with "not ready" (the next
   parts of #1898, the cell controller).
 - A machine that formats or checks its stores does nothing else meanwhile. When
   its disk is so slow that this takes longer than the lease, a controller loses

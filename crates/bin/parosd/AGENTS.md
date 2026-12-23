@@ -18,7 +18,8 @@ paros-client, because a machine finds the controller as a client does.
 - `src/controller.rs` → `run_cell_controller`: the election, then one reign for
   each term. It does each `Step` of `Reign` and decides nothing: a rule goes in
   `cell/reign.rs` of paros-control. It asks for the step again just before a
-  write. `src/controller/create.rs` → one creation. A declaration of
+  write. `src/controller/health.rs` → the rounds of the health check, beside the
+  reign. `src/controller/create.rs` → one creation. A declaration of
   `forming` ends with its `Declared`, unless the write was sent.
 - `src/journal.rs` → `open`, for the reader, the controller and the election.
 - `src/tasks.rs` → one future for each task. `src/watch.rs` → `Watch`, the

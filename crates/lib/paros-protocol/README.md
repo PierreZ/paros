@@ -26,8 +26,9 @@ read it answers `NotReady`.
 A candidate can register `CellController` before it leads. It answers
 `NotReady` until then.
 
-`health` answers "unknown" for a machine that the controller did not check
-yet. No code checks a machine today.
+`health` answers "not ready" until the controller asked every machine one time.
+It answers "unknown" for a machine that never answered this controller, and did
+not miss enough rounds to be silent. The position and the tasks of a machine are those of its last report.
 
 The client is in `crates/lib/paros-client`, and the answers are in
 `crates/bin/parosd`. The packets of one journal are in

@@ -22,6 +22,7 @@
 //! - It takes one request at a time (`create`), and the next ones wait for
 //!   it. While it does not serve (it waits, takes the journal, reads it or
 //!   settles a write), each request gets `NotReady`, and the caller asks again.
+//! - The rounds of the health check run beside the reign (`health`).
 //!
 //! It sends no order to a machine or to a journal. Its only output is a record
 //! of the control journal, and the machines read it.
@@ -29,6 +30,7 @@
 //! [`Term::lost`]: paros_client::Term::lost
 
 mod create;
+mod health;
 mod held;
 
 use std::collections::BTreeSet;
@@ -58,6 +60,7 @@ use crate::journal;
 use crate::machine::{MachineError, Settings};
 use crate::watch::Watch;
 use create::{Asked, Declared};
+use health::Checks;
 use held::{Held, Holding};
 
 /// What the controller runs on: the parts of its machine.
@@ -202,7 +205,15 @@ impl<P: RpcProviders, W: Watch, J: Journal> Candidate<'_, P, W, J> {
         let number = term.number();
         let holding = Holding::new(term.lease());
         {
-            let mut reign = pin!(Reigning::new(self, &holding).run());
+            let (checks, on) = (Checks::default(), self.on);
+            let reigning = Reigning::new(self, &holding, &checks);
+            let reign = async {
+                match future::select(pin!(reigning.run()), pin!(checks.run(on))).await {
+                    Either::Left((resigned, _)) => resigned,
+                    Either::Right((error, _)) => Err(error),
+                }
+            };
+            let mut reign = pin!(reign);
             loop {
                 // The reign is first: a call that it may make goes before the
                 // renewal of the same moment.
@@ -237,6 +248,8 @@ struct Reigning<'a, P: RpcProviders, W, J> {
     server: &'a mut CellControllerServer,
     holding: &'a Holding<P::Time>,
     rules: Reign,
+    /// Which machines answer, new for each reign.
+    checks: &'a Checks,
     /// The controller's own copy of the cell, new for each reign.
     member: Member<Held<'a, J, P::Time>, Cell>,
     /// The request that this controller took, while its write has no answer.
@@ -247,13 +260,18 @@ struct Reigning<'a, P: RpcProviders, W, J> {
 }
 
 impl<'a, P: RpcProviders, W: Watch, J: Journal> Reigning<'a, P, W, J> {
-    fn new(candidate: &'a mut Candidate<'_, P, W, J>, holding: &'a Holding<P::Time>) -> Self {
+    fn new(
+        candidate: &'a mut Candidate<'_, P, W, J>,
+        holding: &'a Holding<P::Time>,
+        checks: &'a Checks,
+    ) -> Self {
         let on = candidate.on;
         let formed = candidate.formed.clone();
         Self {
             on,
             server: &mut candidate.server,
             holding,
+            checks,
             rules: Reign::new(on.settings.reign, on.providers.time().timer()),
             member: Member::new(
                 Held {
@@ -372,11 +390,14 @@ impl<'a, P: RpcProviders, W: Watch, J: Journal> Reigning<'a, P, W, J> {
 
     /// Does one thing for the cell: the request that waits, or the next one.
     async fn serve(&mut self) -> Result<(), MachineError> {
+        if let Some(cell) = self.member.state() {
+            self.checks.follow(cell, self.on.settings.silent_after);
+        }
         if let Some(asked) = self.asked.take() {
             return self.create(asked).await;
         }
-        // The other rules of the serve step get their arm here: the rounds of
-        // the health check, and the checkpoint of the control journal.
+        // The other rules of the serve step get their arm here: the checkpoint
+        // of the control journal.
         let request = self.server.next().await.ok_or_else(gone)?;
         match request {
             CellControllerRequest::Create(asked) => match Asked::journal(asked) {
@@ -387,7 +408,19 @@ impl<'a, P: RpcProviders, W: Watch, J: Journal> Reigning<'a, P, W, J> {
                 Some(asked) => self.create(asked).await,
                 None => Ok(()),
             },
-            other => {
+            CellControllerRequest::Health(asked) => {
+                // The wait for the request can outlast the turn, and then the
+                // view is an old one.
+                let reply = if self.holding.turn().held {
+                    self.checks.reply()
+                } else {
+                    HealthReply::default()
+                };
+                // A caller that left does not read its answer.
+                let _ = asked.reply.send(&reply);
+                Ok(())
+            }
+            other @ CellControllerRequest::Register(_) => {
                 refuse(other);
                 Ok(())
             }

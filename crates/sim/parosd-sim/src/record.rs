@@ -31,7 +31,7 @@ use journal_sim::under_test::{matchmaker_task, node_task};
 use moonpool_sim::{SimContext, SimFaultEvent, SimFaultRecord, TimeProvider};
 use paros_consensus::journal::JournalId;
 use paros_consensus::matchmaker::{MatchmakerWriteOp, MemRegistry};
-use paros_control::cell::{Description, MachineId, Plan, Task, TenantId};
+use paros_control::cell::{Booking, Description, MachineId, Plan, Task, TenantId};
 use paros_journal::config::Role;
 use paros_journal_moonpool::address;
 use parosd::Found;
@@ -67,6 +67,8 @@ struct Inner {
     asks: Asks,
     pace: Option<Pace>,
     quiet: bool,
+    /// The machine that the quiet tail holds down.
+    held: Option<String>,
     counts: BTreeMap<&'static str, u64>,
     reds: Vec<String>,
     story: Vec<String>,
@@ -265,6 +267,17 @@ impl Record {
         known.unwrap_or_else(|| *self.lock().pace.insert(Pace::draw(ctx)))
     }
 
+    /// Must the machine at `ip` stay down?
+    #[must_use]
+    pub fn is_held(&self, ip: &str) -> bool {
+        self.lock().held.as_deref() == Some(ip)
+    }
+
+    /// Stops the machine at `ip` for the rest of the run.
+    pub fn hold(&self, ip: &str) {
+        self.lock().held = Some(ip.to_owned());
+    }
+
     /// Did the faults stop?
     #[must_use]
     pub fn is_quiet(&self) -> bool {
@@ -426,6 +439,36 @@ impl Record {
             let most = |lost: Vec<bool>| 2 * lost.iter().filter(|lost| **lost).count() > lost.len();
             most(nodes.collect()) || most(matchmakers.collect())
         })
+    }
+
+    /// The names of the tasks whose store is lost.
+    #[must_use]
+    pub fn lost_tasks(&self) -> BTreeSet<String> {
+        self.lock().lost.iter().map(Task::name).collect()
+    }
+
+    /// Whether the journal of `booking` can heal while `machine` is down: the
+    /// other machines still have the stores of as many nodes and matchmakers
+    /// as the journal has members. A lost store never comes back, and a journal
+    /// gets no spare after its birth. The pools of [`paros_journal::shard`] ask
+    /// the same of the faults of the engine.
+    #[must_use]
+    pub fn heals_without(&self, booking: &Booking, machine: MachineId) -> bool {
+        let inner = self.lock();
+        let stays = |on: MachineId, role: Role| {
+            on != machine
+                && !inner.lost.contains(&Task {
+                    tenant: booking.tenant,
+                    journal: booking.journal,
+                    role,
+                })
+        };
+        let nodes = booking.nodes.all();
+        let nodes = nodes.filter(|(id, on)| stays(*on, Role::Node(*id)));
+        let matchmakers = booking.matchmakers.all();
+        let matchmakers = matchmakers.filter(|(id, on)| stays(*on, Role::Matchmaker(*id)));
+        nodes.count() >= booking.nodes.members.len()
+            && matchmakers.count() >= booking.matchmakers.members.len()
     }
 
     /// The store of `task` is on the disk of the machine of `ctx`, and the
