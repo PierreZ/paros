@@ -36,6 +36,7 @@ use moonpool_sim::{
 use paros_consensus::Ballot;
 use paros_consensus::journal::JournalId;
 use paros_consensus::matchmaker::{MatchmakerWriteOp, MemRegistry};
+use paros_consensus::membership::QuorumSystem;
 use paros_control::cell::{Booking, Cell, Description, MachineId, Plan, Task, TenantId};
 use paros_journal::config::Role;
 use paros_journal_moonpool::address;
@@ -75,8 +76,8 @@ struct Inner {
     quiet: bool,
     /// Do the faults come in waves?
     waves: bool,
-    /// The machine that the quiet tail holds down.
-    held: Option<String>,
+    /// The machines that the quiet tail holds down.
+    held: BTreeSet<String>,
     /// How many runs of a task began.
     runs: u64,
     /// The last move of each journal, by the ballot that ends it, with how
@@ -389,12 +390,23 @@ impl Record {
     /// Must the machine at `ip` stay down?
     #[must_use]
     pub fn is_held(&self, ip: &str) -> bool {
-        self.lock().held.as_deref() == Some(ip)
+        self.lock().held.contains(ip)
     }
 
-    /// Stops the machine at `ip` for the rest of the run.
+    /// Whether a machine is held down now.
+    #[must_use]
+    pub fn holds_one(&self) -> bool {
+        !self.lock().held.is_empty()
+    }
+
+    /// Stops the machine at `ip` until [`Record::give_back`].
     pub fn hold(&self, ip: &str) {
-        self.lock().held = Some(ip.to_owned());
+        self.lock().held.insert(ip.to_owned());
+    }
+
+    /// Every machine that is held down comes back.
+    pub fn give_back(&self) {
+        self.lock().held.clear();
     }
 
     /// Did the last fault of the run end? Between two waves it is `false`, and
@@ -626,11 +638,12 @@ impl Record {
         shape::stopped(cell, now).collect()
     }
 
-    /// Whether a journal of `plan` lost most of its first nodes or most of
-    /// its first matchmakers with the disks of their machines. `cell init`
+    /// Whether a journal of `plan` lost more of its first nodes, or of its first
+    /// matchmakers, than its quorum system tolerates, with the disks of their
+    /// machines. `cell init`
     /// sees only these: a machine that lost one store keeps its id.
     #[must_use]
-    pub fn lost_majority(&self, plan: &Plan) -> bool {
+    pub fn lost_quorum(&self, plan: &Plan) -> bool {
         let inner = self.lock();
         [plan.control(), plan.election()].iter().any(|booking| {
             let lost = |role: Role| {
@@ -644,8 +657,11 @@ impl Record {
             let matchmakers = booking.matchmakers.members.keys();
             let nodes = nodes.map(|id| lost(Role::Node(*id)));
             let matchmakers = matchmakers.map(|id| lost(Role::Matchmaker(*id)));
-            let most = |lost: Vec<bool>| 2 * lost.iter().filter(|lost| **lost).count() > lost.len();
-            most(nodes.collect()) || most(matchmakers.collect())
+            let more = |quorum: QuorumSystem, lost: Vec<bool>| {
+                lost.iter().filter(|lost| **lost).count() > quorum.tolerated_failures(lost.len())
+            };
+            more(booking.shape.quorum, nodes.collect())
+                || more(QuorumSystem::Majority, matchmakers.collect())
         })
     }
 
@@ -655,28 +671,49 @@ impl Record {
         self.lock().lost.iter().map(Task::name).collect()
     }
 
-    /// Whether the journal of `booking` can heal while `machine` is down: the
-    /// other machines still have the stores of as many nodes and matchmakers
-    /// as the journal has members. A lost store never comes back, and a journal
-    /// gets no spare after its birth. The pools of [`paros_journal::shard`] ask
-    /// the same of the faults of the engine.
+    /// Whether the journal of `booking` can heal while the machines of `gone` are
+    /// down: the other machines still have the stores of as many nodes and
+    /// matchmakers as the journal has members. A lost store never comes back, and
+    /// a journal gets no spare after its birth. The pools of
+    /// [`paros_journal::shard`] ask the same of the faults of the engine.
     #[must_use]
-    pub fn heals_without(&self, booking: &Booking, machine: MachineId) -> bool {
-        let inner = self.lock();
-        let stays = |on: MachineId, role: Role| {
-            on != machine
-                && !inner.lost.contains(&Task {
-                    tenant: booking.tenant,
-                    journal: booking.journal,
-                    role,
-                })
-        };
+    pub fn heals_without(&self, booking: &Booking, gone: &BTreeSet<MachineId>) -> bool {
         let nodes = booking.nodes.all();
-        let nodes = nodes.filter(|(id, on)| stays(*on, Role::Node(*id)));
-        let matchmakers = booking.matchmakers.all();
-        let matchmakers = matchmakers.filter(|(id, on)| stays(*on, Role::Matchmaker(*id)));
+        let nodes = nodes.filter(|(id, on)| self.stays(booking, Role::Node(*id), *on, gone));
         nodes.count() >= booking.nodes.members.len()
-            && matchmakers.count() >= booking.matchmakers.members.len()
+            && self.keeps_matchmakers_without(booking, gone)
+    }
+
+    /// Whether as many matchmakers of the journal of `booking` as its set has
+    /// members keep their stores on machines that are not in `gone`.
+    #[must_use]
+    pub fn keeps_matchmakers_without(&self, booking: &Booking, gone: &BTreeSet<MachineId>) -> bool {
+        let all = booking.matchmakers.all();
+        let left = all.filter(|(id, on)| self.stays(booking, Role::Matchmaker(*id), *on, gone));
+        left.count() >= booking.matchmakers.members.len()
+    }
+
+    /// Whether the task `role` of `booking` on the machine `on` keeps its store
+    /// and is not on a machine of `gone`.
+    fn stays(
+        &self,
+        booking: &Booking,
+        role: Role,
+        on: MachineId,
+        gone: &BTreeSet<MachineId>,
+    ) -> bool {
+        !gone.contains(&on) && !self.is_lost(booking, role)
+    }
+
+    /// Whether the store of the task `role` of `booking` is lost.
+    #[must_use]
+    pub fn is_lost(&self, booking: &Booking, role: Role) -> bool {
+        let task = Task {
+            tenant: booking.tenant,
+            journal: booking.journal,
+            role,
+        };
+        self.lock().lost.contains(&task)
     }
 
     /// The store of `task` is on the disk of the machine of `ctx`, and the

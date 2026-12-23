@@ -28,15 +28,17 @@
 //! last window.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::mem;
 use std::net::SocketAddr;
 use std::pin::pin;
+use std::slice;
 use std::time::Duration;
 
 use async_trait::async_trait;
 use futures::channel::mpsc::{UnboundedReceiver, unbounded};
 use futures::future::{self, Either};
 use futures::stream::{FuturesUnordered, StreamExt};
-use journal_sim::event::{AcceptorId, Event, Registry};
+use journal_sim::event::{AcceptorId, Event, MatchmakerRef, Registry, Stamped};
 use journal_sim::judge::settle::Settle;
 use journal_sim::judge::{self, Judge, Verdict, stores::Stores, votes::Votes};
 use journal_sim::under_test::{matchmaker_task, node_task};
@@ -49,8 +51,9 @@ use paros_client::{
     CallError as CallsError, Calls, Client, ClientError, Formed, InitError, JournalHandle,
     JournalReceiver, Patience, rpc_config,
 };
-use paros_consensus::Value;
 use paros_consensus::journal::{JournalId, JournalView, LeaderUuid, Seq};
+use paros_consensus::membership::AcceptorConfig;
+use paros_consensus::{NodeId, Value};
 use paros_control::cell::{Booking, Cell, Description, IndexRole, MachineId, Plan, Shape, Task};
 use paros_journal::config::{JournalConfig, Role};
 use paros_journal::handle::{CallError, Handle};
@@ -58,7 +61,7 @@ use paros_journal_moonpool::address::host;
 use paros_journal_moonpool::{JournalRpc, MoonpoolClock, MoonpoolRandom, address};
 use paros_protocol::{Health, HealthRequest, OpenRequest};
 use paros_replicated_state_machine::journal::Page;
-use parosctl::status::{MachineState, Report};
+use parosctl::status::{Healing, JournalState, MachineState, Report};
 use parosd::join;
 
 use crate::campaign::Tally;
@@ -155,6 +158,40 @@ enum Pen<'a> {
     Candidates,
     /// The one writer of a created journal, with its ledger.
     One(&'a Ledger),
+}
+
+/// The machines that are silent in `truth`.
+fn silent(truth: &BTreeMap<u64, Health>) -> BTreeSet<MachineId> {
+    let silent = (truth.iter()).filter(|(_, health)| **health == Health::Silent);
+    silent.map(|(id, _)| MachineId(*id)).collect()
+}
+
+/// Whether each role of `booking` that keeps nothing on disk has a task on a
+/// machine that is not in `gone`.
+fn keeps_diskless_without(booking: &Booking, gone: &BTreeSet<MachineId>) -> bool {
+    let of = |all: &mut dyn Iterator<Item = (Role, MachineId)>| -> BTreeSet<&'static str> {
+        let diskless = all.filter(|(role, _)| diskless(*role));
+        diskless.map(|(role, _)| role.name()).collect()
+    };
+    let left = of(&mut booking.tasks().filter(|(_, on)| !gone.contains(on)));
+    left == of(&mut booking.tasks())
+}
+
+/// What the judge of the quiet tail reads of the stores of `booking` on the
+/// machines of `down`: they are gone. The record of the run does not hold it,
+/// because these machines come back.
+fn away(booking: &Booking, down: &BTreeSet<MachineId>) -> Vec<Event> {
+    let tasks = booking.tasks().filter(|(_, on)| down.contains(on));
+    let events = tasks.filter_map(|(role, _)| match role {
+        Role::Node(id) => Some(Event::Wiped {
+            acceptor: AcceptorId(node_task(id).0.into()),
+        }),
+        Role::Matchmaker(id) => Some(Event::MatchmakerLost {
+            matchmaker: MatchmakerRef(matchmaker_task(id).0.into()),
+        }),
+        _ => None,
+    });
+    events.collect()
 }
 
 #[async_trait]
@@ -425,8 +462,8 @@ impl Runtime {
         match ended {
             // The quiet tail judges whether the journals go on without the
             // first machines.
-            Err(InitError::LostMajority) => {
-                self.record.count("init found a lost majority");
+            Err(InitError::LostQuorum) => {
+                self.record.count("init found a lost quorum");
                 self.learn_plan().await;
                 Ok(())
             }
@@ -539,6 +576,26 @@ impl Runtime {
         Ok(())
     }
 
+    /// What the judge of the journal of `booking` knows of it now.
+    fn settle(&self, cell: &Cell, booking: &Booking) -> Settle {
+        let is_held = |acceptor: &AcceptorId| {
+            let mut nodes = booking.nodes.all();
+            let node = nodes.find(|(id, _)| u64::from(node_task(*id).0) == acceptor.0);
+            let on = node.map(|(_, on)| cell.machines()[&on].socket);
+            on.is_some_and(|at| self.record.is_held(&at.ip().to_string()))
+        };
+        let registry = self.record.journal(booking.journal, &self.ctx);
+        let mut events = registry.since(0);
+        // The judge takes every node for one that runs. The last report of
+        // a node on a machine that is held down is an old one: it can
+        // say that the node leads.
+        events.retain(|event| match &event.event {
+            Event::NodeReport { acceptor, .. } => !is_held(acceptor),
+            _ => true,
+        });
+        Settle::of(&events)
+    }
+
     /// What `status` must say of `cell`, whose machines are in `states`.
     fn truth(&self, cell: &Cell, states: &BTreeMap<MachineId, MachineState>) -> Report {
         let in_force = |name: String, booking: &Booking| {
@@ -549,35 +606,32 @@ impl Runtime {
             let matchmakers: BTreeMap<u64, MachineId> = (booking.matchmakers.all())
                 .map(|(id, on)| (u64::from(matchmaker_task(id).0), on))
                 .collect();
-            let is_held = |id: &AcceptorId| {
-                let on = nodes.get(&id.0).map(|on| cell.machines()[on].socket);
-                on.is_some_and(|at| self.record.is_held(&at.ip().to_string()))
-            };
-            let registry = self.record.journal(booking.journal, &self.ctx);
-            let mut events = registry.since(0);
-            // The judge takes every node for one that runs. The last report of
-            // a node on the machine that is held down is an old one: it can
-            // say that the node leads.
-            events.retain(|event| match &event.event {
-                Event::NodeReport { acceptor, .. } => !is_held(acceptor),
-                _ => true,
-            });
-            let settle = Settle::of(&events);
+            let settle = self.settle(cell, booking);
             let now: BTreeSet<u64> = settle.members().iter().map(|id| id.0).collect();
             let set: BTreeSet<u64> = settle.matchmakers().iter().map(|id| id.0).collect();
             let split = |all: BTreeMap<u64, MachineId>, now: &BTreeSet<u64>| {
                 let (now, spares): (Vec<_>, Vec<_>) =
                     all.into_iter().partition(|(id, _)| now.contains(id));
-                let on = |some: Vec<(u64, MachineId)>| some.into_iter().map(|(_, on)| on).collect();
+                let on = |some: Vec<(u64, MachineId)>| -> Vec<MachineId> {
+                    some.into_iter().map(|(_, on)| on).collect()
+                };
                 (on(now), on(spares))
             };
             let (matchmakers, spare_matchmakers) = split(matchmakers, &set);
             let (nodes, spare_nodes) = split(nodes, &now);
+            let lost = booking
+                .nodes
+                .all()
+                .filter(|(id, _)| self.record.is_lost(booking, Role::Node(*id)));
+            let lost: BTreeSet<MachineId> = lost.map(|(_, on)| on).collect();
+            let lost_spares = spare_nodes.iter().filter(|on| lost.contains(on));
+            let lost_spares = lost_spares.copied().collect();
             InForce {
                 name,
                 nodes,
                 matchmakers,
                 spare_nodes,
+                lost_spares,
                 spare_matchmakers,
             }
         };
@@ -619,7 +673,13 @@ impl Runtime {
         let end = self.ctx.time().now() + HEALTH_FOR;
         loop {
             let said = self.looker.look(&self.client).await;
-            let Some(why) = status::untrue(&said, &self.truth(cell, &states)) else {
+            let truth = self.truth(cell, &states);
+            let Some(why) = status::untrue(&said, &truth) else {
+                let heals = JournalState::Healing(Healing::Silent);
+                if truth.journals.iter().any(|line| line.state == heals) {
+                    self.record
+                        .count("status of a journal whose last spare lost its store");
+                }
                 let any = |state| states.values().any(|one| *one == state);
                 let down = any(MachineState::Silent);
                 self.record.count(match (down, any(MachineState::New)) {
@@ -908,7 +968,7 @@ impl Runtime {
         let creator = self.creator();
         let cell = async {
             let pen = Pen::Controller(&creator);
-            self.settles_alone(&control, pen, end).await?;
+            self.settles_alone(&control, pen, end, &[]).await?;
             self.has_journal(&creator, end).await?;
             self.one_stays(&creator, end).await?;
             // The state of the harness then holds every record.
@@ -919,14 +979,15 @@ impl Runtime {
             }
             Ok(self.cell())
         };
-        let election = Box::pin(self.settles_alone(&election, Pen::Candidates, end));
+        let election = Box::pin(self.settles_alone(&election, Pen::Candidates, end, &[]));
         let (cell, ()) = future::try_join(Box::pin(cell), election).await?;
         let created = journals(&cell).map(|one| (cell.describe(&one.entry.booking), one));
         let created = created.map(|(journal, one)| async move {
             self.lose_old_ids(&journal, end).await?;
             let config = journal.config();
             let ledger = self.record.ledger(config.journal);
-            self.settles_alone(&config, Pen::One(&ledger), end).await?;
+            self.settles_alone(&config, Pen::One(&ledger), end, &[])
+                .await?;
             self.reads_by_name(one, end).await
         });
         future::try_join_all(created).await?;
@@ -1145,9 +1206,9 @@ impl Runtime {
             }
         }
         let formed = match self.client.init(LIMITS).await {
-            Err(InitError::LostMajority) if self.record.lost_majority(plan) => return Ok(()),
-            Ok(_) if self.record.lost_majority(plan) => {
-                return Err(failed("cell init: ready, but a journal lost its majority"));
+            Err(InitError::LostQuorum) if self.record.lost_quorum(plan) => return Ok(()),
+            Ok(_) if self.record.lost_quorum(plan) => {
+                return Err(failed("cell init: ready, but a journal lost its quorum"));
             }
             formed => formed.map_err(failed)?,
         };
@@ -1178,7 +1239,7 @@ impl Runtime {
 
     /// The controller says of each machine in service whether it answers, and
     /// of each one that answers every task that the cell books on it. One
-    /// machine that answers stops first, if every journal can heal without it:
+    /// machine that answers stops first, if every journal can go on without it:
     /// on half of the seeds with a whole cell, and always when another machine
     /// lost its disk before.
     async fn true_health(&self, cell: &Cell) -> SimulationResult<()> {
@@ -1272,14 +1333,110 @@ impl Runtime {
             self.sleep_up_to(POLL).await?;
         }
         self.true_status(cell, &truth).await?;
-        let gone = |on: MachineId| truth.get(&on.0) == Some(&Health::Silent);
-        self.go_on_without(cell, &bookings, gone).await
+        self.without_the_silent(cell, &bookings, truth).await
     }
 
-    /// Stops one machine for the rest of the run, which every journal can heal
-    /// without: on half of the seeds with a whole cell, and always when another
-    /// one is lost. Half of the time it is the machine that leaves some
-    /// journal with the fewest proxy leaders. It gives the address of the machine.
+    /// The journals go on without the machines that are silent in `truth`.
+    /// Under [`Break::PastTheEdge`], one of them loses two members more.
+    async fn without_the_silent(
+        &self,
+        cell: &Cell,
+        bookings: &[Booking],
+        truth: BTreeMap<u64, Health>,
+    ) -> SimulationResult<()> {
+        if self.planted != Some(Break::PastTheEdge) {
+            return self.go_on_without(cell, bookings, truth).await;
+        }
+        let mut truth = truth;
+        let booking = &bookings[self.ctx.random().random_range(0..bookings.len())];
+        let cause = self.stop_two_members(cell, booking, &mut truth)?;
+        let ended = self.go_on_without(cell, slice::from_ref(booking), truth);
+        ended.await.map_err(|error| {
+            let error = error.to_string();
+            if error.contains("did not settle") {
+                failed(format!("{error}: {cause}"))
+            } else {
+                failed(error)
+            }
+        })
+    }
+
+    /// Stops two machines at the same time that carry nodes in force of the
+    /// journal of `booking`, and one of its matchmakers in force at most
+    /// ([`Break::PastTheEdge`]). It gives what the nodes that still run can do:
+    /// they are no quorum, and only that stops the heal, because spare nodes run.
+    fn stop_two_members(
+        &self,
+        cell: &Cell,
+        booking: &Booking,
+        truth: &mut BTreeMap<u64, Health>,
+    ) -> SimulationResult<String> {
+        let settle = self.settle(cell, booking);
+        let in_force: Vec<u64> = settle.members().iter().map(|id| id.0).collect();
+        let on: BTreeMap<u64, MachineId> = (booking.nodes.all())
+            .map(|(id, on)| (u64::from(node_task(id).0), on))
+            .collect();
+        let members: Vec<MachineId> = in_force.iter().map(|id| on[id]).collect();
+        let matchmakers = self.matchmakers_on(cell, booking);
+        let pairs = members.iter().enumerate().flat_map(|(at, one)| {
+            let after = members[at + 1..].iter();
+            after.map(move |other| [*one, *other])
+        });
+        let pairs: Vec<[MachineId; 2]> = pairs
+            .filter(|pair| !pair.iter().all(|on| matchmakers.contains(on)))
+            .collect();
+        if pairs.is_empty() {
+            return Err(failed("planted break: no two members to stop"));
+        }
+        for on in pairs[self.ctx.random().random_range(0..pairs.len())] {
+            let at = cell.machines()[&on].socket;
+            self.record.hold(&at.ip().to_string());
+            truth.insert(on.0, Health::Silent);
+        }
+        self.record.count("planted break");
+        let up = |id: &u64| truth.get(&on[id].0) == Some(&Health::Answers);
+        let voters: BTreeSet<NodeId> = in_force
+            .iter()
+            .filter(|id| up(id))
+            .copied()
+            .map(NodeId)
+            .collect();
+        let grid = in_force.iter().copied().map(NodeId).collect();
+        let grid = AcceptorConfig::new(grid, booking.shape.quorum);
+        let phases = match (
+            grid.has_phase1_quorum(&voters),
+            grid.has_phase2_quorum(&voters),
+        ) {
+            (true, true) => return Err(failed("planted break: the nodes left are a quorum")),
+            (true, false) => "Phase 2",
+            (false, true) => "Phase 1",
+            (false, false) => "Phase 1 and Phase 2",
+        };
+        let spares = on.keys().filter(|id| !in_force.contains(id) && up(id));
+        Ok(format!(
+            "the {} nodes in force that run are no quorum for {phases}, and {} spare nodes run",
+            voters.len(),
+            spares.count()
+        ))
+    }
+
+    /// The machines of the matchmakers in force of the journal of `booking`.
+    fn matchmakers_on(&self, cell: &Cell, booking: &Booking) -> BTreeSet<MachineId> {
+        let settle = self.settle(cell, booking);
+        let set: BTreeSet<u64> = settle.matchmakers().iter().map(|id| id.0).collect();
+        let all = booking.matchmakers.all();
+        all.filter(|(id, _)| set.contains(&u64::from(matchmaker_task(*id).0)))
+            .map(|(_, on)| on)
+            .collect()
+    }
+
+    /// Stops one machine that every journal can heal without, or, short of a
+    /// spare node, go on without: on half of the seeds with a whole cell, and
+    /// always when another one is lost or when some journals heal without a machine
+    /// and others do not. Half of the time it is the machine that
+    /// leaves some journal with the fewest proxy leaders. Else it is one that some
+    /// journals heal without and others do not, when there is one. It gives the
+    /// address of the machine.
     fn hold_one(
         &self,
         cell: &Cell,
@@ -1287,16 +1444,35 @@ impl Runtime {
         truth: &mut BTreeMap<u64, Health>,
     ) -> Option<SocketAddr> {
         let whole = truth.values().all(|health| *health == Health::Answers);
+        let silent = silent(truth);
         let can_stop: Vec<u64> = (truth.iter())
             .filter(|(id, health)| {
-                let heals = |booking| self.record.heals_without(booking, MachineId(**id));
+                let mut gone = silent.clone();
+                gone.insert(MachineId(**id));
+                let heals = |booking: &Booking| {
+                    self.record.heals_without(booking, &gone)
+                        || self.goes_on_without(cell, booking, &gone)
+                };
                 **health == Health::Answers && bookings.iter().all(heals)
             })
             .map(|(id, _)| *id)
             .collect();
-        let held = !can_stop.is_empty() && (!whole || self.ctx.random().random_bool(0.5));
+        // One that leaves some journal short of a spare node, and not each one.
+        let mixed = |id: &&u64| {
+            let mut gone = silent.clone();
+            gone.insert(MachineId(**id));
+            let heals = |booking: &Booking| self.record.heals_without(booking, &gone);
+            let heal = bookings.iter().filter(|booking| heals(booking)).count();
+            (1..bookings.len()).contains(&heal)
+        };
+        let mixed: Vec<u64> = can_stop.iter().filter(mixed).copied().collect();
+        // This break stops its two machines later, from a cell that is whole.
+        let held = self.planted != Some(Break::PastTheEdge)
+            && !can_stop.is_empty()
+            && (!whole || !mixed.is_empty() || self.ctx.random().random_bool(0.5));
         if held {
-            let mut id = can_stop[self.ctx.random().random_range(0..can_stop.len())];
+            let among = if mixed.is_empty() { &can_stop } else { &mixed };
+            let mut id = among[self.ctx.random().random_range(0..among.len())];
             if self.ctx.random().random_bool(0.5) {
                 // On a tie, a machine that leaves this proxy leader. The control
                 // with two proxy leaders stops the journals that are left with
@@ -1325,6 +1501,11 @@ impl Runtime {
                 id = *fewest.expect("a machine can stop");
             }
             truth.insert(id, Health::Silent);
+            let carries = |booking| self.matchmakers_on(cell, booking).contains(&MachineId(id));
+            if bookings.iter().any(carries) {
+                self.record
+                    .count("machine with a matchmaker in force held down");
+            }
             let at = cell.machines()[&MachineId(id)].socket;
             self.record.hold(&at.ip().to_string());
             return Some(at);
@@ -1332,25 +1513,53 @@ impl Runtime {
         None
     }
 
-    /// Each journal of `bookings` settles and takes a write while the machines
-    /// that are `gone` stay away to the end. A machine that comes back with a new
-    /// id runs no task of the old one.
+    /// Whether the journal of `booking` goes on while the machines of `gone` are
+    /// down: the nodes in force that are left are its quorums, the matchmakers
+    /// that are left fill its set, and each role with no disk has a task left.
+    fn goes_on_without(&self, cell: &Cell, booking: &Booking, gone: &BTreeSet<MachineId>) -> bool {
+        let settle = self.settle(cell, booking);
+        let in_force: BTreeSet<u64> = settle.members().iter().map(|id| id.0).collect();
+        let down = (booking.nodes.all())
+            .filter(|(id, on)| in_force.contains(&u64::from(node_task(*id).0)) && gone.contains(on))
+            .count();
+        !in_force.is_empty()
+            && down <= booking.shape.quorum.tolerated_failures(in_force.len())
+            && self.record.keeps_matchmakers_without(booking, gone)
+            && keeps_diskless_without(booking, gone)
+    }
+
+    /// Each journal of `bookings` goes on while the machines that are silent in
+    /// `truth` stay away. A journal that can heal without them settles, and takes
+    /// a write. A journal that is short of a spare node takes a write, and moves
+    /// its matchmakers off these machines. When every journal can heal, the
+    /// machines stay away to the end, and one that comes back with a new id runs
+    /// no task of the old one. When one is short, the machine that was held down
+    /// then comes back with its disk, and the whole cell settles: the pool of the
+    /// nodes ([`paros_journal::shard`]) wants a copy on each of its machines again.
     async fn go_on_without(
         &self,
         cell: &Cell,
         bookings: &[Booking],
-        gone: impl Fn(MachineId) -> bool,
+        mut truth: BTreeMap<u64, Health>,
     ) -> SimulationResult<()> {
-        let lost = cell.machines().keys().filter(|id| gone(**id)).count();
-        if lost == 0 {
+        let gone = silent(&truth);
+        if gone.is_empty() {
             return Ok(());
         }
-        let end = self.ctx.time().now() + QUIET_FOR;
-        let plan = self.record.plan().expect("the cell is formed");
-        let creator = self.creator();
-        let goes_on = bookings.iter().map(|booking| {
+        let short: BTreeSet<JournalId> = (bookings.iter())
+            .filter(|booking| !self.record.heals_without(booking, &gone))
+            .map(|booking| booking.journal)
+            .collect();
+        let is_held = |on: &MachineId| {
+            let at = cell.machines()[on].socket;
+            self.record.is_held(&at.ip().to_string())
+        };
+        let back: BTreeSet<MachineId> = (gone.iter().copied())
+            .filter(|on| !short.is_empty() && is_held(on))
+            .collect();
+        for booking in bookings {
             let stores = booking.tasks().filter(|(role, _)| !diskless(*role));
-            for (role, _) in stores.filter(|(_, on)| gone(*on)) {
+            for (role, _) in stores.filter(|(_, on)| gone.contains(on) && !back.contains(on)) {
                 let task = Task {
                     tenant: booking.tenant,
                     journal: booking.journal,
@@ -1358,6 +1567,83 @@ impl Runtime {
                 };
                 self.record.lose_with_disk(task, &self.ctx);
             }
+        }
+        if !short.is_empty() && short.len() < bookings.len() {
+            self.record
+                .count("journal healed while another one was short of a node");
+        }
+        self.each_journal(cell, bookings, &short, &back).await?;
+        if !self.record.with_one_proxy_leader(cell).is_empty() {
+            self.record.count("journal went on with one proxy leader");
+        }
+        self.record.count(match gone.len() {
+            1 => "journals went on without one machine",
+            2 => "journals went on without two machines",
+            _ => "journals went on without three machines",
+        });
+        if !short.is_empty() {
+            self.matchmakers_leave(cell, bookings, &gone).await?;
+            self.record.give_back();
+            for on in &back {
+                truth.insert(on.0, Health::Answers);
+            }
+            let none = (BTreeSet::new(), BTreeSet::new());
+            self.each_journal(cell, bookings, &none.0, &none.1).await?;
+            let end = self.ctx.time().now() + QUIET_FOR;
+            // The journals of the cell took records since `cell` was read.
+            let cell = self.cell();
+            self.whole_again(&cell, end).await?;
+            self.true_status(&cell, &truth).await?;
+            self.record.count("cell settled with its machine back");
+        }
+        Ok(())
+    }
+
+    /// The set in force of the matchmakers of each journal of `bookings` moves off
+    /// the machines of `gone`: a spare takes the place of each one, and every
+    /// member of the new set serves it.
+    async fn matchmakers_leave(
+        &self,
+        cell: &Cell,
+        bookings: &[Booking],
+        gone: &BTreeSet<MachineId>,
+    ) -> SimulationResult<()> {
+        let end = self.ctx.time().now() + QUIET_FOR;
+        for booking in bookings {
+            loop {
+                let on = self.matchmakers_on(cell, booking);
+                let open = self.settle(cell, booking).matchmakers_not_serving();
+                if !on.is_empty() && on.is_disjoint(gone) && open.is_empty() {
+                    break;
+                }
+                if self.over(end) {
+                    return Err(failed(format!(
+                        "liveness: journal {:x} does not move its matchmakers off the machines \
+                         that are down: they are on {on:?}, down are {gone:?}, and these do not \
+                         serve: {open:?}",
+                        booking.journal.0
+                    )));
+                }
+                self.sleep_up_to(POLL).await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Each journal of `bookings` settles, or only goes on when it is one of
+    /// `short`, at the same time. The machines of `back` are down now and come
+    /// back later: a journal settles as if their tasks were lost.
+    async fn each_journal(
+        &self,
+        cell: &Cell,
+        bookings: &[Booking],
+        short: &BTreeSet<JournalId>,
+        back: &BTreeSet<MachineId>,
+    ) -> SimulationResult<()> {
+        let end = self.ctx.time().now() + QUIET_FOR;
+        let plan = self.record.plan().expect("the cell is formed");
+        let creator = self.creator();
+        let each = bookings.iter().map(|booking| {
             let config = cell.describe(booking).config();
             let (creator, plan) = (&creator, &plan);
             async move {
@@ -1369,18 +1655,44 @@ impl Runtime {
                 } else {
                     Pen::One(&ledger)
                 };
-                self.settles_alone(&config, pen, end).await
+                if short.contains(&booking.journal) {
+                    self.goes_on_alone(&config, pen, end).await
+                } else {
+                    let away = away(booking, back);
+                    self.settles_alone(&config, pen, end, &away).await
+                }
             }
         });
-        future::try_join_all(goes_on).await?;
-        if !self.record.with_one_proxy_leader(cell).is_empty() {
-            self.record.count("journal went on with one proxy leader");
-        }
-        self.record.count(match lost {
-            1 => "journals went on without one machine",
-            _ => "journals went on without two machines",
-        });
+        future::try_join_all(each).await?;
         Ok(())
+    }
+
+    /// The journal of `config` is short of a node. It takes a write with the
+    /// members that are left, and holds every acknowledged one.
+    async fn goes_on_alone(
+        &self,
+        config: &JournalConfig,
+        pen: Pen<'_>,
+        end: Duration,
+    ) -> SimulationResult<()> {
+        let id = config.journal;
+        let (journal, receiver) = self.open(config)?;
+        let work = async {
+            if !self.write_one(pen, &journal, end).await? {
+                let why = format!(
+                    "liveness: journal {:x} takes no write short of a node",
+                    id.0
+                );
+                return Err(failed(why));
+            }
+            if !self.read_whole(&journal, id, end).await? {
+                let why = format!("liveness: journal {:x} gives no read short of a node", id.0);
+                return Err(failed(why));
+            }
+            self.record.count("journal went on short of a node");
+            Ok(())
+        };
+        receiving(work, receiver).await
     }
 
     /// [`Runtime::settles`], through a handle of its own.
@@ -1389,28 +1701,31 @@ impl Runtime {
         config: &JournalConfig,
         pen: Pen<'_>,
         end: Duration,
+        away: &[Event],
     ) -> SimulationResult<()> {
         let (journal, receiver) = self.open(config)?;
-        receiving(self.settles(config, &journal, pen, end), receiver).await
+        receiving(self.settles(config, &journal, pen, end, away), receiver).await
     }
 
     /// The journal of `config` settles, takes a write, and holds every
-    /// acknowledged one.
+    /// acknowledged one. The judge takes `away` for a part of the story, and the
+    /// record of the run does not hold it.
     async fn settles(
         &self,
         config: &JournalConfig,
         journal: &SimHandle,
         pen: Pen<'_>,
         end: Duration,
+        away: &[Event],
     ) -> SimulationResult<()> {
         let registry = self.record.journal(config.journal, &self.ctx);
         self.declare(config, &registry);
-        self.wait_settled(config, &registry, journal, pen, end)
+        self.wait_settled(config, &registry, journal, pen, end, away)
             .await?;
         if !self.write_one(pen, journal, end).await? {
             return Err(failed("liveness: a settled journal did not take a write"));
         }
-        self.wait_settled(config, &registry, journal, pen, end)
+        self.wait_settled(config, &registry, journal, pen, end, away)
             .await?;
         if self.read_whole(journal, config.journal, end).await? {
             Ok(())
@@ -1447,14 +1762,23 @@ impl Runtime {
         journal: &SimHandle,
         pen: Pen<'_>,
         end: Duration,
+        away: &[Event],
     ) -> SimulationResult<()> {
         let mut judge = Settle::default();
-        let mut read = 0;
+        let (mut read, mut away) = (0, away);
         loop {
             registry.record(self.now_ms(), Event::Poll);
             for event in registry.since(read) {
                 judge.observe(&event);
                 read += 1;
+            }
+            // After the story so far, once: these machines run nothing now.
+            for event in mem::take(&mut away) {
+                judge.observe(&Stamped {
+                    seq: u64::try_from(read).unwrap_or(u64::MAX),
+                    time_ms: self.now_ms(),
+                    event: event.clone(),
+                });
             }
             let open = judge.unsettled();
             if open.is_empty() && judge.steady() {
@@ -1500,6 +1824,9 @@ impl Runtime {
             let Some((me, next)) = self.lead(journal, ledger, end).await? else {
                 return Ok(false);
             };
+            if self.ctx.random().random_bool(0.1) {
+                self.stop_after_a_write(journal, ledger, me, next).await?;
+            }
             let ticket = journal.write_ticket(me, next, value);
             let ticket = ticket.map_err(|error| refused(&error))?;
             loop {
@@ -1510,11 +1837,71 @@ impl Runtime {
                     }
                     Err(CallError::Unknown) if self.over(end) => return Ok(false),
                     Err(CallError::Unknown) => {}
-                    // A write of an earlier handle landed since: the next
-                    // position moved.
-                    Err(CallError::Refused(_)) => break,
+                    Err(CallError::Refused(_)) => {
+                        self.earlier_write_landed(journal, ledger, next, &record)
+                            .await?;
+                        break;
+                    }
                     Err(error) => return Err(refused(&error)),
                 }
+            }
+        }
+    }
+
+    /// The writer `me` sends a write at `next` and stops: it seldom waits for
+    /// the answer. The program that starts again under the same id does not know
+    /// this write, and sends another one at `next`.
+    async fn stop_after_a_write(
+        &self,
+        journal: &SimHandle,
+        ledger: &Ledger,
+        me: LeaderUuid,
+        next: Seq,
+    ) -> SimulationResult<()> {
+        let record = ledger.send();
+        let value = vec![Value::from(record.clone())];
+        let ticket = journal.write_ticket(me, next, value);
+        let ticket = ticket.map_err(|error| refused(&error))?;
+        let stops = Duration::from_millis(self.ctx.random().random_range(1..50));
+        match self.ctx.time().timeout(stops, ticket.wait()).await {
+            Ok(Ok(written)) => ledger.acknowledge(written.seq.0, &record).map_err(failed),
+            Ok(Err(CallError::Unknown)) | Err(_) => Ok(()),
+            Ok(Err(error)) => Err(refused(&error)),
+        }
+    }
+
+    /// The journal refused the write of `record` at `next`. An earlier writer
+    /// of the ledger stopped with a write that had no answer, and that write can
+    /// land after this one took the journal: then the position holds another
+    /// record that the ledger sent. Any other refusal is a fault, and so is a
+    /// position that nobody can read.
+    async fn earlier_write_landed(
+        &self,
+        journal: &SimHandle,
+        ledger: &Ledger,
+        next: Seq,
+        record: &[u8],
+    ) -> SimulationResult<()> {
+        let end = self.ctx.time().now() + QUIET_FOR;
+        loop {
+            match journal.read(next, 1).await {
+                Ok(page) => {
+                    let landed = page.records.first().map(Value::as_bytes);
+                    if landed.is_some_and(|landed| landed != record && ledger.sent(landed)) {
+                        self.record.count("write with no answer landed late");
+                        return Ok(());
+                    }
+                    return Err(failed(format!(
+                        "a journal refused a correct write at {next:?}, which holds {landed:?}"
+                    )));
+                }
+                Err(CallError::Unknown) if self.over(end) => {
+                    return Err(failed(format!(
+                        "liveness: a journal refused a write at {next:?}, and gives no read of it"
+                    )));
+                }
+                Err(CallError::Unknown) => {}
+                Err(error) => return Err(refused(&error)),
             }
         }
     }

@@ -66,10 +66,10 @@ pub enum InitError {
     /// The machine refused the plan: it runs with other write limits.
     Refused(SocketAddr),
     /// Too many first machines lost their disks after they took the plan: a
-    /// journal of the cell has no majority of its first nodes or first
-    /// matchmakers. It works only if it moved to its spares before that,
+    /// journal of the cell lost more of its first nodes, or of its first
+    /// matchmakers, than its quorum system tolerates. It works only if it moved to its spares before that,
     /// and this run cannot tell.
-    LostMajority,
+    LostQuorum,
     /// The machines changed in each round, or another run is active.
     Busy,
     /// An answer has no meaning: the two sides have different versions.
@@ -86,8 +86,8 @@ impl fmt::Display for InitError {
             }
             Self::Plan(error) => error.fmt(f),
             Self::Refused(machine) => write!(f, "{machine} runs with other write limits"),
-            Self::LostMajority => f.write_str(
-                "most first machines of a journal lost their disks: the cell works only if the \
+            Self::LostQuorum => f.write_str(
+                "too many first machines of a journal lost their disks: the cell works only if the \
                  journal moved to other machines before",
             ),
             Self::Busy => f.write_str("the machines changed meanwhile, try again"),
@@ -157,8 +157,8 @@ pub(crate) async fn init<P: RpcProviders>(
                 .map(|(socket, _)| *socket)
                 .collect();
             let keeps = |id| kept.contains(&plan.machines()[&id]);
-            if !plan.keeps_majorities(keeps) {
-                return Err(InitError::LostMajority);
+            if !plan.keeps_quorums(keeps) {
+                return Err(InitError::LostQuorum);
             }
             return Ok(formed);
         }

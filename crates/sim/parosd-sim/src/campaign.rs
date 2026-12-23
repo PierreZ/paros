@@ -43,6 +43,7 @@ impl Tally {
 #[derive(Clone, Copy, Debug)]
 pub struct Campaign {
     level: Level,
+    machines: usize,
     seeds: usize,
     replay: Option<u64>,
     canary: bool,
@@ -73,12 +74,20 @@ impl Campaign {
     pub fn new(level: Level, seeds: usize) -> Self {
         Self {
             level,
+            machines: MACHINES,
             seeds,
             replay: None,
             canary: false,
             waves: false,
             planted: None,
         }
+    }
+
+    /// Forms the cell of `machines` machines, and not of [`MACHINES`].
+    #[must_use]
+    pub fn machines(mut self, machines: usize) -> Self {
+        self.machines = machines;
+        self
     }
 
     /// Runs only `seed`, which a report named.
@@ -148,7 +157,7 @@ impl Campaign {
             ..
         } = *self;
         let builder = SimulationBuilder::new()
-            .processes(MACHINES, move || Box::new(Machine { level, planted }))
+            .processes(self.machines, move || Box::new(Machine { level, planted }))
             .faults(GroupFaults::Dynamic)
             .only(&level.kinds());
         let tally = tally.clone();

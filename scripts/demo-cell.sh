@@ -285,11 +285,16 @@ if [ "${PAROS_DEMO_BREAK:-}" = forget ]; then
   echo "== the control: two nodes of the journal lose their disks at once"
   # The first command after this one must not wait for long.
   export PAROS_TIMEOUT=20
-  nodes=$(parosctl show acme/orders | sed -n 's/^  Nodes  *- //p' | tr -d ,)
+  # The first node of each row: one whole column of the grid, and no row is left.
+  nodes=$(parosctl show acme/orders | sed -n 's/^.*row [0-9]*: \([0-9.:]*\),.*/\1/p')
   lost=
   for n in $MACHINES; do
-    [[ " ${nodes% *} " != *" $(socket_of "$n") "* ]] || lost="$lost $n"
+    ! grep -qxF "$(socket_of "$n")" <<< "$nodes" || lost="$lost $n"
   done
+  if [ "$(wc -w <<< "$lost")" != 2 ]; then
+    echo "demo-cell: the control found the machines '$lost', and needs two" >&2
+    exit 1
+  fi
   # shellcheck disable=SC2086
   stop KILL $lost
   for n in $lost; do

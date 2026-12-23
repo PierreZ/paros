@@ -78,7 +78,8 @@ parosctl write acme/orders "one machine is dead"
 parosctl read acme/orders
 ```
 
-The write and the read work: the journal needs two of its three nodes.
+The write and the read work: the four nodes of the journal are a grid
+of two rows and two columns, and it goes on without any one of them.
 `status` needs about three seconds to see that a machine is silent. Start the
 machine again:
 
@@ -134,7 +135,7 @@ start from nothing.
   ([#1898](https://github.com/PierreZ/paros/issues/1898),
   [#1912](https://github.com/PierreZ/paros/issues/1912)). Do not delete the
   directory of a second machine.
-- The journal has no grids and separate replicas yet
+- The journal has no separate replicas yet
   ([#1987](https://github.com/PierreZ/paros/issues/1987)).
 
 ## Limits

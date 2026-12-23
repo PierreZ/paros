@@ -85,14 +85,15 @@ pub struct Shape {
 impl Shape {
     /// The shape of every new journal of a cell, the two of the cell itself
     /// included.
-    pub const CELL: Self = Self::new(QuorumSystem::Majority)
+    pub const CELL: Self = Self::new(QuorumSystem::Grid { rows: 2, cols: 2 })
         .with(IndexRole::ProxyLeader, Self::STATELESS)
         .with(IndexRole::Batcher, Self::STATELESS)
         .with(IndexRole::Unbatcher, Self::STATELESS);
 
     /// The tasks of each role that keeps nothing on disk. One is enough to
     /// work, and nothing replaces a lost one before a machine registers at its
-    /// address, so a journal lives through two losses one after the other.
+    /// address, so three of them live through two losses, as the nodes of a
+    /// journal with two spares do.
     const STATELESS: u32 = 3;
 
     /// The matchmakers that are members of the first set.

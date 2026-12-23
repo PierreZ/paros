@@ -123,6 +123,9 @@ pub enum JournalState {
     Healthy,
     /// It works, and it is not whole.
     Healing(Healing),
+    /// It works, a member does not answer, and no spare can take its place:
+    /// it heals only when a machine comes back.
+    CannotHeal,
     /// Too many members are on machines that do not answer.
     Unavailable,
     /// No leader of the journal answered.
@@ -299,27 +302,46 @@ impl Seats {
             .copied()
     }
 
+    /// Whether a role has fewer spares in `up` than members outside it: one of
+    /// these members has nothing to take its place.
+    fn cannot_heal(&self, up: impl Fn(MachineId) -> bool) -> bool {
+        let short = |members: &BTreeMap<u64, MachineId>, spares: &[MachineId]| {
+            let down = members.values().filter(|on| !up(**on)).count();
+            down > spares.iter().filter(|on| up(**on)).count()
+        };
+        short(&self.nodes, &self.spare_nodes) || short(&self.matchmakers, &self.spare_matchmakers)
+    }
+
     fn spares(&self) -> impl Iterator<Item = MachineId> + '_ {
         let every = self.spare_nodes.iter().chain(&self.spare_matchmakers);
         every.copied()
     }
 }
 
-/// How many of the members in `up` can stop while the others are a quorum of
-/// `members`, or `None` when `up` is no quorum. The nodes and the
-/// matchmakers of a cell both use majorities, so it does not matter which
-/// ones stop.
-fn margin(members: &BTreeMap<u64, MachineId>, up: impl Fn(MachineId) -> bool) -> Option<usize> {
-    let every = members.keys().copied().collect();
-    let config = AcceptorConfig::try_new(every, QuorumSystem::Majority).ok()?;
+/// How many of the members in `up` can stop, whichever they are, while the
+/// others are a quorum of `members` for both phases. `None` when `up` is no
+/// such quorum.
+fn margin(
+    members: &BTreeMap<u64, MachineId>,
+    quorum: QuorumSystem,
+    up: impl Fn(MachineId) -> bool,
+) -> Option<usize> {
+    let config = AcceptorConfig::try_new(members.keys().copied().collect(), quorum).ok()?;
     let up = members.iter().filter(|(_, on)| up(**on));
-    let mut up: BTreeSet<u64> = up.map(|(id, _)| *id).collect();
-    let all = up.len();
-    while config.has_phase1_quorum(&up) {
-        up.pop_last();
+    worst(&config, &up.map(|(id, _)| *id).collect())
+}
+
+/// [`margin`] over each order in which the members of `up` can stop.
+fn worst(config: &AcceptorConfig<u64>, up: &BTreeSet<u64>) -> Option<usize> {
+    if !config.has_phase1_quorum(up) || !config.has_phase2_quorum(up) {
+        return None;
     }
-    // The loop took one member too many.
-    (all - up.len()).checked_sub(1)
+    let without = |one: &u64| {
+        let mut left = up.clone();
+        left.remove(one);
+        worst(config, &left).map_or(0, |more| more + 1)
+    };
+    up.iter().map(without).min()
 }
 
 impl Facts {
@@ -399,18 +421,28 @@ impl Facts {
         let mut members: Vec<_> = seats.nodes.values().map(|on| sockets[on]).collect();
         members.sort_unstable();
         line.members = Some(members);
-        let roles = [&seats.nodes, &seats.matchmakers];
-        if roles.iter().any(|role| margin(role, may_answer).is_none()) {
+        let roles = [
+            (&seats.nodes, description.booking().shape.quorum),
+            (&seats.matchmakers, QuorumSystem::Majority),
+        ];
+        let margin =
+            |(members, quorum), up: &dyn Fn(MachineId) -> bool| margin(members, quorum, up);
+        if roles
+            .iter()
+            .any(|role| margin(*role, &may_answer).is_none())
+        {
             line.state = JournalState::Unavailable;
             line.tolerance = Some(0);
         } else {
             let margins: Option<Vec<usize>> =
-                roles.iter().map(|role| margin(role, answers)).collect();
+                roles.iter().map(|role| margin(*role, &answers)).collect();
             let Some(margins) = margins else {
                 return line;
             };
             line.tolerance = margins.into_iter().min().filter(|_| !now.moving);
-            line.state = if !seats.members().all(may_answer) {
+            line.state = if !now.moving && seats.cannot_heal(may_answer) {
+                JournalState::CannotHeal
+            } else if !seats.members().all(may_answer) {
                 JournalState::Healing(Healing::Silent)
             } else if !seats.members().all(answers) {
                 JournalState::Healing(Healing::Unknown)
@@ -459,6 +491,15 @@ pub fn print_details(report: &Report) -> String {
     text
 }
 
+/// The members of a new journal, and the grid that they are on.
+fn members_per_journal() -> String {
+    let members = Shape::CELL.members();
+    match Shape::CELL.quorum {
+        QuorumSystem::Majority => members.to_string(),
+        QuorumSystem::Grid { rows, cols } => format!("{members} (grid {rows} x {cols})"),
+    }
+}
+
 fn summary(report: &Report) -> String {
     let controller = match report.controller {
         Controller::At(socket) => socket.to_string(),
@@ -471,8 +512,8 @@ fn summary(report: &Report) -> String {
         (
             "Configuration",
             vec![
-                ("Members per journal", Shape::CELL.members().to_string()),
-                ("Spares per journal", Shape::SPARES.to_string()),
+                ("Members per journal", members_per_journal()),
+                ("Spares per journal", format!("up to {}", Shape::SPARES)),
             ],
         ),
         (
@@ -539,16 +580,20 @@ fn health(report: &Report) -> String {
     };
     let unavailable = of(JournalState::Unavailable);
     let unknown = of(JournalState::NoAnswer) + of(JournalState::Unknown);
+    let stuck = of(JournalState::CannotHeal);
     let [silent, unsure, moving] = [Healing::Silent, Healing::Unknown, Healing::Moving]
         .map(|why| of(JournalState::Healing(why)));
     if unavailable > 0 {
         let who = count(unavailable, "journal has", "journals have");
-        format!("Unavailable ({who} no majority that answers)")
+        format!("Unavailable ({who} no quorum that answers)")
     } else if unknown > 0 {
         let who = count(unknown, "journal", "journals");
         format!("Unknown (the state of {who})")
     } else if report.count.is_none() {
         "Unknown".to_owned()
+    } else if stuck > 0 {
+        let who = count(stuck, "journal has", "journals have");
+        format!("Cannot heal ({who} a member that does not answer, and no spare for it)")
     } else if silent > 0 {
         let who = count(silent, "journal has", "journals have");
         format!("Healing ({who} a member that does not answer)")
@@ -665,6 +710,7 @@ fn journal_row(line: &JournalLine) -> Vec<String> {
     let state = match line.state {
         JournalState::Healthy => "healthy",
         JournalState::Healing(_) => "healing",
+        JournalState::CannotHeal => "cannot heal",
         JournalState::Unavailable => "unavailable",
         JournalState::NoAnswer | JournalState::Unknown => "unknown",
     };

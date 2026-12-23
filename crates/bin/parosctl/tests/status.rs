@@ -28,15 +28,18 @@ fn id(n: u8) -> MachineId {
 }
 
 /// One task of each role with an index on each machine of `members`.
-fn places(members: [u8; 3]) -> BTreeMap<IndexSeat, Vec<MachineId>> {
+fn places(members: [u8; 4]) -> BTreeMap<IndexSeat, Vec<MachineId>> {
     let on = |seat: IndexSeat| members[seat.index as usize];
     let seats = Shape::CELL.index_seats();
     seats.map(|seat| (seat, vec![id(on(seat))])).collect()
 }
 
-/// A journal with its members on `members` and its spares on `spares`. The
-/// task on machine `n` is node `n` and matchmaker `10 + n`.
-fn journal(members: [u8; 3], spares: [u8; 2]) -> JournalFact {
+/// A journal on a 2 x 2 grid: its nodes on `members`, its matchmakers on the
+/// first three, and a spare of each on the others. The task on machine `n` is
+/// node `n` and matchmaker `10 + n`.
+fn journal(members: [u8; 4], spare: u8) -> JournalFact {
+    let [first, second, third, fourth] = members;
+    let three = [first, second, third];
     let node = |n: u8| (NodeId(u64::from(n)), id(n));
     let matchmaker = |n: u8| (MatchmakerId(10 + u64::from(n)), id(n));
     let booking = Booking {
@@ -46,13 +49,13 @@ fn journal(members: [u8; 3], spares: [u8; 2]) -> JournalFact {
         shape: Shape::CELL,
         nodes: Seats {
             members: members.map(node).into(),
-            spares: spares.map(node).into(),
+            spares: [node(spare)].into(),
         },
         matchmakers: Seats {
-            members: members.map(matchmaker).into(),
-            spares: spares.map(matchmaker).into(),
+            members: three.map(matchmaker).into(),
+            spares: [fourth, spare].map(matchmaker).into(),
         },
-        controllers: members.map(|n| (NodeId(20 + u64::from(n)), id(n))).into(),
+        controllers: three.map(|n| (NodeId(20 + u64::from(n)), id(n))).into(),
         places: places(members),
     };
     let ids = CellIds {
@@ -62,7 +65,7 @@ fn journal(members: [u8; 3], spares: [u8; 2]) -> JournalFact {
     };
     let machines = (1..=5).map(|n| (id(n), socket(n)));
     let plan = Plan::new(ids, machines, WriteLimits::DEFAULT).expect("a plan");
-    let set = members.map(|n| matchmaker(n).0).to_vec();
+    let set = three.map(|n| matchmaker(n).0).to_vec();
     JournalFact {
         members: Some(Members {
             since: Ballot::default(),
@@ -88,10 +91,10 @@ fn name(name: &str) -> JournalName {
 /// Everything answers.
 fn well() -> Facts {
     let acme = BTreeMap::from([
-        (name("orders"), journal([1, 2, 3], [4, 5])),
-        (name("users"), journal([1, 4, 5], [2, 3])),
+        (name("orders"), journal([1, 2, 3, 5], 4)),
+        (name("users"), journal([1, 4, 5, 2], 3)),
     ]);
-    let bank = BTreeMap::from([(name("ledger"), journal([2, 3, 5], [1, 4]))]);
+    let bank = BTreeMap::from([(name("ledger"), journal([2, 3, 5, 1], 4))]);
     let machine = |n| {
         let fact = MachineFact {
             socket: socket(n),
@@ -107,8 +110,8 @@ fn well() -> Facts {
             health: (1..=5).map(|n| (id(n), Health::Answers)).collect(),
         }),
         named: Controller::None,
-        control: journal([1, 2, 3], [4, 5]),
-        election: journal([1, 2, 3], [4, 5]),
+        control: journal([1, 2, 3, 5], 4),
+        election: journal([1, 2, 3, 5], 4),
         tenants: Some(BTreeMap::from([
             (tenant("acme"), Some(acme)),
             (tenant("bank"), Some(bank)),
@@ -173,8 +176,8 @@ fn status_of_a_cell_with_one_dead_machine() {
     kill(&mut facts, 4);
     let expected = "\
 Configuration:
-  Members per journal    - 3
-  Spares per journal     - 2
+  Members per journal    - 4 (grid 2 x 2)
+  Spares per journal     - up to 2
 
 Cell:
   Machines               - 5 (1 does not answer)
@@ -185,7 +188,7 @@ Journals:
   Tenants                - 2
   Count                  - 3
   Health                 - Healing (1 journal has a member that does not answer)
-  Fewest spares left     - 1
+  Fewest spares left     - 0
 
 The cell is available. 1 machine needs attention:
   10.0.0.4:4500 does not answer
@@ -203,18 +206,18 @@ fn details_of_a_cell_with_one_dead_machine() {
     let expected = format!(
         "{sections}
 Machines:
-  10.0.0.1:4500   answers           4 members   1 spare
-  10.0.0.2:4500   answers           4 members   1 spare    controller
+  10.0.0.1:4500   answers           5 members   0 spares
+  10.0.0.2:4500   answers           5 members   0 spares   controller
   10.0.0.3:4500   answers           4 members   1 spare
   10.0.0.4:4500   does not answer   1 member    4 spares
-  10.0.0.5:4500   answers           2 members   3 spares
+  10.0.0.5:4500   answers           5 members   0 spares
 
 Journals:
-  (cell)/control    healthy   members 10.0.0.1:4500, 10.0.0.2:4500, 10.0.0.3:4500   spares 1
-  (cell)/election   healthy   members 10.0.0.1:4500, 10.0.0.2:4500, 10.0.0.3:4500   spares 1
-  acme/orders       healthy   members 10.0.0.1:4500, 10.0.0.2:4500, 10.0.0.3:4500   spares 1
-  acme/users        healing   members 10.0.0.1:4500, 10.0.0.4:4500, 10.0.0.5:4500   spares 2
-  bank/ledger       healthy   members 10.0.0.2:4500, 10.0.0.3:4500, 10.0.0.5:4500   spares 1
+  (cell)/control    healthy   members 10.0.0.1:4500, 10.0.0.2:4500, 10.0.0.3:4500, 10.0.0.5:4500   spares 0
+  (cell)/election   healthy   members 10.0.0.1:4500, 10.0.0.2:4500, 10.0.0.3:4500, 10.0.0.5:4500   spares 0
+  acme/orders       healthy   members 10.0.0.1:4500, 10.0.0.2:4500, 10.0.0.3:4500, 10.0.0.5:4500   spares 0
+  acme/users        healing   members 10.0.0.1:4500, 10.0.0.2:4500, 10.0.0.4:4500, 10.0.0.5:4500   spares 1
+  bank/ledger       healthy   members 10.0.0.1:4500, 10.0.0.2:4500, 10.0.0.3:4500, 10.0.0.5:4500   spares 0
 
 The cell{sentences}"
     );
@@ -227,7 +230,7 @@ fn a_cell_that_is_well() {
     assert_eq!(value(&facts, "Machines"), "5");
     assert_eq!(value(&facts, "Health"), "Healthy");
     assert_eq!(value(&facts, "Fault tolerance"), "1 machine");
-    assert_eq!(value(&facts, "Fewest spares left"), "2");
+    assert_eq!(value(&facts, "Fewest spares left"), "1");
     assert_eq!(ending(&facts), "The cell is available.\n");
 }
 
@@ -354,7 +357,7 @@ fn a_machine_that_lost_its_disk_counts_in_no_number() {
         state(&facts, "acme/users"),
         JournalState::Healing(Healing::Silent)
     );
-    assert_eq!(line(&report(&facts), "acme/orders").spares, Some(1));
+    assert_eq!(line(&report(&facts), "acme/orders").spares, Some(0));
     let text = print_details(&report(&facts));
     assert!(
         text.contains("  10.0.0.4:4500   answers         0 members   0 spares   controller\n"),
@@ -441,11 +444,11 @@ fn a_journal_in_a_move_heals() {
 
 #[test]
 fn a_move_makes_the_fault_tolerance_unknown() {
-    // Machine 4 died, and `users` moves from 1, 4 and 5 to 1, 2 and 5. The
-    // old configuration still counts: one more stop of 1 or 5 breaks it.
+    // Machine 4 died, and `users` moves from 1, 4, 5 and 2 to 1, 3, 5
+    // and 2. The old configuration still counts: one more stop breaks it.
     let mut facts = well();
     kill(&mut facts, 4);
-    *users(&mut facts) = journal([1, 2, 5], [3, 4]);
+    *users(&mut facts) = journal([1, 3, 5, 2], 4);
     users_now(&mut facts).moving = true;
     let report = report(&facts);
     assert_eq!(line(&report, "acme/users").tolerance, None);
@@ -456,7 +459,7 @@ fn a_move_makes_the_fault_tolerance_unknown() {
 fn a_journal_with_a_dead_matchmaker_heals() {
     let mut facts = well();
     // The nodes left machine 4, and the matchmakers did not yet.
-    users_now(&mut facts).members = vec![NodeId(1), NodeId(2), NodeId(5)];
+    users_now(&mut facts).members = vec![NodeId(1), NodeId(3), NodeId(5), NodeId(2)];
     kill(&mut facts, 4);
     let report = report(&facts);
     let users = line(&report, "acme/users");
@@ -466,15 +469,40 @@ fn a_journal_with_a_dead_matchmaker_heals() {
         Some(0),
         "the matchmakers are the weak half"
     );
-    // Spare nodes: 3. Spare matchmakers: 2 and 3.
-    assert_eq!(users.spares, Some(1), "the nodes are the weak half");
+    // Spare node: 4, which is dead. Spare matchmakers: 2 and 3.
+    assert_eq!(users.spares, Some(0), "the nodes are the weak half");
     // Machine 2 holds a node of `users` and a spare matchmaker: a member.
     let machines = report.machines.as_ref().expect("the machines");
     assert_eq!(machines[1].journals, Some((5, 0)));
 }
 
 #[test]
-fn a_journal_with_no_majority_is_unavailable() {
+fn a_journal_with_no_spare_for_a_dead_member_cannot_heal() {
+    // Machine 3 holds the one spare node of `users`, and machine 4 a member.
+    let mut facts = well();
+    kill(&mut facts, 4);
+    kill(&mut facts, 3);
+    assert_eq!(state(&facts, "acme/users"), JournalState::CannotHeal);
+    let health = value(&facts, "Health");
+    assert!(health.starts_with("Cannot heal ("), "{health}");
+    assert!(
+        health.ends_with(" a member that does not answer, and no spare for it)"),
+        "{health}"
+    );
+    let text = print_details(&report(&facts));
+    assert!(
+        text.contains("acme/users        cannot heal   members"),
+        "{text}"
+    );
+
+    // A move is under way: the target can hold the last spare already.
+    users_now(&mut facts).moving = true;
+    let healing = JournalState::Healing(Healing::Silent);
+    assert_eq!(state(&facts, "acme/users"), healing);
+}
+
+#[test]
+fn a_journal_with_no_quorum_is_unavailable() {
     let mut facts = well();
     kill(&mut facts, 4);
     kill(&mut facts, 5);
@@ -483,7 +511,7 @@ fn a_journal_with_no_majority_is_unavailable() {
     assert_eq!(report.tolerance, Some(0));
     assert_eq!(
         value(&facts, "Health"),
-        "Unavailable (1 journal has no majority that answers)"
+        "Unavailable (1 journal has no quorum that answers)"
     );
     assert_eq!(
         ending(&facts),
@@ -509,7 +537,7 @@ fn a_new_controller_makes_the_journals_unknown_not_unavailable() {
 
 #[test]
 fn the_fault_tolerance_is_the_one_of_the_weakest_journal() {
-    // Control: machine 4 is in no journal of the cell, so the control
+    // Control: machine 4 is only a spare of the control journal, so that
     // journal alone would say one machine.
     let mut facts = well();
     kill(&mut facts, 4);

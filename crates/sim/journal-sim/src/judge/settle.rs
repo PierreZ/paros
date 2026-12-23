@@ -599,6 +599,17 @@ impl Settle {
                 ));
             }
         }
+        why.extend(self.matchmakers_not_serving());
+    }
+
+    /// Why a matchmaker of the set in force does not serve it, one text for
+    /// each that does not. Empty also when no matchmaker reported.
+    #[must_use]
+    pub fn matchmakers_not_serving(&self) -> Vec<String> {
+        let mut why = Vec::new();
+        let Some(set) = self.set_in_force() else {
+            return why;
+        };
         for member in &set.members {
             match self.matchmakers.get(member) {
                 Some((at, _)) if !self.fresh(*at) => why.push(format!(
@@ -614,6 +625,7 @@ impl Settle {
                 None => why.push(format!("matchmaker {} never reported", member.0)),
             }
         }
+        why
     }
 
     /// The nodes that the operator asked to retire and that did not retire

@@ -83,6 +83,10 @@ jobs:
           # draw the same both times.
           record -canary target/campaigns/nightly canary "$LEVEL" 20
           record -cell target/campaigns/cell run "$LEVEL" "$CELL_SEEDS"
+          # The smallest cell, and one where a journal has two spare nodes.
+          for machines in 4 6; do
+            record "-cell-$machines" target/campaigns/cell run "$LEVEL" "$((CELL_SEEDS / 4 + 1))" "$machines"
+          done
           # The faults in waves, which strike a controller that serves: a
           # thirteenth of the seeds: each one is long.
           record -cell-waves target/campaigns/cell waves "$LEVEL" "$((CELL_SEEDS / 13 + 1))"
