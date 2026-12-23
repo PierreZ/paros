@@ -69,6 +69,13 @@ const _: () = assert!(READ_TTL_TICKS > 0);
 /// against this ceiling, never the sender's size.
 pub const REGISTRY_PAGE: usize = 64;
 
+/// The most bootstrap transfers a matchmaker keeps in memory at once
+/// (departure M16 of `docs/design/paper-departures.md`): one for each owner
+/// that bootstraps it in pages. A new transfer past the bound takes the place
+/// of the one that got a page least recently. After the faults stop, a journal
+/// runs at most two owners, below the bound.
+pub const BOOTSTRAP_TRANSFERS: usize = 4;
+
 // A registry page that carries nothing could never deliver a history.
 const _: () = assert!(REGISTRY_PAGE > 0);
 

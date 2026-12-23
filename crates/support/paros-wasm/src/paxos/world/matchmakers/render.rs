@@ -105,13 +105,13 @@ fn reconfigure_request_summary(request: &ReconfigureRequest) -> (&'static str, S
         ReconfigurePurpose::Stop { generation, .. } => {
             ("Stop", format!("Freeze generation {}", generation.0))
         }
-        ReconfigurePurpose::Bootstrap { bootstrap, .. } => (
+        ReconfigurePurpose::Bootstrap { set, page } => (
             "Bootstrap",
             format!(
                 "Hold generation {} = {} pending, with {}",
-                bootstrap.set.generation.0,
-                show_set(bootstrap.set.members()),
-                many(bootstrap.registry.history.len(), "registration")
+                set.generation.0,
+                show_set(set.members()),
+                many(page.history.len(), "registration")
             ),
         ),
         ReconfigurePurpose::DecreePrepare { ballot, .. } => (
@@ -155,6 +155,10 @@ fn reconfigure_reply_summary(answer: &ReconfigureReply) -> (&'static str, String
         ReconfigureOutcome::Bootstrapped { set, .. } => (
             "Bootstrapped",
             format!("Generation {} is held pending here", set.generation.0),
+        ),
+        ReconfigureOutcome::BootstrapPaged { set, .. } => (
+            "BootstrapPaged",
+            format!("Send the next page of generation {}", set.generation.0),
         ),
         ReconfigureOutcome::Promised { ballot, vote, .. } => (
             "Promised",

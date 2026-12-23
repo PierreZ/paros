@@ -297,6 +297,22 @@ pub struct Matchmaker {
     /// ([`Matchmaker::new`]): the most registrations one page carries
     /// (#338), [`Limits::registry_page`].
     limits: Limits,
+    /// The bootstraps that come in pages here (departure M16), at most
+    /// [`crate::contract::limits::BOOTSTRAP_TRANSFERS`], in memory only: a matchmaker that restarts
+    /// holds none and asks each owner for the start again.
+    transfers: Vec<Transfer>,
+    /// The count of pages taken into a transfer, the clock that names the
+    /// transfer fed least recently.
+    fed: u64,
+}
+
+/// One bootstrap that comes in pages to a matchmaker (departure M16): the
+/// proposed set, the walk of its pages, and when it last took a page.
+#[derive(Clone, Debug)]
+struct Transfer {
+    set: MatchmakerSet,
+    walk: PagedRegistry,
+    fed: u64,
 }
 
 impl Matchmaker {
@@ -384,6 +400,8 @@ impl Matchmaker {
             pending_reconfigure_replies: Vec::new(),
             pending_gc_acks: Vec::new(),
             limits,
+            transfers: Vec::new(),
+            fed: 0,
         };
         matchmaker.assert_invariants();
         matchmaker

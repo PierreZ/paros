@@ -305,6 +305,11 @@ impl World {
                 which(id),
                 set.generation.0
             ),
+            ReconfigureOutcome::BootstrapPaged { set, .. } => format!(
+                "{} took a page of the proposed generation {} and asks for the next one.",
+                which(id),
+                set.generation.0
+            ),
             ReconfigureOutcome::Promised { ballot, vote, .. } => format!(
                 "{} promises {} in the one decree slot, and reports {}. This is Phase 1 of the \
                  single decree, over exactly the roles Act I used.",
@@ -467,6 +472,9 @@ fn reconfigurer_step_text(id: NodeId, step: &ReconfigurerStep) -> Option<String>
             ),
             show_set(reconstruction.bootstrap.set.members())
         ),
+        ReconfigurerStep::BootstrapPaged => {
+            format!("{} sends the next page of the bootstrap.", who(id))
+        }
         ReconfigurerStep::Bootstrapped { remaining } => format!(
             "{} counts one member that holds the proposed set. {remaining} more must hold it: \
              every member, not a quorum.",

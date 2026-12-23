@@ -13,7 +13,7 @@
 
 use std::collections::BTreeMap;
 
-use super::{MatchmakerPhase, PendingBootstrap, Registration, RegistrationKind, RegistryPage};
+use super::{MatchmakerPhase, Registration, RegistrationKind, RegistryPage};
 pub use crate::contract::write::Bound;
 use crate::membership::{AcceptorConfig, MatchmakerGeneration, MatchmakerId, MatchmakerSet};
 use crate::types::{Ballot, NodeId};
@@ -479,10 +479,14 @@ pub enum ReconfigurePurpose {
         /// Where the page asked for starts (`None`: the start).
         from_ballot: Option<Ballot>,
     },
-    /// Hand a proposed successor's initial state to one of its members.
+    /// Hand one page of a proposed successor's initial state to one of its
+    /// members (departure M16): the member holds the bootstrap only once the
+    /// pages, in cursor order, rebuilt a registry with the page's digest.
     Bootstrap {
-        /// The proposed set and the reconstructed registry.
-        bootstrap: PendingBootstrap,
+        /// The proposed set.
+        set: MatchmakerSet,
+        /// One page of the reconstructed registry.
+        page: RegistryPage,
     },
     /// Phase 1a of the successor decree over `generation`'s matchmakers.
     DecreePrepare {
@@ -623,6 +627,17 @@ pub enum ReconfigureOutcome {
         phase: MatchmakerPhase,
         /// The successor of `current`, if learned.
         successor: Option<MatchmakerSet>,
+    },
+    /// A bootstrap of `set` comes in pages here, and this member holds
+    /// none yet (departure M16): send the page that starts at
+    /// `next_from_ballot` (`None`: the start).
+    BootstrapPaged {
+        /// The proposed set of the transfer.
+        set: MatchmakerSet,
+        /// The digest of the whole registry of the transfer.
+        digest: u64,
+        /// Where the page that this member asks starts.
+        next_from_ballot: Option<Ballot>,
     },
 }
 

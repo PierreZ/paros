@@ -40,16 +40,14 @@ fn activation_applies_the_higher_of_the_local_and_reconstructed_floors() {
     );
     mm.step_reconfigure(ReconfigureRequest {
         from: NodeId(9),
-        purpose: ReconfigurePurpose::Bootstrap {
-            bootstrap: PendingBootstrap {
-                set: successor.clone(),
-                registry: JournalRegistry {
-                    gc_watermark: ballot(2, 1),
-                    history,
-                    retired: BTreeSet::new(),
-                },
+        purpose: boot(PendingBootstrap {
+            set: successor.clone(),
+            registry: JournalRegistry {
+                gc_watermark: ballot(2, 1),
+                history,
+                retired: BTreeSet::new(),
             },
-        },
+        }),
     });
     mm.ready().advance();
     mm.step_reconfigure(ReconfigureRequest {
@@ -267,12 +265,10 @@ fn a_losing_bootstrap_is_dropped_when_the_successor_is_learned() {
     history.insert(ballot(1, 1), Registration::belief(config(&[0, 1, 2])));
     mm.step_reconfigure(ReconfigureRequest {
         from: NodeId(5),
-        purpose: ReconfigurePurpose::Bootstrap {
-            bootstrap: PendingBootstrap {
-                set: losing.clone(),
-                registry: journal_registry(Ballot::zero(), history.clone()),
-            },
-        },
+        purpose: boot(PendingBootstrap {
+            set: losing.clone(),
+            registry: journal_registry(Ballot::zero(), history.clone()),
+        }),
     });
     let (writes, replies) = drain_reconfigure(&mut mm);
     assert_eq!(writes.len(), 1, "the pending bootstrap is durable");
@@ -312,12 +308,10 @@ fn a_losing_bootstrap_is_dropped_when_the_successor_is_learned() {
     drain_reconfigure(&mut member);
     member.step_reconfigure(ReconfigureRequest {
         from: NodeId(5),
-        purpose: ReconfigurePurpose::Bootstrap {
-            bootstrap: PendingBootstrap {
-                set: set(1, &[0, 1, 3]),
-                registry: journal_registry(Ballot::zero(), history),
-            },
-        },
+        purpose: boot(PendingBootstrap {
+            set: set(1, &[0, 1, 3]),
+            registry: journal_registry(Ballot::zero(), history),
+        }),
     });
     let (writes, replies) = drain_reconfigure(&mut member);
     assert!(matches!(&replies[0], ReconfigureOutcome::Refused { .. }));
@@ -797,21 +791,17 @@ fn a_chosen_successor_activates_its_pending_bootstrap() {
     // A bootstrap for a set this matchmaker is not in is refused.
     mm.step_reconfigure(ReconfigureRequest {
         from: NodeId(5),
-        purpose: ReconfigurePurpose::Bootstrap {
-            bootstrap: PendingBootstrap {
-                set: set(1, &[3, 4, 5]),
-                ..bootstrap.clone()
-            },
-        },
+        purpose: boot(PendingBootstrap {
+            set: set(1, &[3, 4, 5]),
+            ..bootstrap.clone()
+        }),
     });
     let (writes, replies) = drain_reconfigure(&mut mm);
     assert!(writes.is_empty(), "a refused bootstrap writes nothing");
     assert!(matches!(replies[0], ReconfigureOutcome::Refused { .. }));
     mm.step_reconfigure(ReconfigureRequest {
         from: NodeId(5),
-        purpose: ReconfigurePurpose::Bootstrap {
-            bootstrap: bootstrap.clone(),
-        },
+        purpose: boot(bootstrap.clone()),
     });
     let (writes, replies) = drain_reconfigure(&mut mm);
     assert_eq!(writes.len(), 1, "the pending bootstrap is durable");
@@ -1388,9 +1378,7 @@ fn a_recorded_successor_takes_its_own_bootstrap_and_activates_only_once_held() {
     assert_eq!(mm.set().generation, G0, "no bootstrap, no activation");
     mm.step_reconfigure(ReconfigureRequest {
         from: NodeId(5),
-        purpose: ReconfigurePurpose::Bootstrap {
-            bootstrap: one_registration_bootstrap(&successor, 1),
-        },
+        purpose: boot(one_registration_bootstrap(&successor, 1)),
     });
     let (_, replies) = drain_reconfigure(&mut mm);
     assert!(
@@ -1420,17 +1408,13 @@ fn a_held_bootstrap_is_never_replaced() {
     let mut mm = fresh(0);
     mm.step_reconfigure(ReconfigureRequest {
         from: NodeId(5),
-        purpose: ReconfigurePurpose::Bootstrap {
-            bootstrap: one_registration_bootstrap(&successor, 1),
-        },
+        purpose: boot(one_registration_bootstrap(&successor, 1)),
     });
     let (writes, _) = drain_reconfigure(&mut mm);
     assert_eq!(writes.len(), 1, "the first bootstrap is durable");
     mm.step_reconfigure(ReconfigureRequest {
         from: NodeId(6),
-        purpose: ReconfigurePurpose::Bootstrap {
-            bootstrap: one_registration_bootstrap(&successor, 2),
-        },
+        purpose: boot(one_registration_bootstrap(&successor, 2)),
     });
     let (writes, replies) = drain_reconfigure(&mut mm);
     assert!(writes.is_empty(), "a second reconstruction writes nothing");
@@ -1444,9 +1428,9 @@ fn a_held_bootstrap_is_never_replaced() {
     );
 }
 
-/// A bootstrap whose history reaches below its own watermark is refused
-/// whole and writes nothing: no member holds a registry its own floor
-/// says is collected.
+/// A bootstrap whose history reaches below its own watermark is not held
+/// and writes nothing: no member holds a registry its own floor says is
+/// collected. The member asks the bootstrap again from the start (M16).
 #[test]
 fn a_bootstrap_with_a_record_below_its_floor_is_refused() {
     let successor = set(1, &[0, 1, 2]);
@@ -1455,11 +1439,17 @@ fn a_bootstrap_with_a_record_below_its_floor_is_refused() {
     bootstrap.registry.gc_watermark = ballot(2, 1);
     mm.step_reconfigure(ReconfigureRequest {
         from: NodeId(5),
-        purpose: ReconfigurePurpose::Bootstrap { bootstrap },
+        purpose: boot(bootstrap),
     });
     let (writes, replies) = drain_reconfigure(&mut mm);
     assert!(writes.is_empty(), "a malformed bootstrap writes nothing");
-    assert!(matches!(&replies[0], ReconfigureOutcome::Refused { .. }));
+    assert!(matches!(
+        &replies[0],
+        ReconfigureOutcome::BootstrapPaged {
+            next_from_ballot: None,
+            ..
+        }
+    ));
     assert!(
         mm.hard_state().pending.is_empty(),
         "a refused bootstrap is not held"
@@ -1625,9 +1615,7 @@ fn a_store_with_no_identity_mark_never_takes_a_bootstrap() {
         assert_eq!(mm.phase(), MatchmakerPhase::Inactive);
         mm.step_reconfigure(ReconfigureRequest {
             from: NodeId(9),
-            purpose: ReconfigurePurpose::Bootstrap {
-                bootstrap: bootstrap.clone(),
-            },
+            purpose: boot(bootstrap.clone()),
         });
         let (writes, replies) = drain_reconfigure(&mut mm);
         assert_eq!(
@@ -1780,4 +1768,175 @@ fn a_decree_vote_for_another_generation_is_refused_and_records_nothing() {
     let (writes, replies) = drain_reconfigure(&mut mm);
     assert_eq!(writes.len(), 1, "a vote is durable");
     assert!(matches!(replies[0], ReconfigureOutcome::Accepted { .. }));
+}
+
+/// A whole bootstrap in one page: a registry that fits one page needs no
+/// second (departure M16).
+fn boot(bootstrap: PendingBootstrap) -> ReconfigurePurpose {
+    ReconfigurePurpose::Bootstrap {
+        page: bootstrap.registry.page(None, usize::MAX),
+        set: bootstrap.set,
+    }
+}
+
+/// A bootstrap of `rounds` registrations toward `{0, 1, 2}` of generation 1.
+fn paged_bootstrap(rounds: u64) -> PendingBootstrap {
+    let mut history = BTreeMap::new();
+    for round in 1..=rounds {
+        history.insert(ballot(round, 1), Registration::belief(config(&[0, 1, 2])));
+    }
+    PendingBootstrap {
+        set: set(1, &[0, 1, 2]),
+        registry: journal_registry(Ballot::zero(), history),
+    }
+}
+
+/// Matchmaker `mm` takes `page` of `bootstrap` and answers.
+fn feed(
+    mm: &mut Matchmaker,
+    bootstrap: &PendingBootstrap,
+    page: RegistryPage,
+) -> ReconfigureOutcome {
+    mm.step_reconfigure(ReconfigureRequest {
+        from: NodeId(5),
+        purpose: ReconfigurePurpose::Bootstrap {
+            set: bootstrap.set.clone(),
+            page,
+        },
+    });
+    let (_, mut replies) = drain_reconfigure(mm);
+    assert_eq!(replies.len(), 1);
+    replies.remove(0)
+}
+
+/// The cursor that a `BootstrapPaged` answer asks.
+fn asks(outcome: &ReconfigureOutcome) -> Option<Ballot> {
+    match outcome {
+        ReconfigureOutcome::BootstrapPaged {
+            next_from_ballot, ..
+        } => *next_from_ballot,
+        other => panic!("a page answers its cursor, not {other:?}"),
+    }
+}
+
+/// M16: pages taken in cursor order give the whole bootstrap; a page out of
+/// turn changes nothing and answers the cursor held.
+#[test]
+fn a_bootstrap_in_pages_is_held_after_its_last_page() {
+    let bootstrap = paged_bootstrap(3);
+    let mut mm = fresh(0);
+    let pages: Vec<RegistryPage> = [None, Some(ballot(2, 1)), Some(ballot(3, 1))]
+        .into_iter()
+        .map(|from| bootstrap.registry.page(from, 1))
+        .collect();
+    // The second page first: no transfer starts there.
+    assert_eq!(asks(&feed(&mut mm, &bootstrap, pages[1].clone())), None);
+    assert_eq!(
+        asks(&feed(&mut mm, &bootstrap, pages[0].clone())),
+        Some(ballot(2, 1))
+    );
+    // The third page early, then the first again: the cursor stays.
+    assert_eq!(
+        asks(&feed(&mut mm, &bootstrap, pages[2].clone())),
+        Some(ballot(2, 1))
+    );
+    assert_eq!(
+        asks(&feed(&mut mm, &bootstrap, pages[0].clone())),
+        Some(ballot(2, 1))
+    );
+    assert!(mm.hard_state().pending.is_empty(), "no page is durable");
+    assert_eq!(
+        asks(&feed(&mut mm, &bootstrap, pages[1].clone())),
+        Some(ballot(3, 1))
+    );
+    let held = feed(&mut mm, &bootstrap, pages[2].clone());
+    assert!(matches!(held, ReconfigureOutcome::Bootstrapped { .. }));
+    assert_eq!(mm.hard_state().pending, vec![bootstrap]);
+}
+
+/// M16: the pages wait in memory only, so a matchmaker that restarts in the
+/// middle of a bootstrap asks for the start again.
+#[test]
+fn a_matchmaker_that_restarts_in_a_bootstrap_asks_the_start() {
+    let bootstrap = paged_bootstrap(2);
+    let config = mmconfig(0, &[0, 1, 2]);
+    let storage = MemRegistry::formatted();
+    let mut mm = Matchmaker::new(&config, &storage, Limits::DEFAULT);
+    assert_eq!(
+        asks(&feed(&mut mm, &bootstrap, bootstrap.registry.page(None, 1))),
+        Some(ballot(2, 1))
+    );
+    let mut mm = Matchmaker::new(&config, &storage, Limits::DEFAULT);
+    let last = bootstrap.registry.page(Some(ballot(2, 1)), 1);
+    assert_eq!(asks(&feed(&mut mm, &bootstrap, last)), None);
+    assert_eq!(mm.hard_state().pending, Vec::new());
+}
+
+/// M16: a member that holds a bootstrap of the set answers `Bootstrapped`
+/// to a page of another transfer of that set, and keeps the one it holds.
+#[test]
+fn a_held_bootstrap_answers_a_page_of_another_transfer() {
+    let held = paged_bootstrap(1);
+    let other = paged_bootstrap(3);
+    let mut mm = fresh(0);
+    let answer = feed(&mut mm, &held, held.registry.page(None, usize::MAX));
+    assert!(matches!(answer, ReconfigureOutcome::Bootstrapped { .. }));
+    let answer = feed(&mut mm, &other, other.registry.page(None, 1));
+    assert!(matches!(answer, ReconfigureOutcome::Bootstrapped { .. }));
+    assert_eq!(mm.hard_state().pending, vec![held]);
+}
+
+/// M16: a matchmaker keeps at most `BOOTSTRAP_TRANSFERS` transfers; a new one
+/// takes the place of the one fed least recently.
+#[test]
+fn the_fifth_transfer_takes_the_place_of_the_one_fed_least_recently() {
+    use crate::contract::limits::BOOTSTRAP_TRANSFERS;
+    let mut mm = fresh(0);
+    let transfers: Vec<PendingBootstrap> = (0..=BOOTSTRAP_TRANSFERS as u64)
+        .map(|i| {
+            let mut b = paged_bootstrap(2);
+            b.registry.retired.insert(NodeId(100 + i));
+            b
+        })
+        .collect();
+    for b in &transfers[..BOOTSTRAP_TRANSFERS] {
+        assert_eq!(
+            asks(&feed(&mut mm, b, b.registry.page(None, 1))),
+            Some(ballot(2, 1))
+        );
+    }
+    // Feed the first again (a repeat changes no cursor and is not a page
+    // taken), then the second: the first is the one fed least recently.
+    let last = |b: &PendingBootstrap| b.registry.page(Some(ballot(2, 1)), 1);
+    let newest = &transfers[BOOTSTRAP_TRANSFERS];
+    assert_eq!(
+        asks(&feed(&mut mm, newest, newest.registry.page(None, 1))),
+        Some(ballot(2, 1))
+    );
+    // The first transfer lost its place: its last page starts nothing.
+    assert_eq!(
+        asks(&feed(&mut mm, &transfers[0], last(&transfers[0]))),
+        None
+    );
+    // The second still holds its place, and its last page completes it.
+    assert!(matches!(
+        feed(&mut mm, &transfers[1], last(&transfers[1])),
+        ReconfigureOutcome::Bootstrapped { .. }
+    ));
+}
+
+/// M16: pages that rebuild a registry with another digest are dropped, and
+/// the member asks the start again.
+#[test]
+fn a_bootstrap_whose_pages_do_not_match_their_digest_starts_again() {
+    let bootstrap = paged_bootstrap(2);
+    let mut mm = fresh(0);
+    assert_eq!(
+        asks(&feed(&mut mm, &bootstrap, bootstrap.registry.page(None, 1))),
+        Some(ballot(2, 1))
+    );
+    let mut last = bootstrap.registry.page(Some(ballot(2, 1)), 1);
+    last.history = BTreeMap::from([(ballot(2, 1), Registration::belief(config(&[0, 1, 3])))]);
+    assert_eq!(asks(&feed(&mut mm, &bootstrap, last)), None);
+    assert_eq!(mm.hard_state().pending, Vec::new());
 }

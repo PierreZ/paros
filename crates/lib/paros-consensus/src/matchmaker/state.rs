@@ -273,6 +273,12 @@ impl PagedRegistry {
     pub fn next(&self) -> Option<Ballot> {
         self.next
     }
+
+    /// The digest of the whole registry that the walk rebuilds.
+    #[must_use]
+    pub fn digest(&self) -> u64 {
+        self.digest
+    }
 }
 
 /// A successor generation's initial state, handed to each of its members by

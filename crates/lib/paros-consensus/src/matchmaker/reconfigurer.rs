@@ -84,6 +84,7 @@ use super::{
     JournalRegistry, MatchmakerId, MatchmakerPhase, MatchmakerSet, PageTaken, PagedRegistry,
     PendingBootstrap, ReconfigureOutcome, ReconfigurePurpose, ReconfigureReply, ReconfigureRequest,
 };
+use crate::contract::limits::REGISTRY_PAGE;
 use crate::decree::{AcceptFold, DecreePromise};
 use crate::membership::{AcceptorConfig, Endpoint, QuorumSystem};
 use crate::types::{Ballot, NodeId};
@@ -196,6 +197,9 @@ pub enum ReconfigurerStep {
         /// The reconstruction handed to every proposed member.
         reconstruction: Reconstruction,
     },
+    /// A member that does not hold the bootstrap asked a new page of it
+    /// (departure M16), and the page went.
+    BootstrapPaged,
     /// One more member holds the bootstrap; `remaining` more before a
     /// majority of the proposed set does.
     Bootstrapped {
@@ -389,6 +393,25 @@ pub struct MatchmakerReconfigurer {
     /// Driver ticks since the running phase last made progress (see
     /// [`MatchmakerReconfigurer::stalled_for`]).
     elapsed: u64,
+    /// The most registrations one bootstrap page carries (departure M16).
+    registry_page: usize,
+    /// For each member that does not hold the bootstrap yet, where the page
+    /// it last asked starts and the page last sent to it (departure M16).
+    boot: BTreeMap<MatchmakerId, BootCursor>,
+}
+
+/// Where a bootstrap that comes in pages stands at one member (departure
+/// M16): the transfer it names, the cursor it last asked, and the cursor of
+/// the page last sent to it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct BootCursor {
+    set: MatchmakerSet,
+    digest: u64,
+    heard: Option<Ballot>,
+    /// Whether a page went to the member yet.
+    sent_any: bool,
+    /// Where the page last sent starts, once one went.
+    sent: Option<Ballot>,
 }
 
 impl MatchmakerReconfigurer {
@@ -412,10 +435,139 @@ impl MatchmakerReconfigurer {
             phase: ReconfigurerPhase::Idle,
             pending: Vec::new(),
             elapsed: 0,
+            registry_page: REGISTRY_PAGE,
+            boot: BTreeMap::new(),
         };
         assert!(!reconfigurer.is_busy(), "a fresh reconfigurer is idle");
         reconfigurer.assert_invariants();
         reconfigurer
+    }
+
+    /// This reconfigurer, sending at most `registry_page` registrations in
+    /// each bootstrap page (departure M16). The default is
+    /// [`REGISTRY_PAGE`].
+    ///
+    /// # Panics
+    ///
+    /// If `registry_page` is zero.
+    #[must_use]
+    pub fn with_registry_page(mut self, registry_page: usize) -> Self {
+        assert!(registry_page > 0, "a bootstrap page carries a registration");
+        self.registry_page = registry_page;
+        self
+    }
+
+    /// The bootstrap of the running phase and the members that hold it, if
+    /// the phase hands one out.
+    fn bootstrap_in_flight(&self) -> Option<(&PendingBootstrap, &BTreeSet<MatchmakerId>)> {
+        match &self.phase {
+            ReconfigurerPhase::Bootstrapping {
+                bootstrap, acks, ..
+            } => Some((bootstrap, acks)),
+            ReconfigurerPhase::Deciding {
+                bootstrap,
+                boot_acks,
+                ..
+            }
+            | ReconfigurerPhase::Publishing {
+                bootstrap,
+                boot_acks,
+                ..
+            } => Some((bootstrap, boot_acks)),
+            ReconfigurerPhase::Idle | ReconfigurerPhase::Stopping { .. } => None,
+        }
+    }
+
+    /// Where the page last asked by each member stands, for the bootstrap
+    /// of the running phase (departure M16).
+    #[must_use]
+    pub fn boot_cursors(&self) -> Vec<(MatchmakerId, Option<Ballot>)> {
+        let Some((bootstrap, held)) = self.bootstrap_in_flight() else {
+            return Vec::new();
+        };
+        let digest = bootstrap.registry.digest();
+        self.boot
+            .iter()
+            .filter(|(m, c)| !held.contains(m) && c.set == bootstrap.set && c.digest == digest)
+            .map(|(m, c)| (*m, c.heard))
+            .collect()
+    }
+
+    /// The cursor of `m` for `bootstrap`: where the page it last asked
+    /// starts (`None`: the start, or no answer yet).
+    fn heard(&self, m: MatchmakerId, bootstrap: &PendingBootstrap, digest: u64) -> Option<Ballot> {
+        self.boot
+            .get(&m)
+            .filter(|c| c.set == bootstrap.set && c.digest == digest)
+            .and_then(|c| c.heard)
+    }
+
+    /// A member that does not hold the bootstrap asks the page that starts
+    /// at `next` of the transfer `(set, digest)` (departure M16). A new
+    /// cursor is kept, and the page goes at once unless it is the page last
+    /// sent; a repeat of the cursor already heard changes nothing.
+    fn fold_bootstrap_paged(
+        &mut self,
+        from: MatchmakerId,
+        set: &MatchmakerSet,
+        digest: u64,
+        next: Option<Ballot>,
+    ) -> ReconfigurerStep {
+        let Some((bootstrap, held)) = self.bootstrap_in_flight() else {
+            return ReconfigurerStep::Ignored;
+        };
+        if *set != bootstrap.set
+            || !set.contains(from)
+            || held.contains(&from)
+            || bootstrap.registry.digest() != digest
+        {
+            return ReconfigurerStep::Ignored;
+        }
+        let bootstrap = bootstrap.clone();
+        let fresh = BootCursor {
+            set: set.clone(),
+            digest,
+            heard: None,
+            sent_any: false,
+            sent: None,
+        };
+        let mut cursor = self
+            .boot
+            .get(&from)
+            .filter(|c| c.set == *set && c.digest == digest)
+            .cloned()
+            .unwrap_or(fresh);
+        if cursor.heard == next && cursor.sent_any {
+            return ReconfigurerStep::Ignored;
+        }
+        cursor.heard = next;
+        if !cursor.sent_any || cursor.sent != next {
+            if next.is_some() {
+                probe!(
+                    reachable,
+                    "reconfigurer: a bootstrap goes in more than one page"
+                );
+            } else {
+                probe!(
+                    reachable,
+                    "reconfigurer: a member asks a bootstrap again from the start"
+                );
+            }
+            cursor.sent_any = true;
+            cursor.sent = next;
+            self.pending.push((
+                from,
+                ReconfigureRequest {
+                    from: self.node,
+                    purpose: ReconfigurePurpose::Bootstrap {
+                        set: bootstrap.set.clone(),
+                        page: bootstrap.registry.page(next, self.registry_page),
+                    },
+                },
+            ));
+        }
+        self.boot.insert(from, cursor);
+        ReconfigurerStep::BootstrapPaged
     }
 
     /// The node field of every decree ballot of this run: the run id.
@@ -691,6 +843,7 @@ impl MatchmakerReconfigurer {
             target.generation == current.generation.next(),
             "a target is the next generation"
         );
+        self.boot.clear();
         self.phase = ReconfigurerPhase::Stopping {
             old: current.clone(),
             target,
@@ -879,6 +1032,7 @@ impl MatchmakerReconfigurer {
             bootstrap.set.generation == old.generation.next(),
             "a reconstruction proposes the next generation"
         );
+        self.boot.clear();
         self.phase = ReconfigurerPhase::Bootstrapping {
             old: old.clone(),
             bootstrap: bootstrap.clone(),
@@ -983,8 +1137,36 @@ impl MatchmakerReconfigurer {
                 }
             }
         }
+        self.note_sent(&queue);
         self.pending.extend(queue);
         self.assert_requests_since(queued);
+    }
+
+    /// Each bootstrap page in `queue` is the page last sent to its member
+    /// (departure M16).
+    fn note_sent(&mut self, queue: &[(MatchmakerId, ReconfigureRequest)]) {
+        for (m, request) in queue {
+            if let ReconfigurePurpose::Bootstrap { set, page } = &request.purpose {
+                let cursor = self.boot.entry(*m).or_insert_with(|| BootCursor {
+                    set: set.clone(),
+                    digest: page.digest,
+                    heard: None,
+                    sent_any: false,
+                    sent: None,
+                });
+                if cursor.set != *set || cursor.digest != page.digest {
+                    *cursor = BootCursor {
+                        set: set.clone(),
+                        digest: page.digest,
+                        heard: None,
+                        sent_any: false,
+                        sent: None,
+                    };
+                }
+                cursor.sent_any = true;
+                cursor.sent = page.from_ballot;
+            }
+        }
     }
 
     /// The re-sends of the freeze and the bootstrap: each member not
@@ -996,16 +1178,22 @@ impl MatchmakerReconfigurer {
     fn freeze_and_bootstrap_requests(&self) -> Vec<(MatchmakerId, ReconfigureRequest)> {
         let me = self.node;
         let mut queue = Vec::new();
+        // Each member gets the page at the cursor it last asked (departure
+        // M16): the start, until it asks another.
         let bootstrap_to = |queue: &mut Vec<_>,
                             bootstrap: &PendingBootstrap,
                             held: &dyn Fn(&MatchmakerId) -> bool| {
+            let digest = bootstrap.registry.digest();
             for m in bootstrap.set.members().iter().filter(|m| !held(m)) {
                 queue.push((
                     *m,
                     ReconfigureRequest {
                         from: me,
                         purpose: ReconfigurePurpose::Bootstrap {
-                            bootstrap: bootstrap.clone(),
+                            set: bootstrap.set.clone(),
+                            page: bootstrap
+                                .registry
+                                .page(self.heard(*m, bootstrap, digest), self.registry_page),
                         },
                     },
                 ));
@@ -1151,6 +1339,14 @@ impl MatchmakerReconfigurer {
             let serves = current.generation == next
                 && matches!(phase, MatchmakerPhase::Active | MatchmakerPhase::Stopped);
             return self.learn_chosen(from, chosen, serves);
+        }
+        if let ReconfigureOutcome::BootstrapPaged {
+            set,
+            digest,
+            next_from_ballot,
+        } = &reply
+        {
+            return self.fold_bootstrap_paged(from, set, *digest, *next_from_ballot);
         }
         match &mut self.phase {
             ReconfigurerPhase::Idle => ReconfigurerStep::Ignored,

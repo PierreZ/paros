@@ -1912,3 +1912,112 @@ fn a_member_that_serves_the_successor_drops_its_walk() {
         ReconfigurerStep::Ignored
     ));
 }
+
+/// A reconfigurer that closed its freeze on `registry` from members 0 and 1
+/// of `{0, 1, 2}`, toward `{0, 1, 3}`, and sends bootstrap pages of `page`
+/// registrations.
+fn bootstrapping(registry: &JournalRegistry, page: usize) -> MatchmakerReconfigurer {
+    let mut r = MatchmakerReconfigurer::new(NodeId(7), 7).with_registry_page(page);
+    r.start(&set(0, &[0, 1, 2]), ids(&[0, 1, 3]))
+        .expect("start");
+    r.ready().advance();
+    let _ = r.on_reply(stopped(0, registry.page(None, usize::MAX)));
+    let step = r.on_reply(stopped(1, registry.page(None, usize::MAX)));
+    assert!(matches!(step, ReconfigurerStep::Closed { .. }));
+    r
+}
+
+/// The bootstrap pages that `r` queues, with the member each goes to.
+fn bootstrap_pages(r: &mut MatchmakerReconfigurer) -> Vec<(MatchmakerId, RegistryPage)> {
+    let ready = r.ready();
+    let pages = ready
+        .requests()
+        .iter()
+        .filter_map(|(to, request)| match &request.purpose {
+            ReconfigurePurpose::Bootstrap { page, .. } => Some((*to, page.clone())),
+            _ => None,
+        })
+        .collect();
+    ready.advance();
+    pages
+}
+
+/// The answer of member `m` that asks the page at `next` of `registry`.
+fn paged(m: u64, registry: &JournalRegistry, next: Option<Ballot>) -> ReconfigureReply {
+    ReconfigureReply {
+        matchmaker: MatchmakerId(m),
+        outcome: ReconfigureOutcome::BootstrapPaged {
+            set: set(1, &[0, 1, 3]),
+            digest: registry.digest(),
+            next_from_ballot: next,
+        },
+    }
+}
+
+/// M16, rule D: a bootstrap of ten pages ends under a stall bound of two
+/// ticks, because each page that a member asks restarts the clock.
+#[test]
+fn a_bootstrap_of_ten_pages_ends_under_a_short_stall_bound() {
+    let registry = registrations(10);
+    let mut r = bootstrapping(&registry, 1);
+    let mut pool = pool(4, &[0, 1, 2]);
+    let mut rounds = 0;
+    while matches!(r.phase(), ReconfigurerPhase::Bootstrapping { .. }) {
+        exchange(&mut r, &mut pool, &[]);
+        r.tick();
+        assert!(
+            r.stalled_for() < 2,
+            "a long bootstrap passed the stall bound after {rounds} rounds"
+        );
+        rounds += 1;
+        assert!(rounds < 30, "the bootstrap ends");
+    }
+    assert!(rounds >= 10, "the bootstrap came in pages: {rounds} rounds");
+    for m in [0, 1] {
+        let held = &pool[m].hard_state().pending;
+        assert_eq!(held.len(), 1, "mm{m} holds the bootstrap");
+        assert_eq!(held[0].registry.history, registry.history);
+    }
+}
+
+/// M16: a member that asks the page it asked already gets nothing new, and a
+/// member that asks from the start again gets the first page at once.
+#[test]
+fn a_repeated_ask_of_a_bootstrap_page_sends_nothing() {
+    let registry = registrations(3);
+    let mut r = bootstrapping(&registry, 1);
+    let first = bootstrap_pages(&mut r);
+    assert!(first.iter().all(|(_, p)| p.from_ballot.is_none()));
+    assert!(matches!(
+        r.on_reply(paged(0, &registry, Some(ballot(2, 1)))),
+        ReconfigurerStep::BootstrapPaged
+    ));
+    let second = bootstrap_pages(&mut r);
+    assert_eq!(second.len(), 1);
+    assert_eq!(second[0].1.from_ballot, Some(ballot(2, 1)));
+    assert!(matches!(
+        r.on_reply(paged(0, &registry, Some(ballot(2, 1)))),
+        ReconfigurerStep::Ignored
+    ));
+    assert!(
+        bootstrap_pages(&mut r).is_empty(),
+        "a duplicate ask sends nothing"
+    );
+    // A matchmaker that restarted asks from the start.
+    assert!(matches!(
+        r.on_reply(paged(0, &registry, None)),
+        ReconfigurerStep::BootstrapPaged
+    ));
+    let again = bootstrap_pages(&mut r);
+    assert_eq!(again.len(), 1);
+    assert_eq!(again[0].1.from_ballot, None);
+    // An ask of another transfer is not this run's.
+    assert!(matches!(
+        r.on_reply(paged(0, &registrations(2), Some(ballot(2, 1)))),
+        ReconfigurerStep::Ignored
+    ));
+    // A re-send gives each member the page at the cursor it asked.
+    r.resend();
+    let resent = bootstrap_pages(&mut r);
+    assert!(resent.iter().all(|(_, p)| p.from_ballot.is_none()));
+}

@@ -25,8 +25,8 @@
 
 use moonpool_walk::{Cx, Phase, sometimes};
 use paros_consensus::matchmaker::{
-    MatchOutcome, MatchRefusal, MatchReply, MatchmakerPhase, ReconfigurePurpose, ReconfigureReply,
-    ReconfigureRequest, ReconfigurerPhase, ReconfigurerStep,
+    JournalRegistry, MatchOutcome, MatchRefusal, MatchReply, MatchmakerPhase, ReconfigurePurpose,
+    ReconfigureReply, ReconfigureRequest, ReconfigurerPhase, ReconfigurerStep,
 };
 use paros_consensus::membership::{MatchmakerGeneration, MatchmakerId, MatchmakerSet};
 use paros_consensus::{MatchmakerReconfigurer, NodeId};
@@ -351,8 +351,8 @@ impl Cluster {
         for (to, request) in requests {
             let starved_set = matches!(
                 &request.purpose,
-                ReconfigurePurpose::Bootstrap { bootstrap }
-                    if starved_member == Some((to, bootstrap.set.generation))
+                ReconfigurePurpose::Bootstrap { set, .. }
+                    if starved_member == Some((to, set.generation))
             );
             if starved_set
                 || (starved == Some(to)
@@ -840,12 +840,24 @@ impl Cluster {
     }
 }
 
-/// The [`Mutant::ShrinkBootstrap`] bug: a bootstrap loses its lowest
-/// record on the wire.
+/// The [`Mutant::ShrinkBootstrap`] bug: a bootstrap that comes in one page
+/// loses its lowest record on the wire, and the page carries the digest of
+/// what is left, so the member holds the shrunk registry.
 fn shrink_bootstrap(request: &mut ReconfigureRequest) -> bool {
-    if let ReconfigurePurpose::Bootstrap { bootstrap } = &mut request.purpose {
-        bootstrap.registry.history.pop_first().is_some()
-    } else {
-        false
+    let ReconfigurePurpose::Bootstrap { page, .. } = &mut request.purpose else {
+        return false;
+    };
+    if page.from_ballot.is_some()
+        || page.next_from_ballot.is_some()
+        || page.history.pop_first().is_none()
+    {
+        return false;
     }
+    page.digest = JournalRegistry {
+        gc_watermark: page.gc_watermark,
+        history: page.history.clone(),
+        retired: page.retired.clone(),
+    }
+    .digest();
+    true
 }

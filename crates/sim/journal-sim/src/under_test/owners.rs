@@ -106,15 +106,15 @@ impl Owners {
         };
         let (generation, step) = match &request.purpose {
             ReconfigurePurpose::Stop { generation, .. } => (generation.0, Step::Stop),
-            ReconfigurePurpose::Bootstrap { bootstrap } => {
-                let Some(generation) = bootstrap.set.generation.0.checked_sub(1) else {
+            ReconfigurePurpose::Bootstrap { set, .. } => {
+                let Some(generation) = set.generation.0.checked_sub(1) else {
                     return;
                 };
                 let handover = self.handovers.entry(generation).or_default();
                 handover
                     .targets
                     .entry(run)
-                    .or_insert_with(|| bootstrap.set.members().iter().copied().collect());
+                    .or_insert_with(|| set.members().iter().copied().collect());
                 handover.first_bootstrap.get_or_insert(registry.len());
                 (generation, Step::Bootstrap)
             }

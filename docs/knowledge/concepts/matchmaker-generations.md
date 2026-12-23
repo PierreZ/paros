@@ -43,7 +43,9 @@ And the matchmakers of `g` must not keep registering after the successor took th
    quorum only once its last page rebuilt a registry with that digest (paper departure M16).
 2. **Bootstrap.** At the last page of the member that completes a quorum of `M_g` (f + 1 whole answers, [MMP §5]
    `StopB`), it reconstructs: `w` = the maximum watermark, `H` = the union of the histories
-   at or above `w`. It sends `Bootstrap { g + 1, target, w, H }` to every member of the target.
+   at or above `w`. It sends `Bootstrap { g + 1, target, w, H }` to every member of the target,
+   in pages: a new matchmaker keeps the pages in memory, answers the cursor it asks next, and
+   writes the bootstrap only once its last page rebuilt the digest (paper departure M16).
    The first write closes at a **majority** of the target; the reconfigurer keeps the bootstrap
    in memory and sends it to the other members until each one serves the set (#1766 (matchmaker
    owner design), rule 6).
