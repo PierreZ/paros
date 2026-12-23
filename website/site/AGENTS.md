@@ -213,7 +213,7 @@ A scene has one of three kinds:
 
 The pages are short and read like slides (`src/layouts/Paper.astro`, `public/paper.js`):
 
-- **Chapters.** A page shows its part (of the 4 of the course, `COURSE`), its chapter, its place in
+- **Chapters.** A page shows its part (of the 5 of the course, `COURSE`), its chapter, its place in
   both, and one tick for each page of the chapter. The index folds each chapter.
 - **The short path.** The `core` topics of all parts, in course order, for the main ideas only. The
   index marks them "★ short path" and can show them alone. A core page links the next one, also in

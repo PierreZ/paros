@@ -1,7 +1,7 @@
 // The paper walkthroughs (/paxos/papers/): one course of parts, one page per
 // topic of a paper, in paper order, with one or two scripted drawings
 // (public/paper.js plays them). The parts: 1 `paxos`, 2 `multi-paxos`,
-// 3 `matchmaker`, 4 `compartmentalized`.
+// 3 `matchmaker`, 4 `compartmentalized`, 5 `ctrl`.
 //
 // The registry reads the files, so a new part, topic or scene edits no shared
 // list:
@@ -111,7 +111,8 @@ export interface Actor {
  * acceptor grid. The title of a group of one column is under the box. */
 export interface Group { id: string; title: string; members: string[]; hidden?: boolean }
 /** `executed`: the replica executed the command of this slot. It has the green of
- * `chosen`, and "»" after its text. */
+ * `chosen`, and "»" after its text. `faulty`: the entry on disk is damaged. It
+ * has the colour of a fault, a double border, and "≠" after its text. */
 export interface Cell { label: string; state?: "chosen" | "pending" | "empty" | "hole" | "executed" | "faulty" }
 export type Op =
   /** A message to one receiver or to more: the copies fly together, with one
