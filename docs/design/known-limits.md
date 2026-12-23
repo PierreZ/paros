@@ -254,7 +254,8 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23, L24 and L
   The learner holds the pages it gathered in memory until it jumps, and a gather ends only if
   the peer's floor stays at one point for its round trips: a journal that truncates more often
   than that keeps a node below the floor of a table larger than one page (4,096 rows by
-  default). The
+  default). When no peer serves the point any more, the node starts again at the lower point of
+  the live peers, after `Limits::table_patience` of their pages. The
   entry has no local twin: a node that loses it to rot needs a peer, and a journal of one node
   does not heal it. Forgetting a client is a rule that the papers do not give (a late copy of a
   forgotten client's request would run again), so it needs a

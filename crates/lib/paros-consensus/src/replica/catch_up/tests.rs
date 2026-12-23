@@ -4,6 +4,9 @@ use crate::journal::state::{Executed, JournalState, Outcome};
 use crate::journal::{ClientId, RequestId, Seq};
 use crate::types::Slot;
 
+/// The pages of lower points before a learner gives its point up.
+const PATIENCE: u32 = 4;
+
 /// A trim point is taken only below an open request.
 #[test]
 fn a_trim_point_answers_only_an_open_request_below_it() {
@@ -82,7 +85,7 @@ fn the_pages_of_one_point_gather_to_the_whole_table() {
     let mut from = None;
     let gathered = loop {
         let (page, next) = page_of_table(table(5), from, 2);
-        match pull.take_page(Slot(9), page, from, next) {
+        match pull.take_page(Slot(9), page, from, next, PATIENCE) {
             Page::More(at) => {
                 assert_eq!(
                     pull.table_from(Slot(0)),
@@ -108,7 +111,7 @@ fn the_pages_of_one_point_gather_to_the_whole_table() {
 fn page(pull: &mut CatchUp, point: u64, from: Option<u64>) -> Page {
     let from = from.map(ClientId);
     let (state, next) = page_of_table(table(5), from, 2);
-    pull.take_page(Slot(point), state, from, next)
+    pull.take_page(Slot(point), state, from, next, PATIENCE)
 }
 
 /// Two request chains answered in lockstep (the beat pull beside the
@@ -170,6 +173,29 @@ fn a_higher_point_replaces_a_lower_one() {
     assert!(matches!(page(&mut pull, 14, Some(5)), Page::Whole(_)));
 }
 
+/// The peer at the held point is lost, and the others serve a lower one: the
+/// learner gives the held point up after [`PATIENCE`] of their pages, and
+/// gathers the lower point. One page of the held point starts the count
+/// again: a peer still serves it.
+#[test]
+fn a_point_that_no_peer_serves_is_given_up() {
+    let mut pull = CatchUp::default();
+    assert_eq!(page(&mut pull, 9, None), Page::More(ClientId(3)));
+    for _ in 1..PATIENCE {
+        assert_eq!(page(&mut pull, 7, Some(3)), Page::Ignore);
+    }
+    assert_eq!(page(&mut pull, 9, None), Page::Ignore, "a peer serves it");
+    for _ in 1..PATIENCE {
+        assert_eq!(page(&mut pull, 7, Some(3)), Page::Ignore);
+        assert_eq!(pull.table_from(Slot(0)), Some(ClientId(3)));
+    }
+    assert_eq!(page(&mut pull, 7, Some(3)), Page::Restart);
+    assert_eq!(pull.table_from(Slot(0)), None, "it asks for the first page");
+    assert_eq!(page(&mut pull, 7, None), Page::More(ClientId(3)));
+    assert_eq!(page(&mut pull, 7, Some(3)), Page::More(ClientId(5)));
+    assert_eq!(page(&mut pull, 7, Some(5)), Page::Whole(table(5)));
+}
+
 /// A page that skips a page, or carries other scalars than the held
 /// pages, is ignored: the learner keeps what it holds.
 #[test]
@@ -180,7 +206,7 @@ fn a_page_that_does_not_follow_is_ignored() {
     let (mut state, next) = page_of_table(table(5), Some(ClientId(3)), 2);
     state.next_seq = Seq(8);
     assert_eq!(
-        pull.take_page(Slot(9), state, Some(ClientId(3)), next),
+        pull.take_page(Slot(9), state, Some(ClientId(3)), next, PATIENCE),
         Page::Ignore,
         "other scalars"
     );
@@ -207,17 +233,23 @@ fn pages_below_the_need_are_dropped() {
 fn a_page_outside_its_range_is_ignored() {
     let mut pull = CatchUp::default();
     assert_eq!(
-        pull.take_page(Slot(9), table(3), None, Some(ClientId(2))),
+        pull.take_page(Slot(9), table(3), None, Some(ClientId(2)), PATIENCE),
         Page::Ignore,
         "a row past next"
     );
     assert_eq!(
-        pull.take_page(Slot(9), table(0), Some(ClientId(4)), Some(ClientId(4))),
+        pull.take_page(
+            Slot(9),
+            table(0),
+            Some(ClientId(4)),
+            Some(ClientId(4)),
+            PATIENCE
+        ),
         Page::Ignore,
         "a cursor that does not move"
     );
     assert_eq!(
-        pull.take_page(Slot(9), table(2), None, Some(ClientId(2))),
+        pull.take_page(Slot(9), table(2), None, Some(ClientId(2)), PATIENCE),
         Page::Ignore,
         "a row at next belongs to the next page"
     );

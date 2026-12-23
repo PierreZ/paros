@@ -29,19 +29,29 @@ use crate::matchmaker::RegistrationKind;
 
 /// The stall a node watches: the first unchosen slot it saw stalled and the
 /// ticks it stayed there. Volatile.
+///
+/// The count starts again when the node wins or loses a leadership: a new
+/// leader proposes the slot in its own rounds, and those get a full timeout.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct RecoverClock {
     at: Option<Slot>,
+    /// The round that the node led when it counted, `None` when it did not
+    /// lead. A move of a leader keeps the round.
+    led: Option<u64>,
     ticks: u64,
 }
 
 impl RecoverClock {
-    /// One more tick stalled at `at`; returns the ticks stalled there. A
-    /// stall at another slot starts the count again.
-    fn advance(&mut self, at: Slot) -> u64 {
-        if self.at != Some(at) {
-            self.at = Some(at);
-            self.ticks = 0;
+    /// One more tick stalled at `at`, on a node that leads the round `led`,
+    /// if any; returns the ticks stalled there. A stall at another slot or
+    /// in another leadership starts the count again.
+    fn advance(&mut self, at: Slot, led: Option<u64>) -> u64 {
+        if self.at != Some(at) || self.led != led {
+            *self = Self {
+                at: Some(at),
+                led,
+                ticks: 0,
+            };
         }
         self.ticks = self.ticks.saturating_add(1);
         self.ticks
@@ -75,7 +85,8 @@ impl ColocatedNode {
             return;
         }
         let at = self.first_unchosen();
-        if self.recover.advance(at) < self.election_timeout {
+        let led = (self.role == NodeRole::Leader).then_some(self.ballot.round);
+        if self.recover.advance(at, led) < self.election_timeout {
             return;
         }
         self.recover.restart();

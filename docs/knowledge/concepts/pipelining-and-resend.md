@@ -42,7 +42,9 @@ closes when a Phase-2 quorum accepts it, whoever is in that quorum.
    once (`start_accept_round`). It does not wait for earlier rounds.
 2. The rounds close in any order, each with its own Phase-2 quorum (`try_decide`).
 3. Nothing is sent again. On each `tick`, a node whose log stalls (a gap in its chosen log, or a
-   leader with an open round) counts the ticks at the same first unchosen slot.
+   leader with an open round) counts the ticks at the same first unchosen slot. The count
+   starts again with each leadership of the node, so the rounds of a new leader get a full
+   timeout.
 4. After one election timeout at the same slot, a follower sends `Message::Recover` to its
    leader, and a leader opens a new round at a fresh ballot (`recover_by_new_round`).
 5. The new round's Phase 1 reports the vote of the open slot, and the leader proposes it again.
