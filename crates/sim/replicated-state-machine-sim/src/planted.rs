@@ -35,6 +35,13 @@ pub enum Break {
     /// A write with no answer goes again at the end of the journal, not at
     /// its first position: it lands two times. The judge `once` turns red.
     BlindResend,
+    /// A write with no answer counts as landed and never goes again. The
+    /// judge of the contract turns red: a write that was lost on its way has
+    /// no outcome to read.
+    AssumesLanded,
+    /// A member leads again with the uuid that it won and wrote with before
+    /// ([`crate::member`]). The judge of the contract turns red.
+    LeadsAgain,
     /// The ledger of a journal with many writers does not know a transfer by
     /// its id ([`Ledger::by_id`](crate::ledger::Ledger::by_id)): a proposal
     /// that goes again applies two times. The judge `once` turns red.
@@ -43,6 +50,11 @@ pub enum Break {
     /// write ([`crate::member`]). The judge of the contract turns red: the
     /// member then settles nothing.
     ForgetsWaiting,
+    /// A member forgets the checkpoint run whose write got no answer, and
+    /// writes a new one ([`crate::member`]). The judge `converge` turns red:
+    /// a member that gets no answer to any write of its checkpoint never ends
+    /// it.
+    ForgetsRun,
     /// Some reads of member 0 say that the journal ends where the read
     /// starts. The judge `fresh` turns red.
     StaleRead,
@@ -61,7 +73,8 @@ pub struct Planted<J> {
     member: MemberId,
     random: SimRandomProvider,
     registry: Registry,
-    /// The writes that [`Break::BlindResend`] took and answered unknown.
+    /// The writes with no answer of [`Break::BlindResend`] and
+    /// [`Break::AssumesLanded`].
     lost: Mutex<Vec<(Seq, Vec<Value>)>>,
     reading: Mutex<Reading>,
     /// The orders of the runs that the member took, by the position that each
@@ -120,10 +133,24 @@ impl<J: Journal> Journal for Planted<J> {
         seq: Seq,
         records: Vec<Value>,
     ) -> Result<Written, CallError> {
+        let write = (seq, records.clone());
+        if self.on == Some(Break::AssumesLanded) {
+            if self.lost().contains(&write) {
+                return Ok(Written {
+                    seq,
+                    count: records.len() as u64,
+                    duplicate: true,
+                });
+            }
+            let answer = self.inner.write(leader, seq, records).await;
+            if matches!(answer, Err(CallError::Unknown)) {
+                self.lost().push(write);
+            }
+            return answer;
+        }
         if self.on != Some(Break::BlindResend) {
             return self.inner.write(leader, seq, records).await;
         }
-        let write = (seq, records.clone());
         if self.lost().contains(&write) {
             let end = self.inner.read(seq, 1).await?.view.next_seq;
             return self.inner.write(leader, end, records).await;

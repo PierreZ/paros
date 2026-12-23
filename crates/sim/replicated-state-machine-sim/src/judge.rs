@@ -257,13 +257,32 @@ pub(crate) fn converge(events: &[Event]) -> Result<(), String> {
         .position(|event| *event == Event::Quiet)
         .ok_or("the faults never stopped")?;
     let quiet = &events[quiet..];
-    let done: BTreeSet<usize> = quiet
-        .iter()
-        .filter_map(|event| match event {
-            Event::TurnDone(member) => Some(*member),
-            _ => None,
-        })
-        .collect();
+    // A turn counts only with a transfer that the member proposed and saw
+    // applied inside it.
+    let (mut done, mut open, mut transferred) = (BTreeSet::new(), BTreeSet::new(), false);
+    let mut turn = None;
+    for event in quiet {
+        match event {
+            Event::Turn(member) => {
+                turn = Some(member);
+                open.clear();
+                transferred = false;
+            }
+            Event::Proposed(member, transfer) if turn == Some(member) => {
+                open.insert(transfer.id);
+            }
+            Event::Applied {
+                member,
+                id,
+                outcome: Some(_),
+                ..
+            } if turn == Some(member) && open.contains(id) => transferred = true,
+            Event::TurnDone(member) if turn == Some(member) && transferred => {
+                done.insert(*member);
+            }
+            _ => {}
+        }
+    }
     if let Some(member) = (0..count).find(|member| !done.contains(member)) {
         return Err(format!(
             "member {member} did not take the writer, apply a transfer, write a checkpoint and \

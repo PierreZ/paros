@@ -16,7 +16,8 @@
 //!   and its part of the quiet tail.
 //! - [`foreign`]: the writes of a program that is no member: records that a
 //!   fold must void.
-//! - [`line`]: the line between a member and its handle: it loses answers.
+//! - [`line`]: the line between a member and its handle: it loses writes and
+//!   answers.
 //! - [`planted`]: the planted breaks, each of which a judge must turn red.
 //! - [`workload`]: the phases of a run, and the new member at its end.
 //! - [`system`]: the journal and the members, as one system of journal-sim.
@@ -38,7 +39,7 @@ use journal_sim::operation::Writers;
 
 /// What the members must do on some seed of a campaign, at every level and
 /// in both writer modes.
-const MOVES: [&str; 10] = [
+const MOVES: [&str; 12] = [
     "applied",
     "refused by the ledger",
     "checkpoint",
@@ -49,19 +50,25 @@ const MOVES: [&str; 10] = [
     "outcome jumped",
     "transfer of a turn found later",
     "checkpoint of a turn found later",
+    "truncate with no answer",
+    "checkpoint went on after a lost answer",
 ];
 
 /// The same, on a journal with one writer.
-const ONE_MOVES: [&str; 5] = [
+const ONE_MOVES: [&str; 9] = [
     "led",
     "deposed",
     "proposal with no writer",
     "checkpoint cut by another writer",
     "settled as refused",
+    "lead found again",
+    "led with a late fold",
+    "checkpoint of a deposed member that read on",
+    "checkpoint ended after a depose",
 ];
 
 /// The same, on a journal with many writers.
-const MANY_MOVES: [&str; 10] = [
+const MANY_MOVES: [&str; 11] = [
     "command inside a checkpoint",
     "checkpoint behind another record",
     "checkpoint across another one",
@@ -72,6 +79,7 @@ const MANY_MOVES: [&str; 10] = [
     "truncate to a checkpoint behind another record",
     "new member from a checkpoint behind a command",
     "lead with many writers",
+    "checkpoint write landed after a read",
 ];
 
 /// What the members must do on some seed, at every level that takes
@@ -79,9 +87,10 @@ const MANY_MOVES: [&str; 10] = [
 const FAULTY_MOVES: [&str; 1] = ["write with no answer"];
 
 /// The same, on a journal with one writer.
-const ONE_FAULTY_MOVES: [&str; 6] = [
+const ONE_FAULTY_MOVES: [&str; 7] = [
     "settled",
     "settled a checkpoint write",
+    "settled a write that had not landed",
     "settled with no outcome",
     "proposal while a write waits",
     "truncate while a write waits",

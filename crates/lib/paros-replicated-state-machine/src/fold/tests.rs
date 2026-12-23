@@ -2,7 +2,7 @@ use paros_consensus::journal::Seq;
 
 use super::{Fold, FoldError, Folded, OPEN_RUNS};
 use crate::machine::StateMachine;
-use crate::record::{Record, crc32c, run};
+use crate::record::{Record, crc32c, rest, run};
 
 /// A sum of the numbers that the commands add.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -261,7 +261,7 @@ fn a_run_with_no_end_or_a_wrong_end_is_never_taken() {
     wrong.push(
         Record::End {
             covers_up_to: Seq(0),
-            chunks: 99,
+            length: 99,
             checksum: crc32c(0, &7_u64.to_le_bytes()),
         }
         .encode()
@@ -276,7 +276,7 @@ fn a_run_with_no_end_or_a_wrong_end_is_never_taken() {
     wrong.push(
         Record::End {
             covers_up_to: Seq(0),
-            chunks: 3,
+            length: 8,
             checksum: 1,
         }
         .encode()
@@ -339,7 +339,7 @@ fn a_fold_from_a_floor_with_no_run_there_refuses_and_stays() {
     fold_all(&mut wrong_end, &records[..records.len() - 1]);
     let end = Record::End {
         covers_up_to: Seq(3),
-        chunks: 99,
+        length: 99,
         checksum: 0,
     };
     assert_eq!(
@@ -364,18 +364,90 @@ fn a_run_at_the_floor_that_does_not_end_before_the_truncate_is_refused() {
     assert_eq!((fold.next(), fold.state()), (Seq(8), None));
 }
 
+/// The records of a run that a member cut into chunks of `chunk` bytes.
+fn cut_run(covers_up_to: u64, sum: u64, chunk: usize) -> Vec<Vec<u8>> {
+    run(Seq(covers_up_to), &sum.to_le_bytes(), chunk)
+        .iter()
+        .map(|r| r.encode().to_vec())
+        .collect()
+}
+
 #[test]
-fn two_runs_that_cover_up_to_the_same_position_spoil_each_other() {
+fn a_copy_of_a_record_of_a_run_changes_nothing() {
+    // Each prefix of the run goes again after each record, as when a write
+    // with no answer lands late.
+    let run = run_of(1, 5);
     let mut records = vec![add(5)];
-    let (a, b) = (run_of(1, 5), run_of(1, 5));
-    records.push(a[0].clone());
-    records.push(b[0].clone());
-    records.extend(a[1..].iter().cloned());
-    records.extend(b[1..].iter().cloned());
-    records.insert(4, b[1].clone());
+    for ends in 1..=run.len() {
+        records.push(run[ends - 1].clone());
+        if ends < run.len() {
+            records.extend(run[..ends].iter().cloned());
+        }
+    }
+    records.extend(run.iter().cloned());
+    let mut fold = Fold::new(Sum::default());
+    let folded = fold_all(&mut fold, &records);
+    let taken = Ok(Folded::Taken {
+        covers_up_to: Seq(1),
+    });
+    assert_eq!(folded.iter().filter(|f| **f == taken).count(), 1);
+    assert_eq!(
+        (fold.state(), fold.checkpoint()),
+        (Some(&Sum(5)), Some(Seq(1)))
+    );
+}
+
+#[test]
+fn a_run_goes_on_from_the_bytes_that_landed() {
+    let run = run_of(1, 5);
+    let mut fold = Fold::new(Sum::default());
+    fold_all(&mut fold, &[add(5)]);
+    assert_eq!(fold.landed(Seq(1)), None);
+    // The second chunk is lost: the third one and the end do not count.
+    fold_all(&mut fold, &[run[0].clone(), run[1].clone()]);
+    fold_all(&mut fold, &run[3..]);
+    assert_eq!(
+        (fold.landed(Seq(1)).map(<[u8]>::len), fold.checkpoint()),
+        (Some(3), None)
+    );
+    let rest = rest(Seq(1), &5_u64.to_le_bytes(), 3, 2);
+    let rest: Vec<_> = rest.iter().map(|r| r.encode().to_vec()).collect();
+    fold_all(&mut fold, &rest);
+    assert_eq!(
+        (fold.landed(Seq(1)), fold.checkpoint()),
+        (None, Some(Seq(1)))
+    );
+}
+
+#[test]
+fn two_members_that_write_the_same_run_end_it_together() {
+    // The two cut the state in other sizes, and their records alternate.
+    for (first, second) in [(3, 3), (3, 2), (2, 3), (1, 8), (8, 1)] {
+        let (a, b) = (cut_run(1, 5, first), cut_run(1, 5, second));
+        let mut records = vec![add(5)];
+        for index in 0..a.len().max(b.len()) {
+            records.extend(a.get(index).cloned());
+            records.extend(b.get(index).cloned());
+        }
+        let mut fold = Fold::new(Sum::default());
+        fold_all(&mut fold, &records);
+        assert_eq!(fold.checkpoint(), Some(Seq(1)), "{first} and {second}");
+    }
+}
+
+#[test]
+fn a_run_with_the_bytes_of_another_program_is_not_taken() {
+    // Each of the two runs is whole, and the bytes of the wrong one landed
+    // first. The next run is not touched.
+    let (wrong, right) = (run_of(1, 9), run_of(1, 5));
+    let mut records = vec![add(5), wrong[0].clone(), wrong[1].clone()];
+    records.extend(right);
     let mut fold = Fold::new(Sum::default());
     fold_all(&mut fold, &records);
-    assert_eq!((fold.state(), fold.checkpoint()), (Some(&Sum(5)), None));
+    assert_eq!((fold.landed(Seq(1)), fold.checkpoint()), (None, None));
+    let covers = records.len() as u64;
+    fold_all(&mut fold, &run_of(covers, 5));
+    assert_eq!(fold.checkpoint(), Some(Seq(covers)));
 }
 
 #[test]

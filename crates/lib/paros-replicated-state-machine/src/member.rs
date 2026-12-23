@@ -23,10 +23,11 @@
 //! **The mode with many writers.** Every member writes, with no leader. A
 //! write takes the next position, whatever position the member saw, and the
 //! journal deduplicates nothing (`docs/design/journal-calls.md`,
-//! the mode with many writers): a write sent again after no answer can land
+//! the mode with many writers): a command sent again after no answer can land
 //! two times, so the member does not send it again. A state machine that
 //! needs each command once carries its own id in the command (the sessions
 //! of the coordination store, `docs/knowledge/concepts/state-on-a-journal.md`).
+//! A record of a checkpoint run can go again: the fold voids the copy.
 
 use paros_consensus::Value;
 use paros_consensus::journal::{JournalView, LeaderUuid, Seq, WriterMode};
@@ -110,10 +111,10 @@ pub enum Error {
     /// The fold took no checkpoint run yet: there is nothing to truncate to.
     NoCheckpoint,
     /// The run that [`Member::checkpoint`] wrote was not taken by the fold:
-    /// in the mode with many writers, another member wrote a run for the same
-    /// position at the same time, and the two mixed, or
+    /// in the mode with many writers,
     /// [`OPEN_RUNS`](crate::fold::OPEN_RUNS) runs for higher positions began
-    /// before it ended.
+    /// before it ended, or another program wrote other bytes under its
+    /// position.
     NotTaken,
     /// [`Member::lead`] on a journal with many writers.
     ManyWriters,
@@ -142,6 +143,13 @@ struct Unsettled {
     records: Vec<Value>,
 }
 
+/// A checkpoint run that a member writes.
+#[derive(Clone, Debug)]
+struct OpenRun {
+    covers_up_to: Seq,
+    state: Vec<u8>,
+}
+
 /// One copy of the state of `S`, kept on the journal `J`.
 #[derive(Debug)]
 pub struct Member<J, S> {
@@ -158,6 +166,8 @@ pub struct Member<J, S> {
     /// position of its next write.
     tail: Seq,
     unsettled: Option<Unsettled>,
+    /// The checkpoint run that the last [`Member::checkpoint`] did not end.
+    run: Option<OpenRun>,
 }
 
 impl<J: Journal, S: StateMachine> Member<J, S> {
@@ -181,6 +191,7 @@ impl<J: Journal, S: StateMachine> Member<J, S> {
             writer: None,
             tail: Seq(0),
             unsettled: None,
+            run: None,
         }
     }
 
@@ -214,6 +225,13 @@ impl<J: Journal, S: StateMachine> Member<J, S> {
     #[must_use]
     pub fn checkpoint_taken(&self) -> Option<Seq> {
         self.fold.checkpoint()
+    }
+
+    /// The `covers_up_to` of the checkpoint run that the last
+    /// [`Member::checkpoint`] did not end: the next one goes on with it.
+    #[must_use]
+    pub fn open_checkpoint(&self) -> Option<Seq> {
+        self.run.as_ref().map(|run| run.covers_up_to)
     }
 
     /// Reads and folds every record up to the end of the journal at the
@@ -250,10 +268,20 @@ impl<J: Journal, S: StateMachine> Member<J, S> {
 
     /// Wins the journal for `new`, by a compare-and-set on the writer that
     /// the member saw last, then folds every record that the earlier writer
-    /// wrote. Call it again with the same `new` after an
-    /// [`Error::Journal`]`(`[`CallError::Unknown`]`)`: a win whose answer was
-    /// lost shows as the journal held by `new`. The program draws `new`
-    /// fresh, as every leader uuid (`docs/design/journal-calls.md`).
+    /// wrote. The program draws `new` fresh, as every leader uuid
+    /// (`docs/design/journal-calls.md`).
+    ///
+    /// After an [`Error::Journal`]`(`[`CallError::Unknown`]`)`,
+    /// [`Member::writer`] says what to do:
+    ///
+    /// - It is not `new`: call `lead` again with the same `new`. A win whose
+    ///   answer was lost shows as the journal held by `new`.
+    /// - It is `new`: the member won, and only its fold is late. Do not use
+    ///   `new` again. The next call that reads goes on with the fold;
+    ///   [`Member::sync`] reads to the end.
+    ///
+    /// A uuid that the member wrote under never leads again: after a
+    /// depose, a slow copy of an old write could still land under it.
     ///
     /// # Errors
     ///
@@ -303,9 +331,8 @@ impl<J: Journal, S: StateMachine> Member<J, S> {
 
     /// Sends again, unchanged, the write that has no answer, and returns
     /// where it landed, with its outcome when it was a command. Returns
-    /// `Ok(None)` when no write waits. A write of a checkpoint run that had
-    /// no answer leaves the run whole or not: the next
-    /// [`Member::checkpoint`] writes a new one.
+    /// `Ok(None)` when no write waits. After a write of a checkpoint run, the
+    /// next [`Member::checkpoint`] goes on with the run.
     ///
     /// # Errors
     ///
@@ -358,6 +385,12 @@ impl<J: Journal, S: StateMachine> Member<J, S> {
     /// several writes, each half the size of the one the journal refused as
     /// too large.
     ///
+    /// When a write of the run gets no answer, call it again (with one
+    /// writer, after [`Member::settle`]). It goes on with the same run: it
+    /// reads how much of the run landed, and writes the rest. So a
+    /// checkpoint ends also when every answer is lost. It then returns the
+    /// position of that run, which can be far behind the end of the journal.
+    ///
     /// # Errors
     ///
     /// [`Error::NotWriter`], [`Error::Deposed`], [`Error::Unsettled`],
@@ -367,22 +400,90 @@ impl<J: Journal, S: StateMachine> Member<J, S> {
             WriterMode::Single => {
                 self.writable()?;
                 self.fold_until(self.tail, None).await?;
-                self.tail
+                // A deposed member can have read more than its own records:
+                // the run covers what the state holds.
+                self.fold.next()
             }
             WriterMode::Multi => self.sync().await?,
         };
-        // The fold holds no state when the floor passed the end of what this
-        // member wrote: a new writer truncated above it. A fold with no
-        // state under the member's own uuid means that another client
-        // truncated the whole journal.
-        let Some(state) = self.fold.state().map(StateMachine::checkpoint) else {
-            let at = self.fold.next();
-            return Err(self.replaced_or(Error::Fold(FoldError::NoCheckpointAtFloor { at })));
-        };
-        let mut records: Vec<Value> = record::run(covers_up_to, &state, self.tunables.chunk_bytes)
-            .iter()
-            .map(Record::encode)
-            .collect();
+        if let Some(run) = &self.run
+            && let Some(taken) = self.fold.checkpoint()
+            && taken >= run.covers_up_to
+        {
+            // The run ended, and only its last answer was lost.
+            self.run = None;
+            return Ok(taken);
+        }
+        if !self.run_goes_on() {
+            // The fold holds no state when the floor passed the end of what this
+            // member wrote: a new writer truncated above it. A fold with no
+            // state under the member's own uuid means that another client
+            // truncated the whole journal.
+            let Some(state) = self.fold.state().map(StateMachine::checkpoint) else {
+                let at = self.fold.next();
+                return Err(self.replaced_or(Error::Fold(FoldError::NoCheckpointAtFloor { at })));
+            };
+            self.run = Some(OpenRun {
+                covers_up_to,
+                state,
+            });
+        }
+        // Each pass ends the run, or leaves a longer one: another member can
+        // cut the same state into chunks of another size, and then the
+        // records of this one after such a chunk are void.
+        while let Some(OpenRun {
+            covers_up_to,
+            state,
+        }) = &self.run
+        {
+            let covers_up_to = *covers_up_to;
+            let chunk_bytes = self.tunables.chunk_bytes;
+            let records = match self.fold.landed(covers_up_to) {
+                Some(landed) => record::rest(covers_up_to, state, landed.len(), chunk_bytes),
+                None => record::run(covers_up_to, state, chunk_bytes),
+            };
+            self.write_run(&records).await?;
+            match self.mode {
+                WriterMode::Single => {
+                    self.fold_until(self.tail, None).await?;
+                }
+                // Another member can truncate while this one reads.
+                WriterMode::Multi => {
+                    self.sync().await?;
+                }
+            }
+            if let Some(taken) = self.fold.checkpoint()
+                && taken >= covers_up_to
+            {
+                self.run = None;
+                return Ok(taken);
+            }
+            if self.fold.landed(covers_up_to).is_none() || !self.run_goes_on() {
+                self.run = None;
+            }
+        }
+        // With one writer, a run that landed is missing from the fold only
+        // when a new writer truncated above it.
+        Err(self.replaced_or(Error::NotTaken))
+    }
+
+    /// Can the member go on with its run? Not when the fold dropped it, or
+    /// when it holds the bytes of another program. A run that the fold does
+    /// not hold, and that still has room, can land later: its first write
+    /// goes again, and the copy is void.
+    fn run_goes_on(&self) -> bool {
+        self.run
+            .as_ref()
+            .is_some_and(|run| match self.fold.landed(run.covers_up_to) {
+                Some(landed) => run.state.starts_with(landed),
+                None => self.fold.has_room(run.covers_up_to),
+            })
+    }
+
+    /// Writes `records` of a checkpoint run, in as few writes as the journal
+    /// takes.
+    async fn write_run(&mut self, records: &[Record]) -> Result<(), Error> {
+        let mut records: Vec<Value> = records.iter().map(Record::encode).collect();
         let mut batch = records.len();
         while !records.is_empty() {
             let take = batch.min(records.len());
@@ -394,21 +495,7 @@ impl<J: Journal, S: StateMachine> Member<J, S> {
                 Err(error) => return Err(error),
             }
         }
-        match self.mode {
-            WriterMode::Single => {
-                self.fold_until(self.tail, None).await?;
-            }
-            // Another member can truncate while this one reads.
-            WriterMode::Multi => {
-                self.sync().await?;
-            }
-        }
-        match self.fold.checkpoint() {
-            Some(taken) if taken >= covers_up_to => Ok(taken),
-            // With one writer, a run that landed is missing from the fold
-            // only when a new writer truncated above it.
-            _ => Err(self.replaced_or(Error::NotTaken)),
-        }
+        Ok(())
     }
 
     /// Lets go every record below the last checkpoint run that the fold

@@ -5,8 +5,8 @@
 //! goes again as a new write of the same transfer, and the ledger applies
 //! the transfer once by its id ([`Ledger::by_id`]). The records of the others
 //! land before a checkpoint, inside it and across it, and it counts all the
-//! same. Only another run for the same position, or too many open runs, makes
-//! the fold drop it: the member then writes a later one.
+//! same. Only too many open runs, or other bytes under its position, make the
+//! fold drop it: the member then writes a later one.
 
 use moonpool_sim::RandomProvider;
 use paros_consensus::journal::LeaderUuid;
@@ -15,6 +15,7 @@ use paros_replicated_state_machine::{Applied, Error, Settled, StateMachine};
 
 use super::Program;
 use crate::event::Event;
+use crate::foreign;
 use crate::ledger::Ledger;
 
 /// What a member does on a journal with many writers, and waits for.
@@ -31,9 +32,16 @@ impl Program<'_> {
     pub(super) async fn many_move(&mut self) {
         if self.draws(self.pace.odd) {
             self.many_odd().await;
+        } else if self.another_stopped() && self.draws(0.3) {
+            // Another member stopped, maybe inside its checkpoint: a foreign
+            // program makes the fold drop that one.
+            let line = self.journal.inner();
+            line.set_foreign(true);
+            let answer = foreign::write_crowd(line, line.part()).await;
+            line.set_foreign(false);
+            self.foreign_wrote(&answer);
         } else if self.another_stopped() && self.draws(0.5) {
-            // Another member stopped after a write: this one moves the
-            // floor above the write.
+            // This one moves the floor above the write of the stopped member.
             if self.checkpoint().await {
                 self.truncate().await;
             }
