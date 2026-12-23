@@ -164,4 +164,5 @@ starts it again. `parosctl init` forms the cell one time. The README of `parosd`
 - `parosctl write` takes the writer place of the journal: a program that wrote
   it before is refused at its next write.
 - When nobody calls it, a `parosd` holds 35 to 60 open files, uses up to 6 %
-  of one core, and writes 100 to 250 kB/s to its disk.
+  of one core, and writes 100 to 250 kB/s to its disk
+  ([#2086](https://github.com/PierreZ/paros/issues/2086)).
