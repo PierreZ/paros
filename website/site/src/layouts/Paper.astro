@@ -22,7 +22,7 @@ const at = pager.findIndex((p) => p.path === pathOf(paper, topic));
 ---
 <Doc title={topic.title} description={fm.description} section="paxos/" siblings={pager}>
   <PageTurn slot="head" />
-  <nav slot="kicker" class="kicker label" aria-label="The part">Paper · {paper.title}</nav>
+  <nav slot="kicker" class="kicker label" aria-label="The part"><a href={`${url(INDEX)}#${paper.slug}`}>Paper · {paper.title}</a></nav>
   <nav slot="meta" class="paper-place" aria-label="The place of the page">
     <div class="meta label">
       <span class="tnum">

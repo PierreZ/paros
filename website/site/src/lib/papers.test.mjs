@@ -1,7 +1,7 @@
 // Unit tests of the paper walkthroughs (npm run test-unit).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { apply, byPart, CELL_GLYPHS, chapterOf, checkPapers, checkScene, corePath, COURSE, frames, inOrder, KINDS, nextCore, readPage, sourcesOf, start, STATES } from "./papers.mjs";
+import { apply, byPart, CELL_GLYPHS, chapterOf, checkPapers, checkScene, corePath, COURSE, frames, IN_PAROS, inOrder, KINDS, nextCore, readPage, sourcesOf, start, STATES } from "./papers.mjs";
 import { CHART, CHART2, STAGE, STAGE2, TIMELINE, TIMELINE2 } from "../../tests/paper-scenes.mjs";
 import { measure, prose } from "./words.mjs";
 
@@ -71,13 +71,73 @@ test("checkScene passes a good scene and names the rule that a bad one breaks", 
     [steps({ do: [{ op: "title", id: "a", title: "x" }] }), /no group "a"/],
     [steps({ do: [{ op: "slots", id: "a", cells: [{ label: "x", state: "full" }] }] }), /no cell state "full"/],
     [steps({ do: [{ op: "move", id: "a" }] }), /no op "move"/],
+    [scene({ title: "" }), /no title/],
+    [scene({ actors: [], groups: [] }), /no actor/],
+    [scene({ groups: [{ id: "G", title: "g", members: [] }] }), /group G has no member/],
+    [scene({ groups: [{ id: "p", title: "g", members: ["a"] }] }), /"p" is empty or used twice/],
+    [steps({ say: "" }), /an empty caption/],
+    [steps({ do: [{ op: "msg", from: "p", to: [], label: "x" }] }), /to nobody/],
+    [steps({ do: [{ op: "msg", from: "p", to: "p", label: "x" }] }), /from p to itself/],
+    [steps({ do: [{ op: "msg", from: "p", to: ["a", "a"], label: "x" }] }), /to one receiver twice/],
+    [steps({ do: [{ op: "set", id: "z", lines: [] }] }), /no actor "z"/],
+    [steps({ do: [{ op: "set", id: "a", lines: "x" }] }), /lines of a are not a list/],
+    [steps({ do: [{ op: "show", id: "z" }] }), /no actor or group "z"/],
+    [steps({ do: [{ op: "hide", id: ["a", "z"] }] }), /no actor or group "z"/],
+    [steps({ do: [{ op: "slots", id: "z", cells: [] }] }), /no actor "z"/],
+    [steps({ do: [{ op: "slots", id: "a", cells: "x" }] }), /cells of a are not a list/],
+    [steps({ do: [{ op: "slots", id: "a", cells: [{ state: "hole" }] }] }), /a cell of a has no label/],
+    [steps({ do: [{ op: "meter", id: "z", value: 1, label: "x" }] }), /no actor "z"/],
+    [steps({ do: [{ op: "title", id: "G", title: "" }] }), /new title of G is empty/],
   ];
   for (const [s, why] of bad) assert.throws(() => checkScene("t/s", s), why);
   // A dot inside a code span ends no sentence, and "<" is text.
   checkScene("t/s", steps({ say: "A `x. y. z.` and i < j are one sentence. This is two." }));
 });
 
-const page = (scenes = "s", placed = scenes.split(" ")) => `---\nlayout: x\npaper: p\ntopic: t\nscenes: "${scenes}"\n---\n\nText.\n\n${placed.map((s) => `<div data-scene="${s}">x</div>`).join("\n")}\n`;
+// A field with a wrong name would be ignored in silence: the build has no type check.
+test("checkScene refuses a field that the types do not have, and a missing label", () => {
+  const actors = scene().actors, msg = { op: "msg", from: "p", to: "a", label: "x" };
+  const chart = (over) => ({ ...CHART, ...over }), time = (over) => ({ ...TIMELINE, ...over });
+  const bad = [
+    [scene({ grids: [2, 2] }), /the scene: no field "grids"/],
+    [scene({ unit: "ms" }), /the scene: no field "unit"/],
+    [chart({ actors }), /the scene: no field "actors"/],
+    [steps({ sya: "Two.", do: [msg] }), /step 2: the step: no field "sya" \(say, do\)/],
+    [steps({}), /step 2: no caption and no op/],
+    [steps({ do: [] }), /step 2: no caption and no op/],
+    [steps({ do: [{ ...msg, lots: true }] }), /the op "msg": no field "lots"/],
+    [steps({ do: [{ ...msg, lost: "yes" }] }), /the field "lost" is "yes", not true or false/],
+    [steps({ do: [{ op: "slots", id: "a", cells: [{ label: "x", sate: "hole" }] }] }), /a cell of a: no field "sate"/],
+    [scene({ actors: [...actors, { id: "c", kind: "client", label: "c", at: [1, 0], hiden: true }] }), /actor c: no field "hiden"/],
+    [scene({ actors: [...actors, { id: "c", kind: "client", at: [1, 0] }] }), /actor c has no label/],
+    [scene({ groups: [{ id: "G", title: "g", members: ["a"], hide: true }] }), /group G: no field "hide"/],
+    [scene({ groups: [{ id: "G", members: ["a"] }] }), /group G has no title/],
+    [chart({ bars: [{ ...CHART.bars[0], unit: "ms" }] }), /bar one: no field "unit"/],
+    [chart({ lines: [{ ...CHART.lines[0], label: "a" }] }), /line a: no field "label"/],
+    [chart({ rules: [{ id: "r", label: "r", value: 1, name: "r" }] }), /rule r: no field "name"/],
+    [time({ lanes: [{ id: "c1", label: "c1", name: "c1" }] }), /lane c1: no field "name"/],
+    [time({ spans: [{ ...TIMELINE.spans[0], till: 4 }] }), /span w: no field "till"/],
+    [time({ ticks: [{ at: 1, label: "x", id: "t" }] }), /a tick: no field "id"/],
+  ];
+  for (const [s, why] of bad) assert.throws(() => checkScene("t/s", s), why);
+});
+
+test("checkScene: an op does not change a hidden thing, and a lit set goes before its actors", () => {
+  const lit = { op: "lit", set: "q", ids: ["a"] }, hide = { op: "hide", id: "a" }, off = { op: "lit", set: "q", ids: null };
+  const bad = [
+    [steps({ do: [lit] }, { do: [hide] }), /step 3: the lit set q has the hidden actor "a"/],
+    [steps({ do: [off] }), /no lit set "q" to turn off/],
+    [steps({ do: [lit] }, { do: [off] }, { do: [off] }), /step 4: no lit set "q"/],
+    [steps({ do: [{ op: "set", id: "b", lines: ["1"] }] }), /the op "set" of the hidden "b"/],
+    [steps({ do: [{ op: "meter", id: "b", value: 1, label: "x" }] }), /the op "meter" of the hidden "b"/],
+    [{ ...TIMELINE, steps: [{ say: "One.", do: [{ op: "mark", id: "r", state: "voted" }] }] }, /the op "mark" of the hidden "r"/],
+    [{ ...TIMELINE2, steps: [{ say: "One.", do: [{ op: "mark", id: "r", state: "voted" }] }] }, /the op "mark" of the hidden "r"/],
+  ];
+  for (const [s, why] of bad) assert.throws(() => checkScene("t/s", s), why);
+  checkScene("t/s", steps({ do: [lit] }, { do: [off, hide] }, { do: [{ op: "mark", id: "a", state: "idle" }] }, { do: [{ op: "set", id: "a", lines: ["1"] }, { op: "show", id: "a" }] }));
+});
+
+const page = (scenes = "s", placed = scenes.split(" ")) => `---\nlayout: x\npaper: p\ntopic: t\nscenes: "${scenes}"\n---\n\nText.\n\n${placed.map((s) => `<div data-scene="${s}">x</div>`).join("\n")}\n\n${IN_PAROS}\n\nThe same.\n\n</aside>\n`;
 const paper = (over = {}) => ({ slug: "p", title: "P", authors: "A", year: 2001, link: "https://x", sections: ["1", "2"], topics: [{ slug: "t", title: "T", sections: ["1", "2"] }], ...over });
 
 test("readPage reads the front matter and the places of the scenes", () => {
@@ -87,8 +147,20 @@ test("readPage reads the front matter and the places of the scenes", () => {
 test("checkPapers: papers, pages, scenes and sections agree", () => {
   const ok = [{ p: paper() }, { "p/t": page() }, { "p/s": scene() }];
   checkPapers(...ok);
+  checkPapers(ok[0], { "p/t": page().replace(/<aside[^]*<\/aside>/, "## In paros\n\nThe same.") }, ok[2]);
   const bad = [
     [[{ q: paper() }, ok[1], ok[2]], /slug "p"/],
+    [[{ p: undefined }, ok[1], ok[2]], /p\.ts has no `export default`/],
+    [[{ p: paper({ sections: ["1", "2", "1"] }) }, ok[1], ok[2]], /p: a section is in the list twice/],
+    [[{ p: paper({ topics: [] }) }, ok[1], ok[2]], /p has no topic/],
+    [[{ p: paper({ topic: [] }) }, ok[1], ok[2]], /p: no field "topic"/],
+    [[{ p: paper({ sources: [{ title: "Q", author: "A", year: 2001, link: "https://x" }] }) }, ok[1], ok[2]], /a source of p: no field "author"/],
+    [[{ p: paper({ topics: [{ ...paper().topics[0], chapter: "X" }] }) }, ok[1], ok[2]], /the topic p\/t: no field "chapter"/],
+    [[{ p: paper({ topics: [{ ...paper().topics[0], core: "yes" }] }) }, ok[1], ok[2]], /the field "core" is "yes"/],
+    [[{ p: paper({ topics: [{ ...paper().topics[0], title: "" }] }) }, ok[1], ok[2]], /the topic p\/t has no title/],
+    [[{ p: paper({ topics: [{ ...paper().topics[0], also: [{ source: "Q", section: ["1"] }] }] }) }, ok[1], ok[2]], /`also` of the topic p\/t: no field "section"/],
+    [[ok[0], { "p/t": page().replace("In paros", "The claim") }, ok[2]], /p\/t\.md has no box "In paros"/],
+    [[ok[0], { "p/t": page().replace("In paros", "The claim") + "\nSee ## In paros here.\n" }, ok[2]], /p\/t\.md has no box "In paros"/],
     [[ok[0], {}, ok[2]], /p\/t has no page/],
     [[ok[0], { ...ok[1], "p/u": page() }, ok[2]], /p\/u\.md is a topic of no paper/],
     [[{ p: paper({ order: 0 }) }, ok[1], ok[2]], /the order 0/],
@@ -166,6 +238,23 @@ test("checkScene names the rule that a new op, a chart or a timeline breaks", ()
   const one = (base, over, ...ops) => ({ ...base, steps: [{ say: "One.", do: [...(base === CHART ? [{ op: "show", id: ["one", "two", "a", "b"] }] : []), ...ops] }], ...over });
   const bad = [
     [scene({ kind: "film" }), /no kind "film"/],
+    [one(CHART, { unit: undefined }), /has a unit/],
+    [one(CHART, { bars: Array.from({ length: 11 }, (_, n) => ({ id: `n${n}`, label: "b", value: 1 })) }), /11 bars/],
+    [one(CHART, { rules: [1, 2, 3, 4].map((n) => ({ id: `r${n}`, label: "r", value: n })) }), /4 rules/],
+    [one(CHART, { bars: [{ id: "one", label: "", value: 1 }] }), /bar label/],
+    [one(CHART, { lines: [{ id: "a", name: "", points: [[1, 1], [2, 1]] }] }), /line name/],
+    [one(CHART, { lines: [{ id: "a", name: "a", points: [[1, 1]] }] }), /less than two points/],
+    [one(CHART, { rules: [{ id: "r", label: "", value: 1 }] }), /rule label/],
+    [one(CHART, { rules: [{ id: "a", label: "r", value: 1 }] }), /"a" is empty or used twice/],
+    [one(CHART, {}, { op: "point", line: "z", at: 0 }), /no line "z"/],
+    [one(CHART, {}, { op: "hide", id: "a" }, { op: "point", line: "a", at: 0 }), /point on the hidden line "a"/],
+    [one(CHART, {}, { op: "point", line: "a", at: 0, note: "" }), /the note ""/],
+    [one(TIMELINE, { lanes: [{ id: "c1", label: "" }] }), /lane label/],
+    [one(TIMELINE, { spans: [] }), /no span/],
+    [one(TIMELINE, { spans: [{ id: "a b", lane: "c1", from: 0, to: 1, label: "s" }] }), /of a span has a space/],
+    [one(TIMELINE, { spans: [{ id: "s", lane: "c1", from: 0, to: 1, label: "" }] }), /span label/],
+    [one(TIMELINE, { ticks: [{ at: "x", label: "t" }] }), /the tick "t" at x/],
+    [one(TIMELINE, {}, { op: "pin", id: "w", at: 1, label: "" }), /pin label/],
     [steps({ do: [{ op: "lit", set: "", ids: ["a"] }] }), /no name/],
     [steps({ do: [{ op: "lit", set: "q", ids: [] }] }), /has no actor/],
     [steps({ do: [{ op: "lit", set: "q", ids: ["G"] }] }), /no actor "G"/],
@@ -200,7 +289,8 @@ test("checkScene names the rule that a new op, a chart or a timeline breaks", ()
     [one(TIMELINE, { marks: { idle: "x" } }), /no state "idle"/],
     [one(TIMELINE, { marks: { down: "" } }), /name of the mark/],
     [one(TIMELINE2, {}, { op: "close", id: "o", to: 5 }), /cannot end at 5/],
-    [one(TIMELINE2, {}, { op: "pin", id: "o", at: 80, label: "x" }, { op: "close", id: "o", to: 70 }), /not on the span o|before its pin/],
+    [one(TIMELINE2, {}, { op: "pin", id: "o", at: 80, label: "x" }, { op: "close", id: "o", to: 70 }), /not on the span o/],
+    [{ ...TIMELINE2, steps: [{ say: "One.", do: [{ op: "pin", id: "o", at: 80, label: "x" }] }, { do: [{ op: "close", id: "o", to: 70 }] }] }, /before its pin at 80/],
     [one(TIMELINE2, {}, { op: "link", from: "o", to: "w1" }), /has no end/],
     [one(TIMELINE2, {}, { op: "pin", id: "r", at: 80, label: "x" }), /hidden span "r"/],
     [scene({ marks: { green: "x" } }), /no state "green"/],
@@ -223,7 +313,7 @@ test("the course: the order of the parts, their numbers, their sources and their
     [[undefined, ["a1"]], ["X", ["b2", "c3"]], ["Y", ["d4"]]]);
 });
 
-test("version 2.2: a meter that goes, a dashed message, links, an open span and a hidden lane", () => {
+test("a meter that goes, a dashed message, links, an open span and a hidden lane", () => {
   const f = frames(STAGE2);
   assert.deepEqual([KINDS.disseminator, KINDS.stabilizer], ["DI", "ST"]);
   assert.equal(new Set(Object.values(KINDS)).size, Object.keys(KINDS).length, "each kind has its tag");
@@ -233,6 +323,7 @@ test("version 2.2: a meter that goes, a dashed message, links, an open span and 
   assert.deepEqual(f.marks, { chosen: "fits", down: "does not fit" });
   const t = frames(TIMELINE2);
   assert.deepEqual(t.start.hidden, { c: true, n: true });
+  assert.deepEqual(t.spans.filter((s) => s.open).map((s) => s.id), ["o", "n"], "no end, or `open: true`");
   assert.deepEqual(t.steps[0].state.pins, { o: [{ at: 40, label: "index 3" }] });
   assert.deepEqual(t.steps[1].state.pins, { o: [] });
   assert.deepEqual(t.steps[1].state.ends, { o: 60 });
@@ -264,6 +355,14 @@ test("a topic may tell other papers only, but it names a section", () => {
   checkPapers(...with2({ sections: [], also: [{ source: "Q", sections: ["1"] }] }));
   assert.throws(() => checkPapers(...with2({ sections: [] })), /p\/u names no section/);
   assert.throws(() => checkPapers(...with2({ sections: [], also: [] })), /p\/u names no section/);
+});
+
+test("the topics of a chapter are consecutive", () => {
+  const parts = (...all) => [{ p: paper({ topics: all.map((part, k) => ({ slug: `t${k}`, title: "T", part, sections: ["1", "2"] })) }) },
+    Object.fromEntries(all.map((_, k) => [`p/t${k}`, page(`s${k}`).replace("topic: t", `topic: t${k}`)])), Object.fromEntries(all.map((_, k) => [`p/s${k}`, scene()]))];
+  checkPapers(...parts("X", "X", "Y"));
+  checkPapers(...parts(undefined, "X", undefined));
+  assert.throws(() => checkPapers(...parts("X", "Y", "X")), /the topics of the chapter "X" are not consecutive/);
 });
 
 test("the place, the short path and the bar of a page are no prose", () => {

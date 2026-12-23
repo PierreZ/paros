@@ -853,8 +853,8 @@ button.story-answer:hover, button.story-answer:focus-visible { border-color: var
 .prose .paper-says code { display: inline-block; max-width: 100%; }
 .paper-steps { display: flex; gap: 3px; padding: 0 12px; }
 .paper-step { flex: 1 1 0; min-width: 0; height: 24px; padding: 0; border: 0; background: none; cursor: pointer; }
-.paper-step::before { content: ""; display: block; height: 4px; background: var(--rule); }
-.paper-step.done::before { background: var(--rule-strong); }
+.paper-step::before { content: ""; display: block; height: 4px; background: var(--rule-strong); }
+.paper-step.done::before { height: 7px; background: var(--muted); }
 .paper-step.now::before { height: 10px; background: var(--fg); }
 .paper-step:hover::before { background: var(--accent); }
 .paper-controls { display: flex; flex-wrap: wrap; gap: 8px; padding: 8px 12px 12px; border-top: 1px solid var(--rule); }

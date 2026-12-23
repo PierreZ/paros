@@ -6,6 +6,8 @@
 // nothing.
 (function () {
   var KEY = "paros-course-v1";
+  // The keys of public/paper.js: the last page, the open chapters, the short path.
+  var PAPERS = ["paros-paper", "paros-paper-open", "paros-paper-short"];
 
   function load() {
     var st = null;
@@ -44,8 +46,9 @@
       });
       return out;
     },
-    // Also the last page of the papers (public/paper.js).
-    forget: function () { try { window.localStorage.removeItem(KEY); window.localStorage.removeItem("paros-paper"); } catch (e) { /* storage blocked */ } },
+    // Whether the reader opened a page of the papers, or chose what their index shows.
+    papers: function () { try { return PAPERS.some(function (k) { return window.localStorage.getItem(k) !== null; }); } catch (e) { return false; /* storage blocked */ } },
+    forget: function () { try { [KEY].concat(PAPERS).forEach(function (k) { window.localStorage.removeItem(k); }); } catch (e) { /* storage blocked */ } },
   };
 
   document.addEventListener("paxos:answer", function (e) {

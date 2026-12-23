@@ -160,8 +160,9 @@ Rules of these parts:
 - **A "Break the rule" run ends with a "find the bug" question.** Every flavor page has one.
 - **Every lesson has exercises.** A demo ("Show me how") never counts as solved.
 - **Every screen of the tour fits a 390 x 660 phone.** The smoke test measures each one.
-- **No bench figure of paros on the site.** A paper page may report a result of the paper's own
-  evaluation, with its section.
+- **No bench figures and no performance numbers on the site.** One exception: a page under
+  `/paxos/papers/` may report a result of the paper's own evaluation, said as the paper's, with its
+  section or figure.
 
 Each lesson names one TLC run of a hand model ([`specs/tla/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/);
 `tlc` in `src/course.ts`), and the map shows its count of distinct states with the day of the
@@ -216,9 +217,9 @@ The pages are short and read like slides (`src/layouts/Paper.astro`, `public/pap
 - **The short path.** The `core` topics of all parts, in course order, for the main ideas only. The
   index marks them "★ short path" and can show them alone. A core page links the next one, also in
   the next part. In a part with a core topic, each other page says "optional reading".
-- **The page changes only when the reader asks.** ← and → outside a player, a swipe outside a player
-  and outside a box that scrolls, the bar at the bottom of a phone, and the pager. In a player the
-  arrow keys move one step; the last step of the last scene has the link "Next page".
+- **The page changes only when the reader asks.** ← and →, a swipe, the bar at the bottom of a phone,
+  and the pager. A player, a field and a box that scrolls sideways keep their keys and their swipe. In
+  a player the arrow keys move one step; the last step of the last scene has the link "Next page".
 - **The change of page** is a view transition of the browser (`src/components/PageTurn.astro`), with
   none under reduced motion.
 - The place, the short path and the bar are data of the descriptor, each in a `<nav>`, so they are not
@@ -226,14 +227,17 @@ The pages are short and read like slides (`src/layouts/Paper.astro`, `public/pap
 
 Rules:
 
-- **A paper page explains the paper, not a part of paros**, so it has no "What it does not do" box; it
-  ends with the "In paros" box, and each sentence of that box is proved against the code.
+- **Each page ends with the "In paros" box**, `<aside class="callout" data-tag="In paros">`, or with a
+  section `## In paros`. It says in one or two sentences what paros does with the idea of the page, first where paros departs from the
+  paper, and links the code or the design note. Each sentence is proved against the code. The build
+  fails on a page without the box. A paper page explains the paper, not a part of paros, so it has no
+  "What it does not do" box.
 - **A scene is a drawing, not a run.** The player says so on each one. It shows what the paper
   says, with the message names of the paper. A real run is on the page of the flavor.
-- **Where paros departs from the paper**, one box says it:
-  `<aside class="callout" data-tag="In paros">`.
 - **The whole paper.** The build fails when a section of the descriptor is in no topic, and when
-  a topic has no page, a page no topic, or a scene no page or two (`check()`).
+  a topic has no page, a page no topic, or a scene no page or two (`check()`). It also fails on a
+  field that the types of `src/papers.ts` do not have, and on a missing label, because no type check
+  runs in the build. A new field goes in the types and in the lists of `src/lib/papers.mjs`.
 - **A step has one idea**: a caption of at most 2 sentences and 40 words. In a step the messages
   fly together, then the other ops apply. A message to a hidden actor fails the build: show the
   actor in an earlier step.
@@ -294,6 +298,6 @@ Both run on the built site, so build the wasm and the site first.
   is not solved. Each page of a paper walkthrough plays every
   scene to its last step at 390 px, and so do the scenes of `tests/paper-scenes.mjs`, which use
   every op. The arrow keys, a swipe, the bar of a phone, the short path and the word count of the pages have
-their tests too. With `SMOKE_PORT=<port>`, two checkouts can run the test at the same time. The quorum picker,
+  their tests too. With `SMOKE_PORT=<port>`, two checkouts can run the test at the same time. The quorum picker,
   the `quorums` widget and the `Ready` widget must answer. A new live part gets its test in
   the same pull request. No test is skipped, and a red run is not run again (`AGENTS.md`).

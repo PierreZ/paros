@@ -2,6 +2,13 @@
  * their index): the browser fades from one page to the next, and the bars stay in
  * place. A browser without cross-document view transitions changes the page as
  * usual, and so does one with reduced motion. */
+
+/* A swipe on a topic page changes the page (public/paper.js). Without this rule the
+ * browser reads the same swipe as its own "back", and the two race. */
+@media (any-pointer: coarse) {
+  html:has(.paper-foot) { overscroll-behavior-x: none; }
+}
+
 @media (prefers-reduced-motion: no-preference) {
   @view-transition { navigation: auto; }
   .topbar { view-transition-name: paper-topbar; }
