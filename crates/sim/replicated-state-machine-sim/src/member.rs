@@ -67,7 +67,7 @@ const PACE: &str = "replicated-state-machine-sim pace";
 
 /// How the members of a seed run, drawn once per seed.
 #[derive(Clone, Copy, Debug)]
-struct Pace {
+pub struct Pace {
     tunables: Tunables,
     /// The odds that a member that does not hold the writer takes it.
     lead: f64,
@@ -76,14 +76,28 @@ struct Pace {
     foreign: f64,
     /// The odds of a call that must be refused.
     odd: f64,
+    /// Whether each checkpoint run is as many writes as it can be, and no
+    /// write of one in the quiet tail gets an answer.
+    pub slowest_runs: bool,
 }
 
+/// The odds of [`Pace::slowest_runs`], and the bytes of a chunk then. The state
+/// of a seed is then about seventy chunks.
+const SLOWEST_RUNS: f64 = 0.25;
+const SMALLEST_CHUNK: usize = 48;
+
 impl Pace {
-    fn of(ctx: &SimContext, write_bytes: usize) -> Self {
+    /// The pace of the seed of `ctx`, on a journal whose writes hold
+    /// `write_bytes` at most.
+    #[must_use]
+    pub fn of(ctx: &SimContext, write_bytes: usize, planted: Option<Break>) -> Self {
         if let Some(pace) = ctx.state().get::<Self>(PACE) {
             return pace;
         }
         let random = ctx.random();
+        // The break shows only where a run is many writes.
+        let slowest_runs =
+            random.random_bool(SLOWEST_RUNS) || planted == Some(Break::WaitsForEachPart);
         let chunk_max = write_bytes.min(8 * 1024 + CHUNK_HEADER) - CHUNK_HEADER;
         let odds = |id: u8, most: f64| {
             if swarm_op_enabled(id) {
@@ -100,7 +114,11 @@ impl Pace {
                     random.random_range(1..9usize)
                 },
                 // A state of the longest run fits in about a hundred chunks.
-                chunk_bytes: random.random_range(64..chunk_max + 1),
+                chunk_bytes: if slowest_runs {
+                    SMALLEST_CHUNK
+                } else {
+                    random.random_range(64..chunk_max + 1)
+                },
             },
             // Most seeds let a writer reign for a while.
             lead: 0.01 + 0.3 * random.random::<f64>() * random.random::<f64>(),
@@ -108,6 +126,7 @@ impl Pace {
             truncate: odds(TRUNCATE, 0.3),
             foreign: odds(FOREIGN, 0.1),
             odd: 0.05 + odds(ODD, 0.3),
+            slowest_runs,
         };
         ctx.state().publish(PACE, pace);
         pace
@@ -233,7 +252,8 @@ async fn run(
         records: config.tunables.write_records,
         bytes: config.tunables.write_bytes,
     };
-    let line = Line::new(handle, me, limits, ctx);
+    let slowest_runs = Pace::of(ctx, limits.bytes, planted).slowest_runs;
+    let line = Line::new(handle, me, limits, slowest_runs, ctx);
     let journal = Planted::new(line, planted, me, ctx);
     let mut program = Program::new(ctx, &journal, limits, writers, planted, me);
     program.registry.record(Event::Boot(me));
@@ -324,7 +344,7 @@ impl<'a> Program<'a> {
         planted: Option<Break>,
         me: MemberId,
     ) -> Self {
-        let pace = Pace::of(ctx, limits.bytes);
+        let pace = Pace::of(ctx, limits.bytes, planted);
         Self {
             ctx,
             registry: Registry::of(ctx.state()),

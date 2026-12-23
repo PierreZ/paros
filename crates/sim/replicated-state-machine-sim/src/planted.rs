@@ -55,6 +55,11 @@ pub enum Break {
     /// a member that gets no answer to any write of its checkpoint never ends
     /// it.
     ForgetsRun,
+    /// A member sends no write of its checkpoint run until it read the one
+    /// before. The judge `converge` turns red: where a run is many writes and
+    /// no one gets an answer, the member waits for each of them in turn, and
+    /// the run does not end in time.
+    WaitsForEachPart,
     /// Some reads of member 0 say that the journal ends where the read
     /// starts. The judge `fresh` turns red.
     StaleRead,
@@ -77,6 +82,9 @@ pub struct Planted<J> {
     /// [`Break::AssumesLanded`].
     lost: Mutex<Vec<(Seq, Vec<Value>)>>,
     reading: Mutex<Reading>,
+    /// For [`Break::WaitsForEachPart`]: the run and the first record of the
+    /// last write of a run, until the member knows that it landed.
+    part: Mutex<Option<(Seq, Value)>>,
     /// The orders of the runs that the member took, by the position that each
     /// one covers.
     orders: Mutex<BTreeMap<Seq, BTreeSet<&'static str>>>,
@@ -93,6 +101,7 @@ impl<J: Journal> Planted<J> {
             registry: Registry::of(ctx.state()),
             lost: Mutex::new(Vec::new()),
             reading: Mutex::new(Reading::default()),
+            part: Mutex::new(None),
             orders: Mutex::new(BTreeMap::new()),
         }
     }
@@ -118,6 +127,35 @@ impl<J: Journal> Planted<J> {
         self.member == 0 && self.on == Some(planted)
     }
 
+    fn part(&self) -> std::sync::MutexGuard<'_, Option<(Seq, Value)>> {
+        self.part.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// With [`Break::WaitsForEachPart`]: does another write of the run of
+    /// `records` still wait? If none does, this one waits from now on.
+    fn waits_for_a_part(&self, records: &[Value]) -> bool {
+        let Some(first) = records.first() else {
+            return false;
+        };
+        let covers = match Record::decode(first) {
+            Some(
+                Record::Begin { covers_up_to }
+                | Record::Chunk { covers_up_to, .. }
+                | Record::End { covers_up_to, .. },
+            ) if self.on == Some(Break::WaitsForEachPart) => covers_up_to,
+            _ => return false,
+        };
+        let mut part = self.part();
+        if let Some((of, before)) = &*part
+            && *of == covers
+            && before != first
+        {
+            return true;
+        }
+        *part = Some((covers, first.clone()));
+        false
+    }
+
     fn lost(&self) -> std::sync::MutexGuard<'_, Vec<(Seq, Vec<Value>)>> {
         self.lost.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -133,6 +171,9 @@ impl<J: Journal> Journal for Planted<J> {
         seq: Seq,
         records: Vec<Value>,
     ) -> Result<Written, CallError> {
+        if self.waits_for_a_part(&records) {
+            return Err(CallError::Unknown);
+        }
         let write = (seq, records.clone());
         if self.on == Some(Break::AssumesLanded) {
             if self.lost().contains(&write) {
@@ -149,7 +190,11 @@ impl<J: Journal> Journal for Planted<J> {
             return answer;
         }
         if self.on != Some(Break::BlindResend) {
-            return self.inner.write(leader, seq, records).await;
+            let answer = self.inner.write(leader, seq, records).await;
+            if answer != Err(CallError::Unknown) {
+                self.part().take();
+            }
+            return answer;
         }
         if self.lost().contains(&write) {
             let end = self.inner.read(seq, 1).await?.view.next_seq;
@@ -168,6 +213,8 @@ impl<J: Journal> Journal for Planted<J> {
             return Err(CallError::Unknown);
         }
         let mut page = self.inner.read(from, max).await?;
+        self.part()
+            .take_if(|(_, first)| page.records.contains(first));
         if self.on_first(Break::StaleRead)
             && !page.records.is_empty()
             && self.random.random_bool(ODDS)
