@@ -1299,7 +1299,12 @@ impl Runtime {
             let tasks = bookings
                 .iter()
                 .flat_map(|one| one.tasks().map(move |task| (one, task)));
-            let here = tasks.filter(|(_, (_, on))| on.0 == id);
+            // The nodes of the earlier lives of a machine are at its address, and
+            // it says that they are lost.
+            let at = |id: MachineId| cell.machines()[&id].socket;
+            let here = tasks.filter(|(_, (role, on))| {
+                on.0 == id || (matches!(role, Role::Node(_)) && at(*on) == at(MachineId(id)))
+            });
             here.map(|(one, (role, _))| name(one, role)).collect()
         };
         // It answers so, and goes on: a view that changes for no reason is wrong.
