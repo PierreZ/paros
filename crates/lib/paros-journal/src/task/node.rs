@@ -7,6 +7,7 @@ mod handover;
 mod patience;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::Duration;
 
 use moonpool_buggify::{buggify_with_prob, hint};
 use paros_consensus::contract::limits::{READ_BATCH, READ_TTL_TICKS};
@@ -175,6 +176,8 @@ struct Node<'a, S, N> {
     passes: u8,
     /// The node was out of its configuration at its last scrub.
     spare: bool,
+    /// The scrub of a member rests until this time ([`rest_after`]).
+    rests_until: Duration,
     /// For each controller and each node, by its address, the tick of its
     /// last ask for feedback (a controller), or of the last announcement
     /// to it ([`Node::announce`]).
@@ -214,6 +217,25 @@ enum Flow {
 /// that wakes it, and the packets that already wait behind it
 /// ([`Node::take_waiting`]).
 const TAKE_AT_ONCE: usize = 64;
+
+/// How many times the time of a scrub the node then rests from it.
+const SCRUB_REST: u32 = 15;
+
+/// The longest rest after a scrub. So a pass over a store ends in a bounded
+/// time on any disk: this for each part, and the time to read it.
+const SCRUB_REST_MOST: Duration = Duration::from_secs(10);
+
+/// How long a node does not scrub after a scrub that took `took`.
+///
+/// The beats alone would give the scrub the same number of reads on every
+/// disk. A machine runs the nodes of many journals on one disk, and on a slow
+/// one these reads would take most of it: every vote and every read of the
+/// journals would wait behind them. With this rest, the scrub of one node waits
+/// for its disk a sixteenth of the time at most, while the rest is below its
+/// limit.
+fn rest_after(took: Duration) -> Duration {
+    took.saturating_mul(SCRUB_REST).min(SCRUB_REST_MOST)
+}
 
 /// Runs node `id` of the journal until it retires, or its storage or its
 /// network fails.
@@ -323,6 +345,7 @@ where
         retiring: BTreeSet::new(),
         passes: 1,
         spare,
+        rests_until: Duration::ZERO,
         asked: BTreeMap::new(),
         learned: None,
         relayed_to: BTreeMap::new(),
@@ -512,7 +535,10 @@ where
     /// remembers when a pass over the whole store ended. A node that leaves
     /// its configuration needs a new pass: rot that strikes it while it is
     /// out stays unread until a pass reads it.
-    async fn scrub(&mut self) -> Result<(), TaskError> {
+    ///
+    /// After a scrub that took long, it scrubs nothing for a while
+    /// ([`rest_after`]). A spare that owes a pass does not rest.
+    async fn scrub(&mut self, clock: &impl Clock) -> Result<(), TaskError> {
         let spare = !self.core.is_acceptor();
         if spare != self.spare {
             self.spare = spare;
@@ -520,9 +546,15 @@ where
         }
         // A move waits only for the pass that a spare still owes.
         let soon = spare && self.passes > 0;
+        let start = clock.now();
+        if !soon && start < self.rests_until {
+            return Ok(());
+        }
         if self.storage.scrub(soon).await.map_err(TaskError::Storage)? {
             self.passes = self.passes.saturating_sub(1);
         }
+        let end = clock.now();
+        self.rests_until = end.saturating_add(rest_after(end.saturating_sub(start)));
         Ok(())
     }
 
@@ -821,10 +853,10 @@ where
     }
 
     /// What each beat does, and whether the node retired at it.
-    async fn beat_and_scrub(&mut self) -> Result<Flow, TaskError> {
+    async fn beat_and_scrub(&mut self, clock: &impl Clock) -> Result<Flow, TaskError> {
         self.beat();
         self.announce().await;
-        self.scrub().await?;
+        self.scrub(clock).await?;
         if self.retires_on_its_own().await {
             return Ok(Flow::Retired);
         }
@@ -1448,7 +1480,7 @@ where
             // so steady traffic would otherwise starve the beats (heartbeats,
             // resends, election timeouts, the expiry of calls).
             if wait.is_zero() {
-                let flow = self.beat_and_scrub().await?;
+                let flow = self.beat_and_scrub(&clock).await?;
                 next_beat = next_beat_after(next_beat, tick, clock.now());
                 if flow == Flow::Retired {
                     return Ok(());
@@ -1482,7 +1514,7 @@ where
                 }
                 First::Right(()) if more => {}
                 First::Right(()) => {
-                    let flow = self.beat_and_scrub().await?;
+                    let flow = self.beat_and_scrub(&clock).await?;
                     next_beat = next_beat_after(next_beat, tick, clock.now());
                     if flow == Flow::Retired {
                         return Ok(());
@@ -1851,7 +1883,6 @@ mod tests {
     use std::rc::Rc;
     use std::sync::Mutex;
     use std::task::{Context, Poll, Waker};
-    use std::time::Duration;
 
     use paros_consensus::Value;
     use paros_consensus::contract::{AcceptorWrite, MemStorage, Party};
@@ -2376,6 +2407,99 @@ mod tests {
             let soon = soon.lock().unwrap();
             assert_eq!(soon[..3], [first; 3], "node {node:?} until its pass ended");
             assert_eq!(soon[3..6], [false; 3], "node {node:?} after its pass");
+        }
+    }
+
+    /// A time that the scrub and the clock of one node share. Each wait passes
+    /// at once.
+    #[derive(Default)]
+    struct SharedTime(Mutex<Duration>);
+
+    impl SharedTime {
+        fn pass(&self, time: Duration) {
+            *self.0.lock().unwrap() += time;
+        }
+    }
+
+    impl Clock for &SharedTime {
+        fn now(&self) -> Duration {
+            *self.0.lock().unwrap()
+        }
+
+        async fn sleep(&self, duration: Duration) {
+            NextPoll.sleep(duration).await;
+            self.pass(duration);
+        }
+    }
+
+    /// A node storage whose scrubs take `takes`, and that keeps when each one
+    /// began.
+    struct SlowScrub<'a> {
+        image: Option<MemStorage>,
+        takes: Duration,
+        elapsed: &'a SharedTime,
+        began: &'a Mutex<Vec<Duration>>,
+    }
+
+    impl Storage for SlowScrub<'_> {
+        type Image = Option<MemStorage>;
+        type Write = WriteOp;
+
+        fn load(&mut self) -> impl Future<Output = io::Result<Option<MemStorage>>> {
+            std::future::ready(Ok(self.image.take()))
+        }
+
+        fn persist(&mut self, _writes: &[WriteOp]) -> impl Future<Output = io::Result<()>> {
+            std::future::ready(Ok(()))
+        }
+
+        fn scrub(&mut self, _soon: bool) -> impl Future<Output = io::Result<bool>> {
+            self.began.lock().unwrap().push(self.elapsed.now());
+            self.elapsed.pass(self.takes);
+            std::future::ready(Ok(false))
+        }
+    }
+
+    /// The times from the start of a scrub of `node` to the next one, when each
+    /// scrub takes `takes`. Node 1 is a spare, node 2 a member.
+    fn between_scrubs(node: u64, takes: Duration) -> Vec<Duration> {
+        let config = journal(1).with_members([2, 3].map(NodeId));
+        let node = NodeId(node);
+        let (elapsed, began) = (SharedTime::default(), Mutex::default());
+        let storage = SlowScrub {
+            image: Some(MemStorage::new(config.node_config(node))),
+            takes,
+            elapsed: &elapsed,
+            began: &began,
+        };
+        let run = run_node(&config, node, storage, Unused, &elapsed, Unused);
+        let mut run = pin!(run);
+        let mut cx = Context::from_waker(Waker::noop());
+        while began.lock().unwrap().len() < 6 {
+            assert!(run.as_mut().poll(&mut cx).is_pending(), "the node runs");
+        }
+        let began = began.lock().unwrap();
+        let next = |two: &[Duration]| two[1].saturating_sub(two[0]);
+        began.windows(2).map(next).collect()
+    }
+
+    #[test]
+    fn the_scrub_leaves_a_slow_disk_to_the_journal() {
+        let tick = journal(1).tunables.tick;
+        let within = |takes: Duration, rest: Duration| {
+            for between in between_scrubs(2, takes) {
+                let rested = between.saturating_sub(takes);
+                assert!(rested >= rest, "{takes:?}: it rested {rested:?}");
+                // A pass ends in a bounded time, also on the slowest disk.
+                assert!(rested <= rest + 2 * tick, "{takes:?}: it rested {rested:?}");
+            }
+        };
+        within(Duration::ZERO, Duration::ZERO);
+        within(Duration::from_millis(200), Duration::from_secs(3));
+        within(Duration::from_secs(2), SCRUB_REST_MOST);
+        // A move waits for the pass of a spare.
+        for between in between_scrubs(1, Duration::from_millis(200)) {
+            assert!(between <= Duration::from_millis(200) + 2 * tick);
         }
     }
 

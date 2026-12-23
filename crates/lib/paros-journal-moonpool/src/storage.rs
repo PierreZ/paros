@@ -105,7 +105,8 @@
 //! report it again and the node stays up until the repair. So a running
 //! node sees rot before a second fault makes its next open refuse. The
 //! beats drive the scrub, not the commits: a quiet journal still repairs
-//! its disk. A damaged entry that no key points at any more has no twin
+//! its disk. On a slow disk the node beats without a scrub for a while after
+//! each one that took long. A damaged entry that no key points at any more has no twin
 //! and nothing to fetch, but the open still reads its batch: the store
 //! then merges until its file pair is gone
 //! ([`Journal::holds_stale_damage`]).
