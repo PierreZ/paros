@@ -156,6 +156,7 @@ impl ColocatedNode {
             leader: None,
             ballot,
             election_elapsed: 0,
+            campaign_soon: false,
             move_elapsed: 0,
             pull_index: None,
             pull_beats: 0,

@@ -19,6 +19,13 @@ pub const HEARTBEAT_TICKS: u64 = 1;
 // `tick` beats unconditionally, so the cadence is one tick by definition.
 const _: () = assert!(HEARTBEAT_TICKS == 1);
 
+/// How long a member waits with no leader before it campaigns, when a jump
+/// past its acceptor floor ended its own campaign or leadership
+/// (`ColocatedNode::end_past_floor`): the least election timeout of the
+/// driver contract (`2 * HEARTBEAT_TICKS`), so a live leader beats before it
+/// fires. A shorter election timeout of the driver wins.
+pub(super) const SOON_TICKS: u64 = 2 * HEARTBEAT_TICKS;
+
 impl ColocatedNode {
     /// Broadcast one leader beat ([`ColocatedNode::tick`] beats through
     /// here, once per tick).
@@ -114,6 +121,7 @@ impl ColocatedNode {
             if self.role == NodeRole::Follower {
                 self.leader = Some(from);
                 self.election_elapsed = 0;
+                self.campaign_soon = false;
             } else {
                 self.become_follower(Some(from));
             }

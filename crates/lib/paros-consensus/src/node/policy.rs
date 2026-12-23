@@ -124,7 +124,12 @@ impl ColocatedNode {
         let marks = self.durable_marks();
         let ballot = self.ballot;
         let promised = self.acceptor.promised();
-        self.campaign_now(seen);
+        self.round_floor = self.round_floor.max(seen.round);
+        // The timeout's own bookkeeping: the clock restarts and the driver
+        // draws the next timeout.
+        self.election_elapsed = 0;
+        self.needs_election_timeout = true;
+        self.on_check_leader();
         assert!(
             self.ballot >= ballot,
             "a campaign never lowers the operating ballot"
@@ -135,19 +140,6 @@ impl ColocatedNode {
         );
         self.assert_marks_monotone(marks);
         self.assert_invariants();
-    }
-
-    /// Open a campaign above `seen` at once, by the path a timeout takes:
-    /// [`ColocatedNode::campaign_above`] and a jump that closed this node's
-    /// campaign (`on_trimmed_to`) share it. `seen` only raises the volatile
-    /// round floor.
-    pub(super) fn campaign_now(&mut self, seen: Ballot) {
-        self.round_floor = self.round_floor.max(seen.round);
-        // The timeout's own bookkeeping: the clock restarts and the driver
-        // draws the next timeout.
-        self.election_elapsed = 0;
-        self.needs_election_timeout = true;
-        self.on_check_leader();
     }
 
     /// The driver supplies a randomized election timeout (in ticks, with

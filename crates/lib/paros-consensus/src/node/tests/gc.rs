@@ -6,6 +6,7 @@
 use super::*;
 use crate::collector::GcStep;
 use crate::matchmaker::{GcAck, GcRequest, ReconfigurePurpose, ReconfigureRequest};
+use crate::node::replication::SOON_TICKS;
 
 /// Three nodes and three matchmakers; node 0 leads, then shrinks the
 /// configuration from `{0, 1, 2}` to `{0, 1}` and decides one write under
@@ -835,12 +836,10 @@ fn the_floor_point_of_a_deposed_leader_stops_at_its_own_prefix() {
 
 /// A trim point names no ballot. A leader that jumps past its prefix and past
 /// the acceptor floor may skip slots of a later ballot, so it stops leading,
-/// and no floor point of it covers them. It campaigns again at once, at a
-/// higher round: no other node leads.
+/// and no floor point of it covers them.
 #[test]
 fn a_leader_that_jumps_past_the_acceptor_floor_stops_leading() {
     let (mut nodes, first) = an_old_leader_beats_on();
-    let led = nodes[0].ballot();
     let _ = nodes[0].catch_up_request(first);
     nodes[0].step(Message::TrimmedTo {
         from: NodeId(1),
@@ -848,18 +847,68 @@ fn a_leader_that_jumps_past_the_acceptor_floor_stops_leading() {
         state: crate::journal::JournalState::default(),
     });
     assert!(nodes[0].first_unchosen() > first, "the jump is taken");
-    assert!(!nodes[0].is_leader(), "the jump ends the leadership");
-    assert!(
-        nodes[0].ballot().round > led.round && nodes[0].ballot().node == led.node,
-        "the node campaigns again at once, above its old round"
-    );
-    assert_eq!(nodes[0].election_elapsed(), 0);
     beat_at_the_later_members(&mut nodes);
     for later in [7, 8] {
         let acceptor = nodes[later].acceptor();
         assert!(acceptor.records().contains_key(&first), "node {later}");
     }
     assert!(!nodes[0].is_leader(), "the jump ends the leadership");
+    // Node 0 waits for a live leader before it campaigns: the beat of node
+    // 3 stops its clock, and it never campaigns against node 3.
+    nodes[0].set_election_timeout(NO_CHECK_QUORUM);
+    nodes[3].tick();
+    let sent = drain(&mut nodes[3]);
+    deliver_filtered(&mut nodes, sent, |to, msg| {
+        to.0 == 0 && matches!(msg, Message::Heartbeat { .. })
+    });
+    assert_eq!(nodes[0].leader(), Some(NodeId(3)));
+    for _ in 0..4 * SOON_TICKS {
+        nodes[0].tick();
+        let _ = drain(&mut nodes[0]);
+    }
+    assert_eq!(nodes[0].leader(), Some(NodeId(3)));
+    assert_eq!(
+        nodes[0].ballot(),
+        nodes[3].ballot(),
+        "node 0 follows node 3 and does not campaign"
+    );
+    assert!(nodes[3].is_leader());
+}
+
+/// A leader at the highest ballot that jumps past its acceptor floor stops
+/// leading, and its followers still wait for its beats. It campaigns after
+/// `SOON_TICKS` with no leader, not after its election timeout; with no
+/// election clock it never campaigns by itself.
+#[test]
+fn a_leader_that_jumps_past_its_floor_campaigns_soon() {
+    for timeout in [NO_CHECK_QUORUM, 0] {
+        let ids: [u64; 3] = [0, 1, 2];
+        let mut nodes = ids.map(|id| deployed_node(id, &ids, &ids, 1));
+        elect(&mut nodes, &mut registries(1), 0);
+        let _ = nodes[0].propose_entry(entry(1, 1, 7));
+        pump(&mut nodes, 0);
+        let led = nodes[0].ballot();
+        let own = nodes[0].first_unchosen();
+        nodes[0].end_past_floor(Slot(own.0 + 1));
+        assert!(!nodes[0].is_leader());
+        assert_eq!(
+            nodes[1].leader(),
+            Some(NodeId(0)),
+            "node 1 waits for node 0"
+        );
+        nodes[0].set_election_timeout(timeout);
+        for _ in 0..SOON_TICKS {
+            nodes[0].tick();
+        }
+        if timeout == 0 {
+            assert_eq!(nodes[0].ballot(), led, "no clock, no campaign");
+        } else {
+            assert!(
+                nodes[0].ballot().round > led.round,
+                "node 0 campaigns again, above its old round"
+            );
+        }
+    }
 }
 
 /// A floor point covers the slots below the acceptor floor already, so a
@@ -890,9 +939,9 @@ fn a_leader_that_jumps_to_its_own_prefix_leads_on() {
     pump(&mut nodes, 0);
     let own = nodes[0].first_unchosen();
     assert!(own > nodes[0].acceptor().first_slot());
-    assert!(!nodes[0].end_past_floor(own));
+    nodes[0].end_past_floor(own);
     assert!(nodes[0].is_leader());
-    assert!(nodes[0].end_past_floor(Slot(own.0 + 1)));
+    nodes[0].end_past_floor(Slot(own.0 + 1));
     assert!(!nodes[0].is_leader(), "one slot more ends the leadership");
 }
 

@@ -97,6 +97,7 @@ impl ColocatedNode {
                 }
                 if self.prepare_restarts_clock(ballot, config.as_ref()) {
                     self.election_elapsed = 0;
+                    self.campaign_soon = false;
                 }
                 // The configuration this ballot was registered with: what this
                 // node's own next campaign registers (a matchmaker deployment).
