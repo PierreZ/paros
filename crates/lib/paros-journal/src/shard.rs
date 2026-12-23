@@ -210,7 +210,12 @@ pub(crate) struct Ledger {
 ///
 /// The pool keeps a spare for each member that loses its store. Before a
 /// move, the pool is the members and the spares, and it keeps as many
-/// clean copies as the configuration has members. A move takes a spare,
+/// clean copies as the configuration has members, and loses no more
+/// copies than the configuration tolerates failures: a journal controller
+/// takes a spare that it still finds fresh, and it may keep a lost member
+/// while it replaces a silent one, so a target can hold every lost copy
+/// of the pool. A spare that a controller reports gone leaves the pool,
+/// and gives its loss back. A move takes a spare,
 /// and each member that leaves is a spare again once the move ends
 /// (departure M3), but no copy while the move runs. So each target
 /// of a move, booked or declared, gives the pool a second list, `next`,
@@ -301,7 +306,7 @@ impl Pool {
     }
 
     /// The shard that the pool needs now ([`Pool`]).
-    fn shard(&self, booked: &BTreeMap<Booked, Vec<String>>) -> PoolShard {
+    fn shard(&self, booked: &BTreeMap<Booked, Vec<String>>, quorum: QuorumSystem) -> PoolShard {
         let members: BTreeSet<&String> = self.members.iter().collect();
         let targets: Vec<&Vec<String>> = self.next.iter().chain(booked.values()).collect();
         let offered: BTreeSet<&String> = if self.spares.is_empty() {
@@ -358,14 +363,27 @@ impl Pool {
                 "paros-journal: the node pool keeps a booked move's spare"
             );
         }
-        let need = targets
-            .iter()
-            .map(|target| target.len())
-            .fold(members.len(), usize::max)
+        let sizes = || {
+            targets
+                .iter()
+                .map(|target| target.len())
+                .chain([members.len()])
+        };
+        let need = sizes().fold(0, usize::max)
             // Each held node is in both lists. The engine caps the need at
             // the length of each list, so a cap here would give the slack of
             // the longer list to a member that leaves.
             + held.len();
+        // A controller takes a spare that it still finds fresh, and may
+        // keep a lost member while it replaces a silent one: a target can
+        // hold every lost copy of the pool. So the copies that stay after
+        // every move lose no more than the configuration of fewest
+        // failures tolerates.
+        let failures = sizes()
+            .map(|size| quorum.tolerated_failures(size))
+            .min()
+            .unwrap_or(0);
+        let need = need.max(before.len().min(after.len()).saturating_sub(failures));
         let next = (after != before).then(|| after.into_iter().cloned().collect());
         (before.into_iter().cloned().collect(), next, need)
     }
@@ -700,8 +718,8 @@ impl Ledger {
 
     /// The shard of the node pool, when it changed since the last
     /// declaration ([`Pool`]).
-    fn pool_change(&mut self) -> Option<PoolShard> {
-        let shard = self.pool.shard(&self.booked);
+    fn pool_change(&mut self, quorum: QuorumSystem) -> Option<PoolShard> {
+        let shard = self.pool.shard(&self.booked, quorum);
         if self.pool.declared.as_ref() == Some(&shard) {
             return None;
         }
@@ -738,7 +756,8 @@ fn end_bookings(config: &JournalConfig, bookings: &[Booked]) {
 /// Declares the node pool of the journal of `config` ([`node_pool`]), when
 /// it changed since its last declaration ([`Pool`]).
 fn declare_node_pool(config: &JournalConfig) {
-    let Some((members, next, need)) = with_ledger(config.journal, Ledger::pool_change).flatten()
+    let Some((members, next, need)) =
+        with_ledger(config.journal, |ledger| ledger.pool_change(config.quorum)).flatten()
     else {
         return;
     };
@@ -1854,17 +1873,21 @@ mod tests {
         ledger.first_spares(&names(&["d"]));
         ledger.lead(&[names(&["a", "b", "c"])]);
         assert_eq!(
-            ledger.pool_change(),
+            ledger.pool_change(QuorumSystem::Majority),
             Some((names(&["a", "b", "c", "d"]), None, 3))
         );
-        assert_eq!(ledger.pool_change(), None, "an unchanged pool");
+        assert_eq!(
+            ledger.pool_change(QuorumSystem::Majority),
+            None,
+            "an unchanged pool"
+        );
         // The booking of a move from b onto d: b leaves, so the pool after
         // the move holds no spare. Each list keeps three copies.
         let handle = Address::from("handle");
         let target = [NodeId(1), NodeId(3), NodeId(4)];
         ledger.book(&handle, ballot(1, 0), &target, &names(&["a", "c", "d"]));
         assert_eq!(
-            ledger.pool_change(),
+            ledger.pool_change(QuorumSystem::Majority),
             Some((
                 names(&["a", "b", "c", "d"]),
                 Some(names(&["a", "c", "d"])),
@@ -1875,14 +1898,45 @@ mod tests {
         // stays the same.
         ledger.lead(&[names(&["a", "b", "c"]), names(&["a", "c", "d"])]);
         assert!(ledger.end(&handle, ballot(1, 0), &target));
-        assert_eq!(ledger.pool_change(), None);
+        assert_eq!(ledger.pool_change(QuorumSystem::Majority), None);
         // Once the move is done, b left with its store: it is a spare
         // again at once (departure M3), whatever the controller offers.
         ledger.lead(&[names(&["a", "c", "d"])]);
         ledger.offer(&Address::from("controller"), &[], &[]);
         assert_eq!(
-            ledger.pool_change(),
+            ledger.pool_change(QuorumSystem::Majority),
             Some((names(&["a", "b", "c", "d"]), None, 3))
+        );
+    }
+
+    #[test]
+    fn the_pool_loses_no_more_copies_than_the_configuration_tolerates() {
+        // Three members under a majority tolerate one failure: of the five
+        // hosts, four stay clean, so a lost member and a lost spare never
+        // meet in one target.
+        let mut ledger = Ledger::default();
+        ledger.first_spares(&names(&["d", "e"]));
+        ledger.lead(&[names(&["a", "b", "c"])]);
+        assert_eq!(
+            ledger.pool_change(QuorumSystem::Majority),
+            Some((names(&["a", "b", "c", "d", "e"]), None, 4))
+        );
+        // A 2x3 grid tolerates one failure too: eight of nine stay clean.
+        let mut ledger = Ledger::default();
+        ledger.first_spares(&names(&["g", "h", "i"]));
+        ledger.lead(&[names(&["a", "b", "c", "d", "e", "f"])]);
+        let grid = QuorumSystem::Grid { rows: 2, cols: 3 };
+        assert_eq!(ledger.pool_change(grid).map(|(_, _, need)| need), Some(8));
+        // Five members under a majority tolerate two: five of seven, as
+        // many as the members.
+        let mut ledger = Ledger::default();
+        ledger.first_spares(&names(&["f", "g"]));
+        ledger.lead(&[names(&["a", "b", "c", "d", "e"])]);
+        assert_eq!(
+            ledger
+                .pool_change(QuorumSystem::Majority)
+                .map(|(_, _, need)| need),
+            Some(5)
         );
     }
 
@@ -1891,18 +1945,18 @@ mod tests {
         let mut ledger = Ledger::default();
         ledger.first_spares(&names(&["d", "e"]));
         ledger.lead(&[names(&["a", "b", "c"])]);
-        assert!(ledger.pool_change().is_some());
+        assert!(ledger.pool_change(QuorumSystem::Majority).is_some());
         // The controller reports d lost: d leaves the pool.
         let controller = Address::from("controller");
         ledger.offer(&controller, &names(&["e"]), &names(&["d"]));
         assert_eq!(
-            ledger.pool_change(),
+            ledger.pool_change(QuorumSystem::Majority),
             Some((names(&["a", "b", "c", "e"]), None, 3))
         );
         // It restarts with an empty view and offers every spare: d stays
         // out.
         ledger.offer(&controller, &names(&["d", "e"]), &[]);
-        assert_eq!(ledger.pool_change(), None);
+        assert_eq!(ledger.pool_change(QuorumSystem::Majority), None);
     }
 
     #[test]
@@ -1910,27 +1964,27 @@ mod tests {
         let mut ledger = Ledger::default();
         ledger.first_spares(&names(&["d"]));
         ledger.lead(&[names(&["a", "b", "c"])]);
-        assert!(ledger.pool_change().is_some());
+        assert!(ledger.pool_change(QuorumSystem::Majority).is_some());
         let (one, two) = (Address::from("controller 1"), Address::from("controller 2"));
         ledger.offer(&one, &[], &[]);
         ledger.offer(&two, &[], &[]);
         let members = Some((names(&["a", "b", "c"]), None, 3));
-        assert_eq!(ledger.pool_change(), members);
+        assert_eq!(ledger.pool_change(QuorumSystem::Majority), members);
         let spare = names(&["d"]);
         ledger.offer(&one, &spare, &[]);
-        assert_eq!(ledger.pool_change(), None);
+        assert_eq!(ledger.pool_change(QuorumSystem::Majority), None);
         ledger.offer(&two, &spare, &[]);
         assert_eq!(
-            ledger.pool_change(),
+            ledger.pool_change(QuorumSystem::Majority),
             Some((names(&["a", "b", "c", "d"]), None, 3))
         );
         // A controller that stops offering it (its feedback is late) does
         // not take the spare out: a fault may have struck a member on its
         // account.
         ledger.offer(&one, &[], &[]);
-        assert_eq!(ledger.pool_change(), None);
+        assert_eq!(ledger.pool_change(QuorumSystem::Majority), None);
         ledger.offer(&one, &[], &spare);
-        assert_eq!(ledger.pool_change(), members);
+        assert_eq!(ledger.pool_change(QuorumSystem::Majority), members);
     }
 
     #[test]
@@ -1939,14 +1993,14 @@ mod tests {
         ledger.lead(&[names(&["a", "b", "c"])]);
         ledger.offer(&Address::from("controller 1"), &[], &[]);
         assert_eq!(
-            ledger.pool_change(),
+            ledger.pool_change(QuorumSystem::Majority),
             Some((names(&["a", "b", "c"]), None, 3))
         );
         // The leader moves onto d in place of a: a keeps its store, and a
         // configuration can go back to it before any controller offers it.
         ledger.lead(&[names(&["b", "c", "d"])]);
         assert_eq!(
-            ledger.pool_change(),
+            ledger.pool_change(QuorumSystem::Majority),
             Some((names(&["a", "b", "c", "d"]), None, 3))
         );
     }
@@ -1958,12 +2012,12 @@ mod tests {
         let spare = names(&["d"]);
         ledger.offer(&Address::from("controller 1"), &spare, &[]);
         assert_eq!(
-            ledger.pool_change(),
+            ledger.pool_change(QuorumSystem::Majority),
             Some((names(&["a", "b", "c", "d"]), None, 3))
         );
         ledger.retiring("d");
         assert_eq!(
-            ledger.pool_change(),
+            ledger.pool_change(QuorumSystem::Majority),
             Some((names(&["a", "b", "c"]), None, 3))
         );
     }
@@ -1976,15 +2030,15 @@ mod tests {
         let mut ledger = Ledger::default();
         ledger.lead(&[names(&["a", "b", "c"])]);
         ledger.offer(&Address::from("controller 1"), &names(&["d"]), &[]);
-        assert!(ledger.pool_change().is_some());
+        assert!(ledger.pool_change(QuorumSystem::Majority).is_some());
         ledger.retiring("d");
         assert_eq!(
-            ledger.pool_change(),
+            ledger.pool_change(QuorumSystem::Majority),
             Some((names(&["a", "b", "c"]), None, 3))
         );
         ledger.lead(&[names(&["a", "b", "c"]), names(&["a", "b", "d"])]);
         assert_eq!(
-            ledger.pool_change(),
+            ledger.pool_change(QuorumSystem::Majority),
             Some((names(&["a", "b", "c"]), Some(names(&["a", "b"])), 3))
         );
     }
@@ -1999,13 +2053,13 @@ mod tests {
         ledger.offer(&Address::from("controller 1"), &names(&["d"]), &[]);
         ledger.asked_to_retire("c");
         assert_eq!(
-            ledger.pool_change(),
+            ledger.pool_change(QuorumSystem::Majority),
             Some((names(&["a", "b", "c", "d"]), None, 3)),
             "a member keeps its copy"
         );
         ledger.lead(&[names(&["a", "b", "d"])]);
         assert_eq!(
-            ledger.pool_change(),
+            ledger.pool_change(QuorumSystem::Majority),
             Some((names(&["a", "b", "d"]), None, 3)),
             "once it leaves, it is no spare"
         );
@@ -2021,18 +2075,18 @@ mod tests {
         ledger.asked_to_retire("d");
         ledger.lead(&[names(&["a", "b", "c"])]);
         assert_eq!(
-            ledger.pool_change(),
+            ledger.pool_change(QuorumSystem::Majority),
             Some((names(&["a", "b", "c"]), None, 3))
         );
         ledger.lead(&[names(&["a", "b", "c"]), names(&["a", "b", "c", "d"])]);
         assert_eq!(
-            ledger.pool_change(),
+            ledger.pool_change(QuorumSystem::Majority),
             Some((names(&["a", "b", "c", "d"]), None, 5)),
             "a growing move needs every node"
         );
         ledger.lead(&[names(&["a", "b", "c"]), names(&["a", "b", "d"])]);
         assert_eq!(
-            ledger.pool_change(),
+            ledger.pool_change(QuorumSystem::Majority),
             Some((
                 names(&["a", "b", "c", "d"]),
                 Some(names(&["a", "b", "d"])),
@@ -2043,7 +2097,7 @@ mod tests {
         );
         ledger.offer(&Address::from("controller 1"), &names(&["e"]), &[]);
         assert_eq!(
-            ledger.pool_change(),
+            ledger.pool_change(QuorumSystem::Majority),
             Some((
                 names(&["a", "b", "c", "d", "e"]),
                 Some(names(&["a", "b", "d", "e"])),
@@ -2054,7 +2108,7 @@ mod tests {
         // The call strikes it after all.
         ledger.retiring("d");
         assert_eq!(
-            ledger.pool_change(),
+            ledger.pool_change(QuorumSystem::Majority),
             Some((
                 names(&["a", "b", "c", "e"]),
                 Some(names(&["a", "b", "e"])),
@@ -2176,7 +2230,7 @@ mod tests {
             &names(&["a", "b", "c", "d", "e"]),
         );
         assert_eq!(
-            ledger.pool_change(),
+            ledger.pool_change(QuorumSystem::Majority),
             Some((names(&["a", "b", "c", "d", "e"]), None, 5))
         );
     }
