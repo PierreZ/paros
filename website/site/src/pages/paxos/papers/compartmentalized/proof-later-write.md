@@ -32,10 +32,11 @@ index: `i < j`.**
 - When the read `x` completes, all commands in index `i` and smaller are chosen.
 - By the first case, `y` is chosen in an index `j` with `i < j`.
 
-These two cases use only the log order and consensus. The rows and columns of the acceptor grid have no
-part in them (our reading). They have one in the [next two cases](../proof-later-read/).
+These two cases use only the log order and consensus (our reading). The acceptor grid has a part in the
+[next two cases](../proof-later-read/).
 
 ## In paros
 
-- As the paper: a replica applies the chosen entries in log order and never goes over a gap
-  ([`replica.rs`](https://github.com/PierreZ/paros/blob/main/crates/lib/paros-consensus/src/replica.rs)).
+- As the paper: a replica applies the chosen entries in log order and never goes over a gap by itself. A
+  late replica can take the state of a peer at its trim point (`Replica::trim_to` in
+  [`replica.rs`](https://github.com/PierreZ/paros/blob/main/crates/lib/paros-consensus/src/replica.rs)).

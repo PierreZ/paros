@@ -22,8 +22,9 @@ such that (a) `complete(H')` is equivalent to a sequential history `S`, and (b) 
 - **Equivalent**: each client has the same events in the same order.
 - `<_H` is **happens before**: one operation ends before the other one begins. If two operations have
   this order in `H`, they must have it in `S`.
-- **Sequential history**: the paper does not define it. Our reading: one operation at a time, and each
-  response is correct.
+- **Sequential history**: the paper does not define it. Our reading: one operation at a time.
+- **Legal**: the [proof](../proof-order/) also says this word, with no definition. Our reading: each
+  response is correct. We need both here.
 
 `S` is then a **linearization** of `H`. The one of the paper for `H_wwr` is:
 

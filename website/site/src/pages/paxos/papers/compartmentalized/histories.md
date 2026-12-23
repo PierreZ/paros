@@ -7,8 +7,8 @@ description: A history is the list of the requests and responses of all clients,
 ---
 
 To make the idea of [linearizable](../linearizable/) exact, the paper writes an execution as a list of
-events. Here
-`w(0)` and `w(1)` write to one register, `r()` reads it, and `c1.w(0)` is an event of client `c1`.
+events. Here `w(0)` and `w(1)` write to one register, `r()` reads it, and `c1.w(0)` is an event of
+client `c1`. `c1.OK` ends a write of `c1`, and `c1.0` ends a read that gives 0.
 
 <div data-scene="histories"><p class="aside">The animation needs JavaScript.</p></div>
 

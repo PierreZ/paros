@@ -51,7 +51,7 @@ const scene: StageScene = {
         { op: "set", id: "c2", lines: ["y ended", "j = 2"] },
       ] },
     { say: "What if `c2` asked the other row? It meets the same column too, in `a1`.",
-      do: [{ op: "lit", set: "r", ids: ["a1", "a2"] }] },
+      do: [{ op: "lit", set: "r", ids: ["a1", "a2"], title: "the other row" }] },
   ],
 };
 export default scene;

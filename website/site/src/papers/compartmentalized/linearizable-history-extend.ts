@@ -21,7 +21,7 @@ const scene: TimelineScene = {
   ticks: [{ at: 12, label: "the history ends" }],
   steps: [
     { say: "Figure 14 of the paper. The register starts at 0, `c1` has no response to `w(1)`, and `c2` reads 1." },
-    { say: "`complete(H)` has only the read. A read alone gives the first value, 0, so no sequential history has the response 1.",
+    { say: "`complete(H)` has only the read. Our reading: a read alone gives the first value, 0, so no legal sequential history has the response 1.",
       do: [{ op: "show", id: "n1" }] },
     { say: "Now add the response `c1.OK` at the end. This longer history is `H'`.",
       do: [{ op: "hide", id: "n1" }, { op: "pin", id: "w", at: 12, label: "OK, added" }] },

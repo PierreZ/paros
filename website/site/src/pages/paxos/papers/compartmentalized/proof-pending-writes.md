@@ -17,21 +17,23 @@ A request with no response is **pending**. Which pending requests get a response
 **Let `k` be the largest log index that a complete operation of `H` wrote or read: add a response to
 every pending write with an index from 0 to `k`.**
 
-An operation is complete when it has its response, and `complete(H)` is `H` with only these. The index
-of a write is the log entry in which it is chosen.
+An operation is complete when it has its response, and `complete(H)` is `H` with only these.
 
 ## Why is there a write at each index up to k?
 
 <div data-scene="proof-pending-writes-log"><p class="aside">The animation needs JavaScript.</p></div>
+
+For every index from 0 to `k`, `H` has a write, possibly pending, that is chosen in that log entry.
 
 - **A complete write has index `k`.** The protocol executes commands in log order. So the write can
   complete only after all writes with a smaller index are chosen, and executed by some replica.
 - **A complete read reads from index `k`.** The write at index `k` was executed. So again, all writes
   with a smaller index are chosen.
 
-The new responses are the results of the `k + 1` commands, executed in log order.
+To get the new responses, execute the `k + 1` commands in log order. Only the pending writes get a new
+response.
 
-The proof does not name the case of an entry with a noop, a command that does nothing.
+The proof does not name the case of a noop, a command that does nothing.
 
 ## In paros
 

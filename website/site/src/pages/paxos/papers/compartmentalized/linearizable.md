@@ -6,9 +6,9 @@ scenes: "linearizable linearizable-none"
 description: The clients see no difference between the system and one machine that does all requests one at a time.
 ---
 
-The paper claims that its [leaderless reads](../leaderless-read/) are **linearizable**. The clients
-then cannot see a difference between the system and one machine that does all requests one at a time.
-That makes such a system easy to think about.
+The paper proves that its [leaderless reads](../leaderless-read/) are **linearizable**. This is a
+correctness condition for distributed systems: the clients cannot see a difference between the system
+and one machine that does all requests one at a time. That makes such a system easy to think about.
 
 The example is a system that holds one register. `w(0)` writes 0, `w(1)` writes 1, and `r()` reads.
 A client waits for its response before it sends a new request, so it has at most one open operation.
