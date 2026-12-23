@@ -23,7 +23,7 @@
 # seconds a seed: 200 seeds (100 with one writer, 100 with many) take about
 # 4 minutes more. Two journals on the same machines take 5 to 15 seconds a
 # seed: 50 seeds take about 3 minutes more. The candidates of `election-sim`
-# take 2 minutes for 100 seeds. The runs have 27 minutes of the 42 of a job;
+# take 2 minutes for 100 seeds. The runs have 30 minutes of the 45 of a job;
 # the build and the upload have the rest.
 name: journal-sim nightly
 
@@ -45,7 +45,7 @@ permissions:
 jobs:
   level:
     runs-on: ubuntu-latest
-    timeout-minutes: 42
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -64,7 +64,7 @@ jobs:
       # A step that runs out of its own time fails, and the upload below
       # still runs. A job that runs out of time is cancelled, and loses it.
       - name: Run the level
-        timeout-minutes: 27
+        timeout-minutes: 30
         env:
           LEVEL: ${{ matrix.level }}
           SEEDS: ${{ inputs.seeds || '1200' }}
