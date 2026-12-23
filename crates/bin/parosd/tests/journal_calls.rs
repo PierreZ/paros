@@ -174,6 +174,8 @@ struct Shared {
     down: BTreeSet<String>,
     /// The journal exists: the second client starts.
     created: bool,
+    /// The first client ended, also with an error.
+    over: bool,
     /// How many clients have no more commands to run.
     ended: usize,
     typed: Typed,
@@ -507,12 +509,16 @@ async fn type_commands(ctx: &SimContext, run: &Run, pen: Pen, who: &str) -> Simu
 enum Case {
     TwoClients(Pen),
     ManyPages,
-    Deposed { again: bool },
+    Deposed {
+        again: bool,
+    },
     OneMachineDies,
     NoAnswer,
     CommandWithoutAnswer,
     DeposedCommand,
     TimeLimit,
+    /// The first client fails before the journal exists.
+    NoJournal,
 }
 
 /// The first client. It forms the cell, and judges at the end.
@@ -525,11 +531,21 @@ impl Workload for First {
     }
 
     async fn run(&mut self, ctx: &SimContext) -> SimulationResult<()> {
+        let done = self.commands(ctx).await;
+        // Also after a failure: the second client waits for the journal.
+        self.0.lock().over = true;
+        done
+    }
+}
+
+impl First {
+    async fn commands(&self, ctx: &SimContext) -> SimulationResult<()> {
         let Self(run, case) = self;
-        let formed = form(ctx).await;
-        // Also after a failure: the other client waits for this one.
+        if let Case::NoJournal = case {
+            return Err(failed("setup: no journal"));
+        }
+        form(ctx).await?;
         run.lock().created = true;
-        formed?;
         match *case {
             Case::TwoClients(pen) => {
                 type_all(ctx, run, pen, "first").await?;
@@ -544,11 +560,13 @@ impl Workload for First {
             Case::CommandWithoutAnswer => command_without_answer(ctx, run).await,
             Case::DeposedCommand => deposed_command(ctx).await,
             Case::TimeLimit => time_limit(ctx, run).await,
+            Case::NoJournal => unreachable!("it ended before the journal"),
         }
     }
 }
 
-/// The second client of [`Case::TwoClients`], with an address of its own.
+/// The second client of [`Case::TwoClients`], with an address of its own. In
+/// every case it waits for the journal, or for the end of the first one.
 struct Second(Run, Case);
 
 #[async_trait]
@@ -559,8 +577,11 @@ impl Workload for Second {
 
     async fn run(&mut self, ctx: &SimContext) -> SimulationResult<()> {
         let Self(run, case) = self;
-        if let Case::TwoClients(pen) = *case {
-            run.until(ctx, |run| run.created).await?;
+        run.until(ctx, |run| run.created || run.over).await?;
+        let created = run.lock().created;
+        if let Case::TwoClients(pen) = *case
+            && created
+        {
             type_all(ctx, run, pen, "second").await?;
         }
         Ok(())
@@ -1067,4 +1088,12 @@ fn a_command_ends_in_its_time_limit() {
 #[test]
 fn a_command_that_loses_its_place_says_that_it_was_deposed() {
     holds(Case::DeposedCommand, 4);
+}
+
+/// A first client that fails also ends the second one, so the run names the
+/// cause and does not stall.
+#[test]
+fn a_run_whose_first_client_fails_names_the_cause() {
+    let (seed, cause) = red(Case::NoJournal).expect("the first client fails");
+    assert!(cause.contains("setup: no journal"), "{seed}: {cause}");
 }
