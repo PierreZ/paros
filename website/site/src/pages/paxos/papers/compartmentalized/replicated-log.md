@@ -1,0 +1,33 @@
+---
+layout: ../../../../layouts/Paper.astro
+paper: compartmentalized
+topic: replicated-log
+scenes: "replicated-log"
+description: The replicas start in the same state and run the same commands in log order.
+---
+
+Paxos chooses one value. A database needs many commands, in order. So state machine replication
+chooses a sequence of values: the **log**.
+
+Each **log entry** holds one state machine command. The log grows with time, and several
+**replicas** of one deterministic state machine run its commands.
+
+<div data-scene="replicated-log"><p class="aside">The animation needs JavaScript.</p></div>
+
+**All the replicas start in the same state and run the same commands in log order, so they stay
+the same.**
+
+Two different things happen to a command:
+
+- **Chosen.** The log entry has its command, and this does not change.
+- **Executed.** The replica runs the command. It can do this only after it ran every entry below.
+
+Commands can be chosen out of order, but every replica runs them in log order.
+
+"Deterministic" is the important word. The same state and the same command always give the same
+new state, so nobody must compare the replicas.
+
+## In paros
+
+- As in the paper, a replica applies the chosen log entries in order and stops at a hole
+  ([`replica.rs`](https://github.com/PierreZ/paros/blob/main/crates/lib/paros-consensus/src/replica.rs)).
