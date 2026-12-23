@@ -517,9 +517,8 @@ impl<J: Journal, S: StateMachine> Member<J, S> {
                 batch: usize::MAX,
             });
         }
-        // Each pass ends the run, or leaves a longer one: another member can
-        // cut the same state into chunks of another size, and then the
-        // records of this one after such a chunk are void.
+        // Each pass ends the run, or fills gaps of it: a chunk that lands
+        // before the `Begin`, and an `End` before the last chunk, are void.
         while let Some(OpenRun {
             covers_up_to,
             state,
@@ -529,7 +528,9 @@ impl<J: Journal, S: StateMachine> Member<J, S> {
             let (covers_up_to, batch) = (*covers_up_to, *batch);
             let chunk_bytes = self.tunables.chunk_bytes;
             let records = match self.fold.landed(covers_up_to) {
-                Some(landed) => record::rest(covers_up_to, state, landed.len(), chunk_bytes),
+                Some(landed) => {
+                    record::rest(covers_up_to, state, landed.gaps(state.len()), chunk_bytes)
+                }
                 None => record::run(covers_up_to, state, chunk_bytes),
             };
             self.write_run(&records, batch).await?;
@@ -565,17 +566,21 @@ impl<J: Journal, S: StateMachine> Member<J, S> {
         self.run
             .as_ref()
             .is_some_and(|run| match self.fold.landed(run.covers_up_to) {
-                Some(landed) => run.state.starts_with(landed),
+                Some(landed) => landed.are_of(&run.state),
                 None => self.fold.has_room(run.covers_up_to),
             })
     }
 
     /// Writes `records` of a checkpoint run, in as few writes as the journal
     /// takes. With many writers, up to [`CALLS_AT_ONCE`] writes go at once:
-    /// a run of many writes then does not wait for each answer in turn. A
-    /// record that lands before the one that it follows is void, and the next
-    /// pass of [`Member::checkpoint`] sends it again.
+    /// a run of many writes then does not wait for each answer in turn. They
+    /// land in any order, and the fold keeps each chunk. Only the write of the
+    /// `Begin` goes alone, because a chunk that lands before it is void.
     async fn write_run(&mut self, records: &[Record], mut batch: usize) -> Result<(), Error> {
+        let mut at_once = match records.first() {
+            Some(Record::Begin { .. }) => 1,
+            _ => CALLS_AT_ONCE,
+        };
         let mut records: Vec<Value> = records.iter().map(Record::encode).collect();
         while !records.is_empty() {
             let answers = match self.mode {
@@ -584,7 +589,7 @@ impl<J: Journal, S: StateMachine> Member<J, S> {
                     vec![self.write(first).await.map(|_| ())]
                 }
                 WriterMode::Multi => {
-                    let writes = records.chunks(batch).take(CALLS_AT_ONCE).map(|part| {
+                    let writes = records.chunks(batch).take(at_once).map(|part| {
                         self.journal
                             .write(LeaderUuid::UNSET, self.fold.next(), part.to_vec())
                     });
@@ -598,6 +603,9 @@ impl<J: Journal, S: StateMachine> Member<J, S> {
             let taken = answers.iter().take_while(|answer| answer.is_ok()).count();
             let failed = answers.into_iter().nth(taken);
             records.drain(..taken.saturating_mul(batch).min(records.len()));
+            if taken > 0 {
+                at_once = CALLS_AT_ONCE;
+            }
             match failed {
                 None | Some(Ok(())) => {}
                 Some(Err(Error::Journal(CallError::TooLarge))) if batch.min(records.len()) > 1 => {
@@ -790,7 +798,10 @@ impl<J: Journal, S: StateMachine> Member<J, S> {
                     }
                     Err(error) => return Err(error.into()),
                 };
-                self.learn(page.view);
+                // The reads of a round take effect in any order.
+                if nth == 0 || self.is_later(&page.view) {
+                    self.learn(page.view);
+                }
                 if page.records.is_empty() {
                     // The journal holds less than the caller thought: nothing
                     // more to fold now.
@@ -798,8 +809,11 @@ impl<J: Journal, S: StateMachine> Member<J, S> {
                 }
                 if nth == 0 {
                     // A page holds as many bytes as one write may hold, so it
-                    // can be shorter than the member asked.
-                    self.page = page.records.len();
+                    // can be shorter than the member asked. A page that ends
+                    // with the journal says only that it can be as long.
+                    let held = page.records.len();
+                    let is_last = page.from.0 + held as u64 >= page.view.next_seq.0;
+                    self.page = if is_last { self.page.max(held) } else { held };
                 } else if page.from > self.fold.next() {
                     // The page before it was shorter still.
                     continue 'rounds;
@@ -855,6 +869,14 @@ impl<J: Journal, S: StateMachine> Member<J, S> {
             Some(Folded::Applied(outcome)) => Ok(Applied { seq, outcome }),
             _ => Err(Error::Jumped { seq }),
         }
+    }
+
+    /// Whether `view` is surely later than the one that the member keeps: the
+    /// end and the floor of a journal only rise. Two views with the same ones
+    /// do not say which writer came last.
+    fn is_later(&self, view: &JournalView) -> bool {
+        let ends = |view: &JournalView| (view.next_seq, view.first_seq);
+        self.view.is_none_or(|known| ends(view) > ends(&known))
     }
 
     /// Keeps the latest view of the journal.

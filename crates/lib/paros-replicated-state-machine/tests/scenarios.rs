@@ -1195,24 +1195,26 @@ fn a_run_of_a_deposed_member_covers_what_its_state_holds() {
     assert_eq!(late.state(), Some(&Sum(12)));
 }
 
-/// The calls of one kind that are under way, and the most at once.
+/// The calls of one kind that are under way, the most at once, and how many
+/// there were.
 #[derive(Default)]
 struct UnderWay {
     calls: Cell<usize>,
     most: Cell<usize>,
+    all: Cell<usize>,
 }
 
 impl UnderWay {
-    /// One call: it is under way for one poll.
-    async fn call(&self) {
+    /// One call: it is under way for `polls` polls.
+    async fn call(&self, mut polls: usize) {
+        self.all.set(self.all.get() + 1);
         self.calls.set(self.calls.get() + 1);
         self.most.set(self.most.get().max(self.calls.get()));
-        let mut waited = false;
         poll_fn(|_| {
-            if waited {
+            if polls == 0 {
                 return Poll::Ready(());
             }
-            waited = true;
+            polls -= 1;
             Poll::Pending
         })
         .await;
@@ -1220,14 +1222,18 @@ impl UnderWay {
     }
 }
 
-/// A journal whose writes and reads each stay under way for one poll. Its
-/// pages have the lengths of `pages`, in turn.
+/// A journal whose reads each stay under way for one poll, and whose writes
+/// stay for the numbers of `delays`, in turn. Its pages have the lengths of
+/// `pages`, in turn.
 struct Slow<'a> {
     inner: &'a MemJournal,
     writes: UnderWay,
     reading: UnderWay,
+    delays: Vec<usize>,
     pages: Vec<usize>,
-    reads: Cell<usize>,
+    /// Another client truncates to this position just before the read of this
+    /// number, which stays under way one poll longer.
+    truncate: Option<(usize, Seq)>,
 }
 
 impl<'a> Slow<'a> {
@@ -1236,8 +1242,9 @@ impl<'a> Slow<'a> {
             inner,
             writes: UnderWay::default(),
             reading: UnderWay::default(),
+            delays: vec![1],
+            truncate: None,
             pages: pages.to_vec(),
-            reads: Cell::new(0),
         }
     }
 }
@@ -1249,14 +1256,23 @@ impl Journal for Slow<'_> {
         seq: Seq,
         records: Vec<Value>,
     ) -> Result<Written, CallError> {
-        self.writes.call().await;
+        let delay = self.delays[self.writes.all.get() % self.delays.len()];
+        self.writes.call(delay).await;
         self.inner.write(leader, seq, records).await
     }
 
     async fn read(&self, from: Seq, max: usize) -> Result<Page, CallError> {
-        let length = self.pages[self.reads.get() % self.pages.len()];
-        self.reads.set(self.reads.get() + 1);
-        self.reading.call().await;
+        let nth = self.reading.all.get();
+        let length = self.pages[nth % self.pages.len()];
+        self.reading.call(1).await;
+        if let Some((read, up_to)) = self.truncate
+            && read == nth
+        {
+            self.reading.call(1).await;
+            let view = self.inner.view();
+            let truncated = self.inner.truncate(LeaderUuid::UNSET, up_to, view.next_seq);
+            truncated.await?;
+        }
         self.inner.read(from, max.min(length)).await
     }
 
@@ -1402,4 +1418,66 @@ fn a_read_ahead_that_meets_a_floor_behind_the_fold_is_no_error() {
     assert_eq!(journal.view().first_seq, floor);
     now(one.sync()).unwrap();
     assert_eq!(three.state(), one.state());
+}
+
+/// The writes that go at once land in another order than they went. No chunk
+/// goes again: only the `End` does, when it landed before a chunk.
+#[test]
+fn a_checkpoint_whose_writes_land_in_any_order_sends_each_chunk_once() {
+    for delays in [&[8, 7, 6, 5, 4, 3, 2][..], &[1, 9, 2, 5], &[3, 1, 2]] {
+        let limits = Limits {
+            write_records: 1,
+            ..Limits::DEFAULT
+        };
+        let journal = MemJournal::with_limits(WriterMode::Multi, limits);
+        let mut slow = Slow::new(&journal, &[1024]);
+        slow.delays = delays.to_vec();
+        let tunables = Tunables {
+            read_max: 1024,
+            chunk_bytes: 1,
+        };
+        let mut one = Member::new(&slow, WriterMode::Multi, Sum::default(), tunables);
+        polls(one.propose(&5)).0.unwrap();
+        assert_eq!(polls(one.checkpoint()).0, Ok(Seq(1)), "{delays:?}");
+        // The command, the `Begin`, eight chunks, the `End` and its copy.
+        let landed = journal.view().next_seq.0;
+        assert!((11..=12).contains(&landed), "{delays:?}: {landed}");
+    }
+}
+
+/// A member near the end reads one page for each command: a page that ends
+/// with the journal does not make the member read ahead.
+#[test]
+fn a_member_near_the_end_reads_no_page_ahead() {
+    let journal = MemJournal::new(WriterMode::Multi);
+    let slow = Slow::new(&journal, &[1024]);
+    let mut one = member(&slow, WriterMode::Multi);
+    let mut two = member(&journal, WriterMode::Multi);
+    for round in 0..20 {
+        for n in 0..round {
+            now(two.propose(&n)).unwrap();
+        }
+        polls(one.propose(&1)).0.unwrap();
+    }
+    assert_eq!(slow.reading.all.get(), 20);
+}
+
+/// Reads that are under way at once take effect in any order: the view of an
+/// older one does not replace the view of a newer one.
+#[test]
+fn an_older_view_does_not_replace_a_newer_one() {
+    let journal = MemJournal::new(WriterMode::Multi);
+    let mut one = member(&journal, WriterMode::Multi);
+    now(one.propose(&1)).unwrap();
+    let floor = now(one.checkpoint()).unwrap();
+    for n in 0..30 {
+        now(one.propose(&n)).unwrap();
+    }
+    // The third read is the first one of a round that reads ahead.
+    let mut slow = Slow::new(&journal, &[4]);
+    slow.truncate = Some((2, floor));
+    let mut two = member(&slow, WriterMode::Multi);
+    polls(two.sync()).0.unwrap();
+    assert_eq!(journal.view().first_seq, floor);
+    assert_eq!(two.view(), Some(journal.view()));
 }

@@ -49,7 +49,7 @@ A campaign runs in one of the two writer modes of the journal:
    Some members get no answer to any transfer, some none to any
    truncate, and some none to any write of their checkpoint, as when the journal answers each call
    later than they wait: they learn from a read what landed, and go on.
-   In one seed of four, every member writes its checkpoint one record of 72 bytes
+   In one seed of four, every member writes its checkpoint one record of 48 bytes
    at a time and gets no answer to any: the slowest run that a member can meet.
    The line also loses one transfer on its way in the turn of some members,
    the first read of the floor after a truncate with no answer, and most

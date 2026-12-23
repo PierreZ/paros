@@ -82,13 +82,9 @@ pub struct Pace {
 }
 
 /// The odds of [`Pace::slowest_runs`], and the bytes of a chunk then. The state
-/// of a seed is then about fifty chunks.
+/// of a seed is then about seventy chunks.
 const SLOWEST_RUNS: f64 = 0.25;
-const SMALLEST_CHUNK: usize = 72;
-
-/// The bytes of a chunk with [`Break::OneCallAtATime`]. At level calm, a member
-/// without the break ends such a run in less than two thirds of its time.
-const BREAK_CHUNK: usize = 48;
+const SMALLEST_CHUNK: usize = 48;
 
 impl Pace {
     /// The pace of the seed of `ctx`, on a journal whose writes hold
@@ -118,9 +114,7 @@ impl Pace {
                     random.random_range(1..9usize)
                 },
                 // A state of the longest run fits in about a hundred chunks.
-                chunk_bytes: if planted == Some(Break::OneCallAtATime) {
-                    BREAK_CHUNK
-                } else if slowest_runs {
+                chunk_bytes: if slowest_runs {
                     SMALLEST_CHUNK
                 } else {
                     random.random_range(64..chunk_max + 1)

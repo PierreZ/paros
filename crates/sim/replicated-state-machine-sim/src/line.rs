@@ -15,7 +15,7 @@
 //! The line also loses one transfer on its way in the turn of some members, and
 //! the first read of the floor after a truncate with no answer.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -69,16 +69,41 @@ const STOP_INSIDE: f64 = 0.4;
 const SPLIT: f64 = 0.8;
 const SPLIT_MS: u64 = 400;
 
-/// A checkpoint write that lands late lands after fewer reads than this. A
-/// member reads two times from one checkpoint write to the next.
+/// A checkpoint write that lands late lands after fewer reads than this. The
+/// reads that are under way at once count as one ([`Round`]), and a member
+/// reads two times from one group of checkpoint writes to the next.
 const LATE_READS: u8 = 6;
 
 /// The time between two looks of a stopped member at the event stream.
 const POLL: Duration = Duration::from_millis(100);
 
+/// One read that is under way.
+struct Round<'a> {
+    under_way: &'a AtomicUsize,
+    /// No other read was under way when it began.
+    first: bool,
+}
+
+impl<'a> Round<'a> {
+    fn new(under_way: &'a AtomicUsize) -> Self {
+        Self {
+            under_way,
+            first: under_way.fetch_add(1, Ordering::Relaxed) == 0,
+        }
+    }
+}
+
+impl Drop for Round<'_> {
+    fn drop(&mut self) {
+        self.under_way.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
 /// The journal of a member, behind a line that loses answers.
 pub struct Line<J> {
     inner: J,
+    /// How many reads are under way.
+    reading: AtomicUsize,
     me: MemberId,
     random: SimRandomProvider,
     time: SimTimeProvider,
@@ -202,6 +227,7 @@ impl<J: Journal> Line<J> {
         }
         Self {
             inner,
+            reading: AtomicUsize::new(0),
             me,
             late,
             late_floor: AtomicBool::new(true),
@@ -427,10 +453,15 @@ impl<J: Journal> Journal for Line<J> {
     }
 
     async fn read(&self, from: Seq, max: usize) -> Result<Page, CallError> {
-        // The read waits for no late write: they are under way at once.
-        let landing = self.seen().landing(false);
-        let (answer, ()) =
-            futures::future::join(self.inner.read(from, max), self.land(landing)).await;
+        let round = Round::new(&self.reading);
+        let answer = self.inner.read(from, max).await;
+        let landing = if round.first {
+            self.seen().landing(false)
+        } else {
+            Vec::new()
+        };
+        self.land(landing).await;
+        drop(round);
         let (just_won, floor_unknown) = {
             let mut seen = self.seen();
             (
