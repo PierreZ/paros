@@ -1,0 +1,37 @@
+---
+layout: ../../../../layouts/Paper.astro
+paper: compartmentalized
+topic: scale-reads
+scenes: "scale-reads"
+description: More rows give more reads, more columns give more writes, and one does not slow the other.
+---
+
+Reads and writes use the same acceptors and the same replicas. If you add machines for one of them,
+does the other one lose throughput?
+
+<div data-scene="scale-reads"><p class="aside">The animation needs JavaScript.</p></div>
+
+**More rows give more read throughput, more columns give more write throughput, and you can change
+one without a loss of throughput on the other.**
+
+- **Rows.** A read goes to one row. With more rows, each acceptor gets fewer reads.
+- **Columns.** A write goes to one column. With more columns, each acceptor gets fewer writes.
+- **Replicas.** A read goes to one replica. With more replicas, each replica gets fewer reads.
+
+So neither the acceptors nor the replicas stay a bottleneck for reads.
+
+There is a cost, but it is latency:
+
+- More rows do not change the number of columns, but they make each column longer. A write then needs
+  more acceptors, and this can increase the tail latency of writes (the time of the slowest writes).
+- More columns make each row longer. This can increase the tail latency of reads.
+
+A workload with many reads is not a special case. The paper cites two systems: Chubby saw fewer than
+1% writes, and Spanner saw fewer than 0.3% writes.
+
+## In paros
+
+- As the paper on a grid: a read names one row (`AcceptorConfig::read_row` in
+  [`acceptor_config.rs`](https://github.com/PierreZ/paros/blob/main/crates/lib/paros-consensus/src/membership/acceptor_config.rs)).
+- paros also permits a majority, and then a read asks all the members
+  ([`quorum_read.rs`](https://github.com/PierreZ/paros/blob/main/crates/lib/paros-consensus/src/quorum_read.rs)).
