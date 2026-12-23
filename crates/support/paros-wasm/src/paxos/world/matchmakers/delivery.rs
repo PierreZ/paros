@@ -230,11 +230,8 @@ impl World {
             Envelope::ReconfigureReply(reply) => {
                 let step = self.reconfigurers[index].on_reply(reply);
                 self.narrate_reconfigurer_step(to, index, &step);
-                // The freeze is **not** closed here. An ack that completes the
-                // quorum only makes the close possible; the close itself waits
-                // for a beat, so a straggler that arrives in between widens the
-                // reconstruction. `paros::roles::node::run_node` (at the tag `v0.2.0-alpha.1`) closes it under
-                // `resend_due` for the same reason.
+                // The core closes the freeze at the ack that completes its
+                // quorum; the world only sends what comes next.
                 self.queue_reconfigurer(index);
             }
             Envelope::Node(_) | Envelope::Match(_) | Envelope::Gc(_) | Envelope::Reconfigure(_) => {
@@ -373,7 +370,7 @@ impl World {
     }
 
     /// The driver's own half of a completed handover: the node that drove it
-    /// adopts the set it published, exactly as `paros::roles::node::run_node` (at the tag `v0.2.0-alpha.1`) does.
+    /// adopts the set it published.
     fn adopt_set(&mut self, index: usize, set: &MatchmakerSet) {
         let id = self.pool[index];
         self.drive(id, index, move |node| {

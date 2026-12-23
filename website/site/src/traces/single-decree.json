@@ -1128,7 +1128,7 @@
           },
           "says": "Proposer 5 gets a vote from Acceptor 1.",
           "notes": [
-            "Proposer 5 has 1 of 3 votes at ballot 1.5. A Phase-2 quorum here is 2 of 3. Nothing is chosen yet."
+            "Proposer 5 has 1 of 3 votes at ballot 1.5. A Phase-2 quorum here is 2 of 3. That is no quorum yet."
           ],
           "fields": [
             {
@@ -1371,7 +1371,7 @@
           },
           "says": "Proposer 5 gets a vote from Acceptor 3.",
           "notes": [
-            "Proposer 5 has 0 of 3 votes at ballot 1.5. A Phase-2 quorum here is 2 of 3. Nothing is chosen yet."
+            "This vote comes late: proposer 5 already counted a quorum at ballot 1.5, and the value is chosen."
           ],
           "fields": [
             {
@@ -2887,7 +2887,7 @@
           },
           "says": "Proposer 5 gets a vote from Acceptor 1.",
           "notes": [
-            "Proposer 5 has 1 of 3 votes at ballot 1.5. A Phase-2 quorum here is 2 of 3. Nothing is chosen yet."
+            "Proposer 5 has 1 of 3 votes at ballot 1.5. A Phase-2 quorum here is 2 of 3. That is no quorum yet."
           ],
           "fields": [
             {
@@ -4287,7 +4287,7 @@
           },
           "says": "Proposer 5 gets a vote from Acceptor 1.",
           "notes": [
-            "Proposer 5 has 1 of 3 votes at ballot 1.5. A Phase-2 quorum here is 2 of 3. Nothing is chosen yet."
+            "Proposer 5 has 1 of 3 votes at ballot 1.5. A Phase-2 quorum here is 2 of 3. That is no quorum yet."
           ],
           "fields": [
             {
@@ -6149,7 +6149,7 @@
           },
           "says": "Proposer 8 gets a vote from Acceptor 1.",
           "notes": [
-            "Proposer 8 has 1 of 3 votes at ballot 1.8. A Phase-2 quorum here is 2 of 3. Nothing is chosen yet."
+            "Proposer 8 has 1 of 3 votes at ballot 1.8. A Phase-2 quorum here is 2 of 3. That is no quorum yet."
           ],
           "fields": [
             {
@@ -6396,7 +6396,7 @@
           },
           "says": "Proposer 8 gets a vote from Acceptor 3.",
           "notes": [
-            "Proposer 8 has 0 of 3 votes at ballot 1.8. A Phase-2 quorum here is 2 of 3. Nothing is chosen yet."
+            "This vote comes late: proposer 8 already counted a quorum at ballot 1.8, and the value is chosen."
           ],
           "fields": [
             {
@@ -11165,7 +11165,7 @@
           },
           "says": "Proposer 5 gets a vote from Acceptor 1.",
           "notes": [
-            "Proposer 5 has 1 of 3 votes at ballot 2.5. A Phase-2 quorum here is 2 of 3. Nothing is chosen yet."
+            "Proposer 5 has 1 of 3 votes at ballot 2.5. A Phase-2 quorum here is 2 of 3. That is no quorum yet."
           ],
           "fields": [
             {
@@ -11412,7 +11412,7 @@
           },
           "says": "Proposer 5 gets a vote from Acceptor 3.",
           "notes": [
-            "Proposer 5 has 0 of 3 votes at ballot 2.5. A Phase-2 quorum here is 2 of 3. Nothing is chosen yet."
+            "This vote comes late: proposer 5 already counted a quorum at ballot 2.5, and the value is chosen."
           ],
           "fields": [
             {
@@ -14275,7 +14275,7 @@
           },
           "says": "Proposer 8 gets a vote from Acceptor 1.",
           "notes": [
-            "Proposer 8 has 1 of 3 votes at ballot 1.8. A Phase-2 quorum here is 2 of 3. Nothing is chosen yet."
+            "Proposer 8 has 1 of 3 votes at ballot 1.8. A Phase-2 quorum here is 2 of 3. That is no quorum yet."
           ],
           "fields": [
             {
@@ -14522,7 +14522,7 @@
           },
           "says": "Proposer 8 gets a vote from Acceptor 3.",
           "notes": [
-            "Proposer 8 has 0 of 3 votes at ballot 1.8. A Phase-2 quorum here is 2 of 3. Nothing is chosen yet."
+            "This vote comes late: proposer 8 already counted a quorum at ballot 1.8, and the value is chosen."
           ],
           "fields": [
             {
@@ -17572,7 +17572,7 @@
           },
           "says": "Proposer 5 gets a vote from Acceptor 1.",
           "notes": [
-            "Proposer 5 has 1 of 3 votes at ballot 2.5. A Phase-2 quorum here is 2 of 3. Nothing is chosen yet."
+            "Proposer 5 has 1 of 3 votes at ballot 2.5. A Phase-2 quorum here is 2 of 3. That is no quorum yet."
           ],
           "fields": [
             {
@@ -17815,7 +17815,7 @@
           },
           "says": "Proposer 5 gets a vote from Acceptor 3.",
           "notes": [
-            "Proposer 5 has 0 of 3 votes at ballot 2.5. A Phase-2 quorum here is 2 of 3. Nothing is chosen yet."
+            "This vote comes late: proposer 5 already counted a quorum at ballot 2.5, and the value is chosen."
           ],
           "fields": [
             {
@@ -20217,7 +20217,7 @@
           },
           "says": "Proposer 8 gets a vote from Acceptor 2.",
           "notes": [
-            "Proposer 8 has 1 of 3 votes at ballot 1.8. A Phase-2 quorum here is 2 of 3. Nothing is chosen yet."
+            "Proposer 8 has 1 of 3 votes at ballot 1.8. A Phase-2 quorum here is 2 of 3. That is no quorum yet."
           ],
           "fields": [
             {
@@ -21032,7 +21032,7 @@
           },
           "says": "Proposer 5 gets a vote from Acceptor 1.",
           "notes": [
-            "Proposer 5 has 1 of 3 votes at ballot 1.5. A Phase-2 quorum here is 2 of 3. Nothing is chosen yet."
+            "Proposer 5 has 1 of 3 votes at ballot 1.5. A Phase-2 quorum here is 2 of 3. That is no quorum yet."
           ],
           "fields": [
             {
@@ -23570,7 +23570,7 @@
           },
           "says": "Proposer 5 gets a vote from Acceptor 1.",
           "notes": [
-            "Proposer 5 has 1 of 3 votes at ballot 2.5. A Phase-2 quorum here is 2 of 3. Nothing is chosen yet."
+            "Proposer 5 has 1 of 3 votes at ballot 2.5. A Phase-2 quorum here is 2 of 3. That is no quorum yet."
           ],
           "fields": [
             {
@@ -23813,7 +23813,7 @@
           },
           "says": "Proposer 5 gets a vote from Acceptor 3.",
           "notes": [
-            "Proposer 5 has 0 of 3 votes at ballot 2.5. A Phase-2 quorum here is 2 of 3. Nothing is chosen yet."
+            "This vote comes late: proposer 5 already counted a quorum at ballot 2.5, and the value is chosen."
           ],
           "fields": [
             {
@@ -25196,7 +25196,7 @@
           },
           "says": "Proposer 5 gets a vote from Acceptor 1.",
           "notes": [
-            "Proposer 5 has 1 of 3 votes at ballot 1.5. A Phase-2 quorum here is 2 of 3. Nothing is chosen yet."
+            "Proposer 5 has 1 of 3 votes at ballot 1.5. A Phase-2 quorum here is 2 of 3. That is no quorum yet."
           ],
           "fields": [
             {
@@ -25439,7 +25439,7 @@
           },
           "says": "Proposer 5 gets a vote from Acceptor 3.",
           "notes": [
-            "Proposer 5 has 0 of 3 votes at ballot 1.5. A Phase-2 quorum here is 2 of 3. Nothing is chosen yet."
+            "This vote comes late: proposer 5 already counted a quorum at ballot 1.5, and the value is chosen."
           ],
           "fields": [
             {
@@ -26969,7 +26969,7 @@
           },
           "says": "Proposer 5 gets a vote from Acceptor 1.",
           "notes": [
-            "Proposer 5 has 1 of 3 votes at ballot 1.5. A Phase-2 quorum here is 2 of 3. Nothing is chosen yet."
+            "Proposer 5 has 1 of 3 votes at ballot 1.5. A Phase-2 quorum here is 2 of 3. That is no quorum yet."
           ],
           "fields": [
             {
@@ -28399,7 +28399,7 @@
           },
           "says": "Proposer 8 gets a vote from Acceptor 2.",
           "notes": [
-            "Proposer 8 has 1 of 3 votes at ballot 1.8. A Phase-2 quorum here is 2 of 3. Nothing is chosen yet."
+            "Proposer 8 has 1 of 3 votes at ballot 1.8. A Phase-2 quorum here is 2 of 3. That is no quorum yet."
           ],
           "fields": [
             {
@@ -28945,7 +28945,7 @@
           "to": 15
         },
         {
-          "says": "Acceptor 2 loses its disk and starts again with no promise and no vote. paros refuses this boot. Here it is allowed, to show why.",
+          "says": "Acceptor 2 loses its disk and starts again with no promise and no vote. The driver of paros refuses this boot. Here it is allowed, to show why.",
           "from": 15,
           "to": 16
         },
@@ -28985,7 +28985,7 @@
           }
         },
         {
-          "says": "A majority that forgets its vote is no longer a majority. So an acceptor keeps its disk, and paros refuses to boot a member whose disk is empty.",
+          "says": "A majority that forgets its vote is no longer a majority. So an acceptor keeps its disk, and the driver of paros refuses to boot a member whose disk is empty.",
           "from": 30,
           "to": 30,
           "choices": [
@@ -30121,7 +30121,7 @@
           },
           "says": "Proposer 5 gets a vote from Acceptor 1.",
           "notes": [
-            "Proposer 5 has 1 of 3 votes at ballot 1.5. A Phase-2 quorum here is 2 of 3. Nothing is chosen yet."
+            "Proposer 5 has 1 of 3 votes at ballot 1.5. A Phase-2 quorum here is 2 of 3. That is no quorum yet."
           ],
           "fields": [
             {
@@ -30364,7 +30364,7 @@
           },
           "says": "Proposer 5 gets a vote from Acceptor 3.",
           "notes": [
-            "Proposer 5 has 0 of 3 votes at ballot 1.5. A Phase-2 quorum here is 2 of 3. Nothing is chosen yet."
+            "This vote comes late: proposer 5 already counted a quorum at ballot 1.5, and the value is chosen."
           ],
           "fields": [
             {
@@ -31995,7 +31995,7 @@
           },
           "says": "Proposer 8 gets a vote from Acceptor 1.",
           "notes": [
-            "Proposer 8 has 1 of 3 votes at ballot 1.8. A Phase-2 quorum here is 2 of 3. Nothing is chosen yet."
+            "Proposer 8 has 1 of 3 votes at ballot 1.8. A Phase-2 quorum here is 2 of 3. That is no quorum yet."
           ],
           "fields": [
             {
@@ -32244,7 +32244,7 @@
           },
           "says": "Proposer 8 gets a vote from Acceptor 3.",
           "notes": [
-            "Proposer 8 has 0 of 3 votes at ballot 1.8. A Phase-2 quorum here is 2 of 3. Nothing is chosen yet."
+            "This vote comes late: proposer 8 already counted a quorum at ballot 1.8, and the value is chosen."
           ],
           "fields": [
             {
@@ -33779,7 +33779,7 @@
           },
           "says": "Proposer 5 gets a vote from Acceptor 1.",
           "notes": [
-            "Proposer 5 has 1 of 3 votes at ballot 2.5. A Phase-2 quorum here is 2 of 3. Nothing is chosen yet."
+            "Proposer 5 has 1 of 3 votes at ballot 2.5. A Phase-2 quorum here is 2 of 3. That is no quorum yet."
           ],
           "fields": [
             {
@@ -36000,7 +36000,7 @@
           },
           "says": "Proposer 8 gets a vote from Acceptor 1.",
           "notes": [
-            "Proposer 8 has 1 of 3 votes at ballot 3.8. A Phase-2 quorum here is 2 of 3. Nothing is chosen yet."
+            "Proposer 8 has 1 of 3 votes at ballot 3.8. A Phase-2 quorum here is 2 of 3. That is no quorum yet."
           ],
           "fields": [
             {

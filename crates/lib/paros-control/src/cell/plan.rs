@@ -85,7 +85,8 @@ pub struct CellIds {
 /// journals.
 ///
 /// - The **control journal** has one writer, the controller.
-/// - The **journal of the election** has many writers. No code uses it yet.
+/// - The **journal of the election** has many writers: its
+///   candidates (`election` of `paros-client`).
 ///
 /// Every machine holds the same plan. It gives the first state of the fold
 /// ([`Cell::formed`](super::Cell::formed)), so a machine finds the two

@@ -26,7 +26,9 @@
 //! decree differs from a log: a `Nack`. The log side *discards* the refusing
 //! acceptor's promise and lets the leadership fall to a fresh election; a
 //! decree keeps the refusal, because its retry must open strictly above the
-//! promise that refused it and the caller owns that round floor.
+//! promise that refused it and the caller owns that round floor. A refused
+//! decree still counts its votes: a refusal takes no vote back, so a Phase-2
+//! quorum of votes chooses the value, in any order with the refusals.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -253,6 +255,18 @@ impl<Id: Copy + Ord, V: Clone + PartialEq + Fingerprint + Weigh> Decree<Id, V> {
         unanswered
     }
 
+    /// The acceptors whose votes this decree counted, also after a refusal
+    /// (where [`Decree::unanswered`] is empty).
+    #[cfg(test)]
+    pub(crate) fn voted(&self) -> Vec<Id> {
+        self.proposer
+            .rounds()
+            .by_slot()
+            .get(&DECREE_SLOT)
+            .and_then(Round::accepted_by)
+            .map_or_default(|by| by.iter().copied().collect())
+    }
+
     /// [`Decree::unanswered`] for a decree no promise has preempted.
     fn unanswered_live(&self) -> Vec<Id> {
         match self.proposer.rounds().by_slot().get(&DECREE_SLOT) {
@@ -340,7 +354,10 @@ impl<Id: Copy + Ord, V: Clone + PartialEq + Fingerprint + Weigh> Decree<Id, V> {
     }
 
     /// Fold one Phase-2b accept, reporting the chosen value when it completes
-    /// the quorum.
+    /// the quorum. A vote counts also after a refusal of another acceptor
+    /// ([`Decree::on_nack`]), until the caller reopens the decree: the value
+    /// is chosen once a quorum voted for it at this ballot, and a proposer
+    /// that drops the votes after a refusal never learns it.
     ///
     /// # Panics
     ///
@@ -348,7 +365,7 @@ impl<Id: Copy + Ord, V: Clone + PartialEq + Fingerprint + Weigh> Decree<Id, V> {
     /// the one it proposed: a protocol violation, never an operating
     /// condition.
     pub fn on_accepted(&mut self, from: Id) -> AcceptFold<V> {
-        if !self.acceptors.contains(from) || self.preempted.is_some() {
+        if !self.acceptors.contains(from) {
             return AcceptFold::Ignored;
         }
         let Some(round) = self.proposer.rounds().by_slot().get(&DECREE_SLOT) else {
@@ -407,7 +424,8 @@ impl<Id: Copy + Ord, V: Clone + PartialEq + Fingerprint + Weigh> Decree<Id, V> {
     /// proposal is preempted and the caller reopens strictly above it — above
     /// the **highest** refusal seen, so a second Nack carrying a higher
     /// promise raises the floor the reopen clears without being progress of
-    /// the (already dead) proposal.
+    /// the proposal. No promise counts after it; a vote still does
+    /// ([`Decree::on_accepted`]).
     ///
     /// # Panics
     ///

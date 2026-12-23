@@ -197,20 +197,22 @@ const PAGES: &str = "journal-sim core pages";
 
 /// The pages of the core of this seed, drawn on the first call: half of
 /// the seeds run the default pages (each at its ceiling), the others draw
-/// small pages of the recovery, the promises and the apply walk, one to
-/// eight entries, so that each walks its continuation: a recovery over many
-/// batches, a `Promise` over many pages, and an apply walk that yields.
+/// small pages of the recovery, the promises, the apply walk and the
+/// client table of a trim point, one to eight entries, so that each walks
+/// its continuation: a recovery over many batches, a `Promise` over many
+/// pages, an apply walk that yields, and a trim point over many pages.
 fn core_pages(ctx: &SimContext) -> Limits {
-    let (recovery_page, promise_page, apply_page) =
-        if let Some(pages) = ctx.state().get::<(usize, usize, usize)>(PAGES) {
+    let (recovery_page, promise_page, apply_page, table_page) =
+        if let Some(pages) = ctx.state().get::<(usize, usize, usize, usize)>(PAGES) {
             pages
         } else {
             let random = ctx.random();
             let pages = if random.random_bool(0.5) {
                 let d = Limits::DEFAULT;
-                (d.recovery_page, d.promise_page, d.apply_page)
+                (d.recovery_page, d.promise_page, d.apply_page, d.table_page)
             } else {
                 (
+                    random.random_range(1..9usize),
                     random.random_range(1..9usize),
                     random.random_range(1..9usize),
                     random.random_range(1..9usize),
@@ -223,6 +225,7 @@ fn core_pages(ctx: &SimContext) -> Limits {
         recovery_page,
         promise_page,
         apply_page,
+        table_page,
         ..Limits::DEFAULT
     }
 }
@@ -249,6 +252,27 @@ fn handover_stall(ctx: &SimContext, default: u64) -> u64 {
     };
     ctx.state().publish(STALL, stall);
     stall
+}
+
+/// The key of the call bound of a seed in its state.
+const HELD: &str = "journal-sim held calls";
+
+/// How many calls, reads and readers a node of this seed holds, drawn on
+/// the first call: half of the seeds keep the default, the others hold 8
+/// to 64, so that the clients and the operator meet the bound and get
+/// `Busy` answers.
+fn held_calls(ctx: &SimContext, default: usize) -> usize {
+    if let Some(held) = ctx.state().get::<usize>(HELD) {
+        return held;
+    }
+    let random = ctx.random();
+    let held = if random.random_bool(0.5) {
+        default
+    } else {
+        random.random_range(8..65usize)
+    };
+    ctx.state().publish(HELD, held);
+    held
 }
 
 /// The key of the batch delay of a seed in its state.
@@ -1075,6 +1099,7 @@ fn journal_config(
     config.tunables.write_bytes = usize::try_from(limits.bytes).expect("a limit of a seed");
     config.tunables.handover_stall_ticks =
         handover_stall(ctx, config.tunables.handover_stall_ticks);
+    config.tunables.held_calls = held_calls(ctx, config.tunables.held_calls);
     config.tunables.batch_delay =
         batch_delay(ctx, config.tunables.batch_delay, config.tunables.tick);
     config.limits = core_pages(ctx);

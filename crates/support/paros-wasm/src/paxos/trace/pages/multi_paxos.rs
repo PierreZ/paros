@@ -543,7 +543,7 @@ fn stale_nack() -> Scenario {
     .holds(|world| !leads(0)(world), "node 0 stops leading");
     back(
         &mut run,
-        "A Nack carries no ballot. The old leader steps down, and a value from the wire never \
+        "A Nack does not carry the higher ballot. The old leader steps down, and a value from the wire never \
          picks its next ballot.",
     );
     run.finish("stale-nack", "What if an old leader writes?", log_outcome)

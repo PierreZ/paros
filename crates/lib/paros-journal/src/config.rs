@@ -92,6 +92,11 @@ impl Address {
 /// ([`Tunables::fits_batch`]): the network bounds its frames with it.
 pub const REPLY_ADDRESS_BYTES: usize = 129;
 
+/// The most bytes of one row of the client table on the wire: its client
+/// and request ids and its outcome. A trim point carries at most one
+/// write's worth of rows ([`JournalConfig::core_limits`]).
+pub const TABLE_ROW_BYTES: usize = 80;
+
 /// One task of a journal: the consensus role that it runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Role {
@@ -168,6 +173,13 @@ pub struct Tunables {
     /// `call_timeout / tick`, or a node drops a call that its handle still
     /// waits for (the default keeps 10 s against 3 s).
     pub pending_ticks: u64,
+    /// The most client calls that a node remembers ([`Tunables::pending_ticks`]
+    /// long), the most reads that it holds, and the most readers whose
+    /// address it keeps, each counted alone. A call or a read past the
+    /// bound gets [`ClientAnswer::Busy`](crate::wire::ClientAnswer::Busy)
+    /// and is not taken, so a client that sends many call ids cannot grow
+    /// the memory of a node without a limit. Floor: above zero.
+    pub held_calls: usize,
     /// How many beats of its controller a handover of the matchmaker set
     /// may first run with no progress before the controller gives it up.
     /// Each give-up doubles that patience, up to 64 times this value, so a
@@ -175,7 +187,9 @@ pub struct Tunables {
     /// here once the matchmakers in the controller's view report a newer
     /// set. A controller that meets the stopped set finishes it later (item
     /// M1 of `paros_controller::rules`), and the operator can ask again.
-    /// Floor: above zero.
+    /// After lost rounds of the decree a controller waits up to 63 beats
+    /// before it opens the next one, so a value below 64 can give a handover
+    /// up during that wait. Floor: above zero.
     pub handover_stall_ticks: u64,
     /// The time between two beats of a journal controller: at each one it
     /// asks every task for its feedback and evaluates its rules once.
@@ -237,15 +251,16 @@ impl Tunables {
     /// of the open rounds, a controller that beats every 250 ms, a write
     /// of at most 1,024 records and 10 MB (10,000,000 bytes, the size limit
     /// of a `FoundationDB` transaction), batches of at most 16 requests
-    /// that wait 1 ms for more,
-    /// a re-send of a request after 500 ms with no reply, and a storage
-    /// call that fails after 30 s.
+    /// that wait 1 ms for more, a re-send of a request after 500 ms with no
+    /// reply, a node that holds at most 4,096 calls, reads and readers, and a
+    /// storage call that fails after 30 s.
     pub const DEFAULT: Self = Self {
         tick: Duration::from_millis(50),
         election_ticks: (10, 20),
         election_doublings: 5,
         call_timeout: Duration::from_secs(3),
         pending_ticks: 200,
+        held_calls: 4096,
         handover_stall_ticks: 100,
         controller_tick: Duration::from_millis(250),
         write_records: 1024,
@@ -320,6 +335,7 @@ impl Tunables {
             "the election range is not empty"
         );
         assert!(self.pending_ticks > 0, "a node keeps a call for a tick");
+        assert!(self.held_calls > 0, "a node holds a call");
         assert!(
             self.handover_stall_ticks > 0,
             "a handover runs for a tick before its node gives it up"
@@ -513,14 +529,18 @@ impl JournalConfig {
 
     /// The limits that the core runs under: [`JournalConfig::limits`], with
     /// a page byte budget (`Limits::page_bytes`) of at most
-    /// [`Tunables::write_bytes`]. A promise page or a catch-up page then
-    /// carries at most one write's worth of bytes, whatever its count of
-    /// entries.
+    /// [`Tunables::write_bytes`], and a page of the client table
+    /// (`Limits::table_page`) of at most as many rows as one write holds
+    /// ([`TABLE_ROW_BYTES`]), one at least. A promise page, a catch-up page
+    /// or a trim point then carries at most one write's worth of bytes,
+    /// whatever its count of entries.
     #[must_use]
     pub fn core_limits(&self) -> Limits {
         let write_bytes = u64::try_from(self.tunables.write_bytes).unwrap_or(u64::MAX);
+        let rows = (self.tunables.write_bytes / TABLE_ROW_BYTES).max(1);
         Limits {
             page_bytes: self.limits.page_bytes.min(write_bytes),
+            table_page: self.limits.table_page.min(rows),
             ..self.limits
         }
     }
@@ -935,6 +955,23 @@ mod tests {
             config.core_limits().promise_page,
             config.limits.promise_page
         );
+    }
+
+    #[test]
+    fn a_page_of_the_client_table_holds_at_most_one_write() {
+        let mut config = journal();
+        assert_eq!(
+            config.core_limits().table_page,
+            config.limits.table_page,
+            "a 10 MB write holds a default page"
+        );
+        config.tunables.write_bytes = 10 * TABLE_ROW_BYTES;
+        assert_eq!(config.core_limits().table_page, 10);
+        config.tunables.write_bytes = 1;
+        assert_eq!(config.core_limits().table_page, 1, "a page holds a row");
+        config.tunables.write_bytes = 10 * TABLE_ROW_BYTES;
+        config.limits.table_page = 3;
+        assert_eq!(config.core_limits().table_page, 3, "a smaller page stays");
     }
 
     #[test]

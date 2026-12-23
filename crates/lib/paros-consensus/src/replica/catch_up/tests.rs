@@ -1,4 +1,7 @@
-use super::CatchUp;
+use super::serve::page_of_table;
+use super::{CatchUp, Page};
+use crate::journal::state::{Executed, JournalState, Outcome};
+use crate::journal::{ClientId, RequestId, Seq};
 use crate::types::Slot;
 
 /// A trim point is taken only below an open request.
@@ -24,4 +27,198 @@ fn a_request_keeps_its_lowest_slot_until_the_learner_holds_it() {
     assert_eq!(pull.open(Slot(0)), Some(Slot(2)));
     assert_eq!(pull.open(Slot(2)), Some(Slot(2)), "slot 2 is still missed");
     assert_eq!(pull.open(Slot(3)), None, "slot 2 is held now");
+}
+
+/// A state with the client rows `1..=rows` at `next_seq` 7.
+fn table(rows: u64) -> JournalState {
+    let mut state = JournalState {
+        next_seq: Seq(7),
+        ..JournalState::default()
+    };
+    for client in 1..=rows {
+        state.clients.insert(
+            ClientId(client),
+            Executed {
+                id: RequestId(client),
+                outcome: Outcome::Accepted {
+                    seq: Seq(client),
+                    count: 1,
+                },
+            },
+        );
+    }
+    state
+}
+
+/// A table cut in pages of two rows: each page starts at its cursor, holds
+/// at most two rows, and names the first client of the next page.
+#[test]
+fn a_table_is_cut_in_pages_at_its_cursor() {
+    let (first, next) = page_of_table(table(5), None, 2);
+    assert_eq!(
+        first.clients.keys().copied().collect::<Vec<_>>(),
+        [ClientId(1), ClientId(2)]
+    );
+    assert_eq!(next, Some(ClientId(3)));
+    assert_eq!(
+        first.scalars(),
+        table(5).scalars(),
+        "every page keeps the scalars"
+    );
+    let (last, next) = page_of_table(table(5), Some(ClientId(5)), 2);
+    assert_eq!(
+        last.clients.keys().copied().collect::<Vec<_>>(),
+        [ClientId(5)]
+    );
+    assert_eq!(next, None, "the last page names no next one");
+    let (whole, next) = page_of_table(table(2), None, 2);
+    assert_eq!((whole, next), (table(2), None), "a small table is one page");
+}
+
+/// The pages of one point, in order, gather to the whole table.
+#[test]
+fn the_pages_of_one_point_gather_to_the_whole_table() {
+    let mut pull = CatchUp::default();
+    let mut from = None;
+    let gathered = loop {
+        let (page, next) = page_of_table(table(5), from, 2);
+        match pull.take_page(Slot(9), page, from, next) {
+            Page::More(at) => {
+                assert_eq!(
+                    pull.table_from(Slot(0)),
+                    Some(at),
+                    "the next request asks from the cursor"
+                );
+                from = Some(at);
+            }
+            Page::Whole(state) => break state,
+            other => panic!("pages in order give {other:?}"),
+        }
+    };
+    assert_eq!(gathered, table(5));
+    assert_eq!(
+        pull.table_from(Slot(0)),
+        None,
+        "nothing is held after the last page"
+    );
+}
+
+/// The page of `table(5)` at the trim point `point` from the cursor `from`,
+/// in pages of two rows.
+fn page(pull: &mut CatchUp, point: u64, from: Option<u64>) -> Page {
+    let from = from.map(ClientId);
+    let (state, next) = page_of_table(table(5), from, 2);
+    pull.take_page(Slot(point), state, from, next)
+}
+
+/// Two request chains answered in lockstep (the beat pull beside the
+/// answer chain) bring each page twice: the copies are ignored, and the
+/// learner still gathers the whole table.
+#[test]
+fn a_page_that_comes_twice_is_ignored() {
+    let mut pull = CatchUp::default();
+    assert_eq!(page(&mut pull, 9, None), Page::More(ClientId(3)));
+    assert_eq!(page(&mut pull, 9, None), Page::Ignore, "a first page again");
+    assert_eq!(page(&mut pull, 9, Some(3)), Page::More(ClientId(5)));
+    assert_eq!(
+        page(&mut pull, 9, Some(3)),
+        Page::Ignore,
+        "a taken page again"
+    );
+    assert!(matches!(page(&mut pull, 9, Some(5)), Page::Whole(state) if state == table(5)));
+    assert_eq!(
+        page(&mut pull, 9, Some(5)),
+        Page::Restart,
+        "after the jump, nothing is held"
+    );
+}
+
+/// Two peers at different floors: the pages of the lower point are
+/// ignored once the learner gathers a higher one, and a later page of a
+/// higher point asks for its first page.
+#[test]
+fn a_higher_point_replaces_a_lower_one() {
+    let mut pull = CatchUp::default();
+    assert_eq!(page(&mut pull, 9, None), Page::More(ClientId(3)));
+    assert_eq!(
+        page(&mut pull, 12, None),
+        Page::More(ClientId(3)),
+        "a higher first page"
+    );
+    assert_eq!(
+        page(&mut pull, 9, Some(3)),
+        Page::Ignore,
+        "a page of the lower point"
+    );
+    assert_eq!(
+        page(&mut pull, 9, None),
+        Page::Ignore,
+        "a first page of the lower point"
+    );
+    assert_eq!(
+        page(&mut pull, 14, Some(3)),
+        Page::Restart,
+        "a later page of a higher point"
+    );
+    assert_eq!(
+        pull.table_from(Slot(0)),
+        None,
+        "it asks from the first page"
+    );
+    assert_eq!(page(&mut pull, 14, None), Page::More(ClientId(3)));
+    assert_eq!(page(&mut pull, 14, Some(3)), Page::More(ClientId(5)));
+    assert!(matches!(page(&mut pull, 14, Some(5)), Page::Whole(_)));
+}
+
+/// A page that skips a page, or carries other scalars than the held
+/// pages, is ignored: the learner keeps what it holds.
+#[test]
+fn a_page_that_does_not_follow_is_ignored() {
+    let mut pull = CatchUp::default();
+    assert_eq!(page(&mut pull, 9, None), Page::More(ClientId(3)));
+    assert_eq!(page(&mut pull, 9, Some(5)), Page::Ignore, "a skipped page");
+    let (mut state, next) = page_of_table(table(5), Some(ClientId(3)), 2);
+    state.next_seq = Seq(8);
+    assert_eq!(
+        pull.take_page(Slot(9), state, Some(ClientId(3)), next),
+        Page::Ignore,
+        "other scalars"
+    );
+    assert_eq!(
+        pull.table_from(Slot(0)),
+        Some(ClientId(3)),
+        "the held pages stay"
+    );
+}
+
+/// Pages of a point at or below the slot that the learner needs are of no
+/// use: they are dropped, and the next request asks for no page.
+#[test]
+fn pages_below_the_need_are_dropped() {
+    let mut pull = CatchUp::default();
+    assert_eq!(page(&mut pull, 9, None), Page::More(ClientId(3)));
+    assert_eq!(pull.table_from(Slot(8)), Some(ClientId(3)));
+    assert_eq!(pull.table_from(Slot(9)), None);
+}
+
+/// A page whose rows leave its range, or whose cursor does not move, is
+/// ignored.
+#[test]
+fn a_page_outside_its_range_is_ignored() {
+    let mut pull = CatchUp::default();
+    assert_eq!(
+        pull.take_page(Slot(9), table(3), None, Some(ClientId(2))),
+        Page::Ignore,
+        "a row past next"
+    );
+    assert_eq!(
+        pull.take_page(Slot(9), table(0), Some(ClientId(4)), Some(ClientId(4))),
+        Page::Ignore,
+        "a cursor that does not move"
+    );
+    assert_eq!(
+        pull.take_page(Slot(9), table(2), None, Some(ClientId(2))),
+        Page::Ignore,
+        "a row at next belongs to the next page"
+    );
 }

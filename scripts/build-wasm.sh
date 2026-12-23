@@ -25,7 +25,9 @@ build() {
   echo "building paros-wasm (${feature}) for wasm32-unknown-unknown…"
   # Compile without the sancov RUSTC_WRAPPER's instrumentation (SANCOV_CRATES
   # is unset here, so the wrapper is a plain passthrough).
-  cargo build --release --target wasm32-unknown-unknown -p paros-wasm --lib \
+  # Built for size, because the reader downloads it.
+  CARGO_PROFILE_RELEASE_OPT_LEVEL=s \
+    cargo build --release --target wasm32-unknown-unknown -p paros-wasm --lib \
     --no-default-features --features "$feature"
   rm -rf "$out"
   wasm-bindgen --target web --out-dir "$out" --out-name "$name" "$@" "$WASM"

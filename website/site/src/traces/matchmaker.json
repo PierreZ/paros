@@ -28495,7 +28495,7 @@
           },
           "says": "Proposer 5 gets a vote from Acceptor 1.",
           "notes": [
-            "Proposer 5 has 1 of 3 votes at ballot 1.5. A Phase-2 quorum here is 2 of 3. Nothing is chosen yet."
+            "Proposer 5 has 1 of 3 votes at ballot 1.5. A Phase-2 quorum here is 2 of 3. That is no quorum yet."
           ],
           "fields": [
             {

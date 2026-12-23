@@ -33,8 +33,7 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23, L24 and L
 
 - **L35. A replica tier, once deployed, keeps its size** (#1976 (a learner that leaves the
   replica tier)). The core has no rule for a learner that leaves the tier: a node takes catch-up
-  only from a learner of the configuration in force, and the leader keeps the report of each
-  `ReplicaId` for its whole life. So a leader and an owner's order refuse a move that changes the
+  only from a learner of the configuration in force. So a leader and an owner's order refuse a move that changes the
   `replica_count` of the configuration that the node believes in force when it is above zero
   (`ReconfigureRefusal::TierChange`). A first tier on a configuration with none is allowed, so
   that a running journal can add a tier. The refusal does not cover a campaign: a node that
@@ -44,7 +43,8 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23, L24 and L
   every `consensus-sim` flavor keep the counts). What
   would decide the point: a retirement rule for a replica that the configuration in force does not
   count (it stops only once the floor point over the learners in force reaches its acceptor
-  floor), with reports bound to a configuration.
+  floor). The reports are no part of it: a report counts only for the leadership whose beat it
+  answers (D7 of `docs/design/paper-departures.md`), and a move is a new ballot.
 
 ## The journal controller
 
@@ -97,9 +97,10 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23, L24 and L
   before the set in force too.
 - **L27. Bounds of the moonpool adapter and of a node's memory** (fresh review C5 of the stage 1
   close-out, 2026-12-12). These bounds are known and not checked at the call:
-  - A node remembers each client call that it took, and each call that waits, for
-    `pending_ticks` (L25), with no limit on their count: a client that sends many call ids grows
-    the memory of the node by its call rate times `pending_ticks`.
+  - A node remembers each client call that it took for `pending_ticks` (L25), and holds each
+    read that waits and each reader it knows. Each of the three counts is bounded by
+    `Tunables::held_calls` (4,096 by default): past it the node answers `ClientAnswer::Busy`, and
+    the handle calls again later or at another node.
   - The mailbox of a task in paros-journal-moonpool holds at most `MAILBOX_PACKETS` packets and
     `MAILBOX_FRAMES` frames of bytes (an empty mailbox always takes one packet). A packet beyond
     either bound is dropped, as a lost packet is.
@@ -248,10 +249,15 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23, L24 and L
   entry. A handle speaks as one pseudonym for each request it has in flight at one time and uses
   its pseudonyms again, but each new handle (a restart of its process) draws new ones. So the
   table grows with the handles that ever ran. It lives in the sealed state of each node store,
-  one entry that each truncation writes whole, and in each `TrimmedTo`. The entry has no local
-  twin: a node that loses it to rot needs a peer, and a journal of one node does not heal it. No frame bound counts it,
-  and a table larger than a frame stops the catch-up of a node that is below the floor. Forgetting a client is a rule that the papers
-  do not give (a late copy of a forgotten client's request would run again), so it needs a
+  which each truncation writes whole, and a `TrimmedTo` carries it in pages of at most
+  `Limits::table_page` rows (#1874 (bound the client table)), so no frame bounds the whole table.
+  The learner holds the pages it gathered in memory until it jumps, and a gather ends only if
+  the peer's floor stays at one point for its round trips: a journal that truncates more often
+  than that keeps a node below the floor of a table larger than one page (4,096 rows by
+  default). The
+  entry has no local twin: a node that loses it to rot needs a peer, and a journal of one node
+  does not heal it. Forgetting a client is a rule that the papers do not give (a late copy of a
+  forgotten client's request would run again), so it needs a
   simulation judge with a red control first.
 - **L33. A ticket lives in the memory of its handle** (#1872 (resume a request after
   `Unknown`)). On a many-writer journal (`JournalConfig::writer_mode`) the log does not

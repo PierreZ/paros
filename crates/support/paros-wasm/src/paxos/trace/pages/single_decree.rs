@@ -582,8 +582,8 @@ fn break_the_rule() -> Scenario {
     .settle(kind("Accepted"))
     .drop_all(kind("Commit"));
     run.beat(
-        "Acceptor 2 loses its disk and starts again with no promise and no vote. paros \
-         refuses this boot. Here it is allowed, to show why.",
+        "Acceptor 2 loses its disk and starts again with no promise and no vote. The \
+         driver of paros refuses this boot. Here it is allowed, to show why.",
     )
     .play(Action::Wipe { node: 2 }, "acceptor 2 loses its disk");
     run.beat("Proposer 8 can reach only acceptors 2 and 3.");
@@ -623,7 +623,7 @@ fn break_the_rule() -> Scenario {
     back(
         &mut run,
         "A majority that forgets its vote is no longer a majority. So an acceptor keeps its \
-         disk, and paros refuses to boot a member whose disk is empty.",
+         disk, and the driver of paros refuses to boot a member whose disk is empty.",
     );
     run.finish(
         "break-the-rule",

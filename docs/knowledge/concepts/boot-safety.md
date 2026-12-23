@@ -12,8 +12,8 @@ today.
 An acceptor's promise is a statement about its own future that no other node holds. A node that
 lost its disk and boots empty would answer a Phase 1 with "nothing accepted" for slots it once
 voted on: it **reneges** on its promises ([PML §5.1]). An empty disk looks exactly like a first
-boot, so paros does not guess. The operator states what it boots (`BootKind`), the store carries
-a durable **format marker**, and the library refuses a boot where the two disagree. A wiped node
+boot, so paros does not guess. The store carries a durable **format marker**, and a boot that
+expects a member and finds no marker is refused (`TaskError::Blank` of `paros-journal`). A wiped node
 **never rejoins**: the acceptor set heals around it by reconfiguration, and a wiped matchmaker is
 replaced by a handover.
 
@@ -133,7 +133,7 @@ sequenceDiagram
 
 **Judges today:**
 
-- In the tree today, only the core's half: `ColocatedNode::new` boots from its `Storage`
+- The core's half: `ColocatedNode::new` boots from its `Storage`
   (`paros-consensus/src/node/boot.rs`, probe "boot: the fold stops at a hole under the chosen
   prefix"), and a retired node that boots again keeps its checked `RetireMark` and never
   rejoins: a removed node id is never booked again. The
@@ -148,8 +148,10 @@ sequenceDiagram
   member whose store lost its contents boots inactive"). The handover flavor of the walks wipes
   one bootstrap matchmaker's disk ("cluster: a wiped bootstrap matchmaker booted inactive"), and
   [`specs/tla/handover/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/handover/) checks the rule (control `wipe_active`).
-- The node's format marker and the amnesia refusal below were in `paros-storage` and
-  `paros-roles`; they are not built again yet.
+- The driver refuses a boot from a storage with no identity mark (`TaskError::Blank`) or with the
+  mark of another node or journal (`TaskError::NotItsStorage`), in `paros-journal/src/task/node.rs`.
+- The claim of the operator (`BootKind`) and the other refusals of section 4 were in
+  `paros-storage` and `paros-roles`; they are not built again.
 
 **Divergences from the sources:**
 

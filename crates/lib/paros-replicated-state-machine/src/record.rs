@@ -5,15 +5,16 @@
 //! checkpoint is a run of records in the journal that it checkpoints, never
 //! one large record:
 //!
-//! - [`Record::Begin`] at position `covers_up_to`: the state covers every
-//!   position below it.
-//! - [`Record::Chunk`]s: the state, cut into pieces.
-//! - [`Record::End`], the commit point: the count of the chunks and the
-//!   CRC-32C of the chunks put end to end.
+//! - [`Record::Begin`], at position `covers_up_to` or later: the state
+//!   covers every position below `covers_up_to`.
+//! - [`Record::Chunk`]s: the state, cut into pieces. Each one names the
+//!   offset of its first byte, so a copy of a chunk changes nothing.
+//! - [`Record::End`], the commit point: the length of the state and its
+//!   CRC-32C.
 //!
 //! A `Chunk` and an `End` name their run by its `covers_up_to`. With many
-//! writers, the records of two runs can mix: a record that names another
-//! run is not part of the open one.
+//! writers, the records of two runs can mix, and each one goes to the run
+//! that it names.
 //!
 //! The bytes of a record are [`MAGIC`], the format version and a kind, then
 //! the fields in little-endian. The format is version 0: it changes with no
@@ -41,8 +42,9 @@ const HEADER: usize = MAGIC.len() + 2;
 pub enum Record {
     /// The bytes of a command ([`crate::StateMachine::encode`]).
     Command(Vec<u8>),
-    /// The first record of a checkpoint run. It counts only at position
-    /// `covers_up_to`: a run behind other records would skip them.
+    /// The first record of a checkpoint run. It counts at position
+    /// `covers_up_to` or later: the records between them are not part of the
+    /// state.
     Begin {
         /// The state of the run covers every position below this one.
         covers_up_to: Seq,
@@ -51,6 +53,8 @@ pub enum Record {
     Chunk {
         /// The run of the chunk: the `covers_up_to` of its `Begin`.
         covers_up_to: Seq,
+        /// How many bytes of the state stand before this piece.
+        offset: u64,
         /// The bytes.
         bytes: Vec<u8>,
     },
@@ -58,8 +62,8 @@ pub enum Record {
     End {
         /// The run that it ends: the `covers_up_to` of its `Begin`.
         covers_up_to: Seq,
-        /// How many chunks the run holds.
-        chunks: u64,
+        /// How many bytes the state holds.
+        length: u64,
         /// The CRC-32C of the chunks, put end to end.
         checksum: u32,
     },
@@ -83,20 +87,22 @@ impl Record {
             }
             Self::Chunk {
                 covers_up_to,
+                offset,
                 bytes: chunk,
             } => {
                 bytes.push(CHUNK);
                 bytes.extend_from_slice(&covers_up_to.0.to_le_bytes());
+                bytes.extend_from_slice(&offset.to_le_bytes());
                 bytes.extend_from_slice(chunk);
             }
             Self::End {
                 covers_up_to,
-                chunks,
+                length,
                 checksum,
             } => {
                 bytes.push(END);
                 bytes.extend_from_slice(&covers_up_to.0.to_le_bytes());
-                bytes.extend_from_slice(&chunks.to_le_bytes());
+                bytes.extend_from_slice(&length.to_le_bytes());
                 bytes.extend_from_slice(&checksum.to_le_bytes());
             }
         }
@@ -119,18 +125,20 @@ impl Record {
                 covers_up_to: Seq(u64::from_le_bytes(body.try_into().ok()?)),
             }),
             CHUNK => {
-                let (run, chunk) = body.split_at_checked(8)?;
+                let (run, rest) = body.split_at_checked(8)?;
+                let (offset, chunk) = rest.split_at_checked(8)?;
                 Some(Self::Chunk {
                     covers_up_to: Seq(u64::from_le_bytes(run.try_into().ok()?)),
+                    offset: u64::from_le_bytes(offset.try_into().ok()?),
                     bytes: chunk.to_vec(),
                 })
             }
             END => {
                 let (run, rest) = body.split_at_checked(8)?;
-                let (chunks, checksum) = rest.split_at_checked(8)?;
+                let (length, checksum) = rest.split_at_checked(8)?;
                 Some(Self::End {
                     covers_up_to: Seq(u64::from_le_bytes(run.try_into().ok()?)),
-                    chunks: u64::from_le_bytes(chunks.try_into().ok()?),
+                    length: u64::from_le_bytes(length.try_into().ok()?),
                     checksum: u32::from_le_bytes(checksum.try_into().ok()?),
                 })
             }
@@ -147,19 +155,36 @@ impl Record {
 /// When `chunk_bytes` is zero: a programmer error.
 #[must_use]
 pub fn run(covers_up_to: Seq, state: &[u8], chunk_bytes: usize) -> Vec<Record> {
-    assert!(chunk_bytes > 0, "a chunk holds a byte");
     let mut records = vec![Record::Begin { covers_up_to }];
-    records.extend(state.chunks(chunk_bytes).map(|c| Record::Chunk {
-        covers_up_to,
-        bytes: c.to_vec(),
-    }));
-    let chunks = (records.len() - 1) as u64;
-    records.push(Record::End {
-        covers_up_to,
-        chunks,
-        checksum: crc32c(0, state),
-    });
+    records.extend(rest(covers_up_to, state, 0, chunk_bytes));
     records
+}
+
+/// The records of [`run`] that are left when the first `landed` bytes of
+/// `state` are in the journal: the chunks from there on, and the `End`.
+///
+/// # Panics
+///
+/// When `chunk_bytes` is zero, or `state` holds fewer than `landed` bytes:
+/// a programmer error.
+#[must_use]
+pub fn rest(covers_up_to: Seq, state: &[u8], landed: usize, chunk_bytes: usize) -> Vec<Record> {
+    assert!(chunk_bytes > 0, "a chunk holds a byte");
+    let offsets = (landed as u64..).step_by(chunk_bytes);
+    let chunks = offsets.zip(state[landed..].chunks(chunk_bytes));
+    let end = Record::End {
+        covers_up_to,
+        length: state.len() as u64,
+        checksum: crc32c(0, state),
+    };
+    chunks
+        .map(|(offset, bytes)| Record::Chunk {
+            covers_up_to,
+            offset,
+            bytes: bytes.to_vec(),
+        })
+        .chain([end])
+        .collect()
 }
 
 /// The CRC-32C (Castagnoli, reflected polynomial `0x82F6_3B78`) of `bytes`,

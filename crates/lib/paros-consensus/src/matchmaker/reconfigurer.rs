@@ -1519,10 +1519,11 @@ impl MatchmakerReconfigurer {
                     return ReconfigurerStep::Ignored;
                 }
                 let ballot = decree.ballot();
-                // A preempted decree is dead until the driver's next
-                // [`Self::resend`] reopens it, so a second refusal —
-                // the same Nack duplicated, or another member's —
-                // moves nothing and is `Ignored`: reporting it as
+                // A preempted decree asks nothing until the driver's next
+                // [`Self::resend`] reopens it (it still counts the votes on
+                // their way), so a second refusal — the same Nack
+                // duplicated, or another member's — moves nothing and is
+                // `Ignored`: reporting it as
                 // `Preempted` again reset the stall clock on every
                 // refusal a dueling finisher sent, which is exactly
                 // the "duplicate keeps a dead phase alive" of review

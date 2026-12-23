@@ -115,6 +115,52 @@ fn a_lone_proposal_is_chosen_by_a_quorum() {
     );
 }
 
+/// A refusal takes no vote back: the value is chosen when a quorum voted,
+/// also when the refusal of another acceptor comes between the votes. No
+/// promise counts after the refusal, and the decree asks nothing more.
+#[test]
+fn a_quorum_of_votes_chooses_after_a_refusal() {
+    let old = generation(&[0, 1, 2, 3, 4]);
+    let mut d = Decree::new(ballot(1, 0), majority(&old), value(&[5]));
+    for m in [0, 1] {
+        d.on_promise(MatchmakerId(m), None);
+    }
+    assert_eq!(
+        d.on_promise(MatchmakerId(2), None),
+        DecreePromise::Quorum(value(&[5]))
+    );
+    assert_eq!(
+        d.on_accepted(MatchmakerId(0)),
+        AcceptFold::Counted { remaining: 2 }
+    );
+    d.on_nack(ballot(2, 1));
+    assert_eq!(d.preempted(), Some(ballot(2, 1)));
+    assert_eq!(d.unanswered(), ids(&[]));
+    assert_eq!(d.on_promise(MatchmakerId(3), None), DecreePromise::Ignored);
+    assert_eq!(
+        d.on_accepted(MatchmakerId(1)),
+        AcceptFold::Counted { remaining: 1 }
+    );
+    assert_eq!(
+        d.on_accepted(MatchmakerId(1)),
+        AcceptFold::Ignored,
+        "a duplicate never counts"
+    );
+    assert_eq!(
+        d.on_accepted(MatchmakerId(2)),
+        AcceptFold::Chosen(value(&[5]))
+    );
+}
+
+/// A vote for a decree whose Phase 1 a refusal ended counts nothing.
+#[test]
+fn a_vote_before_phase_2_counts_nothing_after_a_refusal() {
+    let old = generation(&[0, 1, 2]);
+    let mut d = Decree::new(ballot(1, 0), majority(&old), value(&[5]));
+    d.on_nack(ballot(2, 1));
+    assert_eq!(d.on_accepted(MatchmakerId(0)), AcceptFold::Ignored);
+}
+
 /// P2c: the dueling proposers. R2's Phase 1 finds R1's vote and must
 /// propose R1's value, never its own.
 #[test]

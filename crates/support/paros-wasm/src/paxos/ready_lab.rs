@@ -11,16 +11,16 @@
 //! is read off a real `WriteOp`, `Message`, committed slot or `ReadState`.
 
 use paros_consensus::contract::AcceptorWrite;
-use paros_consensus::journal::{Entry, Op, Request, Seq};
+use paros_consensus::journal::{Entry, Op, Outcome, Request, Seq};
 use paros_consensus::membership::QuorumSystem;
-use paros_consensus::node::ProposeResult;
+use paros_consensus::node::{NodeRole, ProposeResult};
 use paros_consensus::quorum_read::ReadState;
 use paros_consensus::{ColocatedNode, Config, Limits, Message, NodeId, Value, WriteOp};
 use serde::{Deserialize, Serialize};
 
 use crate::paxos::view::{show_ballot, show_command, show_role};
 use crate::paxos::world::disk::Disk;
-use crate::paxos::world::{ClientId, Envelope, InFlight, Party};
+use crate::paxos::world::{ClientId, Envelope, InFlight, NO_CHECK_QUORUM, Party};
 
 /// How many nodes the lab runs.
 pub const NODES: u64 = 3;
@@ -168,6 +168,8 @@ pub struct ReadyLab {
     disks: Vec<Disk>,
     wire: Vec<InFlight>,
     next_id: u64,
+    /// The position of the client's next write. A refusal at the leader names
+    /// the right one, and the client takes it.
     next_seq: u64,
     clock: u64,
     last: Option<StepView>,
@@ -227,6 +229,7 @@ impl ReadyLab {
                 let n = self.node(*node)?;
                 self.nodes[n].set_election_timeout(1);
                 self.nodes[n].tick();
+                self.nodes[n].set_election_timeout(NO_CHECK_QUORUM);
                 self.step(
                     format!("tick() at node {node}, its election clock runs out"),
                     n,
@@ -386,6 +389,15 @@ impl ReadyLab {
                 )
             })
             .collect();
+        let refused = ready
+            .committed()
+            .iter()
+            .flat_map(|c| &c.outcomes)
+            .rev()
+            .find_map(|outcome| match outcome {
+                Outcome::Refused(view) => Some(view.next_seq.0),
+                _ => None,
+            });
         let read_states: Vec<String> = ready.read_states().iter().map(read_text).collect();
         ready.advance();
         // Bucket 1: persist, in order.
@@ -408,6 +420,11 @@ impl ReadyLab {
         }
         self.clock += 1;
         self.nodes[n].advance_recovery();
+        if let Some(next) = refused
+            && self.nodes[n].role() == NodeRole::Leader
+        {
+            self.next_seq = next;
+        }
         ReadyView {
             sync: writes.iter().any(WriteOp::needs_sync),
             writes: writes.iter().map(write_view).collect(),
@@ -627,5 +644,66 @@ mod tests {
         assert_eq!(lab.view().wire.len(), before - 1);
         assert!(lab.act(&Input::Deliver { id }).is_err(), "it is gone");
         assert!(lab.act(&Input::Tick { node: 9 }).is_err(), "no node 9");
+    }
+
+    /// Press "tick" on a leader that a "timeout" elected: it stays leader.
+    #[test]
+    fn a_leader_that_a_timeout_elected_survives_its_next_ticks() {
+        let mut lab = ReadyLab::new();
+        lab.act(&Input::Timeout { node: 0 }).expect("node 0 exists");
+        deliver_all(&mut lab);
+        for _ in 0..3 {
+            lab.act(&Input::Tick { node: 0 }).expect("node 0 exists");
+        }
+        assert_eq!(lab.view().nodes[0].role, "leader");
+    }
+
+    /// A write that no other node ever saw leaves a gap in the client's
+    /// positions: the next leader refuses one write, names the right
+    /// position, and accepts the write after it.
+    #[test]
+    fn a_client_takes_the_position_that_a_refusal_names() {
+        let mut lab = ReadyLab::new();
+        let drop_for = |lab: &mut ReadyLab, node: u64| {
+            for m in lab.view().wire {
+                if m.to == node || m.from == node {
+                    lab.act(&Input::Drop { id: m.id }).expect("on the wire");
+                }
+            }
+        };
+        let write = |lab: &mut ReadyLab, node: u64| {
+            lab.act(&Input::Write {
+                node,
+                text: "alpha".into(),
+            })
+            .expect("a write");
+        };
+        lab.act(&Input::Timeout { node: 0 }).expect("node 0 exists");
+        deliver_all(&mut lab);
+        write(&mut lab, 0);
+        drop_for(&mut lab, 0);
+        lab.act(&Input::Timeout { node: 1 }).expect("node 1 exists");
+        drop_for(&mut lab, 0);
+        deliver_all(&mut lab);
+        assert_eq!(lab.view().nodes[1].role, "leader");
+        let mut answers = Vec::new();
+        for _ in 0..2 {
+            write(&mut lab, 1);
+            drop_for(&mut lab, 0);
+            while let Some(m) = lab.view().wire.first() {
+                let id = m.id;
+                lab.act(&Input::Deliver { id }).expect("on the wire");
+                let step = lab.view().last.expect("the input ran");
+                if step.node == Some(1) {
+                    answers.extend(step.readies.into_iter().flat_map(|r| r.committed));
+                }
+                drop_for(&mut lab, 0);
+            }
+        }
+        let [.., refused, accepted] = &answers[..] else {
+            panic!("two writes are chosen: {answers:?}");
+        };
+        assert!(refused.contains("Refused"), "{refused}");
+        assert!(accepted.contains("Accepted"), "{accepted}");
     }
 }

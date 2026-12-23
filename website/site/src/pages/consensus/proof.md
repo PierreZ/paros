@@ -13,9 +13,9 @@ order, but it checks the model, not the code.
 
 ## The technique
 
-Seeded walks run the code with faults on, and oracles judge each step. Each walk writes its
-steps as a trace, and [Specular](../../engineering/specular/) models each rule in TLA+ and checks
-the model against the traces. The [Engineering](../../engineering/) pages show each technique,
+Seeded walks run the code with faults on, and oracles judge each step. A flavor with a
+trace view also writes some walks as traces, and [Specular](../../engineering/specular/) checks a
+TLA+ model against them on demand. The [Engineering](../../engineering/) pages show each technique,
 and the safety case lists each claim of the core.
 
 ## Each flavor and its judges
@@ -30,7 +30,7 @@ Each flavor of `for_each_flavor!` has its row, or the build fails.
 | Multi-Paxos on a majority and a grid | `multi_paxos` | `multi_paxos`, `compaction`, `grid` |
 | Proxy leaders | `proxy_leader` | `proxies`, `compartments` |
 | Batchers | `batcher` | the batcher walk (`src/batcher.rs`) |
-| Replicas and the read replica | `compartments` | `compartments_compacting` |
+| Replicas and the read replica | `compartments` | `compartments_compacting`; `seated_again`, `seated_again_moved` (a replica that loses its disk and comes back empty; oracles only) |
 | Leaderless reads | `reads` | `lagging_reads`; `cut_off_reads`, `cut_off_grid_reads` (a member that refuses every read), `lagging_grid_reads` (a reader on a grid row that missed a move, judged by the seal of each row): all three oracles only |
 | Matchmaker Paxos | `matchmaker`, `matchmaker_grid` | `matchmakers`, `reconfiguring`; `reconfigured_compartments` (oracles and the early GC control only); `removed_leader` (a leader that its own move removes, oracles only) |
 | Retirement | `retire` | `retiring`; `retirement`, `slow_learners`, `old_leader`, `behind_replicas` (oracles only) |

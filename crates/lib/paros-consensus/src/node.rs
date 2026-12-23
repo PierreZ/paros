@@ -57,7 +57,7 @@ use crate::proposer::Proposer;
 use crate::quorum_read::{HeldReads, ReadBasis, ReadState};
 use crate::replica::catch_up::CatchUp;
 use crate::replica::learned::LearnedLog;
-use crate::replica::report::Reports;
+use crate::replica::report::{Reports, TierReport};
 use crate::replica::{ChosenLog, Replica, UnbatcherTurn};
 use crate::types::{Ballot, NodeId, Slot};
 
@@ -397,6 +397,12 @@ pub struct ColocatedNode {
     /// Ticks since the last leader contact (reset on `Prepare`/`Accept`/
     /// `Heartbeat`/`Commit` at a ballot `>=` ours, and on becoming Leader).
     election_elapsed: u64,
+    /// Whether this node campaigns after `SOON_TICKS` with no leader, not
+    /// after its election window: a jump past its acceptor floor ended its
+    /// own campaign or leadership (`end_past_floor`), so its followers may
+    /// still wait for it. Cleared when the clock fires, when the node hears
+    /// a leader or another campaign, and at each change of role.
+    campaign_soon: bool,
     /// Ticks since a leader opened its move (MMP §4.4) while the move is
     /// still open: its matchmaking, or its fence Phase 1. A move open for
     /// an election timeout ends the leadership, so a fresh campaign runs
@@ -419,9 +425,13 @@ pub struct ColocatedNode {
     /// incarnation, synced before it left (`WriteOp::Report`). Volatile: a
     /// restart reports again, with a sync.
     reported: Slot,
-    /// The highest report of each replica this node heard
-    /// ([`Reports`]): what its floor point counts while it leads.
+    /// The reports of the learners this node heard ([`Reports`]): what its
+    /// floor point counts while it leads.
     reports: Reports,
+    /// How many beats this node broadcast since it booted: the number of its
+    /// last one. A node that restarts leads again only at a new ballot, so
+    /// `(ballot, number)` names one beat. Volatile.
+    beats: u64,
     /// Driver-supplied randomized election timeout, in ticks. `0` disables the
     /// election clock (the sentinel until the driver seeds one).
     election_timeout: u64,
@@ -564,9 +574,9 @@ impl ColocatedNode {
                 command,
             } => self.on_commit(from, ballot, slot, &command),
             Message::Recover { ballot, slot, .. } => self.on_recover(ballot, slot),
-            Message::CatchUpRequest { from, from_slot } => self.on_catchup_request(from, from_slot),
-            Message::CatchUpResponse { from, entries } => self.on_catchup_response(from, entries),
-            Message::TrimmedTo { from, point, state } => self.on_trimmed_to(from, point, state),
+            msg @ (Message::CatchUpRequest { .. }
+            | Message::CatchUpResponse { .. }
+            | Message::TrimmedTo { .. }) => self.step_catch_up(msg),
             Message::Heartbeat {
                 from,
                 ballot,
@@ -575,6 +585,7 @@ impl ColocatedNode {
                 fence,
                 gc_floor,
                 floor,
+                beat: _,
             } => {
                 self.hear_floor_point(from, floor);
                 self.on_heartbeat(from, ballot, commit, config, fence, gc_floor);
@@ -591,8 +602,13 @@ impl ColocatedNode {
             Message::ChosenWatermark {
                 from,
                 replica,
+                ballot,
+                beat,
                 watermark,
-            } => self.on_chosen_watermark(from, replica, watermark),
+            } => {
+                let report = TierReport::new(ballot, beat, watermark);
+                self.on_chosen_watermark(from, replica, report);
+            }
             Message::PreRead { reply_to, ctx } => self.on_pre_read(reply_to, ctx),
             Message::Read { reply_to, ctxs, at } => self.on_read(reply_to, &ctxs, at),
             // A reader's answers go to the reader, never to a node.
@@ -883,6 +899,7 @@ impl ColocatedNode {
             }
             if self.election_timeout != 0 && self.election_elapsed >= self.election_window() {
                 self.election_elapsed = 0;
+                self.campaign_soon = false;
                 self.needs_election_timeout = true;
                 if self.matchmaking.is_some() && self.round_floor >= self.ballot.round {
                     // A `Stale` or `BelowWatermark` refusal raised the round

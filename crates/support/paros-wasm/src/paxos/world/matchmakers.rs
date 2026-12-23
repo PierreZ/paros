@@ -24,15 +24,13 @@
 //! - The **garbage-collection floor** belongs to the leader in the same way
 //!   (the `Gc` requests of `Ready::to_matchmakers`, `step_matchmaker`).
 //! - The **reconfigurer** is a *node-side driver object*, not a role of the
-//!   core's node: the example `grow` holds one beside the cluster, and
-//!   `crates/lib/paros/src/driver/handover.rs` holds one per driver. So the world
+//!   core's node: the example `grow` holds one beside the cluster. So the world
 //!   holds one per node, and the node that drives a handover is the node the
 //!   player asked.
 //!
 //! # What the world decides, and what it does not
 //!
-//! One decision here is the **driver's**, exactly as it is in
-//! `paros::roles::node::run_node`, and the game gives it to the player's clock rather than
+//! One decision here is the **driver's**, and the game gives it to the player's clock rather than
 //! to an ack: **abandoning a stalled handover** happens after the handover
 //! stall timeout beats without progress. The freeze closes in the core, at
 //! the ack that completes its quorum (MMP §5).
