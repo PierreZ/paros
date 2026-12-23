@@ -66,9 +66,10 @@ pub enum Named {
 pub enum CallError {
     /// No machine answered in time. The call may have an effect.
     NoAnswer,
-    /// Machines answered until the end, and none could serve the call: the
-    /// cell has no controller now, or a machine did not read enough of the
-    /// control journal. The call may have an effect.
+    /// Machines answered in the last round of the call or in its last
+    /// [`Patience::call`], and none could serve the call: the cell has no
+    /// controller now, a machine did not read enough of the control journal,
+    /// or it has too much work. The call may have an effect.
     NotReady,
     /// The cell refused the call.
     Refused(Status),
@@ -131,7 +132,9 @@ impl<T> Once<T> {
     /// this `reason`.
     fn without_answer(reason: &ErrorReason) -> Self {
         match reason {
-            // The machine refused the call, so it is there.
+            // The machine refused the call, so it is there. A runtime with no
+            // room for its own calls says the same; a client that makes one
+            // call at a time does not come near that limit.
             ErrorReason::Overloaded => Self::NoService,
             _ => Self::Silent,
         }
@@ -143,7 +146,7 @@ impl<T> Once<T> {
 struct Heard {
     /// When the last whole round of the machines began.
     round: Option<Duration>,
-    /// When a machine answered last.
+    /// When the last try that a machine answered ended.
     last: Option<Duration>,
 }
 
@@ -152,8 +155,9 @@ impl Heard {
     /// answer.
     ///
     /// The machines answer when one of them did in the last `call`, so one
-    /// lost message does not make them silent. A round with silent machines
-    /// takes longer than that, and then the last whole round decides.
+    /// lost message does not make them silent. A round that waits for silent
+    /// machines can take longer than that, and then the last whole round
+    /// decides.
     fn at_the_end(&self, now: Duration, call: Duration) -> CallError {
         let recent = now.saturating_sub(call);
         let since = self.round.map_or(recent, |began| began.min(recent));
@@ -517,7 +521,7 @@ mod tests {
     }
 
     #[test]
-    fn machines_that_stopped_to_answer_are_silent() {
+    fn machines_that_stopped_answering_are_silent() {
         assert_eq!(at_the_end(19, Some(16)), CallError::NoAnswer);
         assert_eq!(at_the_end(19, None), CallError::NoAnswer);
     }
