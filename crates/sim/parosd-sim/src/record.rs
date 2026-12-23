@@ -24,7 +24,7 @@
 //! judge of votes and the judge of the quiet tail.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -94,6 +94,9 @@ struct Inner {
     moves: BTreeMap<JournalId, (Ballot, u32)>,
     /// A long move began, and nobody looked at it.
     long_move: bool,
+    /// The machine that each call `open` of the program asks, and the place of
+    /// the creation of the journal that it names, while it has no answer.
+    opens: Vec<(IpAddr, Seq)>,
     counts: BTreeMap<&'static str, u64>,
     reds: Vec<String>,
     story: Vec<String>,
@@ -377,6 +380,32 @@ impl Record {
     pub(crate) fn pace(&self, ctx: &SimContext) -> Pace {
         let known = self.lock().pace;
         known.unwrap_or_else(|| *self.lock().pace.insert(Pace::draw(ctx)))
+    }
+
+    /// Runs `open`, a call `open` with no position. `asked` is the machine that
+    /// it asks, and where the control journal creates the journal that it names.
+    /// With `None` the call does not count.
+    pub(crate) async fn while_open_waits<T>(
+        &self,
+        asked: Option<(IpAddr, Seq)>,
+        open: impl Future<Output = T>,
+    ) -> T {
+        self.lock().opens.extend(asked);
+        let answered = open.await;
+        let opens = &mut self.lock().opens;
+        if let Some(ended) = opens.iter().position(|one| Some(*one) == asked) {
+            opens.swap_remove(ended);
+        }
+        answered
+    }
+
+    /// Does the program ask `machine` to open a journal which a reader at
+    /// `from` did not read yet?
+    pub(crate) fn an_open_waits(&self, machine: IpAddr, from: Seq) -> bool {
+        let opens = &self.lock().opens;
+        opens
+            .iter()
+            .any(|(at, created)| *at == machine && *created >= from)
     }
 
     /// The faults of this run come in waves.
