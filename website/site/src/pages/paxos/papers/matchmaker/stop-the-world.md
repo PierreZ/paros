@@ -29,8 +29,9 @@ matchmakers](../stop-matchmakers/).
 
 ## One method, two results
 
-The two halves of the drawing have the same steps: stop, copy the state, start. In the first
-half, a write needs the stopped machines, so it waits. In the second half it does not.
+The two halves of the drawing have the same main steps: stop, copy the state, start. In the first
+half, a write needs the stopped machines, so it waits. In the second half it does not, also while
+Paxos chooses the new matchmakers.
 
 The acceptors need the difficult method: a change with no pause. The matchmakers need only a
 safe one, because they are idle while one leader stays.

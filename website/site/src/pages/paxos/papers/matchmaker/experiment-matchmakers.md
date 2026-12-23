@@ -3,7 +3,7 @@ layout: ../../../../layouts/Paper.astro
 paper: matchmaker
 topic: experiment-matchmakers
 scenes: "experiment-matchmakers experiment-matchmakers-2"
-description: The paper replaces the matchmakers ten times, lets one fail, and sees no effect on the writes.
+description: The paper replaces the matchmakers ten times, lets one fail, replaces it, and sees no effect on the writes.
 ---
 
 The third experiment does to the matchmakers what the first one did to the acceptors. Do the
@@ -26,7 +26,8 @@ nor their failure.** Table 2 compares seconds 0-10 with seconds 10-20:
 <div data-scene="experiment-matchmakers-2"><p class="aside">The animation needs JavaScript.</p></div>
 
 The times of the first drawing are those of the text. Figure 15 shows each event about 5 seconds
-earlier, and its axis ends at 35 seconds.
+earlier, and its axis ends at 35 seconds. Our reading: if the figure is correct, seconds 0-10 of
+Table 2 already contain some changes.
 
 ## Compare the two failures
 
@@ -36,7 +37,8 @@ matchmaker changes nothing, because it is off the critical path.
 The matchmakers change in a simple way: [the old set stops](../stop-matchmakers/), then [the new set starts](../choose-matchmakers/). For a
 short time, no set answers. This is acceptable only because no write needs an answer.
 
-The last event is a check: an acceptor change after ten matchmaker changes. The paper concludes
+The last event is a check: an acceptor change after eleven matchmaker changes, ten in the stress
+test and one after the failure. The paper concludes
 that changes of the matchmakers do not slow a later change of the acceptors.
 
 A failed matchmaker is not harmless for ever. With `f = 1`, a second failure leaves no `f+1`

@@ -36,8 +36,8 @@ it.
 
 ## What the experiment does not isolate
 
-The paper gives no separate time for the matchmaking phase. It concludes from the complete
-curve, where one round trip in one availability zone is small beside 5 seconds.
+The paper gives no separate time for the matchmaking phase. Our reading: it concludes from the
+complete curve, where one round trip is small beside 5 seconds.
 
 This cost is for a **new** leader. A leader that stays and changes its acceptors [skips Phase 1](../phase-1-bypass/)
 for new commands, so [its clients do not wait](../no-stall/).

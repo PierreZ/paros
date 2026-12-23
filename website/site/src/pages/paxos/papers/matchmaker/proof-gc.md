@@ -26,12 +26,16 @@ found.
 
 <div data-scene="proof-gc"><p class="aside">The animation needs JavaScript.</p></div>
 
-**If a matchmaker forgot round `j`, a later round `i'` already did the work that round `j` needs.**
+**If a matchmaker forgot round `j`, a later round `i'` already made sure of what round `i` must know
+about `j`.**
 Let `i'` be the largest round between `j` and `i` whose `GarbageA(i')` reached a matchmaker of
 `Mi` before it answered.
 
-A larger watermark than `i` is not possible: that matchmaker ignores `MatchA(i, Ci)`. The proof
-then takes the three scenarios:
+A larger watermark than `i` is not possible: that matchmaker ignores `MatchA(i, Ci)`.
+
+Our reading of a step that the paper skips: `f+1` matchmakers registered `Ci'`, and no matchmaker
+of `Mi` collected it. So `Hi` contains `Ci'`, and Phase 1 asks a quorum of it. The proof then takes
+the three scenarios:
 
 1. **[A value was chosen in `i'`](../gc-value-chosen/).** Then `k` is at least `i'`. But `k < j < i'`: a contradiction.
 2. **[Round `i'` found `k = -1`](../gc-nothing-chosen/).** Then nothing is or will be chosen in `j`.

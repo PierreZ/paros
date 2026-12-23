@@ -27,10 +27,10 @@ const scene: Scene = {
     { id: "C4", title: "C4 of round i' = 4", members: ["b1", "b2", "b3"] },
   ],
   steps: [
-    { say: "Round 4 sent `GarbageA(4)` to the matchmakers. So `m1` and `m2` forgot round 2, and round 4 is the round `i'`.",
+    { say: "Our example: round 4 sent `GarbageA(4)` to the matchmakers. So `m1` and `m2` forgot round 2, and round 4 is the round `i'`.",
       do: [{ op: "set", id: "m1", lines: ["w = 4", "4: C4"] }, { op: "set", id: "m2", lines: ["w = 4", "4: C4"] }, { op: "set", id: "m3", lines: ["w = 0", "2: C2", "4: C4"] }] },
     { say: "Round 6 runs matchmaking. The answers of `Mi = {m1, m2}` give `C4` and say nothing about round `j = 2`.",
-      do: [{ op: "msg", from: "p", to: ["m1", "m2", "m3"], label: "MatchA(6, C6)" }] },
+      do: [{ op: "msg", from: "p", to: ["m1", "m2", "m3"], label: "MatchA(6, C6)" }, { op: "set", id: "m1", lines: ["w = 4", "4: C4", "6: C6"] }, { op: "set", id: "m2", lines: ["w = 4", "4: C4", "6: C6"] }, { op: "set", id: "m3", lines: ["w = 0", "2: C2", "4: C4", "6: C6"] }] },
     { do: [{ op: "msg", from: "m1", to: "p", label: "MatchB(6, 4, {(4, C4)})" }, { op: "msg", from: "m2", to: "p", label: "MatchB(6, 4, {(4, C4)})" }, { op: "lit", set: "mi", ids: ["m1", "m2"], title: "Mi, the f+1 that answered" }, { op: "set", id: "p", lines: ["H6 = {C4}"] }] },
     { say: "Scenario 1: round 4 chose a value, with the votes of `b2` and `b3`.",
       do: [{ op: "lit", set: "mi", ids: null }, ...acceptors([["no vote"], ["x in 4"], ["x in 4"]]), ...votes("voted"), phase2] },

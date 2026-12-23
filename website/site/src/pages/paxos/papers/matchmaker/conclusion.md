@@ -6,7 +6,7 @@ scenes: "conclusion"
 description: The paper in one drawing, with one complete reconfiguration, and the short answers to the main questions.
 ---
 
-What does the paper leave us with? This drawing puts its parts together: matchmaking, Phase 1
+What does the paper add? This drawing puts its parts together: matchmaking, Phase 1
 bypassing and garbage collection.
 
 <div data-scene="conclusion"><p class="aside">The animation needs JavaScript.</p></div>
@@ -19,7 +19,8 @@ pause of the writes.** Four short answers follow from it:
 - **Is a lost acceptor always replaced?** The protocol does not force it. The new configuration
   [comes from outside](../who-decides/).
 - **What does a matchmaker store?** [One configuration for each round](../matchmaker-log/), and a garbage collection
-  watermark. It works only when the round or the matchmakers change.
+  watermark. It works only for a change of round, for garbage collection, and when the matchmakers
+  change.
 - **When can the old acceptors stop?** When the three scenarios cover each slot, and `f+1`
   matchmakers confirmed the garbage collection.
 
@@ -40,7 +41,8 @@ collection of the log is outside its scope, and it says so.
 
 The [proof of garbage collection](../proof-gc/), the
 [proof for the matchmakers](../proof-matchmakers/) and the
-[proof for Fast Paxos](../proof-fast-paxos/) are in the appendices.
+[proof for Fast Paxos](../proof-fast-paxos/) are in the appendices. Appendix D shows the
+[error in DPaxos](../dpaxos-bug/).
 
 <aside class="callout" data-tag="In paros">
 

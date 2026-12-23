@@ -14,10 +14,10 @@ const scene: Scene = {
     { id: "C", title: "round 1: both must vote", members: ["a1", "a2"] },
   ],
   steps: [
-    { say: "Ending A: `a1` voted for `x` in round 1. We do not know the vote of `a2`.",
+    { say: "Our example, ending A: `a1` voted for `x` in round 1. The vote of `a2` is not known.",
       do: [{ op: "set", id: "a1", lines: ["x in 1"] }, { op: "set", id: "a2", lines: ["?"] }, { op: "mark", id: "a1", state: "voted" }] },
-    { say: "The proposer of round 2 hears only `a1`. One acceptor is a Phase 1 quorum.",
-      do: [{ op: "msg", from: "p", to: "a1", label: "Phase1A(2)" }] },
+    { say: "The proposer of round 2 asks both, and only `a1` answers in time. One acceptor is a Phase 1 quorum.",
+      do: [{ op: "msg", from: "p", to: ["a1", "a2"], label: "Phase1A(2)" }] },
     { do: [{ op: "msg", from: "a1", to: "p", label: "Phase1B(2, 1, x)" }, { op: "lit", set: "q", ids: ["a1"], title: "Phase 1 quorum of round 2" }, { op: "set", id: "p", lines: ["k = 1", "V = {x}"] }] },
     { say: "A different value needs both votes, and `a1` gave its vote to `x`. So only `x` can be chosen in round 1.",
       do: [{ op: "set", id: "p", lines: ["V = {x}", "propose x"] }, { op: "lit", set: "v", ids: ["a1", "a2"], title: "Phase 2 quorum of round 1" }] },
@@ -31,7 +31,7 @@ const scene: Scene = {
     { say: "Ending C: `a1` did not vote. It answers round 2, and it will not vote in round 1.",
       do: [{ op: "set", id: "a1", lines: ["no vote"] }, { op: "set", id: "a2", lines: ["?"] }, { op: "mark", id: "a1", state: "idle" }, { op: "mark", id: "a2", state: "idle" }, { op: "set", id: "p", lines: [] }] },
     { do: [{ op: "msg", from: "a1", to: "p", label: "Phase1B(2, -1, null)" }, { op: "lit", set: "q", ids: ["a1"], title: "Phase 1 quorum of round 2" }, { op: "set", id: "a1", lines: ["closed below 2"] }, { op: "set", id: "p", lines: ["k = -1"] }] },
-    { say: "Each Phase 2 quorum of round 1 contains `a1`. So round 1 can never choose a value, and the proposer is free.",
+    { say: "Each Phase 2 quorum of round 1 contains `a1`, so round 1 can never choose a value. Round 0 is closed in the same way, so the proposer is free.",
       do: [{ op: "set", id: "p", lines: ["k = -1", "propose any"] }, { op: "lit", set: "v", ids: ["a1", "a2"], title: "Phase 2 quorum of round 1" }] },
   ],
 };

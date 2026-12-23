@@ -15,9 +15,9 @@ const scene: Scene = {
     { id: "back", lane: "w", from: 12, to: 14, label: "return", hidden: true },
     { id: "n", lane: "w", from: 14, to: 20, label: "normal", hidden: true },
   ],
-  ticks: [{ at: 0, label: "0 s" }, { at: 7, label: "7 s" }, { at: 12, label: "12 s" }],
+  ticks: [{ at: 7, label: "7 s" }, { at: 12, label: "12 s" }],
   steps: [
-    { say: "Seconds 0 to 7: one leader, no failure and no reconfiguration. The latency and the throughput are steady." },
+    { say: "The experiment of Figure 13. Seconds 0 to 7: one leader, no failure and no reconfiguration, and steady writes." },
     { say: "Second 7: the leader fails. The throughput is zero, because no leader takes a write.",
       do: [{ op: "show", id: ["none", "zero"] }, { op: "mark", id: "none", state: "down" }] },
     { say: "Second 12: a new leader is elected. It runs the matchmaking, then Phase 1, and then the writes.",

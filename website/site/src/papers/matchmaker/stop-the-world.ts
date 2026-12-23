@@ -1,6 +1,7 @@
 // Section 8, "Viewstamped Replication (VR)": one method, stop the world, on
 // the acceptors and then on the matchmakers. The messages of the first half
-// have no name in the paper.
+// have no name in the paper, and the Paxos of the second half (section 5) is one
+// round trip here.
 import type { Scene } from "../../papers";
 
 const scene: Scene = {
@@ -15,7 +16,7 @@ const scene: Scene = {
     { id: "q", kind: "matchmaker", label: "Mnew", at: [2, 2] },
   ],
   steps: [
-    { say: "Stop the world on the acceptors: the old set stops first.",
+    { say: "Our example. Stop the world on the acceptors: the old set stops first.",
       do: [{ op: "set", id: "o", lines: ["in use"] }, { op: "set", id: "m", lines: ["in use"] }, { op: "msg", from: "p", to: "o", label: "stop" }] },
     { say: "A client writes. No set can take the write, so it waits.",
       do: [{ op: "mark", id: "o", state: "retired" }, { op: "set", id: "o", lines: ["stopped"] }, { op: "msg", from: "c", to: "p", label: "write 1" }, { op: "set", id: "p", lines: ["write 1 waits"] }] },
@@ -29,9 +30,14 @@ const scene: Scene = {
     { say: "A client writes. The write does not need a matchmaker, so it does not wait.",
       do: [{ op: "msg", from: "c", to: "p", label: "write 2" }] },
     { do: [{ op: "msg", from: "p", to: "n", label: "write 2" }] },
-    { say: "The state goes to the new matchmakers, and they start. No client waited.",
+    { say: "The state goes to the new matchmakers. They cannot start yet.",
       do: [{ op: "msg", from: "m", to: "p", label: "StopB(L, w)" }] },
-    { do: [{ op: "msg", from: "p", to: "q", label: "L, w" }, { op: "mark", id: "q", state: "new" }, { op: "set", id: "q", lines: ["in use"] }] },
+    { do: [{ op: "msg", from: "p", to: "q", label: "L, w" }, { op: "set", id: "q", lines: ["has L, w", "not started"] }] },
+    { say: "First, Paxos must choose `Mnew`. The stopped matchmakers are its acceptors.",
+      do: [{ op: "msg", from: "p", to: "m", label: "Paxos: Mnew?" }] },
+    { do: [{ op: "msg", from: "m", to: "p", label: "Mnew is chosen" }] },
+    { say: "Only now do the new matchmakers start. No client waited.",
+      do: [{ op: "msg", from: "p", to: "q", label: "start" }, { op: "mark", id: "q", state: "new" }, { op: "set", id: "q", lines: ["in use"] }] },
   ],
 };
 export default scene;

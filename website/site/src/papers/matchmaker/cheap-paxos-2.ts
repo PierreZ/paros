@@ -17,7 +17,7 @@ const scene: Scene = {
     { id: "d3", kind: "acceptor", label: "d3", at: [2, 2], hidden: true },
   ],
   steps: [
-    { say: "The leader of round 0 uses only `d1` and `d2`. The three matchmakers have this configuration.",
+    { say: "Our example with `f = 1`: the leader of round 0 uses only `d1` and `d2`. The three matchmakers have this configuration.",
       do: ["m1", "m2", "m3"].map((id) => ({ op: "set" as const, id, lines: ["0: d1 d2"] })) },
     { say: "Phase 2 needs a vote of both. One vote is lost with `d2`, so the write waits.",
       do: [{ op: "msg", from: "p", to: "d1", label: "Phase2A(0, x)" }, { op: "msg", from: "p", to: "d2", label: "Phase2A(0, x)", lost: true }, { op: "mark", id: "d2", state: "down" }, { op: "mark", id: "d1", state: "voted" }, { op: "set", id: "d1", lines: ["x in 0"] }, { op: "set", id: "p", lines: ["x waits"] }] },

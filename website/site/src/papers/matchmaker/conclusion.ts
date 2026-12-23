@@ -14,7 +14,7 @@ const scene: Scene = {
     { id: "m", kind: "matchmaker", label: "all 2f+1", at: [1, 2] },
   ],
   steps: [
-    { say: "The writes go to the old acceptors in round `i`. The matchmakers are idle.",
+    { say: "Our example: the writes go to the old acceptors in round `i`. The matchmakers are idle.",
       do: [{ op: "set", id: "m", lines: ["i: Cold"] }, { op: "msg", from: "c", to: "p", label: "write" }] },
     { do: [{ op: "msg", from: "p", to: "a", label: "Phase2A(i)" }] },
     { say: "Matchmaking is one round trip. The old acceptors take writes during this time.",
@@ -26,6 +26,9 @@ const scene: Scene = {
     { say: "At the same time, Phase 1 asks the old acceptors about the earlier slots that are possibly not chosen.",
       do: [{ op: "msg", from: "p", to: "a", label: "Phase1A(i+1)" }] },
     { do: [{ op: "msg", from: "a", to: "p", label: "Phase1B(i+1)" }] },
+    { say: "Then the leader runs Phase 2 for these earlier slots on the new acceptors, until each one is chosen.",
+      do: [{ op: "msg", from: "p", to: "b", label: "Phase2A(i+1), old slots" }] },
+    { do: [{ op: "msg", from: "b", to: "p", label: "Phase2B(i+1)" }] },
     { say: "`f+1` replicas store the chosen slots. The leader tells this to a Phase 2 quorum of the new acceptors.",
       do: [{ op: "msg", from: "r", to: "p", label: "stored" }] },
     { do: [{ op: "msg", from: "p", to: "b", label: "chosen and stored" }] },
