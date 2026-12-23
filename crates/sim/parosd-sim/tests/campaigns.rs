@@ -107,7 +107,10 @@ fn a_cell_holds_under_partitions() {
 
 #[test]
 fn a_cell_holds_with_long_down_times() {
-    holds(Level::LongDown, &["init gave up"]);
+    holds(
+        Level::LongDown,
+        &["init gave up", "status in a move", "status with no answer"],
+    );
 }
 
 #[test]

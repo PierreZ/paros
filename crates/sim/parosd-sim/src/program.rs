@@ -416,10 +416,15 @@ impl Runtime {
             .map(|_| ())
     }
 
-    /// Runs `parosctl status` at random moments until `end`.
+    /// Runs `parosctl status` at random moments until `end`, and at the start
+    /// of a long move.
     async fn look_often(&self, end: Duration) -> SimulationResult<()> {
         while !self.over(end) {
-            self.sleep_up_to(Duration::from_secs(6)).await?;
+            let share = self.ctx.random().random_ratio();
+            let next = self.ctx.time().now() + Duration::from_secs(6).mul_f64(share);
+            while !self.over(next) && !self.record.sees_long_move() {
+                self.sleep_up_to(POLL).await?;
+            }
             self.looker.look(&self.client).await;
         }
         Ok(())

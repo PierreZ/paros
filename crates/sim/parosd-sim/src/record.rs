@@ -27,7 +27,8 @@ use journal_sim::event::{Event, JournalRef, Registry};
 use journal_sim::runner::Recorder;
 use journal_sim::topology::TaskId;
 use journal_sim::under_test::{matchmaker_task, node_task};
-use moonpool_sim::{SimContext, SimFaultEvent, SimFaultRecord, TimeProvider};
+use moonpool_sim::{RandomProvider, SimContext, SimFaultEvent, SimFaultRecord, TimeProvider};
+use paros_consensus::Ballot;
 use paros_consensus::journal::JournalId;
 use paros_control::cell::{Description, MachineId, Plan, Task, TenantId};
 use paros_journal::config::Role;
@@ -67,10 +68,18 @@ struct Inner {
     quiet: bool,
     /// The machine that the quiet tail holds down.
     held: Option<String>,
+    /// The last move of each journal, by the ballot that ends it, with how
+    /// many more of its garbage collections the network loses.
+    moves: BTreeMap<JournalId, (Ballot, u32)>,
+    /// A long move began, and nobody looked at it.
+    long_move: bool,
     counts: BTreeMap<&'static str, u64>,
     reds: Vec<String>,
     story: Vec<String>,
 }
+
+/// How often the network makes a move of a journal long.
+const LONG_MOVE: f64 = 0.2;
 
 /// Whether a machine runs, and as whom ([`Record::presence`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -257,6 +266,41 @@ impl Record {
     pub(crate) fn pace(&self, ctx: &SimContext) -> Pace {
         let known = self.lock().pace;
         known.unwrap_or_else(|| *self.lock().pace.insert(Pace::draw(ctx)))
+    }
+
+    /// Whether the network loses this garbage collection of `journal`, which
+    /// ends a move. It loses the first ones of some moves, so that a `status`
+    /// can run in the middle.
+    pub(crate) fn loses_gc(&self, journal: JournalId, ends: Ballot, ctx: &SimContext) -> bool {
+        let mut inner = self.lock();
+        if inner.quiet {
+            return false;
+        }
+        if inner
+            .moves
+            .get(&journal)
+            .is_none_or(|(last, _)| *last < ends)
+        {
+            let long = ctx.random().random_bool(LONG_MOVE);
+            let lost = if long {
+                ctx.random().random_range(100..400)
+            } else {
+                0
+            };
+            inner.moves.insert(journal, (ends, lost));
+            inner.long_move |= long;
+        }
+        let left = inner.moves.get_mut(&journal).map(|(_, left)| left);
+        left.is_some_and(|left| {
+            let loses = *left > 0;
+            *left = left.saturating_sub(1);
+            loses
+        })
+    }
+
+    /// Whether a long move began since the last call.
+    pub(crate) fn sees_long_move(&self) -> bool {
+        std::mem::take(&mut self.lock().long_move)
     }
 
     /// Each machine that ever started, by its ip.

@@ -69,6 +69,10 @@ At the levels with rot, `src/rot.rs` also damages every copy of one record of
 a node. The store of that node then refuses to load, and its machine must
 answer that the node is lost.
 
+The network of a machine also loses the first garbage collections of some moves
+of a journal, so that a `status` can run in the middle of one. The leader sends
+them again.
+
 ## The controls
 
 `src/planted.rs` changes the disk of a machine as a wrong machine would leave

@@ -18,8 +18,8 @@ use paros_client::{Client, MachineId};
 use paros_control::cell::Cell;
 use paros_protocol::Health;
 use parosctl::status::{
-    Asked, Controller, ControllerFact, Facts, Healing, JournalState, MachineState, Report, gather,
-    print_details, report,
+    Asked, Controller, ControllerFact, Facts, JournalLine, JournalState, MachineState, Report,
+    gather, print_details, report,
 };
 
 use crate::planted::Break;
@@ -49,16 +49,18 @@ impl Looker {
         self.change(&mut facts);
         let said = report(&facts);
         self.record.count("status");
+        let tenants = facts.tenants.iter().flat_map(BTreeMap::values).flatten();
+        let journals = tenants.flat_map(BTreeMap::values);
+        let mut journals = journals.chain([&facts.control, &facts.election]);
+        if journals.any(|fact| fact.members.as_ref().is_some_and(|now| now.moving)) {
+            self.record.count("status in a move");
+        }
         if said.controller == Controller::None {
             self.record.count("status with no controller");
         }
-        let states = said.journals.iter().map(|line| line.state);
-        for state in states {
-            match state {
-                JournalState::Healing(Healing::Moving) => self.record.count("status in a move"),
-                JournalState::Healing(_) => self.record.count("status of a healing journal"),
-                _ => {}
-            }
+        let healing = |line: &JournalLine| matches!(line.state, JournalState::Healing(_));
+        if said.journals.iter().any(healing) {
+            self.record.count("status of a healing journal");
         }
         if !said.asked.values().any(|answered| *answered) {
             self.record.count("status with no answer");
@@ -161,7 +163,7 @@ pub(crate) fn untrue(said: &Report, truth: &BTreeMap<SocketAddr, MachineState>) 
         .map(|line| (line.socket, line.state))
         .collect();
     let available = parosctl::status::print(said).contains("The cell is available.");
-    let healthy = |line: &parosctl::status::JournalLine| line.state == JournalState::Healthy;
+    let healthy = |line: &JournalLine| line.state == JournalState::Healthy;
     // A machine that is not registered can have the turn.
     let runs = |at| {
         truth
