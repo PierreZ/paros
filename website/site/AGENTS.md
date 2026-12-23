@@ -48,7 +48,8 @@ These rules are Pierre's.
 - **One idea per drawing or animation.** A drawing shows an idea and does not claim to be a
   run. A run is a real run of `paros-consensus` (the story, the step-through, the widgets).
 - **A limits box.** A page that shows what a part of paros does says what it does not do, in
-  one box: `<aside class="callout" data-tag="What it does not do">`, with a short list.
+  one box: `<aside class="callout" data-tag="What it does not do">`, with a short list. A paper page
+  has none (see "The paper walkthroughs").
 - **Facts from the code** (next section). No count, list or code sample is typed in a page.
 - **The review proves each sentence** (`REVIEW.md`, "When the diff touches the website"): the
   reviewer lists each factual sentence of the diff and finds the file and line that prove it.
@@ -188,8 +189,10 @@ topic changes no shared list, no layout and no test. An author adds only:
 
 - `src/papers/<paper>.ts`: the descriptor (`Paper`): **every** section of the paper (a free label,
   unique in the part, as "PMS 2.2"), and the topics in order with the sections that each one tells.
-  `part` of a topic is its group title on the index. `also` of a topic names sections of other papers
+  `part` of a topic is its chapter, for the consecutive topics that have it, and `core: true` puts the
+  page on the short path (see "Slides mode"). `also` of a topic names sections of other papers
   that the page uses (`[{ source: "Flexible Paxos", sections: ["3"] }]`): shown, not in the coverage.
+  With `also`, `sections` may be empty; a topic with neither fails the build.
 - `src/papers/<paper>/<scene>.ts`: one drawing (`Scene`). The types in `src/papers.ts` are the
   contract of the format.
 - `src/pages/paxos/papers/<paper>/<topic>.md`: the page. Its front matter has `layout`, `paper`,
@@ -200,12 +203,31 @@ A scene has one of three kinds:
 
 | `kind` | It shows | Ops |
 |---|---|---|
-| `"stage"` (the default) | actors on a grid, and their messages | `msg` a message to one or more; `set` the text lines of an actor; `mark` a state of an actor or a group; `show` and `hide`; `slots` the log of an actor; `title` a new title of a group; `lit` a named quorum on or off; `meter` the load bar of an actor |
-| `"chart"` | the figures of an evaluation: bars, or lines on axes | `show` and `hide` a bar or a line (hidden until its `show`); `point` a marker on a line |
-| `"timeline"` | operations that overlap or not, and the order of events | `show` and `hide` a span; `mark` a state of a span; `pin` a labelled time on a span |
+| `"stage"` (the default) | actors on a grid, and their messages | `msg` a message to one or more; `set` the text lines of an actor; `mark` a state of an actor or a group; `show` and `hide`; `slots` the log of an actor; `title` a new title of a group; `lit` a named quorum on or off; `meter` the load bar of an actor (`value: null` removes it). `dashed` on a `msg` is a second kind of path, and `paths` of the scene names both |
+| `"chart"` | the figures of an evaluation: bars, or lines on axes | `show` and `hide` a bar, a line or a rule (hidden until its `show`); `point` a marker on a line. A `free` line is drawn in the order of its points, a rule is a limit, and `about` prints "≈" |
+| `"timeline"` | operations that overlap or not, and the order of events | `show` and `hide` a span or a lane; `mark` a state of a span; `pin` and `unpin` a labelled time on a span; `link` and `unlink` an arrow, "x before y"; `close` the end of an open span (`to: null` or `open: true`) |
+
+### Slides mode
+
+The pages are short and read like slides (`src/layouts/Paper.astro`, `public/paper.js`):
+
+- **Chapters.** A page shows its part (of the 4 of the course, `COURSE`), its chapter, its place in
+  both, and one tick for each page of the chapter. The index folds each chapter.
+- **The short path.** The `core` topics of all parts, in course order, for the main ideas only. The
+  index marks them "★ short path" and can show them alone. A core page links the next one, also in
+  the next part. In a part with a core topic, each other page says "optional reading".
+- **The page changes only when the reader asks.** ← and → outside a player, a swipe outside a player
+  and outside a box that scrolls, the bar at the bottom of a phone, and the pager. In a player the
+  arrow keys move one step; the last step of the last scene has the link "Next page".
+- **The change of page** is a view transition of the browser (`src/components/PageTurn.astro`), with
+  none under reduced motion.
+- The place, the short path and the bar are data of the descriptor, each in a `<nav>`, so they are not
+  in the word count of the page. Put nothing else there.
 
 Rules:
 
+- **A paper page explains the paper, not a part of paros**, so it has no "What it does not do" box; it
+  ends with the "In paros" box, and each sentence of that box is proved against the code.
 - **A scene is a drawing, not a run.** The player says so on each one. It shows what the paper
   says, with the message names of the paper. A real run is on the page of the flavor.
 - **Where paros departs from the paper**, one box says it:
@@ -228,6 +250,8 @@ Rules:
 - **A slot is `chosen`, then `executed`.** A replica that executed the slot shows it with "»".
 - **A `server`** (SV) is one box that is proposer, acceptor and learner. A `log` has no tag: a name
   service, a master, an operator, a garbage collector, a row of rounds.
+- **A mark can have the word of the scene** in the key: `marks: { chosen: "fits" }`. Its colour keeps
+  its meaning.
 - **Every value has its number in print.** A chart also has a table of every value. Name the
   section or the figure of the paper on the page.
 - **No protocol logic in `public/paper.js`.** The drawing of each step is made at build time
@@ -267,6 +291,7 @@ Both run on the built site, so build the wasm and the site first.
   exercise with a guide plays "Show me how" to its end, with every line of its goal marked, and
   is not solved. Each page of a paper walkthrough plays every
   scene to its last step at 390 px, and so do the scenes of `tests/paper-scenes.mjs`, which use
-  every op. With `SMOKE_PORT=<port>`, two checkouts can run the test at the same time. The quorum picker,
+  every op. The arrow keys, a swipe, the bar of a phone, the short path and the word count of the pages have
+their tests too. With `SMOKE_PORT=<port>`, two checkouts can run the test at the same time. The quorum picker,
   the `quorums` widget and the `Ready` widget must answer. A new live part gets its test in
   the same pull request. No test is skipped, and a red run is not run again (`AGENTS.md`).

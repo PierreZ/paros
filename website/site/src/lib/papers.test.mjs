@@ -1,8 +1,9 @@
 // Unit tests of the paper walkthroughs (npm run test-unit).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { apply, byPart, CELL_GLYPHS, checkPapers, checkScene, frames, inOrder, KINDS, readPage, sourcesOf, start, STATES } from "./papers.mjs";
-import { CHART, STAGE, TIMELINE } from "../../tests/paper-scenes.mjs";
+import { apply, byPart, CELL_GLYPHS, chapterOf, checkPapers, checkScene, corePath, COURSE, frames, inOrder, KINDS, nextCore, readPage, sourcesOf, start, STATES } from "./papers.mjs";
+import { CHART, CHART2, STAGE, STAGE2, TIMELINE, TIMELINE2 } from "../../tests/paper-scenes.mjs";
+import { measure, prose } from "./words.mjs";
 
 const scene = (over = {}) => ({
   title: "T", grid: [2, 2],
@@ -114,9 +115,10 @@ test("checkPapers: papers, pages, scenes and sections agree", () => {
 });
 
 test("the scenes of the tests pass the check, and use each op", () => {
-  for (const s of [STAGE, CHART, TIMELINE]) checkScene("t/s", s);
-  const ops = new Set([STAGE, CHART, TIMELINE].flatMap((s) => s.steps.flatMap((x) => (x.do ?? []).map((o) => o.op))));
-  for (const op of ["msg", "slots", "show", "hide", "mark", "lit", "meter", "point", "pin"]) assert.ok(ops.has(op), op);
+  const all = [STAGE, CHART, TIMELINE, STAGE2, CHART2, TIMELINE2];
+  for (const s of all) checkScene("t/s", s);
+  const ops = new Set(all.flatMap((s) => s.steps.flatMap((x) => (x.do ?? []).map((o) => o.op))));
+  for (const op of ["msg", "slots", "show", "hide", "mark", "lit", "meter", "point", "pin", "unpin", "link", "unlink", "close"]) assert.ok(ops.has(op), op);
 });
 
 test("the red marks, the server and the executed slot", () => {
@@ -155,7 +157,7 @@ test("a chart starts empty, and keeps its markers", () => {
 
 test("a timeline: a pin at the same time is replaced", () => {
   const f = frames({ ...TIMELINE, steps: [{ say: "One.", do: [{ op: "pin", id: "w", at: 1, label: "a" }] }, { do: [{ op: "pin", id: "w", at: 1, label: "b" }, { op: "pin", id: "w", at: 2, label: "c" }] }] });
-  assert.deepEqual(f.start, { hidden: { r: true }, marks: {}, pins: {} });
+  assert.deepEqual(f.start, { hidden: { r: true }, marks: {}, pins: {}, links: {}, ends: {} });
   assert.deepEqual(f.steps[0].state.pins, { w: [{ at: 1, label: "a" }] });
   assert.deepEqual(f.steps[1].state.pins, { w: [{ at: 1, label: "b" }, { at: 2, label: "c" }] });
 });
@@ -186,7 +188,27 @@ test("checkScene names the rule that a new op, a chart or a timeline breaks", ()
     [one(TIMELINE, {}, { op: "pin", id: "w", at: 41, label: "x" }), /not on the span w/],
     [one(TIMELINE, {}, { op: "pin", id: "r", at: 55, label: "x" }), /hidden span "r"/],
     [one(TIMELINE, {}, { op: "mark", id: "w", state: "red" }), /no state "red"/],
-    [one(TIMELINE, {}, { op: "show", id: "c1" }), /no span "c1"/],
+    [one(TIMELINE, {}, { op: "show", id: "z" }), /no span or lane "z"/],
+    [one(TIMELINE, {}, { op: "mark", id: "c1", state: "voted" }), /no span "c1"/],
+    [one(TIMELINE, {}, { op: "unpin", id: "w", at: 5 }), /no pin at 5/],
+    [one(TIMELINE, {}, { op: "link", from: "w", to: "z" }), /no span "z"/],
+    [one(TIMELINE, {}, { op: "link", from: "w", to: "w" }), /to itself/],
+    [one(TIMELINE, {}, { op: "link", from: "w", to: "r" }), /hidden span "r"/],
+    [one(TIMELINE, {}, { op: "link", from: "w", to: "w2", label: "" }), /link label/],
+    [one(TIMELINE, {}, { op: "unlink", from: "w", to: "w2" }), /no link from w to w2/],
+    [one(TIMELINE, {}, { op: "close", id: "w", to: 5 }), /not open/],
+    [one(TIMELINE, { marks: { idle: "x" } }), /no state "idle"/],
+    [one(TIMELINE, { marks: { down: "" } }), /name of the mark/],
+    [one(TIMELINE2, {}, { op: "close", id: "o", to: 5 }), /cannot end at 5/],
+    [one(TIMELINE2, {}, { op: "pin", id: "o", at: 80, label: "x" }, { op: "close", id: "o", to: 70 }), /not on the span o|before its pin/],
+    [one(TIMELINE2, {}, { op: "link", from: "o", to: "w1" }), /has no end/],
+    [one(TIMELINE2, {}, { op: "pin", id: "r", at: 80, label: "x" }), /hidden span "r"/],
+    [scene({ marks: { green: "x" } }), /no state "green"/],
+    [scene({ paths: ["one"] }), /two short names/],
+    [one(CHART, { rules: [{ id: "r", label: "r", value: 1e9 }] }), /the value 1000000000/],
+    [one(CHART, { rules: [{ id: "r", label: "r", value: 1 }] }), /no step shows "r"/],
+    [one(CHART, { lines: [], rules: [{ id: "r", label: "r", value: 1 }] }), /needs the axes/],
+    [one(CHART, { lines: [1, 2, 3, 4, 5, 6].map((n) => ({ id: `l${n}`, name: "l", points: [[1, 1], [2, 1]] })) }), /6 lines/],
   ];
   for (const [s, why] of bad) assert.throws(() => checkScene("t/s", s), why);
 });
@@ -199,4 +221,52 @@ test("the course: the order of the parts, their numbers, their sources and their
   assert.deepEqual(sourcesOf(paper()), [{ title: "P", authors: "A", year: 2001, link: "https://x" }]);
   assert.deepEqual(byPart([{ slug: "a" }, { slug: "b", part: "X" }, { slug: "c", part: "X" }, { slug: "d", part: "Y" }]).map((g) => [g.part, g.topics.map(([t, n]) => t.slug + n)]),
     [[undefined, ["a1"]], ["X", ["b2", "c3"]], ["Y", ["d4"]]]);
+});
+
+test("version 2.2: a meter that goes, a dashed message, links, an open span and a hidden lane", () => {
+  const f = frames(STAGE2);
+  assert.deepEqual([KINDS.disseminator, KINDS.stabilizer], ["DI", "ST"]);
+  assert.equal(new Set(Object.values(KINDS)).size, Object.keys(KINDS).length, "each kind has its tag");
+  assert.deepEqual(f.steps[0].msgs, [{ from: "d", to: "x1", label: "x", lost: false }, { from: "d", to: "s", label: "id 7", lost: false, dashed: true }]);
+  assert.ok(f.steps[0].state.meters.d);
+  assert.deepEqual(f.steps[1].state.meters, {});
+  assert.deepEqual(f.marks, { chosen: "fits", down: "does not fit" });
+  const t = frames(TIMELINE2);
+  assert.deepEqual(t.start.hidden, { c: true, n: true });
+  assert.deepEqual(t.steps[0].state.pins, { o: [{ at: 40, label: "index 3" }] });
+  assert.deepEqual(t.steps[1].state.pins, { o: [] });
+  assert.deepEqual(t.steps[1].state.ends, { o: 60 });
+  assert.deepEqual(t.steps[2].state.links["w3 r"], { from: "w3", to: "r", label: "w3 before r" });
+  assert.deepEqual(Object.keys(t.steps[3].state.links), ["o n", "w1 w2"]);
+  assert.deepEqual(frames(CHART2).steps[2].state.hidden, { l2: true, l3: true, l4: true, l5: true });
+});
+
+test("the short path and the chapters", () => {
+  const topics = (...all) => all.map(([slug, part, core]) => ({ slug, title: slug, part, core, sections: ["1"] }));
+  const a = paper({ slug: "a", order: 1, topics: topics(["a1", "X", true], ["a2", "X"], ["a3", "Y", true]) });
+  const b = paper({ slug: "b", order: 3, topics: topics(["b1", undefined], ["b2", undefined, true]) });
+  const parts = inOrder([b, a]);
+  assert.deepEqual(corePath(parts).map((x) => [x.n, x.topic.slug]), [[1, "a1"], [1, "a3"], [3, "b2"]]);
+  assert.equal(nextCore(parts, a.topics[0]).topic.slug, "a3");
+  assert.equal(nextCore(parts, a.topics[2]).topic.slug, "b2", "the short path goes on in the next part");
+  assert.equal(nextCore(parts, b.topics[1]), undefined);
+  assert.equal(nextCore(parts, a.topics[1]), undefined, "a page that is not core has no next one");
+  assert.equal(COURSE, 4);
+  const c = chapterOf(a.topics, 1);
+  assert.deepEqual([c.part, c.n, c.topics.map(([t]) => t.slug)], ["X", 2, ["a1", "a2"]]);
+  assert.equal(chapterOf(a.topics, 2).n, 1);
+  assert.equal(chapterOf(b.topics, 0), undefined, "a topic with no `part` has no chapter");
+});
+
+test("a topic may tell other papers only, but it names a section", () => {
+  const with2 = (t) => [{ p: paper({ topics: [paper().topics[0], { slug: "u", title: "U", ...t }] }) },
+    { "p/t": page(), "p/u": page("z").replace("topic: t", "topic: u") }, { "p/s": scene(), "p/z": scene() }];
+  checkPapers(...with2({ sections: [], also: [{ source: "Q", sections: ["1"] }] }));
+  assert.throws(() => checkPapers(...with2({ sections: [] })), /p\/u names no section/);
+  assert.throws(() => checkPapers(...with2({ sections: [], also: [] })), /p\/u names no section/);
+});
+
+test("the place, the short path and the bar of a page are no prose", () => {
+  const layout = (extra) => `<main><h1>Why?</h1><p class="lede">One line of the page.</p>${extra ? '<nav class="paper-place"><div class="meta">Part 3 of 4, page 2 of 5</div><ol><li><a href="x"></a></li></ol></nav>' : ""}<article><p>Its text.</p>${extra ? '<nav class="paper-core">Next on the short path: <a>T</a></nav><nav class="paper-foot"><a>Next</a></nav>' : ""}</article></main>`;
+  assert.deepEqual(measure(prose(layout(true))), measure(prose(layout(false))));
 });
