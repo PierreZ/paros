@@ -583,8 +583,7 @@ impl Ledger {
     /// can land after its shard ended, where another registration of the
     /// same configuration lets it in), and each registration that every
     /// matchmaker refuses now, to end ([`Self::release`]). The registry of
-    /// a matchmaker whose set is replaced counts for nothing
-    /// ([`Self::end_replaced`]).
+    /// a replaced set counts for nothing ([`Self::whole`]).
     fn report(
         &mut self,
         id: MatchmakerId,
@@ -592,10 +591,7 @@ impl Ledger {
     ) -> (Vec<RegistrationKey>, Vec<RegistrationKey>) {
         let mut landed = Vec::new();
         let generation = reported.set.0;
-        let replaced = self
-            .served
-            .as_ref()
-            .is_some_and(|(latest, _)| generation < *latest);
+        let replaced = self.whole().is_some_and(|latest| generation < latest);
         for (ballot, members) in &reported.kept {
             if replaced || self.floor.is_some_and(|floor| *ballot < floor) {
                 continue;
@@ -610,7 +606,8 @@ impl Ledger {
                 landed.push(key);
             }
         }
-        if reported.active && !replaced {
+        let latest = self.served.as_ref().map(|(latest, _)| *latest);
+        if reported.active && latest <= Some(generation) {
             self.served = Some(reported.set.clone());
         }
         self.matchmakers.insert(id, reported);
@@ -651,21 +648,11 @@ impl Ledger {
     }
 
     /// Ends each reported registration that no member of the latest served
-    /// set reported, once every member of that set reported from it, and
-    /// returns each registration with no part left, to end. A set serves
-    /// only once a quorum of the set before it stopped, so no campaign can
-    /// complete on the old set any more. Two members of one set can start
-    /// with different registries: two owners can rebuild it from two
-    /// quorums, and a member drops what is below its own floor. So a
-    /// registration that one member dropped can still wait in the bootstrap
-    /// of another one, until that one serves. Then no later campaign hears
-    /// a registration that only a matchmaker outside the set keeps.
+    /// set reported, once every member reported from that set
+    /// ([`Self::whole`]), and returns each registration with no part left,
+    /// to end.
     fn end_replaced(&mut self) -> Vec<RegistrationKey> {
-        let Some(latest) = self
-            .refusal()
-            .and(self.served.as_ref())
-            .map(|(generation, _)| *generation)
-        else {
+        let Some(latest) = self.whole() else {
             return Vec::new();
         };
         let mut ended = Vec::new();
@@ -679,20 +666,38 @@ impl Ledger {
         ended
     }
 
+    /// The generation of the latest served set, once every member of it
+    /// reported from it. Then the sets before it are replaced: no later
+    /// campaign hears a registration that only a matchmaker outside the set
+    /// keeps. A set serves only once a quorum of the set before it stopped,
+    /// so no campaign can complete on the old set any more. But the first
+    /// member that serves proves nothing about the others. Two owners can
+    /// rebuild one set from two quorums, and a member drops what is below
+    /// its own floor, so two members can start with different registries. A
+    /// registration that one of them does not have, also one that lands at
+    /// the old set after the first member serves, can still come in the
+    /// bootstrap of another one.
+    fn whole(&self) -> Option<u64> {
+        let (generation, set) = self.served.as_ref()?;
+        set.iter()
+            .all(|id| {
+                self.matchmakers
+                    .get(id)
+                    .is_some_and(|reported| reported.set.0 == *generation)
+            })
+            .then_some(*generation)
+    }
+
     /// What every matchmaker refuses now, by the last report of each member
     /// of the latest set that one of them served. `None` when a member of
     /// that set did not report yet.
     fn refusal(&self) -> Option<Refusal<'_>> {
-        let (generation, set) = self.served.as_ref()?;
-        let generation = *generation;
-        let floor = set
-            .iter()
-            .map(|id| {
-                let reported = self.matchmakers.get(id)?;
-                (reported.set.0 == generation).then_some(reported.watermark)
-            })
-            .collect::<Option<Vec<Ballot>>>()?
-            .into_iter()
+        let generation = self.whole()?;
+        let floor = self
+            .matchmakers
+            .values()
+            .filter(|reported| reported.set.0 == generation)
+            .map(|reported| reported.watermark)
             .min()?;
         let kept = self
             .matchmakers
@@ -2180,22 +2185,34 @@ mod tests {
         }
     }
 
-    /// Matchmaker 2 was down while the set moved from generation 0 to
-    /// generation 1 without it. It runs again with the registry of its old
-    /// set, which keeps a campaign that every matchmaker refuses: that
-    /// registration gets no shard, since no floor may ever pass it.
+    /// The set moves from matchmakers 0, 1 and 2 to matchmakers 0, 1 and 3
+    /// while matchmaker 2 is down. A campaign that every matchmaker of the
+    /// new set refuses stands in the registry of matchmaker 2 only. It gets
+    /// no shard once every member of the new set serves, since no floor may
+    /// ever pass it. While matchmaker 3 does not serve yet, a second owner
+    /// can still bring the registration to it from a quorum with
+    /// matchmaker 2, so it gets a shard until then.
     #[test]
-    fn a_matchmaker_of_a_replaced_set_lands_no_registration() {
-        let mut ledger = Ledger::default();
+    fn a_replaced_set_lands_no_registration() {
         let floor = ballot(7, 2);
-        for id in [0, 1, 3] {
-            ledger.report(MatchmakerId(id), reported(1, floor, &[]));
-        }
-        let old = reported(0, ballot(4, 3), &[(ballot(8, 5), &[2, 3, 5])]);
-        assert_eq!(
-            ledger.report(MatchmakerId(2), old),
-            (Vec::new(), Vec::new())
-        );
+        let key = (NodeId(5), vec![NodeId(2), NodeId(3), NodeId(5)]);
+        let old = || reported(0, ballot(4, 3), &[(ballot(8, 5), &[2, 3, 5])]);
+        let new = || Reported {
+            set: (1, vec![MatchmakerId(0), MatchmakerId(1), MatchmakerId(3)]),
+            ..reported(1, floor, &[])
+        };
+        let mut ledger = Ledger::default();
+        ledger.report(MatchmakerId(0), new());
+        ledger.report(MatchmakerId(1), new());
+        let (landed, _) = ledger.report(MatchmakerId(2), old());
+        assert_eq!(landed, vec![key.clone()], "matchmaker 3 can still get it");
+        assert_eq!(ledger.end_replaced(), Vec::new());
+        ledger.report(MatchmakerId(3), new());
+        assert_eq!(ledger.end_replaced(), vec![key]);
+
+        // Matchmaker 2 reports again: the set is whole now.
+        let nothing = (Vec::new(), Vec::new());
+        assert_eq!(ledger.report(MatchmakerId(2), old()), nothing);
         assert!(ledger.registered.is_empty());
     }
 
