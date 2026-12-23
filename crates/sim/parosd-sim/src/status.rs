@@ -255,7 +255,10 @@ pub(crate) fn truth(
     };
     let lines: Vec<JournalLine> = journals.iter().map(line).collect();
     Report {
-        asked: BTreeMap::new(),
+        // A new machine answers too, at the address of the one that it replaces.
+        asked: (states.iter())
+            .map(|(id, state)| (cell.machines()[id].socket, *state != MachineState::Silent))
+            .collect(),
         machines: Some(machines),
         controller: controller.map_or(Controller::None, Controller::At),
         tenants: Some(cell.tenants().len()),
@@ -269,11 +272,9 @@ pub(crate) fn truth(
 
 /// What `said` says wrong of a cell that is as `truth`. `None` when it is the
 /// whole truth, and the cell has a controller.
-pub(crate) fn untrue(said: &Report, mut truth: Report) -> Option<String> {
-    // Whom the tool asked is its own matter: `lies` judges the answers.
-    truth.asked.clone_from(&said.asked);
+pub(crate) fn untrue(said: &Report, truth: &Report) -> Option<String> {
     let available = parosctl::status::print(said).contains("The cell is available.");
-    let is_true = *said == truth && matches!(said.controller, Controller::At(_)) && available;
+    let is_true = said == truth && matches!(said.controller, Controller::At(_)) && available;
     let print = print_details;
-    (!is_true).then(|| format!("the truth is\n{}\nin:\n{}", print(&truth), print(said)))
+    (!is_true).then(|| format!("the truth is\n{}\nin:\n{}", print(truth), print(said)))
 }

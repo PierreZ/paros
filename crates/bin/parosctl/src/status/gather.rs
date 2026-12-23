@@ -16,7 +16,9 @@ use futures::future::{Either, join, join_all, join4, select};
 use futures::stream::{self, StreamExt};
 use moonpool_core::LocalTimeProvider;
 use moonpool_rpc::RpcProviders;
-use paros_client::{Client, Description, JournalName, MachineId, Named, Patience, TenantName, Who};
+use paros_client::{
+    Client, ClientError, Description, JournalName, MachineId, Named, Patience, TenantName, Who,
+};
 use paros_control::cell::Cell;
 use paros_journal::wire::Members;
 use paros_protocol::{Health, MachinesRequest, PlanRequest};
@@ -222,10 +224,7 @@ async fn tenants<P: RpcProviders>(near: &Until<P>) -> Option<Tenants> {
         let of = near.client.tenant(tenant.clone());
         let fact = match near.get(of.describe(&name)).await {
             Some(Ok(description)) => journal(near, description).await,
-            asked => JournalFact {
-                silent: asked.is_some(),
-                ..JournalFact::default()
-            },
+            Some(Err(_)) | None => JournalFact::default(),
         };
         (tenant, name, fact)
     }));
@@ -245,21 +244,21 @@ async fn tenants<P: RpcProviders>(near: &Until<P>) -> Option<Tenants> {
 async fn journal<P: RpcProviders>(near: &Until<P>, description: Description) -> JournalFact {
     let members = near.get(members(&near.client, &description)).await;
     JournalFact {
-        silent: members == Some(None),
+        silent: matches!(members, Some(Ok(None))),
         description: Some(description),
-        members: members.flatten(),
+        members: members.and_then(Result::ok).flatten(),
     }
 }
 
-/// The members in force. One call asks one node, and the next call asks the
+/// The members in force, or `None` when no node answers. One call asks one node, and the next call asks the
 /// node after it: each node gets a call.
 async fn members<P: RpcProviders>(
     client: &Client<P>,
     description: &Description,
-) -> Option<Members> {
+) -> Result<Option<Members>, ClientError> {
     let mut config = description.config();
     config.tunables.call_timeout = NODE;
-    let (handle, receiver) = client.handle(config).ok()?;
+    let (handle, receiver) = client.handle(config)?;
     let asks = async {
         for _ in description.booking().nodes.all() {
             if let Ok(members) = handle.members().await {
@@ -269,7 +268,7 @@ async fn members<P: RpcProviders>(
         None
     };
     match select(pin!(asks), pin!(receiver.run())).await {
-        Either::Left((members, _)) => members,
-        Either::Right(_) => None,
+        Either::Left((members, _)) => Ok(members),
+        Either::Right(_) => Ok(None),
     }
 }

@@ -396,13 +396,6 @@ fn a_journal_that_gave_no_answer_is_never_healthy() {
     );
     let text = print_details(&report(&facts));
     assert!(text.contains("members unknown   spares unknown"), "{text}");
-
-    let mut facts = well();
-    *users(&mut facts) = JournalFact {
-        silent: true,
-        ..JournalFact::default()
-    };
-    assert_eq!(state(&facts, "acme/users"), JournalState::NoAnswer);
 }
 
 #[test]

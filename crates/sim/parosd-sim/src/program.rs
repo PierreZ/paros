@@ -516,7 +516,7 @@ impl Runtime {
         let end = self.ctx.time().now() + HEALTH_FOR;
         loop {
             let said = self.looker.look(&self.client).await;
-            let Some(why) = status::untrue(&said, self.truth(cell, &states)) else {
+            let Some(why) = status::untrue(&said, &self.truth(cell, &states)) else {
                 let any = |state| states.values().any(|one| *one == state);
                 let down = any(MachineState::Silent);
                 self.record.count(match (down, any(MachineState::New)) {
@@ -794,6 +794,7 @@ impl Runtime {
         future::try_join_all(created).await?;
         self.one_state(&cell, end).await?;
         self.one_plan(&plan, end).await?;
+        // For `true_health`: the two journals of the cell settled before.
         for booking in [plan.control(), plan.election()] {
             self.lose_old_ids(&cell.describe(booking), end).await?;
         }
