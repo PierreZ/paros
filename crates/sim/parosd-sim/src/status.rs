@@ -10,20 +10,23 @@
 //!
 //! **In the quiet tail**, `status` must come to the truth: each machine that
 //! runs answers, the others do not, the controller is the machine that has the
-//! turn, and every journal is there, healthy, with its members in force.
+//! turn, and every journal is there, healthy, with its members in force. The
+//! judge compares the whole [`Report`] with the one that the harness makes
+//! ([`truth`]): also the spares, the fault tolerance, and the members and the
+//! spares of each machine.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use moonpool_sim::{LocalTimeProvider, SimContext, SimProviders};
 use paros_client::{Client, MachineId};
-use paros_control::cell::Cell;
-use paros_protocol::Health;
+use paros_control::cell::{Cell, Machine, Shape};
+use paros_protocol::{Health, MachineHealth};
 use parosctl::status::{
     Asked, Controller, ControllerFact, FACTS, Facts, JournalFact, JournalLine, JournalState,
-    LONGEST, MachineState, Report, gather, print_details, report,
+    LONGEST, MachineLine, MachineState, Report, gather, print_details, report,
 };
 
 use crate::planted::Break;
@@ -91,6 +94,15 @@ impl Looker {
             self.record.red(format!("status: {why}, in:\n{text}"));
         }
         said
+    }
+
+    /// Changes the answer to `health` as a wrong controller would give it.
+    pub(crate) fn change_health(&self, machines: &mut [MachineHealth]) {
+        if self.planted == Some(Break::HealthHidesTask) {
+            for machine in machines {
+                machine.tasks.pop();
+            }
+        }
     }
 
     /// Changes `facts` as a wrong `gather` would fill them.
@@ -179,48 +191,89 @@ fn lies(
     lies
 }
 
-/// The cell as the harness sees it.
-#[derive(Debug)]
-pub(crate) struct Truth {
-    /// The state of each machine in service, by its address.
-    pub(crate) machines: BTreeMap<SocketAddr, MachineState>,
-    /// The nodes in force of each journal, by its name with its tenant.
-    pub(crate) journals: BTreeMap<String, BTreeSet<SocketAddr>>,
-    /// The number of tenants.
-    pub(crate) tenants: usize,
-    /// The ip of the machine that has the turn.
-    pub(crate) controller: Option<String>,
+/// The members of one journal in force, and its spares, as the harness sees
+/// them. A machine is there one time for each task.
+pub(crate) struct InForce {
+    /// The name of the journal, with the one of its tenant.
+    pub(crate) name: String,
+    /// The machines of its nodes in force.
+    pub(crate) nodes: Vec<MachineId>,
+    /// The machines of its matchmakers in force.
+    pub(crate) matchmakers: Vec<MachineId>,
+    /// The machines of its other nodes.
+    pub(crate) spare_nodes: Vec<MachineId>,
+    /// The machines of its other matchmakers.
+    pub(crate) spare_matchmakers: Vec<MachineId>,
+}
+
+/// The report of a cell that is `cell`, whose machines are in `states` and
+/// whose `journals` are healthy: the two of the cell, then the ones of the
+/// tenants. `controller` has the turn.
+pub(crate) fn truth(
+    cell: &Cell,
+    states: &BTreeMap<MachineId, MachineState>,
+    journals: &[InForce],
+    controller: Option<SocketAddr>,
+) -> Report {
+    let state = |id: &MachineId| states.get(id).copied().unwrap_or(MachineState::Lost);
+    let line = |(id, machine): (&MachineId, &Machine)| {
+        let holds = |one: &&InForce| one.nodes.contains(id) || one.matchmakers.contains(id);
+        let waits = |one: &&InForce| {
+            !holds(one) && (one.spare_nodes.contains(id) || one.spare_matchmakers.contains(id))
+        };
+        MachineLine {
+            socket: machine.socket,
+            state: state(id),
+            journals: Some((
+                journals.iter().filter(holds).count(),
+                journals.iter().filter(waits).count(),
+            )),
+            controller: machine.in_service && controller == Some(machine.socket),
+        }
+    };
+    let mut machines: Vec<MachineLine> = cell.machines().iter().map(line).collect();
+    machines.sort_by_key(|line| (line.socket, line.state == MachineState::Lost));
+    let ready = |spares: &[MachineId]| {
+        let answer = spares
+            .iter()
+            .filter(|id| state(id) == MachineState::Answers);
+        answer.count()
+    };
+    // Every member of a healthy journal answers, and a majority must stay.
+    let tolerance = Some((Shape::CELL.members() - 1) / 2);
+    let line = |one: &InForce| {
+        let at = one.nodes.iter().map(|id| cell.machines()[id].socket);
+        let mut members: Vec<SocketAddr> = at.collect();
+        members.sort_unstable();
+        JournalLine {
+            name: one.name.clone(),
+            state: JournalState::Healthy,
+            members: Some(members),
+            spares: Some(ready(&one.spare_nodes).min(ready(&one.spare_matchmakers))),
+            tolerance,
+        }
+    };
+    let lines: Vec<JournalLine> = journals.iter().map(line).collect();
+    Report {
+        asked: BTreeMap::new(),
+        machines: Some(machines),
+        controller: controller.map_or(Controller::None, Controller::At),
+        tenants: Some(cell.tenants().len()),
+        // The two journals of the cell are in no count.
+        count: Some(lines.len() - 2),
+        tolerance,
+        spares: lines.iter().filter_map(|line| line.spares).min(),
+        journals: lines,
+    }
 }
 
 /// What `said` says wrong of a cell that is as `truth`. `None` when it is the
-/// whole truth.
-pub(crate) fn untrue(said: &Report, truth: &Truth) -> Option<String> {
-    let machines = said.machines.iter().flatten();
-    let seen: BTreeMap<SocketAddr, MachineState> = machines
-        .filter(|line| line.state != MachineState::Lost)
-        .map(|line| (line.socket, line.state))
-        .collect();
+/// whole truth, and the cell has a controller.
+pub(crate) fn untrue(said: &Report, mut truth: Report) -> Option<String> {
+    // Whom the tool asked is its own matter: `lies` judges the answers.
+    truth.asked.clone_from(&said.asked);
     let available = parosctl::status::print(said).contains("The cell is available.");
-    let healthy = |line: &JournalLine| line.state == JournalState::Healthy;
-    let members = |line: &JournalLine| {
-        let members = line.members.iter().flatten().copied().collect();
-        (line.name.clone(), members)
-    };
-    let journals: BTreeMap<String, BTreeSet<SocketAddr>> =
-        said.journals.iter().map(members).collect();
-    // A machine that is not registered can have the turn.
-    let controller = match said.controller {
-        Controller::At(at) => Some(at.ip().to_string()),
-        Controller::Silent(_) | Controller::None | Controller::Unknown => None,
-    };
-    let is_true = seen == truth.machines
-        && said.journals.iter().all(healthy)
-        && journals == truth.journals
-        && said.tenants == Some(truth.tenants)
-        // The two journals of the cell are in no count.
-        && said.count == Some(truth.journals.len() - 2)
-        && controller.is_some()
-        && controller == truth.controller
-        && available;
-    (!is_true).then(|| format!("the truth is {truth:?}, in:\n{}", print_details(said)))
+    let is_true = *said == truth && matches!(said.controller, Controller::At(_)) && available;
+    let print = print_details;
+    (!is_true).then(|| format!("the truth is\n{}\nin:\n{}", print(&truth), print(said)))
 }

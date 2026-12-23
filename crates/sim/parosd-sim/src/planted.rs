@@ -2,7 +2,8 @@
 //! the manifest or the stores of a machine before it starts, as a wrong machine
 //! would leave them. [`Break::StopsReading`], [`Break::StopsOnRefusal`] and
 //! [`Break::NeverSilent`] change the settings of the machine. The breaks of
-//! `status` change what `parosctl` read (`status.rs`). The other ones change the
+//! `status` change what `parosctl` read, and [`Break::HealthHidesTask`] what the
+//! judge of the health read (`status.rs`). The other ones change the
 //! calls of the control journal ([`crate::line`]). The machine itself runs
 //! unchanged.
 
@@ -48,6 +49,8 @@ pub enum Break {
     NewIdOnRepeat,
     /// A controller never says that a machine is silent.
     NeverSilent,
+    /// A controller says nothing of one task of each machine.
+    HealthHidesTask,
     /// `parosctl status` takes a machine that does not answer for one that
     /// does.
     StatusTrustsSilence,

@@ -61,13 +61,17 @@ end.
 - **Liveness**: the cell or a journal does not settle after the faults stop, or
   no controller stays.
 - **Health**: after the faults stop, the controller says of a machine that it
-  answers when it does not, or the reverse. On some seeds the harness holds
-  one machine down for this judge. It takes only a machine that every journal
-  can heal without: a journal has two spares, and a lost store uses one.
+  answers when it does not, or the reverse. Or it names other tasks of a
+  machine than the cell books on it, or a lost task as one that runs. The harness
+  holds one machine down for this judge: on half of the seeds with a whole cell,
+  and always when another machine lost its disk before. It takes only a machine
+  that every journal can heal without: a journal has two spares, and a lost
+  store uses one.
 - **Status**: `parosctl status` shows as one that answers a machine that was
   down for the whole command, or one whose address a new machine has. After the
-  faults stop, it does not come to the truth: the machines, the controller, and
-  each journal with its members. Or it takes longer than its time limit.
+  faults stop, it does not come to the truth: the machines with their members
+  and spares, the controller, and each journal with its members, its spares and
+  its fault tolerance. Or it takes longer than its time limit.
 - A machine stops with no fault of its disk, or an assert fails.
 
 At the levels with rot, `src/rot.rs` also damages every copy of one record of
@@ -91,6 +95,7 @@ after its lease ran out, in a step that it began before. `StopsOnRefusal` is a
 controller that keeps its turn after a refusal and does nothing more.
 `NewIdOnRepeat` writes another request id than the one of the client.
 `NeverSilent` is a controller that never says that a machine is silent.
+`HealthHidesTask` is one that says nothing of one task of each machine.
 The names in `Status` are a `parosctl status` that takes no answer for an answer
 (`StatusTrustsSilence`), does not look which machine has an address
 (`StatusTrustsAddress`), believes the first controller or the first members of a

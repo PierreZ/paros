@@ -24,7 +24,8 @@ use paros_protocol::{Health, MachinesRequest, PlanRequest};
 use super::{Asked, Controller, ControllerFact, Facts, JournalFact, MachineFact};
 
 /// How long a machine is asked who it is, and the controller for the health.
-/// The network can refuse one try, so it gets more than one in this time.
+/// The network can refuse a try with no fault of the machine: such a try is
+/// made again in this time. A try with no answer at all takes the whole time.
 const ANSWER: Duration = Duration::from_secs(2);
 
 /// How long the calls for the facts can take, all together, in `parosctl`.
@@ -132,7 +133,9 @@ async fn who<P: RpcProviders>(
         };
         (socket, asked)
     };
-    every(sockets.map(one)).await.into_iter().collect()
+    // All at the same time: the limit of one address is the one of them all.
+    let asked: Vec<_> = sockets.map(one).collect();
+    join_all(asked).await.into_iter().collect()
 }
 
 async fn machines<P: RpcProviders>(near: &Until<P>) -> Option<BTreeMap<MachineId, MachineFact>> {
@@ -190,7 +193,7 @@ async fn of_the_cell<P: RpcProviders>(near: &Until<P>) -> [JournalFact; 2] {
         return Default::default();
     };
     let cell = Cell::formed(&plan);
-    let fact = |booking| journal(near, Some(cell.describe(booking)));
+    let fact = |booking| journal(near, cell.describe(booking));
     let (control, election) = join(fact(plan.control()), fact(plan.election())).await;
     [control, election]
 }
@@ -217,8 +220,13 @@ async fn tenants<P: RpcProviders>(near: &Until<P>) -> Option<Tenants> {
     });
     let facts = every(named.map(|(tenant, name)| async move {
         let of = near.client.tenant(tenant.clone());
-        let description = near.get(of.describe(&name)).await;
-        let fact = journal(near, description.and_then(Result::ok)).await;
+        let fact = match near.get(of.describe(&name)).await {
+            Some(Ok(description)) => journal(near, description).await,
+            asked => JournalFact {
+                silent: asked.is_some(),
+                ..JournalFact::default()
+            },
+        };
         (tenant, name, fact)
     }));
     let facts = facts.await;
@@ -234,20 +242,12 @@ async fn tenants<P: RpcProviders>(near: &Until<P>) -> Option<Tenants> {
 }
 
 /// The journal of `description`, with the members that it answers.
-async fn journal<P: RpcProviders>(
-    near: &Until<P>,
-    description: Option<Description>,
-) -> JournalFact {
-    let members = match &description {
-        Some(description) => {
-            let asked = members(&near.client, description);
-            near.get(asked).await.flatten()
-        }
-        None => None,
-    };
+async fn journal<P: RpcProviders>(near: &Until<P>, description: Description) -> JournalFact {
+    let members = near.get(members(&near.client, &description)).await;
     JournalFact {
-        description,
-        members,
+        silent: members == Some(None),
+        description: Some(description),
+        members: members.flatten(),
     }
 }
 

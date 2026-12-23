@@ -8,7 +8,7 @@
 //! - `cell <break> <level> <seeds>`: machines that break a rule. A red seed is
 //!   expected. The breaks: `format-again`, `older-manifest`, `loses-manifest`,
 //!   `loses-store`, `stops-reading`, `leads-without-term`, `stops-on-refusal`,
-//!   `new-id-on-repeat`, `never-silent`,
+//!   `new-id-on-repeat`, `never-silent`, `health-hides-task`,
 //!   `status-trusts-silence`, `status-trusts-address`,
 //!   `status-keeps-controller`, `status-keeps-members`,
 //!   `status-has-no-limit`.
@@ -29,6 +29,7 @@ fn main() -> ExitCode {
         eprintln!(
             "usage: cell run|canary|format-again|older-manifest|loses-manifest|loses-store\
              |stops-reading|leads-without-term|stops-on-refusal|new-id-on-repeat|never-silent\
+             |health-hides-task\
              |status-trusts-silence|status-trusts-address|status-keeps-controller\
              |status-keeps-members|status-has-no-limit \
              <level> <seeds> \
@@ -66,6 +67,7 @@ fn campaign(command: &str, level: &str, number: &str) -> Option<Campaign> {
                 "stops-on-refusal" => Break::StopsOnRefusal,
                 "new-id-on-repeat" => Break::NewIdOnRepeat,
                 "never-silent" => Break::NeverSilent,
+                "health-hides-task" => Break::HealthHidesTask,
                 "status-trusts-silence" => Break::StatusTrustsSilence,
                 "status-trusts-address" => Break::StatusTrustsAddress,
                 "status-keeps-controller" => Break::StatusKeepsController,

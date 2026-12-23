@@ -88,10 +88,14 @@ pub struct ControllerFact {
 /// What the calls answered for one journal.
 #[derive(Clone, Debug, Default)]
 pub struct JournalFact {
-    /// Its machines, or `None` when `open` got no answer.
+    /// Its machines, or `None` when no call said them.
     pub description: Option<Description>,
-    /// Its members in force, or `None` when the journal did not answer.
+    /// Its members in force, or `None` when no node said them.
     pub members: Option<Members>,
+    /// The call that opens it, or each of its nodes, was asked and gave no
+    /// answer. `false` while a fact is absent because the time of the command
+    /// was over: nobody knows then whether the journal answers.
+    pub silent: bool,
 }
 
 /// The state of a machine.
@@ -122,7 +126,7 @@ pub enum JournalState {
     /// The journal, or the call that opens it, gave no answer.
     NoAnswer,
     /// The journal answered, and the state of its machines is not known well
-    /// enough to judge it.
+    /// enough to judge it. Or the command had no time left to ask it.
     Unknown,
 }
 
@@ -377,7 +381,9 @@ impl Facts {
             tolerance: None,
         };
         let (Some(description), Some(now)) = (&fact.description, &fact.members) else {
-            line.state = JournalState::NoAnswer;
+            if fact.silent {
+                line.state = JournalState::NoAnswer;
+            }
             return line;
         };
         let Some(seats) = seats else {

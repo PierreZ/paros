@@ -20,7 +20,7 @@
 //! answer, with one machine down on some seeds. A plan that the quiet tail itself forms gets
 //! no write before the tail, and the same checks.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
 use std::pin::pin;
 use std::time::Duration;
@@ -51,7 +51,7 @@ use paros_journal_moonpool::address::host;
 use paros_journal_moonpool::{JournalRpc, MoonpoolClock, MoonpoolRandom, address};
 use paros_protocol::{Health, HealthRequest, OpenRequest};
 use paros_replicated_state_machine::journal::Page;
-use parosctl::status::MachineState;
+use parosctl::status::{MachineState, Report};
 use parosd::join;
 
 use crate::campaign::Tally;
@@ -59,7 +59,7 @@ use crate::creator::{Created, Creator, JOURNALS, journal_name, journals};
 use crate::ledger::Ledger;
 use crate::planted::Break;
 use crate::record::Record;
-use crate::status::{self, Looker, Truth};
+use crate::status::{self, InForce, Looker};
 use crate::{GROUP, LIMITS, failed, socket};
 
 /// How long the program tries to form the cell while the faults run, and
@@ -436,79 +436,94 @@ impl Runtime {
         Ok(())
     }
 
-    /// The cell now, with its machines in `states`.
-    fn truth(&self, states: &BTreeMap<SocketAddr, MachineState>) -> Truth {
-        let cell = self.cell();
-        let in_force = |booking: &Booking| {
+    /// What `status` must say of `cell`, whose machines are in `states`.
+    fn truth(&self, cell: &Cell, states: &BTreeMap<MachineId, MachineState>) -> Report {
+        let in_force = |name: String, booking: &Booking| {
             // The judge names a node by the number of its task.
-            let nodes = booking.nodes.all();
-            let on: BTreeMap<u64, MachineId> = nodes
+            let nodes: BTreeMap<u64, MachineId> = (booking.nodes.all())
                 .map(|(id, on)| (u64::from(node_task(id).0), on))
                 .collect();
-            let at = |id: &AcceptorId| Some(cell.machines()[on.get(&id.0)?].socket);
-            let is_held = |at: SocketAddr| self.record.is_held(&at.ip().to_string());
+            let matchmakers: BTreeMap<u64, MachineId> = (booking.matchmakers.all())
+                .map(|(id, on)| (u64::from(matchmaker_task(id).0), on))
+                .collect();
+            let is_held = |id: &AcceptorId| {
+                let on = nodes.get(&id.0).map(|on| cell.machines()[on].socket);
+                on.is_some_and(|at| self.record.is_held(&at.ip().to_string()))
+            };
             let registry = self.record.journal(booking.journal, &self.ctx);
             let mut events = registry.since(0);
             // The judge takes every node for one that runs. The last report of
             // a node on the machine that is held down is an old one: it can
             // say that the node leads.
             events.retain(|event| match &event.event {
-                Event::NodeReport { acceptor, .. } => !at(acceptor).is_some_and(is_held),
+                Event::NodeReport { acceptor, .. } => !is_held(acceptor),
                 _ => true,
             });
-            let members = Settle::of(&events).members();
-            members.iter().filter_map(at).collect()
+            let settle = Settle::of(&events);
+            let now: BTreeSet<u64> = settle.members().iter().map(|id| id.0).collect();
+            let set: BTreeSet<u64> = settle.matchmakers().iter().map(|id| id.0).collect();
+            let split = |all: BTreeMap<u64, MachineId>, now: &BTreeSet<u64>| {
+                let (now, spares): (Vec<_>, Vec<_>) =
+                    all.into_iter().partition(|(id, _)| now.contains(id));
+                let on = |some: Vec<(u64, MachineId)>| some.into_iter().map(|(_, on)| on).collect();
+                (on(now), on(spares))
+            };
+            let (matchmakers, spare_matchmakers) = split(matchmakers, &set);
+            let (nodes, spare_nodes) = split(nodes, &now);
+            InForce {
+                name,
+                nodes,
+                matchmakers,
+                spare_nodes,
+                spare_matchmakers,
+            }
         };
         let plan = self.record.plan().expect("the cell is formed");
-        let mut all = BTreeMap::from([
-            ("(cell)/control".to_owned(), in_force(plan.control())),
-            ("(cell)/election".to_owned(), in_force(plan.election())),
-        ]);
+        let mut all = vec![
+            in_force("(cell)/control".to_owned(), plan.control()),
+            in_force("(cell)/election".to_owned(), plan.election()),
+        ];
         for (name, tenant) in cell.tenants() {
             for (journal, entry) in &tenant.journals {
-                all.insert(format!("{name}/{journal}"), in_force(&entry.booking));
+                all.push(in_force(format!("{name}/{journal}"), &entry.booking));
             }
         }
-        Truth {
-            machines: states.clone(),
-            journals: all,
-            tenants: cell.tenants().len(),
-            controller: self.record.reigns().holder(),
-        }
+        let holder = self.record.reigns().holder();
+        status::truth(cell, states, &all, holder.map(|ip| socket(&ip)))
     }
 
-    /// `status` comes to the truth: `truth` says of each machine of `cell` in
+    /// `status` comes to the truth: `health` says of each machine of `cell` in
     /// service whether it answers. One that does not is held down, or a new
     /// machine has its address.
     async fn true_status(
         &self,
         cell: &Cell,
-        truth: &BTreeMap<u64, Health>,
+        health: &BTreeMap<u64, Health>,
     ) -> SimulationResult<()> {
-        let states = truth.iter().map(|(id, health)| {
-            let machine = cell.machines()[&MachineId(*id)];
+        let states = health.iter().map(|(id, health)| {
+            let id = MachineId(*id);
+            let at = cell.machines()[&id].socket;
             let state = if *health == Health::Answers {
                 MachineState::Answers
-            } else if self.record.is_held(&machine.socket.ip().to_string()) {
+            } else if self.record.is_held(&at.ip().to_string()) {
                 MachineState::Silent
             } else {
                 MachineState::New
             };
-            (machine.socket, state)
+            (id, state)
         });
-        let states: BTreeMap<SocketAddr, MachineState> = states.collect();
+        let states: BTreeMap<MachineId, MachineState> = states.collect();
         let end = self.ctx.time().now() + HEALTH_FOR;
         loop {
             let said = self.looker.look(&self.client).await;
-            let now = self.truth(&states);
-            let Some(why) = status::untrue(&said, &now) else {
+            let Some(why) = status::untrue(&said, self.truth(cell, &states)) else {
                 let any = |state| states.values().any(|one| *one == state);
-                self.record.count(if any(MachineState::Silent) {
-                    "status showed a machine that is down"
-                } else if any(MachineState::New) {
-                    "status showed a new machine"
-                } else {
-                    "status showed a whole cell"
+                let down = any(MachineState::Silent);
+                self.record.count(match (down, any(MachineState::New)) {
+                    (true, true) => "status showed a new machine and one that is down",
+                    (true, false) => "status showed a machine that is down",
+                    (false, true) => "status showed a new machine",
+                    (false, false) => "status showed a whole cell",
                 });
                 return Ok(());
             };
@@ -779,6 +794,9 @@ impl Runtime {
         future::try_join_all(created).await?;
         self.one_state(&cell, end).await?;
         self.one_plan(&plan, end).await?;
+        for booking in [plan.control(), plan.election()] {
+            self.lose_old_ids(&cell.describe(booking), end).await?;
+        }
         self.true_health(&cell).await
     }
 
@@ -958,9 +976,11 @@ impl Runtime {
         Ok(())
     }
 
-    /// The controller says of each machine in service whether it answers. On
-    /// half of the seeds one machine stops first, if every journal can heal
-    /// without it.
+    /// The controller says of each machine in service whether it answers, and
+    /// of each one that answers every task that the cell books on it. One
+    /// machine that answers stops first, if every journal can heal without it:
+    /// on half of the seeds with a whole cell, and always when another machine
+    /// lost its disk before.
     async fn true_health(&self, cell: &Cell) -> SimulationResult<()> {
         let mut truth = BTreeMap::new();
         let end = self.ctx.time().now() + HEALTH_FOR;
@@ -986,38 +1006,56 @@ impl Runtime {
                 .flat_map(|plan| [plan.control(), plan.election()])
                 .cloned(),
         );
-        let can_stop: Vec<u64> = truth
-            .keys()
-            .copied()
-            .filter(|id| {
-                let heals = |booking| self.record.heals_without(booking, MachineId(*id));
-                bookings.iter().all(heals)
+        let can_stop: Vec<u64> = (truth.iter())
+            .filter(|(id, health)| {
+                let heals = |booking| self.record.heals_without(booking, MachineId(**id));
+                **health == Health::Answers && bookings.iter().all(heals)
             })
+            .map(|(id, _)| *id)
             .collect();
-        let held = whole && !can_stop.is_empty() && self.ctx.random().random_bool(0.5);
+        let held = !can_stop.is_empty() && (!whole || self.ctx.random().random_bool(0.5));
         if held {
             let id = can_stop[self.ctx.random().random_range(0..can_stop.len())];
             truth.insert(id, Health::Silent);
             let at = cell.machines()[&MachineId(id)].socket;
             self.record.hold(&at.ip().to_string());
         }
+        let booked = |id: u64, lost: &BTreeSet<String>| -> BTreeMap<String, bool> {
+            let name = |booking: &Booking, role| {
+                let task = Task {
+                    tenant: booking.tenant,
+                    journal: booking.journal,
+                    role,
+                };
+                (task.name(), lost.contains(&task.name()))
+            };
+            let tasks = bookings
+                .iter()
+                .flat_map(|one| one.tasks().map(move |task| (one, task)));
+            let here = tasks.filter(|(_, (_, on))| on.0 == id);
+            here.map(|(one, (role, _))| name(one, role)).collect()
+        };
         // It answers so, and goes on: a view that changes for no reason is wrong.
         let calls = self.calls(self.machines());
         let mut since = None;
         loop {
             let asked = calls.controller(|at| at.health(), &HealthRequest {});
-            let said = match asked.await {
+            let mut said = match asked.await {
                 Ok(reply) => reply.machines,
                 Err(CallsError::NotReady) => Vec::new(),
                 Err(error) => return Err(failed(format!("health: {error}"))),
             };
+            self.looker.change_health(&mut said);
             let seen: BTreeMap<u64, Health> =
                 said.iter().map(|one| (one.machine, one.health())).collect();
             let lost = self.record.lost_tasks();
             let up = said.iter().filter(|one| one.health() == Health::Answers);
             let mut up = up.map(|one| {
                 one.position >= Some(cell.position().0)
-                    && (one.tasks.iter()).all(|task| task.lost == lost.contains(&task.name))
+                    && (one.tasks.iter())
+                        .map(|task| (task.name.clone(), task.lost))
+                        .collect::<BTreeMap<_, _>>()
+                        == booked(one.machine, &lost)
             });
             let now = self.ctx.time().now();
             since = if seen == truth && up.all(|fresh| fresh) {
@@ -1026,12 +1064,11 @@ impl Runtime {
                 None
             };
             if since.is_some_and(|since| now.saturating_sub(since) >= SAME_FOR) {
-                self.record.count(if held {
-                    "health showed a machine that is down"
-                } else if whole {
-                    "health showed a whole cell"
-                } else {
-                    "health showed a lost machine"
+                self.record.count(match (held, whole) {
+                    (true, true) => "health showed a machine that is down",
+                    (true, false) => "health showed a lost machine and one that is down",
+                    (false, true) => "health showed a whole cell",
+                    (false, false) => "health showed a lost machine",
                 });
                 break;
             }

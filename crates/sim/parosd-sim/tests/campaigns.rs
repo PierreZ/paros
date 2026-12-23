@@ -131,6 +131,8 @@ fn a_cell_heals_from_a_lost_disk() {
             "machine lost its disk",
             "lost node answers",
             "lost node of a created journal answers",
+            "health showed a lost machine and one that is down",
+            "status showed a new machine and one that is down",
         ],
     );
 }
@@ -214,6 +216,11 @@ fn a_controller_that_stops_on_a_refusal_turns_red() {
 #[test]
 fn a_controller_that_never_says_silent_turns_red() {
     turns_red(Level::Calm, Break::NeverSilent, &["health:"]);
+}
+
+#[test]
+fn a_controller_that_hides_a_task_turns_red() {
+    turns_red(Level::Calm, Break::HealthHidesTask, &["health:"]);
 }
 
 #[test]

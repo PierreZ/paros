@@ -66,6 +66,7 @@ fn journal(members: [u8; 3], spares: [u8; 2]) -> JournalFact {
             addresses: BTreeMap::new(),
         }),
         description: Some(Cell::formed(&plan).describe(&booking)),
+        silent: false,
     }
 }
 
@@ -380,7 +381,11 @@ fn with_no_list_of_machines_the_silent_addresses_still_show() {
 fn a_journal_that_gave_no_answer_is_never_healthy() {
     // Control: no answer of `members()`, and every machine answers.
     let mut facts = well();
-    users(&mut facts).members = None;
+    *users(&mut facts) = JournalFact {
+        members: None,
+        silent: true,
+        ..users(&mut facts).clone()
+    };
     assert_eq!(state(&facts, "acme/users"), JournalState::NoAnswer);
     assert_eq!(value(&facts, "Health"), "Unknown (the state of 1 journal)");
     assert_eq!(value(&facts, "Fault tolerance"), "unknown");
@@ -393,7 +398,10 @@ fn a_journal_that_gave_no_answer_is_never_healthy() {
     assert!(text.contains("members unknown   spares unknown"), "{text}");
 
     let mut facts = well();
-    users(&mut facts).description = None;
+    *users(&mut facts) = JournalFact {
+        silent: true,
+        ..JournalFact::default()
+    };
     assert_eq!(state(&facts, "acme/users"), JournalState::NoAnswer);
 }
 
@@ -513,7 +521,7 @@ fn the_fault_tolerance_is_the_one_of_the_weakest_journal() {
 #[test]
 fn a_journal_of_the_cell_counts_as_every_other_one() {
     let mut facts = well();
-    facts.election.members = None;
+    (facts.election.members, facts.election.silent) = (None, true);
     assert_eq!(value(&facts, "Fault tolerance"), "unknown");
     assert_eq!(value(&facts, "Count"), "3");
     assert_eq!(
@@ -559,7 +567,11 @@ fn a_cell_with_no_controller_says_what_still_works() {
         "The cell is available. The cell has no controller: the journals answer, and a create \
          does not.\n"
     );
-    users(&mut facts).members = None;
+    *users(&mut facts) = JournalFact {
+        members: None,
+        silent: true,
+        ..users(&mut facts).clone()
+    };
     assert_eq!(
         ending(&facts),
         "The cell is degraded: 1 journal does not answer. The cell has no controller: a create \
@@ -568,18 +580,26 @@ fn a_cell_with_no_controller_says_what_still_works() {
 }
 
 #[test]
+fn a_journal_that_nobody_asked_is_unknown() {
+    let mut facts = well();
+    *users(&mut facts) = JournalFact::default();
+    assert_eq!(state(&facts, "acme/users"), JournalState::Unknown);
+    assert_eq!(value(&facts, "Health"), "Unknown (the state of 1 journal)");
+    assert_eq!(
+        ending(&facts),
+        "The cell is degraded: the state of 1 journal is unknown.\n"
+    );
+}
+
+#[test]
 fn a_dead_cell_has_no_good_value() {
-    let nothing = || JournalFact {
-        description: None,
-        members: None,
-    };
     let facts = Facts {
         asked: (1..=2).map(|n| (socket(n), Asked::Silent)).collect(),
         machines: None,
         controller: None,
         named: Controller::Unknown,
-        control: nothing(),
-        election: nothing(),
+        control: JournalFact::default(),
+        election: JournalFact::default(),
         tenants: None,
     };
     for title in [
