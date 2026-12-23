@@ -297,16 +297,16 @@ impl<'a, P: RpcProviders> Journal<'a, P> {
         F: Future<Output = Result<T, CallError>>,
     {
         let calls = self.tenant.calls();
-        for _ in 0..calls.patience().rounds {
+        let end = calls.end();
+        loop {
             match call(self.handle.clone()).await {
                 Err(CallError::Unknown) => {}
                 answer => return Some(answer),
             }
-            if !calls.pause().await {
-                break;
+            if !calls.pause(end).await {
+                return None;
             }
         }
-        None
     }
 
     async fn open_again(&mut self) -> Result<(), JournalError> {

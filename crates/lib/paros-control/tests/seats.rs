@@ -73,7 +73,7 @@ fn replace(cell: &mut Cell, n: u8, new: u64) {
 /// Writes every missing seat, as the controller does.
 fn seat_all(cell: &mut Cell) -> usize {
     let mut written = 0;
-    while let Some(missing) = cell.missing().first().copied() {
+    while let Some(missing) = cell.missing().first().cloned() {
         let command = cell.seat(&missing);
         assert_eq!(cell.apply(Seq(0), command), Ok(Done::Seated));
         written += 1;
@@ -115,6 +115,7 @@ fn node_seat(on: u64, id: u64) -> Command {
         node: Some(NodeId(id)),
         matchmaker: None,
         controller: None,
+        places: BTreeSet::new(),
     }
 }
 
@@ -207,7 +208,7 @@ fn a_journal_survives_more_losses_than_its_first_spares() {
 fn a_seat_is_taken_once() {
     let mut cell = cell(5, 0);
     replace(&mut cell, 5, 50);
-    let missing = cell.missing().first().copied().expect("a seat");
+    let missing = cell.missing().first().cloned().expect("a seat");
     let command = cell.seat(&missing);
     assert_eq!(cell.apply(Seq(0), command.clone()), Ok(Done::Seated));
     // The same record, and one of another controller with other ids.
@@ -266,6 +267,7 @@ fn a_seat_of_each_kind_is_judged_alone() {
         node: None,
         matchmaker,
         controller,
+        places: BTreeSet::new(),
     };
     // One kind that is not missing spoils the record.
     let matchmaker = Some(MatchmakerId(FREE));
@@ -278,7 +280,7 @@ fn a_seat_of_each_kind_is_judged_alone() {
         seat(Some(MatchmakerId(FREE + 1)), None),
         Refusal::Seated,
     );
-    let missing = cell.missing().first().copied().expect("the node");
+    let missing = cell.missing().first().cloned().expect("the node");
     assert_eq!((missing.journal, missing.node), (CONTROL, true));
     assert!(!missing.matchmaker && !missing.controller);
 }
@@ -308,6 +310,7 @@ fn a_seat_is_in_a_journal_of_the_cell() {
             node: Some(NodeId(FREE)),
             matchmaker: None,
             controller: None,
+            places: BTreeSet::new(),
         };
         refused(&mut cell, command, Refusal::UnknownJournal);
     }
@@ -330,6 +333,7 @@ fn a_seat_has_new_ids() {
         node: Some(NodeId(FREE)),
         matchmaker: Some(MatchmakerId(FREE)),
         controller: None,
+        places: BTreeSet::new(),
     };
     refused(&mut cell, twice, fault);
 }

@@ -21,8 +21,9 @@ use moonpool_rpc::{RpcConfig, RpcHandle, RpcProviders};
 use paros_consensus::NodeId;
 use paros_consensus::journal::JournalId;
 use paros_consensus::membership::MatchmakerId;
-use paros_control::cell::placement::{MEMBERS, SPARES};
-use paros_control::cell::{Description, JournalName, RequestId, TenantId, TenantName, WriteLimits};
+use paros_control::cell::{
+    Description, JournalName, RequestId, Shape, TenantId, TenantName, WriteLimits,
+};
 use paros_journal::config::JournalConfig;
 use paros_journal::handle::{Handle, Receiver};
 use paros_journal_moonpool::{JournalRpc, MoonpoolClock, MoonpoolRandom, RpcNetwork, address};
@@ -31,7 +32,7 @@ use paros_protocol::{
     OpenRequest, Status,
 };
 
-use crate::calls::{CallError, Calls, Patience};
+use crate::calls::{CallError, Calls, NOT_READY, Patience};
 use crate::init::{Formed, InitError, init};
 use crate::journal::{Journal, Receiving};
 
@@ -53,11 +54,12 @@ pub fn rpc_config(limits: WriteLimits, base: RpcConfig) -> RpcConfig {
     // The largest journal of a cell. The size of a frame depends on the
     // number of its tasks, never on their addresses.
     let any = SocketAddr::from(([0, 0, 0, 0], 0));
-    let tasks = 1..=(MEMBERS + SPARES) as u64;
+    let nodes = 1..=Shape::CELL.most_machines() as u64;
+    let matchmakers = 1..=(Shape::MATCHMAKERS + Shape::SPARES) as u64;
     let mut largest = JournalConfig::new(
         JournalId(1),
-        tasks.clone().map(|n| (NodeId(n), address(any, "node"))),
-        tasks.map(|n| (MatchmakerId(n), address(any, "matchmaker"))),
+        nodes.map(|n| (NodeId(n), address(any, "node"))),
+        matchmakers.map(|n| (MatchmakerId(n), address(any, "matchmaker"))),
     );
     largest.tunables = limits.tunables();
     paros_journal_moonpool::rpc_config(&largest, base)
@@ -69,6 +71,10 @@ pub enum ClientError {
     /// No machine answered in time. A `create` may have an effect:
     /// repeat it under the same request id.
     NoAnswer,
+    /// The machines answer, and none can serve the call yet: the cell may
+    /// have no controller now. As [`ClientError::NoAnswer`], a `create` may
+    /// have an effect.
+    NotReady,
     /// Another request took this name.
     NameTaken,
     /// The cell has no tenant with this name.
@@ -89,6 +95,7 @@ impl fmt::Display for ClientError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NoAnswer => f.write_str("no machine of the cell answered in time"),
+            Self::NotReady => f.write_str(NOT_READY),
             Self::NameTaken => f.write_str("another request took this name"),
             Self::UnknownTenant => f.write_str("no tenant has this name"),
             Self::NotFound => f.write_str("no journal has this name"),
@@ -119,6 +126,7 @@ impl From<CallError> for ClientError {
     fn from(error: CallError) -> Self {
         match error {
             CallError::NoAnswer => Self::NoAnswer,
+            CallError::NotReady => Self::NotReady,
             CallError::Refused(Status::NameTaken) => Self::NameTaken,
             CallError::Refused(Status::UnknownTenant) => Self::UnknownTenant,
             CallError::Refused(Status::NotFound) => Self::NotFound,

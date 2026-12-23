@@ -16,10 +16,9 @@ use super::bytes::{Reader, Writer};
 use super::command::{Command, Created, Done, Refusal};
 use super::description::Description;
 use super::id::{JournalName, MachineId, RequestId, TenantId, TenantName};
-use super::placement::{
-    self, Booking, CONTROLLERS, Fault, LAST_ID, MEMBERS, SPARES, Wanted, free_after,
-};
+use super::placement::{self, Booking, Fault, LAST_ID, Wanted, free_after};
 use super::plan::{FIRST_ID, Plan, WriteLimits};
+use super::shape::{IndexSeat, Shape};
 use super::team::Now;
 
 /// A machine of the cell.
@@ -60,6 +59,10 @@ pub struct JournalEntry {
 /// What the controller does with a request to create a tenant or a journal.
 /// `I` is the id of what it creates.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "a creation is the answer of one call, and is never stored"
+)]
 pub enum Creation<I> {
     /// It exists already, by this request: give the same answer.
     Done(Created<I>),
@@ -69,7 +72,7 @@ pub enum Creation<I> {
 
 /// The seats that a journal misses at one address: a lost machine had them, and
 /// the machine that replaced it does not have them yet.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Missing {
     /// The tenant of the journal.
     pub tenant: TenantId,
@@ -83,11 +86,13 @@ pub struct Missing {
     pub matchmaker: bool,
     /// Whether the seat of a controller is missing.
     pub controller: bool,
+    /// The tasks with an index whose seats are missing.
+    pub places: BTreeSet<IndexSeat>,
 }
 
 impl Missing {
-    fn any(&self) -> bool {
-        self.node || self.matchmaker || self.controller
+    pub(super) fn any(&self) -> bool {
+        self.node || self.matchmaker || self.controller || !self.places.is_empty()
     }
 }
 
@@ -227,8 +232,8 @@ impl Cell {
     /// - [`Refusal::UnknownTenant`]: the cell has no such tenant.
     /// - [`Refusal::NameTaken`]: another request created the journal.
     /// - [`Refusal::UsedId`]: draw another id and ask again.
-    /// - [`Refusal::TooFewMachines`]: fewer than [`MEMBERS`] machines
-    ///   answer. Ask again later.
+    /// - [`Refusal::TooFewMachines`]: fewer machines answer than a journal
+    ///   has members. Ask again later.
     pub fn create(
         &self,
         tenant: &TenantName,
@@ -249,6 +254,7 @@ impl Cell {
             tenant: tenant.id,
             journal: drawn,
             writers: WriterMode::Single,
+            shape: Shape::CELL,
         };
         let now = self.now();
         let booking = placement::place(wanted, machines, self.bookings(), &now, self.next_id)
@@ -287,6 +293,8 @@ impl Cell {
             }
             any
         };
+        let places = booking.places.iter();
+        let places = places.filter(|(_, seats)| misses(&mut seats.iter().copied()));
         Missing {
             tenant: booking.tenant,
             journal: booking.journal,
@@ -294,6 +302,7 @@ impl Cell {
             node: misses(&mut booking.nodes.all().map(|(_, seat)| seat)),
             matchmaker: misses(&mut booking.matchmakers.all().map(|(_, seat)| seat)),
             controller: misses(&mut booking.controllers.values().copied()),
+            places: places.map(|(seat, _)| *seat).collect(),
         }
     }
 
@@ -338,6 +347,7 @@ impl Cell {
             node: id(missing.node).map(NodeId),
             matchmaker: id(missing.matchmaker).map(MatchmakerId),
             controller: id(missing.controller).map(NodeId),
+            places: missing.places.clone(),
         }
     }
 
@@ -477,7 +487,7 @@ impl Cell {
     }
 
     /// Gives seats in `journal` of `tenant` to the machine `on`. A machine that
-    /// misses none of a kind takes none of that kind.
+    /// misses none of a role takes none of that role.
     fn take_seats(
         &mut self,
         (tenant, journal): (TenantId, JournalId),
@@ -485,6 +495,7 @@ impl Cell {
         node: Option<NodeId>,
         matchmaker: Option<MatchmakerId>,
         controller: Option<NodeId>,
+        places: &BTreeSet<IndexSeat>,
     ) -> Result<Done, Refusal> {
         let is_it = |one: &Booking| (one.tenant, one.journal) == (tenant, journal);
         let booking = self.bookings().find(|one| is_it(one));
@@ -497,7 +508,10 @@ impl Cell {
             (controller.map(|id| id.0), missed.controller),
         ];
         let mut taken = kinds.iter().filter(|(id, _)| id.is_some()).peekable();
-        if taken.peek().is_none() || taken.any(|(_, missed)| !missed) {
+        if (taken.peek().is_none() && places.is_empty())
+            || taken.any(|(_, missed)| !missed)
+            || !places.is_subset(&missed.places)
+        {
             return Err(Refusal::Seated);
         }
         let ids = kinds.iter().filter_map(|(id, _)| *id);
@@ -512,12 +526,20 @@ impl Cell {
         let matchmaker = matchmaker.map(|id| (id, on));
         booking.matchmakers.spares.extend(matchmaker);
         booking.controllers.extend(controller.map(|id| (id, on)));
+        for (_, seats) in booking
+            .places
+            .iter_mut()
+            .filter(|(seat, _)| places.contains(seat))
+        {
+            seats.push(on);
+        }
         Ok(Done::Seated)
     }
 
-    /// Whether the addresses of `booking` are the ones of a birth: three for
-    /// the first members, five at most with the spares, three for the
-    /// controllers. A seat that comes later adds no address.
+    /// Whether the addresses of `booking` are the ones of a birth: one for each
+    /// first member, for each controller and for each task with an index, and at
+    /// most [`Shape::SPARES`] more for the spares. A seat that comes later adds
+    /// no address.
     fn on_its_addresses(&self, booking: &Booking) -> bool {
         let count = |seats: &mut dyn Iterator<Item = MachineId>| {
             let sockets: BTreeSet<SocketAddr> = seats
@@ -525,23 +547,31 @@ impl Cell {
                 .collect();
             sockets.len()
         };
-        let most = MEMBERS + SPARES;
-        count(&mut booking.nodes.members.values().copied()) == MEMBERS
-            && count(&mut booking.matchmakers.members.values().copied()) == MEMBERS
-            && count(&mut booking.nodes.all().map(|(_, on)| on)) <= most
-            && count(&mut booking.matchmakers.all().map(|(_, on)| on)) <= most
-            && count(&mut booking.controllers.values().copied()) == CONTROLLERS
+        let shape = &booking.shape;
+        let (matchmakers, controllers) = (Shape::MATCHMAKERS, Shape::CONTROLLERS);
+        count(&mut booking.nodes.members.values().copied()) == shape.members()
+            && count(&mut booking.matchmakers.members.values().copied()) == matchmakers
+            && count(&mut booking.nodes.all().map(|(_, on)| on)) <= shape.most_machines()
+            && count(&mut booking.matchmakers.all().map(|(_, on)| on))
+                <= matchmakers + Shape::SPARES
+            && count(&mut booking.controllers.values().copied()) == controllers
+            && booking
+                .places
+                .values()
+                .all(|on| count(&mut on.iter().copied()) == 1)
+            && shape.counts().all(|(role, tasks)| {
+                let of_role = booking.places.iter().filter(|(seat, _)| seat.role == role);
+                let mut on = of_role.flat_map(|(_, on)| on.iter().copied());
+                u32::try_from(count(&mut on)) == Ok(tasks)
+            })
     }
 
     /// Whether a state read from bytes keeps the rules of the fold.
     fn check(&self) -> Result<(), Fault> {
-        // A machine leaves the service only for its replacement, so a cell
-        // never has fewer machines in service than its plan names.
+        // A machine leaves the service only for its replacement: each address
+        // has one machine in service.
         let in_service = self.machines.values().filter(|one| one.in_service);
         let sockets: BTreeSet<SocketAddr> = in_service.clone().map(|one| one.socket).collect();
-        if sockets.len() < MEMBERS {
-            return Err(Fault::WrongCount);
-        }
         if sockets.len() < in_service.count() {
             return Err(Fault::SharedMachine);
         }
@@ -636,7 +666,8 @@ impl StateMachine for Cell {
                 node,
                 matchmaker,
                 controller,
-            } => self.take_seats((tenant, journal), on, node, matchmaker, controller),
+                places,
+            } => self.take_seats((tenant, journal), on, node, matchmaker, controller, &places),
         }?;
         self.last = Some(at);
         Ok(done)

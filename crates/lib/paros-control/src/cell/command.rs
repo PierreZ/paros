@@ -4,6 +4,7 @@
 //! where it lands, and refuses it as data: a record of the control journal
 //! is never a reason to stop a machine.
 
+use std::collections::BTreeSet;
 use std::fmt;
 use std::net::SocketAddr;
 
@@ -14,6 +15,7 @@ use paros_consensus::membership::MatchmakerId;
 use super::bytes::{Reader, Writer};
 use super::id::{JournalName, MachineId, RequestId, TenantId, TenantName};
 use super::placement::{Booking, Fault};
+use super::shape::IndexSeat;
 
 /// A command of the cell.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -60,7 +62,8 @@ pub enum Command {
     /// [`Cell::seat`](super::Cell::seat).
     ///
     /// The new node and the new matchmaker are spares: the controllers of the
-    /// journal move it onto them.
+    /// journal move it onto them. A task with an index is the same task as
+    /// before, at the same address.
     Seat {
         /// The tenant of the journal.
         tenant: TenantId,
@@ -74,6 +77,8 @@ pub enum Command {
         matchmaker: Option<MatchmakerId>,
         /// The id of its controller, if it takes the seat of one.
         controller: Option<NodeId>,
+        /// The tasks with an index that it takes.
+        places: BTreeSet<IndexSeat>,
     },
 }
 
@@ -201,6 +206,7 @@ impl Command {
                 node,
                 matchmaker,
                 controller,
+                places,
             } => {
                 out.u8(SEAT);
                 out.u64(tenant.0);
@@ -209,6 +215,7 @@ impl Command {
                 out.optional(node.map(|id| id.0));
                 out.optional(matchmaker.map(|id| id.0));
                 out.optional(controller.map(|id| id.0));
+                out.index_seats(places);
             }
         }
         out.finish()
@@ -241,6 +248,7 @@ impl Command {
                 node: input.optional(NodeId)?,
                 matchmaker: input.optional(MatchmakerId)?,
                 controller: input.optional(NodeId)?,
+                places: input.index_seats()?,
             },
             _ => return None,
         };

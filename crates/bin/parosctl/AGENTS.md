@@ -9,6 +9,8 @@ paros-client and the crates below it, never on parosd.
   command, on any providers. `src/main.rs` → tokio, the two outputs and the
   exit code, and nothing else.
 - `src/data.rs` → `write` and `read`: the calls and their text.
+- `src/show.rs` → `show`: the machines of each role of a journal, from its
+  booking. It is pure.
 - `src/status.rs` → what `status` says: `Facts`, `report`, `print`,
   `print_details`. It is pure: a call never goes in this file.
 - `tests/status.rs` → each rule of `status` from facts made by hand, and its
