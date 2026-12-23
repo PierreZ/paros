@@ -1,6 +1,6 @@
 //! Each command as a person types it, what it prints, and what the command
-//! line refuses. The commands run against a cell in the example `cell_sim`
-//! of parosd.
+//! line refuses. The commands run against a cell in `tests/client/` of
+//! parosd.
 
 use std::net::SocketAddr;
 use std::time::Duration;

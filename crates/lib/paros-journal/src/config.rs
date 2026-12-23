@@ -894,7 +894,8 @@ impl JournalConfig {
     /// The configuration of the core for replica `index` of the tier
     /// (`ReplicaNode::new`): the configuration of a node, under the id
     /// [`replica_node_id`] outside the pool. A storage of the replica holds
-    /// it from its creation.
+    /// it from its creation. A program that formats a storage in place of a
+    /// lost one calls [`crate::shard::lose_replica`] first.
     ///
     /// # Panics
     ///
