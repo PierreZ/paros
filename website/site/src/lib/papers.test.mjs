@@ -342,7 +342,7 @@ test("the short path and the chapters", () => {
   assert.equal(nextCore(parts, a.topics[2]).topic.slug, "b2", "the short path goes on in the next part");
   assert.equal(nextCore(parts, b.topics[1]), undefined);
   assert.equal(nextCore(parts, a.topics[1]), undefined, "a page that is not core has no next one");
-  assert.equal(COURSE, 4);
+  assert.equal(COURSE, 5);
   const c = chapterOf(a.topics, 1);
   assert.deepEqual([c.part, c.n, c.topics.map(([t]) => t.slug)], ["X", 2, ["a1", "a2"]]);
   assert.equal(chapterOf(a.topics, 2).n, 1);

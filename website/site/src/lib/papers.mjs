@@ -428,7 +428,7 @@ function checkState(o, wrong) {
 // ---- the course: the parts in order ----
 
 /** The count of parts of the course. A branch can hold fewer of them. */
-export const COURSE = 4;
+export const COURSE = 5;
 
 /** The papers that a part reads: its `sources`, or its own top-level fields. */
 export const sourcesOf = (p) => p.sources ?? [{ title: p.title, authors: p.authors, year: p.year, link: p.link }];
