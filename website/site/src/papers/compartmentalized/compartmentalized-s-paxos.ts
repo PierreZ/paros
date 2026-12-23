@@ -1,0 +1,111 @@
+// Figure 27 of the paper (f = 1). As in decoupled-s-paxos.ts, a disseminator
+// is drawn as a batcher and a stabilizer as an acceptor, and the title of each
+// group names the role. One proposer and one proxy leader are drawn.
+import type { Scene } from "../../papers";
+
+const scene: Scene = {
+  title: "S-Paxos with every role scaled",
+  grid: [4, 5],
+  actors: [
+    { id: "c3", kind: "client", label: "c3", at: [0, 0] },
+    { id: "r1", kind: "replica", label: "r1", at: [1, 0] },
+    { id: "r2", kind: "replica", label: "r2", at: [2, 0] },
+    { id: "r3", kind: "replica", label: "r3", at: [3, 0], hidden: true },
+    { id: "d1", kind: "batcher", label: "d1", at: [0, 1] },
+    { id: "d2", kind: "batcher", label: "d2", at: [1, 1] },
+    { id: "s1", kind: "acceptor", label: "s1", at: [2, 1] },
+    { id: "s2", kind: "acceptor", label: "s2", at: [3, 1] },
+    { id: "s3", kind: "acceptor", label: "s3", at: [2, 2] },
+    { id: "s4", kind: "acceptor", label: "s4", at: [3, 2], hidden: true },
+    { id: "p1", kind: "leader", label: "p1", at: [0, 2] },
+    { id: "l2", kind: "proxy-leader", label: "l2", at: [1, 2], hidden: true },
+    { id: "a1", kind: "acceptor", label: "a1", at: [2, 3] },
+    { id: "a2", kind: "acceptor", label: "a2", at: [3, 3] },
+    { id: "a3", kind: "acceptor", label: "a3", at: [2, 4] },
+    { id: "a4", kind: "acceptor", label: "a4", at: [3, 4], hidden: true },
+  ],
+  groups: [
+    { id: "D", title: "disseminators", members: ["d1", "d2"] },
+    { id: "S", title: "stabilizers", members: ["s1", "s2", "s3", "s4"] },
+    { id: "A", title: "acceptors", members: ["a1", "a2", "a3", "a4"] },
+    { id: "S1", title: "column 1", members: ["s1", "s3"], hidden: true },
+    { id: "A1", title: "column 1", members: ["a1", "a3"], hidden: true },
+  ],
+  steps: [
+    // v2: hot (p1, D and S)
+    { say: "The leader of decoupled S-Paxos still broadcasts ids. The disseminators and the stabilizers can also become bottlenecks.",
+      do: [{ op: "set", id: "p1", lines: ["all ids"] }] },
+    { say: "Add proxy leaders, disseminators and replicas. Put the stabilizers in a grid, and the acceptors in a grid.",
+      do: [
+        { op: "show", id: ["l2", "s4", "a4", "r3"] },
+        { op: "mark", id: "l2", state: "new" },
+        { op: "mark", id: "s4", state: "new" },
+        { op: "mark", id: "a4", state: "new" },
+        { op: "mark", id: "r3", state: "new" },
+        { op: "set", id: "p1", lines: [] },
+        { op: "title", id: "D", title: "more disseminators" },
+        { op: "title", id: "S", title: "stabilizer grid" },
+        { op: "title", id: "A", title: "acceptor grid" },
+      ] },
+    { say: "The client sends `x` to any disseminator.",
+      do: [
+        { op: "mark", id: "l2", state: "idle" },
+        { op: "mark", id: "s4", state: "idle" },
+        { op: "mark", id: "a4", state: "idle" },
+        { op: "mark", id: "r3", state: "idle" },
+        { op: "title", id: "D", title: "disseminators" },
+        { op: "msg", from: "c3", to: "d2", label: "x" },
+        { op: "set", id: "d2", lines: ["id → x"] },
+        { op: "show", id: "S1" },
+      ] },
+    { say: "Disseminator `d2` sends `x` and its id to one column of stabilizers.",
+      do: [
+        { op: "msg", from: "d2", to: ["s1", "s3"], label: "x, id" },
+        { op: "set", id: "s1", lines: ["id → x"] },
+        { op: "set", id: "s3", lines: ["id → x"] },
+      ] },
+    { say: "The column acknowledges the id.",
+      do: [
+        { op: "msg", from: "s1", to: "d2", label: "ack(id)" },
+        { op: "msg", from: "s3", to: "d2", label: "ack(id)" },
+        { op: "mark", id: "S1", state: "quorum" },
+        { op: "set", id: "d2", lines: ["id → x", "stable"] },
+      ] },
+    { say: "Disseminator `d2` sends the id to the leader.",
+      do: [
+        { op: "msg", from: "d2", to: "p1", label: "id" },
+        { op: "set", id: "p1", lines: ["i: id"] },
+        { op: "hide", id: "S1" },
+      ] },
+    { say: "The leader gives the id a log entry, and hands it to a proxy leader.",
+      do: [
+        { op: "msg", from: "p1", to: "l2", label: "Phase2a⟨i, id⟩" },
+        { op: "show", id: "A1" },
+      ] },
+    { say: "The proxy leader sends Phase 2a to one column of acceptors. The column votes: the id is chosen.",
+      do: [{ op: "msg", from: "l2", to: ["a1", "a3"], label: "Phase2a⟨i, id⟩" }] },
+    { do: [
+        { op: "msg", from: "a1", to: "l2", label: "Phase2b⟨i, id⟩" },
+        { op: "msg", from: "a3", to: "l2", label: "Phase2b⟨i, id⟩" },
+        { op: "mark", id: "a1", state: "voted" },
+        { op: "mark", id: "a3", state: "voted" },
+        { op: "mark", id: "A1", state: "quorum" },
+        { op: "mark", id: "l2", state: "chosen" },
+      ] },
+    { say: "The proxy leader tells one stabilizer. Here it is `s1`, which has `x`.",
+      do: [
+        { op: "msg", from: "l2", to: "s1", label: "chosen⟨i, id⟩" },
+        { op: "set", id: "s1", lines: ["id → x", "i: id"] },
+      ] },
+    { say: "The stabilizer sends `x` to all the replicas.",
+      do: [
+        { op: "msg", from: "s1", to: ["r1", "r2", "r3"], label: "chosen⟨i, x⟩" },
+        { op: "set", id: "r1", lines: ["did x"] },
+        { op: "set", id: "r2", lines: ["did x"] },
+        { op: "set", id: "r3", lines: ["did x"] },
+      ] },
+    { say: "One replica answers the client. As before, the leader saw only the id.",
+      do: [{ op: "msg", from: "r3", to: "c3", label: "result of x" }] },
+  ],
+};
+export default scene;
