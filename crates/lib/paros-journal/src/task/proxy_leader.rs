@@ -6,9 +6,10 @@
 //! that restarts starts empty, and a round that it loses is the leader's to
 //! run again.
 
-use paros_consensus::ProxyLeader;
+use paros_consensus::contract::Audience;
 use paros_consensus::contract::feedback::ProxyFeedback;
 use paros_consensus::membership::ProxyId;
+use paros_consensus::{NodeId, ProxyLeader};
 
 use crate::config::{AddressBook, JournalConfig, Role};
 use crate::ports::Network;
@@ -73,7 +74,18 @@ pub async fn run_proxy_leader<N: Network>(
                 reachable,
                 "paros-journal: a proxy leader runs the Phase 2 of a slot"
             );
-            for to in audience.resolve_from_proxy(&pool) {
+            // The learners are the nodes of the pool and the replicas of
+            // the tier, which no pool names.
+            let replicas: Vec<NodeId> = if audience == Audience::Learners {
+                book.replicas().map(|(replica, _)| replica).collect()
+            } else {
+                Vec::new()
+            };
+            for to in audience
+                .resolve_from_proxy(&pool)
+                .into_iter()
+                .chain(replicas)
+            {
                 if let Some(address) = book.get(to) {
                     let packet = Packet::FromProxy {
                         from: id,

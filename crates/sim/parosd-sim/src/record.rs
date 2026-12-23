@@ -137,6 +137,7 @@ fn task_id(task: Task) -> TaskId {
         Role::Batcher(_) | Role::Unbatcher(_) | Role::ProxyLeader(_) => {
             unreachable!("a cell books no stateless task")
         }
+        Role::Replica(_) => unreachable!("a cell books no replica"),
     }
 }
 
