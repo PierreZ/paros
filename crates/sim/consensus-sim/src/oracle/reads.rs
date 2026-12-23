@@ -14,7 +14,7 @@
 //! answer is at or past that index. The oracle reads only what the driver
 //! saw: no call to the core.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use paros_consensus::Slot;
 
@@ -30,8 +30,10 @@ pub struct Reads {
     /// applied slot when a linearizable read started, the index a
     /// sequential read asked for.
     open: BTreeMap<u64, Option<Slot>>,
-    /// Reads answered.
+    /// Answers given.
     answered: u64,
+    /// The tokens of the reads answered.
+    done: BTreeSet<u64>,
     /// The highest index of an answer: what the client saw.
     seen: Option<Slot>,
 }
@@ -76,7 +78,14 @@ impl Reads {
             "{READ_SEES_WRITES}: {who} answered read {ctx} at {index:?}, slot {floor:?} completed before it started"
         );
         self.answered += 1;
+        self.done.insert(ctx);
         self.seen = self.seen.max(index);
+    }
+
+    /// Whether the read `ctx` was answered.
+    #[must_use]
+    pub fn is_answered(&self, ctx: u64) -> bool {
+        self.done.contains(&ctx)
     }
 
     /// How many reads were answered.

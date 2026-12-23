@@ -50,23 +50,31 @@
 //! A basis may be old. A `PreReadAck` carries the answering acceptor's read
 //! fence (its promise, or the ballot of the configuration it believes in
 //! force when that is higher), and an answer whose fence is above the
-//! basis ends the round ([`PreReadFold::Superseded`]): a newer leadership
-//! may have chosen a write whose column the row need not meet. That catch
-//! needs the read's row to hold an acceptor that promised the successor.
-//! Under a majority and on a partitioned grid the read asks the whole
-//! membership, which meets every Phase-1 quorum. On a full-column grid two
+//! basis is a refusal, never counted: a newer leadership may have chosen a
+//! write whose column the row need not meet. A round is whole on a Phase-1
+//! quorum of answers with no refusal among them, and it ends when the
+//! refusals leave no such quorum in its row ([`PreReadFold::Superseded`]).
+//! So one acceptor that promised a campaign that never won ends no read of
+//! the others: its refusal counts as a lost answer.
+//!
+//! The catch needs each Phase-1 quorum of the read's row to hold an
+//! acceptor that promised the successor.
+//! Under a majority the read asks the whole membership, and two Phase-1
+//! quorums meet. On a full-column grid two
 //! rows never meet, so the election **seals** each row (decision 31,
 //! #1209): a Phase 1 of ballot `b` takes, in each configuration of `H_b`
 //! other than `C_b`, one promise in every row as well as its Phase-1 quorum
 //! (`crate::membership::AcceptorConfig::has_phase1_seal`,
 //! `crate::proposer::Election::covered`). Each row of an old grid then
-//! holds an acceptor whose answer names `b` and ends the read.
+//! holds an acceptor whose answer names `b`, and a row is whole only with
+//! every member, so that answer ends the read.
 //!
 //! So a reader may read on **any** won basis, however old: the answers and
-//! the seal end a read whose basis a newer leadership passed. The replica's
+//! the seal stop a read whose basis a newer leadership passed. The replica's
 //! refusal of a read on an older basis than its own
 //! ([`crate::Message::ReadRefused`]) is the channel that hands the reader a
-//! newer basis, not a safety rule. The model is `301b57d:specs/tla/reads/` (client
+//! newer basis, not a safety rule. The model, in which one refusal ends the
+//! round, is `301b57d:specs/tla/reads/` (client
 //! readers: checks `client_stale`, `client_grid` of
 //! `301b57d:specs/tla/read-replica/`; the control `client_no_fence` finds the stale
 //! read without the answers' fence, and `grid_full` finds it without the
@@ -103,8 +111,8 @@ use crate::types::{Ballot, Slot};
 pub struct ReadBasis<Id> {
     /// The configuration reads are judged over.
     pub(crate) config: AcceptorConfig<Id>,
-    /// The ballot `config` is bound to: an answer naming a higher one
-    /// supersedes the read.
+    /// The ballot `config` is bound to: an answer naming a higher one is
+    /// not counted.
     pub since: Ballot,
     /// The winning leadership's fence (`None`: nothing below it).
     pub fence: Option<Slot>,
@@ -136,8 +144,11 @@ pub enum PreReadFold {
     Ignored,
     /// The answer was counted toward the round's row.
     Counted,
-    /// The answer named a ballot above the round's basis: the round is
-    /// abandoned, whole.
+    /// The answer named a ballot above the round's basis: it is not counted,
+    /// and the rest of the row can still answer whole.
+    Refused,
+    /// The answer named a ballot above the round's basis, and the rest of
+    /// the row holds no quorum: the round is abandoned.
     Superseded,
 }
 
@@ -168,14 +179,17 @@ pub struct QuorumRead<Id> {
     /// records its column, so a basis that moves under the round cannot
     /// change what quorum it needs.
     config: AcceptorConfig<Id>,
-    /// The ballot of the basis; an answer naming a higher one supersedes
-    /// the round.
+    /// The ballot of the basis; an answer naming a higher one is not
+    /// counted.
     since: Ballot,
     /// The basis's fence ([`ReadBasis::fence`]): the read index is at
     /// least this.
     fence: Option<Slot>,
     /// The watermark each answering acceptor reported.
     watermarks: BTreeMap<Id, Option<Slot>>,
+    /// The acceptors whose answer named a ballot above the basis. None of
+    /// them is counted, whatever else it answers.
+    refused: BTreeSet<Id>,
     /// Tick the round was opened on, for TTL garbage collection.
     created_tick: u64,
 }
@@ -230,6 +244,13 @@ impl<Id: Copy + Ord> QuorumRead<Id> {
             "every counted watermark comes from the read's row"
         );
         &self.watermarks
+    }
+
+    /// The acceptors whose answer named a ballot above the basis: none of
+    /// them is counted.
+    #[must_use]
+    pub fn refused(&self) -> &BTreeSet<Id> {
+        &self.refused
     }
 
     /// The maximum watermark over the answers so far.
@@ -303,7 +324,8 @@ impl<Id: Copy + Ord> QuorumReads<Id> {
     /// Open a round at `ctx` over the basis's configuration. The round asks
     /// one row: the one the caller chose, or the default
     /// [`AcceptorConfig::row_of`] derives for `ctx` when the configuration
-    /// lacks it ([`AcceptorConfig::read_row`]); a grid with full columns
+    /// lacks it, past the rows that the acceptors of `refused` stop
+    /// ([`AcceptorConfig::read_row`]); a grid with full columns
     /// reads one row, any other system the whole membership. Returns the
     /// addressees the caller sends `PreRead` to.
     ///
@@ -318,6 +340,7 @@ impl<Id: Copy + Ord> QuorumReads<Id> {
         ctx: u64,
         row: Option<usize>,
         basis: ReadBasis<Id>,
+        refused: &BTreeSet<Id>,
         created_tick: u64,
     ) -> Option<Vec<Id>> {
         if self.is_open(ctx) {
@@ -328,7 +351,7 @@ impl<Id: Copy + Ord> QuorumReads<Id> {
             since,
             fence,
         } = basis;
-        let row = config.read_row(ctx, row);
+        let row = config.read_row(ctx, row, refused);
         assert!(
             row.is_some() == matches!(config.quorum_system(), QuorumSystem::Grid { .. }),
             "a read names a row exactly under a grid"
@@ -342,6 +365,7 @@ impl<Id: Copy + Ord> QuorumReads<Id> {
             since,
             fence,
             watermarks: BTreeMap::new(),
+            refused: BTreeSet::new(),
             created_tick,
         });
         assert!(
@@ -366,8 +390,11 @@ impl<Id: Copy + Ord> QuorumReads<Id> {
     /// abandon the round. A sender already counted is ignored. `fence` is
     /// the read fence the answer named (the sender's promise or belief
     /// ballot, the higher one; `None` on a plain deployment): one above the
-    /// round's basis abandons it — a newer leadership may have chosen a
-    /// write whose column the row asked need not meet.
+    /// round's basis is a refusal, since a newer leadership may have chosen a
+    /// write whose column the row asked need not meet. The round stays open
+    /// while the acceptors of the row that did not refuse hold a Phase-1
+    /// quorum, and is abandoned when they do not. A refusal also takes back
+    /// an answer that the sender gave before.
     ///
     /// # Panics
     ///
@@ -387,13 +414,25 @@ impl<Id: Copy + Ord> QuorumReads<Id> {
         if !read.config.is_phase1_addressee(from, read.row) {
             return PreReadFold::Ignored;
         }
-        if fence.is_some_and(|fence| read.since < fence) {
+        let above = fence.is_some_and(|fence| read.since < fence);
+        let read = &mut self.reads[position];
+        if above {
+            read.refused.insert(from);
+            read.watermarks.remove(&from);
+            let rest: BTreeSet<Id> = read
+                .config
+                .phase1_addressees(read.row)
+                .into_iter()
+                .filter(|id| !read.refused.contains(id))
+                .collect();
+            if read.config.has_phase1_quorum_in(&rest, read.row) {
+                return PreReadFold::Refused;
+            }
             self.reads.remove(position);
             assert!(!self.is_open(ctx), "a superseded round is closed");
             return PreReadFold::Superseded;
         }
-        let read = &mut self.reads[position];
-        if read.watermarks.contains_key(&from) {
+        if read.watermarks.contains_key(&from) || read.refused.contains(&from) {
             return PreReadFold::Ignored;
         }
         read.watermarks.insert(from, watermark);
@@ -427,6 +466,15 @@ impl<Id: Copy + Ord> QuorumReads<Id> {
                     .iter()
                     .all(|id| read.config.is_phase1_addressee(*id, read.row)),
                 "every watermark behind a quorum read comes from the read's row"
+            );
+            assert!(
+                read.refused.is_disjoint(&answered),
+                "a refusal is never counted"
+            );
+            probe!(
+                sometimes,
+                !read.refused.is_empty(),
+                "quorum read: a round is whole without an acceptor that refused it"
             );
             let max = read.max_watermark();
             // The basis's fence stands for every earlier configuration the
