@@ -440,7 +440,7 @@ fn the_client_table_crosses_a_truncation_a_reboot_and_a_trim_jump() {
 /// client sends no batch and takes no turn.
 #[test]
 fn result_batches_take_the_unbatchers_in_turn() {
-    use super::{Committed, UnbatcherTurn};
+    use super::{Answers, Committed, UnbatcherTurn};
     use crate::membership::UnbatcherId;
     let answered = |slot: u64| Committed {
         slot: Slot(slot),
@@ -460,7 +460,7 @@ fn result_batches_take_the_unbatchers_in_turn() {
         ..answered(9)
     };
     let mut turn = UnbatcherTurn::default();
-    let mut to = |c: &Committed, count| turn.batch(c, count).map(|b| b.unbatcher);
+    let mut to = |c: &Committed, count| turn.batch(c, Answers::Every, count).map(|b| b.unbatcher);
     assert_eq!(to(&answered(0), 0), Some(None));
     assert_eq!(to(&silent, 3), None);
     let ids: Vec<_> = (0..4).map(|s| to(&answered(s), 3)).collect();

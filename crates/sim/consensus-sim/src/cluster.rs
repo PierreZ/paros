@@ -205,6 +205,8 @@ pub mod reach {
     pub const REPLIED: &str = "cluster: a party answered a client";
     /// The replica of a slot, in a replica tier, answered a client.
     pub const REPLICA_REPLIED: &str = "cluster: the replica of a slot answered a client";
+    /// A replica answered a copy of a request in a slot of another replier.
+    pub const REPLICA_REPLIED_COPY: &str = "cluster: a replica answered a copy in another's slot";
     /// A result batch named an unbatcher after the first: the turn moved.
     pub const LATER_UNBATCHER: &str = "cluster: a result batch went to a later unbatcher";
     /// A disk lost the value of a chosen record.
@@ -346,10 +348,13 @@ const CLAIMER: ClientId = ClientId(2);
 /// of its highest ballot reaches that watermark.
 pub const PROXY_FORGETS: &str = "a proxy forgets a round its leader knows chosen";
 
-/// Oracle: the replica of a slot answers its clients, or, when the
-/// deployment has no replica tier, the node that leads. In a tier the
-/// oracle computes the replier (`slot % replicas`) and the replies of each
-/// slot it applied from the ledger's outcomes. With no tier it reads the
+/// Oracle: the replica of a slot answers its clients, and every other
+/// replica of the tier answers the copies in it (frankenpaxos
+/// `Replica.executeCommand`); or, when the deployment has no replica tier,
+/// the node that leads answers. In a tier the oracle computes the replier
+/// (`slot % replicas`) and the replies of each slot a replica applied, from
+/// the outcomes that [`JOURNAL_FOLD`](crate::oracle::journal::JOURNAL_FOLD)
+/// judges. With no tier it reads the
 /// node's role, as the walk sees it at its drains: a node that led at this
 /// drain or the one before may answer, since the results of one drain may
 /// come from steps on both sides of a change of role; a node that led at
@@ -364,6 +369,16 @@ enum Answerer {
     Node(NodeId, bool),
     /// The replica of this rank in the tier.
     Replica(ReplicaId),
+}
+
+/// The replies that a party owes for a slot it applied ([`REPLIER`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Owes {
+    /// The slot's replier, or the leader with no tier: one for each request
+    /// that did not come stale.
+    Every,
+    /// Another replica of the tier: one for each copy of a request that ran.
+    Copies,
 }
 
 /// The rank of replica `id` in the replica tier (`ReplicaId`).
@@ -2085,13 +2100,14 @@ impl Cluster {
             self.applied(&who, c.slot, &c.command, &c.outcomes, cx);
         }
         if self.flavor.replicas == 0 && led.0 && led.1 {
-            Self::replier_answers(&who, |_| true, committed, &results);
+            Self::replier_answers(&who, |_| Owes::Every, committed, &results);
         }
         self.answered(&who, Answerer::Node(id, led.0 || led.1), results);
     }
 
     /// Oracles on the results that `answerer` sent as `who`: the replica
-    /// `slot % replicas` answers a slot; with no replica tier, only a
+    /// `slot % replicas` answers a slot, and another replica answers only
+    /// copies in it; with no replica tier, only a
     /// node that leads answers. Each reply carries
     /// the outcome its request ran to. A batch names an unbatcher
     /// of the deployment, or none when it has none; the walk has no
@@ -2123,12 +2139,20 @@ impl Cluster {
                 reach::LATER_UNBATCHER
             );
             match answerer {
-                Answerer::Replica(rank) => assert!(
-                    replicas > 0 && rank.0 == batch.slot.0 % replicas,
-                    "{REPLIER}: {who} answered slot {}, the replier is rank {} of {replicas}",
-                    batch.slot.0,
-                    batch.slot.0 % replicas.max(1),
-                ),
+                Answerer::Replica(rank) => {
+                    let replier = replicas > 0 && rank.0 == batch.slot.0 % replicas;
+                    assert!(
+                        replier
+                            || batch
+                                .replies
+                                .iter()
+                                .all(|reply| self.ledger.holds_a_copy(reply)),
+                        "{REPLIER}: {who} answered slot {}, the replier is rank {} of {replicas}",
+                        batch.slot.0,
+                        batch.slot.0 % replicas.max(1),
+                    );
+                    sometimes!(!replier, reach::REPLICA_REPLIED_COPY);
+                }
                 Answerer::Node(_, led) => {
                     assert!(
                         replicas == 0,
@@ -2160,14 +2184,14 @@ impl Cluster {
 
     /// [`REPLIER`]: the replier `who` (a replica of the tier, or a node
     /// that leads with no tier) applied `committed` and sent `results`. For
-    /// each slot it applied that is `mine` (for a replica, its rank is
-    /// `slot % replicas`), its results hold the slot's batch, with one reply for
-    /// each request of a client that did not come stale, carrying the
-    /// request's outcome (the first outcome for a `Repeat`): the replies
+    /// each slot it applied, its results hold the replies that it `owes`:
+    /// one for each request of a client that did not come stale
+    /// ([`Owes::Every`]), or one for each copy ([`Owes::Copies`]), carrying
+    /// the request's outcome (the first outcome for a `Repeat`): the replies
     /// that the ledger's outcomes of the slot give, written again here.
     fn replier_answers(
         who: &str,
-        mine: impl Fn(Slot) -> bool,
+        owes: impl Fn(Slot) -> Owes,
         committed: &[Committed],
         results: &[ResultBatch],
     ) {
@@ -2178,13 +2202,15 @@ impl Cluster {
                 replies.push((reply.client, reply.id, reply.outcome.clone()));
             }
         }
-        for c in committed.iter().filter(|c| mine(c.slot)) {
+        for c in committed {
+            let share = owes(c.slot);
             let expected: Vec<_> = c
                 .command
                 .requests()
                 .iter()
                 .zip(&c.outcomes)
                 .filter(|(r, o)| r.client != ClientId::UNSET && **o != Outcome::Stale)
+                .filter(|(_, o)| share == Owes::Every || matches!(o, Outcome::Repeat(_)))
                 .map(|(r, o)| {
                     let first = match o {
                         Outcome::Repeat(first) => (**first).clone(),
@@ -2196,7 +2222,7 @@ impl Cluster {
             let got = sent.remove(&c.slot).unwrap_or_default();
             assert!(
                 got == expected,
-                "{REPLIER}: {who} is the replier of slot {} and answered {got:?}, the slot gives {expected:?}",
+                "{REPLIER}: {who} owes {share:?} of slot {} and answered {got:?}, the slot gives {expected:?}",
                 c.slot.0
             );
         }
@@ -2321,7 +2347,17 @@ impl Cluster {
                 results.pop();
             }
             let replicas = self.flavor.replicas;
-            Self::replier_answers(&who, |s| s.0 % replicas == rank.0, &committed, &results);
+            if self.flavor.mutant == Some(Mutant::SilentCopies) {
+                results.retain(|batch| batch.slot.0 % replicas == rank.0);
+            }
+            let owes = |slot: Slot| {
+                if slot.0 % replicas == rank.0 {
+                    Owes::Every
+                } else {
+                    Owes::Copies
+                }
+            };
+            Self::replier_answers(&who, owes, &committed, &results);
             self.answered(&who, Answerer::Replica(rank), results);
             for event in trace::replica_writes(id, &writes, false) {
                 cx.record(event);
