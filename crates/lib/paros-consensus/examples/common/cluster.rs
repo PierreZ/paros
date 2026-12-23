@@ -91,8 +91,8 @@ pub struct Cluster {
     /// `committed` bucket of each of its batches.
     learned: BTreeMap<NodeId, Vec<(Slot, Command, Vec<Outcome>)>>,
     /// The result batches each node and each replica answered clients
-    /// with ([`ReplicaNode`] `slot % replicas`, or the leader with no
-    /// replica tier).
+    /// with ([`ReplicaNode`] `slot % replicas` and, for a copy of a request,
+    /// every replica; or the leader with no replica tier).
     answered: BTreeMap<NodeId, Vec<ResultBatch>>,
     /// The id of the next request of the toy cluster's one client.
     next_request: u64,

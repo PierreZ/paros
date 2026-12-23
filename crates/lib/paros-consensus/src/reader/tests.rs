@@ -169,39 +169,127 @@ fn a_lane_flushes_when_full_or_at_a_tick() {
     assert_eq!(reader.round_reads(2), Some(&[4][..]));
 }
 
-/// An answer above the basis ends the round: its reads wait for a basis
-/// newer than the round's, and the reader asks the replica for one. An
-/// older or equal basis does not release them; a newer one does.
+/// One acceptor that promised a campaign that never won refuses every
+/// round. The two others hold a quorum: each read reaches the replica, and
+/// the reader asks the replica for a newer basis at each refusal.
 #[test]
-fn an_answer_above_the_basis_supersedes_the_round() {
+fn an_acceptor_above_the_basis_stops_no_read() {
+    let mut reader = Reader::new(ME, 1);
+    reader.learn_basis(ReadBasis::new(majority(), ballot(2), None));
+    for read in 0..5 {
+        assert_eq!(reader.read(read, REPLICA, None), ReadOpen::Opened);
+        assert_eq!(pre_reads(&reader.take_messages()).len(), 3);
+        reader.step(ack(1, read, Some(Slot(9)), Some(ballot(3))));
+        assert_eq!(
+            reads(&reader.take_messages()),
+            vec![(REPLICA, vec![], ReadAt::Basis)],
+            "a refusal asks for a newer basis"
+        );
+        reader.step(ack(2, read, Some(Slot(4)), Some(ballot(2))));
+        assert!(reader.take_messages().is_empty(), "one answer is no quorum");
+        reader.step(ack(3, read, Some(Slot(5)), None));
+        let at = ReadAt::Linearizable {
+            index: Some(Slot(5)),
+            since: ballot(2),
+        };
+        assert_eq!(
+            reads(&reader.take_messages()),
+            vec![(REPLICA, vec![read], at)],
+            "the quorum that did not refuse serves the read"
+        );
+        reader.tick();
+    }
+    assert_eq!(reader.counters().superseded, 0);
+}
+
+/// The same on a full grid, where a row needs each of its members: a round
+/// on the row of the acceptor ends, and the read goes on with another row.
+#[test]
+fn an_acceptor_above_the_basis_stops_no_read_of_a_grid() {
+    let mut reader = Reader::new(ME, 1);
+    reader.learn_basis(ReadBasis::new(grid(), ballot(2), None));
+    let mut served = BTreeSet::new();
+    for read in 0..10 {
+        let _ = reader.read(read, REPLICA, None);
+        // The answers of the first tick can end the round on the row of
+        // acceptor 1; the round of the next tick asks the other row.
+        for _ in 0..2 {
+            for _ in 0..2 {
+                for (to, message) in reader.take_messages() {
+                    match message {
+                        Message::PreRead { ctx, .. } => {
+                            let fence = if to == NodeId(1) { 3 } else { 2 };
+                            reader.step(ack(to.0, ctx, None, Some(ballot(fence))));
+                        }
+                        Message::Read { ctxs, .. } => served.extend(ctxs),
+                        _ => {}
+                    }
+                }
+            }
+            reader.tick();
+        }
+    }
+    assert_eq!(served, (0..10).collect(), "every read is served");
+    assert!(
+        reader.counters().superseded > 0,
+        "a row of acceptor 1 ended"
+    );
+}
+
+/// Two lanes on a full grid of two rows, one round each at each tick, and a
+/// replica that never answers the ask of a basis: the lanes take turns on
+/// the round tokens, so one lane has the row of acceptor 1 as its default
+/// at each tick. Both lanes are served all the same.
+#[test]
+fn an_acceptor_above_the_basis_starves_no_lane_of_a_grid() {
+    const OTHER: NodeId = NodeId(REPLICA.0 + 1);
+    let config = AcceptorConfig::new((1..=4).map(NodeId).collect(), QuorumSystem::grid(2, 2));
+    let mut reader = Reader::new(ME, 32);
+    reader.learn_basis(ReadBasis::new(config, ballot(2), None));
+    let mut served = BTreeSet::new();
+    for tick in 0..100 {
+        let _ = reader.read(2 * tick, REPLICA, None);
+        let _ = reader.read(2 * tick + 1, OTHER, None);
+        reader.tick();
+        for _ in 0..2 {
+            for (to, message) in reader.take_messages() {
+                match message {
+                    Message::PreRead { ctx, .. } => {
+                        let fence = if to == NodeId(1) { 3 } else { 2 };
+                        reader.step(ack(to.0, ctx, None, Some(ballot(fence))));
+                    }
+                    Message::Read { ctxs, .. } => served.extend(ctxs),
+                    _ => {}
+                }
+            }
+        }
+    }
+    // The first round on the row of acceptor 1 ends: its reads go at the
+    // next tick, and no later round asks that row.
+    assert_eq!(served, (0..200).collect(), "every read is served");
+    assert_eq!(reader.counters().superseded, 1);
+}
+
+/// Answers above the basis that leave no quorum end the round. Its read
+/// queues again, and reads on the newest basis at the next tick, the same
+/// one when the replica knows no newer one.
+#[test]
+fn answers_above_the_basis_supersede_the_round() {
     let mut reader = Reader::new(ME, 1);
     reader.learn_basis(ReadBasis::new(majority(), ballot(2), None));
     let _ = reader.read(1, REPLICA, None);
     let _ = reader.take_messages();
     reader.step(ack(1, 0, Some(Slot(2)), Some(ballot(3))));
+    assert_eq!(reader.counters().superseded, 0, "two acceptors are left");
+    reader.step(ack(2, 0, Some(Slot(2)), Some(ballot(3))));
     assert_eq!(reader.counters().superseded, 1);
-    assert!(reader.is_open(1), "the read waits for a newer basis");
+    assert!(reader.is_open(1), "the read queues again");
     assert_eq!(
         reads(&reader.take_messages()),
         vec![(REPLICA, vec![], ReadAt::Basis)]
     );
-    reader.step(refusal(vec![], ballot(2), None));
-    assert!(
-        reader.take_messages().is_empty(),
-        "the same basis releases nothing"
-    );
     reader.tick();
-    assert_eq!(
-        reads(&reader.take_messages()),
-        vec![(REPLICA, vec![], ReadAt::Basis)],
-        "the reader asks again on its tick"
-    );
-    reader.step(refusal(vec![], ballot(5), None));
-    assert_eq!(
-        pre_reads(&reader.take_messages()).len(),
-        3,
-        "a newer basis opens a new round"
-    );
+    assert_eq!(pre_reads(&reader.take_messages()).len(), 3);
     assert_eq!(reader.round_reads(1), Some(&[1][..]));
 }
 
@@ -377,8 +465,7 @@ fn a_read_refused_past_its_window_stays_dropped() {
     assert_eq!(reader.counters().refused, 0, "no read of this reader");
 }
 
-/// A superseded read keeps its row: once a newer basis comes, it reads
-/// again on row 1.
+/// A superseded read keeps its row: it reads again on row 1.
 #[test]
 fn a_superseded_read_keeps_its_row() {
     let mut reader = Reader::new(ME, 1);
@@ -387,7 +474,7 @@ fn a_superseded_read_keeps_its_row() {
     let _ = reader.take_messages();
     reader.step(ack(4, 0, None, Some(ballot(5))));
     assert_eq!(reader.counters().superseded, 1);
-    assert!(reader.is_open(4), "the read waits for a newer basis");
+    assert!(reader.is_open(4), "the read queues again");
     let _ = reader.take_messages();
     reader.learn_basis(ReadBasis::new(grid(), ballot(5), None));
     reader.tick();

@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::matchmaker::{MatchPurpose, RegistrationKind};
+use crate::node::OrderResult;
 
 fn accept_targets(msgs: &[(NodeId, Message)]) -> Vec<NodeId> {
     let mut targets = sent_to(msgs, "Accept");
@@ -333,11 +334,102 @@ fn a_refusal_after_a_registration_is_ignored() {
     );
 }
 
-/// Shrink away from the leader: it drives the change, casts no vote of its
-/// own under `C_new`, contacts only `C_new` for accepts, and resigns once its
-/// inherited work is decided — then the members campaign first.
+/// A batch on every tick, with each message one tick on its way, keeps a round
+/// open at every tick. A removed leader still resigns: it refuses each batch
+/// once the move is settled, and every batch that it admitted is chosen.
 #[test]
-fn a_leader_removed_by_its_own_reconfiguration_resigns_once_settled() {
+fn a_removed_leader_resigns_under_a_load_that_never_stops() {
+    let (mut nodes, mut mms) = deployed_cluster();
+    nodes[0].set_election_timeout(NO_CHECK_QUORUM);
+    assert!(matches!(
+        nodes[0].reconfigure(&cfg(&[1, 2, 3])),
+        ReconfigureResult::Started(_)
+    ));
+    let requests = drain_match_requests(&mut nodes[0]);
+    for reply in matchmake(&mut mms, requests) {
+        nodes[0].on_match_reply(reply);
+    }
+    let mut admitted = None;
+    let mut wire: Vec<(NodeId, Message)> = Vec::new();
+    for seq in 1..=20 {
+        if !nodes[0].is_leader() {
+            break;
+        }
+        if let ProposeResult::Accepted(slot) = nodes[0].propose_entry(entry(1, seq, 1)) {
+            admitted = Some(slot);
+        }
+        let mut sent = Vec::new();
+        for (to, message) in std::mem::take(&mut wire) {
+            let node = node_at(&mut nodes, to);
+            node.step(message);
+            sent.extend(drain(node));
+        }
+        nodes[0].tick();
+        sent.extend(drain(&mut nodes[0]));
+        wire = sent;
+    }
+    assert!(!nodes[0].is_leader(), "a removed leader resigns under load");
+    assert!(admitted.is_some(), "the open move admitted a batch");
+    assert_eq!(nodes[0].hard_state().chosen_index, admitted);
+}
+
+/// A node outside the configuration may campaign and win. It leads as a
+/// removed leader does: it refuses each batch and resigns, so a member leads.
+#[test]
+fn an_outsider_that_wins_refuses_and_resigns() {
+    let (mut nodes, mut mms) = deployed_cluster();
+    nodes[3].campaign_above(Ballot::zero());
+    let requests = drain_match_requests(&mut nodes[3]);
+    for reply in matchmake(&mut mms, requests) {
+        nodes[3].on_match_reply(reply);
+    }
+    pump(&mut nodes, 3);
+    assert!(nodes[3].is_leader() && !nodes[3].is_acceptor());
+    assert_eq!(
+        nodes[3].propose_entry(entry(1, 1, 1)),
+        ProposeResult::NotLeader(None)
+    );
+    nodes[3].tick();
+    assert!(!nodes[3].is_leader(), "nothing is open: it resigns");
+}
+
+/// A leader that its own reconfiguration removed may move the configuration
+/// again before it resigns. The open move holds it: it admits batches and does
+/// not resign, and the move makes it a member again.
+#[test]
+fn a_removed_leader_stays_while_its_next_move_is_open() {
+    let (mut nodes, mut mms) = deployed_cluster();
+    for members in [[1, 2, 3], [0, 1, 2]] {
+        assert!(matches!(
+            nodes[0].reconfigure(&cfg(&members)),
+            ReconfigureResult::Started(_)
+        ));
+        let requests = drain_match_requests(&mut nodes[0]);
+        if members == [0, 1, 2] {
+            assert!(!nodes[0].is_acceptor() && nodes[0].is_settled());
+            assert_eq!(
+                nodes[0].propose_entry(entry(1, 1, 1)),
+                ProposeResult::Accepted(Slot(0)),
+                "commands never stop while a move is open"
+            );
+            pump(&mut nodes, 0);
+            nodes[0].tick();
+            assert!(nodes[0].is_leader(), "an open move holds the leader");
+        }
+        for reply in matchmake(&mut mms, requests) {
+            nodes[0].on_match_reply(reply);
+        }
+        pump(&mut nodes, 0);
+    }
+    assert!(nodes[0].is_leader() && nodes[0].is_acceptor());
+}
+
+/// Shrink away from the leader: it drives the change, casts no vote of its
+/// own under `C_new`, contacts only `C_new` for accepts, refuses new batches
+/// once the move is settled, and resigns once its open rounds are decided —
+/// then the members campaign first.
+#[test]
+fn a_leader_removed_by_its_own_reconfiguration_refuses_drains_and_resigns() {
     let (mut nodes, mut mms) = deployed_cluster();
     let new = cfg(&[1, 2, 3]);
     assert!(matches!(
@@ -348,10 +440,14 @@ fn a_leader_removed_by_its_own_reconfiguration_resigns_once_settled() {
     for reply in matchmake(&mut mms, requests) {
         nodes[0].on_match_reply(reply);
     }
-    pump(&mut nodes, 0);
+    // The fence is open, so the leader still admits a batch.
+    let fence = drain(&mut nodes[0]);
     assert!(nodes[0].is_leader());
     assert!(!nodes[0].is_acceptor());
-    let _ = nodes[0].propose_entry(entry(1, 1, 1));
+    assert_eq!(
+        nodes[0].propose_entry(entry(1, 1, 1)),
+        ProposeResult::Accepted(Slot(0))
+    );
     let q = drain(&mut nodes[0]);
     assert_eq!(accept_targets(&q), vec![NodeId(1), NodeId(2), NodeId(3)]);
     // The removed leader recorded the round in its own log — the allocator
@@ -365,9 +461,20 @@ fn a_leader_removed_by_its_own_reconfiguration_resigns_once_settled() {
             .is_empty(),
         "a removed leader's own record is not a vote under C_new"
     );
+    // The fence closes: the leader refuses a new batch with no hint, and
+    // leads on while its round is open.
+    deliver_all(&mut nodes, fence);
+    assert!(nodes[0].is_settled());
+    assert_eq!(
+        nodes[0].propose_entry(entry(1, 2, 2)),
+        ProposeResult::NotLeader(None),
+        "a removed leader admits nothing that would hold it in place"
+    );
+    nodes[0].tick();
+    assert!(nodes[0].is_leader(), "an open round holds the leader");
     deliver_all(&mut nodes, q);
     assert_eq!(nodes[0].hard_state().chosen_index, Some(Slot(0)));
-    // Settled: the next tick resigns.
+    // Drained: the next tick resigns.
     nodes[0].tick();
     assert_eq!(nodes[0].role(), NodeRole::Follower);
     assert_eq!(nodes[0].counters().membership.step_downs, 1);
@@ -714,4 +821,51 @@ fn a_nack_of_an_old_member_deposes_a_leader_with_an_open_fence() {
     assert!(leader.is_leader(), "node 4 is in no configuration");
     leader.step(nack(1));
     assert!(!leader.is_leader(), "the fence asks node 1");
+}
+
+/// A replica tier, once deployed, keeps its size (#1976 (a learner that
+/// leaves the replica tier), L35): a move that drops the tier or changes
+/// its size is refused, as a leader's move and as an owner's order. A
+/// first tier on a configuration with none, and a move that keeps the
+/// size, are allowed.
+#[test]
+fn a_deployed_replica_tier_keeps_its_size() {
+    let (mut nodes, mut mms) = deployed_cluster();
+    let tiered = cfg(&[0, 1, 2]).with_counts(0, 2);
+    assert!(matches!(
+        nodes[0].reconfigure(&tiered),
+        ReconfigureResult::Started(_)
+    ));
+    let requests = drain_match_requests(&mut nodes[0]);
+    for reply in matchmake(&mut mms, requests) {
+        nodes[0].on_match_reply(reply);
+    }
+    let fence = drain(&mut nodes[0]);
+    deliver_all(&mut nodes, fence);
+    pump(&mut nodes, 0);
+    assert!(nodes[0].is_leader());
+    assert_eq!(nodes[0].belief.config(), &tiered, "the tier is in force");
+    for changed in [
+        cfg(&[0, 1, 2]),
+        cfg(&[0, 1, 2]).with_counts(0, 3),
+        cfg(&[0, 1, 3]).with_counts(0, 3),
+    ] {
+        assert_eq!(
+            nodes[0].reconfigure(&changed),
+            ReconfigureResult::Refused(ReconfigureRefusal::TierChange),
+            "a move that changes a deployed tier is refused"
+        );
+        assert_eq!(
+            nodes[1].order_configuration(&changed),
+            OrderResult::Refused(ReconfigureRefusal::TierChange),
+            "an order that changes a deployed tier is refused"
+        );
+    }
+    assert!(
+        matches!(
+            nodes[0].reconfigure(&cfg(&[0, 1, 3]).with_counts(0, 2)),
+            ReconfigureResult::Started(_)
+        ),
+        "a move that keeps the size of the tier runs"
+    );
 }

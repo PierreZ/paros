@@ -60,8 +60,8 @@ configuration does a node that rebooted campaign with?
 5. **The fence.** The leader sends `Prepare(b⁺)` to each other configuration of the histories,
    `C_old` included, and holds every decision at `b⁺` until a Phase-1 quorum of each promised.
    Then the held slots are decided, and the GC of the old configurations opens.
-6. A leader that `C_new` removed drives the change to completion and then resigns, so an ordinary
-   election puts leadership inside `C_new`.
+6. A leader that `C_new` removed drives the change to completion. Then it refuses each new batch,
+   waits for its open rounds and resigns, so an ordinary election puts leadership inside `C_new`.
 
 A leader that may not move becomes a candidate at a fresh ballot `b' > b` instead: it abandons its
 open rounds, registers `(b', C_new)`, runs Phase 1 over every configuration in `H_b'` and
@@ -108,7 +108,8 @@ and `TrimmedTo` ([MMP §4.3]).
   later generation. The node then learns that set.
 - **Outside the stored configuration.** A node of the pool that its stored configuration leaves
   out still campaigns with it, as any proposer of the paper can. It waits two election timeouts,
-  so that a member campaigns first.
+  so that a member campaigns first, and a `Prepare` of its campaign does not restart the
+  election clock of a member.
 
 ## 6. Why it is safe
 
@@ -170,6 +171,9 @@ configuration-based. It may be shut down only after GC ([configuration GC](confi
 - `consensus-sim`'s flavors `Flavor::reconfiguring` and `Flavor::reconfigured_compartments`, with
   the walk sites "cluster: a leader started a reconfiguration" and "cluster: a slot was chosen
   after a reconfiguration".
+- `REMOVED_LEADER_ENDS` (`consensus-sim/src/cluster/removed.rs`), in the flavor
+  `Flavor::removed_leader`: a client writes before every tick, and the leader that its own move
+  removed still ends its leadership. Its control is `Mutant::UndrainedLeader`.
 - Core probes of `node/election.rs` ("reconfiguration: a node outside its stored configuration
   campaigns", "election: an open retirement check holds the campaign").
 
@@ -185,6 +189,10 @@ configuration-based. It may be shut down only after GC ([configuration GC](confi
   [configuration GC card](configuration-gc.md) has the rule).
 - Plain Multi-Paxos refuses every reconfiguration: it is a permanent configuration, not a
   transitional one.
+- [MMP §4.3] lets a leader select any new configuration. A paros leader, and a node for an
+  order of the owner, refuse a configuration that changes the size of the replica tier in force
+  (`ReconfigureRefusal::TierChange`, #1976 (a learner that leaves the replica tier)): the core
+  has no rule yet for a learner that leaves the tier (L35 in `docs/design/known-limits.md`).
 - [MMP §4.3] puts no lower bound on the size of a new configuration. A paros journal node
   refuses a move onto fewer than three nodes (`ChangeRefusal::Replication`): a set of one or
   two nodes survives no failure, and a fault that a larger set allowed can leave such a set
@@ -195,7 +203,7 @@ The departures from Matchmaker Paxos that this card touches are entries of
 [`paper-departures.md`](../../design/paper-departures.md): M6 (Phase 1 bypassing seals the old
 configurations: the fence and the decision hold), D10 (the rounds the leader runs itself while the
 seal is open) and M8 (a move open for an election timeout ends the leadership, and a leader that its own
-reconfiguration removed resigns).
+reconfiguration removed refuses new batches, drains and resigns).
 
 ## 10. Pitfalls
 

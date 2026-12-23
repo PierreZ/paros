@@ -138,7 +138,7 @@ impl Cluster {
     /// The set in force as the matchmakers report it: the highest
     /// generation that a matchmaker that runs serves or froze. Only a
     /// chosen set is ever active, so a proposed set is never taken.
-    fn set_in_force(&self) -> Option<MatchmakerSet> {
+    pub(super) fn set_in_force(&self) -> Option<MatchmakerSet> {
         self.matchmakers
             .iter()
             .filter_map(|site| site.live.as_ref())
@@ -707,33 +707,55 @@ impl Cluster {
     /// Whether a crash of matchmaker `id` may wipe its disk: the flavor
     /// wipes, the faults are on, a spare is left for each wiped matchmaker,
     /// and every set that a store or an owner holds keeps a majority of
-    /// members that hold its state on a disk that was never wiped (each set
-    /// a store serves or froze, each proposed set it holds a bootstrap of,
-    /// each successor it learned, each set an owner runs from or toward).
-    /// A set whose state only a minority holds can never be stopped again
-    /// nor activate the rest of its members: a wipe there is a fault beyond
-    /// the contract of the set (the first write closes at a majority, so a
-    /// chosen set may have only a majority of holders until a handover
-    /// brings the rest).
+    /// [`Self::holders`] without `id` (each set a store serves or froze,
+    /// each proposed set it holds a bootstrap of, each successor it learned,
+    /// each set an owner runs from or toward). A set whose state only a
+    /// minority holds can never be stopped again nor activate the rest of
+    /// its members: a wipe there is a fault beyond the contract of the set
+    /// (the first write closes at a majority, so a chosen set may have only
+    /// a majority of holders until a handover brings the rest).
     pub(super) fn may_wipe(&self, id: MatchmakerId) -> bool {
-        if !self.flavor.matchmaker_wipes || self.calmed {
-            return false;
-        }
-        if self.wiped.len() as u64 >= self.flavor.matchmaker_spares {
-            return false;
-        }
+        self.flavor.matchmaker_wipes
+            && !self.calmed
+            && (self.wiped.len() as u64) < self.flavor.matchmaker_spares
+            && self
+                .held_sets()
+                .iter()
+                .filter(|set| set.contains(id))
+                .all(|set| 2 * self.holders(set, Some(id)) > set.members().len())
+    }
+
+    /// Whether the walk may hold matchmaker `id` down after the faults stop,
+    /// until a member is replaced. The replacement needs a majority that
+    /// serves, so without `id`:
+    ///
+    /// - a set whose state a majority holds, so that it may be chosen, keeps
+    ///   a majority of [`Self::holders`];
+    /// - a set that no majority holds yet, which its owner may still get
+    ///   chosen, keeps a majority of members that a wipe did not take: the
+    ///   owner runs to the end and brings them the state.
+    pub(super) fn may_hold(&self, id: MatchmakerId) -> bool {
         self.held_sets()
             .iter()
             .filter(|set| set.contains(id))
             .all(|set| {
-                let holders = set
-                    .members()
-                    .iter()
-                    .filter(|&&m| m != id && !self.wiped.contains(&m))
-                    .filter(|&&m| self.matchmaker(m).holds_state_of(set))
-                    .count();
-                2 * holders > set.members().len()
+                let majority = |count: usize| 2 * count > set.members().len();
+                if majority(self.holders(set, None)) {
+                    return majority(self.holders(set, Some(id)));
+                }
+                let left = |m: &&MatchmakerId| **m != id && !self.wiped.contains(m);
+                majority(set.members().iter().filter(left).count())
             })
+    }
+
+    /// How many members of `set` other than `without` hold its state on a
+    /// disk that was never wiped.
+    fn holders(&self, set: &MatchmakerSet, without: Option<MatchmakerId>) -> usize {
+        set.members()
+            .iter()
+            .filter(|&&m| Some(m) != without && !self.wiped.contains(&m))
+            .filter(|&&m| self.matchmaker(m).holds_state_of(set))
+            .count()
     }
 
     /// Every set that a store or an owner holds: see [`Self::may_wipe`].

@@ -148,6 +148,11 @@ fn a_command_lost_inside_a_checkpoint_turns_agreement_red() {
 }
 
 #[test]
+fn a_command_lost_before_a_checkpoint_turns_agreement_red() {
+    red_with(Break::LostBeforeRun, Writers::Many, "agreement");
+}
+
+#[test]
 fn a_checkpoint_that_forgets_turns_once_red() {
     red_with(Break::LossyCheckpoint, Writers::One, "once");
 }
@@ -170,6 +175,26 @@ fn a_stale_read_turns_fresh_red() {
 #[test]
 fn a_truncate_into_a_run_turns_the_contract_red() {
     red_with(Break::TruncateIntoRun, Writers::One, "contract");
+}
+
+#[test]
+fn a_member_that_forgets_a_waiting_write_turns_the_contract_red() {
+    red_with(Break::ForgetsWaiting, Writers::One, "contract");
+}
+
+#[test]
+fn a_member_that_never_sends_a_lost_write_again_turns_the_contract_red() {
+    red_with(Break::AssumesLanded, Writers::One, "contract");
+}
+
+#[test]
+fn a_member_that_leads_again_with_its_uuid_turns_the_contract_red() {
+    red_with(Break::LeadsAgain, Writers::One, "contract");
+}
+
+#[test]
+fn a_member_that_forgets_its_checkpoint_run_turns_converge_red() {
+    red_with(Break::ForgetsRun, Writers::Many, "converge");
 }
 
 #[test]

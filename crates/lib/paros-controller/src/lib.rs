@@ -97,7 +97,8 @@ pub struct Spares {
     pub waiting: Vec<NodeId>,
     /// The matchmakers that may replace a stuck member of the matchmaker
     /// set in force (the matchmaker rule), in the caller's order. The rule takes the
-    /// first one outside the set that answers. A matchmaker that left an
+    /// first one outside the set that answers and whose store is not lost
+    /// (such a matchmaker refuses every bootstrap). A matchmaker that left an
     /// earlier set may come back: a handover gives it the state of the set
     /// it joins whole, as it gives a fresh one.
     pub matchmakers: Vec<MatchmakerId>,
@@ -241,19 +242,25 @@ pub enum HoldReason {
     /// third one to each Phase 1.
     GcNotEffective,
     /// Rule 10: no spare can replace the silent member `node`: none is
-    /// fresh, outside the configuration and not retired.
+    /// fresh, outside the configuration and not retired, or the silent
+    /// members before it take them all in the one move that replaces every
+    /// silent member (rule 12). This hold counts the spares before rule 11:
+    /// a spare that rule 11 refuses may be missing too.
     NoSpare {
         /// The silent member.
         node: NodeId,
     },
     /// Rule 11: no spare of rule 10 is in the pool of the leader and of each
     /// fresh member, with the leader and each member in its own pool, so a
-    /// role could not address it or it would not vote.
+    /// role could not address it or it would not vote. For the move that
+    /// replaces every silent member (rule 12), also when no choice of spares
+    /// has each one in the pool of the others.
     SpareNotAdmitted {
         /// The silent member.
         node: NodeId,
     },
-    /// Rule 13: for no admitted spare are the fresh nodes a Phase-1 quorum
+    /// Rule 13: for no admitted spare, and for no choice of one admitted
+    /// spare for each silent member, are the fresh nodes a Phase-1 quorum
     /// of the new configuration that holds a Phase-2 quorum of each of its
     /// columns: no new configuration would be live at once.
     NewConfigurationLost {

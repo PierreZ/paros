@@ -8,6 +8,7 @@
 
 use std::collections::BTreeSet;
 
+use super::replication::SOON_TICKS;
 use super::{
     BTreeMap, Ballot, ColocatedNode, Command, Delegation, Message, NodeId, NodeRole, Slot, WriteOp,
 };
@@ -111,7 +112,9 @@ impl ColocatedNode {
     /// so a leader that its own reconfiguration removed and that resigned
     /// does not take the leadership back at each timeout. A campaign that
     /// waits on its matchmakers keeps the one timeout, its retry cadence.
-    /// A driver's [`ColocatedNode::campaign`] campaigns at once.
+    /// A driver's [`ColocatedNode::campaign`] campaigns at once. A member
+    /// whose jump ended its own work waits at most `SOON_TICKS`
+    /// (`campaign_soon`).
     pub(super) fn election_window(&self) -> u64 {
         let timeout = self.election_timeout;
         if self.config.has_matchmakers()
@@ -119,6 +122,8 @@ impl ColocatedNode {
             && !self.campaign_config().contains(self.config.id)
         {
             timeout.saturating_mul(2)
+        } else if self.campaign_soon {
+            timeout.min(SOON_TICKS)
         } else {
             timeout
         }

@@ -26,11 +26,17 @@ $ parosctl --cell 10.0.1.1:4500 list acme
 
 $ parosctl --cell 10.0.1.1:4500 show acme/orders
 Journal `acme/orders':
+  Tolerates              - 1 lost machine
   Nodes                  - 10.0.1.1:4500, 10.0.1.2:4500, 10.0.1.3:4500
   Spare nodes            - none
   Matchmakers            - 10.0.1.1:4500, 10.0.1.2:4500, 10.0.1.3:4500
   Spare matchmakers      - none
   Controllers            - 10.0.1.1:4500, 10.0.1.2:4500, 10.0.1.3:4500
+
+By machine:
+  10.0.1.1:4500          - node, matchmaker, controller
+  10.0.1.2:4500          - node, matchmaker, controller
+  10.0.1.3:4500          - node, matchmaker, controller
 
 The cell booked these machines when it created the journal.
 
@@ -47,6 +53,10 @@ second
 
 `--cell` takes several machines with commas between them. The variable
 `PAROS_CELL` stands for it.
+
+A command gives up after 30 seconds, or after `--timeout SECONDS`. The error
+says what it knows: no machine answered, or the machines answer and the cell is
+not ready, for example because it has no controller now.
 
 `init` forms the cell from the machines that `--cell` names, and the operator
 runs it one time. Name every machine. When the command stops in the middle, run

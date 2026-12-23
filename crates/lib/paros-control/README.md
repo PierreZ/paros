@@ -15,8 +15,9 @@ above this one.
 2. `src/cell/command.rs`: the four commands (`Register`, `CreateTenant`,
    `Create`, `Seat`), their answers and refusals.
 3. `src/cell/state.rs`: the state, and the rule of each command.
-4. `src/cell/placement.rs`, then `src/cell/team.rs`: which machines carry a
-   new journal, and the copysets that the journals share.
+4. `src/cell/shape.rs`: the quorum system of a journal and the count of each
+   role. Then `src/cell/placement.rs` and `src/cell/team.rs`: which machines
+   carry a new journal, and the copysets that the journals share.
 5. `src/cell/machine.rs`: the manifest, and `work`, what a machine runs.
 6. `src/cell/reign.rs`: when the controller may write, rule by rule. Then
    `src/cell/health.rs`: which machines answer.

@@ -16,7 +16,8 @@ use paros_journal::config::{Address, JournalConfig, Role};
 use paros_journal::handle::Handle;
 use paros_journal::ports::{Clock, Network};
 use paros_journal::task::{
-    Policy, TaskError, run_batcher, run_controller, run_matchmaker, run_node, run_unbatcher,
+    Policy, TaskError, run_batcher, run_controller, run_matchmaker, run_node, run_proxy_leader,
+    run_unbatcher,
 };
 use paros_journal::wire::Packet;
 
@@ -38,7 +39,7 @@ const WAIT_LIMIT: Duration = Duration::from_secs(60);
 pub struct Machines {
     config: JournalConfig,
     pub clock: VirtualClock,
-    mailboxes: Rc<RefCell<Mailboxes>>,
+    pub mailboxes: Rc<RefCell<Mailboxes>>,
     disks: RefCell<BTreeMap<NodeId, NodeDisk>>,
     /// The nodes whose task ended because they retired.
     retired: Rc<RefCell<BTreeSet<NodeId>>>,
@@ -85,6 +86,7 @@ impl Machines {
                 Role::Controller(id) => self.spawn_controller(executor, id, policy),
                 Role::Batcher(index) => self.spawn_batcher(executor, index),
                 Role::Unbatcher(index) => self.spawn_unbatcher(executor, index),
+                Role::ProxyLeader(index) => self.spawn_proxy_leader(executor, index),
             }
         }
     }
@@ -106,6 +108,16 @@ impl Machines {
         executor.spawn(async move {
             let stopped = run_unbatcher(&config, index, network).await;
             panic!("the unbatcher stopped: {stopped:?}");
+        });
+    }
+
+    /// Runs proxy leader `index`: it keeps nothing on disk.
+    fn spawn_proxy_leader(&self, executor: &mut Executor, index: usize) {
+        let config = self.config.clone();
+        let network = self.wire(&config.proxy_leaders[index]);
+        executor.spawn(async move {
+            let stopped = run_proxy_leader(&config, index, network).await;
+            panic!("the proxy leader stopped: {stopped:?}");
         });
     }
 

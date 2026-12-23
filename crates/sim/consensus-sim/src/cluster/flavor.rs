@@ -59,6 +59,10 @@ pub struct Flavor {
     /// matchmaker boots inactive (its store has no format marker) and waits
     /// for a handover to bring it back.
     pub matchmaker_wipes: bool,
+    /// A crash of a replica of the tier may wipe its disk while the faults
+    /// are on, once each replica wiped before holds the log again. The
+    /// replica is seated again, empty, under its id (`cluster/seats.rs`).
+    pub replica_wipes: bool,
     /// Who may write the journal: one leader, or many writers
     /// (`cluster/writers.rs`).
     pub writers: WriterMode,
@@ -66,10 +70,14 @@ pub struct Flavor {
     /// [`Limits::DEFAULT`] runs each page at its ceiling;
     /// [`paged`](Flavor::paged) makes every page as small as it can be.
     pub limits: Limits,
+    /// The `f` that the operator names in each configuration, or `None` for
+    /// what the quorum system tolerates at that size.
+    pub failures: Option<usize>,
     /// The bug planted in the driver, for a control run.
     pub mutant: Option<Mutant>,
     /// Two journal controllers run at each tick, and a member of the
-    /// configuration in force stops for good when the faults stop
+    /// configuration in force, or its `f` members, stops for good
+    /// when the faults stop
     /// (`cluster/control.rs`).
     pub controllers: bool,
     /// The sites that the walk of this flavor must reach, beside the ones
@@ -80,6 +88,9 @@ pub struct Flavor {
     /// The chaos steps of each seed of the walk of this flavor in
     /// `tests/flavors.rs`.
     pub chaos_steps: u64,
+    /// How many messages one deliver step of the chaos takes: the speed of
+    /// the network against the clocks.
+    pub deliveries: u32,
 }
 
 /// The steer of a walk: the one rare protocol event that the walk moves
@@ -114,6 +125,30 @@ pub enum Steer {
     /// hears nothing until the operator retires a node, then campaigns at
     /// once with the configuration it stores (`Cluster::hold_back`).
     Retiring,
+    /// Steered toward retirements of nodes whose log the new members lack:
+    /// the operator moves as in a [`Steer::Retiring`] walk, and the network
+    /// loses every `Commit`, catch-up page and trim jump to a spare, until
+    /// some time after a reconfiguration named it, or until the operator
+    /// retires a node (`Cluster::slow_learners`). The nodes that join vote
+    /// and hear the floor point of the old learners, and hold none of the
+    /// slots below it.
+    SlowLearners,
+    /// Steered toward a deposed leader that beats on while a later
+    /// configuration collects the old one and chooses slots
+    /// (`cluster/old_leader.rs`). The operator moves as in a
+    /// [`Steer::Retiring`] walk.
+    OldLeader,
+    /// Steered toward a leader that is behind its replica tier: the network
+    /// loses every `Commit`, catch-up page and trim jump to each member but
+    /// node 0, until the settle rounds, and node 0 stops for good there. No
+    /// client writes after the chaos, so the acceptor floor passes the whole
+    /// log first. Then only the replicas hold the slots that a new leader
+    /// misses, and no vote or open round tells it about them.
+    BehindReplicas,
+    /// Steered toward a replica that reports past the others of its tier,
+    /// loses its disk and is seated again, empty, under its id
+    /// (`cluster/seats.rs`).
+    SeatedAgain,
     /// Steered toward reconfigurations: a quarter of the client moves are
     /// reconfigurations. A proxy's `Commit` under a configuration that a
     /// reconfiguration selected needs a reconfiguration that a matchmaker
@@ -173,6 +208,17 @@ pub enum Steer {
     /// order any node of the pool: it campaigns with the order, or reboots on
     /// it first.
     OrderedRestart,
+    /// Steered toward a node that promised a campaign that never wins
+    /// (`cluster/cut_off.rs`): in the settle rounds a member campaigns and
+    /// is cut off from every party but the readers, and every other reader
+    /// still gets its answers. Then the cut heals.
+    CutOffNode,
+    /// Steered toward a leader that its own reconfiguration removes under a
+    /// steady load (`cluster/removed.rs`): in the settle rounds the leader
+    /// moves the journal to a configuration without itself, and a client
+    /// writes at it before every tick until it leads no more. In most walks
+    /// the network loses the votes for its last rounds.
+    RemovedLeader,
 }
 
 /// The seeds of a flavor's walk in `tests/flavors.rs`: a seed takes a few
@@ -195,6 +241,8 @@ macro_rules! for_each_flavor {
             proxies,
             compartments,
             many_writers,
+            seated_again,
+            seated_again_moved,
             compaction,
             compartments_compacting,
             disk_faults,
@@ -205,18 +253,34 @@ macro_rules! for_each_flavor {
             reconfiguring,
             retirement,
             retiring,
+            slow_learners,
+            old_leader,
+            behind_replicas,
             lagging_reads,
+            cut_off_reads,
+            cut_off_grid_reads,
+            removed_leader,
             lagging_grid_reads,
             handover,
             later_wipe,
             owner_heal,
             retiring_handover,
             healing,
+            healing_grid,
+            healing_grid_handover,
         }
     };
 }
 
 impl Flavor {
+    /// The `f` of a configuration of `members` nodes in this walk: what the
+    /// operator names, or what the size tolerates. The oracles count holders
+    /// with it, and do not ask the core.
+    pub(super) fn failures_of(&self, members: usize) -> usize {
+        self.failures
+            .unwrap_or_else(|| self.quorum.tolerated_failures(members))
+    }
+
     /// Every flavor of the cluster ([`for_each_flavor`]).
     #[must_use]
     pub fn all() -> Vec<Self> {
@@ -246,13 +310,16 @@ impl Flavor {
             matchmaker_spares: 0,
             late_matchmakers: 0,
             matchmaker_wipes: false,
+            replica_wipes: false,
             writers: WriterMode::Single,
             limits: Limits::DEFAULT,
+            failures: None,
             mutant: None,
             controllers: false,
             reach: &[reach::LOST_UNSYNCED],
             seeds: SEEDS,
             chaos_steps: CHAOS_STEPS,
+            deliveries: 3,
         }
     }
 
@@ -361,6 +428,7 @@ impl Flavor {
                 reach::MULTI_RESENT_ELSEWHERE,
                 reach::MULTI_ANSWERED_AFTER_RESEND,
                 reach::MULTI_COPY_ANSWERED,
+                reach::REPLICA_REPLIED_COPY,
                 reach::MULTI_CUT_OTHER,
                 reach::MULTI_WRONG_MODE,
                 reach::COMPACTED,
@@ -388,6 +456,68 @@ impl Flavor {
                 reach::LOST_UNSYNCED,
             ],
             ..Self::multi_paxos()
+        }
+    }
+
+    /// A replica that loses its disk is seated again, empty, under its id
+    /// ([`Steer::SeatedAgain`]), again and again. Three replicas on three
+    /// acceptors: the floor point needs two of them, so it goes on while
+    /// one is lost.
+    #[must_use]
+    pub fn seated_again() -> Self {
+        Self {
+            name: "seated-again",
+            acceptors: 3,
+            quorum: QuorumSystem::Majority,
+            proxies: 0,
+            replicas: 3,
+            replica_wipes: true,
+            steer: Steer::SeatedAgain,
+            // The reads would fill the network, and it then loses the reports.
+            options: &[Action::Truncate],
+            // A loss, its heal and the next one take longer than the default
+            // chaos.
+            chaos_steps: 4 * CHAOS_STEPS,
+            deliveries: 12,
+            seeds: SEEDS / 2,
+            reach: &[
+                reach::REPLICA_APPLIED,
+                reach::REPLICA_WIPED,
+                reach::SEATED_REPORTS_LESS,
+                reach::SEATED_UNHEARD,
+            ],
+            ..Self::compartments()
+        }
+    }
+
+    /// A replica seated again ([`Flavor::seated_again`]) while the operator
+    /// moves the members: GC waits for the floor point of the tier, and a
+    /// lost store does not count in it.
+    #[must_use]
+    pub fn seated_again_moved() -> Self {
+        Self {
+            name: "seated-again-moved",
+            acceptors: 3,
+            quorum: QuorumSystem::Majority,
+            spares: 2,
+            late: 0,
+            options: &[Action::Truncate, Action::Reconfigure],
+            replicas: 3,
+            proxies: 0,
+            replica_wipes: true,
+            steer: Steer::SeatedAgain,
+            chaos_steps: 4 * CHAOS_STEPS,
+            deliveries: 12,
+            seeds: SEEDS / 2,
+            reach: &[
+                reach::RECONFIGURED,
+                reach::GC_ACKED,
+                reach::REPLICA_WIPED,
+                reach::SEATED_REPORTS_LESS,
+                reach::SEATED_UNHEARD,
+                reach::GC_PAST_A_LOSS,
+            ],
+            ..Self::reconfigured_compartments()
         }
     }
 
@@ -588,6 +718,77 @@ impl Flavor {
         }
     }
 
+    /// Retirement while the nodes that join learn slowly
+    /// ([`Steer::SlowLearners`]): the votes below an acceptor floor are gone,
+    /// so an old member may retire only when `f + 1` learners of the new
+    /// configuration hold the slots there
+    /// ([`GC_HELD`](crate::oracle::ledger::GC_HELD)).
+    #[must_use]
+    pub fn slow_learners() -> Self {
+        Self {
+            name: "slow-learners",
+            steer: Steer::SlowLearners,
+            reach: &[
+                reach::RECONFIGURED,
+                reach::GC_ACKED,
+                reach::RETIRED,
+                reach::SLOW_LEARNER,
+            ],
+            ..Self::retirement()
+        }
+    }
+
+    /// Retirement while a deposed leader beats on ([`Steer::OldLeader`]).
+    /// Seven members, so that `f + 1` of them can answer the old leader while
+    /// a quorum of the others elects a later one: the operator names `f = 1`
+    /// for them, below what seven members tolerate. There is no spare: more
+    /// nodes send more messages, and the network of the walk then loses the
+    /// answers that a retirement waits for.
+    #[must_use]
+    pub fn old_leader() -> Self {
+        Self {
+            name: "old-leader",
+            acceptors: 7,
+            failures: Some(1),
+            spares: 0,
+            late: 0,
+            steer: Steer::OldLeader,
+            options: &[Action::Reconfigure, Action::Retire],
+            // An election, a move, a GC floor, some writes and two
+            // retirements take longer than the default chaos.
+            chaos_steps: 4 * CHAOS_STEPS,
+            reach: &[
+                reach::RECONFIGURED,
+                reach::GC_ACKED,
+                reach::RETIRED,
+                reach::OLD_SIDE,
+            ],
+            ..Self::retirement()
+        }
+    }
+
+    /// A leader that is behind its replica tier while no client writes
+    /// ([`Steer::BehindReplicas`]): it pulls what it misses, page after
+    /// page, else its log stalls and its GC never ends. Each page holds one
+    /// entry, so a few slots are more than a page.
+    #[must_use]
+    pub fn behind_replicas() -> Self {
+        Self {
+            name: "behind-replicas",
+            replicas: 2,
+            spares: 0,
+            late: 0,
+            steer: Steer::BehindReplicas,
+            options: &[],
+            limits: Limits {
+                page_bytes: 1,
+                ..Limits::DEFAULT
+            },
+            reach: &[reach::GC_ACKED, reach::BEHIND_REPLICAS],
+            ..Self::matchmakers()
+        }
+    }
+
     /// Leaderless reads on matchmakers whose pools lag (#1228 (stale read
     /// by a lagging reader)): the last spare joins the pool late, so a node
     /// that has not admitted it ignores a configuration that names it while
@@ -610,6 +811,49 @@ impl Flavor {
                 reach::NODE_READ,
                 reach::READ_SUPERSEDED,
                 reach::READ_REFUSED,
+            ],
+            seeds: 120,
+            ..Self::matchmakers()
+        }
+    }
+
+    /// Leaderless reads while a member that promised a campaign that never
+    /// wins refuses each of them ([`Steer::CutOffNode`]), under a majority.
+    #[must_use]
+    pub fn cut_off_reads() -> Self {
+        Self {
+            name: "cut-off-reads",
+            spares: 0,
+            steer: Steer::CutOffNode,
+            options: &[Action::Read],
+            reach: &[reach::NODE_READ, reach::CUT_OFF_READ],
+            ..Self::matchmakers()
+        }
+    }
+
+    /// The reads of [`Flavor::cut_off_reads`] on a full grid of two rows:
+    /// the cut-off member stops its row, and the reads go to the other.
+    #[must_use]
+    pub fn cut_off_grid_reads() -> Self {
+        Self {
+            name: "cut-off-grid-reads",
+            acceptors: 4,
+            quorum: QuorumSystem::grid(2, 2),
+            ..Self::cut_off_reads()
+        }
+    }
+
+    /// A leader moves the journal to a configuration without itself while a
+    /// client keeps writing ([`Steer::RemovedLeader`]).
+    #[must_use]
+    pub fn removed_leader() -> Self {
+        Self {
+            name: "removed-leader",
+            steer: Steer::RemovedLeader,
+            reach: &[
+                reach::RECONFIGURED,
+                reach::REMOVED_LEADER,
+                reach::STARVED_LEADER,
             ],
             seeds: 120,
             ..Self::matchmakers()
@@ -803,9 +1047,65 @@ impl Flavor {
         }
     }
 
+    /// [`Flavor::healing`] on a grid of three by three, which has `f = 2`:
+    /// two members stop for good when the faults stop. Each
+    /// column of a new configuration needs all its members, so no swap of
+    /// one member is live, and the controllers must replace both in one
+    /// move (rule 12 of `paros_controller`). Six spares: two for the
+    /// members that stop, one that leaves the cell, and three for the
+    /// members that the controllers replace in the chaos.
+    #[must_use]
+    pub fn healing_grid() -> Self {
+        Self {
+            name: "healing-grid",
+            acceptors: 9,
+            quorum: QuorumSystem::grid(3, 3),
+            spares: 6,
+            reach: &[
+                reach::CONTROL_RECONFIGURE,
+                reach::CONTROL_HEAL_SEVERAL,
+                reach::CONTROL_STARTED,
+                reach::CONTROL_RETIRED,
+                reach::GC_ACKED,
+            ],
+            ..Self::healing()
+        }
+    }
+
+    /// [`Flavor::healing`] on the full Compartmentalized topology (a grid of
+    /// two by two, proxy leaders, replicas and unbatchers), where an
+    /// operator also hands the matchmaker set over and a wipe may take the
+    /// disk of a matchmaker: a member is replaced while the set that
+    /// registers the new configuration moves.
+    #[must_use]
+    pub fn healing_grid_handover() -> Self {
+        Self {
+            name: "healing-grid-handover",
+            acceptors: 4,
+            quorum: QuorumSystem::grid(2, 2),
+            proxies: 2,
+            replicas: 3,
+            unbatchers: 2,
+            spares: 2,
+            matchmaker_spares: 2,
+            matchmaker_wipes: true,
+            options: &[Action::Handover],
+            reach: &[
+                reach::CONTROL_RECONFIGURE,
+                reach::CONTROL_STARTED,
+                reach::CONTROL_RETIRED,
+                reach::HANDED_OVER,
+                reach::MATCHMAKER_WIPED,
+                reach::MATCHMAKER_HELD,
+                reach::GC_ACKED,
+            ],
+            ..Self::healing()
+        }
+    }
+
     /// The same flavor with every page at its floor: a `Promise`, a
-    /// recovery, an apply walk and a registry answer each carry
-    /// one item before a continuation (`paros_consensus::contract::limits`).
+    /// recovery, an apply walk, a registry answer and the client table of
+    /// a trim point each carry one item before a continuation (`paros_consensus::contract::limits`).
     /// The paging branches of the core run only when a page is full.
     #[must_use]
     pub fn paged(self) -> Self {
@@ -815,6 +1115,7 @@ impl Flavor {
                 promise_page: 1,
                 apply_page: 1,
                 registry_page: 1,
+                table_page: 1,
                 ..Limits::DEFAULT
             },
             ..self
@@ -901,6 +1202,24 @@ pub enum Mutant {
     /// serves a sequential read at once, below the index it names. Caught
     /// by [`READ_SEES_WRITES`](crate::oracle::reads::READ_SEES_WRITES).
     SequentialNoIndex,
+    /// The network loses every `PreReadAck`, so no linearizable read ends.
+    /// Caught by [`READ_ANSWERED`](crate::cluster::READ_ANSWERED).
+    LosePreReadAcks,
+    /// The driver drops every later `PreReadAck` of a basis once an answer
+    /// above that basis reached its reader, as a reader that one refusal
+    /// stops until it learns a newer basis. Caught by
+    /// [`READ_PAST_REFUSAL`](crate::cluster::READ_PAST_REFUSAL).
+    RefusalStopsReads,
+    /// The driver gives a leader that its own reconfiguration removed no
+    /// election clock, and the network loses every vote for its rounds, so
+    /// they never decide and it never resigns. Caught by
+    /// [`REMOVED_LEADER_ENDS`](crate::cluster::REMOVED_LEADER_ENDS).
+    UndrainedLeader,
+    /// The driver hides from a proxy leader each floor that does not move its
+    /// watermark, as a proxy that forgets rounds only when the watermark
+    /// moves. Caught by
+    /// [`PROXY_FORGETS`](crate::cluster::PROXY_FORGETS).
+    ProxyKeepsRound,
     /// The driver drops the votes from every `Promise` it sends. The
     /// oracle [`ONE_VALUE`](crate::oracle::ledger::ONE_VALUE) catches it
     /// only when a second value is chosen; a model checked against the trace refuses the
@@ -910,6 +1229,14 @@ pub enum Mutant {
     /// `Recover`, so no new round heals a round whose messages were lost.
     /// Caught by the liveness judge ([`Cluster::converged`](super::Cluster)).
     NoRecover,
+    /// The network raises the floor of each beat to the second highest
+    /// report of a member, whatever `f` is: a floor point for `f = 1`. Caught
+    /// by [`FLOOR_HELD`](crate::oracle::ledger::FLOOR_HELD) with five members.
+    FloorOfTwo,
+    /// The driver drops every catch-up request of a leader, so a leader
+    /// that is behind its replica tier stays there. Caught by the liveness
+    /// judge.
+    NoPull,
     /// A proxy leader crashes and the driver keeps it running with its
     /// rounds. Its later `Commit`s are backed, so the oracles pass; the
     /// model checked against the trace refuses the `Commit` of a round the crash lost
@@ -927,7 +1254,9 @@ pub enum Mutant {
     /// frontier. Safety breaks only if an old configuration then decides
     /// alone; a model checked against the trace refuses the request
     /// (a Specular control; hand trace spec
-    /// `301b57d:specs/tla/node/MatchmakerTrace.tla`).
+    /// `301b57d:specs/tla/node/MatchmakerTrace.tla`). On a walk whose
+    /// replicas lose stores, [`GC_HELD`](crate::oracle::ledger::GC_HELD)
+    /// catches it.
     EarlyGc,
     /// The driver writes the sender's belief ballot as the read fence of
     /// each `PreReadAck`, and not the higher of its promise and its belief
@@ -971,6 +1300,12 @@ pub enum Mutant {
     /// `301b57d:specs/tla/node/NodeTrace.tla`). Caught by
     /// [`FLOOR_HELD`](crate::oracle::ledger::FLOOR_HELD).
     InflateNackFloor,
+    /// The network raises the learner report in each beat ack to the
+    /// acceptor floor beside it, as if a floor said that its node holds the
+    /// slots below. Old learners do hold them, so each floor stands, and a
+    /// GC floor lets those learners go. Caught by
+    /// [`GC_HELD`](crate::oracle::ledger::GC_HELD).
+    FloorAsReport,
     /// The network empties the client table of the journal state that a
     /// trim-point jump carries. A copy of a request that ran below the
     /// point then runs again on the node that jumps. Caught by
@@ -988,6 +1323,11 @@ pub enum Mutant {
     /// a node: a replier applies a slot and answers none of its clients. Caught by
     /// [`REPLIER`](crate::cluster::REPLIER).
     DropReplies,
+    /// The driver loses the result batches that a replica sends for the
+    /// slots of another replier: only the replier of its slot answers a copy,
+    /// so while a replica is down a client's re-send has no answer one time
+    /// in `replicas`. Caught by [`REPLIER`](crate::cluster::REPLIER).
+    SilentCopies,
     /// The driver drops every order of the journal controllers: the member
     /// that stopped for good stays in the configuration. Caught by
     /// [`HEALED`](crate::oracle::healed::HEALED) at the end of the settle
@@ -1023,6 +1363,25 @@ pub enum Mutant {
     /// against the trace refuses the bootstrap (a Specular control; hand trace spec
     /// `301b57d:specs/tla/generations/HandoverTrace.tla`).
     ShrinkBootstrap,
+    /// The network raises each report of a replica that was seated again to
+    /// the highest report of a store it lost, as if a leader kept the highest
+    /// report of each replica. Caught by
+    /// [`FLOOR_SEATED`](crate::oracle::seats::FLOOR_SEATED).
+    LostStoreCounts,
+    /// A leader that wins again counts the highest report of a lost store,
+    /// which did not answer its new ballot. Caught by
+    /// [`FLOOR_SEATED`](crate::oracle::seats::FLOOR_SEATED).
+    EarlierReportCounts,
+    /// The driver asks the matchmakers for GC once `f + 1` replicas passed the
+    /// fence, the ones that lost their store since included. Caught by
+    /// [`GC_HELD`](crate::oracle::ledger::GC_HELD).
+    LostStoreCollects,
+    /// The beats of a deposed leader carry the highest slot that `f + 1`
+    /// members of its side hold, also past its own prefix: slots that a later
+    /// ballot chose. Caught by
+    /// [`FLOOR_HELD`](crate::oracle::ledger::FLOOR_HELD) once one of these
+    /// members retires.
+    FloorOfALaterBallot,
     /// A writer of a multi-writer journal sends its request again under a
     /// new request id, as a single writer may (its log answers a
     /// `Duplicate`). The client table then runs the write twice. Caught by

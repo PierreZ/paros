@@ -79,7 +79,7 @@ sequenceDiagram
   (CTRL Case 3) gets no new round either: the probe decides it, or the repair timeout resigns
   the leader.
 - **A dead acceptor of a grid column or a dead proxy leader.** The new ballot gives each slot the
-  next column and the next proxy leader: at round `n`, slot `s` goes to the pair `k = s + n`,
+  next pair of proxy leader and column: at round `n`, slot `s` goes to the pair `k = s + n`,
   proxy `k mod p` and column `(k / p) mod cols` (`AcceptorConfig::proxy_of`, `column_of`). In
   `p * cols` rounds a slot meets every pair, so it meets the pair that is up
   ([`specs/tla/grid-recover/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/grid-recover/)).

@@ -44,10 +44,12 @@
 //!
 //! **The crowd.** The journal remembers the last request of every client
 //! that ever sent one, and seals that table with each truncation. On a seed
-//! whose swarm turns the crowd on, 100 to 250 clients each make one call at
-//! the same time, so the table of the journal is larger than a metainfo
-//! block (4,004 bytes) when a later truncation, a trim point or a restart
-//! carries it.
+//! whose swarm turns the crowd on, 100 to 250 clients each read the journal
+//! and then make one call, all at the same time, so the table of the journal
+//! is larger than a metainfo block (4,004 bytes) when a later truncation, a
+//! trim point or a restart carries it. The reads at once pass the reads that
+//! a node holds on the seeds that draw a low bound (L27), and get `Busy`
+//! answers.
 //!
 //! **Wipes.** From [`Level::Wipe`] on, a seed whose swarm turns wipes on
 //! ([`wipes_on`]) lets moonpool wipe the disk of a process that runs Paxos
@@ -1136,8 +1138,9 @@ pub fn controller_restarts_on(level: Level) -> bool {
 /// write.
 ///
 /// Each round, it reads the configuration in force from the leader. Then,
-/// when no move is under way, it moves the journal onto a new majority of
-/// 3 or 5 nodes drawn from the pool; or, when no handover runs, it hands the
+/// when no move is under way, it moves the journal onto a new configuration
+/// drawn from the pool, of a size of `System::move_sizes` (3 or 5 nodes, or
+/// the size of the grid); or, when no handover runs, it hands the
 /// matchmaker set over to 3 or 5 matchmakers drawn from the matchmaker
 /// pool. It follows the rules of an operator of Matchmaker Paxos:
 ///
@@ -1495,7 +1498,7 @@ impl Operator<'_> {
                 } else {
                     return false;
                 };
-                let members = self.draw(&free, &[3, 5]);
+                let members = self.draw(&free, &self.system.move_sizes(self.ctx));
                 self.refused_move(since, members).await;
             }
             ChangeEdge::Unchanged => {
@@ -1531,7 +1534,8 @@ impl Operator<'_> {
             ChangeEdge::WhileMoving => {
                 // A move, then at once a second one from the same read: the
                 // first one runs, as the operator knows from its answer.
-                let members = self.draw(&joinable, &[3, 5]);
+                let sizes = self.system.move_sizes(self.ctx);
+                let members = self.draw(&joinable, &sizes);
                 if !read.moving
                     && !matches!(
                         self.start_move(read.since, members).await,
@@ -1540,7 +1544,7 @@ impl Operator<'_> {
                 {
                     return false;
                 }
-                let members = self.draw(&joinable, &[3, 5]);
+                let members = self.draw(&joinable, &sizes);
                 return self.start_move(read.since, members).await.is_some();
             }
             ChangeEdge::RetireMember => {
@@ -1741,7 +1745,7 @@ impl Operator<'_> {
         Some(self.send(Change::Reconfigure { since, members }).await)
     }
 
-    /// Moves the journal onto a new majority drawn from the pool, with no
+    /// Moves the journal onto a new configuration drawn from the pool, with no
     /// node that left: a member keeps its place or goes, and a node that
     /// left is never booked again, so the controller may retire it at any
     /// time without a move that names it. A node left when a configuration
@@ -1750,7 +1754,7 @@ impl Operator<'_> {
     /// yet, so the vote alone does not say it.
     async fn move_to_new(&mut self, since: ConfigTag, members: &[TaskId], pool: &[TaskId]) {
         let free = self.joinable(pool, members);
-        let chosen = self.draw(&free, &[3, 5]);
+        let chosen = self.draw(&free, &self.system.move_sizes(self.ctx));
         if chosen.is_empty() || chosen == members {
             return;
         }
@@ -1871,10 +1875,10 @@ impl Operator<'_> {
 }
 
 /// The crowd ([module docs](self)): at a random moment of the faulty phase,
-/// 100 to 250 clients each truncate the journal at its first position, all
-/// at once. Such a call lets no record go, and the client table gets a row
-/// for each one that runs (about 40 bytes), on a journal with one writer or
-/// many.
+/// 100 to 250 clients each read the journal and then truncate it at its
+/// first position, all at once. Such a call lets no record go, and the
+/// client table gets a row for each one that runs (about 40 bytes), on a
+/// journal with one writer or many.
 async fn crowd(
     ctx: &SimContext,
     registry: &Registry,
@@ -1901,7 +1905,9 @@ async fn crowd(
     futures::future::join_all((1..=size).map(|n| {
         let mut client = member(n);
         client.view = view;
+        let look = look.clone();
         async move {
+            client.send(client.new_call(), &look, false).await;
             let op = Operation::Truncate {
                 leader: view.leader.unwrap_or(LeaderUuid(0)),
                 up_to: view.first_seq,
@@ -2452,8 +2458,8 @@ async fn book_again(
             .collect();
         chosen.sort();
         // No move onto a target that a decided wipe leaves with no
-        // majority. No spare is kept in reserve: no wipe comes now.
-        if !system.keeps_majority(ctx, &chosen) {
+        // quorum. No spare is kept in reserve: no wipe comes now.
+        if !system.keeps_quorum(ctx, &chosen) {
             tail.declined.insert(spare);
             return None;
         }
@@ -2482,7 +2488,7 @@ pub struct Tail {
     /// The nodes that it booked again.
     booked: BTreeSet<TaskId>,
     /// The nodes that it did not book: a decided wipe leaves the target
-    /// with no majority.
+    /// with no quorum.
     declined: BTreeSet<TaskId>,
 }
 

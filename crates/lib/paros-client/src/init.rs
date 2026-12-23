@@ -118,7 +118,8 @@ pub(crate) async fn init<P: RpcProviders>(
     limits: WriteLimits,
 ) -> Result<Vec<(SocketAddr, Formed)>, InitError> {
     let mut drawn: Option<Plan> = None;
-    for _ in 0..calls.patience().rounds {
+    let end = calls.end();
+    loop {
         let known = identify(calls).await?;
         let plan = if let Some(held) = held(&known)? {
             held
@@ -162,11 +163,10 @@ pub(crate) async fn init<P: RpcProviders>(
             return Ok(formed);
         }
         // Another run asked the machines, or one of them started again.
-        if !calls.pause().await {
-            break;
+        if !calls.pause(end).await {
+            return Err(InitError::Busy);
         }
     }
-    Err(InitError::Busy)
 }
 
 /// `machines` in the order of the ids, as a plan keeps them.
@@ -254,9 +254,7 @@ async fn give<P: RpcProviders>(
             plan: plan.to_bytes(),
         };
         let asked = calls.formation(one.socket, |at| at.form(), &request).await;
-        let Some(reply) = asked else {
-            return Ok(None);
-        };
+        let reply = asked.ok_or(InitError::NoAnswer(one.socket))?;
         match Status::try_from(reply.status) {
             Ok(Status::Done) => formed.push((one.socket, Formed::Ready)),
             // It holds another plan since the round asked it, or the

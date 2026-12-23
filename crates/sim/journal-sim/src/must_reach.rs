@@ -150,6 +150,15 @@ pub const MUST_REACH: &[Must] = &[
         "paros-journal: a write is applied across a move",
         "a write proposed before a move is acknowledged after it",
     ),
+    // Acceptor grids (Compartmentalized Paxos §3.2).
+    mark(
+        "paros-journal: a grid journal chooses writes in every column",
+        "a node of a journal on an acceptor grid learns writes chosen in each column of the grid",
+    ),
+    mark(
+        "paros-journal: a grid leader leads with a prior configuration",
+        "a leader of a grid journal leads while a configuration before its own is in force: its Phase 1 sealed a row of it",
+    ),
     // The request path (Compartmentalized Paxos §3.3, §4.1, §4.2).
     mark(
         "paros-journal: a leader proposes a batch",
@@ -181,6 +190,10 @@ pub const MUST_REACH: &[Must] = &[
     mark(
         "paros-journal: a node persists the packets that wait at once",
         "a node steps the packets that wait behind its input, and persists them once (group commit)",
+    ),
+    mark(
+        "paros-journal: a proxy leader runs the Phase 2 of a slot",
+        "a proxy leader sends the `Accept`s of a slot that a leader delegated, or its `Commit` (§3.1)",
     ),
     mark(
         "paros-journal: a batcher sends a batch",
@@ -350,6 +363,14 @@ pub const MUST_REACH: &[Must] = &[
         "paros-journal: a node answers stepped down",
         "a leader steps down on the order of rule 2 (#1711)",
     ),
+    mark(
+        "paros-journal: a node at its call bound refuses a call",
+        "a node that remembers `held_calls` calls answers a new one busy (L27)",
+    ),
+    mark(
+        "paros-journal: a node at its read bound refuses a read",
+        "a node that holds `held_calls` reads or readers answers a new read busy (L27)",
+    ),
     // Each step of a matchmaker handover (MMP §5).
     mark(
         "paros-journal: handover: the operator starts one",
@@ -467,7 +488,7 @@ pub const MUST_REACH: &[Must] = &[
     ),
     mark(
         "paros-journal: a node declares the shard of its registration",
-        "each registered configuration keeps a majority, whoever leads next",
+        "each registered configuration keeps its quorum (`keep_of`), whoever leads next",
     ),
     mark(
         "paros-journal: a floor at every matchmaker ends a registration",
@@ -487,7 +508,7 @@ pub const MUST_REACH: &[Must] = &[
     ),
     mark(
         "paros-journal: a moving leader declares its target",
-        "a leader's move keeps its target a majority if the move times out",
+        "a leader's move keeps the quorum of its target (`keep_of`) if the move times out",
     ),
     mark(
         "paros-journal: a node answers a move once it is registered",
@@ -499,15 +520,19 @@ pub const MUST_REACH: &[Must] = &[
     ),
     mark(
         "paros-journal: a caller declares the move it books",
-        "a booked target keeps a majority before its leader declares it",
+        "a booked target keeps its quorum (`keep_of`) before its leader declares it",
     ),
     mark(
         "paros-journal: controller: declares the move it orders",
-        "a controller's target keeps a majority before its leader declares it",
+        "a controller's target keeps its quorum (`keep_of`) before its leader declares it",
+    ),
+    mark(
+        "paros-journal: controller: drops a late feedback",
+        "a late answer never replaces what its sender said since",
     ),
     mark(
         "paros-journal: controller: a quorum of the target answers",
-        "a controller calls a move only once a quorum of its target answered",
+        "a controller calls a move only once all but the failures that its target tolerates answered",
     ),
     mark(
         "paros-journal: a lost node answers it is lost",
@@ -601,6 +626,10 @@ pub const MUST_REACH: &[Must] = &[
     mark(
         "paros-journal: controller: hold, no spare",
         "rule 10: no spare, no order",
+    ),
+    mark(
+        "paros-journal: controller: hold, the target loses a column",
+        "rule 13: a grid configuration with the spare has a column with no fresh Phase-2 quorum, no order",
     ),
     mark(
         "paros-journal: controller: hold, phase 1 lost",
@@ -765,6 +794,14 @@ pub const MUST_REACH: &[Must] = &[
         "rot of the sealed state loses the base of a replica and no vote: the node boots with no floor",
     ),
     mark(
+        "journal-sim: a sealed state is ahead of its metainfo",
+        "the sealed state holds a floor that the metainfo does not, as after a crash that kept the entry of a batch and lost its metainfo: the node takes the floors that the entry proves",
+    ),
+    mark(
+        "journal-sim: a node boots with a vote above its stored promise",
+        "a crash keeps a vote of the last batch and loses its metainfo: the vote proves its promise",
+    ),
+    mark(
         "journal-sim: a peer heals a damaged sealed state",
         "a node that lost its sealed state takes it again from the trim point of a peer",
     ),
@@ -776,7 +813,21 @@ pub const MUST_REACH: &[Must] = &[
         "damaged",
         "a node that lost its state to rot never runs again under its id",
     ),
-    // The recording wrappers: the judge of votes reads them.
+    // The recording wrappers: the judges of the votes, of the stores and of
+    // the quiet tail read them.
+    count(
+        "store batch durable",
+        "the store of a node returns for a batch",
+    ),
+    count("store read", "a node reads its store back at a boot"),
+    count(
+        "matchmaker store batch durable",
+        "the store of a matchmaker returns for a batch",
+    ),
+    count(
+        "matchmaker store read",
+        "a matchmaker reads its store back at a boot",
+    ),
     count("boot", "a node boots from its disk"),
     count("promise", "a node makes a promise durable"),
     count("vote", "a node makes a vote durable"),

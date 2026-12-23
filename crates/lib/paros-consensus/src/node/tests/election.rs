@@ -1179,3 +1179,87 @@ fn a_node_without_an_election_timeout_counts_its_silent_ticks() {
         "the clock opens a campaign"
     );
 }
+
+/// On a matchmaker deployment, a Prepare of a node outside the
+/// configuration does not restart a member's election clock, a keep-alive
+/// included: a spare waits two timeouts so that a member campaigns first,
+/// and the campaigns of several spares in turn must not keep every member
+/// from campaigning. A member's Prepare, and any Prepare to a spare,
+/// restart it. The configuration that a Prepare carries, when it carries
+/// one, decides who is a member.
+#[test]
+fn a_spare_prepare_keeps_a_member_election_clock() {
+    let mut member = deployed_node(1, &[0, 1, 2], &[0, 1, 2, 3, 4], 3);
+    member.set_election_timeout(100);
+    member.tick();
+    member.tick();
+    assert_eq!(member.election_elapsed(), 2);
+    member.step(prepare(3, ballot(5, 3)));
+    assert_eq!(
+        member.acceptor().promised(),
+        ballot(5, 3),
+        "the member promises the spare"
+    );
+    assert_eq!(
+        member.election_elapsed(),
+        2,
+        "the spare's Prepare keeps the clock"
+    );
+    member.step(prepare(3, ballot(5, 3)));
+    assert_eq!(
+        member.election_elapsed(),
+        2,
+        "the spare's keep-alive keeps the clock"
+    );
+    member.step(prepare(0, ballot(6, 0)));
+    assert_eq!(member.acceptor().promised(), ballot(6, 0));
+    assert_eq!(
+        member.election_elapsed(),
+        0,
+        "a member's Prepare restarts the clock"
+    );
+
+    // The configuration that a Prepare carries decides: a candidate
+    // inside it restarts the clock, even outside the member's own.
+    let carried = |nodes: &[u64]| {
+        AcceptorConfig::new(
+            nodes.iter().copied().map(NodeId).collect(),
+            crate::membership::QuorumSystem::Majority,
+        )
+    };
+    let with = |reply_to: u64, b: Ballot, nodes: &[u64]| Message::Prepare {
+        reply_to: NodeId(reply_to),
+        ballot: b,
+        from_slot: Slot(0),
+        config: Some(carried(nodes)),
+    };
+    member.tick();
+    member.step(with(4, ballot(7, 4), &[1, 2, 3]));
+    assert_eq!(member.acceptor().promised(), ballot(7, 4));
+    assert_eq!(
+        member.election_elapsed(),
+        1,
+        "a candidate outside the configuration it carries keeps the clock"
+    );
+    member.step(with(3, ballot(8, 3), &[1, 2, 3]));
+    assert_eq!(member.acceptor().promised(), ballot(8, 3));
+    assert_eq!(
+        member.election_elapsed(),
+        0,
+        "a candidate inside the configuration it carries restarts the clock"
+    );
+
+    // A spare's clock restarts on another spare's Prepare.
+    let mut spare = deployed_node(3, &[0, 1, 2], &[0, 1, 2, 3, 4], 3);
+    spare.set_election_timeout(100);
+    spare.tick();
+    spare.step(prepare(4, ballot(5, 4)));
+    assert_eq!(spare.election_elapsed(), 0, "a spare's clock restarts");
+
+    // The plain deployment is unchanged: every Prepare restarts the clock.
+    let mut plain = node(1, &[0, 1, 2]);
+    plain.set_election_timeout(100);
+    plain.tick();
+    plain.step(prepare(2, ballot(5, 2)));
+    assert_eq!(plain.election_elapsed(), 0);
+}

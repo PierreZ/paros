@@ -24,6 +24,9 @@
 //! A batcher ([`run_batcher`]) and an unbatcher ([`run_unbatcher`]) are
 //! the stateless tasks of the request path of Compartmentalized Paxos
 //! (§4.1, §4.2): they keep nothing on disk, and a journal may have none.
+//! A proxy leader ([`run_proxy_leader`]) is the stateless task of Phase 2
+//! (§3.1): the leader hands it a slot, and it runs the `Accept`s and the
+//! `Commit`. A journal may have none: the leader then runs Phase 2 itself.
 //!
 //! A role holds its inputs while a batch is in flight: the loop takes the
 //! next input only once the batch is durable and sent (the flight rule
@@ -37,6 +40,7 @@ mod batcher;
 mod controller;
 mod matchmaker;
 mod node;
+mod proxy_leader;
 mod unbatcher;
 
 pub use batcher::run_batcher;
@@ -44,6 +48,7 @@ pub use controller::run_controller;
 pub use matchmaker::run_matchmaker;
 pub use node::{run_lost_node, run_node};
 pub use paros_controller::Policy;
+pub use proxy_leader::run_proxy_leader;
 pub use unbatcher::run_unbatcher;
 
 use std::collections::BTreeMap;

@@ -418,7 +418,9 @@ fn other_receipt(to: NodeId, message: &Message, before: &NodeSnapshot) -> String
             "{node} receives the watermark of replica {}: it holds every slot below slot {}.",
             replica.0, watermark.0
         ),
-        Message::CatchUpRequest { from, from_slot } => format!(
+        Message::CatchUpRequest {
+            from, from_slot, ..
+        } => format!(
             "{node} receives a catch-up request from node {}: it is missing everything from slot \
              {}.",
             from.0, from_slot.0
@@ -762,13 +764,14 @@ fn sent_accepts(node: &str, sent: &Sent, system: QuorumSystem, out: &mut Vec<Nar
                 NarrationKind::Accept,
                 format!(
                     "{node} proposes {} for slot {} at ballot {}, to column {column}: {}. The \
-                     column is not on the wire. The column is slot {} modulo the number of \
-                     columns, so every node that re-proposes this slot derives the same column.",
+                     column is not on the wire. It is (slot {} + round {}) modulo the number of \
+                     columns, so the next round moves the slot to the next column.",
                     show_command(&command),
                     slot.0,
                     show_ballot(ballot),
                     list_nodes(voters),
-                    slot.0
+                    slot.0,
+                    ballot.round
                 ),
             ));
             continue;

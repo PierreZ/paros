@@ -5,7 +5,6 @@
 use super::*;
 use crate::contract::write::MustSync;
 use crate::membership::{MAX_ROLE_COUNT, ReplicaId};
-use crate::replica::report::Reporter;
 
 /// One batch of `n`: what it sends and what it writes.
 fn batch(n: &mut ColocatedNode) -> (Vec<(NodeId, Message)>, Vec<WriteOp>) {
@@ -153,6 +152,8 @@ fn a_compaction_of_one_learner_drops_no_vote() {
         from: NodeId(0),
         point: Slot(5),
         state: crate::journal::JournalState::default(),
+        start: None,
+        next: None,
     });
     assert_eq!(nodes[1].learned_floor(), Slot(5), "the learner jumped");
     assert_eq!(nodes[1].acceptor().first_slot(), Slot(0));
@@ -184,26 +185,36 @@ fn a_replica_report_on_a_plain_deployment_is_ignored() {
     nodes[0].step(Message::ChosenWatermark {
         from: NodeId(100),
         replica: ReplicaId(0),
+        ballot: nodes[0].ballot(),
+        beat: 1,
         watermark: Slot(2),
     });
-    assert_eq!(nodes[0].reports.of(Reporter::Replica(ReplicaId(0))), None);
+    let ballot = nodes[0].ballot();
+    assert_eq!(nodes[0].reports.of_tier(ballot, [ReplicaId(0)]), Vec::new());
 }
 
 /// A replica report is heard for a rank under the tier cap only.
 #[test]
 fn a_replica_report_above_the_tier_cap_is_ignored() {
-    let mut nodes = two_chosen();
+    let mut storage = MemStorage::for_node(0, &[0]);
+    storage.config.replica_count = 2;
+    let mut leader = ColocatedNode::new(&storage, Limits::DEFAULT);
+    campaign(&mut leader);
+    assert!(leader.is_leader());
+    let ballot = leader.ballot();
     let last = u64::try_from(MAX_ROLE_COUNT).expect("the cap fits a u64");
-    nodes[0].hear_report(Reporter::Replica(ReplicaId(last - 1)), Slot(2));
-    nodes[0].hear_report(Reporter::Replica(ReplicaId(last)), Slot(2));
-    assert_eq!(
-        nodes[0].reports.of(Reporter::Replica(ReplicaId(last - 1))),
-        Some(Slot(2))
-    );
-    assert_eq!(
-        nodes[0].reports.of(Reporter::Replica(ReplicaId(last))),
-        None
-    );
+    for id in [last - 1, last] {
+        leader.step(Message::ChosenWatermark {
+            from: NodeId(100),
+            replica: ReplicaId(id),
+            ballot,
+            beat: 1,
+            watermark: Slot(2),
+        });
+    }
+    let heard = |id| leader.reports.of_tier(ballot, [ReplicaId(id)]);
+    assert_eq!(heard(last - 1), vec![Slot(2)]);
+    assert_eq!(heard(last), Vec::new());
 }
 
 #[test]
@@ -301,4 +312,58 @@ fn a_win_above_its_prefix_fills_no_slot_below_the_acceptor_floor() {
             assert_eq!(chosen_at(n, slot), None, "no Noop fills slot {slot}");
         }
     }
+}
+
+/// Five members, and the stores of two members lost: the only two learners
+/// of a chosen slot. Two reports of five give no floor point, so the votes
+/// stay. A journal declares "keep a majority" of its nodes, so a simulation
+/// may take two stores of five.
+#[test]
+fn a_chosen_slot_survives_the_loss_of_two_stores_of_five() {
+    let mut nodes = cluster::<5>();
+    make_leader(&mut nodes, 0);
+
+    // Slot 0: nodes 0, 1 and 2 vote (a majority); only 0 and 1 learn it.
+    // Nodes 3 and 4 are cut; the Commit to node 2 is lost.
+    let _ = nodes[0].propose_entry(entry(1, 1, 10));
+    let sent = drain(&mut nodes[0]);
+    deliver_filtered(&mut nodes, sent, |to, msg| match to {
+        NodeId(0 | 1) => true,
+        NodeId(2) => matches!(msg, Message::Accept { .. }),
+        _ => false,
+    });
+    assert!(chosen_at(&nodes[0], 0).is_some(), "the leader chose slot 0");
+    assert!(chosen_at(&nodes[1], 0).is_some(), "node 1 learned slot 0");
+    assert!(
+        nodes[2].acceptor().record(Slot(0)).is_some(),
+        "node 2 voted"
+    );
+    assert!(chosen_at(&nodes[2], 0).is_none(), "node 2 did not learn it");
+    // Two beats: node 1 reports its watermark, and the next beat carries the
+    // floor point to every member. Two reports are fewer than f + 1 = 3, so
+    // it does not pass slot 0.
+    for _ in 0..2 {
+        nodes[0].tick();
+        let beats = drain(&mut nodes[0]);
+        deliver_filtered(&mut nodes, beats, |to, msg| match to {
+            NodeId(0 | 1) => true,
+            _ => matches!(msg, Message::Heartbeat { .. }),
+        });
+    }
+    // The stores of nodes 0 and 1 are lost. Three of five stay: a majority.
+    let survivors = &nodes[2..];
+    let held: Vec<u64> = survivors
+        .iter()
+        .filter(|n| n.chosen_at(Slot(0)).is_some() || n.acceptor().record(Slot(0)).is_some())
+        .map(|n| n.config().id.0)
+        .collect();
+    assert!(
+        !held.is_empty(),
+        "slot 0 was chosen and acknowledged, and no survivor holds a vote or \
+         a learned record of it (acceptor floors: {:?})",
+        survivors
+            .iter()
+            .map(|n| n.acceptor().first_slot())
+            .collect::<Vec<_>>()
+    );
 }

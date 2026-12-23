@@ -40,7 +40,8 @@ A component never reads another's state: the caller hands in what a tally needs 
 
 1. A batch of client requests reaches the leader: `ColocatedNode::propose` (each request a
    `Write`, a `Truncate` or a `SetLeader`). A non-leader answers `ProposeResult::NotLeader`
-   with a hint.
+   with a hint. A leader outside its configuration (its own reconfiguration removed it, or it won an
+   election from outside) answers it too, with no hint, while it waits for its open rounds.
 2. The leader takes `next_slot`, records the round in its own log (`record_own_round`), opens
    a `Round` and sends `Accept { ballot, slot, command }` to the Phase-2 addressees
    (`start_accept_round`, `node/phase2.rs`).
@@ -102,7 +103,7 @@ applied, so every replica applies the same sequence ([PMMC §2] R1–R3 ⇒ same
 - One stable leader per cell ([PMS §2.4], [PML §4.2] "master"). paros elects it with a
   randomized election timeout and keeps it with beats (`HEARTBEAT_TICKS` = 1).
 - A pipelined leader can leave holes; the next leader fills them (election card), and the
-  current one re-sends open rounds (pipelining card).
+  current one opens a new round when the log stalls (pipelining card).
 - A request to a non-leader gets a hint, not a forward: the client retries at the leader.
 
 ## 8. Costs

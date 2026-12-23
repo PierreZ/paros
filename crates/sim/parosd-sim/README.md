@@ -28,8 +28,8 @@ tenants and the same journals.
 - **One state**: a machine that is asked for a created journal says that there is
   none, or gives another booking. The client names the position of the creation,
   or none, as a new client.
-- **Format**: the store of a matchmaker that was written is new again, or a
-  node finds its store gone and no fault took it.
+- **Format**: a matchmaker does not read back all that it wrote to its store,
+  or a node or a matchmaker finds its store gone and no fault took it.
 - **Ready**: `cell init` says that the cell is ready, but a journal lost most of
   its first members with their disks, or the reverse.
 - **Lost task**: a task runs again after its machine lost its disk.
@@ -50,6 +50,7 @@ answer that the node is lost.
 `src/planted.rs` changes the disk of a machine as a wrong machine would leave
 it. `FormatAgain` gives a wiped machine its old id. `OlderManifest` loses the
 last "formatted" record. `LosesManifest` loses the whole manifest with no fault.
+`LosesStore` loses the stores of the matchmakers of a machine with no fault.
 `StopsReading` is a machine that reads the control journal one time after its
 start, and then only when a client asks for something that it does not hold. A
 judge must turn each one red.

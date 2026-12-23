@@ -36,7 +36,8 @@
 //!   ballot's configuration `C_b`. A delegation below the highest ballot
 //!   the proxy heard is ignored: that leadership is over. A later ballot
 //!   forgets every round of the lower ones, and `chosen` forgets every
-//!   round below it. Then the proxy opens the round `(slot, ballot)` and
+//!   round below it, once it reaches the watermark that an earlier leader
+//!   taught. Then the proxy opens the round `(slot, ballot)` and
 //!   fans the same
 //!   `Accept` out to `C_b`'s addressees in the round's column, `reply_to`
 //!   still naming itself, and `config` and `chosen` stripped (the
@@ -191,13 +192,14 @@ pub struct ProxyLeader {
     /// it is ignored.
     highest: Ballot,
     /// The highest watermark a delegation or a beat carried: every round
-    /// below it is forgotten.
+    /// below it is forgotten, except those of a later leader that has not
+    /// reached it yet (`forgot_at`).
     watermark: Slot,
-    /// The highest ballot when the watermark last moved: a round below the
+    /// The highest ballot whose leader taught the watermark: a round below the
     /// watermark at this ballot or below may be forgotten, so a delegation
     /// of one is ignored. A round below the watermark at a later ballot
-    /// was never opened here: a new leader that does not know the slot
-    /// chosen yet runs it, and its round opens.
+    /// was not forgotten: a new leader that does not know the slot chosen
+    /// yet runs it, and its round opens.
     forgot_at: Ballot,
     /// Outbound messages this batch, drained by [`ProxyReady`].
     pending_messages: Vec<(Audience, Message)>,
@@ -453,10 +455,14 @@ impl ProxyLeader {
         );
     }
 
-    /// Every slot below `chosen` is chosen: raise the watermark to it and
-    /// forget every round below it, pending or done.
+    /// Every slot below `chosen` is chosen, and the leader of the highest
+    /// ballot knows it: raise the watermark to it and forget every round
+    /// below it, pending or done. A later leader that reaches the watermark
+    /// an earlier one taught needs no round below it either, so its own
+    /// rounds there are forgotten too.
     fn forget_below(&mut self, chosen: Slot) {
-        if chosen <= self.watermark {
+        let taught = chosen == self.watermark && self.forgot_at == self.highest;
+        if chosen < self.watermark || taught {
             return;
         }
         self.watermark = chosen;
@@ -555,7 +561,7 @@ impl ProxyLeader {
         }
         assert!(
             self.forgot_at <= self.highest,
-            "the watermark moved at a ballot the proxy heard"
+            "the watermark was taught at a ballot the proxy heard"
         );
         for (ballot, rounds) in &self.ballots {
             assert!(

@@ -3,10 +3,10 @@
 //! Every member writes, and none holds the journal. The journal takes each
 //! write at its end and knows no repeated one, so a proposal with no answer
 //! goes again as a new write of the same transfer, and the ledger applies
-//! the transfer once by its id ([`Ledger::by_id`]). A checkpoint counts only
-//! when no record of another member lands before it, and no other checkpoint
-//! begins inside it: else the fold drops it, and the member writes a later
-//! one.
+//! the transfer once by its id ([`Ledger::by_id`]). The records of the others
+//! land before a checkpoint, inside it and across it, and it counts all the
+//! same. Only too many open runs, or other bytes under its position, make the
+//! fold drop it: the member then writes a later one.
 
 use moonpool_sim::RandomProvider;
 use paros_consensus::journal::LeaderUuid;
@@ -15,6 +15,7 @@ use paros_replicated_state_machine::{Applied, Error, Settled, StateMachine};
 
 use super::Program;
 use crate::event::Event;
+use crate::foreign;
 use crate::ledger::Ledger;
 
 /// What a member does on a journal with many writers, and waits for.
@@ -31,9 +32,16 @@ impl Program<'_> {
     pub(super) async fn many_move(&mut self) {
         if self.draws(self.pace.odd) {
             self.many_odd().await;
+        } else if self.another_stopped() && self.draws(0.3) {
+            // Another member stopped, maybe inside its checkpoint: a foreign
+            // program makes the fold drop that one.
+            let line = self.journal.inner();
+            line.set_foreign(true);
+            let answer = foreign::write_crowd(line, line.part()).await;
+            line.set_foreign(false);
+            self.foreign_wrote(&answer);
         } else if self.another_stopped() && self.draws(0.5) {
-            // Another member stopped after a write: this one moves the
-            // floor above the write.
+            // This one moves the floor above the write of the stopped member.
             if self.checkpoint().await {
                 self.truncate().await;
             }
@@ -120,6 +128,35 @@ impl Program<'_> {
         false
     }
 
+    /// Does a transfer whose proposal got no answer wait to go again?
+    pub(super) fn many_waits(&self) -> bool {
+        self.many.again.is_some()
+    }
+
+    /// Reads to the end of the journal, and says whether the transfer whose
+    /// proposal got no answer applied: the ledger holds it by its id.
+    pub(super) async fn many_found(&mut self) -> bool {
+        let Some(command) = self.many.again else {
+            return false;
+        };
+        let id = command.transfer.id;
+        if !self.sync().await {
+            return false;
+        }
+        let Some(outcome) = self.member.state().and_then(|ledger| ledger.outcome(id)) else {
+            return false;
+        };
+        self.many.again = None;
+        self.applied(
+            id,
+            &Settled {
+                seq: paros_consensus::journal::Seq(outcome.at),
+                outcome: Some(outcome),
+            },
+        );
+        true
+    }
+
     /// The fold took a checkpoint of the member.
     pub(super) fn many_taken(&mut self) {
         if std::mem::take(&mut self.many.dropped) {
@@ -127,8 +164,7 @@ impl Program<'_> {
         }
     }
 
-    /// The fold dropped a checkpoint of the member: a record of another one
-    /// landed before it, or another checkpoint began inside it.
+    /// The fold dropped a checkpoint of the member.
     pub(super) fn many_dropped(&mut self) {
         self.count("checkpoint dropped");
         self.many.dropped = true;

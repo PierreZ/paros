@@ -348,11 +348,20 @@ fn read(
                 ("fence", fence.map_or(Value::Int(-1), bal)),
             ],
         ),
-        ClusterEvent::ReadFold { acceptor, ctx } => (
+        ClusterEvent::ReadFold {
+            acceptor,
+            ctx,
+            watermark,
+            fence,
+            refused,
+        } => (
             "readfold",
             vec![
                 ("acc", node(*acceptor)),
                 ("ctx", Value::Int(i64::try_from(*ctx).expect("a token"))),
+                ("wm", maybe_slot(sizes, *watermark)),
+                ("fence", fence.map_or(Value::Int(-1), bal)),
+                ("refused", Value::Bool(*refused)),
             ],
         ),
         ClusterEvent::ReadServe { at, ctx, index } => (
