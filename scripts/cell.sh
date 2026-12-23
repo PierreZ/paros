@@ -89,7 +89,7 @@ running() {
 machine_loop() {
   local n=$1 code=75
   while [ "$code" -eq 75 ] && [ ! -e "$dir/$n.ends" ]; do
-    "$programs/parosd" --listen "$(socket_of "$n")" --data "$dir/$n" &
+    "$programs/parosd" --listen "$(socket_of "$n")" --data "$dir/$n" 2>&1 &
     echo $! >"$dir/$n.pid"
     code=0
     wait $! || code=$?
@@ -103,7 +103,8 @@ start() {
   local n=$1
   running loop "$n" >/dev/null && return
   rm -f "$dir/$n.ends"
-  nohup bash "$script" machine-loop "$n" >>"$dir/$n.log" 2>&1 </dev/null &
+  # The shell says "Killed" on stderr: the line of the loop says it better.
+  nohup bash "$script" machine-loop "$n" >>"$dir/$n.log" 2>/dev/null </dev/null &
   echo $! >"$dir/$n.loop"
 }
 

@@ -3,8 +3,8 @@
 A **cell** is a group of machines that serves journals by name: a client
 creates the journal `orders` of the tenant `acme`, opens it, and then reads and
 writes it with no help from the cell. This page is the design of the whole
-cell. `scripts/demo-cell.sh` runs a cell of five processes on one host. The
-order in which to read the code is in `crates/lib/paros-control/README.md`.
+cell. `nix run .#cell` runs a cell of five processes on one host
+(`docs/demo.md`). The order in which to read the code is in `crates/lib/paros-control/README.md`.
 
 ## The crates
 
