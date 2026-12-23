@@ -114,6 +114,9 @@ appends and then plays the log until that entry and returns the result" ([LSP §
 - A checkpoint in several writes ends also when every answer is lost: each write that lands moves the
   run on, also when it lands after the next read. A member that writes a new run each time never ends
   one, when each answer comes too late.
+- With many writers, a member sends up to eight writes of a run at once, and it reads up to eight
+  pages at once. A run of many writes then does not wait for one call after the other. The run keeps
+  the size of a write that the journal takes, so a later pass sends no write that is too large.
 
 ## 8. Costs
 

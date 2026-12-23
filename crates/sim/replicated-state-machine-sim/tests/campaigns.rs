@@ -13,9 +13,14 @@ const SEEDS: usize = 30;
 /// The seeds of a planted break.
 const PLANTED_SEEDS: usize = 12;
 
-/// The seeds of the deaf member: the break strikes every seed, and each one
-/// runs its quiet tail to the last second.
-const DEAF_SEEDS: usize = 4;
+/// The seeds of the deaf member and of the one that forgets its run: the break
+/// strikes nearly every seed, and each one runs its quiet tail to the last
+/// second.
+const STUCK_SEEDS: usize = 4;
+
+/// The seeds of the member with one call at a time: about one seed in five
+/// turns red.
+const ONE_CALL_SEEDS: usize = 32;
 
 /// Runs [`SEEDS`] seeds at `level` in the writer mode `writers`: every seed
 /// is green, and the members did each move on some seed.
@@ -33,10 +38,10 @@ fn green_at(level: Level, writers: Writers) {
 /// The judge `judge` turns red on some seed with the break `planted` at
 /// level calm.
 fn red_with(planted: Break, writers: Writers, judge: &str) {
-    let seeds = if planted == Break::Deaf {
-        DEAF_SEEDS
-    } else {
-        PLANTED_SEEDS
+    let seeds = match planted {
+        Break::Deaf | Break::ForgetsRun => STUCK_SEEDS,
+        Break::OneCallAtATime => ONE_CALL_SEEDS,
+        _ => PLANTED_SEEDS,
     };
     let report = campaign(Level::Calm, writers, Some(planted))
         .seeds(seeds)
@@ -195,6 +200,11 @@ fn a_member_that_leads_again_with_its_uuid_turns_the_contract_red() {
 #[test]
 fn a_member_that_forgets_its_checkpoint_run_turns_converge_red() {
     red_with(Break::ForgetsRun, Writers::Many, "converge");
+}
+
+#[test]
+fn a_member_with_one_call_at_a_time_turns_converge_red() {
+    red_with(Break::OneCallAtATime, Writers::Many, "converge");
 }
 
 #[test]

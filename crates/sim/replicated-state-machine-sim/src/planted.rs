@@ -55,6 +55,12 @@ pub enum Break {
     /// a member that gets no answer to any write of its checkpoint never ends
     /// it.
     ForgetsRun,
+    /// A member has one call under way at a time, and a write of a
+    /// checkpoint run that gets no answer holds the next ones back until the
+    /// member read. The judge `converge` turns red: where a run is many
+    /// writes and no one gets an answer, each pass over the journal lands one
+    /// of them, and the run does not end in time.
+    OneCallAtATime,
     /// Some reads of member 0 say that the journal ends where the read
     /// starts. The judge `fresh` turns red.
     StaleRead,
@@ -77,6 +83,9 @@ pub struct Planted<J> {
     /// [`Break::AssumesLanded`].
     lost: Mutex<Vec<(Seq, Vec<Value>)>>,
     reading: Mutex<Reading>,
+    /// For [`Break::OneCallAtATime`]: the call under way, and whether a
+    /// write got no answer since the last read.
+    call: futures::lock::Mutex<bool>,
     /// The orders of the runs that the member took, by the position that each
     /// one covers.
     orders: Mutex<BTreeMap<Seq, BTreeSet<&'static str>>>,
@@ -93,6 +102,7 @@ impl<J: Journal> Planted<J> {
             registry: Registry::of(ctx.state()),
             lost: Mutex::new(Vec::new()),
             reading: Mutex::new(Reading::default()),
+            call: futures::lock::Mutex::new(false),
             orders: Mutex::new(BTreeMap::new()),
         }
     }
@@ -118,6 +128,14 @@ impl<J: Journal> Planted<J> {
         self.member == 0 && self.on == Some(planted)
     }
 
+    /// Waits for the call before this one, with [`Break::OneCallAtATime`].
+    async fn turn(&self) -> Option<futures::lock::MutexGuard<'_, bool>> {
+        if self.on == Some(Break::OneCallAtATime) {
+            return Some(self.call.lock().await);
+        }
+        None
+    }
+
     fn lost(&self) -> std::sync::MutexGuard<'_, Vec<(Seq, Vec<Value>)>> {
         self.lost.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -133,6 +151,18 @@ impl<J: Journal> Journal for Planted<J> {
         seq: Seq,
         records: Vec<Value>,
     ) -> Result<Written, CallError> {
+        if let Some(mut silent) = self.turn().await {
+            let of_run = !matches!(
+                records.first().and_then(|first| Record::decode(first)),
+                Some(Record::Command(_))
+            );
+            if of_run && *silent {
+                return Err(CallError::Unknown);
+            }
+            let answer = self.inner.write(leader, seq, records).await;
+            *silent = of_run && answer == Err(CallError::Unknown);
+            return answer;
+        }
         let write = (seq, records.clone());
         if self.on == Some(Break::AssumesLanded) {
             if self.lost().contains(&write) {
@@ -164,6 +194,10 @@ impl<J: Journal> Journal for Planted<J> {
     }
 
     async fn read(&self, from: Seq, max: usize) -> Result<Page, CallError> {
+        let mut turn = self.turn().await;
+        if let Some(silent) = &mut turn {
+            **silent = false;
+        }
         if self.on_first(Break::Deaf) && self.registry.phase().quiet {
             return Err(CallError::Unknown);
         }

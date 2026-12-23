@@ -4,7 +4,7 @@
 //! alone.
 
 use std::cell::{Cell, RefCell};
-use std::future::{Future, ready};
+use std::future::{Future, poll_fn, ready};
 use std::pin::pin;
 use std::task::{Context, Poll, Waker};
 
@@ -70,6 +70,8 @@ struct Lossy<'a> {
     inner: &'a MemJournal,
     lose: Cell<u32>,
     applied: Cell<u32>,
+    /// How many writes the journal refused as too large.
+    too_large: Cell<u32>,
 }
 
 impl<'a> Lossy<'a> {
@@ -78,6 +80,7 @@ impl<'a> Lossy<'a> {
             inner,
             lose: Cell::new(0),
             applied: Cell::new(0),
+            too_large: Cell::new(0),
         }
     }
 
@@ -123,6 +126,9 @@ impl Journal for Lossy<'_> {
             return Err(CallError::Unknown);
         }
         let answer = self.inner.write(leader, seq, records).await;
+        if answer == Err(CallError::TooLarge) {
+            self.too_large.set(self.too_large.get() + 1);
+        }
         if fate == Fate::Silent {
             if answer == Err(CallError::TooLarge) {
                 // A handle refuses such a write itself: no answer is lost.
@@ -956,11 +962,15 @@ fn a_checkpoint_goes_on_with_its_run_and_then_starts_a_new_one() {
     let mut one = Member::new(&lossy, WriterMode::Multi, Sum::default(), tunables);
     let mut two = member(&journal, WriterMode::Multi);
     now(one.propose(&5)).unwrap();
-    lossy.lose.set(2);
+    // The run is five writes, and only the first one lands.
+    lossy.lose.set(5);
     lossy.applied.set(1);
     let unknown = Err(Error::Journal(CallError::Unknown));
     assert_eq!(now(one.checkpoint()), unknown);
     now(two.propose(&6)).unwrap();
+    // Four are left, and again only the first one lands.
+    lossy.lose.set(4);
+    lossy.applied.set(1);
     assert_eq!(now(one.checkpoint()), unknown);
     now(two.propose(&7)).unwrap();
     assert_eq!(now(one.checkpoint()), Ok(Seq(1)));
@@ -987,10 +997,11 @@ fn a_checkpoint_does_not_go_on_with_the_bytes_of_another_program() {
             now(one.lead(A)).unwrap();
         }
         now(one.propose(&5)).unwrap();
-        // The `Begin` lands with no answer.
-        lossy.lose.set(1);
+        // The `Begin` lands with no answer, and the rest does not land.
+        lossy.lose.set(u32::MAX);
         lossy.applied.set(1);
         assert!(now(one.checkpoint()).is_err());
+        lossy.lose.set(0);
         let other = if single { B } else { LeaderUuid::UNSET };
         if single {
             now(journal.set_leader(B, Some(A))).unwrap();
@@ -1182,4 +1193,213 @@ fn a_run_of_a_deposed_member_covers_what_its_state_holds() {
     let mut late = member(&journal, WriterMode::Single);
     now(late.sync()).unwrap();
     assert_eq!(late.state(), Some(&Sum(12)));
+}
+
+/// The calls of one kind that are under way, and the most at once.
+#[derive(Default)]
+struct UnderWay {
+    calls: Cell<usize>,
+    most: Cell<usize>,
+}
+
+impl UnderWay {
+    /// One call: it is under way for one poll.
+    async fn call(&self) {
+        self.calls.set(self.calls.get() + 1);
+        self.most.set(self.most.get().max(self.calls.get()));
+        let mut waited = false;
+        poll_fn(|_| {
+            if waited {
+                return Poll::Ready(());
+            }
+            waited = true;
+            Poll::Pending
+        })
+        .await;
+        self.calls.set(self.calls.get() - 1);
+    }
+}
+
+/// A journal whose writes and reads each stay under way for one poll. Its
+/// pages have the lengths of `pages`, in turn.
+struct Slow<'a> {
+    inner: &'a MemJournal,
+    writes: UnderWay,
+    reading: UnderWay,
+    pages: Vec<usize>,
+    reads: Cell<usize>,
+}
+
+impl<'a> Slow<'a> {
+    fn new(inner: &'a MemJournal, pages: &[usize]) -> Self {
+        Self {
+            inner,
+            writes: UnderWay::default(),
+            reading: UnderWay::default(),
+            pages: pages.to_vec(),
+            reads: Cell::new(0),
+        }
+    }
+}
+
+impl Journal for Slow<'_> {
+    async fn write(
+        &self,
+        leader: LeaderUuid,
+        seq: Seq,
+        records: Vec<Value>,
+    ) -> Result<Written, CallError> {
+        self.writes.call().await;
+        self.inner.write(leader, seq, records).await
+    }
+
+    async fn read(&self, from: Seq, max: usize) -> Result<Page, CallError> {
+        let length = self.pages[self.reads.get() % self.pages.len()];
+        self.reads.set(self.reads.get() + 1);
+        self.reading.call().await;
+        self.inner.read(from, max.min(length)).await
+    }
+
+    async fn set_leader(
+        &self,
+        new: LeaderUuid,
+        old: Option<LeaderUuid>,
+    ) -> Result<JournalView, CallError> {
+        self.inner.set_leader(new, old).await
+    }
+
+    async fn truncate(
+        &self,
+        leader: LeaderUuid,
+        up_to: Seq,
+        seen: Seq,
+    ) -> Result<JournalView, CallError> {
+        self.inner.truncate(leader, up_to, seen).await
+    }
+}
+
+/// Polls `future` to its end, and returns also how many polls it took.
+fn polls<T>(future: impl Future<Output = T>) -> (T, usize) {
+    let mut future = pin!(future);
+    for polls in 1..10_000 {
+        if let Poll::Ready(value) = future
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()))
+        {
+            return (value, polls);
+        }
+    }
+    panic!("the call does not end");
+}
+
+/// With many writers, a member sends eight writes of a checkpoint run at
+/// once. With one writer, each write waits for the one before it.
+#[test]
+fn a_checkpoint_of_many_writes_sends_eight_at_once() {
+    for (mode, most) in [(WriterMode::Single, 1), (WriterMode::Multi, 8)] {
+        let limits = Limits {
+            write_records: 1,
+            ..Limits::DEFAULT
+        };
+        let journal = MemJournal::with_limits(mode, limits);
+        let slow = Slow::new(&journal, &[1024]);
+        let tunables = Tunables {
+            read_max: 1024,
+            chunk_bytes: 1,
+        };
+        let mut one = Member::new(&slow, mode, Sum::default(), tunables);
+        if mode == WriterMode::Single {
+            polls(one.lead(A)).0.unwrap();
+        }
+        polls(one.propose(&5)).0.unwrap();
+        assert_eq!(polls(one.checkpoint()).0, Ok(Seq(1)), "{mode:?}");
+        assert_eq!(slow.writes.most.get(), most, "{mode:?}");
+    }
+}
+
+/// The journal refuses a write that is too large, and the answer of the
+/// smaller one is lost. The next pass starts with the size that the journal
+/// takes, and no write is refused again.
+#[test]
+fn a_checkpoint_that_goes_on_keeps_the_size_that_the_journal_takes() {
+    for mode in [WriterMode::Single, WriterMode::Multi] {
+        let limits = Limits {
+            write_records: 2,
+            ..Limits::DEFAULT
+        };
+        let journal = MemJournal::with_limits(mode, limits);
+        let lossy = Lossy::new(&journal);
+        let tunables = Tunables {
+            read_max: 1024,
+            chunk_bytes: 1,
+        };
+        let mut one = Member::new(&lossy, mode, Sum::default(), tunables);
+        if mode == WriterMode::Single {
+            now(one.lead(A)).unwrap();
+        }
+        now(one.propose(&5)).unwrap();
+        lossy.lose.set(u32::MAX);
+        lossy.applied.set(1);
+        assert!(now(one.checkpoint()).is_err());
+        assert!(lossy.too_large.get() > 0, "{mode:?}");
+        lossy.too_large.set(0);
+        lossy.lose.set(0);
+        if mode == WriterMode::Single {
+            now(one.settle()).unwrap();
+        }
+        assert_eq!(now(one.checkpoint()), Ok(Seq(1)), "{mode:?}");
+        assert_eq!(lossy.too_large.get(), 0, "{mode:?}");
+    }
+}
+
+/// A member far behind the end reads eight pages at once, and its state is
+/// right when the pages are shorter or longer than the one before.
+#[test]
+fn a_member_far_behind_reads_eight_pages_at_once() {
+    let journal = MemJournal::new(WriterMode::Multi);
+    let mut one = member(&journal, WriterMode::Multi);
+    for n in 0..200 {
+        now(one.propose(&n)).unwrap();
+    }
+    for pages in [&[4][..], &[1], &[7, 2, 5, 1, 9], &[1, 8, 3], &[1024]] {
+        let slow = Slow::new(&journal, pages);
+        let mut two = member(&slow, WriterMode::Multi);
+        let (synced, took) = polls(two.sync());
+        synced.unwrap();
+        assert_eq!(two.state(), one.state(), "{pages:?}");
+        assert_eq!(two.position(), one.position(), "{pages:?}");
+        if pages == [4] {
+            assert_eq!(slow.reading.most.get(), 8);
+            assert!(took < 12, "50 pages took {took} polls");
+        }
+    }
+}
+
+/// A read ahead meets the floor of another member, below the position that
+/// the first page brought the fold to. The member goes on from its fold.
+#[test]
+fn a_read_ahead_that_meets_a_floor_behind_the_fold_is_no_error() {
+    let journal = MemJournal::new(WriterMode::Multi);
+    let mut one = member(&journal, WriterMode::Multi);
+    let mut two = member(&journal, WriterMode::Multi);
+    // The page of this command holds one record, so `three` reads ahead one
+    // record at a time.
+    let then = Then::new(&journal);
+    let mut three = member(&then, WriterMode::Multi);
+    now(three.propose(&0)).unwrap();
+    for n in 1..12 {
+        now(one.propose(&n)).unwrap();
+    }
+    now(two.sync()).unwrap();
+    let floor = now(two.checkpoint()).unwrap();
+    for n in 12..20 {
+        now(one.propose(&n)).unwrap();
+    }
+    then.after_read.replace(Some(Box::new(|| {
+        now(two.truncate()).unwrap();
+    })));
+    now(three.propose(&20)).unwrap();
+    assert_eq!(journal.view().first_seq, floor);
+    now(one.sync()).unwrap();
+    assert_eq!(three.state(), one.state());
 }

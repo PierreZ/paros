@@ -29,6 +29,9 @@
 //! of the coordination store, `docs/knowledge/concepts/state-on-a-journal.md`).
 //! A record of a checkpoint run can go again: the fold voids the copy.
 
+use std::future::poll_fn;
+use std::task::Poll;
+
 use paros_consensus::Value;
 use paros_consensus::journal::{JournalView, LeaderUuid, Seq, WriterMode};
 use paros_journal_port::{CallError, Journal, Page, Written};
@@ -153,11 +156,40 @@ struct Unsettled {
     records: Vec<Value>,
 }
 
+/// The most calls that a member has under way at once: the writes of a
+/// checkpoint run on a journal with many writers, or the reads up to an end
+/// that it knows. Each call can carry as many bytes as one write may hold, so
+/// the number bounds the memory of the member and the load of the journal.
+const CALLS_AT_ONCE: usize = 8;
+
 /// A checkpoint run that a member writes.
 #[derive(Clone, Debug)]
 struct OpenRun {
     covers_up_to: Seq,
     state: Vec<u8>,
+    /// The most records that one write of the run may hold: less than the
+    /// journal refused as too large. The next pass starts with it.
+    batch: usize,
+}
+
+/// Runs `calls` at once, and returns the answer of each one, in their order.
+async fn all<F: Future>(calls: impl Iterator<Item = F>) -> Vec<F::Output> {
+    let mut calls: Vec<_> = calls.map(|call| (Box::pin(call), None)).collect();
+    poll_fn(|cx| {
+        for (call, answer) in &mut calls {
+            if answer.is_none()
+                && let Poll::Ready(ready) = call.as_mut().poll(cx)
+            {
+                *answer = Some(ready);
+            }
+        }
+        if calls.iter().any(|(_, answer)| answer.is_none()) {
+            return Poll::Pending;
+        }
+        Poll::Ready(())
+    })
+    .await;
+    calls.into_iter().filter_map(|(_, answer)| answer).collect()
 }
 
 /// One copy of the state of `S`, kept on the journal `J`.
@@ -178,6 +210,8 @@ pub struct Member<J, S> {
     unsettled: Option<Unsettled>,
     /// The checkpoint run that the last [`Member::checkpoint`] did not end.
     run: Option<OpenRun>,
+    /// How many records the last page held: where a read ahead starts.
+    page: usize,
 }
 
 impl<J: Journal, S: StateMachine> Member<J, S> {
@@ -202,6 +236,7 @@ impl<J: Journal, S: StateMachine> Member<J, S> {
             tail: Seq(0),
             unsettled: None,
             run: None,
+            page: tunables.read_max,
         }
     }
 
@@ -479,6 +514,7 @@ impl<J: Journal, S: StateMachine> Member<J, S> {
             self.run = Some(OpenRun {
                 covers_up_to,
                 state,
+                batch: usize::MAX,
             });
         }
         // Each pass ends the run, or leaves a longer one: another member can
@@ -487,15 +523,16 @@ impl<J: Journal, S: StateMachine> Member<J, S> {
         while let Some(OpenRun {
             covers_up_to,
             state,
+            batch,
         }) = &self.run
         {
-            let covers_up_to = *covers_up_to;
+            let (covers_up_to, batch) = (*covers_up_to, *batch);
             let chunk_bytes = self.tunables.chunk_bytes;
             let records = match self.fold.landed(covers_up_to) {
                 Some(landed) => record::rest(covers_up_to, state, landed.len(), chunk_bytes),
                 None => record::run(covers_up_to, state, chunk_bytes),
             };
-            self.write_run(&records).await?;
+            self.write_run(&records, batch).await?;
             match self.mode {
                 WriterMode::Single => {
                     self.fold_until(self.tail, None).await?;
@@ -534,18 +571,42 @@ impl<J: Journal, S: StateMachine> Member<J, S> {
     }
 
     /// Writes `records` of a checkpoint run, in as few writes as the journal
-    /// takes.
-    async fn write_run(&mut self, records: &[Record]) -> Result<(), Error> {
+    /// takes. With many writers, up to [`CALLS_AT_ONCE`] writes go at once:
+    /// a run of many writes then does not wait for each answer in turn. A
+    /// record that lands before the one that it follows is void, and the next
+    /// pass of [`Member::checkpoint`] sends it again.
+    async fn write_run(&mut self, records: &[Record], mut batch: usize) -> Result<(), Error> {
         let mut records: Vec<Value> = records.iter().map(Record::encode).collect();
-        let mut batch = records.len();
         while !records.is_empty() {
-            let take = batch.min(records.len());
-            match self.write(records[..take].to_vec()).await {
-                Ok(_) => {
-                    records.drain(..take);
+            let answers = match self.mode {
+                WriterMode::Single => {
+                    let first = records[..batch.min(records.len())].to_vec();
+                    vec![self.write(first).await.map(|_| ())]
                 }
-                Err(Error::Journal(CallError::TooLarge)) if take > 1 => batch = take / 2,
-                Err(error) => return Err(error),
+                WriterMode::Multi => {
+                    let writes = records.chunks(batch).take(CALLS_AT_ONCE).map(|part| {
+                        self.journal
+                            .write(LeaderUuid::UNSET, self.fold.next(), part.to_vec())
+                    });
+                    let answers = all(writes).await;
+                    answers
+                        .into_iter()
+                        .map(|answer| answer.map(|_| ()).map_err(|error| self.refusal(error)))
+                        .collect()
+                }
+            };
+            let taken = answers.iter().take_while(|answer| answer.is_ok()).count();
+            let failed = answers.into_iter().nth(taken);
+            records.drain(..taken.saturating_mul(batch).min(records.len()));
+            match failed {
+                None | Some(Ok(())) => {}
+                Some(Err(Error::Journal(CallError::TooLarge))) if batch.min(records.len()) > 1 => {
+                    batch = batch.min(records.len()) / 2;
+                    if let Some(run) = &mut self.run {
+                        run.batch = batch;
+                    }
+                }
+                Some(Err(error)) => return Err(error),
             }
         }
         Ok(())
@@ -699,34 +760,56 @@ impl<J: Journal, S: StateMachine> Member<J, S> {
     }
 
     /// Folds every record below `end`; returns the outcome of the command at
-    /// `want`, when the fold took it.
+    /// `want`, when the fold took it. It reads up to [`CALLS_AT_ONCE`] pages
+    /// at once, so a member far behind the end does not wait for each page in
+    /// turn.
     async fn fold_until(
         &mut self,
         end: Seq,
         want: Option<Seq>,
     ) -> Result<Option<Folded<S::Outcome>>, Error> {
         let mut wanted = None;
-        while self.fold.next() < end {
+        'rounds: while self.fold.next() < end {
             let from = self.fold.next();
-            let page = match self.journal.read(from, self.tunables.read_max).await {
-                Ok(page) => page,
-                Err(CallError::Truncated(view)) => {
-                    self.restart_from_floor(view)?;
-                    continue;
+            let (max, step) = (self.tunables.read_max, self.page);
+            let ahead = (from.0..end.0).step_by(step).take(CALLS_AT_ONCE);
+            let reads = ahead.map(|at| {
+                let most = if at == from.0 { max } else { step };
+                self.journal.read(Seq(at), most)
+            });
+            for (nth, answer) in all(reads).await.into_iter().enumerate() {
+                let page = match answer {
+                    Ok(page) => page,
+                    // The fold may stand above the position of this read, and
+                    // above the floor that it met. The next round reads from
+                    // the fold.
+                    Err(_) if nth > 0 => continue 'rounds,
+                    Err(CallError::Truncated(view)) => {
+                        self.restart_from_floor(view)?;
+                        continue 'rounds;
+                    }
+                    Err(error) => return Err(error.into()),
+                };
+                self.learn(page.view);
+                if page.records.is_empty() {
+                    // The journal holds less than the caller thought: nothing
+                    // more to fold now.
+                    break 'rounds;
                 }
-                Err(error) => return Err(error.into()),
-            };
-            self.learn(page.view);
-            if page.records.is_empty() {
-                // The journal holds less than the caller thought: nothing
-                // more to fold now.
-                break;
-            }
-            let folded = self.fold_page(page.from, &page.records)?;
-            if let Some(want) = want
-                && let Some((_, found)) = folded.into_iter().find(|(at, _)| *at == want)
-            {
-                wanted = Some(found);
+                if nth == 0 {
+                    // A page holds as many bytes as one write may hold, so it
+                    // can be shorter than the member asked.
+                    self.page = page.records.len();
+                } else if page.from > self.fold.next() {
+                    // The page before it was shorter still.
+                    continue 'rounds;
+                }
+                let folded = self.fold_page(page.from, &page.records)?;
+                if let Some(want) = want
+                    && let Some((_, found)) = folded.into_iter().find(|(at, _)| *at == want)
+                {
+                    wanted = Some(found);
+                }
             }
         }
         Ok(wanted)
