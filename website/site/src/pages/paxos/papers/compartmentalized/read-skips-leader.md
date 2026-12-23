@@ -30,9 +30,9 @@ Why a read does not:
 
 The paper uses this to separate two paths:
 
-- The **write path** is the same as before: the leader, a proxy leader, one column of acceptors,
+- The **write path** is the same as before: the leader, a proxy leader, every acceptor of one column,
   then all replicas.
-- The **read path** goes around the leader: one row of acceptors, then one replica. The idea comes
+- The **read path** goes around the leader: every acceptor of one row, then one replica. The idea comes
   from Paxos Quorum Reads (PQR), an earlier paper.
 
 This is compartmentalization 4. A read quorum is one row of the grid:

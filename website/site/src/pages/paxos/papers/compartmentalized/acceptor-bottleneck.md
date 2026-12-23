@@ -21,7 +21,7 @@ add proxy leaders.
 
 **Reason 2: every command needs a majority of the acceptors.** This is still true. With more
 acceptors the majority is larger too, so each acceptor still processes at least half of all the
-commands:
+commands (our count from the paper's rule):
 
 | Acceptors | Majority | Share of the commands for each acceptor |
 |---|---|---|
@@ -35,4 +35,5 @@ So the number of machines is not the problem. The **majority** is the problem. T
 
 ## In paros
 
-- The same limit applies to `QuorumSystem::Majority`, the default ([`quorum_system.rs`](https://github.com/PierreZ/paros/blob/main/crates/lib/paros-consensus/src/membership/quorum_system.rs)).
+- With `QuorumSystem::Majority`, the default, the limit is stricter: the leader asks every acceptor, so
+  each one processes every command ([`quorum_system.rs`](https://github.com/PierreZ/paros/blob/main/crates/lib/paros-consensus/src/membership/quorum_system.rs)).

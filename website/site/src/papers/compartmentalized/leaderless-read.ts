@@ -23,15 +23,10 @@ const scene: Scene = {
     { id: "a4", kind: "acceptor", label: "a4", at: [2, 3] },
     { id: "c3", kind: "client", label: "c3", at: [1, 4] },
   ],
-  groups: [
-    { id: "row2", title: "row 2: read quorum", members: ["a3", "a4"], hidden: true },
-    { id: "col1", title: "column 1: write quorum", members: ["a1", "a3"], hidden: true },
-  ],
   steps: [
-    { say: "Column 1 chose the write of entry 2. `r1` executed it and answered `c1`, so this write is complete, but `r3` is late.",
+    { say: "Our example: column 1 chose the write of entry 2. `r1` executed it and answered `c1`, so this write is complete, but `r3` is late.",
       do: [
-        { op: "show", id: "col1" },
-        { op: "mark", id: "col1", state: "quorum" },
+        { op: "lit", set: "column", ids: ["a1", "a3"], title: "column 1: write quorum" },
         { op: "msg", from: "r1", to: "c1", label: "result of entry 2" },
         { op: "set", id: "a1", lines: ["votes: 0, 2"] },
         { op: "set", id: "a3", lines: ["votes: 0, 2"] },
@@ -43,8 +38,8 @@ const scene: Scene = {
       ] },
     { say: "Client `c3` wants to read. It asks every acceptor of one row, and it sends nothing to the leader.",
       do: [
-        { op: "hide", id: "col1" },
-        { op: "show", id: "row2" },
+        { op: "lit", set: "column", ids: null },
+        { op: "lit", set: "row", ids: ["a3", "a4"], title: "row 2: read quorum" },
         { op: "msg", from: "c3", to: ["a3", "a4"], label: "PreRead⟨⟩" },
       ] },
     { say: "Acceptor `a4` voted last in entry 1. One answer is not a full row, so `c3` waits.",
@@ -58,15 +53,16 @@ const scene: Scene = {
         { op: "msg", from: "a3", to: "c3", label: "PreReadAck⟨2⟩" },
         { op: "set", id: "a3", lines: ["votes: 0, 2", "w = 2"] },
         { op: "set", id: "c3", lines: ["a4: 1", "a3: 2"] },
-        { op: "mark", id: "row2", state: "quorum" },
       ] },
     { say: "The client takes the maximum: `i = max(1, 2) = 2`. Row 2 crosses column 1 in `a3`, so the client learns of entry 2.",
       do: [
+        { op: "lit", set: "column", ids: ["a1", "a3"], title: "column 1: write quorum" },
         { op: "set", id: "c3", lines: ["i = 2"] },
       ] },
     { say: "The client sends the read `x` and the index to one replica. It can be any replica.",
       do: [
-        { op: "hide", id: "row2" },
+        { op: "lit", set: "column", ids: null },
+        { op: "lit", set: "row", ids: null },
         { op: "msg", from: "c3", to: "r3", label: "Read⟨x, 2⟩" },
       ] },
     { say: "Replica `r3` executed only up to entry 1. It holds the read.",
