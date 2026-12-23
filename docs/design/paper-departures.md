@@ -260,20 +260,23 @@ paros for a change of members, a disk fault or a compaction is paper-silent.
   for the life of a journal, and every configuration names that many replicas (L35 of
   `known-limits.md`). A replica whose store is lost is formatted again under the same index
   (`JournalConfig::replica_config`) and catches up from the nodes of its pool; it holds no
-  promise and no vote. The shard of the tier (`shard::replicas`) keeps all its replicas but
-  `f`, so the fault engine never takes the stores of `f + 1` of them. Open: the leader keeps the
-  highest report of each replica (`node/watermark.rs`), so the old watermark of a lost replica
-  counts in the floor point until the replica reports past it again, or a leader with no
-  reports takes over. No judge sees this case today: every node keeps its learned log, so a
-  slot that only lost replicas held is still on the nodes. #1949 holds the question for
-  Specular. Each node keeps its
+  promise and no vote. The leader may count the lost store until the replica answers a later
+  beat (D7). The shard of the tier (`shard::replicas`) keeps all its replicas but `f`. A lost
+  replica is no copy of it, from before its new store exists (`shard::lose_replica`) until it
+  durably reports again as much as it ever reported. So the fault engine never takes the stores
+  of `f + 1` replicas that stand behind a floor point, also when one of them started again. The
+  nodes do not make up for such a loss: a node that missed the `Commit`s of a slot below the
+  floor point holds neither the slot nor its vote. Control: the unit test
+  `a_lost_replica_is_no_copy_until_it_holds_what_it_reported`; without the rule, the engine
+  takes a second replica before the first one learned again, and acknowledged slots are gone
+  (#2078). #1949 holds the question of the lost store for Specular. Each node keeps its
   learned log beside the tier (the module doc of `replica_node.rs` says why a node stays a
   learner). Why: a replica is named by its index (`ReplicaId::replier_of`, the rows of a read),
   so the tier keeps its indexes. Check: journal-sim runs a tier of two or three replicas on most
   seeds, on machines of their own that take every fault of the level, and its judges hold; the
   mark `journal-sim: a replica with a lost store learned again` shows a lost replica that learns
-  from the nodes (liveness, not the open case above). The example `replicas` of paros-journal
-  runs a tier with no fault.
+  from the nodes, and the mark `paros-journal: a lost replica holds again what it reported` one
+  that is a whole copy again. The example `replicas` of paros-journal runs a tier with no fault.
 - **D19. A leader skips a late grid column.** SRSM §3.2 makes every column a write
   quorum and needs one whole column to be left; it does not say how the work reaches that column.
   frankenpaxos draws the column at random for each `Phase2a` and avoids none. paros: a member
