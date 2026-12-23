@@ -152,9 +152,10 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23, L24 and L
     is a spare: a little traffic for each spare. journal-sim runs such a node on the machine of
     each lost node, once no shard of the nodes names the lost node any more (moonpool counts the
     copies of a shard by machine); a booking that keeps naming it keeps the machine out; the record
-    rot and the aimed rot strike only the first node of each machine. The machine of a lost matchmaker comes back with no matchmaker on
-    it: the matchmaker pool of a `JournalConfig` is fixed, so it never joins again as a new
-    spare under a new id. journal-sim wipes and damages matchmakers (#1770
+    rot and the aimed rot strike only the first node of each machine. The machine of a lost
+    matchmaker runs a new matchmaker under a new id the same way, once no shard of the
+    matchmakers names the lost one; a node admits a joined matchmaker to its pool when a set
+    that names it reaches it. journal-sim wipes and damages matchmakers (#1770
     (matchmaker faults in journal-sim)); its fault engine never takes more matchmakers than
     the spares can replace (the matchmaker pool shard of `paros_journal::shard`).
   - **One journal for each set of tasks.** A `JournalConfig` names one `JournalId`, and each
@@ -286,3 +287,23 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23, L24 and L
   the longest range can still be restarted by the campaigns of other members (a `Prepare` of a
   node outside the configuration does not restart a member's clock). The first range comes back once a
   leader lasts.
+- **L36. The failure contract is not kept in six places** (`failure-contract.md`, decided by
+  Pierre on 2026-12-23). The contract says what a journal owes when a role stops answering. The
+  code differs:
+  - A leader does not skip a column of a grid that has a silent acceptor (L32), and a reader does
+    not avoid a row that has one: only a retry, one read window later, may take another row.
+  - Nothing replaces a proxy leader, a batcher or an unbatcher: each is a fixed list of addresses
+    of the `JournalConfig`, for the life of the journal. A machine that is lost for good leaves
+    one fewer of each.
+  - No journal has a replica tier, and the core replaces no replica of a tier (L35).
+  - The cell gives the seats of a lost machine only to a new machine at the same address
+    (`cell.md`, decision 4). A machine that is gone for good leaves its journal controllers and
+    its spares with no replacement.
+  - The journal controller has a window for the acceptors (`Policy::silent_windows`) and one for
+    the matchmakers (`Policy::install_ticks`), and none for the other roles (L15).
+  - Only the skip of a proxy leader has a simulation judge tied to its row (the walk
+    `lost-proxy` of consensus-sim, D14).
+
+  What would decide each point: its rule, with a simulation judge and a red control. How the
+  address of a new proxy leader, batcher, unbatcher or replica reaches the leader and the clients
+  is not designed.

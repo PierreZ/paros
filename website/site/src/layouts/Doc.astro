@@ -31,6 +31,7 @@ const PAGES: Record<string, Sibling[]> = {
     { title: "Compartmentalized Paxos", path: "paxos/compartmentalized/" },
     { title: "Quorums", path: "paxos/quorums/" },
     { title: "Concepts", path: "paxos/concepts/" },
+    { title: "The papers", path: "paxos/papers/" },
   ],
   "consensus/": [
     { title: "paros-consensus", path: "consensus/" },
@@ -98,11 +99,13 @@ const prev = i > 0 ? siblings[i - 1] : undefined;
 const next = i >= 0 && i < siblings.length - 1 ? siblings[i + 1] : undefined;
 ---
 <Base title={title} description={description} section={section}>
+  <slot name="head" slot="head" />
   <div class="page">
     <div class="titleblock">
-      {kicker && <div class="kicker label">{kicker}</div>}
+      <slot name="kicker">{kicker && <div class="kicker label">{kicker}</div>}</slot>
       <h1>{title}</h1>
       {description && <p class="lede">{description}</p>}
+      <slot name="meta" />
     </div>
     <article class="prose">
       {status && <div class="callout status" data-tag={status.tag}><p set:html={status.html} /></div>}
@@ -120,8 +123,8 @@ const next = i >= 0 && i < siblings.length - 1 ? siblings[i + 1] : undefined;
     {paxosLab && <script is:inline type="module" src={url("lab.js")} />}
     {(prev || next) && (
       <nav class="pager label" aria-label="Next and previous pages">
-        {prev ? <a href={url(prev.path)}>← {prev.title}</a> : <span />}
-        {next ? <a href={url(next.path)}>{next.title} →</a> : <span />}
+        {prev ? <a rel="prev" href={url(prev.path)}>← {prev.title}</a> : <span />}
+        {next ? <a rel="next" href={url(next.path)}>{next.title} →</a> : <span />}
       </nav>
     )}
   </div>

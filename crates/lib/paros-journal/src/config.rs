@@ -253,8 +253,9 @@ pub struct Tunables {
     /// the same request again: to another batcher, or, with no batcher, to
     /// every node of the journal. The client
     /// table runs a request once, however many copies reach the leader. It is
-    /// also the period at which an operator call with no answer asks the
-    /// matchmakers for the live nodes; the call itself goes once.
+    /// also the period at which a read with no page asks one more node, so a
+    /// short one lets a read wait on many nodes at once, and at which an operator call with no answer asks the matchmakers for the
+    /// live nodes; the call itself goes once.
     /// Floor: above zero, and below [`Tunables::call_timeout`].
     pub resend: Duration,
     /// The time limit of one I/O of the storage of a node or a matchmaker

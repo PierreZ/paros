@@ -84,9 +84,10 @@ rule.
   that stays keeps hosts from the faults that nothing needs any more.
   Registrations and bookings are not judged yet (#1853).
 - **answered**: once the quiet tail finds the journal settled in one
-  leadership, every write sent while it stays in that leadership is
-  answered within the call timeout of its handle. A write that ends
-  `Unknown` then is red (#1844 (batcher walks through dead nodes)).
+  leadership, every write and every read sent while it stays in that
+  leadership is answered within the call timeout of its handle. One that
+  ends `Unknown` then is red (#1844 (batcher walks through dead nodes),
+  #2043 (a read asks spares before members)).
 
 The fault levels stay inside what the journal can heal (Pierre,
 2026-12-12: no excuses, and the system always converges), but at the edge
@@ -368,6 +369,11 @@ node).
 | mark | `paros-journal: a node passes an announcement on to the leader` | a node that does not lead passes a new node's announcement on to the leader it knows |
 | mark | `paros-journal: a task that hears no node asks the matchmakers` | a client or a batcher that hears no node asks the matchmakers where the members are |
 | mark | `paros-journal: a matchmaker tells a task where a member is` | a client or a batcher learns a member that joined later from a matchmaker |
+| mark | `journal-sim: a lost matchmaker's machine joins under a new id` | the machine of a lost matchmaker joins the journal again as a new matchmaker under a new id |
+| count | `matchmaker joined` | a new matchmaker joins the matchmaker pool of the journal |
+| mark | `paros-journal: a controller learns a new matchmaker` | a matchmaker that joined under a new id announces itself, and a controller learns where it is |
+| mark | `paros-journal: a matchmaker tells a task where a matchmaker is` | a task learns where a matchmaker that joined later is from the set that names it |
+| mark | `paros-journal: a node admits a matchmaker that joined later` | a node told of a set that names a matchmaker that joined under a new id admits it to the matchmaker pool of its core |
 | mark | `journal-sim: the operator names no lost matchmaker` | the operator gives up a handover whose target names a lost matchmaker |
 | mark | `journal-sim: a matchmaker loses its disk` | moonpool wipes a matchmaker, and the owner replaces it with a spare |
 | mark | `journal-sim: a matchmaker is wiped while a set is published` | the fault engine wipes a matchmaker while the old and the new set are both declared |

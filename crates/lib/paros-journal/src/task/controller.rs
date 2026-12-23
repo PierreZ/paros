@@ -420,7 +420,12 @@ impl<'a, N: Network> Controller<'a, N> {
                 feedback: Feedback::MatchmakerAnnounce { matchmaker, at },
                 ..
             } => {
-                self.addresses.admit_matchmaker(matchmaker, at);
+                if self.addresses.admit_matchmaker(matchmaker, at) {
+                    probe!(
+                        reachable,
+                        "paros-journal: a controller learns a new matchmaker"
+                    );
+                }
             }
             Packet::Feedback {
                 ask,
