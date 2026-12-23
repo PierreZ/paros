@@ -67,8 +67,10 @@ impl Cluster {
         // moves then do nothing until a beat or an effective floor comes).
         // Only the retire moves wait on it; every other move goes on.
         let sticky = self.checking.filter(|id| {
-            matches!(self.flavor.steer, Steer::Retiring | Steer::HeldCheck)
-                && candidates.contains(id)
+            matches!(
+                self.flavor.steer,
+                Steer::Retiring | Steer::HeldCheck | Steer::SlowLearners | Steer::OldLeader
+            ) && candidates.contains(id)
         });
         let Some(id) = sticky.or_else(|| cx.rng().pick(&candidates).copied()) else {
             return;
@@ -151,8 +153,10 @@ impl Cluster {
     /// a stalled slot replaces (`node/recover.rs`) seldom lasts until a
     /// random retire move comes back.
     pub(super) fn follow_check(&mut self, cx: &mut Cx<'_, Self>) {
-        if !matches!(self.flavor.steer, Steer::Retiring | Steer::HeldCheck)
-            || cx.phase() == moonpool_walk::Phase::Settle
+        if !matches!(
+            self.flavor.steer,
+            Steer::Retiring | Steer::HeldCheck | Steer::SlowLearners | Steer::OldLeader
+        ) || cx.phase() == moonpool_walk::Phase::Settle
         {
             return;
         }
@@ -192,9 +196,16 @@ impl Cluster {
         sometimes!(true, reach::RETIRED);
         cx.record(ClusterEvent::Retire { node: id });
         self.retired.insert(id);
+        let f = self.config.failures();
+        self.ledger.retired(&format!("node {}", id.0), f);
         self.crash_node(id, cx);
         cx.crashed(&super::Party::Node(id));
         self.held_back_campaigns(cx);
+        // The slow learners of the configuration in force learn again, once
+        // no member of an old side waits for its own retirement.
+        if !self.retires_an_old_side() {
+            self.slow_learners.retain(|_, left| left.is_none());
+        }
     }
 
     /// The steer of a [`Steer::HeldCheck`] walk, once node `id` asked its

@@ -2,9 +2,12 @@
 //! node of paros-journal. They call the [`Recorder`] and change nothing:
 //! the code of the node does not know that it is observed.
 //!
+//! - each storage: every batch before the store takes it, and again once it
+//!   is durable, and all that a boot read back, in the types of the event
+//!   stream ([`translate`]). The judge of the stores compares the two.
 //! - [`RecordedStorage`]: after a boot, the promise, the votes and the
-//!   damaged records that the node read back; after a persist returns, each promise and each vote of
-//!   the batch, now durable.
+//!   damaged records that the node read back; after a persist returns, each
+//!   promise and each vote of the batch, now durable.
 //! - [`RecordedMatchmakerStorage`]: a chosen set, once: the successor of
 //!   the set of a matchmaker, when a persist that writes it returns or
 //!   when a boot reads it back (a persist can fail after its batch is
@@ -42,10 +45,8 @@ use paros_journal_moonpool::PacketTooLarge;
 use paros_journal_moonpool::storage::{NodeImage, NodeRecord};
 
 use super::agreement::Agreement;
-use crate::event::{
-    AcceptorId, Ballot, DamagedRecord, LeadReport, MatchmakerRef, MatchmakerReport, NodeReport,
-    VoteRecord,
-};
+use super::translate;
+use crate::event::{AcceptorId, Ballot, LeadReport, MatchmakerRef, MatchmakerReport, NodeReport};
 use crate::runner::Recorder;
 
 /// The ballot of the event stream for a ballot of paros-consensus.
@@ -111,12 +112,20 @@ where
         self.agreement.opened_clean();
         // A batch can be durable and its persist still fail: the boot
         // finds the successor first.
-        self.learn(&image.initial_state());
+        let scalars = image.initial_state();
+        self.learn(&scalars);
+        self.recorder.read_matchmaker_store(
+            translate::matchmaker_image(&image),
+            translate::is_formatted(&scalars),
+        );
         Ok(image)
     }
 
     async fn persist(&mut self, writes: &[MatchmakerWriteOp]) -> io::Result<()> {
+        self.recorder
+            .matchmaker_persists(writes.iter().map(translate::matchmaker_write).collect());
         self.inner.persist(writes).await?;
+        self.recorder.matchmaker_persisted();
         for write in writes {
             match write {
                 MatchmakerWriteOp::SetScalars(scalars) => self.learn(scalars),
@@ -175,28 +184,9 @@ where
         let Some(image) = self.agreement.judge(self.inner.load().await)? else {
             return Ok(None);
         };
-        let (hard_state, _) = image.initial_state();
-        let mut votes = Vec::new();
-        if let Some(last) = image.last_slot() {
-            for slot in image.first_slot().0..=last.0 {
-                if let Some((at, command)) = image.accepted(Slot(slot)) {
-                    votes.push(VoteRecord {
-                        slot,
-                        ballot: ballot(at),
-                        value: command_fingerprint(&command),
-                    });
-                }
-            }
-        }
-        // A damaged record keeps its slot and ballot, and lost its value.
-        let damaged: Vec<DamagedRecord> = image
-            .faulty_entries()
-            .into_iter()
-            .map(|(slot, at)| DamagedRecord {
-                slot: slot.0,
-                ballot: ballot(at),
-            })
-            .collect();
+        let read = translate::node_image(&image);
+        self.recorder.read_store(read.clone());
+        let (votes, damaged) = (read.votes, read.damaged_votes);
         let lost: BTreeSet<u64> = damaged
             .iter()
             .map(|record| NodeRecord::Vote(Slot(record.slot)).id())
@@ -217,26 +207,25 @@ where
             image.sealed_damaged(),
             "journal-sim: a node boots with a damaged sealed state"
         );
-        self.sealed_damaged = image.sealed_damaged();
-        // The promise at a boot is the highest of the stored promise and the
-        // ballots of the stored votes, the damaged ones too: a vote is a
-        // promise of its ballot.
-        let promise = votes
-            .iter()
-            .map(|vote| vote.ballot)
-            .chain(damaged.iter().map(|record| record.ballot))
-            .fold(ballot(hard_state.max_promised_ballot), Ord::max);
-        self.recorder.booted(
-            promise,
-            votes,
-            damaged,
-            image.learned_faulty().iter().map(|slot| slot.0).collect(),
+        assert_sometimes!(
+            image.sealed_ahead(),
+            "journal-sim: a sealed state is ahead of its metainfo"
         );
+        assert_sometimes!(
+            image.vote_ahead(),
+            "journal-sim: a node boots with a vote above its stored promise"
+        );
+        self.sealed_damaged = image.sealed_damaged();
+        self.recorder
+            .booted(read.promise, votes, damaged, read.damaged_learned);
         Ok(Some(image))
     }
 
     async fn persist(&mut self, writes: &[WriteOp]) -> io::Result<()> {
+        self.recorder
+            .persists(writes.iter().filter_map(translate::node_write).collect());
         self.inner.persist(writes).await?;
+        self.recorder.persisted();
         for write in writes {
             match write {
                 WriteOp::Acceptor(AcceptorWrite::SetPromise(promise)) => {

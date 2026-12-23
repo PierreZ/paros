@@ -603,8 +603,7 @@ pub enum Message {
         /// The follower's acceptor floor, on a matchmaker deployment: what
         /// the leader's garbage collection (#123, MMP §3.5 scenario 3)
         /// counts toward "a Phase-2 quorum of `C_b` refuses a Phase 1 below
-        /// my fence, and `f + 1` learners hold the prefix". Absent on plain
-        /// Multi-Paxos, which has no GC.
+        /// my fence". Absent on plain Multi-Paxos, which has no GC.
         #[cfg_attr(feature = "serde", serde(default))]
         floor: Option<Slot>,
         /// The follower's vote watermark
