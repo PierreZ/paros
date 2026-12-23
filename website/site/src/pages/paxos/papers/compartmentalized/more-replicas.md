@@ -38,6 +38,6 @@ This is compartmentalization 3:
 
 ## In paros
 
-- As the paper: the replica `slot % replica_count` answers (`ReplicaId::replier_of` in
+- As the paper: the replica `slot % replica_count` answers the first run of a request (`ReplicaId::replier_of` in
   [`ids.rs`](https://github.com/PierreZ/paros/blob/main/crates/lib/paros-consensus/src/membership/ids.rs)).
-- [Limit L35](https://github.com/PierreZ/paros/blob/main/docs/design/known-limits.md#the-consensus-core): a replica tier keeps its size.
+- [Limit L35](https://github.com/PierreZ/paros/blob/main/docs/design/known-limits.md#the-consensus-core): a replica tier keeps its size. No journal has a replica tier yet.

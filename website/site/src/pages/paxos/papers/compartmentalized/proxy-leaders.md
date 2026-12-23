@@ -14,7 +14,7 @@ It handles [3f + 4 messages](../leader-bottleneck/) for each command:
 - **Broadcasting:** it sends `Phase2a`, collects `Phase2b`, and sends the chosen command to the
   replicas.
 
-In the past, the leader did both jobs, but this is not necessary. So the paper adds at least
+The leader does not have to do both. So the paper adds at least
 `f + 1` **proxy leaders**.
 
 <div data-scene="proxy-leaders"><p class="aside">The animation needs JavaScript.</p></div>
@@ -32,7 +32,7 @@ In the past, the leader did both jobs, but this is not necessary. So the paper a
 Nothing else in the protocol changes. A proxy leader does not vote and does not give log entries.
 
 The leader now handles **2** messages for each command: one in, one out. It is much less of a
-bottleneck, and maybe not a bottleneck at all. A proxy leader now has the `3f + 4` messages, but you
+bottleneck. A proxy leader now has the `3f + 4` messages, but you
 can [add proxy leaders](../scale-proxy-leaders/).
 
 This is compartmentalization 1:
@@ -43,7 +43,7 @@ This is compartmentalization 1:
 
 ## In paros
 
-- Departure [D1](https://github.com/PierreZ/paros/blob/main/docs/design/paper-departures.md#compartmentalized-paxos): paros does not select at random. The log entry and the round give the proxy leader (`proxy_of`
+- Departure [D1](https://github.com/PierreZ/paros/blob/main/docs/design/paper-departures.md#compartmentalized-paxos): paros does not select at random. The log entry and the round give the proxy leader, but the leader can skip one (D14; `proxy_of`
   in [`acceptor_config.rs`](https://github.com/PierreZ/paros/blob/main/crates/lib/paros-consensus/src/membership/acceptor_config.rs)).
 - Departure [D10](https://github.com/PierreZ/paros/blob/main/docs/design/paper-departures.md#compartmentalized-paxos): some rounds run on the leader.
 - The leader also learns each decision from the proxy leader, one message more than in the paper

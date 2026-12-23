@@ -30,4 +30,4 @@ to another paper that shows how to do it.
 ## In paros
 
 - paros builds the split of MultiPaxos only. It does not build Mencius or S-Paxos.
-- [The departures](https://github.com/PierreZ/paros/blob/main/docs/design/paper-departures.md#compartmentalized-paxos) list each rule that paros adds to the paper.
+- [The departures](https://github.com/PierreZ/paros/blob/main/docs/design/paper-departures.md#compartmentalized-paxos) list rules that paros adds to the paper.

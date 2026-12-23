@@ -14,7 +14,7 @@ maliciously. The network can lose, delay and reorder messages.
 **The paper says how many machines each role needs, but it gives no rule for a machine that does
 not answer.**
 
-Who must answer:
+Who answers:
 
 - **A majority**: MultiPaxos with `2f + 1` acceptors and no grid.
 - **A full row** of the grid: Phase 1 of a new leader, and a [linearizable read](../linearizable/).
@@ -35,18 +35,16 @@ A lost command leaves a hole in the log, and the [replicas stop there](../replic
 | Unbatcher, `≥ f + 1` | Only the number (4.2). | The results that it held. |
 
 The system survives `f` failures. If you add machines, `f` stays the same, but `f` failures come
-sooner (3.1). New machines can replace the failed ones, with a reconfiguration protocol.
+sooner (3.1). New machines replace the failed ones, with a reconfiguration protocol.
 
-The change of machines is very short. The time between two failures is many orders of magnitude
-longer.
-
-Two different roles can share one machine (8.1).
+The change of machines is short: the time between two failures is many orders of magnitude
+longer. Two roles can share one machine (8.1).
 
 ## In paros
 
 paros adds rules ([the departures](https://github.com/PierreZ/paros/blob/main/docs/design/paper-departures.md#compartmentalized-paxos)):
 
-- D14: the leader skips a [proxy leader](https://github.com/PierreZ/paros/blob/main/crates/lib/paros-consensus/src/node/proxies.rs) that is behind.
+- D14: the leader skips a [proxy leader](https://github.com/PierreZ/paros/blob/main/crates/lib/paros-consensus/src/node/proxies.rs) that is behind, in half of the rounds.
 - D9: a batcher follows a hint to the new leader, and sends a repeated request to every node.
 - D2: a late replica learns from a peer.
 - A stalled log entry gets [a new round](https://github.com/PierreZ/paros/blob/main/crates/lib/paros-consensus/src/node/recover.rs).

@@ -43,4 +43,5 @@ handles 2.
 
 - With no proxy leader, the leader of paros does the same work: it sends, counts the votes and
   tells the replicas ([`phase2.rs`](https://github.com/PierreZ/paros/blob/main/crates/lib/paros-consensus/src/node/phase2.rs)).
-- It asks every acceptor to vote, not only a majority, so `3f + 4` is not its exact count.
+- With majority quorums, it asks every acceptor to vote, not only a majority, so `3f + 4` is
+  not its exact count.

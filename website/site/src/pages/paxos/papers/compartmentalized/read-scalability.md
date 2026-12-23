@@ -53,4 +53,4 @@ The 663 is from the plot. The text of the paper says "roughly 650,000" for the s
   [leaderless read](https://github.com/PierreZ/paros/blob/main/crates/lib/paros-consensus/src/quorum_read.rs)
   is the read of the paper, with
   [additions](https://github.com/PierreZ/paros/blob/main/docs/design/paper-departures.md#compartmentalized-paxos)
-  (D5, D6).
+  (D5, D6, D12).

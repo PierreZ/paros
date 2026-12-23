@@ -30,7 +30,7 @@ than the mean time between failures.
 
 ## In paros
 
-- Departure [D14](https://github.com/PierreZ/paros/blob/main/docs/design/paper-departures.md#compartmentalized-paxos): the leader skips a proxy leader that is behind
+- Departure [D14](https://github.com/PierreZ/paros/blob/main/docs/design/paper-departures.md#compartmentalized-paxos): in half of the rounds, the leader skips a proxy leader that is behind
   ([`proxies.rs`](https://github.com/PierreZ/paros/blob/main/crates/lib/paros-consensus/src/node/proxies.rs)).
 - Departure [D8](https://github.com/PierreZ/paros/blob/main/docs/design/paper-departures.md#compartmentalized-paxos): a configuration names its `f`, and paros refuses 1 to `f` proxy leaders
   ([`acceptor_config.rs`](https://github.com/PierreZ/paros/blob/main/crates/lib/paros-consensus/src/membership/acceptor_config.rs)).

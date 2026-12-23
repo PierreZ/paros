@@ -45,5 +45,6 @@ This is compartmentalization 4. A read quorum is one row of the grid:
 
 ## In paros
 
-- As the paper: every linearizable read goes around the leader ([`reader.rs`](https://github.com/PierreZ/paros/blob/main/crates/lib/paros-consensus/src/reader.rs),
+- As the paper: a linearizable read does not need the leader. In a journal, the node that
+  serves it can be the leader ([`reader.rs`](https://github.com/PierreZ/paros/blob/main/crates/lib/paros-consensus/src/reader.rs),
   [`quorum_read.rs`](https://github.com/PierreZ/paros/blob/main/crates/lib/paros-consensus/src/quorum_read.rs)).
