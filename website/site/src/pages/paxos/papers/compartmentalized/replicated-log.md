@@ -7,7 +7,7 @@ description: The replicas start in the same state and execute the same commands 
 ---
 
 Several machines keep a copy of one database. Why do all the copies stay the same? Paxos chooses one
-value, but state machine replication chooses a sequence of values: the **log**.
+value, but state machine replication chooses a [sequence of values](../../multi-paxos/one-instance-per-slot/): the **log**.
 
 Each **log entry** holds one state machine command. The log grows with time, and several
 **replicas** of one deterministic state machine execute its commands.
