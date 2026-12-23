@@ -22,6 +22,8 @@ pub struct Mailboxes {
     pub down: BTreeSet<Address>,
     /// How many packets went through the network.
     pub sent: usize,
+    /// How many packets each address sent.
+    pub sent_by: BTreeMap<Address, usize>,
 }
 
 /// The network of one address: it delivers every packet, in order.
@@ -38,6 +40,7 @@ impl Network for Wire {
             return std::future::ready(Ok(()));
         }
         mailboxes.sent += 1;
+        *mailboxes.sent_by.entry(self.me.clone()).or_default() += 1;
         mailboxes
             .queues
             .entry(to.clone())

@@ -183,6 +183,10 @@ pub const MUST_REACH: &[Must] = &[
         "a node steps the packets that wait behind its input, and persists them once (group commit)",
     ),
     mark(
+        "paros-journal: a proxy leader runs the Phase 2 of a slot",
+        "a proxy leader sends the `Accept`s of a slot that a leader delegated, or its `Commit` (§3.1)",
+    ),
+    mark(
         "paros-journal: a batcher sends a batch",
         "a batcher sends a lane to the node it believes leads (§4.1)",
     ),
