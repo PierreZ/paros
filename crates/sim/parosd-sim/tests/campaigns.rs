@@ -37,7 +37,7 @@ const ALWAYS: [&str; 17] = [
     "controller gave its turn up",
     "create during a takeover",
     "create sent again after a lost answer",
-    "health showed a silent machine",
+    "health showed a machine that is down",
     "health showed a whole cell",
 ];
 

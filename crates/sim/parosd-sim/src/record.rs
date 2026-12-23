@@ -422,10 +422,17 @@ impl Record {
         })
     }
 
+    /// The names of the tasks whose store is lost.
+    #[must_use]
+    pub fn lost_tasks(&self) -> BTreeSet<String> {
+        self.lock().lost.iter().map(Task::name).collect()
+    }
+
     /// Whether the journal of `booking` can heal while `machine` is down: the
     /// other machines still have the stores of [`MEMBERS`] nodes and of as
     /// many matchmakers. A lost store never comes back, and a journal gets no
-    /// spare after its birth.
+    /// spare after its birth. The pools of [`paros_journal::shard`] ask the
+    /// same of the faults of the engine.
     #[must_use]
     pub fn heals_without(&self, booking: &Booking, machine: MachineId) -> bool {
         let inner = self.lock();
