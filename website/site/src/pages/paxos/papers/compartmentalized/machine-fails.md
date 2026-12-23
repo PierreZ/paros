@@ -6,13 +6,13 @@ scenes: "machine-fails"
 description: How many machines of each role survive f failures, and what the paper does not say about a machine that fails.
 ---
 
-The paper assumes that machines can crash but do not act maliciously. At most `f` machines fail.
-The network can lose, delay and reorder messages.
+In the paper, at most `f` machines crash, and none acts maliciously. The network can lose, delay
+and reorder messages.
 
 <div data-scene="machine-fails"><p class="aside">The animation needs JavaScript.</p></div>
 
-**The paper says how many machines each role needs to survive `f` failures, but it gives no rule
-for a machine that does not answer.**
+**The paper says how many machines each role needs, but it gives no rule for a machine that does
+not answer.**
 
 Who must answer:
 
@@ -20,32 +20,32 @@ Who must answer:
 - **A full row** of the grid: Phase 1 of a new leader, and a linearizable read.
 - **A full column** of the grid: Phase 2 of each write.
 
-So one acceptor that is down stops its row and its column.
+The grid has `r` rows and `w` columns, with `r, w ≥ f + 1`. Our reading: one acceptor that is down
+stops its row and its column, and `f` failures always leave one full row and one full column.
 
-The grid has `r` rows and `w` columns, and the paper asks for `r, w ≥ f + 1`. So `f` failures or
-fewer always leave one full row and one full column (our reading: the paper does not say it).
+| Role | The paper says | It is silent on |
+|---|---|---|
+| Proposer, `≥ f + 1` | After a leader failure, Phase 1 runs on one row (3.2). | Who sees the failure; how the next leader is elected. |
+| Proxy leader, `≥ f + 1` | The leader selects one at random for each command (3.1). | How the leader stops selecting a dead one; a command that a dead one holds. |
+| Acceptor, `r × w` | Each row meets each column (3.2). In the evaluation nothing is written to disk, because all data is replicated (8.1). | A column or a row with a dead member; an acceptor that restarts. |
+| Replica, `≥ f + 1` | Each one executes all writes, and any one can serve a read (3.4). | A result that a dead one had to send; how a late one gets missing entries. |
+| Batcher, `≥ f + 1` | If it fails, all its unsent commands are lost (9). | If the client sends them again. |
+| Unbatcher, `≥ f + 1` | Only the number (4.2). | The results that it held. |
 
-| Role | Number | The paper says | The paper is silent on |
-|---|---|---|---|
-| Proposer | `≥ f + 1` | After a leader failure, Phase 1 runs on one row (3.2). | Who sees the failure; how the next leader is elected. |
-| Proxy leader | `≥ f + 1` | The leader selects one at random for each command (3.1). | A command that a dead proxy leader holds. |
-| Acceptor | `r × w`, `r, w ≥ f + 1` | Each row meets each column (3.2). | A column or a row with a dead member; an acceptor that restarts. |
-| Replica | `≥ f + 1` | Each one executes all writes, and any one can serve a read (3.4). | A result that a dead replica had to send; how a late replica gets missing entries. |
-| Batcher | `≥ f + 1` | If it fails, all its unsent commands are lost (9). | If the client sends them again. |
-| Unbatcher | `≥ f + 1` | Only the number (4.2). | The results that it held. |
+Section 3.1 has the general answer. The system survives `f` failures with any number of
+machines, but more machines reach `f` failures sooner. New machines can replace the failed ones, with
+a reconfiguration protocol.
 
-The general answer is in section 3.1. The system survives `f` failures with any number of
-machines, but more machines reach `f` failures sooner.
-
-So the operator replaces a failed machine with a reconfiguration protocol. The paper says that this
-takes much less time than the mean time between failures. It cites two such protocols and
-describes none.
+This takes many orders of magnitude less time than the mean time between failures. The paper cites
+two papers and describes no protocol.
 
 Two different roles can share one machine (8.1).
 
 ## In paros
 
-- paros adds rules that the paper does not give: [the departures](https://github.com/PierreZ/paros/blob/main/docs/design/paper-departures.md#compartmentalized-paxos) D14 (a
-  [proxy leader](https://github.com/PierreZ/paros/blob/main/crates/lib/paros-consensus/src/node/proxies.rs) that is behind), D9 (a batcher) and D2 (a late replica).
+- paros adds rules: [the departures](https://github.com/PierreZ/paros/blob/main/docs/design/paper-departures.md#compartmentalized-paxos)
+  D14 (the leader skips a [proxy leader](https://github.com/PierreZ/paros/blob/main/crates/lib/paros-consensus/src/node/proxies.rs) that is behind), D9 (a new leader, and the second
+  send of a request) and D2 (a late replica learns from a peer).
 - A stalled log entry gets [a new round](https://github.com/PierreZ/paros/blob/main/crates/lib/paros-consensus/src/node/recover.rs).
-- Still open: a dead column, L32 of [the known limits](https://github.com/PierreZ/paros/blob/main/docs/design/known-limits.md#the-consensus-core).
+- Still open: with a dead column, the leader campaigns again and again (L32 of
+  [the known limits](https://github.com/PierreZ/paros/blob/main/docs/design/known-limits.md#the-consensus-core)).

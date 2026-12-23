@@ -6,6 +6,8 @@ scenes: "s-paxos"
 description: S-Paxos chooses the order of command ids, and all servers share the work to copy the commands.
 ---
 
+S-Paxos is a variant of MultiPaxos. Like Mencius, it wants to avoid the bottleneck of one leader.
+
 The leader of MultiPaxos puts the full command in each `Phase2a`, and it alone sends these
 messages. When a command has many bytes, or when a batch is large, this copy work is most of the
 cost.

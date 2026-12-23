@@ -1,5 +1,6 @@
 // Figure 18 of the paper (f = 1). Only the proxy leader of this batch is
-// drawn. The case of the timeout (client c4) is our example of the rule.
+// drawn. The meter of p1 counts the messages that it receives, against the 3
+// that it would receive for the first batch with no batcher. The case of the timeout (client c4) is our example of the rule.
 import type { Scene } from "../../papers";
 
 const scene: Scene = {
@@ -24,7 +25,6 @@ const scene: Scene = {
     { id: "a3", kind: "acceptor", label: "a3", at: [2, 4] },
     { id: "a4", kind: "acceptor", label: "a4", at: [3, 4] },
   ],
-  groups: [{ id: "col1", title: "column 1", members: ["a1", "a3"], hidden: true }],
   steps: [
     { say: "Each client selects a batcher at random. Here, three clients select `b1`.",
       do: [
@@ -33,48 +33,49 @@ const scene: Scene = {
         { op: "msg", from: "c3", to: "b1", label: "z" },
         { op: "set", id: "b1", lines: ["x, y, z"] },
       ] },
-    // v2: meter (the messages that p1 receives)
     { say: "Batcher `b1` has sufficiently many commands. It sends one batch, so the leader receives one message and not three.",
       do: [
         { op: "msg", from: "b1", to: "p1", label: "[x,y,z]" },
         { op: "set", id: "b1", lines: ["empty"] },
-        { op: "set", id: "p1", lines: ["got 1 msg"] },
+        { op: "meter", id: "p1", value: 1 / 3, label: "got 1" },
       ] },
     { say: "The leader gives the batch log entry 0. It does not form batches any more.",
-      do: [{ op: "set", id: "p1", lines: ["got 1 msg", "0: [x,y,z]"] }] },
+      do: [{ op: "set", id: "p1", lines: ["0:[x,y,z]"] }] },
     { say: "The leader sends one message to a proxy leader.",
       do: [{ op: "msg", from: "p1", to: "l2", label: "Phase2a⟨0, [x,y,z]⟩" }] },
-    { say: "From here nothing is new. The proxy leader sends the batch to one full column, and the column votes.",
+    { say: "From here nothing is new. The proxy leader sends the batch to one full column.",
       do: [
-        { op: "show", id: "col1" },
         { op: "msg", from: "l2", to: ["a1", "a3"], label: "Phase2a⟨0, [x,y,z]⟩" },
+        { op: "lit", set: "column", ids: ["a1", "a3"], title: "column 1" },
       ] },
-    { do: [
+    { say: "The column votes, so the batch is chosen.",
+      do: [
         { op: "msg", from: "a1", to: "l2", label: "Phase2b⟨0, [x,y,z]⟩" },
         { op: "msg", from: "a3", to: "l2", label: "Phase2b⟨0, [x,y,z]⟩" },
         { op: "mark", id: "a1", state: "voted" },
         { op: "mark", id: "a3", state: "voted" },
-        { op: "mark", id: "col1", state: "quorum" },
         { op: "mark", id: "l2", state: "chosen" },
       ] },
-    // v2: hot (r2)
     { say: "Each replica executes the batch. Replica `r2` must still send one result to each client: the next page changes this.",
       do: [
         { op: "msg", from: "l2", to: ["r1", "r2", "r3"], label: "chosen⟨0, [x,y,z]⟩" },
         { op: "set", id: "r1", lines: ["did x,y,z"] },
         { op: "set", id: "r2", lines: ["did x,y,z", "3 to send"] },
         { op: "set", id: "r3", lines: ["did x,y,z"] },
+        { op: "mark", id: "r2", state: "hot" },
       ] },
     { say: "A different case: only one command arrives at `b3`. The batch is not full, so `b3` waits.",
       do: [
         { op: "msg", from: "c4", to: "b3", label: "v" },
+        { op: "mark", id: "r2", state: "idle" },
         { op: "set", id: "b3", lines: ["v", "timer on"] },
       ] },
     { say: "The timeout expires, so `b3` sends the small batch.",
       do: [
         { op: "msg", from: "b3", to: "p1", label: "[v]" },
         { op: "set", id: "b3", lines: ["empty"] },
-        { op: "set", id: "p1", lines: ["got 2 msgs", "0: [x,y,z]", "1: [v]"] },
+        { op: "set", id: "p1", lines: ["0:[x,y,z]", "1: [v]"] },
+        { op: "meter", id: "p1", value: 2 / 3, label: "got 2" },
       ] },
     { say: "If the load grows, add batchers. They do not talk to each other.",
       do: [{ op: "show", id: "b4" }, { op: "mark", id: "b4", state: "new" }] },

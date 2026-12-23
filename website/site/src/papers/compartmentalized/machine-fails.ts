@@ -1,7 +1,7 @@
 // What the paper says, and does not say, when one machine of each role fails
 // (f = 1, so f + 1 = 2 machines of each role). The paper has no figure for
-// it: the situations are our examples. Each step repairs the machine of the
-// step before, because only one machine can be down at a time.
+// it: the situations are our examples. Each example repairs the machine of the
+// one before, because only one machine can be down at a time.
 import type { Scene } from "../../papers";
 
 const scene: Scene = {
@@ -24,14 +24,8 @@ const scene: Scene = {
     { id: "d1", kind: "unbatcher", label: "d1", at: [2, 4] },
     { id: "d2", kind: "unbatcher", label: "d2", at: [3, 4] },
   ],
-  groups: [
-    { id: "row1", title: "row 1", members: ["a1", "a2"], hidden: true },
-    { id: "row2", title: "row 2", members: ["a3", "a4"], hidden: true },
-    { id: "col1", title: "column 1", members: ["a1", "a3"], hidden: true },
-    { id: "col2", title: "column 2", members: ["a2", "a4"], hidden: true },
-  ],
   steps: [
-    { say: "Each role has at least `f + 1` machines, and the acceptors a grid. Here `f = 1`, so one machine can fail.",
+    { say: "Here `f = 1`: each role has at least two machines, and one machine can fail. Each example starts with all machines good.",
       do: [
         { op: "set", id: "p1", lines: ["leader"] },
         { op: "set", id: "b1", lines: ["x, y"] },
@@ -46,31 +40,33 @@ const scene: Scene = {
         { op: "mark", id: "b1", state: "idle" },
         { op: "set", id: "b1", lines: [] },
         { op: "mark", id: "p1", state: "down" },
-        { op: "set", id: "p1", lines: [] },
-        { op: "set", id: "p2", lines: ["leader"] },
-        { op: "show", id: "row1" },
       ] },
     { say: "The paper says that the new leader runs Phase 1 on one full row (section 3.2). It can be any row.",
-      do: [{ op: "msg", from: "p2", to: ["a1", "a2"], label: "Phase1a" }] },
-    { do: [
+      do: [
+        { op: "msg", from: "p2", to: ["a1", "a2"], label: "Phase1a" },
+        { op: "lit", set: "row", ids: ["a1", "a2"], title: "row 1" },
+      ] },
+    { say: "Each acceptor of the row answers. Now `p2` is the leader.",
+      do: [
         { op: "msg", from: "a1", to: "p2", label: "Phase1b" },
         { op: "msg", from: "a2", to: "p2", label: "Phase1b" },
-        { op: "mark", id: "row1", state: "quorum" },
+        { op: "set", id: "p1", lines: [] },
+        { op: "set", id: "p2", lines: ["leader"] },
       ] },
-    { say: "Proxy leader `l2` fails while it holds the command of log entry 7. The other one can take new commands: there are at least `f + 1` (section 3.1).",
+    { say: "Proxy leader `l2` receives the command of log entry 7, and fails while it holds it.",
       do: [
         { op: "mark", id: "p1", state: "idle" },
-        { op: "hide", id: "row1" },
-        { op: "mark", id: "row1", state: "idle" },
+        { op: "lit", set: "row", ids: null },
         { op: "msg", from: "p2", to: "l2", label: "Phase2a⟨7, x⟩" },
         { op: "mark", id: "l2", state: "down" },
         { op: "set", id: "l2", lines: ["7: x"] },
       ] },
-    { do: [
+    { say: "The other proxy leader can take new commands: there are at least `f + 1` (section 3.1).",
+      do: [
         { op: "msg", from: "p2", to: "l1", label: "Phase2a⟨8, y⟩" },
         { op: "set", id: "l1", lines: ["8: y"] },
       ] },
-    { say: "Entry 8 is chosen but entry 7 is not, so no replica can go past it. The paper does not say who sends the command again.",
+    { say: "After column 1 votes (not drawn), entry 8 is chosen. Entry 7 is not, so no replica can go past it, and the paper does not say who sends its command again.",
       do: [
         { op: "msg", from: "l1", to: ["r1", "r2"], label: "chosen⟨8, y⟩" },
         { op: "slots", id: "r1", cells: [{ label: "7", state: "hole" }, { label: "8", state: "chosen" }] },
@@ -88,25 +84,23 @@ const scene: Scene = {
         { op: "msg", from: "c1", to: "a3", label: "PreRead⟨⟩" },
         { op: "msg", from: "c1", to: "a4", label: "PreRead⟨⟩", lost: true },
         { op: "mark", id: "a4", state: "down" },
-        { op: "show", id: ["col2", "row2"] },
-        { op: "mark", id: "col2", state: "down" },
-        { op: "mark", id: "row2", state: "down" },
+        { op: "lit", set: "column", ids: ["a2", "a4"], title: "column 2, not full" },
+        { op: "lit", set: "row", ids: ["a3", "a4"], title: "row 2, not full" },
       ] },
     { say: "Column 1 and row 1 are full, and any row and any column is good (section 3.2). The paper does not say how the proxy leader or the client changes to them.",
       do: [
-        { op: "hide", id: ["col2", "row2"] },
-        { op: "show", id: ["col1", "row1"] },
-        { op: "mark", id: "col1", state: "quorum" },
-        { op: "mark", id: "row1", state: "quorum" },
+        { op: "lit", set: "column", ids: ["a1", "a3"], title: "column 1, full" },
+        { op: "lit", set: "row", ids: ["a1", "a2"], title: "row 1, full" },
       ] },
     { say: "Replica `r2` fails. The other one executes the same log, and the paper says that any replica can serve a read (section 3.4).",
       do: [
         { op: "mark", id: "a4", state: "idle" },
-        { op: "hide", id: ["col1", "row1"] },
+        { op: "lit", set: "column", ids: null },
+        { op: "lit", set: "row", ids: null },
         { op: "set", id: "l1", lines: [] },
         { op: "msg", from: "c1", to: "r1", label: "Read⟨x, i⟩" },
         { op: "mark", id: "r2", state: "down" },
-        { op: "set", id: "r1", lines: ["answers c1"] },
+        { op: "set", id: "r1", lines: ["answers"] },
       ] },
     { say: "But `r2` had to send the results of one batch. The paper does not say who sends them now.",
       do: [
@@ -121,7 +115,7 @@ const scene: Scene = {
         { op: "mark", id: "d2", state: "down" },
         { op: "set", id: "d2", lines: ["results", "not sent"] },
       ] },
-    { say: "The paper says: replace a failed machine, with a reconfiguration protocol (section 3.1). It cites two such protocols and describes none.",
+    { say: "The paper says that new machines can replace failed ones, with a reconfiguration protocol (section 3.1). It cites two papers for it and describes no protocol.",
       do: [
         { op: "mark", id: "d2", state: "new" },
         { op: "set", id: "d2", lines: ["replaced"] },

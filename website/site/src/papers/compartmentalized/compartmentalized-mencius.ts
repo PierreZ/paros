@@ -26,7 +26,6 @@ const scene: Scene = {
   groups: [
     { id: "P", title: "leaders", members: ["p1", "p2", "p3"] },
     { id: "P4", title: "more leaders", members: ["p1", "p2", "p3", "p4"], hidden: true },
-    { id: "col1", title: "column 1", members: ["a1", "a3"], hidden: true },
   ],
   steps: [
     { say: "Here is decoupled Mencius: many leaders, one group of three acceptors, and two replicas." },
@@ -52,17 +51,18 @@ const scene: Scene = {
       do: [
         { op: "msg", from: "p2", to: "l2", label: "Phase2a⟨i, x⟩" },
         { op: "set", id: "p2", lines: ["i: x"] },
-        { op: "show", id: "col1" },
       ] },
     { say: "The proxy leader sends Phase 2a to one column of the grid.",
-      do: [{ op: "msg", from: "l2", to: ["a1", "a3"], label: "Phase2a⟨i, x⟩" }] },
+      do: [
+        { op: "msg", from: "l2", to: ["a1", "a3"], label: "Phase2a⟨i, x⟩" },
+        { op: "lit", set: "column", ids: ["a1", "a3"], title: "column 1" },
+      ] },
     { say: "The column votes, and the proxy leader counts: `x` is chosen.",
       do: [
         { op: "msg", from: "a1", to: "l2", label: "Phase2b⟨i, x⟩" },
         { op: "msg", from: "a3", to: "l2", label: "Phase2b⟨i, x⟩" },
         { op: "mark", id: "a1", state: "voted" },
         { op: "mark", id: "a3", state: "voted" },
-        { op: "mark", id: "col1", state: "quorum" },
         { op: "mark", id: "l2", state: "chosen" },
       ] },
     { say: "The proxy leader tells all the replicas.",

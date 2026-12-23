@@ -6,8 +6,8 @@ scenes: "mencius-command"
 description: A command of Mencius carries its log entry, so it shows a slow server that it is behind.
 ---
 
-Each server of Mencius leads some log entries. How does a command get chosen, and how does a server
-learn that it is behind?
+Each server of Mencius leads some log entries. How does it get a command chosen, and learn that it
+is behind?
 
 <div data-scene="mencius-command"><p class="aside">The animation needs JavaScript.</p></div>
 
@@ -25,15 +25,15 @@ MultiPaxos leader, an acceptor and a replica.
    servers, and it sends the result of `x` to the client.
 
 In step 3, a server also compares `i` with its own entries. If it is behind, it sends a **skip**
-message with its Phase 2b message. This message tells the other servers to choose a noop in each
+message with its Phase 2b message. It tells the other servers to choose a noop in each
 entry that it owns, up to entry `i`.
 
 Example: the next free entry of a server is entry 10, and it receives a Phase 2a message for
-entry 100. It broadcasts a skip message. The other servers put noops in all its entries between 10
-and 100.
+entry 100. It broadcasts a skip message. The other servers put noops in all the entries that this
+server owns between 10 and 100.
 
-Coordinated Paxos makes sure that noops are chosen correctly. The paper does not
-explain it, and refers to the Mencius paper.
+Coordinated Paxos makes sure that noops are chosen correctly. For the details, the paper refers to
+the Mencius paper.
 
 ## In paros
 

@@ -7,7 +7,7 @@ description: A batch of reads asks one row of acceptors once, and goes to one re
 ---
 
 A read alone needs one message to each acceptor of a row, their answers, and one message to a
-replica. Many reads repeat the same work. A batch can share it.
+replica. A batch of reads can share this work.
 
 <div data-scene="read-batches"><p class="aside">The animation needs JavaScript.</p></div>
 
@@ -24,18 +24,18 @@ Read batching is almost the same as write batching, but the leader has no part i
 
 Read unbatching is the same as write unbatching:
 
-5. The replica executes the batch of reads and puts the results into one result batch.
-6. It sends the result batch to a random unbatcher, which sends each result to its client.
+5. The replica executes the reads and puts the results into one result batch.
+6. It sends this batch to a random unbatcher, which sends each result to its client.
 
-So the batcher does the work that [the client did before](../leaderless-read/): it asks the row
-and computes the maximum.
+So the batcher does the work that [the client did before](../leaderless-read/).
 
-The order of steps 2 and 3 is important (our reading). Each read of `X` started before the batcher asked the
-row, so the watermark covers all operations that ended before any of these reads began.
+The order of steps 2 and 3 is important (our reading). Each read of `X` started before the batcher
+asked the row, so the watermark covers all operations that ended before it.
 
 ## In paros
 
-- A role of its own, the [`Reader`](https://github.com/PierreZ/paros/blob/main/crates/lib/paros-consensus/src/reader.rs), batches the reads. The reads for one replica
-  and one row share one round of `PreRead`.
+- One role, the [`Reader`](https://github.com/PierreZ/paros/blob/main/crates/lib/paros-consensus/src/reader.rs), can put the reads for one
+  replica and one row in one round of `PreRead`. But the journal uses it
+  [in the handle of each client](https://github.com/PierreZ/paros/blob/main/crates/lib/paros-journal/src/handle.rs), with one read in each round.
 - The results of reads do not go through the `Unbatcher`: the driver of the replica answers the
   client.

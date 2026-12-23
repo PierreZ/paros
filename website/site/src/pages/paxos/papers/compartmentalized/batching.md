@@ -3,37 +3,36 @@ layout: ../../../../layouts/Paper.astro
 paper: compartmentalized
 topic: batching
 scenes: "batching"
-description: A batch divides the cost of a message between many commands, but not on the leader and not on the replicas.
+description: With larger batches, the proxy leaders and the acceptors do less work for each command, but the leader and the replicas do not.
 ---
 
-Every protocol of this type can use **batching** to increase throughput, and MultiPaxos too. The
-usual way: clients send their commands to the leader, and the leader groups many commands into
+Every state machine replication protocol can use **batching** to increase throughput, and
+MultiPaxos too. The usual way: clients send their commands to the leader, and the leader groups many commands into
 one batch.
 
-The rest of the protocol does not change. A batch takes the place of a command: one log entry,
-one `Phase2a`, one vote. The one difference is at the replicas: a replica executes one full batch
-at a time, and then it sends one result to each client that has a command in the batch.
+A batch takes the place of a command: one log entry, one `Phase2a`, one vote. Only the replicas
+change: a replica executes one full batch at a time, and then it sends one result to each client
+that has a command in the batch.
 
 <div data-scene="batching"><p class="aside">The animation needs JavaScript.</p></div>
 
-**Batching reduces the messages per command for the proxy leaders and the acceptors, but not for
-the leader and the replicas.**
+**With larger batches, the work of a proxy leader and an acceptor follows the number of batches;
+the work of the leader and the replicas still follows the number of commands.**
 
-A batch divides the cost of one message between many commands:
+The commands of a batch share the communication cost and the computation cost of the protocol:
 
-- **An acceptor** handles two messages for each command without batching, and two messages for
-  each batch with batching. With batches of 10 commands, that is 10 times fewer messages per
-  command.
+- **An acceptor** handles two messages for each command without batching, and two for each
+  batch with batching. With batches of 10, that is 10 times fewer per command.
 - **A proxy leader** also has less work per command as the batch gets larger.
 - **The leader** receives `n` messages and sends one message for a batch of `n` commands. Its
-  communication cost follows the number of commands, not the number of batches.
+  cost follows the number of commands.
 - **A replica** has the same problem at the other end: it sends `n` results for a batch of `n`
   commands.
 
-So the leader is now a very probable bottleneck. [Batchers](../batchers/) correct this first, and
+So the leader is a very probable bottleneck. [Batchers](../batchers/) correct this first, and
 then [unbatchers](../unbatchers/) correct the replicas.
 
 ## In paros
 
 - As in the paper, one log entry holds a batch of requests
-  ([`Command::Batch`](https://github.com/PierreZ/paros/blob/main/crates/lib/paros-consensus/src/batcher.rs)). The replica judges each request alone, in batch order.
+  ([`Command::Batch`](https://github.com/PierreZ/paros/blob/main/crates/lib/paros-consensus/src/journal/command.rs)). The replica judges each request alone, in batch order.

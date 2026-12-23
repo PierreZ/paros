@@ -3,7 +3,7 @@ layout: ../../../../layouts/Paper.astro
 paper: compartmentalized
 topic: compartmentalized-s-paxos
 scenes: "compartmentalized-s-paxos"
-description: S-Paxos takes the steps of MultiPaxos for its ids, and the same steps for its commands.
+description: The ids of S-Paxos take the steps of MultiPaxos, the disseminators scale and the stabilizers get a grid.
 ---
 
 In S-Paxos the leader does not send commands, but it still broadcasts ids. It is no longer a
@@ -12,21 +12,21 @@ stabilizers can also become bottlenecks.
 
 <div data-scene="compartmentalized-s-paxos"><p class="aside">The animation needs JavaScript.</p></div>
 
-**S-Paxos takes the steps of MultiPaxos on the control path, and the same steps on its data
-path.**
+**The leader's ids take the steps of MultiPaxos; the disseminators scale and the stabilizers get a
+grid.**
 
-On the control path, the paper adds proxy leaders, an acceptor grid and more replicas. On the data
-path, it does this:
+The paper adds proxy leaders, acceptor grids and more replicas. For the commands, it also does this:
 
 - It adds disseminators, which scale easily.
-- It puts the stabilizers in a grid.
+- It puts the stabilizers in a grid. The text of the paper says "disseminator grids", but its figure
+  draws a grid of stabilizers.
 
 The deployment for `f` faults then has:
 
 | Role | In the drawing | How many |
 |---|---|---|
-| disseminators | `d1`, `d2` (tag BA) | at least `f + 1` |
-| stabilizers | `s1` to `s4` (tag AC) | a grid, at least `f + 1` by at least `f + 1` |
+| disseminators | `d1` to `d3` | at least `f + 1` |
+| stabilizers | `s1` to `s4` | a grid, at least `f + 1` by at least `f + 1` |
 | proposers | `p1` | at least `f + 1` |
 | proxy leaders | `l2` | at least `f + 1` |
 | acceptors | `a1` to `a4` | a grid, at least `f + 1` by at least `f + 1` |
