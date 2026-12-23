@@ -166,8 +166,10 @@ generations in one quorum.
 - `consensus-sim`'s flavor `Flavor::handover` and `Action::Handover` (`cluster/handover.rs`),
   with the sites "cluster: a handover chose a new matchmaker set" and "cluster: a wiped bootstrap
   matchmaker booted inactive". `Mutant::ShrinkBootstrap` is refused by the trace check.
-- A matchmaker serves one journal (#1430 (tenant catalog in the cell)), so a `Stopped` answer
-  carries its whole registry and a `Bootstrap` the whole rebuilt one.
+- A matchmaker serves one journal (#1430 (tenant catalog in the cell)). A `Stopped` answer
+  carries one page of its registry and a `Bootstrap` one page of the rebuilt one, each with a
+  cursor and the digest of the whole registry (#1873 (page the handover registry), departure
+  M16).
 
 **Divergences from the sources:**
 
