@@ -33,7 +33,14 @@ fn ballot(round: u64) -> Ballot {
 fn a_round_is_whole_on_its_row_at_the_maximum_watermark() {
     let mut reads: QuorumReads<NodeId> = QuorumReads::new();
     assert!(reads.is_empty(), "no round is open yet");
-    let addressees = reads.open(1, Some(1), basis(grid(), ballot(0)), &BTreeSet::new(), 0);
+    let addressees = reads.open(
+        1,
+        Some(1),
+        basis(grid(), ballot(0)),
+        &Avoided::default(),
+        0,
+        0,
+    );
     assert_eq!(addressees, Some(vec![NodeId(4), NodeId(5), NodeId(6)]));
     assert_eq!(reads.pending()[0].row(), Some(1));
     assert_eq!(reads.pending()[0].since(), ballot(0));
@@ -77,7 +84,14 @@ fn a_round_is_whole_on_its_row_at_the_maximum_watermark() {
 fn an_answer_from_outside_the_row_is_ignored() {
     let mut reads: QuorumReads<NodeId> = QuorumReads::new();
     // Row 1 = {4, 5, 6}; node 1 is in row 0.
-    let _ = reads.open(1, Some(1), basis(grid(), ballot(1)), &BTreeSet::new(), 0);
+    let _ = reads.open(
+        1,
+        Some(1),
+        basis(grid(), ballot(1)),
+        &Avoided::default(),
+        0,
+        0,
+    );
     assert_eq!(
         reads.fold(1, NodeId(1), Some(Slot(9)), None),
         PreReadFold::Ignored,
@@ -104,7 +118,14 @@ fn an_answer_from_outside_the_row_is_ignored() {
 fn an_unvoted_row_is_whole_at_the_empty_index() {
     let mut reads: QuorumReads<NodeId> = QuorumReads::new();
     let majority = AcceptorConfig::new((0..3).map(NodeId).collect(), QuorumSystem::Majority);
-    let addressees = reads.open(4, None, basis(majority, ballot(0)), &BTreeSet::new(), 0);
+    let addressees = reads.open(
+        4,
+        None,
+        basis(majority, ballot(0)),
+        &Avoided::default(),
+        0,
+        0,
+    );
     assert_eq!(addressees, Some(vec![NodeId(0), NodeId(1), NodeId(2)]));
     assert_eq!(reads.fold(4, NodeId(1), None, None), PreReadFold::Counted);
     assert!(whole(&mut reads).is_empty(), "one of three is no majority");
@@ -118,7 +139,14 @@ fn an_unvoted_row_is_whole_at_the_empty_index() {
 #[test]
 fn a_newer_ballot_abandons_the_round() {
     let mut reads: QuorumReads<NodeId> = QuorumReads::new();
-    let _ = reads.open(0, Some(0), basis(grid(), ballot(1)), &BTreeSet::new(), 0);
+    let _ = reads.open(
+        0,
+        Some(0),
+        basis(grid(), ballot(1)),
+        &Avoided::default(),
+        0,
+        0,
+    );
     assert_eq!(
         reads.fold(0, NodeId(1), Some(Slot(1)), Some(ballot(1))),
         PreReadFold::Counted,
@@ -137,8 +165,22 @@ fn a_newer_ballot_abandons_the_round() {
 #[test]
 fn a_round_expires_by_ttl() {
     let mut reads: QuorumReads<NodeId> = QuorumReads::new();
-    let _ = reads.open(0, Some(0), basis(grid(), ballot(0)), &BTreeSet::new(), 5);
-    let _ = reads.open(1, Some(1), basis(grid(), ballot(0)), &BTreeSet::new(), 9);
+    let _ = reads.open(
+        0,
+        Some(0),
+        basis(grid(), ballot(0)),
+        &Avoided::default(),
+        5,
+        5,
+    );
+    let _ = reads.open(
+        1,
+        Some(1),
+        basis(grid(), ballot(0)),
+        &Avoided::default(),
+        9,
+        9,
+    );
     assert_eq!(reads.expire(13, 8), Vec::<u64>::new(), "at the window edge");
     assert_eq!(reads.expire(15, 8), vec![0]);
     assert_eq!(reads.pending().len(), 1);
@@ -154,28 +196,35 @@ fn a_round_expires_by_ttl() {
 fn a_named_read_row_is_honoured_or_falls_back() {
     let grid = grid();
     assert_eq!(
-        grid.read_row(4, Some(1), &BTreeSet::new()),
+        grid.read_row(4, Some(1), &Avoided::default()),
         Some(1),
         "a named row is honoured"
     );
     assert_eq!(
-        grid.read_row(4, None, &BTreeSet::new()),
+        grid.read_row(4, None, &Avoided::default()),
         Some(0),
         "the default row is ctx % rows"
     );
     assert_eq!(
-        grid.read_row(5, Some(2), &BTreeSet::new()),
+        grid.read_row(5, Some(2), &Avoided::default()),
         Some(1),
         "a row past the last falls back"
     );
     let majority = AcceptorConfig::new((1..=3).map(NodeId).collect(), QuorumSystem::Majority);
     assert_eq!(
-        majority.read_row(4, Some(0), &BTreeSet::new()),
+        majority.read_row(4, Some(0), &Avoided::default()),
         None,
         "a majority names no row"
     );
     let mut reads: QuorumReads<NodeId> = QuorumReads::new();
-    let addressees = reads.open(0, Some(2), basis(grid, ballot(0)), &BTreeSet::new(), 0);
+    let addressees = reads.open(
+        0,
+        Some(2),
+        basis(grid, ballot(0)),
+        &Avoided::default(),
+        0,
+        0,
+    );
     assert_eq!(addressees, Some(vec![NodeId(1), NodeId(2), NodeId(3)]));
     assert_eq!(reads.pending()[0].row(), Some(0));
 }
@@ -188,7 +237,7 @@ fn a_round_is_whole_at_its_basis_fence() {
     let mut reads: QuorumReads<NodeId> = QuorumReads::new();
     let majority = AcceptorConfig::new((0..3).map(NodeId).collect(), QuorumSystem::Majority);
     let fenced = ReadBasis::new(majority, ballot(7), Some(Slot(3)));
-    let _ = reads.open(0, None, fenced, &BTreeSet::new(), 0);
+    let _ = reads.open(0, None, fenced, &Avoided::default(), 0, 0);
     assert_eq!(
         reads.pending()[0].fence(),
         Some(Slot(3)),
@@ -218,13 +267,27 @@ fn a_token_in_use_opens_nothing() {
     assert!(!reads.is_open(7));
     assert!(
         reads
-            .open(7, Some(0), basis(grid(), ballot(1)), &BTreeSet::new(), 0)
+            .open(
+                7,
+                Some(0),
+                basis(grid(), ballot(1)),
+                &Avoided::default(),
+                0,
+                0
+            )
             .is_some()
     );
     assert!(reads.is_open(7));
     assert!(!reads.is_open(8));
     assert_eq!(
-        reads.open(7, Some(1), basis(grid(), ballot(2)), &BTreeSet::new(), 3),
+        reads.open(
+            7,
+            Some(1),
+            basis(grid(), ballot(2)),
+            &Avoided::default(),
+            3,
+            3
+        ),
         None,
         "a second open at one token is refused"
     );
@@ -234,7 +297,14 @@ fn a_token_in_use_opens_nothing() {
     assert!(!reads.is_open(7));
     assert!(
         reads
-            .open(7, Some(1), basis(grid(), ballot(2)), &BTreeSet::new(), 100)
+            .open(
+                7,
+                Some(1),
+                basis(grid(), ballot(2)),
+                &Avoided::default(),
+                100,
+                100
+            )
             .is_some()
     );
 }
@@ -304,15 +374,21 @@ fn a_token_at_another_index_is_held_again_and_only_linearizable_reads_are_highes
     );
 }
 
+fn avoided(refused: &[u64], silent: &[u64]) -> Avoided<NodeId> {
+    let ids = |ids: &[u64]| ids.iter().copied().map(NodeId).collect();
+    Avoided {
+        refused: ids(refused),
+        silent: ids(silent),
+    }
+}
+
 /// The default row of a token gives way to the rows that the refusals do
 /// not stop, in turn; a named row stands, and so does the default when the
 /// refusals stop every row.
 #[test]
 fn a_read_goes_past_the_rows_that_the_refusals_stop() {
     let grid = AcceptorConfig::new((1..=6).map(NodeId).collect(), QuorumSystem::grid(3, 2));
-    let row = |ctx, chosen, refused: &[u64]| {
-        grid.read_row(ctx, chosen, &refused.iter().copied().map(NodeId).collect())
-    };
+    let row = |ctx, chosen, refused: &[u64]| grid.read_row(ctx, chosen, &avoided(refused, &[]));
     let first: BTreeSet<u64> = grid
         .phase1_addressees(Some(0))
         .iter()
@@ -333,8 +409,35 @@ fn a_read_goes_past_the_rows_that_the_refusals_stop() {
         .into_iter()
         .flat_map(|row| grid.phase1_addressees(Some(row)))
         .collect();
+    let stopped = Avoided {
+        refused: stopped,
+        ..Avoided::default()
+    };
     let rows = [0, 4, 8, 12].map(|ctx| grid.read_row(ctx, None, &stopped));
     assert_eq!(rows, [2, 3, 2, 3].map(Some));
+}
+
+/// A silent acceptor stops its row while another row has none. When every row
+/// that the refusals leave has one, the read goes to one of those, never to a
+/// row that a refusal stops.
+#[test]
+fn a_read_goes_past_a_silent_row_while_another_one_answers() {
+    // The rows are (1, 2), (3, 4) and (5, 6).
+    let grid = AcceptorConfig::new((1..=6).map(NodeId).collect(), QuorumSystem::grid(3, 2));
+    let row = |ctx, chosen, refused: &[u64], silent: &[u64]| {
+        grid.read_row(ctx, chosen, &avoided(refused, silent))
+    };
+    assert_eq!(row(0, None, &[], &[1]), Some(1));
+    assert_eq!(row(3, None, &[], &[1]), Some(2), "the others share");
+    assert_eq!(row(1, None, &[], &[1]), Some(1));
+    assert_eq!(row(0, Some(0), &[], &[1]), Some(0), "a named row stands");
+    assert_eq!(row(0, None, &[3], &[1]), Some(2));
+    assert_eq!(row(0, None, &[], &[1, 3, 5]), Some(0), "all are silent");
+    assert_eq!(
+        row(0, None, &[1, 3], &[5]),
+        Some(2),
+        "a silent acceptor can answer, one that refused cannot"
+    );
 }
 
 /// Every order of `items`.
@@ -403,7 +506,8 @@ fn refusals_stop_a_round_exactly_when_the_newer_ballot_may_have_won() {
                         0,
                         row,
                         basis(config.clone(), ballot(1)),
-                        &BTreeSet::new(),
+                        &Avoided::default(),
+                        0,
                         0,
                     );
                     let mut done = Vec::new();
@@ -433,7 +537,7 @@ fn refusals_stop_a_round_exactly_when_the_newer_ballot_may_have_won() {
 fn a_refusal_takes_back_an_earlier_answer() {
     let config = AcceptorConfig::new((0..3).map(NodeId).collect(), QuorumSystem::Majority);
     let mut reads: QuorumReads<NodeId> = QuorumReads::new();
-    let _ = reads.open(0, None, basis(config, ballot(1)), &BTreeSet::new(), 0);
+    let _ = reads.open(0, None, basis(config, ballot(1)), &Avoided::default(), 0, 0);
     let mut fold = |from, fence| reads.fold(0, NodeId(from), Some(Slot(from)), Some(ballot(fence)));
     assert_eq!(fold(0, 1), PreReadFold::Counted);
     assert_eq!(fold(0, 2), PreReadFold::Refused);

@@ -216,6 +216,12 @@ pub enum Steer {
     /// is cut off from every party but the readers, and every other reader
     /// still gets its answers. Then the cut heals.
     CutOffNode,
+    /// Steered toward a member that is silent for a time, as one that is down
+    /// (`cluster/silent.rs`): in the settle rounds the network loses every
+    /// message to it and from it, and every other reader still gets its answers
+    /// without delay. Then the cut heals, and the row of the member serves reads
+    /// again.
+    SilentNode,
     /// Steered toward a leader that its own reconfiguration removes under a
     /// steady load (`cluster/removed.rs`): in the settle rounds the leader
     /// moves the journal to a configuration without itself, and a client
@@ -266,6 +272,7 @@ macro_rules! for_each_flavor {
             lagging_reads,
             cut_off_reads,
             cut_off_grid_reads,
+            silent_grid_reads,
             removed_leader,
             lagging_grid_reads,
             handover,
@@ -871,6 +878,23 @@ impl Flavor {
         }
     }
 
+    /// Leaderless reads on a full grid of two rows while a member is silent,
+    /// and once it is back ([`Steer::SilentNode`]).
+    #[must_use]
+    pub fn silent_grid_reads() -> Self {
+        Self {
+            name: "silent-grid-reads",
+            steer: Steer::SilentNode,
+            reach: &[
+                reach::NODE_READ,
+                reach::SILENT_ROW_ASKED,
+                reach::SILENT_NEW_LEADER,
+                reach::SILENT_ROW_SERVES,
+            ],
+            ..Self::cut_off_grid_reads()
+        }
+    }
+
     /// A leader moves the journal to a configuration without itself while a
     /// client keeps writing ([`Steer::RemovedLeader`]).
     #[must_use]
@@ -1240,6 +1264,19 @@ pub enum Mutant {
     /// stops until it learns a newer basis. Caught by
     /// [`READ_PAST_REFUSAL`](crate::cluster::READ_PAST_REFUSAL).
     RefusalStopsReads,
+    /// A silent node answers only the rounds that do not count its answer, so
+    /// each reader takes it for one that answers and sends reads to its row
+    /// again. Caught by
+    /// [`READ_PAST_SILENCE`](crate::cluster::READ_PAST_SILENCE).
+    AnswersNoRound,
+    /// Each reader forgets the silent node once, when it holds the basis of a
+    /// leader that came in the silence. Caught by
+    /// [`READ_PAST_SILENCE`](crate::cluster::READ_PAST_SILENCE).
+    ForgetsAtLeadership,
+    /// The driver drops each `PreReadAck` of a node that was silent and came
+    /// back, as a reader that never takes its row again. Caught by
+    /// [`ROW_SERVES`](crate::cluster::ROW_SERVES).
+    DeafToTheReturned,
     /// The driver gives a leader that its own reconfiguration removed no
     /// election clock, and the network loses every vote for its rounds, so
     /// they never decide and it never resigns. Caught by
