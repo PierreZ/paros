@@ -312,7 +312,10 @@ impl<'a, N: Network> Controller<'a, N> {
             ordered: None,
             booked: BTreeMap::new(),
             called: BTreeMap::new(),
-            handover: MatchmakerReconfigurer::new(id, random.between(1, u64::MAX)),
+            // The bootstrap goes in the pages that the matchmakers of the
+            // journal use for their own answers.
+            handover: MatchmakerReconfigurer::new(id, random.between(1, u64::MAX))
+                .with_registry_page(config.core_limits().registry_page),
             resend_in: 0,
             lost_rounds: 0,
             lost_round: false,
