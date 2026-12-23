@@ -21,7 +21,7 @@ const ROUND: usize = 6;
 const ROUNDS: usize = 10;
 
 /// What every level must do.
-const ALWAYS: [&str; 17] = [
+const ALWAYS: [&str; 21] = [
     "cell formed",
     "journal created",
     "task of a created journal",
@@ -39,6 +39,10 @@ const ALWAYS: [&str; 17] = [
     "create sent again after a lost answer",
     "health showed a machine that is down",
     "health showed a whole cell",
+    "status showed a machine that is down",
+    "status showed a whole cell",
+    "status with no controller",
+    "status of a healing journal",
 ];
 
 /// Runs green rounds at `level` until each of [`ALWAYS`] and of `wanted`
@@ -116,7 +120,7 @@ fn a_cell_holds_under_partitions() {
 
 #[test]
 fn a_cell_holds_with_long_down_times() {
-    holds(Level::LongDown, &["init gave up"]);
+    holds(Level::LongDown, &["init gave up", "status in a move"]);
 }
 
 #[test]
@@ -150,7 +154,10 @@ fn a_cell_holds_on_rotting_disks() {
 
 #[test]
 fn a_cell_holds_under_every_fault() {
-    holds(Level::Top, &["machine asked for a restart"]);
+    holds(
+        Level::Top,
+        &["machine asked for a restart", "status with no answer"],
+    );
 }
 
 #[test]
@@ -207,6 +214,35 @@ fn a_controller_that_stops_on_a_refusal_turns_red() {
 #[test]
 fn a_controller_that_never_says_silent_turns_red() {
     turns_red(Level::Calm, Break::NeverSilent, &["health:"]);
+}
+
+#[test]
+fn a_status_that_trusts_silence_turns_red() {
+    turns_red(Level::Reboot, Break::StatusTrustsSilence, &["status:"]);
+}
+
+#[test]
+fn a_status_that_trusts_an_address_turns_red() {
+    turns_red(
+        Level::Wipe,
+        Break::StatusTrustsAddress,
+        &["it was a new machine"],
+    );
+}
+
+#[test]
+fn a_status_that_keeps_an_old_controller_turns_red() {
+    turns_red(Level::Calm, Break::StatusKeepsController, &["status:"]);
+}
+
+#[test]
+fn a_status_that_keeps_old_members_turns_red() {
+    turns_red(Level::Reboot, Break::StatusKeepsMembers, &["status:"]);
+}
+
+#[test]
+fn a_status_with_no_time_limit_turns_red() {
+    turns_red(Level::LongDown, Break::StatusHasNoLimit, &["is the limit"]);
 }
 
 #[test]

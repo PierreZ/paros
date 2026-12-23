@@ -291,6 +291,24 @@ fn a_report_names_each_task_and_the_position_of_the_cell() {
 }
 
 #[test]
+fn a_machine_names_the_machines_that_it_knows() {
+    assert_eq!(answer::machines(None).status(), Status::NotReady);
+    let mut cell = Cell::formed(&plan(WriteLimits::DEFAULT));
+    let joins = cell.join(MachineId(9), socket(2));
+    let joins = joins.expect("a free address").expect("a new machine");
+    assert!(cell.apply(Seq(0), joins).is_ok());
+
+    let reply = answer::machines(Some(&cell));
+    assert_eq!(reply.status(), Status::Done);
+    let told = (reply.machines.into_iter()).map(|one| (one.machine, one.socket, one.in_service));
+    let mut expected: Vec<_> = (1..=5)
+        .map(|n| (u64::from(n), socket(n).to_string(), n != 2))
+        .collect();
+    expected.push((9, socket(2).to_string(), true));
+    assert_eq!(told.collect::<Vec<_>>(), expected);
+}
+
+#[test]
 fn the_health_of_each_machine_comes_from_a_whole_round() {
     let cell = Cell::formed(&plan(WriteLimits::DEFAULT));
     let machines = cell.machines().iter();

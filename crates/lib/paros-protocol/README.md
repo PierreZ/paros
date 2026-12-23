@@ -6,7 +6,7 @@ crate has no rule and depends on no other crate of paros.
 | Service | Where | Calls |
 |---|---|---|
 | `WhereIs` | a fixed endpoint, on every machine | where the others are |
-| `Catalog` | every machine | `open`, `list`, `list_tenants`, `plan` |
+| `Catalog` | every machine | `open`, `list`, `list_tenants`, `plan`, `report`, `machines` |
 | `Formation` | every machine | `identify`, `form` |
 | `CellController` | the machine of the controller | `create_tenant`, `create`, `register`, `health` |
 
@@ -17,7 +17,9 @@ reaches a later process at the same address.
 `identify` and `form` are the calls of `cell init`. A machine takes one plan in
 its life, under the ticket of its last `identify` answer.
 
-`plan` gives a new machine the plan of the cell. It needs no controller.
+`plan` gives a new machine the plan of the cell. `report` says what the machine
+does, and `machines` names the machines of the cell, from the copy that the
+machine has. None of them needs a controller.
 
 The answer of `create_tenant` and `create` carries the position of the record.
 `open`, `list` and `list_tenants` can name a position: a machine that did not

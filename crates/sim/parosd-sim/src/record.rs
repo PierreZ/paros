@@ -28,7 +28,8 @@ use journal_sim::event::{Event, JournalRef, Registry};
 use journal_sim::runner::Recorder;
 use journal_sim::topology::TaskId;
 use journal_sim::under_test::{matchmaker_task, node_task};
-use moonpool_sim::{SimContext, SimFaultEvent, SimFaultRecord, TimeProvider};
+use moonpool_sim::{RandomProvider, SimContext, SimFaultEvent, SimFaultRecord, TimeProvider};
+use paros_consensus::Ballot;
 use paros_consensus::journal::JournalId;
 use paros_consensus::matchmaker::{MatchmakerWriteOp, MemRegistry};
 use paros_control::cell::{Booking, Description, MachineId, Plan, Task, TenantId};
@@ -69,6 +70,11 @@ struct Inner {
     quiet: bool,
     /// The machine that the quiet tail holds down.
     held: Option<String>,
+    /// The last move of each journal, by the ballot that ends it, with how
+    /// many more of its garbage collections the network loses.
+    moves: BTreeMap<JournalId, (Ballot, u32)>,
+    /// A long move began, and nobody looked at it.
+    long_move: bool,
     counts: BTreeMap<&'static str, u64>,
     reds: Vec<String>,
     story: Vec<String>,
@@ -92,9 +98,24 @@ impl Default for Written {
     }
 }
 
+/// How often the network makes a move of a journal long.
+const LONG_MOVE: f64 = 0.2;
+
+/// Whether a machine runs, and as whom ([`Record::presence`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Presence {
+    pub(crate) up: bool,
+    /// How many times it started. With the same number at two moments, it had
+    /// one life, or was down, all the time between.
+    pub(crate) starts: usize,
+    pub(crate) id: Option<MachineId>,
+}
+
 /// What a machine did, over all its starts.
 #[derive(Default)]
 struct Machine {
+    /// How many times it started.
+    starts: usize,
     /// How many times its disk was wiped, at its last start.
     wipes: usize,
     /// The id that it had at its last start on this disk.
@@ -267,6 +288,55 @@ impl Record {
         known.unwrap_or_else(|| *self.lock().pace.insert(Pace::draw(ctx)))
     }
 
+    /// Whether the network loses this garbage collection of `journal`, which
+    /// ends a move. It loses the first ones of some moves, so that a `status`
+    /// can run in the middle.
+    pub(crate) fn loses_gc(&self, journal: JournalId, ends: Ballot, ctx: &SimContext) -> bool {
+        let mut inner = self.lock();
+        if inner.quiet {
+            return false;
+        }
+        if inner
+            .moves
+            .get(&journal)
+            .is_none_or(|(last, _)| *last < ends)
+        {
+            let long = ctx.random().random_bool(LONG_MOVE);
+            let lost = if long {
+                ctx.random().random_range(100..400)
+            } else {
+                0
+            };
+            inner.moves.insert(journal, (ends, lost));
+            inner.long_move |= long;
+        }
+        let left = inner.moves.get_mut(&journal).map(|(_, left)| left);
+        left.is_some_and(|left| {
+            let loses = *left > 0;
+            *left = left.saturating_sub(1);
+            loses
+        })
+    }
+
+    /// Whether a long move began since the last call.
+    pub(crate) fn sees_long_move(&self) -> bool {
+        std::mem::take(&mut self.lock().long_move)
+    }
+
+    /// Each machine that ever started, by its ip.
+    pub(crate) fn presence(&self) -> BTreeMap<String, Presence> {
+        let inner = self.lock();
+        let machines = inner.machines.iter().map(|(ip, machine)| {
+            let presence = Presence {
+                up: inner.up.contains(ip),
+                starts: machine.starts,
+                id: machine.id,
+            };
+            (ip.clone(), presence)
+        });
+        machines.collect()
+    }
+
     /// Must the machine at `ip` stay down?
     #[must_use]
     pub fn is_held(&self, ip: &str) -> bool {
@@ -317,6 +387,7 @@ impl Record {
         }
         inner.up.insert(ip.to_owned());
         let machine = inner.machines.entry(ip.to_owned()).or_default();
+        machine.starts += 1;
         machine.cell = None;
         let disk_gone = wipes > machine.wipes;
         machine.wipes = wipes;
