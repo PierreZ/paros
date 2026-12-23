@@ -14,7 +14,7 @@ const scene: Scene = {
     { id: "C2", kind: "acceptor", label: "all of C2", at: [2, 2], hidden: true },
   ],
   steps: [
-    { say: "The proposer `a` owns round `(0,a,1)` and selected `C1` for it. The matchmakers reported one prior configuration, `C0`.",
+    { say: "Our example: the proposer `a` owns round `(0,a,1)` and selected `C1` for it. The matchmakers reported one prior configuration, `C0`.",
       do: [
         { op: "set", id: "m", lines: ["(0,a,0): C0", "(0,a,1): C1"] },
         { op: "set", id: "a", lines: ["(0,a,1)", "H = {C0}"] },

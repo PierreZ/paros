@@ -27,8 +27,8 @@ The method needs time before the request, and there are two cases:
 - **A live leader that changes its acceptors.** The clients write all the time, so there is no
   quiet moment. If the leader stops to run Phase 1 again, they see a pause.
 
-For the second case the paper has a second optimization: do not run Phase 1 at all. The
-[next page](../phase-1-bypass/) shows when that is safe.
+For the second case the paper has a second optimization: skip Phase 1 where the
+leader already knows its answer. The [next page](../phase-1-bypass/) shows when that is safe.
 
 <aside class="callout" data-tag="In paros">
 <p>The same: when its election clock fires, a node opens the matchmaking and then Phase 1, with no

@@ -17,8 +17,12 @@ rule that starts a change.
 
 A configuration tolerates `f` failures. So with `2f+1` acceptors, one lost acceptor forces nothing.
 
-The paper only says that failed machines must be replaced in a reasonable time. Its [experiment](../experiment-acceptors/) waits
-5 seconds, a delay that the authors call arbitrary.
+The paper only says that `f` failures are unlikely as long as failed machines are replaced in a
+reasonable time. This is a condition, not a duty.
+
+Its [experiment](../experiment-acceptors/) waits 5 seconds, a delay that the authors call arbitrary.
+Until the replacement, the writes continue but are slower: the leader sends each `Phase2A` to a random Phase 2
+quorum only (section 7.1).
 
 ## Where does f+1 come from?
 
@@ -30,15 +34,15 @@ drawing is our reading.
 
 | Acceptors | Phase 2 needs | One lost acceptor, `f = 1` |
 |---|---|---|
-| `2f+1` | `f+1` | the writes continue |
+| `2f+1` | `f+1` | the writes continue (slower in the experiment) |
 | `f+1` | all | the writes wait for a reconfiguration |
 
-The `f+1` **answers** of the `2f+1` matchmakers are a different number. The matchmakers store
-configurations, but they never select one.
+The `f+1` **answers** of the `2f+1` matchmakers are a different rule: they do not say how
+many acceptors there are. The matchmakers store configurations, but they never select one.
 
 <aside class="callout" data-tag="In paros">
 <p>The journal controller decides: it can replace a member that stays silent for a set number of
 windows (<a href="https://github.com/PierreZ/paros/blob/main/crates/lib/paros-controller/src/rules.rs"><code>silent_windows</code></a>).
-A majority needs <code>2f+1</code> acceptors; paros refuses <code>f+1</code>
+With majority quorums, a configuration that names <code>f</code> needs <code>2f+1</code> acceptors; with fewer, paros refuses it
 (<code>ShapeError::FailuresNotTolerated</code>).</p>
 </aside>

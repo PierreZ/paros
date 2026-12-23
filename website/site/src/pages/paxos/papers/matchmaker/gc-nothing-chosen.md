@@ -17,8 +17,10 @@ chosen before it collects the older configurations?
 The result `k = -1` says two things about each lower round:
 
 - Nothing **is** chosen there. A Phase 2 quorum of votes would share an acceptor with the Phase 1
-  quorum, and that acceptor would report its vote.
+  quorum of its configuration, and that acceptor would report its vote.
 - Nothing **will be** chosen there. The acceptors that answered now refuse the lower rounds.
+
+A lower round that no matchmaker reported [is closed too](../proof-unknown-configuration/).
 
 So a later proposer that does not ask the old configurations loses nothing.
 
@@ -27,8 +29,8 @@ So a later proposer that does not ask the old configurations loses nothing.
 In [the early collection](../gc-too-early/), the proposer also crashes with no value chosen. But
 there it did not ask `C0`, so it did not know that `x` was there. Here it **asked** first.
 
-For one decision, this scenario looks rare. For a log it is the usual one: a log has no end, and
-almost all its slots are empty. The leader gets Scenario 2 for all empty slots at the end of the
+In a log, this scenario covers the most slots: a log has no end, and almost all its slots are
+empty. The leader gets Scenario 2 for all empty slots at the end of the
 log, from one Phase 1.
 
 <aside class="callout" data-tag="In paros">

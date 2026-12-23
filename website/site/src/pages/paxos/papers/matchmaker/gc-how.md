@@ -10,8 +10,10 @@ If an old configuration stops while the matchmakers can still return it, a later
 
 <div data-scene="gc-how"><p class="aside">The animation needs JavaScript.</p></div>
 
-**When `f+1` matchmakers have confirmed `GarbageA(i)`, no later matchmaking returns a configuration
-of a round below `i`, and those acceptors can stop.**
+**When `f+1` matchmakers have confirmed `GarbageA(i)`, the final `Hi` of a later matchmaking has no
+configuration of a round below `i`. Then those acceptors can stop.**
+
+An acceptor that is also in a configuration of round `i` or later must stay (our reading).
 
 On `GarbageA(i)`, a matchmaker deletes each entry below `i` and raises its **watermark** `w` to
 `i`. It never lowers `w`. The matchmaking changes in three places:

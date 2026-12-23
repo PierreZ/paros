@@ -17,7 +17,7 @@ has informed a Phase 2 quorum of `Ci` of this, it may collect all rounds below `
 Each part of the condition has a reason:
 
 - **`f+1` machines.** When `f` of them fail, one still has the value.
-- **Not acceptors.** The old acceptors are the machines that will stop.
+- **Not acceptors.** The old acceptors will stop, so they cannot be the store (our reading).
 - **A Phase 2 quorum.** Each later Phase 1 quorum of `Ci` then contains an informed acceptor.
 
 The value is stored first. Otherwise a later proposer can stop its round and find the value
@@ -31,8 +31,11 @@ nowhere. The paper does not name the message that informs the acceptors.
 | [2](../gc-nothing-chosen/): `k = -1` | finds nothing, and nothing was there |
 | 3: chosen and stored | is told to stop, and fetches the value |
 
-So an old configuration can be forgotten when one row is true for every value that it could hold.
-Its acceptors [can stop](../when-to-shut-down/) when [`f+1` matchmakers](../gc-how/) have confirmed.
+So when can an old configuration be forgotten? When the proposer of a later round `i` knows that one
+row is true. **In a log, one row must be true for each slot, also for the empty slots.**
+
+Its acceptors [can stop](../when-to-shut-down/) when [`f+1` matchmakers](../gc-how/) have confirmed
+`GarbageA(i)`.
 
 <aside class="callout" data-tag="In paros">
 <p>paros uses this scenario for every slot up to the highest one that Phase 1 reported

@@ -18,7 +18,7 @@ const scene: Scene = {
   ],
   groups: [{ id: "C1", title: "configuration C1", members: ["b1", "b2", "b3"] }],
   steps: [
-    { say: "Round 0 chose `x` in `C0`, and `p1` learned it. No acceptor of `C1` voted for `x`.",
+    { say: "Our example: round 0 chose `x` in `C0`, and `p1` learned it. No acceptor of `C1` voted for `x`.",
       do: [
         { op: "set", id: "C0", lines: ["x in 0"] },
         { op: "mark", id: "C0", state: "chosen" },
@@ -67,9 +67,10 @@ const scene: Scene = {
       { op: "msg", from: "m", to: "p2", label: "MatchB(2, 1, {(1, C1)})" },
       { op: "set", id: "p2", lines: ["round 2", "H2 = {C1}"] },
     ] },
-    { say: "Phase 1 asks a quorum of `C1`. Each Phase 1 quorum has an acceptor that was informed.",
+    { say: "Phase 1 asks `C1`, and the message to `b1` is lost. Each Phase 1 quorum has an acceptor that was informed.",
       do: [
         { op: "msg", from: "p2", to: ["b2", "b3"], label: "Phase1A(2)" },
+        { op: "msg", from: "p2", to: "b1", label: "Phase1A(2)", lost: true },
         { op: "mark", id: "C1", state: "idle" },
       ] },
     { do: [{ op: "msg", from: "b3", to: "p2", label: "Phase1B(2, -1, null)" }] },

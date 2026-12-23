@@ -14,7 +14,7 @@ const scene: Scene = {
     { id: "C3", kind: "acceptor", label: "all of C3", at: [0, 3] },
   ],
   steps: [
-    { say: "Round 3 replaced `C0` by `C3`. Each matchmaker has both configurations in its log, and its watermark `w` is 0.",
+    { say: "Our example: round 3 replaced `C0` by `C3`. Each matchmaker has both configurations in its log, and its watermark `w` is 0.",
       do: [
         { op: "set", id: "p3", lines: ["round 3"] },
         { op: "set", id: "m1", lines: ["w = 0", "0: C0", "3: C3"] },
@@ -42,10 +42,11 @@ const scene: Scene = {
         { op: "show", id: "p4" },
         { op: "set", id: "p4", lines: ["round 4"] },
       ] },
-    { say: "The proposer of round 4 asks `m2` and `m3`.",
+    { say: "The proposer of round 4 asks all matchmakers. The message to `m1` is lost.",
       do: [
         { op: "msg", from: "p4", to: ["m2", "m3"], label: "MatchA(4, C4)" },
-        { op: "lit", set: "a", ids: ["m2", "m3"], title: "asked by round 4" },
+        { op: "msg", from: "p4", to: "m1", label: "MatchA(4, C4)", lost: true },
+        { op: "lit", set: "a", ids: ["m2", "m3"], title: "answer round 4" },
         { op: "set", id: "m2", lines: ["w = 3", "3: C3", "4: C4"] },
         { op: "set", id: "m3", lines: ["w = 0", "0: C0", "3: C3", "4: C4"] },
       ] },

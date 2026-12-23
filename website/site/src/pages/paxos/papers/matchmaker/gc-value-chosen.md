@@ -26,9 +26,9 @@ A later proposer needs two facts, and round `i` gives it both:
 One vote is not sufficient. With one vote in `C1`, a later Phase 1 could
 ask the two other acceptors and miss it. If `C0` is then gone, nobody finds `x`.
 
-In a log, this scenario is for the slots that were in progress when the leader changed. The new
-leader gets a value chosen in each of them, in its own round. After that, these slots do not need
-the old configurations.
+In a log, this scenario is for the slots in progress when the round changed. The leader of the new
+round, which can be the same leader, gets a value chosen in each of them. After that, these slots do
+not need the old configurations.
 
 <aside class="callout" data-tag="In paros">
 <p>paros does not use Scenario 1. For the slots in progress it waits for the condition of

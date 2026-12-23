@@ -20,7 +20,7 @@ const scene: Scene = {
     { id: "Cnew", title: "Cnew, round i+1", members: ["b1", "b2", "b3"] },
   ],
   steps: [
-    { say: "The leader starts to move from `Cold` to `Cnew`. The first phase is the matchmaking of round `i+1`.",
+    { say: "This is Figure 6 of the paper: a move from `Cold` to `Cnew` without Phase 1 bypassing. The first phase is the matchmaking of round `i+1`.",
       do: [
         { op: "msg", from: "p", to: "m", label: "MatchA(i+1, Cnew)" },
         { op: "set", id: "p", lines: ["matchmaking"] },
@@ -59,7 +59,7 @@ const scene: Scene = {
         { op: "msg", from: "a2", to: "p", label: "Phase1B(i+1)" },
         { op: "set", id: "p", lines: ["Phase 2"] },
       ] },
-    { say: "The third phase is Phase 2 on `Cnew`. Write 2 and all later writes go there without a wait.",
+    { say: "The third phase is Phase 2 on `Cnew`. Write 2 goes there now, and later writes do not wait.",
       do: [
         { op: "msg", from: "p", to: ["b1", "b2", "b3"], label: "Phase2A(i+1)" },
         { op: "set", id: "b1", lines: ["write 2"] },

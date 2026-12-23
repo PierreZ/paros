@@ -15,7 +15,7 @@ const scene: Scene = {
     { id: "C2", kind: "acceptor", label: "all of C2", at: [2, 2] },
   ],
   steps: [
-    { say: "The leader `p1` used `C1` in round 1, and then it failed. Slot 0 is chosen, and slot 1 is not complete.",
+    { say: "Our example: the leader `p1` used `C1` in round 1, and then it failed. Slot 0 is chosen, and slot 1 is not complete.",
       do: [
         { op: "mark", id: "p1", state: "down" },
         { op: "set", id: "p1", lines: ["round 1"] },
@@ -43,7 +43,7 @@ const scene: Scene = {
         { op: "msg", from: "r", to: "p2", label: "chosen up to 0" },
         { op: "set", id: "p2", lines: ["leader", "round 2", "kc = 0"] },
       ] },
-    { say: "One Phase 1 asks `C1` about every slot after 0. Only slot 1 has a vote.",
+    { say: "One Phase 1 asks `C1` about every slot after 0. Of these, only slot 1 has a vote.",
       do: [{ op: "msg", from: "p2", to: "C1", label: "Phase1A(2)" }] },
     { do: [
       { op: "msg", from: "C1", to: "p2", label: "Phase1B, slot 1: y" },

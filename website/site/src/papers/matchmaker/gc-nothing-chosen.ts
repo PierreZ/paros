@@ -15,7 +15,7 @@ const scene: Scene = {
   ],
   groups: [{ id: "C0", title: "configuration C0", members: ["a1", "a2", "a3"] }],
   steps: [
-    { say: "Round 0 used `C0`, but no acceptor voted. The proposer `p1` did the matchmaking of round 1 with `C1`.",
+    { say: "Our example: round 0 used `C0`, but no acceptor voted. The proposer `p1` did the matchmaking of round 1 with `C1`.",
       do: [
         { op: "set", id: "m", lines: ["w = 0", "0: C0", "1: C1"] },
         { op: "set", id: "p1", lines: ["round 1", "H1 = {C0}"] },
@@ -60,9 +60,9 @@ const scene: Scene = {
       { op: "msg", from: "m", to: "p2", label: "MatchB(2, 1, {(1, C1)})" },
       { op: "set", id: "p2", lines: ["round 2", "H2 = {C1}"] },
     ] },
-    { say: "It finds no vote in `C1`, so it is free to propose any value. This is correct, because nothing was lost.",
+    { say: "Phase 1 of round 2 asks `C1`.",
       do: [{ op: "msg", from: "p2", to: "C1", label: "Phase1A(2)" }] },
-    { do: [
+    { say: "`p2` finds no vote in `C1`, so it is free to propose any value. This is correct, because nothing was lost.", do: [
       { op: "msg", from: "C1", to: "p2", label: "Phase1B(2, -1, null)" },
       { op: "set", id: "p2", lines: ["round 2", "k = -1"] },
     ] },

@@ -12,7 +12,7 @@ const scene: Scene = {
     { id: "C1", kind: "acceptor", label: "all of C1", at: [2, 2] },
   ],
   steps: [
-    { say: "No client has sent a request. The proposer `p1` starts round 1 now.",
+    { say: "Our example: no client has sent a request. The proposer `p1` starts round 1 now.",
       do: [
         { op: "set", id: "m", lines: ["0: C0"] },
         { op: "set", id: "p", lines: ["round 1"] },

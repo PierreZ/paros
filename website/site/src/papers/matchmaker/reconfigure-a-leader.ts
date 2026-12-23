@@ -20,19 +20,21 @@ const scene: Scene = {
     { id: "Cnew", title: "Cnew", members: ["b1", "b2", "b3"], hidden: true },
   ],
   steps: [
-    { say: "This is normal operation in round `i`. A write needs only Phase 2, and the matchmakers are idle.",
+    { say: "Our example: this is normal operation in round `i`. A write needs only Phase 2, and the matchmakers are idle.",
       do: [
         { op: "set", id: "p", lines: ["round i"] },
         { op: "set", id: "m", lines: ["i: Cold"] },
         { op: "msg", from: "c", to: "p", label: "write 1" },
       ] },
-    { do: [{ op: "msg", from: "p", to: ["a1", "a2", "a3"], label: "Phase2A(i)" }] },
     { do: [
-      { op: "msg", from: "a1", to: "p", label: "Phase2B(i)" },
-      { op: "msg", from: "a2", to: "p", label: "Phase2B(i)" },
+      { op: "msg", from: "p", to: ["a1", "a2", "a3"], label: "Phase2A(i)" },
       { op: "set", id: "a1", lines: ["write 1"] },
       { op: "set", id: "a2", lines: ["write 1"] },
       { op: "set", id: "a3", lines: ["write 1"] },
+    ] },
+    { do: [
+      { op: "msg", from: "a1", to: "p", label: "Phase2B(i)" },
+      { op: "msg", from: "a2", to: "p", label: "Phase2B(i)" },
     ] },
     { say: "The leader must change to `Cnew`. The new acceptors have no data, and they copy none.",
       do: [
@@ -52,7 +54,7 @@ const scene: Scene = {
         { op: "msg", from: "m", to: "p", label: "MatchB(i+1, {(i, Cold)})" },
         { op: "set", id: "p", lines: ["round i+1"] },
       ] },
-    { say: "The next write goes to the new acceptors. This drawing leaves out Phase 1, which has its own pages.",
+    { say: "The next write goes to the new acceptors. It uses a new slot, so the leader can skip Phase 1 for it (section 4.4).",
       do: [{ op: "msg", from: "c", to: "p", label: "write 2" }] },
     { do: [
       { op: "msg", from: "p", to: ["b1", "b2", "b3"], label: "Phase2A(i+1)" },
