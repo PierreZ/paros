@@ -412,6 +412,11 @@ fn other_receipt(to: NodeId, message: &Message, before: &NodeSnapshot) -> String
             show_ballot(*ballot),
             from.0
         ),
+        Message::ProxyHeartbeatAck { from, ballot, .. } => format!(
+            "{node} receives an ack for a beat at {} from proxy leader {}.",
+            show_ballot(*ballot),
+            from.0
+        ),
         Message::ChosenWatermark {
             replica, watermark, ..
         } => format!(
