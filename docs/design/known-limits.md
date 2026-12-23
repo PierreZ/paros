@@ -121,7 +121,8 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23, L24 and L
   (many writers in paros-journal and journal-sim).)
   - **Grids: one silent member at a time, no 3 by 3.** A journal may choose an acceptor grid
     for its configurations (`JournalConfig::quorum`), and every configuration is built with
-    it (`JournalConfig::configuration`, checked by `scripts/check-journal-quorum.sh`).
+    it (`JournalConfig::configuration`; `scripts/check-journal-quorum.sh` fails on a quorum
+    system that the code of the journal names outside `config.rs`, other than as a pattern).
     journal-sim runs 2 by 2, 2 by 3 and 3 by 2 grids, which tolerate one failure; no seed has
     the processes of a 3 by 3 grid. The controller replaces one silent member at a time, so
     with two silent members of a grid it holds (rule 13) until one answers again; the rule

@@ -1136,8 +1136,9 @@ pub fn controller_restarts_on(level: Level) -> bool {
 /// write.
 ///
 /// Each round, it reads the configuration in force from the leader. Then,
-/// when no move is under way, it moves the journal onto a new majority of
-/// 3 or 5 nodes drawn from the pool (`System::move_sizes`); or, when no handover runs, it hands the
+/// when no move is under way, it moves the journal onto a new configuration
+/// drawn from the pool, of a size of `System::move_sizes` (3 or 5 nodes, or
+/// the size of the grid); or, when no handover runs, it hands the
 /// matchmaker set over to 3 or 5 matchmakers drawn from the matchmaker
 /// pool. It follows the rules of an operator of Matchmaker Paxos:
 ///
@@ -2483,7 +2484,7 @@ pub struct Tail {
     /// The nodes that it booked again.
     booked: BTreeSet<TaskId>,
     /// The nodes that it did not book: a decided wipe leaves the target
-    /// with no majority.
+    /// with no quorum.
     declined: BTreeSet<TaskId>,
 }
 

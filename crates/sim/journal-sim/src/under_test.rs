@@ -53,7 +53,8 @@
 //! **Wipes** (step 5 of the plan). A seed that wipes disks ([`wipes_on`])
 //! also draws at least one spare node. moonpool's fault engine decides each
 //! wipe on the live state, with no budget (always near the limit): each set
-//! that the journal declares keeps a majority of clean copies. A wipe
+//! that the journal declares keeps the clean copies that its quorum system
+//! asks (`keep_of`: a majority, or all but `tolerated_failures` on a grid). A wipe
 //! deletes every file of the process. When the process boots again, each of
 //! its nodes finds its store gone ([`Disks::wiped`]), records
 //! [`Recorder::wiped`] once, and never runs again under its id: a node with
@@ -1288,6 +1289,10 @@ fn stays_down(
 /// three spares at most.
 const NODE_PROCESSES: std::ops::RangeInclusive<usize> = 4..=8;
 
+/// The node processes of a run on a grid on every seed
+/// ([`ParosJournal::on_a_grid`]): the smallest grid, 2 by 2, and a spare.
+const GRID_NODE_PROCESSES: std::ops::RangeInclusive<usize> = 5..=8;
+
 /// How many processes a seed gives the matchmakers and the spare
 /// matchmakers: three matchmakers and a spare at least, five and two
 /// spares at most. Each seed has a spare matchmaker (#1766 (matchmaker
@@ -1367,7 +1372,10 @@ impl Tasks for ParosJournal {
             Group {
                 name: "nodes",
                 roles: &[NODE, SPARE],
-                processes: NODE_PROCESSES,
+                processes: match self.grids {
+                    Grids::Swarm => NODE_PROCESSES,
+                    Grids::Always => GRID_NODE_PROCESSES,
+                },
                 faults: GroupFaults::Dynamic,
                 spread: true,
             },
@@ -1403,16 +1411,15 @@ impl Tasks for ParosJournal {
         // has a spare to move onto: with none, every move it draws names
         // the members in force.
         let node_processes = Topology::processes_in(ctx, "nodes");
-        let mut least_spares = usize::from(wipes || moves_on(self.level));
-        let mut grids: Vec<(usize, usize)> = GRIDS
+        let least_spares = usize::from(wipes || moves_on(self.level));
+        let grids: Vec<(usize, usize)> = GRIDS
             .into_iter()
             .filter(|(rows, cols)| rows * cols + least_spares <= node_processes)
             .collect();
-        if grids.is_empty() && self.grids == Grids::Always {
-            // A control on grids runs a grid on every seed, a spare or not.
-            grids.push(GRIDS[0]);
-            least_spares = 0;
-        }
+        assert!(
+            self.grids == Grids::Swarm || !grids.is_empty(),
+            "a run on a grid on every seed has the processes of a 2 by 2 grid and a spare"
+        );
         let grid_odds = match self.grids {
             Grids::Swarm => GRID_ODDS,
             Grids::Always => 1.0,
@@ -1501,7 +1508,12 @@ impl Tasks for ParosJournal {
             return self.run_task(task, topology, ctx, recorder).await;
         }
         let served = pin!(self.run_task(task, topology, ctx, recorder));
-        let past_the_edge = pin!(planted::past_the_edge(ctx, self.id(), self.edge));
+        let past_the_edge = pin!(planted::past_the_edge(
+            ctx,
+            self.id(),
+            self.edge,
+            quorum_of(ctx, self.journal),
+        ));
         match future::select(served, past_the_edge).await {
             Either::Left((ended, _)) => ended,
             Either::Right(((), served)) => served.await,
@@ -2499,18 +2511,23 @@ impl<N> Declared<N> {
                     hosts
                 })
                 .collect();
-            let rule = state
-                .as_ref()
-                .is_none_or(|state| state.keep == self.keep || self.edge.declares(state.keep));
+            let rule = state.as_ref().map(|state| {
+                let members = state.sets.iter().map(Vec::len).max().unwrap_or(0);
+                (state.keep, members)
+            });
             (sets, rule)
         };
         let (declared, rule) = sets(&paros_journal::shard::nodes(JournalId(
             self.recorder.journal().0,
         )));
-        assert!(
-            rule,
-            "the journal declares its nodes with a rule other than its own (`keep_of`)"
-        );
+        if let Some((keep, members)) = rule {
+            assert!(
+                keep == self.keep || self.edge.declares(self.keep, members, keep),
+                "the journal declares its nodes with the rule {keep:?} over sets of at most \
+                 {members} copies, and its own rule (`keep_of`) is {:?}",
+                self.keep
+            );
+        }
         let config = hosts(feedback.acceptors.members());
         assert!(
             declared.contains(&config),

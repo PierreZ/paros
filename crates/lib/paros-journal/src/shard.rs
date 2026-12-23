@@ -6,15 +6,16 @@
 //! declared shard still keeps what its rule needs (moonpool-buggify,
 //! `shard`). Each call is the whole truth for its shard: the last call
 //! wins. So each shard has one caller, the party that decides its members.
-//! The journal declares its shards with the rule "keep a majority" of each
-//! set:
+//! The journal declares its shards with the rule of its quorum system
+//! ([`keep_of`]): each set keeps a majority, or all but
+//! `tolerated_failures` stores on an acceptor grid:
 //!
 //! - its nodes ([`nodes`]): the leader declares them, because only the
 //!   leader knows which configurations are in force: the one it leads
 //!   with, and each prior configuration whose garbage collection is not
 //!   effective, one set each (`sets`: the simulation holds on every one).
 //!   Phase 1 needs a quorum of every configuration in force, so each one
-//!   keeps a majority. A node that starts a move declares it at once,
+//!   keeps what [`keep_of`] asks. A node that starts a move declares it at once,
 //!   the configurations in force and last the target, before the
 //!   registration of the target
 //!   leaves: once the registration reaches a matchmaker quorum, every
@@ -26,7 +27,7 @@
 //!   registration can reach only some matchmakers, and a later leader whose
 //!   campaign met none of them declares its own view in the shard of the
 //!   nodes, while every later campaign that meets one of them needs a
-//!   majority of the configuration (MMP §3.2). A member whose store is lost
+//!   Phase-1 quorum of the configuration (MMP §3.2). A member whose store is lost
 //!   holds no copy, so the shard does not name it ([`lose_node`]): its
 //!   machine may run a new node of the journal, and the simulation counts
 //!   the copies of a shard by machine. The caller that books a
@@ -815,7 +816,7 @@ pub fn matchmakers(journal: JournalId, generation: MatchmakerGeneration) -> Stri
 /// one address, so the clones of one handle share their shards; each
 /// (fence, target) pair has a shard of its own, so two calls of one caller
 /// never replace each other's shard. The shard holds no record: it only
-/// keeps a majority of the hosts of the target.
+/// keeps what [`keep_of`] asks of the hosts of the target.
 #[must_use]
 pub fn booking(journal: JournalId, by: &Address, since: Ballot, members: &[NodeId]) -> String {
     let named: Vec<String> = members.iter().map(|id| id.0.to_string()).collect();
@@ -828,7 +829,7 @@ pub fn booking(journal: JournalId, by: &Address, since: Ballot, members: &[NodeI
 
 /// What one caller read of the fences: a caller declares a target before
 /// its call leaves, since the leader declares the move only once the call
-/// reaches it, and a target that loses its majority in between binds every
+/// reaches it, and a target that loses its quorum in between binds every
 /// later campaign once it is registered. The caller books only a call
 /// fenced by the latest fence that it read in force ([`Self::book`]): no
 /// booking can stand for good on a fence that never comes, or on a fence
@@ -868,12 +869,13 @@ impl Bookings {
     }
 
     /// Declares the target `members` of the call fenced by `since` that the
-    /// caller at `by` sends next: its hosts `hosts` must keep a majority.
+    /// caller at `by` sends next: its hosts `hosts` must keep what
+    /// [`keep_of`] asks.
     ///
     /// A fence above every fence that the caller read in force names a
     /// configuration that the caller has no evidence of: nothing is
     /// booked. Such a booking could stand for good (no later fence passes
-    /// a fence that never comes), and it would keep a majority of the
+    /// a fence that never comes), and it would keep the quorum of the
     /// target from every fault for the rest of the run. A fence below the
     /// latest one that the caller read in force is passed already: every
     /// leader that knows the later fence refuses the call, so nothing is
@@ -1066,7 +1068,7 @@ fn shard_registration(
 }
 
 /// Declares the configuration `members` that `node` registered at
-/// `ballot`: a majority of it must keep its copies until a
+/// `ballot`: what [`keep_of`] asks of it must keep its copies until a
 /// garbage-collection floor above the highest ballot that registered it is
 /// effective ([`pass_floor`]). Returns whether it declared a new shard: a
 /// floor above `ballot` hides the registration already, a shard that
@@ -1442,7 +1444,7 @@ pub(crate) fn end_matchmaker_owner_booking(
 /// The prefixes of the names of the shards of `journal` that hold no
 /// record and that a node store counts for: the registrations
 /// ([`registration`]), the bookings of moves ([`booking`]) and the node pool ([`node_pool`]). Each
-/// but the pool keeps a majority of the hosts of a configuration of nodes,
+/// but the pool keeps what [`keep_of`] asks of the hosts of a configuration of nodes,
 /// and a node store refuses its whole disk on damage that it cannot
 /// repair, so such damage costs its copy of each
 /// (#1839 (damage in a node store does not cost its registration shards)).

@@ -503,6 +503,10 @@ impl JournalConfig {
             members.iter().all(|id| self.nodes.contains_key(id)),
             "a member is a node of the journal"
         );
+        assert!(
+            self.quorum.admits(members.len()),
+            "the quorum system of the journal admits the first configuration"
+        );
         self.members = members.into_iter().collect();
         self
     }
