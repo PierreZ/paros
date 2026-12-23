@@ -57,6 +57,7 @@ fn campaign(command: &str, level: &str, number: &str) -> Option<Campaign> {
                 "loses-store" => Break::LosesStore,
                 "stops-reading" => Break::StopsReading,
                 "leads-without-term" => Break::LeadsWithoutTerm,
+                "leads-late" => Break::LeadsLate,
                 "stops-on-refusal" => Break::StopsOnRefusal,
                 "new-id-on-repeat" => Break::NewIdOnRepeat,
                 _ => return None,

@@ -12,10 +12,13 @@
 //! The rules of a reign are pure, in [`paros_control::cell::reign`]. This file
 //! carries each step to the journal, and does one thing at a time:
 //!
-//! - It asks for the next step just before each call of the control journal.
-//! - It keeps the turn beside the work ([`Term::lost`]). When the turn is
-//!   lost, it drops the reign, with the calls that have no answer yet. The
-//!   next controller reads what they did.
+//! - It asks the rules for each step, and sends no call that changes the
+//!   control journal without the turn (`controller/held.rs`).
+//! - It keeps the turn beside the work ([`Term::lost`]). When another machine
+//!   ended the turn, it drops the reign, with the calls that have no answer
+//!   yet. The next controller reads what they did.
+//! - When only the lease ran out, the reign waits. It goes on when the election
+//!   gives the same term again: nobody else had the turn.
 //! - It takes one request at a time (`create`), and the next ones wait for
 //!   it. While it does not serve (it waits, takes the journal, reads it or
 //!   settles a write), each request gets `NotReady`, and the caller asks again.
@@ -26,11 +29,11 @@
 //! [`Term::lost`]: paros_client::Term::lost
 
 mod create;
+mod held;
 
 use std::collections::BTreeSet;
 use std::io;
 use std::pin::pin;
-use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use futures::FutureExt;
@@ -40,9 +43,9 @@ use moonpool_buggify::hint;
 use moonpool_core::{LocalTimeProvider, RandomProvider, TimeError};
 use moonpool_rpc::{AccessClass, RpcHandle, RpcProviders};
 use paros_client::election::{Error as ElectionError, Leader, Lost};
-use paros_client::{Calls, Election, Lease, forming};
+use paros_client::{Calls, Election, forming};
 use paros_consensus::journal::{JournalId, LeaderUuid, WriterMode};
-use paros_control::cell::{Answer, Cell, Reign, Step, Turn};
+use paros_control::cell::{Answer, Cell, Reign, Step};
 use paros_journal_moonpool::JournalRpc;
 use paros_protocol::{
     CellControllerRequest, CellControllerServer, CreateReply, HealthReply, RegisterReply,
@@ -55,6 +58,7 @@ use crate::journal;
 use crate::machine::{MachineError, Settings};
 use crate::watch::Watch;
 use create::{Asked, Declared};
+use held::{Held, Holding};
 
 /// What the controller runs on: the parts of its machine.
 pub struct Machinery<'a, P: RpcProviders, W> {
@@ -196,9 +200,9 @@ impl<P: RpcProviders, W: Watch, J: Journal> Candidate<'_, P, W, J> {
         let won = Box::pin(busy(&mut self.server, election.lead())).await?;
         let mut term = won.map_err(ended)?;
         let number = term.number();
-        let lease = Mutex::new(term.lease());
+        let holding = Holding::new(term.lease());
         {
-            let mut reign = pin!(Reigning::new(self, &lease).run());
+            let mut reign = pin!(Reigning::new(self, &holding).run());
             loop {
                 // The reign is first: a call that it may make goes before the
                 // renewal of the same moment.
@@ -210,7 +214,8 @@ impl<P: RpcProviders, W: Watch, J: Journal> Candidate<'_, P, W, J> {
                     },
                 }
                 match future::select(reign.as_mut(), pin!(election.lead())).await {
-                    Either::Left((resigned, _)) => break resigned?,
+                    // It has no turn to give up, and keeps its place.
+                    Either::Left((resigned, _)) => return resigned,
                     Either::Right((won, _)) => term = won.map_err(ended)?,
                 }
                 if term.number() != number {
@@ -218,7 +223,7 @@ impl<P: RpcProviders, W: Watch, J: Journal> Candidate<'_, P, W, J> {
                     // `Election::lead` gives this term to a new reign.
                     return Ok(());
                 }
-                *lease.lock().unwrap_or_else(PoisonError::into_inner) = term.lease();
+                holding.goes_on(term.lease());
             }
         }
         let gave_up = Box::pin(busy(&mut self.server, election.resign())).await?;
@@ -230,12 +235,10 @@ impl<P: RpcProviders, W: Watch, J: Journal> Candidate<'_, P, W, J> {
 struct Reigning<'a, P: RpcProviders, W, J> {
     on: &'a Machinery<'a, P, W>,
     server: &'a mut CellControllerServer,
-    /// The lease of the term, a new one each time that the election gives the
-    /// same term again.
-    lease: &'a Mutex<Lease<P::Time>>,
+    holding: &'a Holding<P::Time>,
     rules: Reign,
     /// The controller's own copy of the cell, new for each reign.
-    member: Member<&'a J, Cell>,
+    member: Member<Held<'a, J, P::Time>, Cell>,
     /// The request that this controller took, while its write has no answer.
     asked: Option<Asked>,
     /// The new journal of that request, declared to a simulation, while the
@@ -244,16 +247,19 @@ struct Reigning<'a, P: RpcProviders, W, J> {
 }
 
 impl<'a, P: RpcProviders, W: Watch, J: Journal> Reigning<'a, P, W, J> {
-    fn new(candidate: &'a mut Candidate<'_, P, W, J>, lease: &'a Mutex<Lease<P::Time>>) -> Self {
+    fn new(candidate: &'a mut Candidate<'_, P, W, J>, holding: &'a Holding<P::Time>) -> Self {
         let on = candidate.on;
         let formed = candidate.formed.clone();
         Self {
             on,
             server: &mut candidate.server,
-            lease,
+            holding,
             rules: Reign::new(on.settings.reign, on.providers.time().timer()),
             member: Member::new(
-                candidate.control,
+                Held {
+                    journal: candidate.control,
+                    holding,
+                },
                 WriterMode::Single,
                 formed,
                 Tunables::DEFAULT,
@@ -315,13 +321,7 @@ impl<'a, P: RpcProviders, W: Watch, J: Journal> Reigning<'a, P, W, J> {
 
     /// What the controller may do now.
     fn step(&mut self) -> Step {
-        let turn = {
-            let lease = self.lease.lock().unwrap_or_else(PoisonError::into_inner);
-            Turn {
-                held: lease.held(),
-                sent: lease.sent(),
-            }
-        };
+        let turn = self.holding.turn();
         let drawn = LeaderUuid(self.on.providers.random().random());
         let step = self.rules.next(self.now(), turn, drawn);
         self.on.watch.step(step);

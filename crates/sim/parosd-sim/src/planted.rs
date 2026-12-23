@@ -35,6 +35,9 @@ pub enum Break {
     StopsReading,
     /// A machine takes the control journal with no turn.
     LeadsWithoutTerm,
+    /// A machine that began to take the control journal goes on after its lease
+    /// ran out.
+    LeadsLate,
     /// A controller that is refused keeps its turn, and never takes the
     /// control journal again.
     StopsOnRefusal,

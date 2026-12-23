@@ -7,8 +7,10 @@
 //! the moment that a machine breaks one:
 //!
 //! - **The turn.** Each step of a controller that is not a wait or a
-//!   resignation is a step of the machine that has the turn. The rule holds in
-//!   the time of the world: a lease that ends too late breaks it.
+//!   resignation, and each call of it that changes the control journal, comes
+//!   from the machine that has the turn. The rule holds in the time of the
+//!   world: a lease that ends too late breaks it. Such a call also leaves
+//!   before the lease of the machine runs out.
 //! - **The step.** A machine takes the control journal only as its last step
 //!   says.
 //! - **The fence.** After a writer took the control journal, the journal
@@ -17,6 +19,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use election_sim::event::{Act, Life, Turn};
 use election_sim::line::act;
@@ -60,6 +63,8 @@ struct Inner {
     next: u64,
     /// The last step of each start that ran a controller.
     steps: BTreeMap<Life, Step>,
+    /// The starts whose reign waits, after another step.
+    waits: BTreeSet<Life>,
     /// The writer that took the journal from each writer, and where.
     taken: BTreeMap<Option<LeaderUuid>, (LeaderUuid, u64)>,
     /// The writers that each writer was sent to replace.
@@ -73,6 +78,10 @@ struct Inner {
     /// The machine of that call hears nothing from the journal of the election
     /// either.
     cut: bool,
+    /// When each start sent its last record to the journal of the election.
+    joined: BTreeMap<Life, Duration>,
+    /// A controller that hears nothing, and until when.
+    stall: Option<(Life, Duration)>,
     /// The writers whose call was late.
     came_late: BTreeSet<LeaderUuid>,
     /// The requests that a start of a machine wrote, and that got no answer.
@@ -244,6 +253,48 @@ impl Reigns {
         self.lock().has_turn(life) == Ok(true)
     }
 
+    /// Does the reign of `life` go on with `step` after it waited in the same
+    /// term? A new reign, and one that was refused, takes the journal first.
+    #[must_use]
+    pub fn goes_on(&self, life: Life, step: Step) -> bool {
+        let mut inner = self.lock();
+        if step == Step::Wait {
+            inner.waits.insert(life);
+            return false;
+        }
+        inner.waits.remove(&life) && !matches!(step, Step::Lead(_) | Step::Resign)
+    }
+
+    /// The start `life` sends a record to the journal of the election `now`. A
+    /// lease of it begins at such a moment, or before.
+    pub fn joins_at(&self, life: Life, now: Duration) {
+        self.lock().joined.insert(life, now);
+    }
+
+    /// The controller of `life` sends `now` a call that changes the control
+    /// journal, and no lease is longer than `lease`.
+    ///
+    /// # Errors
+    ///
+    /// Another machine has the turn, or nobody, or the lease ran out.
+    pub fn changes(&self, life: Life, now: Duration, lease: Duration) -> Result<(), String> {
+        let mut inner = self.lock();
+        let sent = inner.joined.get(&life).copied().unwrap_or_default();
+        if now > sent + lease {
+            return Err(format!(
+                "reign: start {life} changes the control journal at {now:?}, and its lease of \
+                 {sent:?} ran out"
+            ));
+        }
+        if inner.has_turn(life)? {
+            return Ok(());
+        }
+        let turn = inner.turn()?;
+        Err(format!(
+            "reign: start {life} changes the control journal, and the turn is {turn:?}"
+        ))
+    }
+
     /// A machine is about to send `taking`.
     ///
     /// # Errors
@@ -326,9 +377,36 @@ impl Reigns {
         true
     }
 
+    /// The start `life` hears nothing until `past` the start of its lease.
+    /// Does nothing when it is so already.
+    pub fn stall(&self, life: Life, past: Duration) {
+        let mut inner = self.lock();
+        if let Some(sent) = inner.joined.get(&life).copied()
+            && inner.stall.is_none_or(|(_, until)| until < sent)
+        {
+            inner.stall = Some((life, sent + past));
+        }
+    }
+
+    /// How long the start `life` still hears nothing.
+    #[must_use]
+    pub fn stalled(&self, life: Life, now: Duration) -> Option<Duration> {
+        let (_, until) = self.lock().stall.filter(|(one, _)| *one == life)?;
+        until.checked_sub(now).filter(|left| !left.is_zero())
+    }
+
+    /// The last step of the start `life`.
+    #[must_use]
+    pub fn last_step(&self, life: Life) -> Option<Step> {
+        self.lock().steps.get(&life).copied()
+    }
+
     /// Whether the start `life` is cut from the journal of the election.
     #[must_use]
-    pub fn is_cut(&self, life: Life) -> bool {
+    pub fn is_cut(&self, life: Life, now: Duration) -> bool {
+        if self.stalled(life, now).is_some() {
+            return true;
+        }
         let inner = self.lock();
         inner.cut && inner.late.is_some_and(|late| late.life == life)
     }
