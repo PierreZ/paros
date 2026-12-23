@@ -1095,7 +1095,7 @@ for (const width of [390, 1280]) {
 }
 
 for (const width of [390, 1280]) {
-  test(`papers: the ops of version 2.2, at ${width} px`, async ({ browser }) => {
+  test(`papers: named marks and paths, a limit, links and open spans, at ${width} px`, async ({ browser }) => {
     const context = await browser.newContext(inMotion(test, width));
     const page = await context.newPage();
     const w = watch(page);
@@ -1259,6 +1259,22 @@ test("papers: the index folds its chapters, and shows the short path only", asyn
   w.check();
 });
 
+test("papers: \"Forget my progress\" forgets the papers too", async ({ page }) => {
+  const w = watch(page);
+  await page.goto(TOPICS[0]);
+  await page.goto(PAPERS);
+  await page.locator(".paper-chapter summary").first().click();
+  const kept = () => page.evaluate(() => Object.keys(localStorage).filter((k) => k.startsWith("paros-paper")).sort());
+  expect(await kept()).toEqual(["paros-paper", "paros-paper-open"]);
+  await page.goto("paxos/");
+  const forget = page.locator("[data-course-forget]");
+  await expect(forget).toBeVisible();
+  await Promise.all([page.waitForEvent("load"), forget.click()]);
+  expect(await kept()).toEqual([]);
+  await expect(forget).toBeHidden();
+  w.check();
+});
+
 test("papers: the index works without storage", async ({ page }) => {
   const w = watch(page);
   await page.addInitScript(() => Object.defineProperty(window, "localStorage", { get() { throw new Error("blocked"); } }));
@@ -1289,6 +1305,13 @@ test("papers: the word count of a page is the one of its title, its description 
   }
 });
 
+// The reader is on the page `path`, and it is complete: what follows a change of
+// page starts after the load, so it cuts no request off.
+async function arrive(page, path) {
+  await page.waitForURL(new RegExp(`${path}$`), { waitUntil: "load" });
+  await page.evaluate(() => document.fonts.ready.then(() => {}));
+}
+
 test("papers: the arrow keys change the page outside a player, and the step inside it", async ({ page }) => {
   const w = watch(page);
   const at = (p) => expect(page).toHaveURL(new RegExp(`/paros/${p}$`));
@@ -1310,12 +1333,68 @@ test("papers: the arrow keys change the page outside a player, and the step insi
   await expect(onward).toBeHidden();
   // Outside the player.
   await page.evaluate(() => document.activeElement.blur());
-  await page.keyboard.press("Control+ArrowRight");
+  for (const key of ["Control", "Shift", "Meta"]) await page.keyboard.press(`${key}+ArrowRight`);
+  await page.waitForTimeout(300);
+  await at(TOPICS[0]);
   await page.keyboard.press("ArrowRight");
-  await expect(page).toHaveURL(new RegExp(`${next}$`));
+  await arrive(page, next);
   await page.goto(TOPICS[0]);
   await page.keyboard.press("ArrowLeft");
-  await at(PAPERS);
+  await arrive(page, PAPERS);
+  w.check();
+});
+
+// The keys belong to the box that the reader is in.
+test("papers: the arrow keys do not change the page from a link that goes, a box that scrolls or a summary", async ({ page }) => {
+  const w = watch(page), path = TOPICS[0];
+  await page.setViewportSize({ width: 390, height: 844 });
+  const chart = { ...CHART, lines: CHART.lines.map((l) => ({ ...l, name: `${l.name}, a long name of a line of the chart` })) };
+  await withScenes(page, { stage: STAGE, chart });
+  await page.goto(path);
+  await page.evaluate(() => document.fonts.ready.then(() => {}));
+  const stays = async () => { await page.waitForTimeout(300); await expect(page).toHaveURL(new RegExp(`/paros/${path}$`)); };
+  const press = async (key, times = 1) => { for (let k = 0; k < times; k++) await page.keyboard.press(key); };
+  const scene = page.locator(".paper-scene").last(), counter = scene.locator(".panel-head .meta");
+
+  // "Next page" goes at the step before the last one, and the player keeps the keys.
+  await scene.getByRole("button", { name: "Step 5", exact: true }).click();
+  await scene.getByRole("link", { name: "Next page" }).focus();
+  await press("ArrowLeft", 2);
+  await expect(counter).toHaveText("3 / 5");
+  await expect(scene).toBeFocused();
+  await stays();
+
+  // The wide table of a chart scrolls, and the step stays.
+  const table = scene.locator(".paper-data table"), left = (e) => e.evaluate((x) => x.scrollLeft);
+  await scene.locator("summary").click();
+  await press("ArrowRight");
+  await expect(counter).toHaveText("4 / 5");
+  await table.locator("td").first().click();
+  await expect(table).toBeFocused();
+  await press("ArrowRight", 2);
+  await expect.poll(() => left(table)).toBeGreaterThan(0);
+  await expect(counter).toHaveText("4 / 5");
+  await stays();
+
+  // A wide table and a wide code block of the prose, after a click that moves no focus.
+  await page.locator(".prose > p").first().evaluate((p) => {
+    p.insertAdjacentHTML("beforebegin", `<table id="wide"><tbody><tr>${"<td>a cell</td>".repeat(30)}</tr></tbody></table><pre id="code">${"a long line ".repeat(30)}</pre><details id="more"><summary>More</summary>Text.</details>`);
+  });
+  for (const id of ["wide", "code"]) {
+    const box = page.locator(`#${id}`);
+    await page.evaluate(() => document.activeElement.blur());
+    await box.click({ position: { x: 40, y: 12 } });
+    await press("ArrowRight", 2);
+    await expect.poll(() => left(box), id).toBeGreaterThan(0);
+    await stays();
+  }
+  await page.locator("#more summary").focus();
+  await press("ArrowRight");
+  await stays();
+  // A click elsewhere ends it.
+  await page.locator("h1").click();
+  await press("ArrowLeft");
+  await arrive(page, PAPERS);
   w.check();
 });
 
@@ -1354,13 +1433,21 @@ test("papers: on a phone, the bar at the bottom and a swipe change the page", as
   await expect(page).toHaveURL(here);
   await page.evaluate(() => window.scrollTo(0, 0));
   await swipe(page.locator("h1"), -180);
-  await expect(page).toHaveURL(new RegExp(`${next}$`));
+  await arrive(page, next);
+  // The swipe back goes to the page before in the course, and not in the history:
+  // a browser has its own "back" on the same swipe.
+  // The headless shell has no such "back", so the test reads the rule too.
+  await page.goto("consensus/");
   await page.goto(path);
+  expect(await page.evaluate(() => getComputedStyle(document.documentElement).overscrollBehaviorX)).toBe("none");
+  const asked = [];
+  page.on("request", (r) => { if (r.isNavigationRequest()) asked.push(new URL(r.url()).pathname); });
   await swipe(page.locator("h1"), 180);
-  await expect(page).toHaveURL(new RegExp(`/paros/${PAPERS}$`));
+  await arrive(page, `/paros/${PAPERS}`);
+  expect(asked).toEqual([`/paros/${PAPERS}`]);
   await page.goto(path);
   await bar.getByRole("link", { name: /^Next page/ }).tap();
-  await expect(page).toHaveURL(new RegExp(`${next}$`));
+  await arrive(page, next);
   w.check();
   await context.close();
 });

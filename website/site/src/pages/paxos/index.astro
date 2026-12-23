@@ -174,7 +174,7 @@ const f = (n: number) => FLAVORS[n - 1];
       p.hidden = false;
     }
     var f = document.querySelector("[data-course-forget]");
-    if (any || last) {
+    if (any || last || c.papers()) {
       f.hidden = false;
       f.addEventListener("click", function () { c.forget(); location.reload(); });
     }

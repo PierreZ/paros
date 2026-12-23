@@ -15,8 +15,8 @@ possibly chose, and it must stop new votes there. So how does the proposer know 
 
 ## Ask the matchmakers first
 
-The paper adds `2f+1` **matchmakers**. A matchmaker keeps a log of configurations, with one
-entry for each round.
+The paper adds `2f+1` **matchmakers**. A matchmaker keeps a log of configurations, with at
+most one entry for each round.
 
 <div data-scene="overview"><p class="aside">The animation needs JavaScript.</p></div>
 
@@ -31,3 +31,10 @@ for a higher round.
 
 The added round trip and the many configurations of Phase 1 look slow. Later sections of the
 paper remove these costs.
+
+<aside class="callout" data-tag="In paros">
+
+A [`Matchmaker`](https://github.com/PierreZ/paros/blob/main/crates/lib/paros-consensus/src/matchmaker.rs) answers each `MatchA`. One that it does not store gets a refusal
+(for example `MatchRefusal::Stale`), or its answer again when it repeats a stored one. A long `Hi` comes in pages ([departure M10](https://github.com/PierreZ/paros/blob/main/docs/design/paper-departures.md#matchmaker-paxos)).
+
+</aside>
