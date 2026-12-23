@@ -123,10 +123,14 @@ paros for a change of members, a disk fault or a compaction is paper-silent.
   floor says nothing on which configuration these learners are in, so GC asks more before an old
   configuration goes (M9).
 - **D8. A configuration names its f.** SRSM sizes each tier from f (§3.1: "≥ f+1 proxy
-  leaders"). paros keeps one f in each configuration (`AcceptorConfig::try_with_failures`; by
-  default the smaller of 1 and the failures that its quorum system tolerates), and refuses a
-  tier of one (`ShapeError::RoleCountOfOne`), also when f is 0. Why: the floor point (D7) and
-  the tier sizes read it. No control: f is a size, not a rule of a protocol step;
+  leaders"). paros keeps one f in each configuration: by default the failures that its quorum
+  system tolerates at that size (2 for five members), and a lower one where the operator names it
+  (`AcceptorConfig::try_with_failures`). It refuses a tier of f members or fewer, and a tier of one
+  (`ShapeError::RoleCountOfOne`), also when f is 0. Why: the floor point (D7) and the tier sizes
+  read it. A journal declares that it survives the loss of a minority of its stores, so with a
+  lower f the `f + 1` learners of a slot can all be in that minority. Check: the test
+  `a_chosen_slot_survives_the_loss_of_two_stores_of_five`, and `Mutant::FloorOfTwo` of
+  consensus-sim, which the oracle `FLOOR_HELD` catches with five members;
   `replica-watermark/` checks the floor point with `Keep = f + 1`.
 - **D9. A batcher follows a hint to the leader.** SRSM §4.1 is silent on a change of leader;
   frankenpaxos's batcher asks the leaders who leads when a batch comes back. paros: a batcher of

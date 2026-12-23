@@ -707,11 +707,7 @@ impl Model for Cluster {
                         if tamper(mutant, &mut msg, false) {
                             cx.record(ClusterEvent::Planted);
                         }
-                        if mutant == Some(Mutant::FloorOfALaterBallot)
-                            && let Some(point) = self.floor_of_the_old_side(&msg)
-                            && let Message::Heartbeat { floor, .. } = &mut msg
-                        {
-                            *floor = point.max(*floor);
+                        if self.plant_floor(&mut msg) {
                             cx.record(ClusterEvent::Planted);
                         }
                         self.judge_jump(id, &msg);
@@ -744,22 +740,7 @@ impl Model for Cluster {
                 }
                 self.drain_node(id, cx);
             }
-            (Party::Proxy(id), Wire::Paxos(mut msg)) => {
-                if self.lost_to_a_proxy(&msg) {
-                    return;
-                }
-                let mutant = self.flavor.mutant;
-                let Some(proxy) = self.proxy_mut(id).live.as_mut() else {
-                    return;
-                };
-                let taught = taught_floor(&msg);
-                if mutant == Some(Mutant::ProxyKeepsRound) && hide_floor(&mut msg, proxy) {
-                    cx.record(ClusterEvent::Planted);
-                }
-                proxy.step(msg);
-                judge_forgotten(proxy, id, taught);
-                self.drain_proxy(id, cx);
-            }
+            (Party::Proxy(id), Wire::Paxos(msg)) => self.deliver_to_proxy(id, msg, cx),
             (Party::Replica(id), Wire::Paxos(mut msg)) => {
                 if tamper(self.flavor.mutant, &mut msg, true) {
                     cx.record(ClusterEvent::Planted);
@@ -1896,15 +1877,39 @@ impl Cluster {
             let members = config.members().iter();
             members.map(|id| format!("node {}", id.0)).collect()
         };
-        let f = config.failures();
+        let f = self.flavor.failures_of(config.members().len());
         self.ledger
             .collected(&format!("node {}", id.0), &learners, fence, f);
+    }
+
+    /// The bugs that raise the floor of a beat. Returns whether one did.
+    fn plant_floor(&self, msg: &mut Message) -> bool {
+        let point = match self.flavor.mutant {
+            Some(Mutant::FloorOfALaterBallot) => self.floor_of_the_old_side(msg),
+            Some(Mutant::FloorOfTwo) => self.second_report(),
+            _ => None,
+        };
+        let (Some(point), Message::Heartbeat { floor, .. }) = (point, msg) else {
+            return false;
+        };
+        *floor = point.max(*floor);
+        true
+    }
+
+    /// The second highest report of the members ([`Mutant::FloorOfTwo`]).
+    fn second_report(&self) -> Option<Slot> {
+        let members = self.config.members().iter();
+        let mut held: Vec<Slot> = members
+            .filter_map(|id| self.ledger.report_of(&format!("node {}", id.0)))
+            .collect();
+        held.sort_unstable();
+        held.len().checked_sub(2).map(|i| held[i])
     }
 
     /// Persist `writes` on node `id`'s disk and feed the ledger.
     fn persist_node(&mut self, id: NodeId, writes: &[WriteOp]) {
         let name = format!("node {}", id.0);
-        let f = self.config.failures();
+        let f = self.flavor.failures_of(self.config.members().len());
         // The batch is atomic, so a report counts for a floor beside it.
         for op in writes {
             if let WriteOp::Report(watermark) = op {
@@ -2791,6 +2796,25 @@ impl Cluster {
         self.move_to(leader, members, cx);
     }
 
+    /// A message to proxy leader `id`, unless the walk loses it or no such
+    /// proxy runs.
+    fn deliver_to_proxy(&mut self, id: ProxyId, mut msg: Message, cx: &mut Cx<'_, Self>) {
+        if self.lost_to_a_proxy(&msg) {
+            return;
+        }
+        let mutant = self.flavor.mutant;
+        let Some(proxy) = self.proxy_mut(id).live.as_mut() else {
+            return;
+        };
+        let taught = taught_floor(&msg);
+        if mutant == Some(Mutant::ProxyKeepsRound) && hide_floor(&mut msg, proxy) {
+            cx.record(ClusterEvent::Planted);
+        }
+        proxy.step(msg);
+        judge_forgotten(proxy, id, taught);
+        self.drain_proxy(id, cx);
+    }
+
     /// `leader` moves the journal to `members`: the ballot of the move, when it
     /// started.
     fn move_to(
@@ -2799,10 +2823,13 @@ impl Cluster {
         members: Vec<NodeId>,
         cx: &mut Cx<'_, Self>,
     ) -> Option<Ballot> {
-        let config = AcceptorConfig::new(members, self.flavor.quorum).with_counts(
+        let mut config = AcceptorConfig::new(members, self.flavor.quorum).with_counts(
             Self::index(self.flavor.proxies),
             Self::index(self.flavor.replicas),
         );
+        if let Some(f) = self.flavor.failures {
+            config = config.with_failures(f);
+        }
         let node = self.node(leader).live.as_ref().expect("a leader is up");
         let named: BTreeSet<NodeId> = node
             .acceptors()

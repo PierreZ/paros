@@ -61,9 +61,9 @@ pub struct AcceptorConfig<Id = NodeId> {
     /// (Compartmentalized Paxos §2.3, §3.1, §3.2): a grid has
     /// `rows, cols >= f + 1`, a majority `2f + 1` members or more, and a
     /// proxy or replica tier `f + 1` members or more (or none). Bound to the
-    /// ballot like the counts. By default the smaller of one and what the
-    /// quorum system tolerates ([`AcceptorConfig::try_with_failures`] sets
-    /// another).
+    /// ballot like the counts. By default what the quorum system tolerates
+    /// at this size, so `f + 1` learners outlive every loss that a quorum
+    /// outlives ([`AcceptorConfig::try_with_failures`] sets a lower one).
     failures: usize,
     /// The **endpoint** of each member, in the order of `members`, or none
     /// (#1869 (pool refills)): where the deployment above the core reaches
@@ -197,7 +197,7 @@ impl<Id: Copy + Ord> AcceptorConfig<Id> {
             quorum_system,
             proxies: 0,
             replicas: 0,
-            failures: tolerated.min(1),
+            failures: tolerated,
             endpoints: Vec::new(),
         };
         if !config.is_well_formed() {
