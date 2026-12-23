@@ -60,7 +60,7 @@ use crate::creator::{Created, Creator, JOURNALS, journal_name, journals};
 use crate::ledger::Ledger;
 use crate::planted::Break;
 use crate::record::Record;
-use crate::status::{self, Looker};
+use crate::status::{self, Looker, Truth};
 use crate::{GROUP, LIMITS, failed, socket};
 
 /// How long the program tries to form the cell while the faults run, and
@@ -430,6 +430,35 @@ impl Runtime {
         Ok(())
     }
 
+    /// The cell now, with its machines in `states`.
+    fn truth(&self, states: &BTreeMap<SocketAddr, MachineState>) -> Truth {
+        let cell = self.cell();
+        let in_force = |booking: &Booking| {
+            let registry = self.record.journal(booking.journal, &self.ctx);
+            let events = registry.since(0);
+            let members = Settle::of(&events).members().into_iter();
+            let on: BTreeMap<_, _> = booking.nodes.all().collect();
+            let members = members.filter_map(|id| on.get(&NodeId(id.0)));
+            members.map(|id| cell.machines()[id].socket).collect()
+        };
+        let plan = self.record.plan().expect("the cell is formed");
+        let mut all = BTreeMap::from([
+            ("(cell)/control".to_owned(), in_force(plan.control())),
+            ("(cell)/election".to_owned(), in_force(plan.election())),
+        ]);
+        for (name, tenant) in cell.tenants() {
+            for (journal, entry) in &tenant.journals {
+                all.insert(format!("{name}/{journal}"), in_force(&entry.booking));
+            }
+        }
+        Truth {
+            machines: states.clone(),
+            journals: all,
+            tenants: cell.tenants().len(),
+            controller: self.record.reigns().holder(),
+        }
+    }
+
     /// `status` comes to the truth: `truth` says of each machine of `cell` in
     /// service whether it answers. One that does not is held down, or a new
     /// machine has its address.
@@ -453,7 +482,8 @@ impl Runtime {
         let end = self.ctx.time().now() + HEALTH_FOR;
         loop {
             let said = self.looker.look(&self.client).await;
-            let Some(why) = status::untrue(&said, &states) else {
+            let now = self.truth(&states);
+            let Some(why) = status::untrue(&said, &now) else {
                 let silent = truth.values().any(|health| *health == Health::Silent);
                 self.record.count(if silent {
                     "status showed a silent machine"

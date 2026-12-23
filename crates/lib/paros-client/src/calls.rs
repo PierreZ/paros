@@ -47,6 +47,17 @@ impl Patience {
     };
 }
 
+/// The controller that a machine names ([`Calls::health`]).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Named {
+    /// It names none, or one that is no controller now.
+    None,
+    /// The one at this address, which gave no answer in time.
+    Silent(SocketAddr),
+    /// The one at this address, with its answer.
+    At(SocketAddr, HealthReply),
+}
+
 /// Why a call has no answer to use.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CallError {
@@ -155,7 +166,8 @@ impl<P: RpcProviders> Calls<P> {
         Self::new(providers, rpc, machines, patience)
     }
 
-    pub(crate) fn providers(&self) -> &P {
+    #[must_use]
+    pub fn providers(&self) -> &P {
         &self.providers
     }
 
@@ -259,33 +271,42 @@ impl<P: RpcProviders> Calls<P> {
         who
     }
 
-    /// The controller that the machine at `socket` names, with its answer to
-    /// `health`. `None` when that one is no controller now, or did not answer
-    /// `within` this time.
-    pub async fn health(
-        &self,
-        socket: SocketAddr,
-        within: Duration,
-    ) -> Option<(SocketAddr, HealthReply)> {
+    /// The controller that the machine at `socket` names, asked for `health`
+    /// again and again until it answers or `within` is over.
+    pub async fn health(&self, socket: SocketAddr, within: Duration) -> Named {
+        let mut said = Named::None;
         let asks = async {
             loop {
                 if let Some(at) = self.where_is(socket).await {
-                    // The machine names no controller.
-                    let named = at.controller?;
-                    let service = CellControllerClient::bind(&named, &self.rpc).ok()?.health();
+                    said = Named::None;
+                    let Some(named) = at.controller else {
+                        return;
+                    };
+                    let at = named.endpoint().address();
+                    let Ok(service) = CellControllerClient::bind(&named, &self.rpc) else {
+                        return;
+                    };
+                    said = Named::Silent(at);
+                    let service = service.health();
                     let call = self.patience.call;
                     let asked = service.try_get_reply_within(&HealthRequest {}, call);
                     if let Ok(reply) = asked.await {
                         let done = reply.status == i32::from(Status::Done);
-                        return done.then(|| (named.endpoint().address(), reply));
+                        said = if done {
+                            Named::At(at, reply)
+                        } else {
+                            Named::None
+                        };
+                        return;
                     }
                 }
                 if !self.pause().await {
-                    return None;
+                    return;
                 }
             }
         };
-        self.providers.time().timeout(within, asks).await.ok()?
+        let _ = self.providers.time().timeout(within, asks).await;
+        said
     }
 
     /// Sends `request` to a call of the catalog of a machine.

@@ -48,6 +48,10 @@ pub enum Break {
     StatusTrustsAddress,
     /// `parosctl status` believes the first controller for ever.
     StatusKeepsController,
+    /// `parosctl status` believes the first members of a journal for ever.
+    StatusKeepsMembers,
+    /// `parosctl status` has no time limit for its facts.
+    StatusHasNoLimit,
 }
 
 impl Break {

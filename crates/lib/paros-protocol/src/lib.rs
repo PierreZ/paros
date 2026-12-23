@@ -431,8 +431,9 @@ pub trait Catalog {
     #[method(id = 5, schema = 1)]
     async fn report(&self, request: ReportRequest) -> ReportReply;
     /// The machines of the cell, with those that lost their disks. The
-    /// machine answers from the copy that it has, so it answers also when
-    /// the control journal does not: the newest machine can be missing.
+    /// machine answers from the copy that it has. So once it read the control
+    /// journal after its start, it answers also when that journal does not:
+    /// the newest machine can be missing.
     #[method(id = 6, schema = 1)]
     async fn machines(&self, request: MachinesRequest) -> MachinesReply;
 }

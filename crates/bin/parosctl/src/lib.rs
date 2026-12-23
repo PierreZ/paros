@@ -168,7 +168,7 @@ impl Command {
                     .unwrap_or_else(|| format!("The tenant `{tenant}' has no journals\n"))
             }
             Self::Status { details } => {
-                let report = status::report(&status::gather(client).await);
+                let report = status::report(&status::gather(client, status::FACTS).await);
                 match details {
                     Some(Details::Details) => status::print_details(&report),
                     None => status::print(&report),

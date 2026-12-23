@@ -213,6 +213,16 @@ fn a_status_that_keeps_an_old_controller_turns_red() {
 }
 
 #[test]
+fn a_status_that_keeps_old_members_turns_red() {
+    turns_red(Level::Reboot, Break::StatusKeepsMembers, &["status:"]);
+}
+
+#[test]
+fn a_status_with_no_time_limit_turns_red() {
+    turns_red(Level::LongDown, Break::StatusHasNoLimit, &["is the limit"]);
+}
+
+#[test]
 fn a_creation_under_a_new_request_id_turns_red() {
     turns_red(Level::Calm, Break::NewIdOnRepeat, &["create:"]);
 }

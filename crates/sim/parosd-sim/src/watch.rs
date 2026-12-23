@@ -58,7 +58,7 @@ impl Watched {
             ctx: ctx.clone(),
             record: record.clone(),
             stores: Stores::default(),
-            life: record.reigns().new_life(),
+            life: record.reigns().new_life(ctx.my_ip()),
             level,
             planted,
         }

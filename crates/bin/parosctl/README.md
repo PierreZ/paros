@@ -56,8 +56,8 @@ The cell is available. 1 machine needs attention:
 
 `status` needs one machine that answers, and no controller. A fact that it could
 not read prints as `unknown`. `status details` adds one line for each machine
-and one for each journal. A machine or a journal that does not answer costs some
-seconds, 16 journals at the same time.
+and one for each journal. The command ends in 12 seconds at most: what it did
+not read by then prints as `unknown`.
 
 `--cell` takes several machines with commas between them. The variable
 `PAROS_CELL` stands for it.

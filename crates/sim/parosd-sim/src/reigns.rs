@@ -45,6 +45,8 @@ pub struct Reigns(Arc<Mutex<Inner>>);
 #[derive(Default)]
 struct Inner {
     lives: Life,
+    /// The ip of the machine of each start.
+    ips: BTreeMap<Life, String>,
     /// The records of the control journal, by their position.
     control: BTreeMap<u64, Vec<u8>>,
     /// The records of the journal of the election, by their position.
@@ -151,12 +153,22 @@ impl Reigns {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The number of a start of a machine.
+    /// The number of a start of the machine at `ip`.
     #[must_use]
-    pub fn new_life(&self) -> Life {
+    pub fn new_life(&self, ip: &str) -> Life {
         let mut inner = self.lock();
         inner.lives += 1;
-        inner.lives
+        let life = inner.lives;
+        inner.ips.insert(life, ip.to_owned());
+        life
+    }
+
+    /// The ip of the machine that has the turn.
+    #[must_use]
+    pub fn holder(&self) -> Option<String> {
+        let mut inner = self.lock();
+        let (_, life) = inner.turn().ok().flatten()?;
+        inner.ips.get(&life).cloned()
     }
 
     /// The cell is formed with `plan`.

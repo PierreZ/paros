@@ -83,7 +83,7 @@ test them.
    when another one is there by then.
 5. **Journals share copysets.** See the next section.
 6. **Two services and one fixed call.** Every machine serves `open`, `list`,
-   `list_tenants` and `plan`. Only the controller serves `create_tenant`,
+   `list_tenants`, `plan`, `report` and `machines`. Only the controller serves `create_tenant`,
    `create`, `register` and `health`. The fixed call `WhereIs` gives a
    reference to both. The reference of the controller dies when its machine
    stops being the controller, or restarts.

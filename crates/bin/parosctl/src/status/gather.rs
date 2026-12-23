@@ -4,8 +4,8 @@
 //! who answers -> machines, plan, controller, tenants -> journals -> members
 //! ```
 //!
-//! Every call has a short limit, so the status of a dead cell ends in some
-//! seconds. A call with no answer leaves its fact unknown.
+//! A status ends in [`LONGEST`], whatever the cell does: the calls for the
+//! facts share one time limit. A call with no answer leaves its fact unknown.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
@@ -14,18 +14,29 @@ use std::time::Duration;
 
 use futures::future::{Either, join, join_all, join4, select};
 use futures::stream::{self, StreamExt};
+use moonpool_core::LocalTimeProvider;
 use moonpool_rpc::RpcProviders;
-use paros_client::{Client, Description, JournalName, MachineId, Patience, TenantName, Who};
+use paros_client::{Client, Description, JournalName, MachineId, Named, Patience, TenantName, Who};
 use paros_control::cell::Cell;
 use paros_journal::wire::Members;
-use paros_protocol::{Health, HealthReply, MachinesRequest, PlanRequest};
+use paros_protocol::{Health, MachinesRequest, PlanRequest};
 
 use super::{Asked, ControllerFact, Facts, JournalFact, MachineFact};
 
-/// How long a call to a machine is tried. The network can refuse one try, so
-/// a machine gets more than one in this time.
+/// How long a machine is asked who it is, and the controller for the health.
+/// The network can refuse one try, so it gets more than one in this time.
+const ANSWER: Duration = Duration::from_secs(2);
+
+/// How long the calls for the facts can take, all together, in `parosctl`.
+/// Floor: above the longest wait for one answer ([`Patience::call`]).
+pub const FACTS: Duration = Duration::from_secs(8);
+
+/// The longest time of a [`gather()`] with [`FACTS`]: the addresses of the
+/// caller, the facts, and the addresses that only the cell knows.
+pub const LONGEST: Duration = FACTS.saturating_add(ANSWER.saturating_mul(2));
+
+/// The calls for the facts ask again soon. Their time limit is [`FACTS`].
 const TRY: Patience = Patience {
-    call: Duration::from_secs(2),
     pause: Duration::from_millis(100),
     ..Patience::DEFAULT
 };
@@ -36,8 +47,27 @@ const NODE: Duration = Duration::from_secs(1);
 /// How many calls run at the same time.
 const AT_ONCE: usize = 16;
 
-/// Asks the cell of `client` for everything that `status` prints.
-pub async fn gather<P: RpcProviders>(client: &Client<P>) -> Facts {
+/// A client whose calls all end at one time.
+struct Until<P: RpcProviders> {
+    client: Client<P>,
+    end: Duration,
+}
+
+impl<P: RpcProviders> Until<P> {
+    /// The answer of `call`, or `None` when the time is over.
+    async fn get<T>(&self, call: impl Future<Output = T>) -> Option<T> {
+        let time = self.client.calls().providers().time();
+        let left = self.end.saturating_sub(time.timer());
+        if left.is_zero() {
+            return None;
+        }
+        time.timeout(left, call).await.ok()
+    }
+}
+
+/// Asks the cell of `client` for everything that `status` prints. The calls
+/// for the facts take no longer than `facts_for` together.
+pub async fn gather<P: RpcProviders>(client: &Client<P>, facts_for: Duration) -> Facts {
     let mut asked = who(client, client.calls().machines().iter().copied()).await;
     let up: Vec<SocketAddr> = (asked.iter())
         .filter(|(_, asked)| **asked != Asked::Silent)
@@ -47,13 +77,22 @@ pub async fn gather<P: RpcProviders>(client: &Client<P>) -> Facts {
         asked: BTreeMap::new(),
         machines: None,
         controller: None,
+        named: None,
         control: JournalFact::default(),
         election: JournalFact::default(),
         tenants: None,
     };
     if !up.is_empty() {
-        let near = client.reaching(up, TRY);
-        let (machines, controller, journals, tenants) = join4(
+        let near = Until {
+            end: client
+                .calls()
+                .providers()
+                .time()
+                .timer()
+                .saturating_add(facts_for),
+            client: client.reaching(up, TRY),
+        };
+        let (machines, (controller, named), journals, tenants) = join4(
             machines(&near),
             controller(&near),
             of_the_cell(&near),
@@ -65,6 +104,7 @@ pub async fn gather<P: RpcProviders>(client: &Client<P>) -> Facts {
         let more = more.into_iter().filter(|at| !asked.contains_key(at));
         asked.extend(who(client, more).await);
         (facts.machines, facts.controller, facts.tenants) = (machines, controller, tenants);
+        facts.named = named;
         [facts.control, facts.election] = journals;
     }
     facts.asked = asked;
@@ -85,7 +125,7 @@ async fn who<P: RpcProviders>(
     sockets: impl Iterator<Item = SocketAddr>,
 ) -> BTreeMap<SocketAddr, Asked> {
     let one = |socket| async move {
-        let asked = match client.calls().who(socket, TRY.call).await {
+        let asked = match client.calls().who(socket, ANSWER).await {
             Who::Silent => Asked::Silent,
             Who::Answers => Asked::Answers,
             Who::Machine(id) => Asked::Is(id),
@@ -95,9 +135,10 @@ async fn who<P: RpcProviders>(
     every(sockets.map(one)).await.into_iter().collect()
 }
 
-async fn machines<P: RpcProviders>(client: &Client<P>) -> Option<BTreeMap<MachineId, MachineFact>> {
-    let calls = client.calls();
-    let reply = calls.catalog(|at| at.machines(), &MachinesRequest {}).await;
+async fn machines<P: RpcProviders>(near: &Until<P>) -> Option<BTreeMap<MachineId, MachineFact>> {
+    let calls = near.client.calls();
+    let asked = calls.catalog(|at| at.machines(), &MachinesRequest {});
+    let reply = near.get(asked).await?;
     let fact = |one: paros_protocol::MachineOf| {
         let fact = MachineFact {
             socket: one.socket.parse().ok()?,
@@ -109,47 +150,65 @@ async fn machines<P: RpcProviders>(client: &Client<P>) -> Option<BTreeMap<Machin
 }
 
 /// The controller that a machine names, when it answers as the controller.
-async fn controller<P: RpcProviders>(client: &Client<P>) -> Option<ControllerFact> {
-    let calls = client.calls();
-    let asks = client.calls().machines().iter();
-    let said = join_all(asks.map(|machine| calls.health(*machine, TRY.call))).await;
-    let (socket, HealthReply { machines, .. }) = said.into_iter().flatten().next()?;
-    let health = machines.into_iter().map(|one| {
+/// Else the address of one that a machine names, and that gave no answer.
+async fn controller<P: RpcProviders>(
+    near: &Until<P>,
+) -> (Option<ControllerFact>, Option<SocketAddr>) {
+    let calls = near.client.calls();
+    let asks = calls.machines().iter();
+    let mut silent = None;
+    let mut answer = None;
+    for said in join_all(asks.map(|machine| calls.health(*machine, ANSWER))).await {
+        match said {
+            Named::None => {}
+            Named::Silent(at) => silent = Some(at),
+            Named::At(at, reply) => answer = Some((at, reply)),
+        }
+    }
+    let Some((socket, reply)) = answer else {
+        return (None, silent);
+    };
+    let health = reply.machines.into_iter().map(|one| {
         let health = Health::try_from(one.health).unwrap_or(Health::Unknown);
         (MachineId(one.machine), health)
     });
-    Some(ControllerFact {
+    let controller = ControllerFact {
         socket,
         health: health.collect(),
-    })
+    };
+    (Some(controller), None)
 }
 
 /// The control journal and the one of the election.
-async fn of_the_cell<P: RpcProviders>(client: &Client<P>) -> [JournalFact; 2] {
-    let calls = client.calls();
-    let reply = calls.catalog(|at| at.plan(), &PlanRequest {}).await;
-    let plan = (reply.ok()).and_then(|reply| paros_control::cell::Plan::from_bytes(&reply.plan));
+async fn of_the_cell<P: RpcProviders>(near: &Until<P>) -> [JournalFact; 2] {
+    let calls = near.client.calls();
+    let reply = near
+        .get(calls.catalog(|at| at.plan(), &PlanRequest {}))
+        .await;
+    let plan = (reply.and_then(Result::ok))
+        .and_then(|reply| paros_control::cell::Plan::from_bytes(&reply.plan));
     let Some(plan) = plan else {
         return Default::default();
     };
     let cell = Cell::formed(&plan);
-    let fact = |booking| journal(client, Some(cell.describe(booking)));
+    let fact = |booking| journal(near, Some(cell.describe(booking)));
     let (control, election) = join(fact(plan.control()), fact(plan.election())).await;
     [control, election]
 }
 
 type Tenants = BTreeMap<TenantName, Option<BTreeMap<JournalName, JournalFact>>>;
 
-async fn tenants<P: RpcProviders>(client: &Client<P>) -> Option<Tenants> {
-    let tenants = client
-        .tenants()
-        .await
+async fn tenants<P: RpcProviders>(near: &Until<P>) -> Option<Tenants> {
+    let tenants = near
+        .get(near.client.tenants())
+        .await?
         .ok()?
         .into_iter()
         .map(|(name, _)| name);
     let lists = every(tenants.map(|name| async move {
-        let journals = client.tenant(name.clone()).list().await;
-        (name, journals.ok())
+        let of = near.client.tenant(name.clone());
+        let journals = near.get(of.list()).await;
+        (name, journals.and_then(Result::ok))
     }));
     let lists = lists.await;
     // One list for the whole cell, so that the limit is for all its calls.
@@ -158,8 +217,10 @@ async fn tenants<P: RpcProviders>(client: &Client<P>) -> Option<Tenants> {
         journals.map(move |(name, _)| (tenant.clone(), name.clone()))
     });
     let facts = every(named.map(|(tenant, name)| async move {
-        let description = client.tenant(tenant.clone()).describe(&name).await;
-        (tenant, name, journal(client, description.ok()).await)
+        let of = near.client.tenant(tenant.clone());
+        let description = near.get(of.describe(&name)).await;
+        let fact = journal(near, description.and_then(Result::ok)).await;
+        (tenant, name, fact)
     }));
     let facts = facts.await;
     let mut all: Tenants = (lists.iter())
@@ -175,11 +236,14 @@ async fn tenants<P: RpcProviders>(client: &Client<P>) -> Option<Tenants> {
 
 /// The journal of `description`, with the members that it answers.
 async fn journal<P: RpcProviders>(
-    client: &Client<P>,
+    near: &Until<P>,
     description: Option<Description>,
 ) -> JournalFact {
     let members = match &description {
-        Some(description) => members(client, description).await,
+        Some(description) => {
+            let asked = members(&near.client, description);
+            near.get(asked).await.flatten()
+        }
         None => None,
     };
     JournalFact {

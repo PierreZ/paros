@@ -96,6 +96,7 @@ fn well() -> Facts {
             socket: socket(2),
             health: (1..=5).map(|n| (id(n), Health::Answers)).collect(),
         }),
+        named: None,
         control: journal([1, 2, 3], [4, 5]),
         election: journal([1, 2, 3], [4, 5]),
         tenants: Some(BTreeMap::from([
@@ -289,6 +290,8 @@ fn a_new_machine_at_an_address_is_not_the_old_one() {
         assert_eq!(value(&facts, "Machines"), "5 (1 not registered)");
         let new = "10.0.0.4:4500 is a new machine, not registered\n";
         assert!(print(&now).contains(new), "{}", print(&now));
+        let row = "  10.0.0.4:4500   new machine, not registered\n";
+        assert!(print_details(&now).contains(row), "{}", print_details(&now));
     }
     // The controller knows that the old one is gone, and the new one can even
     // be the controller.
@@ -296,6 +299,29 @@ fn a_new_machine_at_an_address_is_not_the_old_one() {
     set_health(&mut facts, 4, Health::Silent);
     facts.controller.as_mut().expect("a controller").socket = socket(4);
     assert_eq!(machine(&report(&facts), 4), MachineState::New);
+}
+
+#[test]
+fn a_machine_that_the_controller_knows_is_registered() {
+    let mut facts = well();
+    // The list of the machines is from before the registration.
+    facts.asked.insert(socket(4), Asked::Is(id(6)));
+    set_health(&mut facts, 6, Health::Answers);
+    assert_eq!(machine(&report(&facts), 4), MachineState::Unknown);
+}
+
+#[test]
+fn a_controller_that_does_not_answer_is_not_none() {
+    let mut facts = well();
+    facts.controller = None;
+    facts.named = Some(socket(2));
+    assert_eq!(
+        value(&facts, "Controller"),
+        "10.0.0.2:4500 (does not answer)"
+    );
+    let text = print(&report(&facts));
+    let wait = "The cell is available. The controller does not answer: a create can wait.\n";
+    assert!(text.contains(wait), "{text}");
 }
 
 #[test]
@@ -549,6 +575,7 @@ fn a_dead_cell_has_no_good_value() {
         asked: (1..=2).map(|n| (socket(n), Asked::Silent)).collect(),
         machines: None,
         controller: None,
+        named: None,
         control: nothing(),
         election: nothing(),
         tenants: None,
