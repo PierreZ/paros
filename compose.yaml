@@ -1,0 +1,76 @@
+# A cell of five parosd, each in its own container with its own address and
+# disk. docs/demo.md is a tour of it.
+#
+#   nix run .#compose        build the image, start the cell, open a shell
+#   docker compose ps        and every other command of Compose
+#
+# A machine has its address for ever, so each one is fixed here.
+name: paros
+
+x-machine: &machine
+  image: paros:local
+  # Only nix builds the image: `nix run .#compose'.
+  pull_policy: never
+  environment: &cell
+    PAROS_CELL: 10.213.45.11:4500,10.213.45.12:4500,10.213.45.13:4500,10.213.45.14:4500,10.213.45.15:4500
+    PAROSD_LOG: ${PAROSD_LOG:-info}
+  # parosd ends with 75 when its disk or its network failed: start it again.
+  restart: on-failure
+  # For `ip link set eth0 down' in the container: the network cut.
+  cap_add: [NET_ADMIN]
+
+services:
+  parosd1:
+    <<: *machine
+    command: [--listen, "10.213.45.11:4500", --data, /data]
+    volumes: ["disk1:/data"]
+    networks: {cell: {ipv4_address: 10.213.45.11}}
+  parosd2:
+    <<: *machine
+    command: [--listen, "10.213.45.12:4500", --data, /data]
+    volumes: ["disk2:/data"]
+    networks: {cell: {ipv4_address: 10.213.45.12}}
+  parosd3:
+    <<: *machine
+    command: [--listen, "10.213.45.13:4500", --data, /data]
+    volumes: ["disk3:/data"]
+    networks: {cell: {ipv4_address: 10.213.45.13}}
+  parosd4:
+    <<: *machine
+    command: [--listen, "10.213.45.14:4500", --data, /data]
+    volumes: ["disk4:/data"]
+    networks: {cell: {ipv4_address: 10.213.45.14}}
+  parosd5:
+    <<: *machine
+    command: [--listen, "10.213.45.15:4500", --data, /data]
+    volumes: ["disk5:/data"]
+    networks: {cell: {ipv4_address: 10.213.45.15}}
+
+  # The host of the operator. It forms the cell, then waits for commands:
+  # `docker compose exec shell parosctl status'.
+  shell:
+    image: paros:local
+    pull_policy: never
+    environment: *cell
+    networks: [cell]
+    init: true
+    entrypoint: [/bin/bash, -c]
+    command: ["parosctl init && exec sleep infinity"]
+    restart: on-failure
+    depends_on: [parosd1, parosd2, parosd3, parosd4, parosd5]
+    healthcheck:
+      # It ends well one time: `up --wait' then knows that the cell works.
+      test: ["CMD-SHELL", "/bin/parosctl status | grep '^The cell is available' | grep -qv controller"]
+      start_period: 120s
+      start_interval: 1s
+      interval: 1h
+      timeout: 15s
+
+# One disk for each machine. `docker compose down' keeps them, and `down -v'
+# deletes them.
+volumes: {disk1: , disk2: , disk3: , disk4: , disk5: }
+
+networks:
+  cell:
+    ipam:
+      config: [{subnet: 10.213.45.0/24}]

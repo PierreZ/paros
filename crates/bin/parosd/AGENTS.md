@@ -37,6 +37,8 @@ paros-client, because a machine finds the controller as a client does.
 - `tests/answers.rs` → one test for each rule of the answers.
 - `tests/flags.rs` → the command line.
 - `scripts/cell.sh` → a cell on this host to use by hand (`docs/demo.md`).
+- `compose.yaml` and `scripts/compose.sh` → the same with Docker, for a person who
+  uses paros. The flake builds the image.
 - `scripts/demo-cell.sh` → the two programs on real sockets. The `checks` job
   runs it.
 - `tests/machine.rs` → real machines with no fault: what a machine and

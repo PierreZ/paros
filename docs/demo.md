@@ -1,23 +1,21 @@
 # A cell on one machine
 
-Five `parosd` processes on your machine form a cell. You create a journal, write
-to it, then kill processes and see that no record is lost. You need Nix and a
+Five machines on your host form a cell. You create a journal, write to it, then
+break machines and see that no record is lost. You need Linux, Nix, Docker and a
 clone of `main`.
 
 ```sh
-nix run .#cell
+nix run .#compose
 ```
 
-This builds the two programs, starts five machines, forms the cell, and opens a
-shell. The first build takes some minutes, a start about five seconds. The shell
-has two commands:
+This builds the image with nix, starts the containers of `compose.yaml`, waits
+until the cell is available, and opens a shell on the network of the cell. The
+first build takes some minutes, a start about five seconds. Leave the shell with
+Ctrl-D: the cell runs on. The same command opens another shell, and takes a new
+build to the machines.
 
-- `parosctl` is the command line of paros. It works on each cell.
-- `cell` starts, stops and breaks the machines of this local cell. It is
-  `scripts/cell.sh`, and `cell help` lists what it does.
-
-The cell runs on when you leave the shell. `nix run .#cell` opens another one,
-and it takes a new build to the machines. Linux x86_64 is tested. macOS is not.
+Type the `parosctl` commands of this page in that shell, and the `docker compose`
+commands in a second terminal, in the clone.
 
 ## Write and read a journal
 
@@ -31,11 +29,12 @@ parosctl status                          # The cell is available.
 ```
 
 `status` names the machine that is the controller of the cell, and `show` gives
-the machines of the journal.
+the machines of the journal. Machine 2 is the container `parosd2`, at the address
+10.213.45.12.
 
 `write` also takes each line of a file or a pipe, and `read --follow` prints each
-new record. Open a second shell (`nix run .#cell`) and leave this one running while
-you do the next steps:
+new record. Open one more shell and leave this one running while you do the next
+steps:
 
 ```sh
 parosctl read acme/orders --follow       # every record, until Ctrl-C
@@ -44,30 +43,40 @@ parosctl read acme/orders --follow       # every record, until Ctrl-C
 ## Kill one machine
 
 ```sh
-cell kill 2                              # Machine 2 (127.0.0.1:4502) is dead
-parosctl status                          # 127.0.0.1:4502 does not answer
+docker compose kill parosd2
+```
+
+```sh
+parosctl status                          # 10.213.45.12:4500 does not answer
 parosctl write acme/orders "one machine is dead"
 parosctl read acme/orders
-cell start 2
-parosctl status                          # The cell is available.
 ```
 
 The write and the read work: a journal needs two of its three nodes. `status`
-needs two to four seconds when a machine is silent. After some seconds the journals
-that had a member on it use a spare, and `status` says `Healthy` again.
+needs two to four seconds when a machine is silent. After some seconds the
+journals that had a member on it use a spare, and `status` says `Healthy` again.
+`docker compose start parosd2` brings it back.
 
-`cell pause 2` is another fault: the process is there, and it does not answer.
-`cell resume 2` ends it.
+## Break it in other ways
+
+| Fault | Command | Its end |
+|---|---|---|
+| a crash | `docker compose kill parosd2` | `docker compose start parosd2` |
+| a frozen machine | `docker compose pause parosd2` | `docker compose unpause parosd2` |
+| a cut of the network | `docker compose exec parosd2 ip link set eth0 down` | the same with `up` |
+| a lost disk | `nix run .#compose -- wipe 2` | it starts at once, as a new machine |
+
+Break one machine at a time to see the cell heal. With two broken at once, a
+journal can stop until one is back, and it loses no record.
 
 ## Kill the controller
 
+`parosctl status` names it. Kill its container, then:
+
 ```sh
-cell kill controller
 parosctl create acme/bills               # The journal `acme/bills' has been created
 parosctl status                          # another controller
 parosctl write acme/orders "the controller is dead"
-parosctl read acme/orders
-cell start all
 ```
 
 Another machine takes its place in ten to fifteen seconds, and `create` waits for
@@ -76,43 +85,43 @@ the controller.
 
 ## Kill all five
 
+`docker compose kill` ends every container, the one of your shell too.
+`nix run .#compose` starts them again, on the same disks:
+
 ```sh
-cell kill all
-cell start all
 parosctl read acme/orders                # every record
 parosctl status                          # The cell is available.
 ```
 
-For the first ten to fifteen seconds, `status` can also say that no controller
-answers: the journals work, and a `create` waits.
+## Look, stop, delete
 
-## Look at the machines
+- `docker compose logs -f parosd1`: the log of machine 1.
+  `PAROSD_LOG=debug docker compose up -d` gives more lines.
+- `docker stats`: the CPU and the memory of each machine.
+- `docker compose stop`: the cell stops, and the records stay.
+- `docker compose down -v`: the cell and its records are deleted.
+
+## With no Docker
+
+`nix run .#cell` runs the five machines as processes of your host, at 127.0.0.1,
+with ports 4501 to 4505. It builds with cargo, so a small change of the code runs
+sooner, and it is the one for work on paros itself. Its shell has `parosctl` and
+`cell`:
 
 ```sh
+cell kill 2                              # start, stop, restart, pause, resume, wipe
+cell kill controller
 cell ps                                  # process, CPU, memory and disk
-cell logs 1                              # the log of machine 1, until Ctrl-C
-```
-
-`PAROSD_LOG=debug cell restart 1` gives more lines.
-
-## Stop
-
-```sh
+cell logs 1
 cell down                                # the records stay
 cell clean                               # the records are deleted
 ```
 
-After `cell down`, `nix run .#cell` starts the same cell again. Its files are in
-`.cell`, in the clone.
-
-## Without the shell
-
-`nix run .#cell -- up` starts the cell and opens no shell, and
-`nix run .#cell -- down` stops it: each command of `cell` works so. `CELL_DIR` and
+`cell help` lists everything. `nix run .#cell -- up` opens no shell. `CELL_DIR` and
 `CELL_PORT` give a second cell beside the first
 (`CELL_DIR=/tmp/other CELL_PORT=4600`).
 
-A cell does not need this script. A machine is one process:
+A machine is one process, and a cell needs neither of these scripts:
 
 ```
 parosd --listen 127.0.0.1:4501 --data ./cell/1
@@ -131,15 +140,18 @@ starts it again. `parosctl init` forms the cell one time. The README of `parosd`
   says that the old one lost its disk. The cell does not register it yet, so
   the journals do not get their spares back
   ([#1898](https://github.com/PierreZ/paros/issues/1898),
-  [#1912](https://github.com/PierreZ/paros/issues/1912)). Do not delete the
-  directory of a second machine.
+  [#1912](https://github.com/PierreZ/paros/issues/1912)). Do not wipe a
+  second machine.
 - The journal has no proxy leaders, grids and separate replicas yet
   ([#1987](https://github.com/PierreZ/paros/issues/1987)).
 
 ## Limits
 
-- `127.0.0.1` only: there is no TLS and no credential.
-- Another version of paros can need an empty cell: `cell clean`.
+- There is no TLS and no credential: who reaches a machine can do everything.
+- Linux x86_64 is tested. `nix run .#cell` can work on macOS, which is not tested.
+  The image builds on Linux only.
+- Another version of paros can need an empty cell: `docker compose down -v`, or
+  `cell clean`.
 - `parosctl write` takes the writer place of the journal: a program that wrote
   it before is refused at its next write.
 - When nobody calls it, a `parosd` holds 35 to 60 open files, uses up to 6 %
