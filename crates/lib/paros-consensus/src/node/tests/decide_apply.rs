@@ -416,9 +416,10 @@ fn a_hole_sends_recover_and_the_leader_judges_it() {
     assert_eq!(nodes[0].counters().recover_rounds, 1);
 }
 
-/// The ticks that a node counted at a hole before it won do not count
-/// against its own rounds: they get a full election timeout, from the first
-/// tick of the leadership.
+/// The ticks that a node counted at a stalled slot before it won do not
+/// count against the rounds of its new leadership: they get a full election
+/// timeout. The node wins twice: from a hole that it knew as a follower,
+/// then at the `Recover` of a learner, between two of its ticks.
 #[test]
 fn a_new_leader_gives_its_rounds_a_full_timeout() {
     const TIMEOUT: u64 = 6;
@@ -431,26 +432,47 @@ fn a_new_leader_gives_its_rounds_a_full_timeout() {
     pump(&mut nodes, 0);
     assert_eq!(chosen_at(&nodes[2], 0), None);
     nodes[2].set_election_timeout(TIMEOUT);
+    // Node 2 leads, and each `Accept` of its rounds is lost.
+    let win = |nodes: &mut [ColocatedNode; 3]| {
+        let campaign = drain(&mut nodes[2]);
+        deliver_filtered(nodes, campaign, |_, m| m.kind() != "Accept");
+        assert!(nodes[2].is_leader());
+    };
+    let beat = |nodes: &mut [ColocatedNode; 3]| {
+        nodes[2].tick();
+        let sent = drain(&mut nodes[2]);
+        deliver_filtered(nodes, sent, |_, m| m.kind().starts_with("Heartbeat"));
+    };
     for _ in 1..TIMEOUT {
         nodes[2].tick();
         let _ = drain(&mut nodes[2]);
     }
-    // Node 2 wins, and each `Accept` of its rounds is lost.
     nodes[2].campaign();
-    let campaign = drain(&mut nodes[2]);
-    deliver_filtered(&mut nodes, campaign, |_, m| m.kind() != "Accept");
-    assert!(nodes[2].is_leader());
-    let mut led = 0;
-    while nodes[2].counters().recover_rounds == 0 {
-        nodes[2].tick();
-        led += 1;
-        assert!(led <= TIMEOUT, "the stalled round opens a new round");
-        let sent = drain(&mut nodes[2]);
-        deliver_filtered(&mut nodes, sent, |_, m| m.kind().starts_with("Heartbeat"));
+    win(&mut nodes);
+    for _ in 1..TIMEOUT {
+        beat(&mut nodes);
+        assert_eq!(nodes[2].counters().recover_rounds, 0, "the hole counts");
     }
+    let recover = Message::Recover {
+        from: NodeId(1),
+        ballot: nodes[2].ballot(),
+        slot: Slot(0),
+    };
+    nodes[2].step(recover);
+    win(&mut nodes);
+    for _ in 1..TIMEOUT {
+        beat(&mut nodes);
+        assert_eq!(
+            nodes[2].counters().recover_rounds,
+            1,
+            "the last round counts"
+        );
+    }
+    nodes[2].tick();
     assert_eq!(
-        led, TIMEOUT,
-        "the round of the new leader gets a full timeout"
+        nodes[2].counters().recover_rounds,
+        2,
+        "a full timeout ends it"
     );
 }
 
