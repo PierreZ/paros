@@ -39,6 +39,7 @@ impl ColocatedNode {
             ballot: self.ballot(),
             acceptors: self.acceptors().clone(),
             since: self.acceptors_since(),
+            next_member: self.campaign_config().contains(self.config.id),
             pool: self.pool().to_vec(),
             retire_mark: self.retire_mark(),
             retirement_unchecked,

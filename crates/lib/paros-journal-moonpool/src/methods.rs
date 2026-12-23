@@ -547,6 +547,7 @@ mod tests {
             ballot,
             acceptors: config([1, 4, 5]),
             since: ballot,
+            next_member: true,
             pool: [1, 2, 3, 4, 5].map(NodeId).to_vec(),
             retire_mark: RetireMark { checked: false },
             retirement_unchecked: Some(paros_consensus::Ballot::zero()),
