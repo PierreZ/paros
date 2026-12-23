@@ -343,7 +343,9 @@ configuration"). A node also takes a configuration from a matchmaker's refusal: 
   - The controller orders a leader to step down past a stranded node (`ColocatedNode::step_down`,
     rule 2 of `paros-controller`), while a matchmaker set is in force and the fresh nodes hold a
     Phase 1 quorum. Check: [`specs/tla/stranded/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/stranded/) (`belief` passes; the control
-    `outside` fails).
+    `outside` fails). The model reads the belief of the node; the rule reads the configuration
+    of its next campaign (`NodeFeedback::next_member`), which no model checked yet (#1949
+    (questions for Specular)).
   - The controller orders a leader to step down past a registration above it that no node above
     the leader campaigns for, and the node campaigns above it (`MatchmakerFeedback::registered`,
     rule 2 of `paros-controller`; #1880 (registration above the leader)), while the fresh nodes

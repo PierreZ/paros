@@ -2430,6 +2430,32 @@ fn a_released_belief_stores_the_configuration_a_matchmaker_keeps() {
     }
 }
 
+/// The feedback names the configuration of the next campaign: a refusal
+/// stores the one in use, which leaves the node outside, while its belief
+/// still names it. Rule 2 of `paros-controller` reads it.
+#[test]
+fn a_refused_campaign_reports_that_the_next_one_leaves_the_node_outside() {
+    let mut n = deployed_node(0, &[0, 1, 2], &[0, 1, 2], 3);
+    assert!(n.feedback().next_member, "the bootstrap names node 0");
+    campaign(&mut n);
+    let b = n.ballot();
+    let refusal = MatchRefusal::Released {
+        watermark: ballot(8, 2),
+        newest: Some((ballot(9, 2), cfg(&[1, 2]))),
+    };
+    for matchmaker in [0, 1] {
+        let _ = n.on_match_reply(refused(matchmaker, b, refusal.clone()));
+    }
+    let feedback = n.feedback();
+    assert!(
+        feedback.acceptors.contains(feedback.id),
+        "the belief still names node 0"
+    );
+    assert!(!feedback.next_member, "its next campaign does not");
+    let _ = n.order_configuration(&cfg(&[0, 1]));
+    assert!(n.feedback().next_member, "an order names it again");
+}
+
 /// An owner's order is bound to no ballot, and a released refusal never
 /// replaces it; neither does a configuration outside the pool replace a
 /// belief.

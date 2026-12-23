@@ -67,6 +67,7 @@ fn follower(id: u64, config: &AcceptorConfig) -> NodeFeedback {
         ballot: LEADS,
         acceptors: config.clone(),
         since: SINCE,
+        next_member: config.contains(NodeId(id)),
         pool: ids(&[1, 2, 3, 4, 5, 6, 7]),
         retire_mark: RetireMark::default(),
         retirement_unchecked: None,
@@ -410,18 +411,49 @@ fn rule_2_passes_a_registration_of_the_leaders_own_move() {
 }
 
 #[test]
-fn rule_2_holds_when_a_node_above_may_still_campaign() {
+fn rule_2_takes_a_node_with_an_old_belief_and_a_refused_campaign_as_stranded() {
     let config = majority(&[1, 2, 3]);
-    // A removed node that has not heard of its removal: its belief names
-    // it, so it may campaign again.
+    // Node 5 still believes the configuration that named it. A matchmaker
+    // refused its campaign and named the configuration in use, so its next
+    // campaign leaves it outside.
     let mut view = view_of(&config, &[], &[1, 2, 3]);
     view.observe_node(NodeFeedback {
         acceptors: majority(&[1, 2, 5]),
         ..stranded(5, &config, ballot(6, 5))
     });
+    assert_eq!(
+        decide(&view),
+        Decision::Order(Order::StepDown {
+            leader: NodeId(1),
+            ballot: LEADS,
+            above: None,
+        })
+    );
+}
+
+#[test]
+fn rule_2_holds_when_a_node_above_may_still_campaign() {
+    let config = majority(&[1, 2, 3]);
+    // A removed node that has not heard of its removal: its next campaign
+    // names it, so it may campaign soon.
+    let mut view = view_of(&config, &[], &[1, 2, 3]);
+    view.observe_node(NodeFeedback {
+        acceptors: majority(&[1, 2, 5]),
+        next_member: true,
+        ..stranded(5, &config, ballot(6, 5))
+    });
     assert_eq!(decide(&view), Decision::Hold(HoldReason::LeadershipMoves));
 
-    // A member above the leader whose belief names it, beside a stranded
+    // A node that believes a configuration without it, and stores an order
+    // of the owner that names it: it campaigns with the order.
+    let mut view = view_of(&config, &[], &[1, 2, 3]);
+    view.observe_node(NodeFeedback {
+        next_member: true,
+        ..stranded(5, &config, ballot(6, 5))
+    });
+    assert_eq!(decide(&view), Decision::Hold(HoldReason::LeadershipMoves));
+
+    // A member above the leader whose next campaign names it, beside a stranded
     // node: it may still campaign.
     let mut view = view_of(&config, &[], &[1, 2, 3]);
     view.observe_node(stranded(5, &config, ballot(6, 5)));
@@ -1758,6 +1790,164 @@ fn rule_14_replaces_the_silent_member_of_a_grid() {
     );
 }
 
+/// Three rows of three, rows `{1, 2, 3}`, `{4, 5, 6}` and `{7, 8, 9}`, with
+/// `f = 2`: node 1 leads, and nodes 5 and 9 are silent.
+fn two_silent_of_a_grid() -> (AcceptorConfig, View) {
+    let config = AcceptorConfig::new((1..=9).map(NodeId).collect(), QuorumSystem::grid(3, 3))
+        .try_with_failures(2)
+        .expect("a grid of 3 x 3 tolerates two failures");
+    let mut view = view_of(&config, &[(5, 2), (9, 2)], &[]);
+    let leader = NodeFeedback {
+        pool: (1..=12).map(NodeId).collect(),
+        ..leader(&config, &[(5, 2), (9, 2)])
+    };
+    view.observe_node(leader);
+    for id in [2, 3, 4, 6, 7, 8] {
+        view.observe_node(joiner(id, &config, &[]));
+    }
+    (config, view)
+}
+
+/// The feedback of node `id` of `config`, whose pool holds nodes 1 to 12
+/// but `unknown`.
+fn joiner(id: u64, config: &AcceptorConfig, unknown: &[u64]) -> NodeFeedback {
+    NodeFeedback {
+        pool: (1..=12)
+            .filter(|node| !unknown.contains(node))
+            .map(NodeId)
+            .collect(),
+        ..follower(id, config)
+    }
+}
+
+/// `config` of [`two_silent_of_a_grid`] with `spares` in place of nodes 5
+/// and 9.
+fn healed_grid(config: &AcceptorConfig, spares: [u64; 2]) -> AcceptorConfig {
+    let members = [1, 2, 3, 4, 6, 7, 8].into_iter().chain(spares);
+    AcceptorConfig::new(members.map(NodeId).collect(), config.quorum_system())
+        .try_with_failures(config.failures())
+        .expect("the size stays")
+}
+
+#[test]
+fn rule_12_replaces_every_silent_member_of_a_grid_in_one_move() {
+    // With one of them left, a column of the new grid would miss a member.
+    let (config, mut view) = two_silent_of_a_grid();
+    for id in [10, 11, 12] {
+        view.observe_node(joiner(id, &config, &[]));
+    }
+    assert_eq!(
+        evaluate(&view, &nodes(&[spare(12), spare(10), spare(11)]), &POLICY),
+        reconfigure_to(healed_grid(&config, [10, 12])),
+        "the first two spares of the caller"
+    );
+}
+
+#[test]
+fn rule_12_holds_when_a_grid_has_fewer_spares_than_silent_members() {
+    let (config, mut view) = two_silent_of_a_grid();
+    view.observe_node(joiner(10, &config, &[]));
+    assert_eq!(
+        evaluate(&view, &nodes(&[spare(10), spare(11)]), &POLICY),
+        Decision::Hold(HoldReason::NoSpare { node: NodeId(9) }),
+        "spare 11 sent no feedback, and node 5 takes spare 10"
+    );
+}
+
+#[test]
+fn rule_12_takes_spares_that_know_each_other() {
+    // Each one would drop the messages of a node outside its own pool.
+    for (unknown_to_10, unknown_to_11) in [(&[11][..], &[][..]), (&[], &[10])] {
+        let (config, mut view) = two_silent_of_a_grid();
+        view.observe_node(joiner(10, &config, unknown_to_10));
+        view.observe_node(joiner(11, &config, unknown_to_11));
+        assert_eq!(
+            evaluate(&view, &nodes(&[spare(10), spare(11)]), &POLICY),
+            Decision::Hold(HoldReason::SpareNotAdmitted { node: NodeId(5) })
+        );
+        view.observe_node(joiner(12, &config, &[]));
+        assert_eq!(
+            evaluate(&view, &nodes(&[spare(10), spare(11), spare(12)]), &POLICY),
+            reconfigure_to(healed_grid(&config, [10, 12]))
+        );
+    }
+}
+
+#[test]
+fn rule_12_takes_spares_that_know_no_member_that_leaves() {
+    // A swap of one keeps the other silent member, which the spares do not
+    // know; the swap of both keeps neither.
+    let (config, mut view) = two_silent_of_a_grid();
+    for id in [10, 11] {
+        view.observe_node(joiner(id, &config, &[5, 9]));
+    }
+    assert_eq!(
+        evaluate(&view, &nodes(&[spare(10), spare(11)]), &POLICY),
+        reconfigure_to(healed_grid(&config, [10, 11]))
+    );
+    assert_eq!(
+        evaluate(&view, &nodes(&[spare(10)]), &POLICY),
+        Decision::Hold(HoldReason::NoSpare { node: NodeId(9) }),
+        "one spare more heals the grid, not another pool"
+    );
+}
+
+#[test]
+fn rule_12_finds_the_spares_that_fit_behind_one_that_does_not() {
+    // Spare 10 comes first and knows no other spare; 11 and 12 fit.
+    let (config, mut view) = two_silent_of_a_grid();
+    view.observe_node(joiner(10, &config, &[11, 12]));
+    for id in [11, 12] {
+        view.observe_node(joiner(id, &config, &[]));
+    }
+    assert_eq!(
+        evaluate(&view, &nodes(&[spare(10), spare(11), spare(12)]), &POLICY),
+        reconfigure_to(healed_grid(&config, [11, 12]))
+    );
+}
+
+#[test]
+fn rule_12_replaces_two_members_of_a_majority_that_the_spares_do_not_know() {
+    // A swap of one keeps a silent member that the spare does not know, so
+    // rule 11 admits none; the move of both keeps neither.
+    let config = AcceptorConfig::new((1..=5).map(NodeId).collect(), QuorumSystem::Majority);
+    let mut view = view_of(&config, &[(4, 2), (5, 2)], &[]);
+    view.observe_node(NodeFeedback {
+        pool: (1..=12).map(NodeId).collect(),
+        ..leader(&config, &[(4, 2), (5, 2)])
+    });
+    for id in [2, 3] {
+        view.observe_node(joiner(id, &config, &[]));
+    }
+    for id in [10, 11] {
+        view.observe_node(joiner(id, &config, &[4, 5]));
+    }
+    let healed = [1, 2, 3, 10, 11].map(NodeId).to_vec();
+    assert_eq!(
+        evaluate(&view, &nodes(&[spare(10), spare(11)]), &POLICY),
+        reconfigure_to(AcceptorConfig::new(healed, QuorumSystem::Majority))
+    );
+}
+
+#[test]
+fn rule_13_judges_the_swap_of_every_silent_member() {
+    // Node 7 sent no fresh feedback, but the leader did not miss it: its
+    // column has no fresh quorum in any new grid.
+    let (config, _) = two_silent_of_a_grid();
+    let mut view = view_of(&config, &[(5, 2), (9, 2)], &[]);
+    for id in [2, 3, 4, 6, 8, 10, 11] {
+        view.observe_node(joiner(id, &config, &[]));
+    }
+    view.observe_node(NodeFeedback {
+        pool: (1..=12).map(NodeId).collect(),
+        ..leader(&config, &[(5, 2), (9, 2)])
+    });
+    assert_eq!(
+        evaluate(&view, &nodes(&[spare(10), spare(11)]), &POLICY),
+        Decision::Hold(HoldReason::NewConfigurationLost { node: NodeId(5) })
+    );
+}
+
 #[test]
 fn rule_14_keeps_the_counts_of_proxy_leaders_and_replicas() {
     let config = majority(&[1, 2, 3]).with_counts(2, 3);
@@ -2305,12 +2495,13 @@ fn item_m2_holds_for_a_member_whose_store_is_lost() {
 fn rule_2_orders_the_leader_down_when_a_member_is_stranded_above_it() {
     // A member of `C` whose belief is a reconfiguration that leaves it
     // outside and that no matchmaker quorum takes: it promised above the
-    // leader, so it never learns `C`, and it never campaigns.
+    // leader, so it never learns `C`, and its next campaign leaves it out.
     let config = majority(&[1, 2, 3]);
     let mut view = view_of(&config, &[], &[1, 2, 3]);
     view.observe_node(NodeFeedback {
         ballot: ballot(6, 3),
         acceptors: majority(&[4, 5]),
+        next_member: false,
         ..follower(3, &config)
     });
     assert_eq!(
