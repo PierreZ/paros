@@ -138,6 +138,7 @@ impl Campaign {
             .workload_factory(move || {
                 Box::new(Program {
                     tally: tally.clone(),
+                    planted,
                 })
             })
             .chaos_duration(2 * RUN_FOR + Duration::from_secs(10))

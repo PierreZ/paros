@@ -171,6 +171,46 @@ impl<P: RpcProviders> Client<P> {
         }
     }
 
+    /// A client of the same cell that reaches it through `machines`, with
+    /// another patience. What this one created is in its answers too.
+    #[must_use]
+    pub fn reaching(&self, machines: Vec<SocketAddr>, patience: Patience) -> Self {
+        Self {
+            calls: self.calls.reaching(machines, patience),
+            journals: self.journals.clone(),
+            me: self.me,
+            read: AtomicU64::new(self.read.load(Ordering::Relaxed)),
+        }
+    }
+
+    /// The calls of the cell.
+    #[must_use]
+    pub fn calls(&self) -> &Calls<P> {
+        &self.calls
+    }
+
+    /// A handle on the journal of `config`, and the receiver that the program
+    /// runs beside it. A program that has the name of a journal uses
+    /// [`Tenant::open`].
+    ///
+    /// # Errors
+    ///
+    /// [`ClientError::Runtime`]
+    pub fn handle(
+        &self,
+        config: JournalConfig,
+    ) -> Result<(JournalHandle<P>, JournalReceiver<P>), ClientError> {
+        // Each handle has its own address: two handles on one journal never
+        // take the answers of each other.
+        let draw: u64 = self.calls.providers().random().random();
+        let me = address(self.me, &format!("client-{draw:016x}"));
+        let network = self.journals.network(&config, &me);
+        let network = network.map_err(ClientError::Runtime)?;
+        let clock = MoonpoolClock(self.calls.providers().time().clone());
+        let random = MoonpoolRandom(self.calls.providers().random().clone());
+        Ok(Handle::new(config, me, network, clock, &random))
+    }
+
     /// Forms the cell of the machines of this client, which are its first
     /// machines. It gives one plan to all of them, and each one then runs
     /// its part of the journals of the cell. `limits` are the write limits
@@ -372,19 +412,7 @@ impl<'a, P: RpcProviders> Tenant<'a, P> {
         &self,
         name: &JournalName,
     ) -> Result<(JournalHandle<P>, JournalReceiver<P>), ClientError> {
-        let client = self.client;
-        let config = self.describe(name).await?.config();
-        // Each handle has its own address: two handles on one journal never
-        // take the answers of each other.
-        let draw: u64 = client.calls.providers().random().random();
-        let me = address(client.me, &format!("client-{draw:016x}"));
-        let network = client
-            .journals
-            .network(&config, &me)
-            .map_err(ClientError::Runtime)?;
-        let clock = MoonpoolClock(client.calls.providers().time().clone());
-        let random = MoonpoolRandom(client.calls.providers().random().clone());
-        Ok(Handle::new(config, me, network, clock, &random))
+        self.client.handle(self.describe(name).await?.config())
     }
 }
 

@@ -1154,6 +1154,7 @@ dependencies = [
  "paros-journal-moonpool",
  "paros-protocol",
  "paros-replicated-state-machine",
+ "parosctl",
  "parosd",
 ]
 
