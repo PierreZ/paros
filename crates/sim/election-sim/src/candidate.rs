@@ -5,7 +5,7 @@
 //! while, and then resigns, waits again with the same session, or forgets all
 //! it knew and starts again as a new candidate, as after a crash. It also
 //! gives up a wait, and its whole program stops at times and starts again. A
-//! leader is cut from the journal at times, for longer than
+//! leader is cut from the journal or blind at times, for longer than
 //! the timeout too. On some seeds one member stops for good. The observer asks
 //! who leads, and writes what the fold must survive: it ends a session that is
 //! alive, copies old records, and writes garbage.
@@ -27,7 +27,6 @@ use paros_client::election::{Config, Error, Leader, Lease, Lost, State};
 use paros_client::{Election, Term};
 use paros_consensus::journal::{LeaderUuid, Seq};
 use paros_replicated_state_machine::Tunables;
-use paros_replicated_state_machine::journal::Journal;
 use paros_replicated_state_machine::record::Record;
 
 use crate::event::{Event, Life, MemberId, Registry, Turn};
@@ -52,6 +51,7 @@ const CHUNK_HEADER: usize = 22;
 const NEMESIS: u8 = 12;
 const CUT: u8 = 13;
 const GONE: u8 = 14;
+const BLIND: u8 = 15;
 
 /// The time between two looks of a leader at its lease.
 const LOOK: Duration = Duration::from_millis(100);
@@ -87,6 +87,8 @@ pub struct Pace {
     nemesis: f64,
     /// The odds that a leader is cut from the journal.
     cut: f64,
+    /// The odds that a leader is blind for a while.
+    blind: f64,
     /// The member that stops for good, and when, in milliseconds.
     gone: Option<(MemberId, u64)>,
 }
@@ -140,6 +142,7 @@ impl Pace {
             },
             nemesis: 0.05 + odds(NEMESIS, 0.3),
             cut: 0.2 + odds(CUT, 0.6),
+            blind: 0.2 + odds(BLIND, 0.6),
             gone: swarm_op_enabled(GONE).then(|| {
                 (
                     random.random_range(0..3usize),
@@ -436,6 +439,9 @@ impl<'a> Program<'a> {
             return Next::Again;
         }
         self.hold(&mut term, turn, leases).await;
+        if self.is_sure() {
+            return Next::Again;
+        }
         if self.draws(0.6) {
             let known = self.registry.end();
             let resigned = term.resign().await;
@@ -488,8 +494,14 @@ impl<'a> Program<'a> {
         let record = Record::Command(bytes).encode();
         let _ = self
             .line
-            .write(LeaderUuid::UNSET, Seq(0), vec![record])
+            .send(LeaderUuid::UNSET, Seq(0), vec![record])
             .await;
+    }
+
+    /// Does the planted break [`Break::BlindAndSure`] hold? Its leaders are
+    /// blind for long and keep their session, so that a late renewal shows.
+    fn is_sure(&self) -> bool {
+        self.planted == Some(Break::BlindAndSure)
     }
 
     /// Leads until the term is lost, or until the leader has enough.
@@ -503,12 +515,17 @@ impl<'a> Program<'a> {
         // The lease that is too long shows only when its leader is cut for
         // longer than the timeout, and does not leave.
         let long = self.me == 0 && self.planted == Some(Break::LongLease);
-        let up_to = |most: Duration| if long { most } else { self.below(most) };
+        let sure = self.is_sure();
+        let up_to = |most: Duration| if long || sure { most } else { self.below(most) };
         let cut = async {
-            if self.draws(if long { 1.0 } else { self.pace.cut }) {
+            if !sure && self.draws(if long { 1.0 } else { self.pace.cut }) {
                 self.sleep(self.below(timeout / 2)).await;
                 self.line.cut(up_to(4 * timeout));
                 self.count("leader cut");
+            }
+            if !long && self.draws(if sure { 1.0 } else { self.pace.blind }) {
+                self.sleep(self.below(timeout / 2)).await;
+                self.line.blind(up_to(4 * timeout));
             }
             std::future::pending::<()>().await;
         };

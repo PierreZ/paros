@@ -9,7 +9,9 @@
 //! - a write of a checkpoint is slow, so a record of another member lands
 //!   first;
 //! - a truncate gets no answer, and does nothing;
-//! - the member is cut from the journal for a while: no call gets an answer.
+//! - the member is cut from the journal for a while: no call gets an answer;
+//! - the member is blind for a while: its writes land, and no read gets an
+//!   answer.
 //!
 //! In the quiet tail it passes every call on. It also keeps every record that
 //! a read shows, for the judges, and it holds the planted breaks of the
@@ -70,6 +72,10 @@ pub struct Line<J> {
     waiting: Mutex<Vec<Vec<Value>>>,
     /// The member is cut until this time of the world, in milliseconds.
     cut: AtomicU64,
+    /// The member is blind until this time of the world, in milliseconds.
+    blind: AtomicU64,
+    /// The last read that got an answer: when, and the journal that it showed.
+    last_read: Mutex<Option<(u64, JournalView)>>,
 }
 
 /// What a record of an election asks, in the types of the judges. `life`
@@ -151,13 +157,43 @@ impl<J: Journal> Line<J> {
             stuck,
             waiting: Mutex::default(),
             cut: AtomicU64::new(0),
+            blind: AtomicU64::new(0),
+            last_read: Mutex::default(),
         }
     }
 
     /// Cuts the member from the journal for `long`.
     pub fn cut(&self, long: Duration) {
-        let until = self.registry.now() + u64::try_from(long.as_millis()).unwrap_or(u64::MAX);
-        self.cut.store(until, Ordering::Relaxed);
+        self.cut.store(self.after(long), Ordering::Relaxed);
+    }
+
+    /// Makes the member blind for `long`.
+    pub fn blind(&self, long: Duration) {
+        self.blind.store(self.after(long), Ordering::Relaxed);
+    }
+
+    /// The time of the world after `long`, in milliseconds.
+    fn after(&self, long: Duration) -> u64 {
+        self.registry.now() + u64::try_from(long.as_millis()).unwrap_or(u64::MAX)
+    }
+
+    /// Does a fault that ends at `until` hold now?
+    fn holds(&self, until: &AtomicU64) -> bool {
+        self.registry.now() < until.load(Ordering::Relaxed) && !self.registry.quiet()
+    }
+
+    /// The wait of a call that gets no answer.
+    async fn no_answer(&self) -> CallError {
+        // The sleep fails only when the process stops, which drops this
+        // future.
+        let _ = self.time.sleep(CUT_CALL).await;
+        CallError::Unknown
+    }
+
+    fn last_read(&self) -> MutexGuard<'_, Option<(u64, JournalView)>> {
+        self.last_read
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     fn strikes(&self, odds: f64) -> bool {
@@ -171,11 +207,8 @@ impl<J: Journal> Line<J> {
     /// Runs before each call: a member that is cut gets no answer, and a
     /// late write can land.
     async fn pass(&self) -> Result<(), CallError> {
-        if self.registry.now() < self.cut.load(Ordering::Relaxed) && !self.registry.quiet() {
-            // The sleep fails only when the process stops, which drops this
-            // future.
-            let _ = self.time.sleep(CUT_CALL).await;
-            return Err(CallError::Unknown);
+        if self.holds(&self.cut) {
+            return Err(self.no_answer().await);
         }
         let lands =
             !self.waiting().is_empty() && (self.registry.quiet() || self.random.random_bool(LANDS));
@@ -237,8 +270,13 @@ impl<J: Journal> Line<J> {
     }
 }
 
-impl<J: Journal> Journal for Line<J> {
-    async fn write(
+impl<J: Journal> Line<J> {
+    /// Writes `records` for the candidate, or for the nemesis beside it.
+    ///
+    /// # Errors
+    ///
+    /// As [`Journal::write`], and no answer when a fault strikes.
+    pub async fn send(
         &self,
         leader: LeaderUuid,
         seq: Seq,
@@ -276,10 +314,44 @@ impl<J: Journal> Journal for Line<J> {
         }
         answer
     }
+}
+
+impl<J: Journal> Journal for Line<J> {
+    async fn write(
+        &self,
+        leader: LeaderUuid,
+        seq: Seq,
+        records: Vec<Value>,
+    ) -> Result<Written, CallError> {
+        if let Some(Act::Renew { .. }) = records.first().map(|record| own_act(record)) {
+            self.registry.record(Event::Renews {
+                at: self.registry.now(),
+                member: self.me,
+                read: self.last_read().map(|(at, _)| at),
+            });
+        }
+        self.send(leader, seq, records).await
+    }
 
     async fn read(&self, from: Seq, max: usize) -> Result<Page, CallError> {
         self.pass().await?;
+        if self.holds(&self.blind) {
+            self.registry.record(Event::Count("read of a blind member"));
+            let known = self.last_read().map(|(_, view)| view);
+            if let (Some(Break::BlindAndSure), Some(view)) = (self.planted, known) {
+                return Ok(Page {
+                    from,
+                    records: Vec::new(),
+                    view: JournalView {
+                        next_seq: from,
+                        ..view
+                    },
+                });
+            }
+            return Err(self.no_answer().await);
+        }
         let mut page = self.inner.read(from, max).await?;
+        *self.last_read() = Some((self.registry.now(), page.view));
         self.keep(&page);
         self.spoil(&mut page);
         Ok(page)

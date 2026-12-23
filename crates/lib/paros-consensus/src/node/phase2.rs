@@ -20,8 +20,8 @@
 //! delegation would carry a watermark above its slot, and a proxy that
 //! holds that watermark ignores it (`proxy_for`). Liveness
 //! under a dead proxy is the leader's: a stalled log opens a new round
-//! (`node/recover.rs`), and its ballot gives each slot the next proxy
-//! leader and the next column (`AcceptorConfig::proxy_of`,
+//! (`node/recover.rs`), and its ballot gives each slot the next pair of
+//! proxy leader and column (`AcceptorConfig::proxy_of`,
 //! `AcceptorConfig::column_of`). Safety never rests on a proxy: a new
 //! round's Phase 1 finds every vote.
 

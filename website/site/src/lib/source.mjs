@@ -179,3 +179,25 @@ export function simFlavors(text = repoFile("crates/sim/consensus-sim/src/cluster
   if (!names.length) throw new Error("for_each_flavor! lists no flavor");
   return names;
 }
+
+/**
+ * The planted bugs of `consensus-sim`: `all` holds each variant of its mutant
+ * enums, `caught` those that a test of `tests/mutants.rs` plants in a walk
+ * and an oracle must catch. The others are controls of a Specular run: the
+ * oracles miss them.
+ * @returns {{ all: Set<string>, caught: Set<string> }}
+ */
+export function plantedBugs(
+  sources = ["cluster/flavor.rs", "decree.rs", "batcher.rs"].map((f) => repoFile(`crates/sim/consensus-sim/src/${f}`)),
+  tests = repoFile("crates/sim/consensus-sim/tests/mutants.rs"),
+) {
+  const all = new Set();
+  for (const text of sources) {
+    const m = /^pub enum (?:|Decree|Batch)Mutant \{\n([\s\S]*?)\n\}/m.exec(text);
+    if (!m) throw new Error("consensus-sim: a file with no mutant enum");
+    for (const v of m[1].matchAll(/^ {4}([A-Z][A-Za-z]*)\b/gm)) all.add(v[1]);
+  }
+  const caught = new Set([...tests.matchAll(/\b(?:Decree|Batch)?Mutant::([A-Z][A-Za-z]*)\b/g)].map((m) => m[1]).filter((n) => all.has(n)));
+  if (!caught.size) throw new Error("tests/mutants.rs plants no mutant");
+  return { all, caught };
+}

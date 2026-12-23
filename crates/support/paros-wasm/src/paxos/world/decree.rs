@@ -135,6 +135,9 @@ pub struct DecreeWorld {
     /// A decision that contradicted one this world already held — two values
     /// for one slot. See [`DecreeWorld::violation`].
     violation: Option<String>,
+    /// The acceptors that lost a disk with a promise on it
+    /// ([`DecreeWorld::wipe`]).
+    wiped: BTreeSet<NodeId>,
     /// Every value a proposer saw a quorum choose, in order. Two entries
     /// with different values are two values chosen for one slot: only a
     /// fault from outside the core (a wiped disk) can cause it.
@@ -264,6 +267,7 @@ impl DecreeWorld {
             chosen,
             completed: Vec::new(),
             violation: None,
+            wiped: BTreeSet::new(),
             decisions: Vec::new(),
             votes: BTreeMap::new(),
             narration: Vec::new(),
@@ -402,9 +406,9 @@ impl DecreeWorld {
         Ok(())
     }
 
-    /// Erase the disk of acceptor `id` and boot it empty. paros refuses this
-    /// boot (`BootKind`: a wiped member never rejoins); a trace runs it to
-    /// show the failure that the refusal prevents. The core is not changed:
+    /// Erase the disk of acceptor `id` and boot it empty. The driver of paros
+    /// (`paros-journal`, `TaskError::Blank`) refuses this boot; a trace runs it
+    /// to show the failure that the refusal prevents. The core is not changed:
     /// it gets an empty acceptor, as from a new disk.
     ///
     /// # Errors
@@ -418,6 +422,10 @@ impl DecreeWorld {
             )
         })?;
         let acceptor = &mut self.acceptors[index];
+        // An empty disk that is lost forgets nothing.
+        if acceptor.role.promised() > Ballot::zero() {
+            self.wiped.insert(NodeId(id));
+        }
         acceptor.disk.clear();
         acceptor.seed = (Ballot::zero(), None);
         acceptor.role = acceptor.boot();
@@ -919,17 +927,45 @@ impl DecreeWorld {
         // but it is not swallowed either: it is the one outcome this whole
         // game exists to say cannot happen, so it is said out loud. See
         // `DecreeWorld::violation`.
-        let contradiction = self.acceptors[index]
+        let newer = self.acceptors[index]
             .role
             .record(DECREE)
-            .filter(|(held_at, held)| ballot <= *held_at && *held != *command)
+            .filter(|(held_at, held)| {
+                ballot < *held_at || (ballot == *held_at && *held != *command)
+            })
             .map(|(held_at, held)| (*held_at, held.clone()));
-        if let Some((held_at, held)) = contradiction {
+        if let Some((held_at, held)) = newer {
+            if held == *command {
+                // The core takes no record below the one it holds.
+                self.narrate(
+                    NarrationKind::Info,
+                    format!(
+                        "{} already holds {} at ballot {}, so this Commit at ballot {} tells it \
+                         nothing new.",
+                        actor(to),
+                        show_command(&held),
+                        show_ballot(held_at),
+                        show_ballot(ballot)
+                    ),
+                );
+                return;
+            }
+            let why = if self.wiped.is_empty() {
+                "Paxos states that this result is impossible. Nothing in this game can produce \
+                 it through the protocol. If you read this line, the game is wrong, and Paxos \
+                 is not."
+                    .to_string()
+            } else {
+                let names: Vec<_> = self.wiped.iter().map(|id| actor(*id)).collect();
+                let who = names.join(", ");
+                format!(
+                    "The cause is what a lost disk forgot (the disk of {who}): the quorums of \
+                     the two ballots share no acceptor that remembers its promise and its vote."
+                )
+            };
             let detail = format!(
                 "{} was told slot {} holds {} at ballot {}, and it already holds {} at ballot \
-                 {}. That is two values for one slot. Paxos states that this result is \
-                 impossible. Nothing in this game can produce it through the protocol. If you \
-                 read this line, the game is wrong, and Paxos is not.",
+                 {}. That is two values for one slot. {why}",
                 actor(to),
                 DECREE.0,
                 show_command(command),
@@ -1114,16 +1150,8 @@ impl DecreeWorld {
         let needed = phase2_note(config.quorum_system(), members);
         let Some((at, command)) = self.proposers[index].role.rounds().decided(DECREE, &config)
         else {
-            let count = voters.len();
-            self.narrate(
-                NarrationKind::Info,
-                format!(
-                    "Proposer {} has {count} of {members} votes at ballot {}. {needed} Nothing is \
-                     chosen yet.",
-                    to.0,
-                    show_ballot(ballot)
-                ),
-            );
+            let text = self.no_quorum_note(index, ballot, voters.len(), members, &needed);
+            self.narrate(NarrationKind::Info, text);
             return;
         };
         self.narrate(
@@ -1142,35 +1170,7 @@ impl DecreeWorld {
         );
         self.proposers[index].role.rounds_mut().close(DECREE);
         self.proposers[index].attempt = Attempt::Won;
-        if self.chosen.is_none() {
-            self.chosen = Some((at, command.clone()));
-        }
-        let earlier = self
-            .decisions
-            .iter()
-            .find(|(_, held)| *held != command)
-            .cloned();
-        if !self
-            .decisions
-            .iter()
-            .any(|(b, held)| *b == at && *held == command)
-        {
-            self.decisions.push((at, command.clone()));
-        }
-        if let Some((held_at, held)) = earlier {
-            let detail = format!(
-                "Two values are chosen for slot {}: {} at ballot {} and {} at ballot {}. The \
-                 Phase-1 quorum of the later ballot did not meet the quorum that chose the first \
-                 value.",
-                DECREE.0,
-                show_command(&held),
-                show_ballot(held_at),
-                show_command(&command),
-                show_ballot(at)
-            );
-            self.violation = Some(detail.clone());
-            self.narrate(NarrationKind::Violation, detail);
-        }
+        self.record_decision(at, &command);
         for member in self.config.clone().members() {
             self.send(
                 to,
@@ -1182,6 +1182,71 @@ impl DecreeWorld {
                     command: command.clone(),
                 },
             );
+        }
+    }
+
+    /// The text of a vote of `ballot` that closes no quorum at the proposer
+    /// of `index`: it holds `count` of `members` votes, and needs `needed`.
+    fn no_quorum_note(
+        &self,
+        index: usize,
+        ballot: Ballot,
+        count: usize,
+        members: usize,
+        needed: &str,
+    ) -> String {
+        let proposer = &self.proposers[index];
+        let id = proposer.id.0;
+        let ballot_text = show_ballot(ballot);
+        if proposer.ballot != Some(ballot) {
+            format!(
+                "This vote is for ballot {ballot_text}, and proposer {id} left that ballot. It \
+                 does not count the vote."
+            )
+        } else if proposer.attempt == Attempt::Won {
+            format!(
+                "This vote comes late: proposer {id} already counted a quorum at ballot \
+                 {ballot_text}, and the value is chosen."
+            )
+        } else {
+            format!(
+                "Proposer {id} has {count} of {members} votes at ballot {ballot_text}. {needed} \
+                 That is no quorum yet."
+            )
+        }
+    }
+
+    /// `command` is chosen at ballot `at`: keep the decision, and say so when
+    /// an earlier one chose another value.
+    fn record_decision(&mut self, at: Ballot, command: &Command) {
+        if self.chosen.is_none() {
+            self.chosen = Some((at, command.clone()));
+        }
+        let earlier = self
+            .decisions
+            .iter()
+            .find(|(_, held)| *held != *command)
+            .cloned();
+        if !self
+            .decisions
+            .iter()
+            .any(|(b, held)| *b == at && held == command)
+        {
+            self.decisions.push((at, command.clone()));
+        }
+        if let Some((held_at, held)) = earlier {
+            let detail = format!(
+                "Two values are chosen for slot {}: {} at ballot {} and {} at ballot {}. The \
+                 Phase-1 quorum of the later ballot did not meet the quorum that chose the first \
+                 value.",
+                DECREE.0,
+                show_command(&held),
+                show_ballot(held_at),
+                show_command(command),
+                show_ballot(at)
+            );
+            self.violation = Some(detail.clone());
+            self.narrate(NarrationKind::Violation, detail);
         }
     }
 

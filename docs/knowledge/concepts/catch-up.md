@@ -3,7 +3,7 @@
 Group: Kernel. Status: verified 2026-10-31.
 
 A node that missed a `Commit` (and often its `Accept`) has a hole in its chosen prefix. The
-leader re-sends only rounds that are still open, so nothing would ever fill that hole. **Catch-up**
+leader sends an `Accept` one time and never again, so nothing would ever fill that hole. **Catch-up**
 fills it: a node that learns it is behind asks a peer to replay the decided slots, and a node
 behind a peer's compaction floor jumps to that floor (`Message::TrimmedTo`). In paros catch-up is
 a **pull**, triggered by the leader's beat, with a push in the other direction for a leader that

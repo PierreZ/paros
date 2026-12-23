@@ -51,11 +51,12 @@ impl Silence {
 
 /// The time between two renewals of a session.
 ///
-/// On a slow journal, a candidate that reads less than the others write never
-/// comes to the end. So a candidate that `waits`, and that is `behind` (its
-/// reads do not reach the end), leaves room.
-pub(super) fn heartbeat(config: &Config, waits: bool, behind: bool) -> Duration {
-    if waits && behind {
+/// Only the leader needs a fresh lease. A candidate that `waits` only shows
+/// that it is alive, so it writes less often. This also leaves room on a slow
+/// journal: a candidate that reads less than the others write never comes to
+/// the end.
+pub(super) fn heartbeat(config: &Config, waits: bool) -> Duration {
+    if waits {
         config.heartbeat.max(config.lease / 2)
     } else {
         config.heartbeat
@@ -115,8 +116,8 @@ impl Renewals {
         last.is_none_or(|last| now.saturating_sub(last) >= heartbeat)
     }
 
-    /// When the newest write that the fold showed was sent. The session is
-    /// alive for its own candidate for one lease after it.
+    /// The time just before the newest write that the fold showed was sent. The
+    /// session is alive for its own candidate for one lease after it.
     pub(super) fn landed(&self) -> Option<Duration> {
         self.landed
     }
