@@ -184,7 +184,7 @@ node).
 | mark | `paros-journal: a node answers not leader` | a node that does not lead names the leader it knows |
 | mark | `paros-journal: a write is applied across a move` | a write proposed before a move is acknowledged after it |
 | mark | `paros-journal: a grid journal chooses writes in every column` | a node of a journal on an acceptor grid learns writes chosen in each column of the grid |
-| mark | `paros-journal: a grid leader leads with a prior configuration in force` | a leader of a grid journal leads while a configuration before its own is in force: its Phase 1 sealed a row of it |
+| mark | `paros-journal: a grid leader leads with a prior configuration` | a leader of a grid journal leads while a configuration before its own is in force: its Phase 1 sealed a row of it |
 | mark | `paros-journal: a leader proposes a batch` | a leader proposes a batch of requests as one slot (§4.1) |
 | mark | `paros-journal: a leader drops a copy of a request in flight` | a leader proposes no copy of a request that a slot it proposed at its ballot holds |
 | mark | `paros-journal: a node draws a timeout as it joins or leaves` | a node that a move puts into or takes out of the configuration of its next campaign draws a new election timeout |
@@ -326,7 +326,7 @@ node).
 | mark | `paros-journal: controller: hold, unsettled` | rule 8: a recovery is open, no order |
 | mark | `paros-journal: controller: hold, gc not effective` | rule 9: an old configuration is in force, no order |
 | mark | `paros-journal: controller: hold, no spare` | rule 10: no spare, no order |
-| mark | `paros-journal: controller: hold, the new configuration loses a column` | rule 13: a grid configuration with the spare has a column with no fresh Phase-2 quorum, no order |
+| mark | `paros-journal: controller: hold, the target loses a column` | rule 13: a grid configuration with the spare has a column with no fresh Phase-2 quorum, no order |
 | mark | `paros-journal: controller: hold, phase 1 lost` | rule 4: the fresh members are no Phase-1 quorum, no order |
 
 ### Moves, wipes and retirements, as the workload and the shards see them

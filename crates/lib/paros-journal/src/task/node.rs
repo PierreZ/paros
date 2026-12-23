@@ -630,7 +630,7 @@ where
         {
             probe!(
                 reachable,
-                "paros-journal: a grid leader leads with a prior configuration in force"
+                "paros-journal: a grid leader leads with a prior configuration"
             );
         }
         view.push(shard::hosts(

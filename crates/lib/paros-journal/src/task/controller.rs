@@ -1081,7 +1081,7 @@ fn mark_decision(decision: &Decision) {
         Decision::Hold(HoldReason::NewConfigurationLost { .. }) => {
             probe!(
                 reachable,
-                "paros-journal: controller: hold, the new configuration loses a column"
+                "paros-journal: controller: hold, the target loses a column"
             );
         }
         // Rule 11 never holds in this journal: every node has the one pool
