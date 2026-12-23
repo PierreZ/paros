@@ -47,6 +47,22 @@ pub enum Break {
 }
 
 impl Break {
+    /// Whether the break changes the disk of a machine before it starts. The
+    /// match names each break, so a new one cannot be left out: a break that
+    /// does nothing shows nothing about its judge.
+    fn changes_the_disk(self) -> bool {
+        match self {
+            Self::FormatAgain | Self::OlderManifest | Self::LosesManifest | Self::LosesStore => {
+                true
+            }
+            Self::StopsReading
+            | Self::LeadsWithoutTerm
+            | Self::LeadsLate
+            | Self::StopsOnRefusal
+            | Self::NewIdOnRepeat => false,
+        }
+    }
+
     /// Changes the disk of the machine of `ctx` before it starts.
     ///
     /// # Errors
@@ -57,10 +73,7 @@ impl Break {
     ///
     /// When the plan names no machine at the address of `ctx`.
     pub async fn before_start(self, ctx: &SimContext, record: &Record) -> io::Result<()> {
-        if !matches!(
-            self,
-            Self::FormatAgain | Self::OlderManifest | Self::LosesManifest
-        ) {
+        if !self.changes_the_disk() {
             return Ok(());
         }
         let dir = format!("{DIR}/manifest");
