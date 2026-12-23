@@ -95,6 +95,13 @@ refuses a move to fewer than three nodes: such a set survives no failure,
 and a damage hidden since before the move breaks it once the old members
 retire.
 
+About three replicated seeds in ten whose node processes hold one run an
+acceptor grid (Compartmentalized Paxos §3.2, `JournalConfig::quorum`): 2 by 2,
+2 by 3 or 3 by 2. Every configuration of that journal has the grid's shape,
+every move of the operator names `rows * cols` nodes, and the fault engine
+keeps all but one node of each configuration (`paros_journal::shard::keep_of`),
+the failures that the grid tolerates.
+
 ## The nightly run
 
 A judge says that nothing wrong happened. It cannot say that the hard paths
@@ -139,8 +146,8 @@ races a read inside one read window), a move onto a node that a
 matchmaker holds retired (the controller or the settle tail offers a
 node that left before the retirement that the operator asked shows), a
 move refused because the round counter ran out (the judge of the inputs
-is red on it), and the controller holds of rules 11 and 13 (one pool for
-every node, and only majorities).
+is red on it), and the controller hold of rule 11 (one pool for every
+node).
 
 ### The four calls, as the client sees them
 
@@ -176,6 +183,8 @@ every node, and only majorities).
 | mark | `paros-journal: a node answers a read truncated` | a read below the first position is refused |
 | mark | `paros-journal: a node answers not leader` | a node that does not lead names the leader it knows |
 | mark | `paros-journal: a write is applied across a move` | a write proposed before a move is acknowledged after it |
+| mark | `paros-journal: a grid journal chooses writes in every column` | a node of a journal on an acceptor grid learns writes chosen in each column of the grid |
+| mark | `paros-journal: a grid leader leads with a prior configuration` | a leader of a grid journal leads while a configuration before its own is in force: its Phase 1 sealed a row of it |
 | mark | `paros-journal: a leader proposes a batch` | a leader proposes a batch of requests as one slot (§4.1) |
 | mark | `paros-journal: a leader drops a copy of a request in flight` | a leader proposes no copy of a request that a slot it proposed at its ballot holds |
 | mark | `paros-journal: a node draws a timeout as it joins or leaves` | a node that a move puts into or takes out of the configuration of its next campaign draws a new election timeout |
@@ -279,18 +288,18 @@ every node, and only majorities).
 | mark | `journal-sim: a handover ends after a target member is lost` | a member of the target loses its store during the handover, and the handover ends (rule 6) |
 | mark | `journal-sim: a matchmaker set hands over to itself` | a set hands over to its own members, under a new generation |
 | mark | `reconfigurer: a member takes the bootstrap after the first write closed` | a member of the chosen set that missed the bootstrap takes it later and serves |
-| mark | `paros-journal: a node declares the shard of its registration` | each registered configuration keeps a majority, whoever leads next |
+| mark | `paros-journal: a node declares the shard of its registration` | each registered configuration keeps its quorum (`keep_of`), whoever leads next |
 | mark | `paros-journal: a floor at every matchmaker ends a registration` | a stale campaign's registration ends once every matchmaker holds a floor above its bound |
 | mark | `paros-journal: the node pool keeps a booked move's spare` | a move takes its spare from the node pool from its booking on, before its call leaves |
 | mark | `paros-journal: a deposed fence node ends a booked move` | a booking of a caller that never calls again ends once no node can start its move |
 | mark | `paros-journal: a node waits longer after a lost campaign` | nodes that hear no leader do not restart each other's election for ever |
-| mark | `paros-journal: a moving leader declares its target` | a leader's move keeps its target a majority if the move times out |
+| mark | `paros-journal: a moving leader declares its target` | a leader's move keeps the quorum of its target (`keep_of`) if the move times out |
 | mark | `paros-journal: a node answers a move once it is registered` | the operator hears that a move started only after a matchmaker quorum registered it |
 | mark | `paros-journal: a deposed leader's view is dropped` | a deposed leader never replaces the view of the leader that deposed it |
-| mark | `paros-journal: a caller declares the move it books` | a booked target keeps a majority before its leader declares it |
-| mark | `paros-journal: controller: declares the move it orders` | a controller's target keeps a majority before its leader declares it |
+| mark | `paros-journal: a caller declares the move it books` | a booked target keeps its quorum (`keep_of`) before its leader declares it |
+| mark | `paros-journal: controller: declares the move it orders` | a controller's target keeps its quorum (`keep_of`) before its leader declares it |
 | mark | `paros-journal: controller: drops a late feedback` | a late answer never replaces what its sender said since |
-| mark | `paros-journal: controller: a quorum of the target answers` | a controller calls a move only once a quorum of its target answered |
+| mark | `paros-journal: controller: a quorum of the target answers` | a controller calls a move only once all but the failures that its target tolerates answered |
 | mark | `paros-journal: a lost node answers it is lost` | a node whose store is lost answers the controller that it is lost |
 | mark | `paros-journal: a floor ends the shard of a registration` | the protection of a registration ends once a floor passes its ballot |
 | mark | `paros-journal: handover: a node learns the set it is told` | a steady leader learns a set that it never met (#1762) |
@@ -319,6 +328,7 @@ every node, and only majorities).
 | mark | `paros-journal: controller: hold, unsettled` | rule 8: a recovery is open, no order |
 | mark | `paros-journal: controller: hold, gc not effective` | rule 9: an old configuration is in force, no order |
 | mark | `paros-journal: controller: hold, no spare` | rule 10: no spare, no order |
+| mark | `paros-journal: controller: hold, the target loses a column` | rule 13: a grid configuration with the spare has a column with no fresh Phase-2 quorum, no order |
 | mark | `paros-journal: controller: hold, phase 1 lost` | rule 4: the fresh members are no Phase-1 quorum, no order |
 
 ### Moves, wipes and retirements, as the workload and the shards see them

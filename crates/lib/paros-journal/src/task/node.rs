@@ -162,6 +162,13 @@ struct Node<'a, S, N> {
     /// The configurations that this node last declared to a simulation as
     /// the leader ([`Declared`]).
     declared: Option<Declared>,
+    /// On a grid journal, the columns whose writes this node learned
+    /// (`AcceptorConfig::column_of` of the configuration in force, under
+    /// the ballot of its record): the probe of a grid that spreads its
+    /// slots over every column. The probe fires once the count reaches the
+    /// number of columns, and every configuration of a grid journal has
+    /// the same columns.
+    grid_columns: BTreeSet<usize>,
     /// The floors at which an operator's retirement asked the matchmakers
     /// to check this node. The node retires on its own once `may_retire`
     /// holds on one of them: the controller orders no more `Retire` once
@@ -320,6 +327,7 @@ where
         reading: BTreeMap::new(),
         moving: Vec::new(),
         declared: None,
+        grid_columns: BTreeSet::new(),
         retiring: BTreeSet::new(),
         passes: 1,
         spare,
@@ -623,6 +631,19 @@ where
             .iter()
             .map(|config| shard::hosts(&self.book, config.members(), &host))
             .collect();
+        // A grid leader with a prior configuration in force: its Phase 1
+        // held a seal of each one (`AcceptorConfig::has_phase1_seal`).
+        if matches!(self.config.quorum, QuorumSystem::Grid { .. })
+            && leading
+                .prior
+                .iter()
+                .any(|config| config.members() != self.core.acceptors().members())
+        {
+            probe!(
+                reachable,
+                "paros-journal: a grid leader leads with a prior configuration"
+            );
+        }
         view.push(shard::hosts(
             &self.book,
             self.core.acceptors().members(),
@@ -657,10 +678,10 @@ where
     /// Declares to a simulation the move from `from` to `target` that this
     /// node just started ([`crate::shard`]). The registration of `target`
     /// has not left yet: once it reaches a matchmaker quorum, every later
-    /// leader needs a majority of `target` until the registration ends, so
-    /// the simulation must hold on `target` from now on, while this node is a
-    /// candidate and declares no view. It forgets what it declared as the
-    /// leader, so that it declares again when it leads.
+    /// leader needs a Phase-1 quorum of `target` until the registration
+    /// ends, so the simulation must hold on `target` from now on, while this
+    /// node is a candidate and declares no view. It forgets what it declared
+    /// as the leader, so that it declares again when it leads.
     ///
     /// The call keeps every configuration in force (the view this node
     /// declared last as the leader, and the prior configurations of its
@@ -951,10 +972,9 @@ where
         if now.moving {
             return ClientAnswer::ChangeRefused(ChangeRefusal::Moving);
         }
-        // Every configuration of the journal names its proxy leaders.
-        let Ok(config) = AcceptorConfig::try_new(members, QuorumSystem::Majority)
-            .and_then(|config| config.try_with_counts(self.config.proxy_leaders.len(), 0))
-        else {
+        // Every configuration of the journal has its quorum system and names
+        // its proxy leaders.
+        let Ok(config) = self.config.configuration(members) else {
             return ClientAnswer::ChangeRefused(ChangeRefusal::UnknownMember);
         };
         // The call names where each member is. A member that this node did
@@ -1576,6 +1596,24 @@ where
             // 3. Learn: the slots that this batch decided, their results,
             //    and the reads that it served.
             for committed in committed {
+                if let QuorumSystem::Grid { cols, .. } = self.config.quorum
+                    && committed
+                        .command
+                        .requests()
+                        .iter()
+                        .any(|request| matches!(request.op, Op::Write(_)))
+                    && let Some(column) = self
+                        .core
+                        .acceptors()
+                        .column_of(committed.slot, committed.ballot.round)
+                    && self.grid_columns.insert(column)
+                    && self.grid_columns.len() == cols
+                {
+                    probe!(
+                        reachable,
+                        "paros-journal: a grid journal chooses writes in every column"
+                    );
+                }
                 if let Some(proposed) = self.proposed.remove(&committed.slot)
                     && committed.command == proposed.command
                     && proposed

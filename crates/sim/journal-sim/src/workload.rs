@@ -1138,8 +1138,9 @@ pub fn controller_restarts_on(level: Level) -> bool {
 /// write.
 ///
 /// Each round, it reads the configuration in force from the leader. Then,
-/// when no move is under way, it moves the journal onto a new majority of
-/// 3 or 5 nodes drawn from the pool (`System::move_sizes`); or, when no handover runs, it hands the
+/// when no move is under way, it moves the journal onto a new configuration
+/// drawn from the pool, of a size of `System::move_sizes` (3 or 5 nodes, or
+/// the size of the grid); or, when no handover runs, it hands the
 /// matchmaker set over to 3 or 5 matchmakers drawn from the matchmaker
 /// pool. It follows the rules of an operator of Matchmaker Paxos:
 ///
@@ -1533,7 +1534,8 @@ impl Operator<'_> {
             ChangeEdge::WhileMoving => {
                 // A move, then at once a second one from the same read: the
                 // first one runs, as the operator knows from its answer.
-                let members = self.draw(&joinable, &self.system.move_sizes(self.ctx));
+                let sizes = self.system.move_sizes(self.ctx);
+                let members = self.draw(&joinable, &sizes);
                 if !read.moving
                     && !matches!(
                         self.start_move(read.since, members).await,
@@ -1542,7 +1544,7 @@ impl Operator<'_> {
                 {
                     return false;
                 }
-                let members = self.draw(&joinable, &self.system.move_sizes(self.ctx));
+                let members = self.draw(&joinable, &sizes);
                 return self.start_move(read.since, members).await.is_some();
             }
             ChangeEdge::RetireMember => {
@@ -1743,7 +1745,7 @@ impl Operator<'_> {
         Some(self.send(Change::Reconfigure { since, members }).await)
     }
 
-    /// Moves the journal onto a new majority drawn from the pool, with no
+    /// Moves the journal onto a new configuration drawn from the pool, with no
     /// node that left: a member keeps its place or goes, and a node that
     /// left is never booked again, so the controller may retire it at any
     /// time without a move that names it. A node left when a configuration
@@ -2456,8 +2458,8 @@ async fn book_again(
             .collect();
         chosen.sort();
         // No move onto a target that a decided wipe leaves with no
-        // majority. No spare is kept in reserve: no wipe comes now.
-        if !system.keeps_majority(ctx, &chosen) {
+        // quorum. No spare is kept in reserve: no wipe comes now.
+        if !system.keeps_quorum(ctx, &chosen) {
             tail.declined.insert(spare);
             return None;
         }
@@ -2486,7 +2488,7 @@ pub struct Tail {
     /// The nodes that it booked again.
     booked: BTreeSet<TaskId>,
     /// The nodes that it did not book: a decided wipe leaves the target
-    /// with no majority.
+    /// with no quorum.
     declined: BTreeSet<TaskId>,
 }
 
