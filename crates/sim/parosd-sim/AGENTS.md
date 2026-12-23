@@ -13,7 +13,8 @@ recorders and the judges of journal-sim, and the truth of election-sim.
 - `src/creator.rs` → the part of the program that asks the controller, and the
   judge "create".
 - `src/line.rs` → `Line`, between a machine and the two journals of the cell: it
-  records each call, brings the late call, and holds two planted breaks.
+  records each call, brings the late call and the stop before an answer, and
+  holds three planted breaks.
   `src/reigns.rs` → `Reigns`: every record of the two journals that somebody
   read, the state of the cell folded from them, and the judge "reign".
 - `src/rot.rs` → the fault that ruins the store of one node, at the levels

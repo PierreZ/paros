@@ -160,6 +160,11 @@ impl<P: RpcProviders, W: Watch, J: Journal> Reigning<'_, P, W, J> {
     /// Does what `asked` asks, and answers it. The request waits when its
     /// write has no answer.
     pub(super) async fn create(&mut self, asked: Asked) -> Result<(), MachineError> {
+        // The lease can run out while no request comes.
+        if self.step() != Step::Serve {
+            asked.answer(&CreateReply::default());
+            return Ok(());
+        }
         let read = self.member.sync().await;
         let view = self.member.view();
         if read.is_ok() && view.and_then(|view| view.leader) != self.member.writer() {

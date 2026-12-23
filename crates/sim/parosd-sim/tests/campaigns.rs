@@ -75,7 +75,14 @@ fn turns_red(level: Level, planted: Break, rules: &[&str]) {
 
 #[test]
 fn a_cell_holds_on_a_calm_network() {
-    holds(Level::Calm, &["init stopped in the middle"]);
+    holds(
+        Level::Calm,
+        &[
+            "init stopped in the middle",
+            "reign goes on in the same term",
+            "takeover that outlives its lease",
+        ],
+    );
 }
 
 #[test]
@@ -96,7 +103,13 @@ fn a_cell_holds_under_message_faults() {
 
 #[test]
 fn a_cell_holds_under_partitions() {
-    holds(Level::Cuts, &["init stopped in the middle"]);
+    holds(
+        Level::Cuts,
+        &[
+            "init stopped in the middle",
+            "takeover that outlives its lease",
+        ],
+    );
 }
 
 #[test]
@@ -177,6 +190,11 @@ fn a_machine_that_takes_the_control_journal_with_no_turn_turns_red() {
         Break::LeadsWithoutTerm,
         &["and the turn is", "its last step is"],
     );
+}
+
+#[test]
+fn a_takeover_that_goes_on_after_the_lease_turns_red() {
+    turns_red(Level::Calm, Break::LeadsLate, &["ran out"]);
 }
 
 #[test]

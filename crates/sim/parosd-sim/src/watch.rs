@@ -153,6 +153,9 @@ impl Watch for Watched {
         if step == Step::Resign {
             self.record.count("controller gave its turn up");
         }
+        if self.record.reigns().goes_on(self.life, step) {
+            self.record.count("reign goes on in the same term");
+        }
         if let Err(why) = self.record.reigns().step(self.life, step) {
             self.record.red(why);
         }

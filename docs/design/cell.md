@@ -33,8 +33,9 @@ test them.
   the plan is a candidate of the election ("The election" below). The
   machine that has the turn takes the control journal, reads it to its end, and
   only then serves (the rules are in `cell/reign.rs` of `paros-control`). When
-  it loses its turn, it stops at once. The fence of the control journal keeps
-  the cell safe also when it does not.
+  its lease runs out, it changes nothing more. It goes on when the election
+  gives it the same term again, and stops when another machine has the turn.
+  The fence of the control journal keeps the cell safe also when it does not.
 - **Tenants.** Each journal belongs to one tenant, and its name is unique in
   that tenant. A tenant and a journal have a name, a string, and an id, a
   `u64`. The two journals of the cell belong to the **cell tenant**, which has

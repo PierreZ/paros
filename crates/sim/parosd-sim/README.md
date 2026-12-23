@@ -71,7 +71,8 @@ last "formatted" record. `LosesManifest` loses the whole manifest with no fault.
 `LosesStore` loses the stores of the matchmakers of a machine with no fault.
 `StopsReading` is a machine that reads the control journal one time after its
 start, and then only when a client asks for something that it does not hold.
-`LeadsWithoutTerm` takes the control journal with no turn. `StopsOnRefusal` is a
+`LeadsWithoutTerm` takes the control journal with no turn. `LeadsLate` takes it
+after its lease ran out, in a step that it began before. `StopsOnRefusal` is a
 controller that keeps its turn after a refusal and does nothing more.
 `NewIdOnRepeat` writes another request id than the one of the client. A judge
 must turn each one red.

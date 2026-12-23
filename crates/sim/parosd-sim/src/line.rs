@@ -1,8 +1,8 @@
 //! The line between a machine and a journal of its cell.
 //!
 //! It notes every call for the judges ([`crate::reigns`], [`crate::ledger`]).
-//! It holds two planted breaks. And it brings two faults that are rare without
-//! help.
+//! It holds three planted breaks. And it brings three faults that are rare
+//! without help.
 //!
 //! The controller **stops** just after a write that it owes an answer for. The
 //! reboots of a level come every few seconds on some seeds, and then no
@@ -15,6 +15,12 @@
 //! nothing from the journal of the election either, until it loses its turn.
 //! Then the call lands just before the one of the next controller, which has
 //! the turn and is refused.
+//!
+//! And a controller that takes the control journal, or that serves, **hears
+//! nothing** from either journal, until just after its lease ran out. The last
+//! read of the control journal in that time is slow and gets its answer after
+//! the lease. A controller that does not look at its lease again then changes
+//! the journal with no turn.
 
 use std::time::Duration;
 
@@ -23,6 +29,7 @@ use moonpool_sim::{RandomProvider, RebootKind, SimContext, TimeProvider, swarm_o
 use paros_consensus::Value;
 use paros_consensus::journal::{JournalView, LeaderUuid, Seq};
 use paros_control::cell::Step;
+use paros_journal::config::Tunables;
 use paros_replicated_state_machine::journal::{CallError, Journal, Page, Written};
 
 use crate::ledger::Ledger;
@@ -36,6 +43,16 @@ const LATE: u8 = 14;
 
 /// The swarm id of the stop just after a write.
 const HALT: u8 = 15;
+
+/// The swarm id of the controller that hears nothing.
+const STALL: u8 = 17;
+
+/// The odds that a controller hears nothing from a read on, when it takes the
+/// control journal.
+const TAKE_STALLS: f64 = 0.5;
+
+/// The same odds for a controller that serves, which reads all the time.
+const SERVE_STALLS: f64 = 0.05;
 
 /// The odds that a controller stops between a write and its answer.
 const HALT_ODDS: f64 = 0.1;
@@ -65,6 +82,16 @@ impl<J: Journal> Line<J> {
     fn judge(&self, judged: Result<(), String>) {
         if let Err(why) = judged {
             self.record.red(why);
+        }
+    }
+
+    /// A call that changes the journal leaves now.
+    fn changes(&self) {
+        if self.is_control {
+            // The clock of the machine runs up to 5 % slow.
+            let lease = self.record.pace(&self.ctx).election.lease * 20 / 19;
+            let now = self.ctx.time().now();
+            self.judge(self.record.reigns().changes(self.life, now, lease));
         }
     }
 
@@ -120,13 +147,51 @@ impl<J: Journal> Line<J> {
     /// Waits, and answers whether the machine is cut from the election.
     async fn is_cut(&self) -> bool {
         let reigns = self.record.reigns();
-        if self.is_control || self.record.is_quiet() || !reigns.is_cut(self.life) {
+        let now = self.ctx.time().now();
+        if self.is_control || self.record.is_quiet() || !reigns.is_cut(self.life, now) {
             return false;
         }
         self.record
             .count("holder of the turn cut from the election");
         self.no_answer().await;
         true
+    }
+
+    /// On some tries, a controller hears nothing until its lease ran out. Answers whether this read gets no answer.
+    async fn stalls(&self) -> bool {
+        if !self.is_control || self.record.is_quiet() {
+            return false;
+        }
+        let (reigns, random) = (self.record.reigns(), self.ctx.random());
+        let call = Tunables::DEFAULT.call_timeout;
+        let late = self.planted == Some(Break::LeadsLate);
+        let odds = match reigns.last_step(self.life) {
+            Some(Step::Lead(_)) if late => 1.0,
+            Some(Step::Lead(_)) => TAKE_STALLS,
+            Some(Step::Serve) if !late => SERVE_STALLS,
+            _ => 0.0,
+        };
+        if (late || swarm_op_enabled(STALL)) && random.random_bool(odds) {
+            let lease = self.record.pace(&self.ctx).election.lease * 20 / 19;
+            // After a short time the same machine wins again, after a long
+            // one another machine has the turn.
+            let longest = if random.random_bool(0.5) { 0.2 } else { 0.9 };
+            let more = call.mul_f64(random.random_range(0.05..longest));
+            reigns.stall(self.life, lease + more);
+        }
+        let Some(left) = reigns.stalled(self.life, self.ctx.time().now()) else {
+            return false;
+        };
+        if left >= call {
+            self.no_answer().await;
+            return true;
+        }
+        let _ = self.ctx.time().sleep(left).await;
+        self.record.count(match reigns.last_step(self.life) {
+            Some(Step::Lead(_)) => "takeover that outlives its lease",
+            _ => "read that outlives the lease",
+        });
+        false
     }
 
     /// On some tries, stops the machine between a write and its answer.
@@ -176,8 +241,10 @@ impl<J: Journal> Journal for Line<J> {
             } else {
                 self.ledger.sends_one_more(record.as_bytes());
                 reigns.joins(self.life, record.as_bytes());
+                reigns.joins_at(self.life, self.ctx.time().now());
             }
         }
+        self.changes();
         let answer = self.inner.write(leader, seq, records.clone()).await;
         match &answer {
             Ok(written) => {
@@ -206,7 +273,7 @@ impl<J: Journal> Journal for Line<J> {
     }
 
     async fn read(&self, from: Seq, max: usize) -> Result<Page, CallError> {
-        if self.is_cut().await {
+        if self.is_cut().await || self.stalls().await {
             return Err(CallError::Unknown);
         }
         let page = self.inner.read(from, max).await?;
@@ -217,6 +284,11 @@ impl<J: Journal> Journal for Line<J> {
         }
         self.judge(reigns.control(page.from, &page.records));
         self.judge(reigns.sees(&page.view));
+        if self.planted == Some(Break::LeadsLate)
+            && let Some(Step::Lead(new)) = reigns.last_step(self.life)
+        {
+            let _ = self.set_leader(new, page.view.leader).await;
+        }
         if self.planted == Some(Break::LeadsWithoutTerm)
             && !reigns.has_turn(self.life)
             && self.ctx.random().random_bool(0.1)
@@ -245,6 +317,7 @@ impl<J: Journal> Journal for Line<J> {
         let taking = Taking { life, new, old };
         let reigns = self.record.reigns();
         self.judge(reigns.takes(taking));
+        self.changes();
         if let Some(late) = reigns.comes_before(taking) {
             self.record.count("late call of an old controller");
             // Its machine hears no answer.
@@ -263,6 +336,7 @@ impl<J: Journal> Journal for Line<J> {
         up_to: Seq,
         seen: Seq,
     ) -> Result<JournalView, CallError> {
+        self.changes();
         self.ledger.truncates(up_to.0);
         let view = self.inner.truncate(leader, up_to, seen).await?;
         self.record.count("truncate");
