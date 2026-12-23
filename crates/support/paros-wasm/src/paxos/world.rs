@@ -57,13 +57,15 @@ mod reads;
 mod render;
 mod verbs;
 
+use std::collections::BTreeMap;
+
 use paros_consensus::journal::{Command, Op, Request};
 use paros_consensus::matchmaker::{
     GcAck, GcRequest, MatchReply, MatchRequest, ReconfigureReply, ReconfigureRequest,
 };
 use paros_consensus::membership::{AcceptorConfig, MatchmakerId, QuorumSystem};
 use paros_consensus::{
-    Ballot, ColocatedNode, Config, Limits, MatchmakerReconfigurer, Message, NodeId,
+    Ballot, ColocatedNode, Config, Limits, MatchmakerReconfigurer, Message, NodeId, Slot,
 };
 
 use crate::paxos::action::{ActionError, ActionErrorCode, Seam};
@@ -72,6 +74,7 @@ use crate::paxos::narration::{NarrationEvent, NarrationKind, NodeSnapshot, say, 
 use crate::paxos::view::{MessageView, message_view};
 use crate::paxos::world::history::Client;
 use crate::paxos::world::matchmakers::plane_view;
+use crate::paxos::world::render::grid_cell;
 
 pub use disk::Disk;
 pub use history::HistoryOp;
@@ -138,6 +141,9 @@ pub struct InFlight {
     pub envelope: Envelope,
     /// The clock reading when it was queued.
     pub sent_at: u64,
+    /// The grid column of an `Accept` or an `Accepted`: the one that the
+    /// acceptor at its end is in, when it was queued.
+    pub column: Option<u64>,
 }
 
 impl InFlight {
@@ -162,9 +168,7 @@ impl InFlight {
         self.from.node()
     }
 
-    /// Render it for the wire list and the stage, under the quorum system the
-    /// **sender** runs: that is what decides which column an `Accept` was
-    /// addressed to, and a message carries no column of its own.
+    /// Render it for the wire list and the stage.
     ///
     /// # Panics
     ///
@@ -172,7 +176,7 @@ impl InFlight {
     /// message or one the matchmaker plane's renderer covers, and the match
     /// below is exhaustive over both.
     #[must_use]
-    pub fn view(&self, system: QuorumSystem) -> MessageView {
+    pub fn view(&self) -> MessageView {
         match &self.envelope {
             Envelope::Node(message) => message_view(
                 self.id,
@@ -180,7 +184,7 @@ impl InFlight {
                 self.to.number(),
                 self.sent_at,
                 message,
-                system,
+                self.column,
             ),
             // Every other envelope is the matchmaker plane's, and none of them
             // names a slot or a column.
@@ -446,7 +450,15 @@ impl World {
                 _ => None,
             })
             .collect();
-        let events = narration::describe(id, &before, &after, &sent, system, members);
+        let columns: BTreeMap<Slot, u64> = self.wire[mark..]
+            .iter()
+            .filter(|entry| entry.from == Party::Node(id))
+            .filter_map(|entry| match entry.message()? {
+                Message::Accept { slot, .. } => Some((*slot, entry.column?)),
+                _ => None,
+            })
+            .collect();
+        let events = narration::describe(id, &before, &after, &sent, &columns, system, members);
         self.narration.extend(events);
         out
     }
@@ -499,16 +511,22 @@ impl World {
         )
     }
 
-    /// Render one in-flight message under its sender's quorum system. A
-    /// matchmaker runs none of its own — its quorums are majorities of a
-    /// matchmaker set, and nothing it sends names a column.
-    #[must_use]
-    pub fn render(&self, entry: &InFlight) -> MessageView {
-        let system = entry
-            .from
-            .node()
-            .map_or(QuorumSystem::Majority, |id| self.system(id));
-        entry.view(system)
+    /// The grid column of a message that `from` sends to `to`: for an
+    /// `Accept` or an `Accepted`, the one that the acceptor at its end is in,
+    /// under the configuration of the sender. `None` for every other message
+    /// and under a majority.
+    fn column_of_message(&self, from: Party, to: Party, envelope: &Envelope) -> Option<u64> {
+        let acceptor = match envelope {
+            Envelope::Node(Message::Accept { .. }) => to.node()?,
+            Envelope::Node(Message::Accepted { from, .. }) => *from,
+            _ => return None,
+        };
+        let sender = from.node()?;
+        let members = match self.node(sender) {
+            Some(node) => node.acceptors().members(),
+            None => &self.disks[self.index_of(sender)?].config().peers,
+        };
+        grid_cell(members, self.system(sender), acceptor).map(|cell| cell.column)
     }
 
     /// The live node with `id`, if it is running.

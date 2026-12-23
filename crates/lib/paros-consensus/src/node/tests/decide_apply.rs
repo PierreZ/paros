@@ -584,6 +584,7 @@ fn a_follower_asks_no_new_round_of_a_leadership_it_just_heard_of() {
                 assert!(nodes[0].is_leader());
                 let ballot = nodes[0].ballot();
                 nodes[2].step(Message::Accept {
+                    column: None,
                     reply_to: Party::Node(NodeId(0)),
                     leader: NodeId(0),
                     ballot,

@@ -77,8 +77,9 @@ opens one, and a follower sends `Message::Recover` to its leader. The new ballot
 the next proxy leader, and the next column of a grid after one round for each proxy leader. A dead
 proxy costs a round or two, for the slots it held, once the leader skips it: the leader skips a proxy
 that is behind in answering its beats, in every second run of one round for each pair of proxy
-and column. In the other runs each round can stall. A dead acceptor of a grid costs at most as many rounds as there are
-proxy leaders (one with none). A proxy leader has no timer and sends nothing again: it fans out what it is handed,
+and column. In the other runs each round can stall. The leader skips a late column of a grid in the same runs, and in
+every round when there is no proxy leader. In the runs that skip, a dead acceptor
+costs a round or two, for the slots it held. A proxy leader has no timer and sends nothing again: it fans out what it is handed,
 folds the votes, and forgets every round below the leader's chosen watermark (which each
 delegation and each beat of the leader carries) and every round of a lower ballot.
 

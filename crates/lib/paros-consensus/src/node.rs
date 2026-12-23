@@ -10,6 +10,7 @@ mod acceptor;
 mod authority;
 mod boot;
 mod catch_up;
+mod columns;
 mod counters;
 mod election;
 mod feedback;
@@ -436,6 +437,9 @@ pub struct ColocatedNode {
     /// The newest beat that each proxy leader answered (`node/proxies.rs`). It
     /// outlives a leadership. Volatile.
     answered: proxies::Answered,
+    /// The newest beat that each member of the configuration answered
+    /// (`node/columns.rs`). It outlives a leadership. Volatile.
+    heard: columns::Heard,
     /// Driver-supplied randomized election timeout, in ticks. `0` disables the
     /// election clock (the sentinel until the driver seeds one).
     election_timeout: u64,
@@ -589,10 +593,10 @@ impl ColocatedNode {
                 fence,
                 gc_floor,
                 floor,
-                beat: _,
+                beat,
             } => {
                 self.hear_floor_point(from, floor);
-                self.on_heartbeat(from, ballot, commit, config, fence, gc_floor);
+                self.on_heartbeat(from, ballot, commit, (config, fence), gc_floor, beat);
             }
             Message::HeartbeatAck {
                 from,
@@ -600,9 +604,8 @@ impl ColocatedNode {
                 floor,
                 watermark,
                 chosen_watermark,
-            } => {
-                self.on_heartbeat_ack(from, ballot, floor, watermark, chosen_watermark);
-            }
+                beat,
+            } => self.on_heartbeat_ack(from, ballot, (floor, watermark, chosen_watermark), beat),
             Message::ProxyHeartbeatAck { from, ballot, beat } => {
                 self.on_proxy_heartbeat_ack(from, ballot, beat);
             }
@@ -654,8 +657,8 @@ impl ColocatedNode {
 
     /// [`ColocatedNode::propose`] with the driver naming the **column** the
     /// proposal's Phase 2 is addressed to (#141) and the **proxy** it is
-    /// delegated to (#142): `Some(c)` overrides the core's own column of the
-    /// pair rule ([`AcceptorConfig::column_of`]) for this one round, and
+    /// delegated to (#142): `Some(c)` overrides the core's own column
+    /// (`node/columns.rs`) for this one round, and
     /// `delegation` overrides its proxy (`node/proxies.rs`); `None` and
     /// [`Delegation::Auto`] are exactly [`ColocatedNode::propose`].
     ///
@@ -735,7 +738,7 @@ impl ColocatedNode {
             slot >= self.settled_floor(),
             "a proposal never lands below the floor"
         );
-        let column = column.or_else(|| self.belief.config().column_of(slot, self.ballot.round));
+        let column = column.or_else(|| self.pick_column(slot));
         self.start_accept_round_in(slot, command, column, delegation);
         assert!(
             self.proposer.next_slot() > slot,

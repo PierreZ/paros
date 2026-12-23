@@ -84,6 +84,7 @@ has its own; read them before you change the module.
 | the writers of a multi-writer journal; the client readers | `src/cluster/{writers,readers}.rs` |
 | a member that is cut off; a leader that its own move removes | `src/cluster/{cut_off,removed}.rs` |
 | a proxy leader that is down, slow or cut off under steady writes | `src/cluster/steady.rs` |
+| a member of a grid that is down, slow or cut off under steady writes | `src/cluster/lost_member.rs` |
 | the steps of a walk as events, one view for each hand trace spec | `src/cluster/trace.rs`, `src/cluster/trace/` |
 | the single decree and the batcher, each under its own walk | `src/decree.rs`, `src/batcher.rs` |
 | the views and controls of the Specular trace harness | `src/specular.rs`, `src/trace.rs` |
@@ -91,7 +92,7 @@ has its own; read them before you change the module.
 ## Tests and seeds
 
 - `tests/flavors.rs`: one walk for each flavor, plus the single decree and the batcher. The
-  `proxy-leaders` and `lost-proxy` walks are the judges of the proxy leader, which has no other
+  `proxy-leaders`, `lost-proxy` and `lost-member` walks are the judges of the proxy leader, which has no other
   model in Rust.
 - `tests/mutants.rs`: each oracle catches its mutant.
 - `tests/differential.rs`: every flavor walks 12 fixed seeds and the digest of every batch is

@@ -32,14 +32,14 @@ pub enum QuorumSystem {
     /// never add up, and neither do promises from two rows.
     ///
     /// What the grid buys: each slot's Phase 2 is addressed to **one column**
-    /// ([`QuorumSystem::column_of`], under the pair rule of
-    /// `AcceptorConfig::column_of`), so every acceptor sees
+    /// (the pick of the leader, by the pair rule of `AcceptorConfig::column_of`
+    /// unless that column is late), so every acceptor sees
     /// `1 / cols` of the commands and the acceptor tier's throughput scales
     /// with `cols`; each quorum read is addressed to one row
     /// (`QuorumSystem::row_of`), so the read load scales with `rows`. What
     /// it costs: an election needs a whole row, and one dead
-    /// acceptor freezes its column until a new round gives the slot the next
-    /// column ([`QuorumSystem::column_of`]). Two rows do not meet, so an
+    /// acceptor stops its column: a slot that waits there needs a new round, and
+    /// the leader gives later slots to another column. Two rows do not meet, so an
     /// election seals each row (`QuorumSystem::is_phase1_seal`).
     ///
     /// Well-formed over `n` members when `rows >= 2`, `cols >= 2` and
@@ -316,7 +316,7 @@ impl QuorumSystem {
 
     /// The columns that [`QuorumSystem::column_of`] goes round: one under a
     /// majority.
-    pub(super) fn columns(self) -> usize {
+    pub(crate) fn columns(self) -> usize {
         match self {
             QuorumSystem::Majority => 1,
             QuorumSystem::Grid { cols, .. } => cols.max(1),
@@ -643,8 +643,9 @@ impl QuorumSystem {
     /// If a column is named under a majority: neither
     /// has columns, so a caller that names one holds a round opened against
     /// a different quorum system than the one it judges by — a programmer
-    /// error, never wire input (the column is derived by
-    /// [`QuorumSystem::column_of`] from the same configuration).
+    /// error, never wire input (the leader picks a column of
+    /// the same configuration, and a proxy leader checks the one that a delegation
+    /// names).
     #[must_use]
     pub(crate) fn is_phase2_quorum_in<I: Ord>(
         self,
@@ -713,8 +714,8 @@ impl QuorumSystem {
     /// `members`, in membership order.
     ///
     /// A majority addresses the whole membership: any subset large enough may
-    /// answer. A grid addresses **one column** — the one
-    /// [`QuorumSystem::column_of`] derived for the slot — and that is the
+    /// answer. A grid addresses **one column** — the one that the leader
+    /// picked for the slot — and that is the
     /// whole of Compartmentalized Paxos's acceptor-side change: the caller
     /// ([`crate::ColocatedNode`]'s Phase-2 fan-out) asks the boundary instead
     /// of iterating the membership itself. `None` under a grid addresses

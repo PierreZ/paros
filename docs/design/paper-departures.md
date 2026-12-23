@@ -31,11 +31,11 @@ paros for a change of members, a disk fault or a compaction is paper-silent.
   `proxy_of`). A driver may name another proxy, no proxy (`Delegation`, D10) or another column
   (`ColocatedNode::propose_in`). Why: the core has no random source, and each new round moves a
   stalled slot to the next pair, so the slot meets every pair, in the rounds in which the leader
-  skips no proxy leader (D14). Check: [`specs/tla/grid-recover/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/grid-recover/)
+  skips no proxy leader (D14) and no column (D19). Check: [`specs/tla/grid-recover/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/grid-recover/)
   (`live`, `live_three`, `live_wide` pass; the controls `live_counter`, a counter that moves one
   step for each `Phase2a`, `live_lockstep` and `live_fixed` fail). Decided in #1787
-  (Compartmentalized C1). The leader skips a proxy leader that is behind (D14). It
-  does not avoid a column it knows is dead: `known-limits.md` L32.
+  (Compartmentalized C1). The leader skips a proxy leader that is behind (D14) and
+  a late column (D19).
 - **D2. Below the leader's chosen watermark, a replica learns from a peer.** Paper-silent. As in
   frankenpaxos, a new round proposes nothing below the leader's chosen watermark. paros adds two
   rules: the leader ignores a `Recover` below that watermark (frankenpaxos does not read the
@@ -274,6 +274,33 @@ paros for a change of members, a disk fault or a compaction is paper-silent.
   mark `journal-sim: a replica with a lost store learned again` shows a lost replica that learns
   from the nodes (liveness, not the open case above). The example `replicas` of paros-journal
   runs a tier with no fault.
+- **D19. A leader skips a late grid column.** SRSM §3.2 makes every column a write
+  quorum and needs one whole column to be left; it does not say how the work reaches that column.
+  frankenpaxos draws the column at random for each `Phase2a` and avoids none. paros: a member
+  answers each beat of the leader (`HeartbeatAck`) with the number of the beat. A column counts as
+  its slowest member, and it is late when that member is two beats or more behind the one of
+  the best column. The leader gives no round to a late column. The slots of that column go round the
+  others, and it gets them again once its member answers. With one member down and one slow in the
+  other column, the slow column gets every slot (`node/columns.rs`). The delegation of a round names its column (`Message::Accept`), so a
+  proxy leader fans out to that column and counts its votes only; it derives none. Why: a column
+  decides only with every member, so with one member down, one slot in `cols` waits for a new
+  round, and the leader campaigns again for as long as the clients write.
+  The choice changes no safety rule. The round of a slot at a ballot has one column, which
+  the leader records, and a decision still needs every member of it. Each column of `C_b` meets each
+  row of `C_b`, and a later Phase 1 needs a row of every configuration that its history holds. So it
+  meets the column that decided, whichever one the leader picked, also after a change of members. A member
+  that joins counts from the first beat that it is sent.
+  With proxy leaders the rounds alternate as for D14 (with none the leader skips in each one): the leader skips in `proxies * cols` rounds, and the pair rule
+  stands in the next `proxies * cols`. An answer to a beat does not show that a proxy leader reaches the
+  member. A column with such a member decides nothing, and it would take every slot when the
+  other column has a member that is only slow; the pair rule moves each slot past it. The cost: a
+  member whose answers come two beats late or more gives its column no slot in the rounds that
+  skip, also when it is fast enough for a round, and a leader that starts in the other rounds
+  campaigns up to `proxies * cols` times before it skips. Check: the walks `lost-member` and
+  `lost-member-direct` (no proxy leader) of `consensus-sim`, with the controls `AnswersForTheLost` (the leader never knows that the member is
+  late), `PairColumn` (a proxy leader derives the column), `SkipsEveryRound` (the pair rule never
+  stands), `PairRuleInTurns` (on `lost-member-direct`: the leader skips only in turns) and `DeafToTheReturnedMember` (the column of a member that comes back gets no slot). No
+  Specular run checked it yet (#1949 (questions for Specular)).
 
 - **D16. Under a majority, Phase 2 asks every acceptor.** SRSM §3.1: the leader must "send at
   least f + 1 Phase2a messages to the acceptors", and its `3f + 4` messages for each command

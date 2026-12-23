@@ -24,6 +24,13 @@ impl ColocatedNode {
             .collect()
     }
 
+    /// The grid column that the open round of `slot` runs in: the one that
+    /// this leader picked. `None` with no open round, and under a majority.
+    #[must_use]
+    pub fn round_column(&self, slot: Slot) -> Option<usize> {
+        self.proposer.rounds().column(slot).flatten()
+    }
+
     /// Whether this leader has open Phase-2 rounds: slots it proposed that it
     /// does not know chosen yet. The leader never sends their `Accept`s
     /// again; a stalled one heals by a new round (`node/recover.rs`).

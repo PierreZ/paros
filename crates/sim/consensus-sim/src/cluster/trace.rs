@@ -1114,6 +1114,7 @@ mod tests {
                 command: Command::Noop,
                 config: None,
                 chosen: Slot(0),
+                column: None,
             },
         )
     }

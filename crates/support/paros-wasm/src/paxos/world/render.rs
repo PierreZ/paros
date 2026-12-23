@@ -18,7 +18,7 @@ use crate::paxos::view::{
 };
 use crate::paxos::world::history::Client;
 use crate::paxos::world::matchmakers::MatchmakerProcess;
-use crate::paxos::world::{NO_CHECK_QUORUM, World, quorum_name};
+use crate::paxos::world::{InFlight, NO_CHECK_QUORUM, World, quorum_name};
 
 impl World {
     /// Render the whole world.
@@ -28,7 +28,7 @@ impl World {
             flavour: WorldFlavour::Log,
             clock: self.clock,
             nodes: (0..self.pool.len()).map(|i| self.node_view(i)).collect(),
-            wire: self.wire.iter().map(|entry| self.render(entry)).collect(),
+            wire: self.wire.iter().map(InFlight::view).collect(),
             clients: self.clients.iter().map(client_view).collect(),
             matchmakers: self.matchmakers().iter().map(matchmaker_view).collect(),
             chosen: None::<ChosenView>,
@@ -202,7 +202,11 @@ impl World {
 /// Where `id` sits in the grid `system` lays over the sorted `members`:
 /// member `i` at `(i / cols, i % cols)`, exactly as the configuration does it.
 /// `None` for every system that lays out no grid.
-fn grid_cell(members: &[NodeId], system: QuorumSystem, id: NodeId) -> Option<GridCellView> {
+pub(super) fn grid_cell(
+    members: &[NodeId],
+    system: QuorumSystem,
+    id: NodeId,
+) -> Option<GridCellView> {
     let QuorumSystem::Grid { cols, .. } = system else {
         return None;
     };

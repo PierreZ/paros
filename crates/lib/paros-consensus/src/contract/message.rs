@@ -95,8 +95,8 @@ pub enum Audience {
     /// The Phase-2 addressees of `config` in `column`
     /// ([`AcceptorConfig::phase2_addressees`]) — an `Accept`'s fan-out. A
     /// removed node is never contacted for a new ballot's accepts. The
-    /// column is the one the core resolved for the round
-    /// ([`AcceptorConfig::column_of`], `None` under a majority), carried here so the driver's deployment map never re-derives
+    /// column is the one the core resolved for the round (`None` under a
+    /// majority), carried here so the driver's deployment map never re-derives
     /// it: a grid addresses that one column and nothing else.
     AcceptorsOf {
         /// The configuration the round runs under.
@@ -358,6 +358,13 @@ pub enum Message {
         /// an acceptor ignores it.
         #[cfg_attr(feature = "serde", serde(default))]
         chosen: Slot,
+        /// On a **delegation** under a grid, the column of the round: the
+        /// proxy fans out to it and judges the decision over it. The leader
+        /// picks it past a late column (`node/columns.rs`), and
+        /// the proxy cannot derive that. `None` under a majority and on every
+        /// acceptor-bound `Accept`; an acceptor ignores it.
+        #[cfg_attr(feature = "serde", serde(default))]
+        column: Option<usize>,
     },
     /// Acceptor → proposer: durably accepted the proposal for `slot` at `ballot`.
     Accepted {
@@ -644,6 +651,11 @@ pub enum Message {
         /// force has no replica tier.
         #[cfg_attr(feature = "serde", serde(default))]
         chosen_watermark: Slot,
+        /// The heartbeat's number, echoed: how far the follower heard. The
+        /// leader sends no slot to a grid column with a member that is behind
+        /// the others (`node/columns.rs`).
+        #[cfg_attr(feature = "serde", serde(default))]
+        beat: u64,
     },
 
     /// A replica of the tier → the leader whose beat it heard: its
