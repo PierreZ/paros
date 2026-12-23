@@ -438,4 +438,9 @@ pub enum ClientAnswer {
     RetireWaits(RetireWait),
     /// The node stopped leading at the ballot of the call.
     SteppedDown,
+    /// The node holds as many calls or reads as it keeps
+    /// ([`Tunables::held_calls`](crate::config::Tunables::held_calls)): it
+    /// did not take this one, and nothing happened. Call again later, or
+    /// at another node.
+    Busy,
 }

@@ -56,7 +56,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use paros_consensus::contract::Reply;
 use paros_consensus::journal::{
-    Command, JournalState, JournalView, Outcome, WriterMode, command_fingerprint,
+    ClientId, Command, JournalState, JournalView, Outcome, WriterMode, command_fingerprint,
 };
 use paros_consensus::{Ballot, NodeId, Slot};
 
@@ -427,6 +427,27 @@ impl Ledger {
     /// If a slot below `point` was never chosen, or the view or the client
     /// table of `state` is not the one the rules give.
     pub fn jumped(&mut self, who: &str, point: Slot, state: &JournalState) {
+        self.paged(who, point, state, None, None);
+    }
+
+    /// Oracle 5 on one page of a trim point: `state` carries the clients
+    /// from `start` (the first one when `None`) up to `next` (excluded;
+    /// the last one when `None`). Its view is the one the rules give the
+    /// chosen log below `point`, and its rows are exactly the rows of that
+    /// range that the rules give: no row is missing, extra or changed.
+    ///
+    /// # Panics
+    ///
+    /// If a slot below `point` was never chosen, or the view or the rows
+    /// of `state` are not the ones the rules give.
+    pub fn paged(
+        &mut self,
+        who: &str,
+        point: Slot,
+        state: &JournalState,
+        start: Option<ClientId>,
+        next: Option<ClientId>,
+    ) {
         let Some(last) = point.0.checked_sub(1) else {
             return;
         };
@@ -439,7 +460,15 @@ impl Ledger {
             point.0,
             state.view(),
         );
-        let table = self.journal.table_after(Slot(last), lookup);
+        let in_page = |client: &ClientId| {
+            start.is_none_or(|start| *client >= start) && next.is_none_or(|next| *client < next)
+        };
+        let table: BTreeMap<_, _> = self
+            .journal
+            .table_after(Slot(last), lookup)
+            .into_iter()
+            .filter(|(client, _)| in_page(client))
+            .collect();
         let carried: BTreeMap<_, _> = state
             .clients
             .iter()
@@ -447,7 +476,7 @@ impl Ledger {
             .collect();
         assert!(
             table == carried,
-            "{JOURNAL_FOLD}: {who} jumped to slot {} with the client table {carried:?}, the rules give {table:?}",
+            "{JOURNAL_FOLD}: {who} jumped to slot {} with the client table {carried:?}, the rules give {table:?} from {start:?} to {next:?}",
             point.0,
         );
     }

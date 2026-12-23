@@ -75,6 +75,16 @@ leadership (the `on_heartbeat` comment).
   catch-up continue from `point`. **The promise does not move** (#180): a trim point says nothing about a ballot.
   For the same reason a leader or candidate of a matchmaker deployment that jumps past its chosen
   prefix and past its acceptor floor becomes a follower (`end_past_floor`, `node/learn.rs`).
+- **A client table larger than one page.** The journal state carries the client table, which
+  grows with the clients that ever sent a request. A `TrimmedTo` carries at most
+  `Limits::table_page` rows of it, from the cursor `start` up to the first client of the next
+  page, `next`. The requester gathers the pages of one point (`CatchUp::take_page`): it asks the
+  peer that sent a page for the next page (`CatchUpRequest::table_from`), takes the next page
+  from any peer, since the pages of one point are the same everywhere, and jumps only with the
+  last one.
+  A duplicate, a page of a lower point or a page that does not follow is ignored, and the
+  learner keeps what it holds; only a later page of a higher point drops the held pages and
+  asks for the first page (#1874 (bound the client table)).
 - **A stalled pull.** If the pulls at one chosen index outlast one election timeout (at least
   `PULL_FALLBACK_BEATS` = 3 beats), the follower broadcasts the request to the whole pool, and any
   holder serves it (#641, commit `c1df74f`).
@@ -131,6 +141,7 @@ Phase-1 answers stay what they were (`"a trim-point jump never moves the promise
 | The election's broadcast | `paros-consensus/src/node/election.rs`: `start_phase1` |
 | A replica of the tier as a server | `paros-consensus/src/replica/catch_up/serve.rs`: `serve` (a `ReplicaNode` answers the request from its learned records) |
 | The stall below the acceptor floor | `paros-consensus/src/node/recover.rs`: `tick_recover` |
+| The pages of the client table of a trim point | `paros-consensus/src/replica/catch_up/serve.rs`: `page_of_table` (the server); `paros-consensus/src/replica/catch_up.rs`: `CatchUp::take_page` (the learner) |
 | The messages | `Message::CatchUpRequest`, `CatchUpResponse`, `TrimmedTo` |
 
 The rule is stated in the doc comments of `serve_catchup`, `on_trimmed_to` and `pull_gap`,
@@ -142,6 +153,7 @@ and in the comments of `on_heartbeat`.
 - `"catch-up: a stalled pull asks the whole pool"`.
 - `"catch-up: a replay stops at the server's own faulty chosen record"`.
 - `"catch-up: a trim-point jump resolves a repair probe's blocked slot"`.
+- `"catch-up: a trim point crosses in several pages of the client table"`.
 
 **Judges today:**
 
@@ -158,7 +170,7 @@ and in the comments of `on_heartbeat`.
 - etcd-raft's leader **probes** each follower and pushes appends ([etcd-raft replication §2]).
   paros's follower **pulls**, because paros tracks slots, not followers.
 - [PML §5.5] and [PMMC §4.2] install an application snapshot. paros runs no application, so a
-  `TrimmedTo` carries only the floor and the journal state.
+  `TrimmedTo` carries only the floor and the journal state, its client table in pages.
 - `TrimmedTo` carries no ballot, so a jump cannot move a promise (#180).
 
 ## 10. Pitfalls

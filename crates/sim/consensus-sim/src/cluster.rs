@@ -1867,14 +1867,22 @@ impl Cluster {
         self.judge_jump_at(&format!("node {}", id.0), msg);
     }
 
-    /// Oracle 5 on a trim-point jump in flight to `who`: the journal state
+    /// Oracle 5 on a trim-point page in flight to `who`: the journal state
     /// it carries is the one the rules give the chosen slots below its
-    /// point. The check runs before the receiver steps the message, so a
-    /// wrong state is named by the journal rules and not by a later
-    /// assertion of the receiver.
+    /// point, with the rows of its page of the client table. The check
+    /// runs before the receiver steps the message, so a wrong state is
+    /// named by the journal rules and not by a later assertion of the
+    /// receiver. The whole table is judged where a jump is written.
     fn judge_jump_at(&mut self, who: &str, msg: &Message) {
-        if let Message::TrimmedTo { point, state, .. } = msg {
-            self.ledger.jumped(who, *point, state);
+        if let Message::TrimmedTo {
+            point,
+            state,
+            start,
+            next,
+            ..
+        } = msg
+        {
+            self.ledger.paged(who, *point, state, *start, *next);
         }
     }
 
@@ -2326,9 +2334,15 @@ impl Cluster {
             }
             let index = site.disk.hard_state().chosen_index;
             self.fold_digest(digest);
+            // Oracle 5 on the whole table that the replica gathered from
+            // the pages of a trim point.
             for op in &writes {
-                if let WriteOp::Report(watermark) = op {
-                    self.ledger.reported(&who, *watermark);
+                match op {
+                    WriteOp::TrimmedTo { point, state } => {
+                        self.ledger.jumped(&who, *point, state);
+                    }
+                    WriteOp::Report(watermark) => self.ledger.reported(&who, *watermark),
+                    _ => {}
                 }
             }
             self.ledger.disk_chosen(&who, index);

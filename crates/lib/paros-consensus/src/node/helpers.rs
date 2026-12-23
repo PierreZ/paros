@@ -459,7 +459,8 @@ impl ColocatedNode {
 
     /// A `CatchUpRequest` from this node for the decided range from
     /// `from_slot`. It records the lowest open slot asked ([`CatchUp`]): a
-    /// `TrimmedTo` is taken only as an answer to an open request.
+    /// `TrimmedTo` is taken only as an answer to an open request. While the
+    /// node gathers the pages of a trim point, it asks for the next one.
     ///
     /// [`CatchUp`]: crate::replica::catch_up::CatchUp
     pub(super) fn catch_up_request(&mut self, from_slot: Slot) -> Message {
@@ -468,6 +469,7 @@ impl ColocatedNode {
         Message::CatchUpRequest {
             from: self.config.id,
             from_slot,
+            table_from: self.catch_up.table_from(need),
         }
     }
 
