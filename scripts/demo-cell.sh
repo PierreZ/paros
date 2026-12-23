@@ -7,6 +7,7 @@
 # starts them again at once, and waits until the cell is back, three times.
 # "Back" means that each of the two journals of the cell has a leader and
 # answers a read (`crates/bin/parosd/examples/cell_journals.rs`).
+# Each parosd starts with a low limit of open files, which it must raise.
 # It also checks that a parosd which cannot listen starts again, what a
 # parosd refuses, and how it stops. The `checks` job of
 # rust.yml runs it on a debug build.
@@ -27,6 +28,8 @@ done
 
 MACHINES="1 2 3 4 5"
 LIMIT=120
+# The soft limit of open files that each parosd starts with.
+FEW=24
 
 # With no symbolic link: parosd prints its real directory.
 work=$(cd "$(mktemp -d)" && pwd -P)
@@ -128,7 +131,8 @@ declare -A loops
 machine() {
   local n=$1 code=0
   while [ ! -e stopping ]; do
-    "$parosd" --listen "$(socket_of "$n")" --data "./cell/$n" 2>>"$n.log" &
+    # FEW files are not enough for a machine: parosd must raise the limit.
+    (ulimit -Sn "$FEW" && exec "$parosd" --listen "$(socket_of "$n")" --data "./cell/$n") 2>>"$n.log" &
     echo $! >"$n.pid"
     code=0
     wait $! || code=$?
@@ -180,9 +184,14 @@ echo "the journals of the cell work $(since "$began") after the start of init"
 
 if [ -d "/proc/$(cat 1.pid)/fd" ]; then
   echo "== open files after init"
+  most=0
   for n in $MACHINES; do
-    echo "parosd $n: $(find "/proc/$(cat "$n.pid")/fd" -mindepth 1 | wc -l) open files"
+    files=$(find "/proc/$(cat "$n.pid")/fd" -mindepth 1 | wc -l)
+    echo "parosd $n: $files open files"
+    [ "$files" -le "$most" ] || most=$files
   done
+  # Else the low limit shows nothing.
+  [ "$most" -gt "$FEW" ] || fail "no parosd needs more than $FEW open files"
 fi
 
 if [ "${DEMO_MEASURE:-}" = 1 ]; then
