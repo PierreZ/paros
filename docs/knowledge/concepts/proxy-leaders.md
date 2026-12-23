@@ -107,7 +107,7 @@ round). Every choice around it is safe:
   are P2b-idempotent, so two verdicts can only agree (the `Delegation` doc);
 - ignoring a delegation or forgetting a round: it only stops this proxy folding it, as a crash
   does. A proxy never opens a forgotten round again: a delegation below its highest ballot, or
-  below the watermark at a ballot that moved the watermark, is ignored;
+  below the watermark at a ballot whose leader taught the watermark, is ignored;
 - the round is judged over the configuration its delegation carried, as a leader's is; the
   proxy keeps no belief of its own.
 
@@ -164,6 +164,9 @@ quorum chose (controls `code_belief` in `proxy-leader/` and `proxy_belief` in [`
   forgot rounds below a watermark or a ballot" and "cluster: a proxy crashed with rounds open".
 - `COMMIT_BACKED` and `ONE_PROPOSAL` (`oracle/ledger.rs`). `Mutant::KeepProxyRounds` (a crashed
   proxy kept running with its rounds) passes the oracles and is refused by the trace check.
+- `PROXY_FORGETS` (`consensus-sim/src/cluster.rs`), on each delegation and beat that a proxy gets:
+  once the leader of its highest ballot reaches the watermark, no round below it stays open. Its
+  control is `Mutant::ProxyKeepsRound`.
 - journal-sim draws zero, two or three proxy leaders on each seed, in the stateless group
   (`Random` faults), and its judges ask each one to run in the quiet tail; the mark
   "paros-journal: a proxy leader runs the Phase 2 of a slot" must be reached. The example
