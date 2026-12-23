@@ -706,8 +706,9 @@ impl<'a, N: Network> Controller<'a, N> {
     /// leader `leader`.
     ///
     /// The controller declares the target first ([`crate::shard`]), then
-    /// sends the call only once a Phase-1 quorum of the target answered an
-    /// ask sent after that declaration ([`Proof`]). The feedback that chose
+    /// sends the call only once all but the failures that the target
+    /// tolerates answered an ask sent after that declaration, a Phase-1
+    /// quorum among them ([`Proof`], [`answers_prove`]). The feedback that chose
     /// the target can be older than a fault: a node whose disk was wiped
     /// never runs again, and stays fresh in the view until its feedback
     /// ages out. A move onto such a target binds every later campaign to a
@@ -828,8 +829,8 @@ impl<'a, N: Network> Controller<'a, N> {
     }
 
     /// Counts the feedback of node `node` to the ask `ask` for the proof
-    /// that runs, and sends its move once a Phase-1 quorum of the target
-    /// answered ([`Self::configure`]).
+    /// that runs, and sends its move once the answers prove the target
+    /// ([`answers_prove`], [`Self::configure`]).
     async fn note_answer(&mut self, ask: u64, node: NodeId) {
         let asked = self.asked;
         let Some(proof) = self.proof.as_mut() else {
@@ -841,7 +842,7 @@ impl<'a, N: Network> Controller<'a, N> {
             return;
         }
         proof.answered.insert(node);
-        if !proof.config.has_phase1_quorum(&proof.answered) {
+        if !answers_prove(&proof.config, &proof.answered) {
             return;
         }
         let Some(proof) = self.proof.take() else {
@@ -911,6 +912,25 @@ impl<'a, N: Network> Controller<'a, N> {
 /// A move that the controller booked and did not call yet: it waits for a
 /// Phase-1 quorum of its target to answer an ask sent after the booking
 /// ([`Controller::configure`]).
+/// Whether the members of `config` that `answered` prove the target: a
+/// Phase-1 quorum answered, and no more members are silent than the
+/// target tolerates failures (`QuorumSystem::tolerated_failures`). The
+/// booking holds the target to that rule from then on, so a target whose
+/// silent members are lost already never starts. Under a majority this
+/// is a majority. On a grid one row is a Phase-1 quorum, but a target
+/// whose other rows lost two stores holds no column, and every column of
+/// a grid holds its own slots.
+fn answers_prove(config: &AcceptorConfig, answered: &BTreeSet<NodeId>) -> bool {
+    let members = config.members().len();
+    let silent = members - answered.len();
+    assert!(
+        answered.iter().all(|node| config.contains(*node)),
+        "only a member of the target proves it"
+    );
+    config.has_phase1_quorum(answered)
+        && silent <= config.quorum_system().tolerated_failures(members)
+}
+
 #[derive(Debug)]
 struct Proof {
     /// The leader that carries the move.
@@ -1042,6 +1062,31 @@ mod tests {
     use paros_consensus::{Ballot, ColocatedNode};
 
     use super::*;
+
+    #[test]
+    fn the_answers_prove_a_target_only_with_its_failures_silent_at_most() {
+        let ids = |list: &[u64]| -> BTreeSet<NodeId> { list.iter().copied().map(NodeId).collect() };
+        let majority = AcceptorConfig::new(
+            ids(&[1, 2, 3]).into_iter().collect(),
+            QuorumSystem::Majority,
+        );
+        assert!(answers_prove(&majority, &ids(&[1, 2])));
+        assert!(!answers_prove(&majority, &ids(&[1])));
+        // On a 2x3 grid the row 1 2 3 is a Phase-1 quorum, but with 4 and 6
+        // silent the columns 1 4 and 3 6 hold no quorum: no proof.
+        let grid = AcceptorConfig::new(
+            ids(&[1, 2, 3, 4, 5, 6]).into_iter().collect(),
+            QuorumSystem::Grid { rows: 2, cols: 3 },
+        );
+        assert!(!answers_prove(&grid, &ids(&[1, 2, 3, 5])));
+        assert!(answers_prove(&grid, &ids(&[1, 2, 3, 4, 5])));
+        // A 3x2 grid with one member silent keeps a whole row.
+        let wide = AcceptorConfig::new(
+            ids(&[1, 2, 3, 4, 5, 6]).into_iter().collect(),
+            QuorumSystem::Grid { rows: 3, cols: 2 },
+        );
+        assert!(answers_prove(&wide, &ids(&[1, 2, 3, 4, 5])));
+    }
 
     /// A network that records each packet it sends and delivers nothing.
     /// The host of an address is its part before a `/`.

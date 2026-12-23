@@ -178,8 +178,8 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23, L24 and L
   journal controller) declares the target before the call leaves, because the leader declares
   the move only once the call reaches it, and a target wiped in between is registered with a
   lost majority. A journal controller chooses the target from feedback that can be older than
-  a wipe, so it sends the call only once a Phase-1 quorum of the target answered an ask sent
-  after the booking. The shards of the registrations and of the bookings belong to the run, not
+  a wipe, so it sends the call only once all but the failures that the target tolerates
+  answered an ask sent after the booking, a Phase-1 quorum among them. The shards of the registrations and of the bookings belong to the run, not
   to the task that declared them (the `Ledger` of `paros_journal::shard`): a floor that any node
   knows ends every registration below it, so a node that restarted, retired or lost its disk
   leaves its registrations only until the next floor, and a caller ends the bookings of its

@@ -65,7 +65,7 @@ sequenceDiagram
     C->>C: evaluate(view, spares, policy)
     C-->>D: Order::Configure { leader, ballot, since, config }
     D->>R: ask the target for feedback (paros-journal)
-    R->>D: feedback() of a Phase-1 quorum of the target
+    R->>D: feedback() of all but f members of the target (a Phase-1 quorum)
     D->>L: order_configuration(config), if leader, ballot and since match
     L->>L: matchmaking and Phase 1 over every configuration of H_b
     R->>D: feedback() (the leader reports the GC floor effective)
