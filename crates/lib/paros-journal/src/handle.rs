@@ -628,14 +628,14 @@ impl<N: Network, C: Clock> Handle<N, C> {
             // it: the leader declares the move only once the call reaches
             // it, and a target that loses its majority in between binds
             // every later campaign once it is registered ([`crate::shard`]).
-            let hosts = shard::hosts(&inner.book(), &members, &|a: &Address| {
-                inner.network.host(a)
-            });
+            let host = |a: &Address| inner.network.host(a);
+            let hosts = shard::hosts(&inner.book(), &members, &host);
+            let counted = shard::hosts(&inner.book(), &shard::held(&inner.config, &members), &host);
             let mut booked = inner.booked.lock().unwrap_or_else(PoisonError::into_inner);
             // Only the fence of the configuration that the caller read in
             // force books: the caller may name any fence, and a forged one
             // ends no booking of a call that can still start.
-            if booked.book(&inner.config, &inner.me, since, &members, &hosts, None) {
+            if booked.book(&inner.config, &inner.me, since, &members, &hosts, &counted) {
                 probe!(
                     reachable,
                     "paros-journal: a caller declares the move it books"

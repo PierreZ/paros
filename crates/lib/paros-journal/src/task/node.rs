@@ -163,8 +163,11 @@ struct Node<'a, S, N> {
     /// the leader ([`Declared`]).
     declared: Option<Declared>,
     /// On a grid journal, the columns whose writes this node learned
-    /// (`AcceptorConfig::column_of` under the ballot of its record): the
-    /// probe of a grid that spreads its slots over every column.
+    /// (`AcceptorConfig::column_of` of the configuration in force, under
+    /// the ballot of its record): the probe of a grid that spreads its
+    /// slots over every column. The probe fires once the count reaches the
+    /// number of columns, and every configuration of a grid journal has
+    /// the same columns.
     grid_columns: BTreeSet<usize>,
     /// The floors at which an operator's retirement asked the matchmakers
     /// to check this node. The node retires on its own once `may_retire`

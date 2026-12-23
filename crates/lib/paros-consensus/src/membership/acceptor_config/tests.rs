@@ -560,8 +560,9 @@ fn the_rest_may_be_silent_only_up_to_the_failures_the_configuration_tolerates() 
     let majority = AcceptorConfig::new(members(&[1, 2, 3]), QuorumSystem::Majority);
     assert!(majority.tolerates_silence_of_the_rest(&ids(&[1, 2])));
     assert!(!majority.tolerates_silence_of_the_rest(&ids(&[1])));
-    // On a 2x3 grid the row 1 2 3 is a Phase-1 quorum, but with 4 and 6
-    // silent the columns 1 4 and 3 6 hold no Phase-2 quorum.
+    // On a 2x3 grid the row 1 2 3 is a Phase-1 quorum, but two silent
+    // members are more than the one failure the grid tolerates: if 4 and
+    // 6 were lost, the loss of 2 or 3 would leave no whole row.
     let grid = AcceptorConfig::new(
         members(&[1, 2, 3, 4, 5, 6]),
         QuorumSystem::Grid { rows: 2, cols: 3 },

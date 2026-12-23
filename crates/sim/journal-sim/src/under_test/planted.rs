@@ -104,7 +104,10 @@ pub enum Edge {
     /// engine may take one store of a configuration more than the quorum
     /// system of the journal tolerates (`Keep::AllBut(f + 1)` of a grid).
     /// The node pool keeps the rule of the journal, so the break is the
-    /// rule of each configuration alone.
+    /// rule of each configuration alone. The rule counts the members that
+    /// a shard declares: a booking or a registration that leaves out lost
+    /// members declares fewer hosts, and the break then asks one copy
+    /// fewer of those hosts.
     OneMore,
 }
 

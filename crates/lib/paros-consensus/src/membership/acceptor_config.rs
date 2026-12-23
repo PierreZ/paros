@@ -275,8 +275,8 @@ impl<Id: Copy + Ord> AcceptorConfig<Id> {
     /// misses no more members than its quorum system tolerates failures
     /// ([`QuorumSystem::tolerated_failures`]): the members that did not
     /// answer may all be lost, and the configuration still holds a
-    /// Phase-1 quorum and a Phase-2 quorum of every column. Under a
-    /// majority this is a majority. A voter outside the membership never
+    /// Phase-1 quorum (a whole row of a grid) and a Phase-2 quorum (a
+    /// whole column of a grid). Under a majority this is a majority. A voter outside the membership never
     /// counts.
     ///
     /// # Panics

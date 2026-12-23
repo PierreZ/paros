@@ -873,18 +873,15 @@ impl<'a, N: Network> Controller<'a, N> {
         if moonpool_buggify::shard::is_active() {
             let host = |a: &Address| self.network.host(a);
             let hosts = shard::hosts(&self.addresses, members, &host);
-            let proven = proven.map(|answered| {
-                let answered: Vec<NodeId> = answered.iter().copied().collect();
-                shard::hosts(&self.addresses, &answered, &host)
-            });
-            if self.bookings.book(
-                self.config,
-                &self.me,
-                since,
-                members,
-                &hosts,
-                proven.as_deref(),
-            ) {
+            let counted: Vec<NodeId> = shard::held(self.config, members)
+                .into_iter()
+                .filter(|id| proven.is_none_or(|answered| answered.contains(id)))
+                .collect();
+            let counted = shard::hosts(&self.addresses, &counted, &host);
+            if self
+                .bookings
+                .book(self.config, &self.me, since, members, &hosts, &counted)
+            {
                 probe!(
                     reachable,
                     "paros-journal: controller: declares the move it orders"
@@ -1076,11 +1073,20 @@ fn mark_decision(decision: &Decision) {
         Decision::Hold(HoldReason::NoSpare { .. }) => {
             probe!(reachable, "paros-journal: controller: hold, no spare");
         }
-        // Rules 11 and 13 never hold in this journal: every node has the
-        // one pool of the journal, so each spare is admitted; and a
+        // Rule 13 holds on a grid journal: the configuration with the spare
+        // has a column with no fresh member, until the spare or a silent
+        // member answers again. On a majority journal it never holds: a
         // majority whose silent member a fresh spare replaces keeps the
-        // fresh majority that rule 4 found. The tests of paros-controller
-        // reach them with other pools and with grids.
+        // fresh majority that rule 4 found.
+        Decision::Hold(HoldReason::NewConfigurationLost { .. }) => {
+            probe!(
+                reachable,
+                "paros-journal: controller: hold, the new configuration loses a column"
+            );
+        }
+        // Rule 11 never holds in this journal: every node has the one pool
+        // of the journal, so each spare is admitted. The tests of
+        // paros-controller reach it with other pools.
         //
         // Item M2 holds only when no matchmaker outside the set in force
         // answers and every stuck member is silent or lost its store: a
@@ -1088,9 +1094,7 @@ fn mark_decision(decision: &Decision) {
         // to itself. The journal-sim seeds keep a spare matchmaker, so they
         // never hold there. The tests of paros-controller reach the hold.
         Decision::Hold(
-            HoldReason::SpareNotAdmitted { .. }
-            | HoldReason::NewConfigurationLost { .. }
-            | HoldReason::NoSpareMatchmaker { .. },
+            HoldReason::SpareNotAdmitted { .. } | HoldReason::NoSpareMatchmaker { .. },
         ) => {}
     }
 }
@@ -2160,6 +2164,50 @@ mod tests {
         take(&mut controller, node_packet(leader));
         controller.pass_leader_fence();
         assert!(controller.booked.is_empty() && controller.called.is_empty());
+    }
+
+    /// On a 2x3 grid a whole row is a Phase-1 quorum, but the target
+    /// tolerates one failure only: a move leaves once all but one member
+    /// answered, and a move called again books with the same answers.
+    #[test]
+    fn a_grid_move_leaves_once_all_but_the_failures_it_tolerates_answered() {
+        let nodes = (1..=8).map(|n| (NodeId(n), Address(format!("node-{n}"))));
+        let matchmakers = [0, 1, 2].map(|m| (MatchmakerId(m), Address(format!("mm-{m}"))));
+        let grid = QuorumSystem::Grid { rows: 2, cols: 3 };
+        let config = JournalConfig::new(JournalId(1), nodes, matchmakers)
+            .with_members((1..=6).map(NodeId))
+            .with_quorum(grid);
+        let mut controller = controller(&config);
+        let members = [1, 2, 3, 4, 5, 7];
+        let target = AcceptorConfig::new(members.map(NodeId).to_vec(), grid);
+        let carry = |controller: &mut Controller<'_, Recording>| {
+            done(controller.carry(Order::Configure {
+                leader: NodeId(1),
+                ballot: Ballot::zero(),
+                since: Ballot::zero(),
+                config: target.clone(),
+            }));
+        };
+        carry(&mut controller);
+        let ask = last_ask(&controller);
+        // Four answers hold a whole row, but leave two members silent.
+        for id in [1, 2, 3, 4] {
+            answer(&mut controller, id, ask);
+        }
+        assert_eq!(calls(&controller).len(), 0, "two silent members of a grid");
+        // A fifth answer leaves one member silent: the call leaves, and the
+        // move keeps the members that answered.
+        answer(&mut controller, 5, ask);
+        assert_eq!(calls(&controller).len(), 1);
+        let proven: BTreeSet<NodeId> = [1, 2, 3, 4, 5].map(NodeId).into_iter().collect();
+        let key = (Ballot::zero(), members.map(NodeId).to_vec());
+        assert_eq!(controller.called.get(&key), Some(&proven));
+        // An order of it again goes at once, with no new ask.
+        let sent = asks(&controller).len();
+        carry(&mut controller);
+        assert_eq!(asks(&controller).len(), sent);
+        assert_eq!(calls(&controller).len(), 2);
+        assert_eq!(controller.called.get(&key), Some(&proven));
     }
 
     #[test]

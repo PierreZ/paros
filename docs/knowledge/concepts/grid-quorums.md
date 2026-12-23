@@ -134,7 +134,7 @@ stops at its first fault, and an `n × 1` grid is a write-all.
 | What | Where |
 |---|---|
 | The quorum system | `paros-consensus/src/membership/quorum_system.rs`: `QuorumSystem::Grid`, `grid`, `column_of`, `row_of`, `is_phase1_quorum_in`, `is_phase2_quorum_in`, `phase2_addressees` |
-| The configuration's view | `paros-consensus/src/membership/acceptor_config.rs`: `has_phase1_quorum_in`, `has_phase2_quorum_in`, `column_of` |
+| The configuration's view | `paros-consensus/src/membership/acceptor_config.rs`: `has_phase1_quorum_in`, `has_phase2_quorum_in`, `column_of`, `tolerates_silence_of_the_rest` (the proof of a journal controller's move: all but `tolerated_failures` members answered) |
 | Moving a stuck slot | `paros-consensus/src/node/recover.rs`: a new round on a stalled log; `membership/acceptor_config.rs`: `column_of(slot, round)` |
 | The column choice | `ColocatedNode::propose_in`: a driver may name the column (D1 of [`paper-departures.md`](../../design/paper-departures.md)); only consensus-sim and paros-wasm use it |
 | The journal | `paros-journal/src/config.rs`: `JournalConfig::quorum` (fixed for the life of a journal), `JournalConfig::configuration` (every configuration of the journal); `paros-journal/src/shard.rs`: `keep_of`, all but `tolerated_failures` stores of a grid configuration |
