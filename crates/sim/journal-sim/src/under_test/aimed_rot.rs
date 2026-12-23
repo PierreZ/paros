@@ -379,7 +379,10 @@ fn crash_gated(
 }
 
 /// The leader that the nodes reported last, and its configuration.
-fn last_leading(ctx: &FaultContext, journal: JournalRef) -> Option<(TaskId, Vec<TaskId>)> {
+pub(super) fn last_leading(
+    ctx: &FaultContext,
+    journal: JournalRef,
+) -> Option<(TaskId, Vec<TaskId>)> {
     Registry::of(ctx.state(), journal)
         .since(0)
         .iter()

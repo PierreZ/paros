@@ -8,15 +8,18 @@
 //! tenant, a list) comes from a read that began after the request: any client
 //! may have created the journal since the last read.
 
+use std::collections::BTreeMap;
+
 use moonpool_rpc::IncomingRequest;
 use paros_consensus::journal::Seq;
+use paros_control::cell::health::TaskHealth;
 use paros_control::cell::{
-    Cell, Done, JournalName, MachineId, Plan, Refusal, RequestId, TenantName,
+    Cell, Done, JournalName, MachineId, Plan, Refusal, RequestId, Task, TenantName,
 };
 use paros_protocol::{
     CatalogRef, CatalogRequest, CellControllerRef, CreateReply, CreateRequest, CreateTenantRequest,
     FormationRef, ListReply, ListRequest, ListTenantsRequest, Listed, OpenReply, OpenRequest,
-    PlanReply, RegisterReply, RegisterRequest, Status, WhereReply,
+    PlanReply, RegisterReply, RegisterRequest, ReportReply, Status, TaskReport, WhereReply,
 };
 
 /// The most names of one page of [`list`] and [`list_tenants`].
@@ -34,6 +37,26 @@ pub fn where_is(
         catalog: Some(catalog.clone()),
         controller: controller.cloned(),
         formation: Some(formation.clone()),
+    }
+}
+
+/// The answer to `report` of `machine`, with its `tasks`.
+#[must_use]
+pub fn report(
+    machine: MachineId,
+    cell: Option<&Cell>,
+    tasks: &BTreeMap<Task, TaskHealth>,
+) -> ReportReply {
+    let tasks = tasks.iter().map(|(task, health)| TaskReport {
+        name: task.name(),
+        lost: *health == TaskHealth::Lost,
+    });
+    let mut tasks: Vec<TaskReport> = tasks.collect();
+    tasks.sort_by(|one, other| one.name.cmp(&other.name));
+    ReportReply {
+        machine: machine.0,
+        position: cell.map(|cell| cell.position().0),
+        tasks,
     }
 }
 
@@ -129,6 +152,8 @@ pub(crate) fn catalog(cell: Option<&Cell>, held: Option<&Plan>, request: Catalog
         CatalogRequest::ListTenants(IncomingRequest { request, reply }) => {
             reply.send(&list_tenants(cell, &request))
         }
+        // The machine answers it itself, with `report`.
+        CatalogRequest::Report(_) => return,
     };
 }
 
@@ -137,7 +162,7 @@ pub(crate) fn catalog(cell: Option<&Cell>, held: Option<&Plan>, request: Catalog
 /// never goes away, but one that `cell` does not hold may be there now.
 pub(crate) fn is_enough(cell: &Cell, request: &CatalogRequest) -> bool {
     match request {
-        CatalogRequest::Plan(_) => true,
+        CatalogRequest::Plan(_) | CatalogRequest::Report(_) => true,
         CatalogRequest::Open(IncomingRequest { request, .. }) => {
             let absent = [Status::NotFound, Status::UnknownTenant, Status::NotReady];
             let status = open(Some(cell), request).status;
