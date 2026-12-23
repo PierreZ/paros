@@ -26,8 +26,9 @@ rounds, so the vertical way can be a base for them too.
 
 | Promise | In the paper |
 |---|---|
-| Less than 4 % effect on the median latency and throughput | section 7 |
+| Less than 4 % effect on the median latency and throughput | section 1, measured in section 7 |
 | A new configuration after one round trip, in the normal case | section 4 |
+| Old machines can stop after about five milliseconds, in one data center | sections 1 and 7 |
 | A base for protocols with no log | section 1 |
 | New results on Vertical Paxos, Fast Paxos and DPaxos | section 6 |
 | Proofs of safety | sections 3, 4, 5, A and B |
@@ -41,7 +42,7 @@ the paper gives it a full section.
 <aside class="callout" data-tag="In paros">
 
 The [`Matchmaker`](https://github.com/PierreZ/paros/blob/main/crates/lib/paros-consensus/src/matchmaker.rs) role is also off the command path, and a round is a `Ballot`.
-A paros matchmaker keeps one more record, the retired nodes ([departure M1](https://github.com/PierreZ/paros/blob/main/docs/design/paper-departures.md)).
+A paros matchmaker also keeps the retired nodes ([departure M1](https://github.com/PierreZ/paros/blob/main/docs/design/paper-departures.md)).
 
 </aside>
 

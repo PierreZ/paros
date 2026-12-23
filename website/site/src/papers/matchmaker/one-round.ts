@@ -23,7 +23,7 @@ const scene: Scene = {
     { id: "C1", title: "C1", members: ["b1", "b2", "b3"], hidden: true },
   ],
   steps: [
-    { say: "Round 0 used `C0`, but no acceptor voted. Now a client sends `x` to the proposer `p1`.",
+    { say: "Figure 2 of the paper. We add that no acceptor voted in round 0; now a client sends `x` to the proposer `p1`.",
       do: [
         { op: "set", id: "m1", lines: ["0: C0"] },
         { op: "set", id: "m2", lines: ["0: C0"] },

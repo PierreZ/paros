@@ -19,7 +19,7 @@ const scene: Scene = {
     { id: "C1", title: "round 1: C1", members: ["b1", "b2", "b3"] },
   ],
   steps: [
-    { say: "Round 0 used `C0`. Two of its three acceptors voted for `x`, so `x` is chosen.",
+    { say: "Our example, not a figure of the paper: round 0 used `C0`. Two of its three acceptors voted for `x`, so `x` is chosen.",
       do: [
         { op: "set", id: "a1", lines: ["x in 0"] },
         { op: "set", id: "a2", lines: ["x in 0"] },
@@ -54,7 +54,7 @@ const scene: Scene = {
         { op: "mark", id: "p", state: "wrong" },
         { op: "set", id: "p", lines: ["two values:", "x and y"] },
       ] },
-    { say: "The right way: start round 1 again, and ask `C0`.",
+    { say: "Now go back to the start of round 1. The right way: ask `C0`.",
       do: [
         { op: "set", id: "b1", lines: [] },
         { op: "set", id: "b2", lines: [] },

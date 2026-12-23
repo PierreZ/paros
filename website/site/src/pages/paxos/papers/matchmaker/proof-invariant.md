@@ -24,7 +24,8 @@ In one round there is also no conflict, because its proposer proposes at most on
 
 ## The three cases
 
-The proof is an induction: it assumes `P` for all rounds below `i`. It looks at `k`, the largest
+The proof is an induction. `P(0)` is true, because no round is below 0; for a higher `i`, the
+proof assumes `P` for all rounds below `i`. It looks at `k`, the largest
 vote round that Phase 1 found, and at each lower round `j`.
 
 - **`j = k`**: this round has only one value, and the proposer uses it again.

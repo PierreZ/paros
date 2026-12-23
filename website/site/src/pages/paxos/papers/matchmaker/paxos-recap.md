@@ -12,7 +12,8 @@ paper says **round**. Each round has one predetermined proposer.
 <div data-scene="paxos-recap"><p class="aside">The animation needs JavaScript.</p></div>
 
 **Phase 1 of round `i` learns every value that was possibly chosen below `i` and closes those
-rounds; Phase 2 then proposes a value that agrees with them.**
+rounds; Phase 2 then proposes the value of the largest vote round that Phase 1 found, or any value
+if it found no vote.**
 
 An acceptor keeps three variables:
 
@@ -22,12 +23,15 @@ An acceptor keeps three variables:
 | `vr` | the largest round in which it voted | -1 |
 | `vv` | the value of that vote | `null` |
 
-The second round of the drawing is safe because the acceptors are fixed. A majority of round 1
-and a majority of round 0 share an acceptor, and that acceptor reports the vote. A
-reconfiguration removes this guarantee.
+An acceptor ignores a `Phase1A(i)` when `i` is not above `r`, and a `Phase2A(i, x)` when `i` is
+below `r`.
+
+The drawing is safe because the acceptors are fixed: a majority of round 0 and a majority of
+round 1 share an acceptor, and it reports the vote. A reconfiguration removes this guarantee.
 
 ## The model
 
+- To tolerate `f` failures, there are at least `f+1` proposers and `2f+1` acceptors.
 - The network can lose, delay and reorder messages.
 - A machine can crash, but it is not malicious.
 - Machines have no common speed and no synchronized clocks.

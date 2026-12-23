@@ -15,14 +15,14 @@ const scene: Scene = {
     { id: "C3", title: "round 3: C3", members: ["a1", "a2", "a3"] },
   ],
   steps: [
-    { say: "Round 3 uses `C3`. Its proposer `p3` can start Phase 2, but it is slow, and no acceptor has a vote.",
+    { say: "Our example: round 3 uses `C3`. Its proposer `p3` can start Phase 2, but it is slow, and no acceptor has a vote.",
       do: [
         { op: "set", id: "p3", lines: ["round 3", "value y"] },
         { op: "set", id: "a1", lines: ["no vote"] },
         { op: "set", id: "a2", lines: ["no vote"] },
         { op: "set", id: "a3", lines: ["no vote"] },
       ] },
-    { say: "The proposer `p5` learned of `C3` from the matchmakers. It sends Phase 1 of round 5 to all of `C3`, and one message is lost.",
+    { say: "The matchmakers reported only `C3` to the proposer `p5`. It sends Phase 1 of round 5 to all of `C3`, and one message is lost.",
       do: [
         { op: "set", id: "p5", lines: ["round 5"] },
         { op: "msg", from: "p5", to: ["a2", "a3"], label: "Phase1A(5)" },

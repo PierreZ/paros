@@ -25,16 +25,16 @@ brings it the value.
 
 ## The open question
 
-Every round can have a different configuration, and other proposers own the other rounds. A
+Every round can have a different configuration, and other proposers can own the other rounds. A
 proposer can start round 0 and then crash, with no message to the proposer of round 1.
 
 So how does the proposer know which configurations to ask? It cannot guess, and one missing
-configuration breaks safety, as in the first half of the drawing. The paper adds `2f+1` machines
+configuration can break safety, as in the first half of the drawing. The paper adds `2f+1` machines
 for this task: the **matchmakers**.
 
 <aside class="callout" data-tag="In paros">
 
-Phase 1 waits for the same configurations. paros also sends `Prepare` to the new configuration, so
+Phase 1 waits for the old configurations, with [two differences](../phase-1-every-configuration/). paros also sends `Prepare` to the new configuration, so
 that its members learn the ballot before Phase 2 (`Election::targets` in
 [`election.rs`](https://github.com/PierreZ/paros/blob/main/crates/lib/paros-consensus/src/proposer/election.rs)).
 

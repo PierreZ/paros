@@ -7,7 +7,7 @@ description: "A round that f+1 matchmakers do not know can never complete its ma
 ---
 
 Round 3 is above `k`, but the list `H5` has no configuration for it. Did round 3
-never start, or did the news not arrive?  Is this safe?
+never start, or did its message not arrive? Is this safe?
 
 <div data-scene="proof-unknown-configuration"><p class="aside">The animation needs JavaScript.</p></div>
 
@@ -19,7 +19,8 @@ complete its matchmaking, so it can never choose a value.**
 3. Round 3 also needs `f+1` answers. Two sets of `f+1` matchmakers share one, and that one never
    answers round 3.
 
-So a missing entry is information: round 3 is closed.
+So a missing entry is information: round 3 is closed. With garbage collection, an entry can
+also be missing because a matchmaker deleted it. [A later proof](../proof-gc/) covers that case.
 
 ## The order of the phases
 

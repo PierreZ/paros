@@ -21,7 +21,7 @@ const scene: Scene = {
     { id: "G4", title: "j > k, for every j < 5", members: ["r0", "r1", "r2", "r3", "r4"], hidden: true },
   ],
   steps: [
-    { say: "Each box is a round. The proposer of round 5 ended Phase 1: the largest vote round is `k = 2`, with the value `x`.",
+    { say: "Our numbers; each box is a round. The proposer of round 5 ended Phase 1: the largest vote round is `k = 2`, with the value `x`.",
       do: [
         { op: "set", id: "r0", lines: ["?"] },
         { op: "set", id: "r1", lines: ["?"] },
@@ -55,7 +55,6 @@ const scene: Scene = {
     { say: "So no value other than `x` can be chosen below round 5: `P(5)` is true.",
       do: [
         { op: "set", id: "p", lines: ["P(5) is", "true"] },
-        { op: "mark", id: "p", state: "chosen" },
       ] },
     { say: "With no vote in Phase 1, `k = -1` and every lower round is in the case `j > k`. Then the proposer can propose any value.",
       do: [
@@ -68,7 +67,6 @@ const scene: Scene = {
         { op: "set", id: "r4", lines: ["no value"] },
         { op: "set", id: "r5", lines: ["any"] },
         { op: "set", id: "p", lines: ["k=-1"] },
-        { op: "mark", id: "p", state: "idle" },
       ] },
   ],
 };

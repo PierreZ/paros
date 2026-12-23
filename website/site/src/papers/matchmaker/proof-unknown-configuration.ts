@@ -14,7 +14,7 @@ const scene: Scene = {
     { id: "p5", kind: "proposer", label: "p5", at: [1, 2] },
   ],
   steps: [
-    { say: "The proposer of round 3 sends `C3` to the matchmakers. Only `m1` receives the message.",
+    { say: "Our example, `f = 1`: the proposer of round 3 sends `C3` to the matchmakers. Only `m1` receives the message.",
       do: [
         { op: "set", id: "p3", lines: ["round 3"] },
         { op: "set", id: "b", lines: ["no message"] },

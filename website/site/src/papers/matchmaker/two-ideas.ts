@@ -13,7 +13,7 @@ const scene: Scene = {
     { id: "b", kind: "acceptor", label: "C1", at: [2, 2], hidden: true },
   ],
   steps: [
-    { say: "Round 0 uses the configuration `C0`. The matchmakers have it in their log.",
+    { say: "Our example; one box is a full set of machines. Round 0 uses the configuration `C0`, and the matchmakers have it in their log.",
       do: [
         { op: "set", id: "m", lines: ["0: C0"] },
         { op: "set", id: "p", lines: ["round 0"] },
@@ -24,10 +24,10 @@ const scene: Scene = {
       ] },
     { do: [
         { op: "msg", from: "p", to: "a", label: "Phase2A, slot 1: x" },
+        { op: "set", id: "a", lines: ["x"] },
       ] },
     { do: [
         { op: "msg", from: "a", to: "p", label: "Phase2B, slot 1" },
-        { op: "set", id: "a", lines: ["x"] },
       ] },
     { say: "The leader wants other acceptors. It does not edit `C0`: it starts round 1 with `C1`.",
       do: [
@@ -44,7 +44,7 @@ const scene: Scene = {
       do: [
         { op: "msg", from: "m", to: "p", label: "MatchB(1, {(0, C0)})" },
       ] },
-    { say: "Phase 1 closes round 0 at `C0` and finds its values. An optimization of the paper can remove this step.",
+    { say: "Phase 1 closes round 0 at `C0` and finds its values. With an optimization of the paper, new writes do not wait for this step.",
       do: [
         { op: "msg", from: "p", to: "a", label: "Phase1A(1)" },
       ] },
@@ -57,10 +57,10 @@ const scene: Scene = {
       ] },
     { do: [
         { op: "msg", from: "p", to: "b", label: "Phase2A, slot 2: y" },
+        { op: "set", id: "b", lines: ["y"] },
       ] },
     { do: [
         { op: "msg", from: "b", to: "p", label: "Phase2B, slot 2" },
-        { op: "set", id: "b", lines: ["y"] },
       ] },
     { say: "When it is safe, the leader tells the matchmakers to forget `C0`. Then the machines of `C0` can stop.",
       do: [

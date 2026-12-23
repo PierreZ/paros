@@ -12,7 +12,7 @@ const scene: Scene = {
     { id: "m", kind: "matchmaker", label: "m1", at: [1, 1] },
   ],
   steps: [
-    { say: "The log of this matchmaker has one entry for each round. At the start it is empty.",
+    { say: "Figure 3 of the paper; the owners of the rounds are our choice. The log of this matchmaker has one entry for each round, and at the start it is empty.",
       do: [
         { op: "set", id: "m", lines: ["3: –", "2: –", "1: –", "0: –"] },
       ] },

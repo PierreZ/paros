@@ -14,7 +14,8 @@ The matchmakers can return more than one old configuration. How many acceptors m
 majority of all the old machines has.**
 
 In the drawing, four of six acceptors answered, and none of them knew `x`. The two acceptors that
-voted for `x` were both missing. Only a quorum **of `C1`** must meet the quorum that voted in `C1`.
+voted for `x` were both missing. Only a Phase 1 quorum **of `C1`** always
+shares an acceptor with the quorum that voted in `C1`.
 
 Then the rule of Paxos applies to all the answers together. The proposer takes the value of the
 largest vote round, `k`. If no answer has a vote, `k` is -1, and it can propose the value of its
@@ -35,8 +36,9 @@ for ever. So [the old machines must stay](../when-to-shut-down/) until the match
 
 <aside class="callout" data-tag="In paros">
 
-The rule is the same (`Election::covered` in [`election.rs`](https://github.com/PierreZ/paros/blob/main/crates/lib/paros-consensus/src/proposer/election.rs)), with one
-exception. A candidate drops a configuration when only abandoned ballots registered it ([departure
-M5](https://github.com/PierreZ/paros/blob/main/docs/design/paper-departures.md)).
+`Election::covered` in [`election.rs`](https://github.com/PierreZ/paros/blob/main/crates/lib/paros-consensus/src/proposer/election.rs) has the same rule, with two
+differences. On a grid, it also asks one promise in each row of an old configuration ([departure
+D5](https://github.com/PierreZ/paros/blob/main/docs/design/paper-departures.md)). A candidate drops a configuration when only abandoned ballots registered
+it ([departure M5](https://github.com/PierreZ/paros/blob/main/docs/design/paper-departures.md)).
 
 </aside>

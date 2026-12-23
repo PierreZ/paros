@@ -25,12 +25,13 @@ selects one configuration for it.
 ## What a failure changes
 
 - **At most `f` matchmakers fail.** The others are sufficient, so the matchmaking continues.
-- **More than `f` fail.** No proposer can complete the matchmaking, so no round can start. In our
+- **More than `f` fail.** No proposer can complete the matchmaking of a new round. In our
   reading, a leader that already has its round continues to write, because Phase 2 does not use
   the matchmakers.
 
-In the second case, no other proposer can take the place of a leader that fails. So a failed
-matchmaker also needs a [replacement](../stop-matchmakers/) (section 5 of the paper).
+In the second case, no other proposer can take the place of a leader that fails. A
+[replacement](../stop-matchmakers/) of the matchmakers also needs `f+1` old ones (section 5 of the
+paper). So a failed matchmaker must be replaced before more than `f` fail.
 
 <aside class="callout" data-tag="In paros">
 

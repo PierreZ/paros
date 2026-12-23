@@ -20,7 +20,7 @@ const scene: Scene = {
     { id: "K2", title: "in P2", members: ["a2", "a4"], hidden: true },
   ],
   steps: [
-    { say: "The set `A` of this configuration has four acceptors.",
+    { say: "Our example, not a figure of the paper. The set `A` of this configuration has four acceptors.",
       do: [
         { op: "set", id: "p1", lines: ["round 0"] },
         { op: "set", id: "p2", lines: ["round 1"] },
@@ -34,7 +34,7 @@ const scene: Scene = {
         { op: "hide", id: ["R1", "R2"] },
         { op: "show", id: ["K1", "K2"] },
       ] },
-    { say: "In round 0, `p1` sends its value to the first column.",
+    { say: "Phase 1 of round 0 found no vote; the drawing does not show it. Then `p1` sends its value to the first column.",
       do: [
         { op: "hide", id: "K2" },
         { op: "msg", from: "p1", to: ["a1", "a3"], label: "Phase2A(0, x)" },

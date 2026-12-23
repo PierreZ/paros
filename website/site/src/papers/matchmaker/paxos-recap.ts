@@ -14,7 +14,7 @@ const scene: Scene = {
     { id: "a3", kind: "acceptor", label: "a3", at: [2, 1] },
   ],
   steps: [
-    { say: "The client `c1` sends the value `x` to the proposer `p1`, which owns round 0.",
+    { say: "Figure 1 of the paper: the client `c1` sends the value `x` to the proposer `p1`, which owns round 0.",
       do: [
         { op: "set", id: "a1", lines: ["no vote"] },
         { op: "set", id: "a2", lines: ["no vote"] },
@@ -52,7 +52,7 @@ const scene: Scene = {
         { op: "msg", from: "p1", to: "c", label: "x is chosen" },
         { op: "mark", id: "c", state: "chosen" },
       ] },
-    { say: "Later `p2` runs round 1 with another quorum.",
+    { say: "Figure 1 of the paper stops here; the rest is our example. Later `p2` runs round 1 with another quorum.",
       do: [
         { op: "set", id: "p2", lines: ["round 1"] },
         { op: "msg", from: "p2", to: ["a2", "a3"], label: "Phase1A(1)" },

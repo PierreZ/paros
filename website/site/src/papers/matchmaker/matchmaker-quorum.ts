@@ -12,7 +12,7 @@ const scene: Scene = {
     { id: "m3", kind: "matchmaker", label: "m3", at: [2, 1] },
   ],
   steps: [
-    { say: "Three matchmakers, `f = 1`. Some `MatchA` messages were lost, so the logs are not equal.",
+    { say: "The example of section 3.2, `f = 1`. We add `m3` and its failure, and some lost `MatchA` messages, so the logs are not equal.",
       do: [
         { op: "set", id: "m1", lines: ["0: C0"] },
         { op: "set", id: "m2", lines: ["1: C1"] },

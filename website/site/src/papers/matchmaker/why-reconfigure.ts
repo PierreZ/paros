@@ -17,7 +17,7 @@ const scene: Scene = {
     { id: "C1", title: "configuration C1", members: ["a2", "a3", "b1"], hidden: true },
   ],
   steps: [
-    { say: "The leader fills a log of slots. Three acceptors give `f = 1`: one failure is permitted.",
+    { say: "Our example, not a figure of the paper: a leader fills a log of slots. Three acceptors give `f = 1`, so one failure is permitted.",
       do: [
         { op: "slots", id: "p", cells: [{ label: "", state: "empty" }, { label: "", state: "empty" }, { label: "", state: "empty" }] },
       ] },
@@ -60,7 +60,7 @@ const scene: Scene = {
       ] },
     { do: [
         { op: "msg", from: "a3", to: "p", label: "Phase2B, slot 3" },
-        { op: "set", id: "p", lines: ["1 of 2"] },
+        { op: "set", id: "p", lines: ["1 vote", "of 2"] },
       ] },
     { say: "Now go back to the time when only `a1` was down.",
       do: [
@@ -69,13 +69,13 @@ const scene: Scene = {
         { op: "set", id: "p", lines: [] },
         { op: "slots", id: "p", cells: [{ label: "x", state: "chosen" }, { label: "y", state: "chosen" }, { label: "", state: "empty" }] },
       ] },
-    { say: "A new machine `b1` takes the place of `a1`. This is a reconfiguration.",
+    { say: "A new machine `b1` takes the place of `a1`. This is a reconfiguration; the drawing does not show its messages.",
       do: [
         { op: "hide", id: "C0" },
         { op: "show", id: ["C1", "b1"] },
         { op: "mark", id: "b1", state: "new" },
       ] },
-    { say: "Now `a2` can fail, and the log continues.",
+    { say: "After the reconfiguration is complete, `a2` can fail, and the log continues.",
       do: [
         { op: "mark", id: "a2", state: "down" },
       ] },
@@ -88,7 +88,7 @@ const scene: Scene = {
         { op: "msg", from: "a3", to: "p", label: "Phase2B, slot 3" },
         { op: "msg", from: "b1", to: "p", label: "Phase2B, slot 3" },
         { op: "slots", id: "p", cells: [{ label: "x", state: "chosen" }, { label: "y", state: "chosen" }, { label: "z", state: "chosen" }] },
-        { op: "set", id: "p", lines: ["2 of 2"] },
+        { op: "set", id: "p", lines: ["2 votes", "of 2"] },
       ] },
   ],
 };

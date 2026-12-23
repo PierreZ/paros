@@ -6,8 +6,8 @@ scenes: "flexible-paxos"
 description: "A configuration is a set of acceptors with its Phase 1 quorums and its Phase 2 quorums."
 ---
 
-Must a quorum be a majority? Paxos is safe because a later Phase 1 meets each earlier Phase 2.
-Flexible Paxos asks only for that.
+Must a quorum be a majority? No: Paxos is safe because a later Phase 1 meets each earlier Phase 2,
+and Flexible Paxos asks only for that.
 
 <div data-scene="flexible-paxos"><p class="aside">The animation needs JavaScript.</p></div>
 

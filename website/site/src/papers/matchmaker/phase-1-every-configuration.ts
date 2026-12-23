@@ -22,7 +22,7 @@ const scene: Scene = {
     { id: "C2", title: "round 2: C2", members: ["d1", "d2", "d3"], hidden: true },
   ],
   steps: [
-    { say: "The matchmakers answered `H2 = {(0, C0), (1, C1)}`. In round 1, `b1` and `b2` voted for `x`, so `C1` chose it.",
+    { say: "The example of section 3.2, with votes that we add. The matchmakers answered `H2 = {(0, C0), (1, C1)}`, and in round 1 `b1` and `b2` voted for `x`, so `C1` chose it.",
       do: [
         { op: "set", id: "b1", lines: ["x in 1"] },
         { op: "set", id: "b2", lines: ["x in 1"] },
@@ -56,7 +56,7 @@ const scene: Scene = {
         { op: "show", id: ["C2", "d1", "d2", "d3"] },
         { op: "mark", id: "C2", state: "new" },
       ] },
-    { say: "The proposer sends `x` to the new configuration `C2`.",
+    { say: "The proposer sends `x` to `C2`, the configuration that it selected before the matchmaking.",
       do: [
         { op: "msg", from: "p", to: ["d1", "d2", "d3"], label: "Phase2A(2, x)" },
         { op: "set", id: "d1", lines: ["x in 2"] },

@@ -39,7 +39,7 @@ Phase 1 only when its round changes, so a normal write needs only Phase 2.
 <aside class="callout" data-tag="In paros">
 
 paros runs the same three phases, and `MatchA` is a `MatchRequest`
-([rules](https://github.com/PierreZ/paros/blob/main/docs/design/consensus-rules.md#matchmaking-reconfiguration-gc-generations)). One difference: a paros `Prepare` also carries the new configuration, so an
+([rules](https://github.com/PierreZ/paros/blob/main/docs/design/consensus-rules.md#matchmaking-reconfiguration-gc-generations)). A paros `Prepare` also carries the new configuration, so that an
 acceptor learns it.
 
 </aside>
