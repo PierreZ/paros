@@ -159,7 +159,9 @@ pub(super) fn read_failed(what: &str, error: ReadError) -> io::Error {
 
 /// Does `error` of a store of this crate refuse the store, so that, on a
 /// device whose damage stays, a load that runs again gives the same
-/// error? A store refuses on evidence of damage that it does not guess about, and on a broken rule of the store.
+/// error? A store refuses on evidence of damage that it does not guess about
+/// ([`is_damage`]), when the store of a matchmaker holds no journal
+/// ([`is_gone`]), and on a broken rule of the store.
 /// Any other error is an operating failure: the program stops the task (a
 /// task never writes again after a failed write, fsyncgate) and loads the
 /// store again, which reads only what the disk holds.
@@ -275,7 +277,8 @@ pub(super) async fn create<P: LocalStorageProvider>(
 /// crash that cuts the deletion leaves nothing that opens as a store. A
 /// format calls it to start from nothing: a format that a crash interrupted
 /// left a part of a journal there. A program calls it on a store that is
-/// lost ([`is_damage`]), so that no later start reads what is left of it.
+/// lost ([`is_damage`], [`is_gone`]), so that no later start reads what is
+/// left of it.
 ///
 /// # Errors
 ///
