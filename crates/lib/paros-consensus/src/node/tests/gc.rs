@@ -1024,3 +1024,41 @@ fn the_floor_point_and_gc_advance_with_f_members_down_through_each_size() {
     run(&mut nodes, Some(cfg(&[0, 1, 2])), &[2, 3, 4]);
     run(&mut nodes, Some(cfg(&[0, 1, 2, 5, 7])), &[2, 3, 4, 7]);
 }
+
+/// #1873 rule E: a leader reports at most a registry page of prior
+/// configurations in its feedback, the newest, and counts the ones it
+/// leaves out; `configs_in_force` still names every one.
+#[test]
+fn the_feedback_reports_a_page_of_prior_configurations() {
+    let page = Limits {
+        registry_page: 1,
+        ..Limits::DEFAULT
+    };
+    let mut nodes = [0, 1, 2].map(|i| deployed_node_with(i, &[0, 1, 2], &[0, 1, 2], 3, page));
+    let mut mms = registries(3);
+    campaign(&mut nodes[0]);
+    let requests = drain_match_requests(&mut nodes[0]);
+    for reply in matchmake(&mut mms, requests) {
+        nodes[0].on_match_reply(reply);
+    }
+    pump(&mut nodes, 0);
+    assert!(nodes[0].is_leader());
+    for target in [cfg(&[0, 1]), cfg(&[0, 2])] {
+        assert!(matches!(
+            nodes[0].reconfigure(&target),
+            ReconfigureResult::Started(_)
+        ));
+        let requests = drain_match_requests(&mut nodes[0]);
+        for reply in matchmake(&mut mms, requests) {
+            nodes[0].on_match_reply(reply);
+        }
+        pump(&mut nodes, 0);
+        assert!(nodes[0].is_leader());
+        assert_eq!(*nodes[0].acceptors(), target);
+    }
+    let (prior, _) = nodes[0].configs_in_force().expect("node 0 leads");
+    assert_eq!(prior, vec![&cfg(&[0, 1, 2]), &cfg(&[0, 1])]);
+    let leading = nodes[0].feedback().leading.expect("node 0 leads");
+    assert_eq!(leading.prior, vec![cfg(&[0, 1])], "the newest page");
+    assert_eq!(leading.prior_cut, 1, "the older one is counted");
+}

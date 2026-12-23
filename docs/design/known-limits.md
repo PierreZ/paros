@@ -60,14 +60,14 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23, L24 and L
 
 ## The journal library
 
-- **L21. Two packets of the journal have no byte limit** (#1708 (packet above the frame
+- **L21. One packet of the journal has no byte limit** (#1708 (packet above the frame
   limit)). The data path is bounded since 2026-12-12: write limits, a `TooLarge` refusal, pages
-  of one write and a frame sized from them. Two packets still carry data that only the
-  garbage collection bounds: the registry that a handover of the matchmakers hands over
-  (`ReconfigureOutcome::Stopped`, `ReconfigurePurpose::Bootstrap`), and the earlier
-  configurations of the leader feedback (`LeaderFeedback::prior`). Both hold every
-  registration above the GC watermark, so a long run of campaigns with no leader that makes
-  its floor effective can grow them past one frame. The adapter then refuses the packet
+  of one write and a frame sized from them. The leader feedback reports at most
+  `Limits::registry_page` earlier configurations (`LeaderFeedback::prior`, with the count it
+  leaves out in `prior_cut`). One packet still carries data that only the garbage collection
+  bounds: the registry that a handover of the matchmakers hands over
+  (`ReconfigureOutcome::Stopped`, `ReconfigurePurpose::Bootstrap`). It holds every registration above the GC watermark, so a long run of
+  campaigns with no leader that makes its floor effective can grow it past one frame. The adapter then refuses the packet
   (`PacketTooLarge`) and journal-sim fails the seed. A frame of 10 MB holds tens of thousands
   of registrations. Also, a journal that restarts with lower write limits can hold a write
   above them; nothing checks it. A page of the handover transfer, like the registry pages of

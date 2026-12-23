@@ -83,6 +83,7 @@ fn leader(config: &AcceptorConfig, missed: &[(u64, u64)]) -> NodeFeedback {
         leading: Some(LeaderFeedback {
             settled: true,
             prior: Vec::new(),
+            prior_cut: 0,
             gc_effective: None,
             missed: missed.iter().map(|(id, w)| (NodeId(*id), *w)).collect(),
         }),
