@@ -77,19 +77,22 @@
 //! `JournalConfig` (`paros_journal::shard`): moonpool-journal then declares
 //! each put as one record of that shard, its slot the identifier
 //! (`moonpool_buggify::record!`), so a simulation may damage one slot of one
-//! node, and the same slot on no majority. The matchmaker store declares
-//! no record: it is one whole copy of every shard of the matchmakers of
+//! node, and the same slot on no majority. The matchmaker store names no
+//! shard: it is one whole copy of every shard of the matchmakers of
 //! its journal (the set, the pool, the bookings of a handover:
 //! `paros_journal::shard`), and claims its meta file for that family
-//! (`JournalConfig::families`). A damage of any of its bytes costs every
-//! copy, and a wiped matchmaker holds no copy until its store is created
-//! again, which never happens under its id. The node store claims its
-//! meta file in the same way for every shard of its journal's nodes that
-//! holds no record (`paros_journal::shard::node_families`): the older
-//! prior configurations, the registrations, the bookings and the node
-//! pool. Every
-//! provider but a simulator
-//! ignores both.
+//! (`JournalConfig::families`). moonpool-journal declares its records with
+//! no shard: the entry of each put, and the two copies of the metainfo and
+//! of each file header. A damaged entry, or damage on both copies of one of
+//! these, costs every copy. Wrong bytes in a hint record alone, or in one
+//! of two copies, cost nothing: the store reads around them. A hint sector
+//! that does not read, or damage in both files of a pair, costs every copy.
+//! A wiped matchmaker holds no copy until its store is created again, which
+//! never happens under its id. The node store claims its meta file in the
+//! same way for every shard of its journal's nodes that holds no record
+//! (`paros_journal::shard::node_families`): the older prior configurations,
+//! the registrations, the bookings and the node pool. Every provider but a
+//! simulator ignores both.
 //!
 //! **Scrub.** Every [`SCRUB_EVERY`] beats of its node
 //! (`paros_journal::ports::Storage::scrub`), the node store scrubs about
