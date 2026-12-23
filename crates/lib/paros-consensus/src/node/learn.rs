@@ -154,6 +154,30 @@ impl ColocatedNode {
         }
     }
 
+    /// End the campaign, the move or the leadership of this node when it is
+    /// about to jump to `point`, past its chosen prefix and past the acceptor
+    /// floor. A trim point names no ballot, so a ballot above this node's may
+    /// have chosen the slots that it skips, and a leader's floor point covers
+    /// only slots chosen at or below its ballot
+    /// ([`ColocatedNode::floor_point`]). At or below the acceptor floor, a
+    /// floor point covers the slots already. The next campaign of this node
+    /// registers above every ballot that chose one of them. On plain
+    /// Multi-Paxos no configuration retires, so a leader jumps and leads on.
+    pub(super) fn end_past_floor(&mut self, point: Slot) {
+        let active = self.role != NodeRole::Follower || self.matchmaking.is_some();
+        if active
+            && self.config.has_matchmakers()
+            && point > self.first_unchosen()
+            && point > self.acceptor.first_slot()
+        {
+            probe!(
+                reachable,
+                "catch-up: a jump past the acceptor floor closes a campaign"
+            );
+            self.become_follower(None);
+        }
+    }
+
     /// Close the round this node holds open at `slot`, which is known chosen,
     /// whatever the round's ballot. A round at the choosing ballot ends here
     /// as its decision; a round at a higher ballot proposes the chosen

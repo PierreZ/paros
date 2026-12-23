@@ -40,15 +40,16 @@ watermark (`ChosenWatermark`), in a batch that an fsync covers (`WriteOp::Report
 replica half (`replica/learned.rs`), and catch-up is served from that learned log, by a node as by
 a `ReplicaNode`. The acceptor floor follows the **floor point** (`node/watermark.rs`): each
 learner reports its durable watermark on a beat answer, the leader takes the (f+1)-th highest
-report (over the replicas when the configuration in force has a tier, else over its members) and
-carries it on its beats, and every node drops its votes below it. Below that point, the learned
-logs are the only copies of a slot, and the learners serve one another. The module doc lists
+report (over the replicas when the configuration in force has a tier, else over its members; on a
+matchmaker deployment never past its own chosen prefix) and carries it on its beats, and every
+node drops its votes below it. Below that point, the learned logs are the only copies of a slot, and the learners serve one another. The module doc lists
 what is left, coupling by coupling: a leader does no work below the floor of its own
 replica (`settled_floor`), while its votes there stay until the floor point passes them; the recovery pump does not propose again a slot that the node's
 replica learned under a page (a move's Phase 1 bypass needs it); and the journal fold is judged
 at apply. A learn writes no vote, and the GC fence counts the acceptor floors of a Phase-2
-quorum of `C_b` (Matchmaker Paxos §3.5 scenario 3, #1781 (GC scenario 3)): below its floor an
-acceptor holds no vote, and `f + 1` learners hold every slot there. The campaign reads no replica: it asks Phase 1
+quorum of `C_b` (Matchmaker Paxos §3.5 scenario 3, #1781 (GC scenario 3)), and the reports of
+`f + 1` learners of `C_b`: below its floor an acceptor holds no vote, and `f + 1` learners hold
+every slot there. The campaign reads no replica: it asks Phase 1
 from the floor point, and a faulty-reported slot stays in the CTRL repair probe until a floor
 point passes it (#1791 (C5 code) part 3).
 
@@ -170,7 +171,8 @@ replica waits until its prefix covers the maximum vote watermark of a row, and s
   (witnesses 147148122662988833 and 12015710127796105877). Reads are now served from the fold the
   batch reported, then the next page is released (#550, commit `f2d71f5`).
 - **Votes dropped too early.** A leader that took its floor point from fewer than `f + 1` reports
-  would let an acceptor drop the last vote of a slot that only `f` learners held. The count is
+  would let an acceptor drop the last vote of a slot that only `f` learners held. The `f` is the one
+  of the configuration: 2 for five members, unless the operator names a lower one. The count is
   `AcceptorConfig::floor_point`; `FloorPoint` of [`specs/tla/node/Node.tla` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/node/Node.tla) judges each raise of a
   trace against it.
 - **A no-op fill below the acceptor floor.** A new leader that started its gap fill at its own

@@ -85,7 +85,9 @@
 //! A learn writes no vote, and the matchmaker GC fence counts the acceptor
 //! floors of a Phase-2 quorum of `C_b` (Matchmaker Paxos §3.5, scenario 3,
 //! #1781 (GC on the learners' watermark)): below them `f + 1` learners hold
-//! each slot, and the quorum refuses a Phase 1 there.
+//! each slot, and the quorum refuses a Phase 1 there. Those learners can all
+//! be members of an old configuration, so GC also waits until the floor point
+//! over the learners of `C_b` is above the fence (`node/gc.rs`).
 //!
 //! **Still load-bearing:**
 //!

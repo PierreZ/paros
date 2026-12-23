@@ -99,6 +99,25 @@ pub(super) fn damaged(what: &str, error: impl Display) -> io::Error {
     )
 }
 
+/// The payload of a refusal of a store with no journal ([`gone`]).
+#[derive(Debug)]
+struct Gone(&'static str);
+
+impl Display for Gone {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: it was never formatted", self.0)
+    }
+}
+
+impl std::error::Error for Gone {}
+
+/// A refusal of the store `what`, which holds no journal: nothing formatted
+/// it, the disk was wiped, or a stop cut its [`clear`] after the metainfo and
+/// the last file pair. It [`refuses`], and it [`is_gone`].
+pub(super) fn gone(what: &'static str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, Gone(what))
+}
+
 /// The error of an open: a failure of the provider, a refusal on evidence
 /// of damage ([`OpenError::is_evidence`]), or a refusal for every other
 /// cause (another journal, another version, a bad configuration).
@@ -140,7 +159,9 @@ pub(super) fn read_failed(what: &str, error: ReadError) -> io::Error {
 
 /// Does `error` of a store of this crate refuse the store, so that, on a
 /// device whose damage stays, a load that runs again gives the same
-/// error? A store refuses on evidence of damage that it does not guess about, and on a broken rule of the store.
+/// error? A store refuses on evidence of damage that it does not guess about
+/// ([`is_damage`]), when the store of a matchmaker holds no journal
+/// ([`is_gone`]), and on a broken rule of the store.
 /// Any other error is an operating failure: the program stops the task (a
 /// task never writes again after a failed write, fsyncgate) and loads the
 /// store again, which reads only what the disk holds.
@@ -151,13 +172,24 @@ pub fn refuses(error: &io::Error) -> bool {
 
 /// Is `error` of a store of this crate a refusal on evidence of damage? The
 /// store then lost what it held, as a wiped disk does: the task does not
-/// run again under its id, and the journal heals onto a spare. Every other
-/// refusal ([`refuses`]) is a broken rule of the store: a bug.
+/// run again under its id, and the journal heals onto a spare. A store that
+/// [`is_gone`] is another refusal; every other one ([`refuses`]) is a broken
+/// rule of the store: a bug.
 #[must_use]
 pub fn is_damage(error: &io::Error) -> bool {
     error
         .get_ref()
         .is_some_and(<dyn std::error::Error + Send + Sync>::is::<Damage>)
+}
+
+/// Is `error` the refusal of the store of a matchmaker that holds no journal?
+/// To a program that formatted the store, it is lost as a damaged one is
+/// ([`is_damage`]). The store of a node says it with an image that is `None`.
+#[must_use]
+pub fn is_gone(error: &io::Error) -> bool {
+    error
+        .get_ref()
+        .is_some_and(<dyn std::error::Error + Send + Sync>::is::<Gone>)
 }
 
 /// The name of the shard of the simulation whose records the store of
@@ -241,26 +273,20 @@ pub(super) async fn create<P: LocalStorageProvider>(
     Journal::create(provider, dir, id, with_shard(id, config), meta).await
 }
 
-/// Deletes every file of `dir`, durably. A format calls it to start from
-/// nothing: a format that a crash interrupted left a part of a journal
-/// there. A program calls it on a store that is lost ([`is_damage`]), so
-/// that no later start reads what is left of it.
+/// Deletes the store in `dir`, durably ([`moonpool_journal::destroy`]): a
+/// crash that cuts the deletion leaves nothing that opens as a store. A
+/// format calls it to start from nothing: a format that a crash interrupted
+/// left a part of a journal there. A program calls it on a store that is
+/// lost ([`is_damage`], [`is_gone`]), so that no later start reads what is
+/// left of it.
 ///
 /// # Errors
 ///
 /// The provider failed.
 pub async fn clear<P: LocalStorageProvider>(provider: &P, dir: &str) -> io::Result<()> {
-    let device = |e: io::Error| device_failed("a format does not clear its directory", &e, &e);
-    if provider.exists(dir).await.map_err(device)? {
-        for name in provider.list_dir(dir).await.map_err(device)? {
-            provider
-                .delete(&format!("{dir}/{name}"))
-                .await
-                .map_err(device)?;
-        }
-        provider.sync_dir(dir).await.map_err(device)?;
-    }
-    Ok(())
+    moonpool_journal::destroy(provider, dir)
+        .await
+        .map_err(|e| device_failed("a store is not deleted", &e, &e))
 }
 
 /// Merges the oldest file pairs of `journal` when it holds more than

@@ -48,7 +48,9 @@ paros for a change of members, a disk fault or a compaction is paper-silent.
   paros: a proxy forgets the rounds below the leader's chosen watermark, which each delegation
   and each beat of the leader carries, and the rounds of a ballot below a later one. It ignores
   a delegation below its highest ballot, and a delegation below the watermark at a ballot no
-  higher than the one that moved the watermark (`proxy_leader.rs`). The leader beats its
+  higher than the last one whose leader taught the watermark (`proxy_leader.rs`). A later leader
+  that reaches the watermark of an earlier one teaches it again, so its rounds below it are
+  forgotten too. The leader beats its
   proxies, so that a proxy forgets the rounds of a leadership that ended. An acceptor ignores an
   `Accept` below its floor, and nobody sends an `Accept` again, so no round waits on it. Why:
   the memory of a proxy stays bounded. Forgetting only drops state, as a crash does, so the
@@ -56,7 +58,8 @@ paros for a change of members, a disk fault or a compaction is paper-silent.
   [`specs/tla/node/Node.tla` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/node/Node.tla)). Check: [`specs/tla/proxy-leader/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/proxy-leader/) (`code`, `code_any`, `live_beat`
   pass; the controls `reopen_nogate`, a forgotten round opened again, and `live_stale`, a late
   beat that forgets a round of a later ballot, fail; `reach_forget` and `reach_beat` show that
-  the rule runs).
+  the rule runs). In that model a proxy forgets only when the watermark moves; the watermark that
+  is taught again has no model yet.
 - **D4. A delegation carries its configuration.** Paper-silent: the paper has one configuration.
   paros: on a Matchmaker Paxos deployment, the `Accept` that delegates a round carries `C_b`,
   and the proxy counts its quorum over that configuration, with no belief of its own. Why: a
@@ -66,8 +69,11 @@ paros for a change of members, a disk fault or a compaction is paper-silent.
 - **D5. A read has a basis, a fence and a seal.** Paper-silent: SRSM §3.4 has one configuration.
   paros: a reader reads on the basis of a won leadership (its configuration and ballot). An
   acceptor's `PreReadAck` carries its read fence, and an answer whose fence is above the basis
-  ends the round; the read index is the maximum watermark raised to the basis's fence. Two rows
-  of a full-column grid never meet, so a Phase 1 of ballot b takes one promise in each row of
+  is not counted. The round ends once the rest of its row holds no quorum, and its reads try again
+  on the newest basis that the reader has. The reader keeps the acceptors that refused on its
+  basis, and a read that names no row goes to a row that they do not stop
+  while there is one (`AcceptorConfig::read_row`): an acceptor can promise a campaign that never wins. The read index
+  is the maximum watermark raised to the basis's fence. Two rows of a full-column grid never meet, so a Phase 1 of ballot b takes one promise in each row of
   each older configuration of `H_b` (the seal, #1209 (seal each row of a full grid),
   `AcceptorConfig::has_phase1_seal`). Why: a read on an old configuration can miss a write of a
   new one. A replica refuses a `Read` on a basis older than its own (`ReadRefused`) and names
@@ -76,7 +82,8 @@ paros for a change of members, a disk fault or a compaction is paper-silent.
   gone. Check:
   [`specs/tla/reads/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/reads/) (`grid_full_seal`, `grid_full_seal_others` pass; the control `grid_full`,
   with no seal, fails) and [`specs/tla/read-replica/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/read-replica/) (`client_stale`, `client_grid` pass; the
-  control `client_no_fence`, with no fence on the answers, fails).
+  control `client_no_fence`, with no fence on the answers, fails). In these models one answer
+  above the basis ends the round; the rule that goes on without the refusal has no model yet.
 - **D6. The vote watermark counts faulty votes and the floor.** SRSM §3.4: `w_i` "is the largest
   log entry it has voted in". paros: the watermark is the highest of the last vote, the last
   faulty vote (CTRL) and the slot below the compaction floor (`Acceptor::vote_watermark`). Why:
@@ -97,15 +104,33 @@ paros for a change of members, a disk fault or a compaction is paper-silent.
   floor point passes them (the control `floor_top`, a floor at the highest single report, fails).
   A leader opens no round and no repair below the floor of its own replica
   (`ColocatedNode::settled_floor`): those slots are chosen, and its replica holds only what they
-  folded to. This has no control, because it proposes less and changes no vote. Check: [`specs/tla/replica-watermark/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/replica-watermark/),
+  folded to. This has no control, because it proposes less and changes no vote.
+  On a matchmaker deployment the floor point never passes the leader's own chosen prefix
+  (`ColocatedNode::floor_point`), and a leader that jumps past its prefix and past its acceptor
+  floor stops leading (`end_past_floor`), because a trim point names no ballot. Why: a leader that a later
+  ballot deposed may not know it, and its members learn slots of the later ballot from the
+  `Commit`s. A floor point there makes the later configuration drop its votes for learners that
+  retire, and GC (M9) covers only the slots below the fence. The own prefix of a leader is chosen
+  at or below its ballot, so the Phase 1 of each later ballot found it, below that fence. So GC also
+  waits for the leader's own prefix, and a leader that a replica of its tier passes pulls the slots
+  that it misses, also when no client writes (`on_chosen_watermark`). Check of
+  this part: the three tests of `node/tests/gc.rs` over `an_old_leader_beats_on`, and the walk
+  `old_leader` of consensus-sim, where the oracle `FLOOR_HELD` turns red without the bound on the
+  floor point. Check of the pull: `node/tests/gc_tier.rs`. No Specular run checked it. Check of the rest: [`specs/tla/replica-watermark/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/replica-watermark/),
   `replica-watermark-ballots/` and `replica-watermark-live/` (the controls `live_top`, a
   campaign from the highest single report, and `report_before`, a report before the log is on
-  disk, fail). The rule holds while at most f of the f + 1 learners that report a slot fail.
+  disk, fail). The rule holds while at most f of the f + 1 learners that report a slot fail. A
+  floor says nothing on which configuration these learners are in, so GC asks more before an old
+  configuration goes (M9).
 - **D8. A configuration names its f.** SRSM sizes each tier from f (§3.1: "≥ f+1 proxy
-  leaders"). paros keeps one f in each configuration (`AcceptorConfig::try_with_failures`; by
-  default the smaller of 1 and the failures that its quorum system tolerates), and refuses a
-  tier of one (`ShapeError::RoleCountOfOne`), also when f is 0. Why: the floor point (D7) and
-  the tier sizes read it. No control: f is a size, not a rule of a protocol step;
+  leaders"). paros keeps one f in each configuration: by default the failures that its quorum
+  system tolerates at that size (2 for five members), and a lower one where the operator names it
+  (`AcceptorConfig::try_with_failures`). It refuses a tier of f members or fewer, and a tier of one
+  (`ShapeError::RoleCountOfOne`), also when f is 0. Why: the floor point (D7) and the tier sizes
+  read it. A journal declares that it survives the loss of a minority of its stores, so with a
+  lower f the `f + 1` learners of a slot can all be in that minority. Check: the test
+  `a_chosen_slot_survives_the_loss_of_two_stores_of_five`, and `Mutant::FloorOfTwo` of
+  consensus-sim, which the oracle `FLOOR_HELD` catches with five members;
   `replica-watermark/` checks the floor point with `Keep = f + 1`.
 - **D9. A batcher follows a hint to the leader.** SRSM §4.1 is silent on a change of leader;
   frankenpaxos's batcher asks the leaders who leads when a batch comes back. paros: a batcher of
@@ -199,8 +224,9 @@ and no compaction beyond its GC, and it does not say how an acceptor that a reco
 learns that it may stop. paros follows the paper for the matchmaking phase (f + 1 `MatchB`, a
 refusal counts as no answer), Phase 1 over every configuration of `H_b`, GC with f + 1 applied
 `GarbageB` ([`specs/tla/handover-gc/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/handover-gc/)), GC scenario 2 for Region 3 and scenario 3 for Region 1
-(a Phase-2 quorum of `C_b` whose acceptor floor is above the election fence: the floor is how the
-leader informs that quorum, MMP §3.5 and §4.5, #1781 (GC scenario 3)), and a configuration chosen
+(a Phase-2 quorum of `C_b` whose acceptor floor is above the election fence, and `f + 1` learners
+of `C_b` that hold the slots below it: the floor is how the leader informs that quorum, MMP §3.5
+and §4.5, #1781 (GC scenario 3), M9), and a configuration chosen
 from outside (§4.2: the journal controller is the owner, `consensus-rules.md`, "The stored
 configuration"). A node also takes a configuration from a matchmaker's refusal: M4, and the
 `Retired` refusal (M11). Region 2 uses scenario 3 too (M9). The departures:
@@ -306,9 +332,14 @@ configuration"). A node also takes a configuration from a matchmaker's refusal: 
   - The move timeout (`tick_move`, `node/reconfigure.rs`): a move whose matchmaking or fence
     Phase 1 stays open for an election timeout ends the leadership, and a fresh campaign covers
     every configuration with a full Phase 1 (M6).
-  - A leader that its own reconfiguration removed drives the move to the end and then resigns
-    (#122 (removed leader), `ColocatedNode::tick`, `recover_by_new_round` in `node/recover.rs`),
-    so that a member leads the new configuration.
+  - A leader outside its configuration (its own reconfiguration removed it, or it won an election
+    from outside) ends its move and its recovery, then refuses each new batch, waits for its open
+    rounds and resigns (#122 (removed leader), `ColocatedNode::tick`,
+    `ColocatedNode::propose_in`, `recover_by_new_round` in `node/recover.rs`), so that a member
+    leads the new configuration. The refusal makes the wait end under a load that never
+    stops; a round that never decides ends the leadership at the election timeout. Check: no
+    model yet (runs are postponed, #1949 (questions for Specular)); `consensus-sim` judges it
+    (`REMOVED_LEADER_ENDS`, the control `Mutant::UndrainedLeader`).
   - The controller orders a leader to step down past a stranded node (`ColocatedNode::step_down`,
     rule 2 of `paros-controller`), while a matchmaker set is in force and the fresh nodes hold a
     Phase 1 quorum. Check: [`specs/tla/stranded/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/stranded/) (`belief` passes; the control
@@ -322,9 +353,8 @@ configuration"). A node also takes a configuration from a matchmaker's refusal: 
     campaign above it. Check: no model yet (Pierre, 2026-12-21); journal-sim judges that every
     registration ends after the faults stop.
 
-  The repair timeout, the move timeout and the resignation of a removed leader have no control:
-  each one only ends a leadership, as a crash does, so safety never rests on it, and the
-  simulations judge the liveness.
+  The repair timeout and the move timeout have no control: each one only ends a leadership, as a
+  crash does, so safety never rests on it, and the simulations judge the liveness.
 - **M9. GC covers Region 2 with the acceptor floors (scenario 3), not with scenario 1.** MMP §4.5
   maps "Scenario 1 → Region 2 (after choosing its commands)". paros asks one thing for every slot
   at or below the election fence (the highest slot that a promise reported, so Regions 1 and 2): a
@@ -332,7 +362,14 @@ configuration"). A node also takes a configuration from a matchmaker's refusal: 
   `collector.rs`, the module doc of `node/gc.rs`). Why: one rule covers both regions, and a learn
   writes no vote at an acceptor (#1817 (a learned log apart from the votes)), so only the floor makes a Phase-2 quorum of `C_b` refuse
   a `Prepare` below it. It is stricter than the paper: GC waits until the learners persist and
-  report the slots of Region 2. Check: [`specs/tla/node/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/node/) (`mm` passes with `Gc = "floor"`; the
+  report the slots of Region 2. For scenario 3 the paper deploys `2f + 1` replicas that no
+  configuration names, and asks that `f + 1` of them hold the prefix. In a cell with no replica
+  tier the learners are the members, and they retire with their configuration. So paros also asks
+  that the floor point over the learners of `C_b` is above the fence (`gc_covered` in
+  `node/gc.rs`, #1962 (GC lets the last copies go)). Without it, the floors of `C_b` can rest on
+  the learners of the old configuration, and these retire with the last copies. The oracle
+  `GC_HELD` of consensus-sim judges it, and the walk `slow_learners` turns it red without the
+  rule. No Specular run checked it. Check of the first part: [`specs/tla/node/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/node/) (`mm` passes with `Gc = "floor"`; the
   control `mm_gc_learned`, which asks a Phase-2 quorum of `C_b` to have learned each slot below
   the frontier, and `mm_gc_early` fail).
 - **M10. A matchmaker answer and a promise come in pages.** MMP §3.2: a matchmaker computes

@@ -148,6 +148,11 @@ fn a_machine_that_loses_its_manifest_with_no_fault_turns_red() {
 }
 
 #[test]
+fn a_machine_that_loses_a_matchmaker_store_with_no_fault_turns_red() {
+    turns_red(Level::Reboot, Break::LosesStore, &["format:"]);
+}
+
+#[test]
 fn a_machine_that_stops_reading_the_control_journal_turns_red() {
     turns_red(Level::Calm, Break::StopsReading, &["liveness:"]);
 }

@@ -523,8 +523,8 @@ pub enum Message {
     /// Fire-and-forget, never re-sent: a round whose row does not answer
     /// within the read window is dropped, and the client asks again.
     /// Carries no ballot and no configuration: the reader tallies the
-    /// answers over the configuration of its basis, and ends the round if an
-    /// answer names a newer ballot.
+    /// answers over the configuration of its basis, and does not count an
+    /// answer that names a newer ballot.
     PreRead {
         /// The reader the `PreReadAck` is addressed to.
         reply_to: ReaderId,
@@ -547,8 +547,8 @@ pub enum Message {
         /// The read fence of the answering node, on a matchmaker
         /// deployment: its durable promise, or the ballot of the
         /// configuration it believes in force when that is higher. The
-        /// reader abandons a read when this is above the basis it was
-        /// opened against: a campaign above the basis reached this node,
+        /// reader does not count an answer when this is above the basis of
+        /// its round: a campaign above the basis reached this node,
         /// and its leadership may have chosen a write under a configuration
         /// whose columns the read's row need not meet. `None` on plain
         /// Multi-Paxos, whose configuration never moves.
@@ -603,8 +603,7 @@ pub enum Message {
         /// The follower's acceptor floor, on a matchmaker deployment: what
         /// the leader's garbage collection (#123, MMP §3.5 scenario 3)
         /// counts toward "a Phase-2 quorum of `C_b` refuses a Phase 1 below
-        /// my fence, and `f + 1` learners hold the prefix". Absent on plain
-        /// Multi-Paxos, which has no GC.
+        /// my fence". Absent on plain Multi-Paxos, which has no GC.
         #[cfg_attr(feature = "serde", serde(default))]
         floor: Option<Slot>,
         /// The follower's vote watermark

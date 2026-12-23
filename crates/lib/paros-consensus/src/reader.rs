@@ -20,11 +20,17 @@
 //! A lane flushes when it holds `flush_reads` reads, and at each tick.
 //!
 //! **The basis.** A reader with no basis asks the replica for one
-//! (`ReadAt::Basis`). An answer whose fence is above the basis ends the
-//! round: its reads queue again, and the reader asks the replica for a
-//! basis newer than the round's. A round that expires with no quorum of
-//! answers asks the replica for its basis too: the members of an old basis
-//! may be gone for good. A replica whose basis is newer than
+//! (`ReadAt::Basis`). An answer whose fence is above the basis is a refusal:
+//! the round goes on with the other acceptors of its row, and the reader asks
+//! the replica for its basis, since a newer leadership may be in force. When
+//! the refusals leave no quorum in the row, the round ends and its reads queue
+//! again. They read on the newest basis that the reader has by its next tick,
+//! the same one too: an acceptor may have promised a campaign that never won.
+//! A promise never moves back, so such an acceptor refuses every round on the
+//! basis: the reader keeps it, and a read that named no row goes to a row of
+//! the grid that the refusals do not stop. A round that expires with no
+//! quorum of answers asks the replica for its basis too: the members of an
+//! old basis may be gone for good. A replica whose basis is newer than
 //! a read's refuses it and names its basis
 //! ([`crate::Message::ReadRefused`]): the reader learns the basis and
 //! queues the reads again. Any won basis is safe to read on, old or new
@@ -70,7 +76,7 @@ struct Round {
 pub struct ReaderCounters {
     /// Rounds of `PreRead`s sent.
     pub rounds: u64,
-    /// Rounds an answer above the basis ended.
+    /// Rounds that the answers above the basis ended.
     pub superseded: u64,
     /// Reads of this reader that a replica refused on an older basis.
     pub refused: u64,
@@ -87,9 +93,9 @@ pub struct Reader {
     flush_reads: usize,
     /// The basis the reader reads on.
     basis: Option<ReadBasis<NodeId>>,
-    /// The ballot of the newest basis a round was superseded on: the
-    /// queued reads wait for a basis above it.
-    stale: Option<Ballot>,
+    /// The acceptors that named a ballot above the basis: each refuses
+    /// every later round on it.
+    refusers: BTreeSet<NodeId>,
     /// The linearizable reads that wait for a round, in arrival order.
     queued: Vec<Queued>,
     /// Each linearizable read that is not past its window, with the row
@@ -123,7 +129,7 @@ impl Reader {
             me,
             flush_reads,
             basis: None,
-            stale: None,
+            refusers: BTreeSet::new(),
             queued: Vec::new(),
             born: BTreeMap::new(),
             tally: QuorumReads::new(),
@@ -186,6 +192,7 @@ impl Reader {
         }
         let since = basis.since;
         self.basis = Some(basis);
+        self.refusers.clear();
         assert!(
             self.basis.as_ref().is_some_and(|b| b.since == since),
             "a newer basis replaces the older"
@@ -214,7 +221,7 @@ impl Reader {
         });
         if self.queued.iter().filter(|q| q.lane == lane).count() >= self.flush_reads {
             self.flush_lane(lane);
-        } else if !self.has_basis() {
+        } else if self.basis.is_none() {
             self.ask_basis(replica);
         }
         assert!(self.is_open(ctx), "an opened read is open");
@@ -263,6 +270,8 @@ impl Reader {
                     self.basis.as_ref().is_some_and(|b| b.since < since),
                     "reader: a replica's refusal teaches a newer basis"
                 );
+                let moved = self.basis.as_ref().is_none_or(|b| b.since < since);
+                let refused = !ctxs.is_empty();
                 self.learn_basis(ReadBasis::new(config, since, fence));
                 // A refused read queues again on its own row and its own
                 // window; one past its window stays dropped. A late refusal
@@ -281,7 +290,11 @@ impl Reader {
                         });
                     }
                 }
-                self.flush_ready();
+                // The answer to an ask of the basis that names no newer one
+                // leaves each lane to fill.
+                if moved || refused {
+                    self.flush_ready();
+                }
             }
             _ => {}
         }
@@ -341,13 +354,6 @@ impl Reader {
         std::mem::take(&mut self.outbox)
     }
 
-    /// Whether the reader has a basis that the queued reads can read on.
-    fn has_basis(&self) -> bool {
-        self.basis
-            .as_ref()
-            .is_some_and(|b| self.stale.is_none_or(|stale| b.since > stale))
-    }
-
     /// Ask `replica` for its basis, at most once a tick.
     fn ask_basis(&mut self, replica: NodeId) {
         if self.asked.insert(replica) {
@@ -373,11 +379,10 @@ impl Reader {
     /// Open one round of `PreRead`s for the reads queued in `lane`, or ask
     /// the lane's replica for a basis when the reader has none to read on.
     fn flush_lane(&mut self, lane: Lane) {
-        if !self.has_basis() {
+        let Some(basis) = self.basis.clone() else {
             self.ask_basis(lane.0);
             return;
-        }
-        let basis = self.basis.clone().expect("checked above");
+        };
         let limit = self.flush_reads;
         let mut ctxs: Vec<u64> = Vec::new();
         let mut oldest = self.tick_count;
@@ -401,7 +406,7 @@ impl Reader {
         self.next_round += 1;
         let addressees = self
             .tally
-            .open(round, lane.1, basis, oldest)
+            .open(round, lane.1, basis, &self.refusers, oldest)
             .expect("a round token is used once");
         for to in addressees {
             self.outbox.push((
@@ -428,14 +433,18 @@ impl Reader {
         watermark: Option<Slot>,
         fence: Option<Ballot>,
     ) {
-        let since = self
-            .tally
-            .pending()
-            .iter()
-            .find(|r| r.ctx() == round)
-            .map(crate::quorum_read::QuorumRead::since);
-        match self.tally.fold(round, from, watermark, fence) {
+        let fold = self.tally.fold(round, from, watermark, fence);
+        if matches!(fold, PreReadFold::Refused | PreReadFold::Superseded)
+            && self.basis.as_ref().is_some_and(|b| fence > Some(b.since))
+        {
+            self.refusers.insert(from);
+        }
+        match fold {
             PreReadFold::Ignored => {}
+            PreReadFold::Refused => {
+                let lane = self.rounds.get(&round).expect("a round has reads").lane;
+                self.ask_basis(lane.0);
+            }
             PreReadFold::Superseded => {
                 probe!(
                     reachable,
@@ -443,8 +452,6 @@ impl Reader {
                 );
                 self.counters.superseded += 1;
                 let Round { lane, ctxs } = self.rounds.remove(&round).expect("a round has reads");
-                let since = since.expect("a superseded round was open");
-                self.stale = Some(self.stale.map_or(since, |stale| stale.max(since)));
                 // Each read queues again on its own window; one past its
                 // window stays dropped.
                 for ctx in ctxs {
