@@ -27,8 +27,9 @@ runs the same program on real sockets; the `checks` job runs both. Each judge of
 
 - **Evidence of damage loses the task.** A store that refuses with `storage::is_damage` lost
   what it held, so a program never runs the task again under its id: it heals around it, as for
-  a wiped disk. Any other refusal is a broken rule of the store, and a failure of the provider
-  is only a restart of the process.
+  a wiped disk. A matchmaker store with no journal refuses with `storage::is_gone`: to a
+  program that formatted it, it is lost too. Any other refusal is a broken rule of the store,
+  and a failure of the provider is only a restart of the process.
 - **Every packet fits the frame** (`frame_bytes`). A cell fixes the write limits once, for all
   its journals, because a runtime fixes its frame when it starts.
 - **The network has no fault point of its own**: a packet leaves as one moonpool-rpc `send`, at
