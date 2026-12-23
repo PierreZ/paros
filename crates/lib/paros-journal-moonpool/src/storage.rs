@@ -36,6 +36,10 @@
 //!   the one in the entry, every slot below it is chosen, and the acceptor's
 //!   floor is at least the one in the entry. Its id holds the promise of its
 //!   batch, because the votes below its floor are no longer read.
+//! - **A node restates its scalars.** When a load concludes other scalars
+//!   than the metainfo holds, the first call of `persist` commits them
+//!   alone, before the batch. So a crash never pairs a later entry with
+//!   scalars that the node did not run on.
 //! - The scalars of a matchmaker are an entry, not the metainfo, so they
 //!   stay whole with the registrations of their batch: an `InstallRegistry`
 //!   replaces the records and the scalars at once, or not at all.
@@ -51,7 +55,9 @@
 //! promises and repairs it from its peers. A damaged sealed state is lost
 //! too, and nothing of the acceptor with it: the node boots with no floor
 //! and no chosen index, folds the learned records it still holds, and takes
-//! the rest from the trim point of a peer. Every other damage loses the
+//! the rest from the trim point of a peer. The damaged entry stays until
+//! the node has the floor of that entry again: a state below it is written
+//! at a second key. Every other damage loses the
 //! state of the task: a damaged record of a matchmaker, and any evidence
 //! that moonpool refuses to open on (both copies of a header or of the
 //! metainfo, a lost batch, a hint and its entry both damaged). The store

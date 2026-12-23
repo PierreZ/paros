@@ -7,11 +7,14 @@ use std::pin::pin;
 use std::task::Poll;
 
 use moonpool_core::{OpenOptions, StorageFile, StorageProvider};
-use moonpool_journal::{Journal, JournalConfig};
+use moonpool_journal::{Batch, Journal, JournalConfig};
 use moonpool_sim::{DiskCapacity, SimStorageProvider, SimWorld, StorageConfiguration};
+use paros_consensus::Slot;
+use paros_consensus::journal::state::JournalState;
 use paros_journal::ports::{Scrubbed, Storage};
 
-use super::{ID, NodeStore, accept, ballot, config, run, write};
+use super::super::{NodeMeta, SEALED};
+use super::{ID, NodeStore, accept, ballot, ballot_id, config, run, write};
 
 const DIR: &str = "node";
 const IP: IpAddr = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1));
@@ -103,5 +106,54 @@ fn a_header_that_a_full_disk_refuses_keeps_the_store_from_whole() {
             found = verdict(&mut sim, &mut store).await;
         }
         assert_eq!(found, Scrubbed::Pass, "a pass wrote the copy");
+    });
+}
+
+/// The floor of the replica in the metainfo on `disk`.
+async fn floor_on(disk: &SimStorageProvider) -> Slot {
+    let (journal, _) = Journal::<_, u64>::open(disk.clone(), DIR, ID, JournalConfig::small())
+        .await
+        .expect("open")
+        .expect("a journal");
+    let meta = NodeMeta::decode(journal.meta()).expect("a metainfo");
+    meta.learned_first
+}
+
+/// A load that finds a sealed state newer than the metainfo restates the
+/// scalars, and they are durable before the batch that builds on them: the
+/// full disk refuses that batch, and the scalars are there.
+#[test]
+fn the_scalars_are_restated_before_the_batch() {
+    run(async {
+        let mut sim = SimWorld::new_with_seed(1);
+        sim.set_storage_config(StorageConfiguration::fast_local());
+        let disk = sim.storage_provider(IP);
+        let small = JournalConfig::small;
+        let made = Box::pin(async {
+            NodeStore::format(disk.clone(), DIR, ID, small(), config())
+                .await
+                .expect("format");
+            let (mut journal, _) = Journal::open(disk.clone(), DIR, ID, small())
+                .await
+                .expect("open")
+                .expect("a journal");
+            let sealed = (Slot(0), Slot(9), JournalState::default());
+            let payload = postcard::to_allocvec(&sealed).expect("encode");
+            let mut batch = Batch::new();
+            batch.put(SEALED, 1, ballot_id(ballot(1, 1)), payload);
+            journal.commit(batch).await.expect("commit");
+        });
+        on(&mut sim, made).await;
+        assert_eq!(on(&mut sim, floor_on(&disk)).await, Slot(0));
+        fill(&sim);
+
+        let mut store = NodeStore::new(disk.clone(), DIR, ID, small());
+        let image = on(&mut sim, store.load()).await;
+        image.expect("load on the full disk").expect("a mark");
+        let vote = [accept(20, ballot(1, 1), write(20, &vec![0; 1 << 20]))];
+        let refused = on(&mut sim, store.persist(&vote)).await;
+        refused.expect_err("no room for the vote");
+        drop(store);
+        assert_eq!(on(&mut sim, floor_on(&disk)).await, Slot(9));
     });
 }

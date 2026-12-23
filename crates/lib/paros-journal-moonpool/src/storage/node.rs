@@ -183,8 +183,9 @@ fn record_of(entry: &Entry) -> io::Result<(Ballot, Command)> {
 /// The sealed state that a load read.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct Sealed {
-    /// What the slots below the replica's floor folded to: empty when its
-    /// entry is damaged.
+    /// What the slots below the replica's floor folded to: the interim state
+    /// while the entry at [`SEALED`] is damaged, and empty with no state that
+    /// reads.
     state: JournalState,
     /// The promise of the batch that wrote the entry, which its id holds.
     promise: Ballot,
@@ -255,7 +256,9 @@ async fn load_sealed<P: LocalStorageProvider>(
         });
     };
     let lost = match &read {
-        // The metainfo keeps the lost floor while the entry is damaged.
+        // The metainfo keeps the lost floor while the entry is damaged. When
+        // it is older than the entry, the node reported no watermark above
+        // it: a batch, also one of only a report, first restates the metainfo.
         Err(ReadError::Damaged { .. }) => Some(meta.learned_first),
         _ => None,
     };
@@ -300,26 +303,6 @@ async fn load_sealed<P: LocalStorageProvider>(
     loaded.interim = held;
     loaded.unread = unread;
     Ok(loaded)
-}
-
-/// The chosen index of a node that boots from an interim state: the one of
-/// `meta`, up to the first slot from the floor on with no learned record.
-///
-/// A crash can keep the interim state and lose the metainfo of its batch. The
-/// chosen index of the older metainfo then counts slots that only the lost
-/// state held. When the metainfo landed, each slot up to its chosen index has
-/// a record, readable or damaged, and nothing is cut.
-fn without_gap(
-    meta: &NodeMeta,
-    learned: &BTreeMap<Slot, (Ballot, Command)>,
-    damaged: &[Slot],
-) -> Option<Slot> {
-    let chosen = meta.hard.chosen_index?;
-    let mut next = meta.learned_first;
-    while next <= chosen && (learned.contains_key(&next) || damaged.contains(&next)) {
-        next.0 += 1;
-    }
-    next.0.checked_sub(1).map(Slot)
 }
 
 /// The metainfo that a batch stores: `meta`, with the floor `lost` that the
@@ -553,6 +536,14 @@ pub struct NodeStore<P: LocalStorageProvider> {
     lost: Option<Slot>,
     /// The journal holds an entry at [`INTERIM`].
     interim: bool,
+    /// The metainfo on the disk is not what the last load concluded: it is
+    /// older than the entries (a crash lost the metainfo of a batch), or the
+    /// sealed state is damaged. [`Storage::persist`] first makes the
+    /// conclusion durable, alone. Without this, a crash that keeps the next
+    /// batch and loses its metainfo pairs the new entries with scalars that the
+    /// node did not run on: a chosen index above slots that only the damaged
+    /// state held, or a lost floor below a watermark that the node reported.
+    restates: bool,
     /// No call of the pass of the scrub under way ended with damage that it
     /// knew of ([`Scrubbed::Pass`]).
     clean: bool,
@@ -579,6 +570,7 @@ impl<P: LocalStorageProvider> NodeStore<P> {
             cleared: Slot(0),
             lost: None,
             interim: false,
+            restates: false,
             clean: true,
             waits: false,
             scrubs: 0,
@@ -670,9 +662,6 @@ impl<P: LocalStorageProvider> Storage for NodeStore<P> {
                 }
             }
         }
-        if sealed.lost.is_some() && !sealed.damaged {
-            meta.hard.chosen_index = without_gap(&meta, &learned, &learned_faulty);
-        }
         let mut image = NodeImage {
             meta,
             sealed,
@@ -683,6 +672,7 @@ impl<P: LocalStorageProvider> Storage for NodeStore<P> {
             vote_ahead: false,
         };
         image.raise_promise();
+        self.restates = encode_meta(&image.meta, image.sealed.lost)? != journal.meta();
         self.open = Some((journal, image.meta.clone()));
         self.cleared = Slot(0);
         self.lost = image.sealed.lost;
@@ -695,6 +685,15 @@ impl<P: LocalStorageProvider> Storage for NodeStore<P> {
         let Some((journal, meta)) = &mut self.open else {
             return Err(refused("a node store", "it persists before a load"));
         };
+        if self.restates {
+            let mut batch = Batch::new();
+            batch.set_meta(encode_meta(meta, self.lost)?);
+            if let Err(failed) = journal.commit(batch).await {
+                self.open = None;
+                return Err(commit_failed("a node did not restate its scalars", failed));
+            }
+            self.restates = false;
+        }
         let before = meta.clone();
         // A sealed state that is still in the metainfo moves to its entry in
         // this batch, unless the batch writes a newer one.
@@ -846,6 +845,7 @@ impl<P: LocalStorageProvider> Storage for NodeStore<P> {
             if cleared.is_ok() {
                 self.cleared = floor;
                 self.interim &= !left;
+                self.restates = false;
             }
         }
         // A merge removes the damage that the scrub cannot repair.

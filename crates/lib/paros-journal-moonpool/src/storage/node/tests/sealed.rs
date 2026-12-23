@@ -235,10 +235,22 @@ fn a_damaged_interim_state_loses_the_base_again() {
     });
 }
 
-/// A crash keeps the interim state and loses the metainfo of its batch. The
-/// chosen index of the older metainfo counts slots that only the lost state
-/// held, so the load cuts it at the first slot with no record, and the node
-/// boots.
+/// The scalars of the metainfo in `dir`: the chosen index and the floor of
+/// the replica.
+async fn on_disk(dir: &Dir) -> (Option<Slot>, Slot) {
+    let provider = TokioStorageProvider::new();
+    let (journal, _) = Journal::<_, u64>::open(provider, dir.path(), ID, JournalConfig::small())
+        .await
+        .expect("open")
+        .expect("a journal");
+    let meta = NodeMeta::decode(journal.meta()).expect("a metainfo");
+    (meta.hard.chosen_index, meta.learned_first)
+}
+
+/// A node with a damaged sealed state restates its scalars before its first
+/// batch. So a crash that keeps the interim state and loses the metainfo of
+/// its batch leaves no chosen index above slots that only the lost state
+/// held, and the node boots.
 #[test]
 fn an_interim_state_that_lost_its_metainfo_boots() {
     let dir = Dir::new("node-sealed-interim-ahead");
@@ -257,32 +269,54 @@ fn an_interim_state_that_lost_its_metainfo_boots() {
         drop(store);
         let payload = postcard::to_allocvec(&(Slot(0), Slot(9), state(3, 9))).expect("encode");
         damage(&dir, &payload);
-        commit(&dir, interim(4)).await;
         let mut store = reopened(&dir);
-        let image = loaded(&mut store).await;
+        loaded(&mut store).await;
+        assert_eq!(on_disk(&dir).await, (Some(Slot(12)), Slot(9)));
+        // A report alone writes nothing, and it leaves after this persist.
+        let report = [WriteOp::Report(Slot(1))];
+        store.persist(&report).await.expect("persist");
+        drop(store);
+        assert_eq!(on_disk(&dir).await, (None, Slot(9)));
+
+        commit(&dir, interim(4)).await;
+        let image = loaded(&mut reopened(&dir)).await;
         assert_eq!(image.learned_first(), Slot(4));
         assert_eq!(image.initial_state().0.chosen_index, Some(Slot(3)));
         assert_eq!(image.learned_last(), Some(Slot(12)));
         let node = ColocatedNode::new(&image, Limits::DEFAULT);
         assert_eq!(node.replica().journal(), state(3, 4));
-        // With each record there, the chosen index stays, over a damaged one
-        // too.
-        let mut writes: Vec<_> = (4..=8)
-            .map(|slot| {
-                learn(
-                    slot,
-                    ballot(1, 1),
-                    write(slot, format!("late-{slot}").as_bytes()),
-                )
-            })
-            .collect();
-        writes.push(WriteOp::SetChosenIndex(Slot(12)));
-        store.persist(&writes).await.expect("persist");
+    });
+}
+
+/// A crash keeps a sealed state and loses the metainfo of its batch, then
+/// damage takes that state. The node ran on its floor, so a state below it
+/// does not end the damage.
+#[test]
+fn a_floor_that_only_the_entry_proved_is_not_forgotten() {
+    let dir = Dir::new("node-sealed-floor-ahead");
+    run(async {
+        let mut store = formatted(&dir, JournalConfig::small()).await;
+        loaded(&mut store).await;
+        store.persist(&[jump(4)]).await.expect("persist");
         drop(store);
-        damage(&dir, b"late-6");
-        let image = loaded(&mut reopened(&dir)).await;
-        assert_eq!(image.learned_faulty(), [Slot(6)]);
-        assert_eq!(image.initial_state().0.chosen_index, Some(Slot(12)));
+        let sealed = postcard::to_allocvec(&(Slot(0), Slot(9), state(3, 9))).expect("encode");
+        let mut batch = Batch::new();
+        batch.put(SEALED, 0, ballot_id(ballot(0, 0)), sealed.clone());
+        commit(&dir, batch).await;
+        let mut store = reopened(&dir);
+        assert_eq!(loaded(&mut store).await.learned_first(), Slot(9));
+        store
+            .persist(&[WriteOp::Report(Slot(9))])
+            .await
+            .expect("persist");
+        drop(store);
+        damage(&dir, &sealed);
+        let mut store = reopened(&dir);
+        loaded(&mut store).await;
+        store.persist(&[jump(6)]).await.expect("persist");
+        let image = loaded(&mut store).await;
+        assert_eq!(image.learned_first(), Slot(6));
+        assert_eq!(image.sealed_unread(), [NodeRecord::Sealed]);
     });
 }
 
