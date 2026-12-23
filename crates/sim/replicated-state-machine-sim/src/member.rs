@@ -765,7 +765,11 @@ impl<'a> Program<'a> {
             return false;
         };
         let held = self.member.writer();
-        match (self.member.settle().await, id) {
+        let settled = self.member.settle().await;
+        if self.journal.inner().is_silent() && matches!(settled, Ok(Some(_))) {
+            self.count("settled by a read");
+        }
+        match (settled, id) {
             (Ok(Some(settled)), Some(id)) if settled.outcome.is_some() => {
                 self.count("settled");
                 self.applied(id, &settled);
@@ -775,6 +779,15 @@ impl<'a> Program<'a> {
                 self.count("settled a checkpoint write");
             }
             (Err(Error::Unsettled { .. }), id) => self.waits = Some((at, id)),
+            // Each transfer has its own id, so the record at `seq` is the
+            // one of this write.
+            (Err(Error::Found { seq, view }), id) => {
+                self.count("found after a depose");
+                if let Some(id) = id {
+                    self.applied(id, &Settled { seq, outcome: None });
+                }
+                self.deposed(held, &view);
+            }
             (Err(Error::Deposed(view)), id) => {
                 self.count("settled as refused");
                 self.refused(held, id, at, &view);
@@ -862,6 +875,9 @@ impl<'a> Program<'a> {
                 self.count("truncate");
                 if taken.is_some_and(|covers| self.journal.orders(covers).contains(BEHIND)) {
                     self.count("truncate to a checkpoint behind another record");
+                }
+                if self.journal.inner().is_silent() {
+                    self.count("truncate found by a read");
                 }
                 self.registry.record(Event::Truncated(self.me));
                 return true;

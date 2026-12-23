@@ -31,7 +31,7 @@
 
 use paros_consensus::Value;
 use paros_consensus::journal::{JournalView, LeaderUuid, Seq, WriterMode};
-use paros_journal_port::{CallError, Journal};
+use paros_journal_port::{CallError, Journal, Page, Written};
 
 use crate::fold::{Fold, FoldError, Folded};
 use crate::machine::StateMachine;
@@ -96,6 +96,16 @@ pub enum Error {
     Unsettled {
         /// The position that the write asked for.
         seq: Seq,
+    },
+    /// The member no longer holds the journal, and the first records of its
+    /// write without an answer stand at `seq`: the write landed, or another
+    /// writer wrote the same bytes there. A program whose commands each carry
+    /// an id knows that its command landed.
+    Found {
+        /// The position of the first record.
+        seq: Seq,
+        /// The journal at the read that found them.
+        view: JournalView,
     },
     /// The record of the command landed at `seq`, but the fold passed it
     /// outside this call (it jumped over it to a checkpoint after a
@@ -331,31 +341,34 @@ impl<J: Journal, S: StateMachine> Member<J, S> {
 
     /// Sends again, unchanged, the write that has no answer, and returns
     /// where it landed, with its outcome when it was a command. Returns
-    /// `Ok(None)` when no write waits. After a write of a checkpoint run, the
-    /// next [`Member::checkpoint`] goes on with the run.
+    /// `Ok(None)` when no write waits. When the copy gets no answer either,
+    /// the member reads the journal at the position of the write: a journal
+    /// that answers each write too late still settles it. After a write of a
+    /// checkpoint run, the next [`Member::checkpoint`] goes on with the run.
     ///
     /// # Errors
     ///
-    /// [`Error::Unsettled`] when it gets no answer again,
-    /// [`Error::Deposed`] (with a `Refused`, the write did not land: the
-    /// journal answers a copy of a write it took as a duplicate, under any
-    /// writer; with a `Truncated`, the floor passed the position, and
-    /// whether it landed is unknowable), [`Error::Journal`],
-    /// [`Error::Jumped`] or [`Error::Fold`].
+    /// [`Error::Unsettled`] when the write did not land yet, or the read
+    /// gets no answer; [`Error::Deposed`] (with a `Refused`, the write did
+    /// not land and never will: the journal answers a copy of a write it
+    /// took as a duplicate, under any writer; with a `Truncated`, the floor
+    /// passed the position, and whether it landed is unknowable);
+    /// [`Error::Found`]; [`Error::Journal`], [`Error::Jumped`] or
+    /// [`Error::Fold`].
     pub async fn settle(&mut self) -> Result<Option<Settled<S::Outcome>>, Error> {
-        let Some(unsettled) = self.unsettled.take() else {
+        let Some(Unsettled { seq, records }) = self.unsettled.take() else {
             return Ok(None);
         };
         let writer = self.writer.ok_or(Error::NotWriter)?;
         let is_command = matches!(
-            unsettled.records.as_slice(),
+            records.as_slice(),
             [only] if matches!(Record::decode(only), Some(Record::Command(_)))
         );
-        match self
-            .journal
-            .write(writer, unsettled.seq, unsettled.records.clone())
-            .await
-        {
+        let mut answer = self.journal.write(writer, seq, records.clone()).await;
+        if answer == Err(CallError::Unknown) {
+            answer = self.look_for(writer, seq, &records).await?;
+        }
+        match answer {
             Ok(written) => {
                 self.tail = self.tail.max(Seq(written.seq.0 + written.count));
                 let outcome = if is_command {
@@ -369,12 +382,52 @@ impl<J: Journal, S: StateMachine> Member<J, S> {
                 }))
             }
             Err(CallError::Unknown) => {
-                let seq = unsettled.seq;
-                self.unsettled = Some(unsettled);
+                self.unsettled = Some(Unsettled { seq, records });
                 Err(Error::Unsettled { seq })
             }
             Err(error) => Err(self.refusal(error)),
         }
+    }
+
+    /// Reads what became of the write of `records` at `seq` under `writer`,
+    /// and gives the answer that the journal owes: [`CallError::Unknown`]
+    /// while the write can still land.
+    async fn look_for(
+        &mut self,
+        writer: LeaderUuid,
+        seq: Seq,
+        records: &[Value],
+    ) -> Result<Result<Written, CallError>, Error> {
+        let max = records.len().min(self.tunables.read_max);
+        let page = match self.journal.read(seq, max).await {
+            Ok(page) => page,
+            Err(error) => return Ok(Err(error)),
+        };
+        self.learn(page.view);
+        let holds = page.view.leader == Some(writer);
+        if page.records.is_empty() && holds {
+            return Ok(Err(CallError::Unknown));
+        }
+        // A writer that was replaced never writes again: a position with
+        // nothing, or with other bytes, stays without its write.
+        if page.records.is_empty() || !records.starts_with(&page.records) {
+            return Ok(Err(CallError::Refused(page.view)));
+        }
+        if !holds {
+            self.deposed(page.view);
+            return Err(Error::Found {
+                seq,
+                view: page.view,
+            });
+        }
+        // The journal takes a whole write or none of it, and only this member
+        // writes under `writer`: the records of a short page answer for the
+        // others.
+        Ok(Ok(Written {
+            seq,
+            count: records.len() as u64,
+            duplicate: true,
+        }))
     }
 
     /// Writes a checkpoint run of the state at the end of the journal, and
@@ -500,7 +553,9 @@ impl<J: Journal, S: StateMachine> Member<J, S> {
 
     /// Lets go every record below the last checkpoint run that the fold
     /// took. The run stays, and so do the records that landed before it and
-    /// that it does not cover.
+    /// that it does not cover. `Ok` says that the floor of the journal is at
+    /// that run or above, also when another client raised it. When the
+    /// truncate gets no answer, the member reads the floor.
     ///
     /// # Errors
     ///
@@ -520,7 +575,24 @@ impl<J: Journal, S: StateMachine> Member<J, S> {
             WriterMode::Multi => LeaderUuid::UNSET,
         };
         let seen = self.view.map_or(Seq(0), |view| view.next_seq);
-        match self.journal.truncate(leader, up_to, seen).await {
+        let mut answer = self.journal.truncate(leader, up_to, seen).await;
+        if answer == Err(CallError::Unknown) {
+            // The journal can have done it, and answered too late: the floor
+            // says so. Or else the name of the writer can say why not.
+            answer = match self.journal.read(up_to, 1).await {
+                Ok(Page { view, .. }) | Err(CallError::Truncated(view)) => {
+                    if view.first_seq >= up_to {
+                        Ok(view)
+                    } else if self.mode == WriterMode::Single && view.leader != Some(leader) {
+                        Err(CallError::TruncateRefused(view))
+                    } else {
+                        answer
+                    }
+                }
+                Err(_) => answer,
+            };
+        }
+        match answer {
             Ok(view) => {
                 self.learn(view);
                 Ok(view)

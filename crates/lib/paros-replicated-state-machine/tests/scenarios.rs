@@ -64,8 +64,8 @@ fn member<J: Journal>(journal: J, mode: WriterMode) -> Member<J, Sum> {
     Member::new(journal, mode, Sum::default(), Tunables::DEFAULT)
 }
 
-/// A journal whose next `lose` writes get no answer: the first `applied`
-/// of them reach the journal, the others are lost on the way.
+/// A journal whose next `lose` writes and truncates get no answer: the first
+/// `applied` of them reach the journal, the others are lost on the way.
 struct Lossy<'a> {
     inner: &'a MemJournal,
     lose: Cell<u32>,
@@ -80,6 +80,35 @@ impl<'a> Lossy<'a> {
             applied: Cell::new(0),
         }
     }
+
+    /// From now on every write and truncate reaches the journal, and none
+    /// gets an answer.
+    fn lose_every_answer(&self) {
+        self.lose.set(u32::MAX);
+        self.applied.set(u32::MAX);
+    }
+
+    /// Whether the next call gets its answer, or else whether it reaches the
+    /// journal.
+    fn fate(&self) -> Fate {
+        if self.lose.get() == 0 {
+            return Fate::Answered;
+        }
+        self.lose.set(self.lose.get() - 1);
+        if self.applied.get() == 0 {
+            return Fate::Lost;
+        }
+        self.applied.set(self.applied.get() - 1);
+        Fate::Silent
+    }
+}
+
+/// What the line of [`Lossy`] does with a call.
+#[derive(PartialEq, Eq)]
+enum Fate {
+    Answered,
+    Silent,
+    Lost,
 }
 
 impl Journal for Lossy<'_> {
@@ -89,19 +118,21 @@ impl Journal for Lossy<'_> {
         seq: Seq,
         records: Vec<Value>,
     ) -> Result<Written, CallError> {
-        if self.lose.get() == 0 {
-            return self.inner.write(leader, seq, records).await;
+        let fate = self.fate();
+        if fate == Fate::Lost {
+            return Err(CallError::Unknown);
         }
-        if self.applied.get() > 0 {
-            let answer = self.inner.write(leader, seq, records).await;
+        let answer = self.inner.write(leader, seq, records).await;
+        if fate == Fate::Silent {
             if answer == Err(CallError::TooLarge) {
                 // A handle refuses such a write itself: no answer is lost.
+                self.lose.set(self.lose.get() + 1);
+                self.applied.set(self.applied.get() + 1);
                 return answer;
             }
-            self.applied.set(self.applied.get() - 1);
+            return Err(CallError::Unknown);
         }
-        self.lose.set(self.lose.get() - 1);
-        Err(CallError::Unknown)
+        answer
     }
 
     async fn read(&self, from: Seq, max: usize) -> Result<Page, CallError> {
@@ -122,7 +153,15 @@ impl Journal for Lossy<'_> {
         up_to: Seq,
         seen: Seq,
     ) -> Result<JournalView, CallError> {
-        self.inner.truncate(leader, up_to, seen).await
+        let fate = self.fate();
+        if fate == Fate::Lost {
+            return Err(CallError::Unknown);
+        }
+        let answer = self.inner.truncate(leader, up_to, seen).await;
+        if fate == Fate::Silent {
+            return Err(CallError::Unknown);
+        }
+        answer
     }
 }
 
@@ -280,6 +319,121 @@ fn a_command_lost_on_the_way_lands_when_it_is_settled() {
         })
     );
     assert_eq!(now(writer.settle()).unwrap(), None);
+}
+
+#[test]
+fn a_writer_goes_on_when_every_answer_is_lost() {
+    let journal = MemJournal::new(WriterMode::Single);
+    let lossy = Lossy::new(&journal);
+    let mut writer = member(&lossy, WriterMode::Single);
+    now(writer.lead(A)).unwrap();
+    lossy.lose_every_answer();
+    for at in 0..3 {
+        let seq = Seq(at);
+        assert_eq!(now(writer.propose(&2)), Err(Error::Unsettled { seq }));
+        let outcome = Some(2 * (at + 1));
+        assert_eq!(now(writer.settle()), Ok(Some(Settled { seq, outcome })));
+    }
+    assert_eq!(
+        now(writer.checkpoint()),
+        Err(Error::Unsettled { seq: Seq(3) })
+    );
+    let run = Settled {
+        seq: Seq(3),
+        outcome: None,
+    };
+    assert_eq!(now(writer.settle()), Ok(Some(run)));
+    now(writer.sync()).unwrap();
+    assert_eq!(now(writer.truncate()).unwrap().first_seq, Seq(3));
+    assert_eq!(journal.view().first_seq, Seq(3));
+}
+
+#[test]
+fn a_truncate_lost_on_the_way_is_not_done() {
+    let journal = MemJournal::new(WriterMode::Single);
+    let lossy = Lossy::new(&journal);
+    let mut writer = member(&lossy, WriterMode::Single);
+    now(writer.lead(A)).unwrap();
+    now(writer.propose(&1)).unwrap();
+    now(writer.checkpoint()).unwrap();
+    lossy.lose.set(2);
+    assert_eq!(
+        now(writer.truncate()),
+        Err(Error::Journal(CallError::Unknown))
+    );
+    // A writer that was replaced learns it, also with no answer.
+    now(member(&journal, WriterMode::Single).lead(B)).unwrap();
+    assert!(matches!(now(writer.truncate()), Err(Error::Deposed(view)) if view.leader == Some(B)));
+    assert_eq!(writer.writer(), None);
+}
+
+/// A writer of A whose write of 4 at position 0 got no answer. The write
+/// reached the journal when `landed`.
+fn waiting<'a>(lossy: &'a Lossy<'a>, landed: bool) -> Member<&'a Lossy<'a>, Sum> {
+    let mut writer = member(lossy, WriterMode::Single);
+    now(writer.lead(A)).unwrap();
+    lossy.lose.set(1);
+    lossy.applied.set(u32::from(landed));
+    let seq = Seq(0);
+    assert_eq!(now(writer.propose(&4)), Err(Error::Unsettled { seq }));
+    writer
+}
+
+#[test]
+fn a_first_copy_that_lands_after_the_read_applies_once() {
+    let records = || vec![Record::Command(vec![4]).encode()];
+    for lands_before_the_next_copy in [true, false] {
+        let journal = MemJournal::new(WriterMode::Single);
+        let lossy = Lossy::new(&journal);
+        let mut writer = waiting(&lossy, false);
+        let seq = Seq(0);
+        // The second copy is lost too, and the read finds nothing.
+        lossy.lose.set(1);
+        assert_eq!(now(writer.settle()), Err(Error::Unsettled { seq }));
+        if lands_before_the_next_copy {
+            now(journal.write(A, seq, records())).unwrap();
+        }
+        let outcome = Some(4);
+        assert_eq!(now(writer.settle()), Ok(Some(Settled { seq, outcome })));
+        // Each copy that comes later moves nothing.
+        assert!(now(journal.write(A, seq, records())).unwrap().duplicate);
+        assert_eq!(now(writer.propose(&1)).unwrap().outcome, 5);
+        let _ = now(journal.write(A, seq, records()));
+        let mut reader = member(&journal, WriterMode::Single);
+        now(reader.sync()).unwrap();
+        assert_eq!(reader.state(), Some(&Sum(5)));
+        assert_eq!(journal.view().next_seq, Seq(2));
+    }
+}
+
+#[test]
+fn a_replaced_writer_with_no_answer_learns_what_became_of_its_write() {
+    let seq = Seq(0);
+    for landed in [true, false] {
+        for next in [None, Some(9), Some(4)] {
+            let journal = MemJournal::new(WriterMode::Single);
+            let lossy = Lossy::new(&journal);
+            let mut first = waiting(&lossy, landed);
+            let mut second = member(&journal, WriterMode::Single);
+            now(second.lead(B)).unwrap();
+            if let Some(n) = next {
+                now(second.propose(&n)).unwrap();
+            }
+            lossy.lose_every_answer();
+            let settled = now(first.settle());
+            // The bytes of 4 stand at position 0. They do not say who wrote
+            // them.
+            if landed || next == Some(4) {
+                assert!(matches!(settled, Err(Error::Found { seq: at, .. }) if at == seq));
+            } else {
+                assert!(matches!(settled, Err(Error::Deposed(view)) if view.leader == Some(B)));
+                let late = vec![Record::Command(vec![4]).encode()];
+                assert!(now(journal.write(A, seq, late)).is_err());
+            }
+            assert_eq!(first.writer(), None);
+            assert_eq!(now(first.settle()), Ok(None));
+        }
+    }
 }
 
 #[test]

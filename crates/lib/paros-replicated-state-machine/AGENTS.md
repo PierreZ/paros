@@ -22,7 +22,8 @@ paros-journal.
   goes again. `checkpoint` keeps its `OpenRun` until the run ends.
 - `examples/kv.rs` → the one example, run by the `checks` job.
 - `tests/scenarios.rs` → one test for each rule, on `MemJournal` and four
-  wrappers (`Lossy` loses write answers, `Busy` cuts a record in before a
+  wrappers (`Lossy` loses writes, truncates
+  and their answers, `Busy` cuts a record in before a
   write, `Then` lets another member act just after a write, `Late` lands
   each write after the next read).
 - `tests/random_calls.rs` → members make random calls in both writer modes,

@@ -33,7 +33,9 @@ memory of the tests, and a client of parosd later all fit.
   (`Member::lead`, a compare-and-set on the writer it saw). A write with no
   answer is sent again unchanged at the same position (`Member::settle`),
   and the journal answers the copy as a duplicate, so a command applies
-  once. A deposed member changes nothing.
+  once. When the copy gets no answer either, the member reads the journal to
+  learn what became of the write, so a journal that answers each write too
+  late does not stop it. A deposed member changes nothing.
 - **Many writers.** Every member writes, with no leader. The journal
   deduplicates nothing, so a member never sends a command again; a
   state machine that needs each command once carries its own id in the

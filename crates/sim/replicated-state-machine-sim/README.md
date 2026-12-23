@@ -46,8 +46,9 @@ A campaign runs in one of the two writer modes of the journal:
 3. **Quiet tail.** The journal settles. Each member in turn takes the writer
    (with one writer), applies one transfer, writes a checkpoint and truncates.
    With many writers, the others propose transfers meanwhile.
-   Some members get no answer to the transfer or to the truncate, and some to
-   no write of their checkpoint: they learn later what landed, and go on.
+   Some members get no answer to any transfer, some none to any
+   truncate, and some none to any write of their checkpoint, as when the journal answers each call
+   later than they wait: they learn from a read what landed, and go on.
    With many writers, such a write can also land after some more reads. A new member then
    starts from the checkpoint at the floor, and every member must reach the
    end that it read.

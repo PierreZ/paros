@@ -6,10 +6,10 @@
 //! call has a time limit for its caller. The line makes them frequent, so
 //! each seed meets the writes that wait, and the outcomes that a checkpoint
 //! of another writer passes. In the quiet tail it passes every call on, but
-//! some members get no answer to the first transfer and to the first truncate
-//! of their turn, and to every write of its checkpoint, as when the journal
-//! answers more slowly than the member waits. With many writers, such a write
-//! can also land only after some more reads of the member.
+//! some members get no answer to any transfer, any truncate or any checkpoint
+//! write of their turn, as when the journal answers more slowly than the
+//! member waits. With many writers, such a checkpoint write can also land only
+//! after some more reads of the member.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -37,10 +37,11 @@ const LOSE_READ: u8 = 15;
 /// member writes few of them.
 const LOSE_CHECKPOINT: f64 = 0.3;
 
-/// The odds that the answer of a truncate is lost, that of a set leader,
-/// and that of the first read after a win: a member makes few of these
-/// calls too.
+/// The odds that the answer of a truncate is lost, that of the read of the
+/// floor after a truncate with no answer, that of a set leader, and that of
+/// the first read after a win: a member makes few of these calls too.
 const LOSE_TRUNCATE: f64 = 0.7;
+const LOSE_FLOOR: f64 = 0.5;
 const LOSE_LEADER: f64 = 0.4;
 const LOSE_FOLD: f64 = 0.7;
 
@@ -86,9 +87,11 @@ pub struct Line<J> {
     /// The most records of one write of a checkpoint run: a larger one is
     /// too large. `None` for the limit of the journal alone.
     part: Option<usize>,
-    /// Whether the line still loses the answer of each [`Late`] call in the
-    /// turn of the member.
-    late: [AtomicBool; 3],
+    /// Whether the line loses the answer of each [`Late`] call in the turn
+    /// of the member.
+    late: [bool; 3],
+    /// Whether the last write or truncate got no answer.
+    silent: AtomicBool,
     /// Whether a checkpoint write in the turn of the member lands only after
     /// one or more reads of the member, on a journal with many writers.
     lands_late: bool,
@@ -100,15 +103,15 @@ pub struct Line<J> {
     seen: Mutex<Seen>,
 }
 
-/// The calls whose answers in the turn of a member can be lost.
+/// The calls whose answers in the turn of a member can all be lost, as when
+/// the journal answers each one later than the member waits.
 #[derive(Clone, Copy)]
 enum Late {
-    /// The first write of a transfer.
+    /// The write of a transfer.
     Transfer,
-    /// Every write of a checkpoint run that lands. A copy of it, which the
-    /// journal answers as a duplicate, gets its answer.
+    /// The write of a checkpoint run.
     Checkpoint,
-    /// The first truncate.
+    /// A truncate.
     Truncate,
 }
 
@@ -122,6 +125,9 @@ struct Seen {
     /// The last call was a win: the next read folds what the earlier writer
     /// wrote while the member took the writer.
     just_won: bool,
+    /// The last call was a truncate with no answer: the next read learns the
+    /// floor.
+    floor_unknown: bool,
     /// Every leader that wrote.
     wrote: Vec<LeaderUuid>,
     /// The line lost a write of a checkpoint run, or its answer, and no
@@ -167,11 +173,12 @@ impl<J: Journal> Line<J> {
         let part = random
             .random_bool(0.5)
             .then(|| random.random_range(1..3usize));
-        let late = [(); 3].map(|()| AtomicBool::new(random.random_bool(0.5)));
+        let late = [(); 3].map(|()| random.random_bool(0.5));
         Self {
             inner,
             me,
             late,
+            silent: AtomicBool::new(false),
             lands_late: random.random_bool(0.5),
             random,
             time: ctx.time().clone(),
@@ -260,12 +267,20 @@ impl<J: Journal> Line<J> {
 
     /// Does the member get no answer to this call of its turn?
     fn is_late(&self, call: Late) -> bool {
-        let late = &self.late[call as usize];
-        self.registry.phase().turn == Some(self.me)
-            && match call {
-                Late::Checkpoint => late.load(Ordering::Relaxed),
-                Late::Transfer | Late::Truncate => late.swap(false, Ordering::Relaxed),
-            }
+        self.late[call as usize] && self.registry.phase().turn == Some(self.me)
+    }
+
+    /// Did the last write or truncate get no answer?
+    pub fn is_silent(&self) -> bool {
+        self.silent.load(Ordering::Relaxed)
+    }
+
+    /// Keeps whether `answer`, of a write or a truncate, is none, and gives
+    /// it back.
+    fn heard<T>(&self, answer: Result<T, CallError>) -> Result<T, CallError> {
+        let silent = matches!(answer, Err(CallError::Unknown));
+        self.silent.store(silent, Ordering::Relaxed);
+        answer
     }
 
     /// Does a fault with `odds` strike now? One member stops at a time, and
@@ -295,6 +310,7 @@ impl<J: Journal> Journal for Line<J> {
         );
         self.writes(leader);
         self.seen().just_won = false;
+        self.seen().floor_unknown = false;
         let own_run = !is_command && !self.foreign.load(Ordering::Relaxed);
         if let Some(Record::Begin { covers_up_to }) = first
             && own_run
@@ -312,7 +328,7 @@ impl<J: Journal> Journal for Line<J> {
             let mut seen = self.seen();
             seen.cut |= own_run;
             seen.dropped = Some((leader, seq));
-            return Err(CallError::Unknown);
+            return self.heard(Err(CallError::Unknown));
         }
         if self.lands_late
             && leader == LeaderUuid::UNSET
@@ -324,7 +340,7 @@ impl<J: Journal> Journal for Line<J> {
             seen.cut = true;
             let reads = self.random.random_range(1..LATE_READS);
             seen.on_their_way.push((reads, records));
-            return Err(CallError::Unknown);
+            return self.heard(Err(CallError::Unknown));
         }
         let answer = self.inner.write(leader, seq, records).await;
         let landed = matches!(&answer, Ok(written) if !written.duplicate);
@@ -350,11 +366,11 @@ impl<J: Journal> Journal for Line<J> {
         let lost = match &answer {
             Err(CallError::TooLarge) => false,
             _ if is_command => self.strikes(self.lose) || self.is_late(Late::Transfer),
-            _ => self.strikes(LOSE_CHECKPOINT) || (landed && self.is_late(Late::Checkpoint)),
+            _ => self.strikes(LOSE_CHECKPOINT) || self.is_late(Late::Checkpoint),
         };
         if lost {
             self.seen().cut |= own_run;
-            return Err(CallError::Unknown);
+            return self.heard(Err(CallError::Unknown));
         }
         let inside = run_goes_on && answer.is_ok() && leader == LeaderUuid::UNSET;
         if self.strikes(if inside { STOP_INSIDE } else { self.stop }) {
@@ -367,15 +383,24 @@ impl<J: Journal> Journal for Line<J> {
             }
             self.registry.record(Event::Resumed(self.me));
         }
-        answer
+        self.heard(answer)
     }
 
     async fn read(&self, from: Seq, max: usize) -> Result<Page, CallError> {
         let answer = self.inner.read(from, max).await;
         let landing = self.seen().landing(false);
         self.land(landing).await;
-        let odds = if std::mem::take(&mut self.seen().just_won) {
+        let (just_won, floor_unknown) = {
+            let mut seen = self.seen();
+            (
+                std::mem::take(&mut seen.just_won),
+                std::mem::take(&mut seen.floor_unknown),
+            )
+        };
+        let odds = if just_won {
             LOSE_FOLD
+        } else if floor_unknown {
+            LOSE_FLOOR
         } else {
             self.lose_read
         };
@@ -414,9 +439,12 @@ impl<J: Journal> Journal for Line<J> {
         let landing = self.seen().landing(true);
         self.land(landing).await;
         let answer = self.inner.truncate(leader, up_to, seen).await;
-        if answer.is_ok() && self.is_late(Late::Truncate) {
-            return Err(CallError::Unknown);
-        }
-        self.or_lost(answer, LOSE_TRUNCATE)
+        let answer = if self.is_late(Late::Truncate) {
+            Err(CallError::Unknown)
+        } else {
+            self.or_lost(answer, LOSE_TRUNCATE)
+        };
+        self.seen().floor_unknown = matches!(answer, Err(CallError::Unknown));
+        self.heard(answer)
     }
 }

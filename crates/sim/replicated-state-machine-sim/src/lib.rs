@@ -39,23 +39,24 @@ use journal_sim::operation::Writers;
 
 /// What the members must do on some seed of a campaign, at every level and
 /// in both writer modes.
-const MOVES: [&str; 12] = [
+const MOVES: [&str; 13] = [
     "applied",
     "refused by the ledger",
     "checkpoint",
     "truncate",
+    "truncate found by a read",
+    "truncate with no answer",
     "new member from a checkpoint",
     "foreign records",
     "record too large",
     "outcome jumped",
     "transfer of a turn found later",
     "checkpoint of a turn found later",
-    "truncate with no answer",
     "checkpoint went on after a lost answer",
 ];
 
 /// The same, on a journal with one writer.
-const ONE_MOVES: [&str; 9] = [
+const ONE_MOVES: [&str; 10] = [
     "led",
     "deposed",
     "proposal with no writer",
@@ -65,6 +66,7 @@ const ONE_MOVES: [&str; 9] = [
     "led with a late fold",
     "checkpoint of a deposed member that read on",
     "checkpoint ended after a depose",
+    "settled by a read",
 ];
 
 /// The same, on a journal with many writers.
@@ -87,7 +89,7 @@ const MANY_MOVES: [&str; 11] = [
 const FAULTY_MOVES: [&str; 1] = ["write with no answer"];
 
 /// The same, on a journal with one writer.
-const ONE_FAULTY_MOVES: [&str; 7] = [
+const ONE_FAULTY_MOVES: [&str; 8] = [
     "settled",
     "settled a checkpoint write",
     "settled a write that had not landed",
@@ -95,6 +97,7 @@ const ONE_FAULTY_MOVES: [&str; 7] = [
     "proposal while a write waits",
     "truncate while a write waits",
     "checkpoint write with no answer",
+    "found after a depose",
 ];
 
 /// The same, on a journal with many writers.

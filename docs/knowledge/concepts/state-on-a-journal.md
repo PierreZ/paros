@@ -62,8 +62,12 @@ appends and then plays the log until that entry and returns the result" ([LSP §
 
 - **A write with no answer.** With one writer, the member sends the same records again at the
   same position (`Member::settle`). The journal answers a copy of a write it took as a duplicate,
-  under any writer (`docs/design/journal-calls.md`), so the command applies once. With many
-  writers, the journal knows no copy: the member never sends the command again. The program
+  under any writer (`docs/design/journal-calls.md`), so the command applies once. A journal can
+  answer each write later than the member waits. So when the copy gets no answer either, the member
+  reads at the position. While the member is the writer, its record there says that the write landed,
+  and nothing there says that it can still land. After another writer took the journal, nothing there
+  says that it never lands, and the same bytes do not say who wrote them (`Error::Found`). `Member::truncate` reads the floor in the same
+  way. With many writers, the journal knows no copy: the member never sends the command again. The program
   proposes the command again, and the state machine applies it once by an id in the command.
 - **A checkpoint with no answer.** The member calls `Member::checkpoint` again. It reads how many
   bytes of its run landed (`Fold::landed`) and writes the rest of the same run. If its fold took the
