@@ -185,8 +185,9 @@ also covers `create_answer_is_lost`, `controller_dies_after_its_write`,
 `reference_of_a_dead_process`. `crates/bin/parosd/tests/client/scenarios.rs`
 has one test for each scenario of a client: `two_tenants_use_one_name`,
 `create_answer_is_lost`, `two_clients_create_one_name`,
-`machine_reads_an_old_state`, `open_while_the_journal_heals` and
-`client_knows_one_dead_machine`. No judge covers `too_few_machines_answer` and
+`reference_of_a_dead_process`, `machine_reads_an_old_state`,
+`open_while_the_journal_heals`, `client_knows_one_dead_machine` and
+`journal_goes_on_with_no_controller`. No judge covers `too_few_machines_answer` and
 `create_right_after_a_takeover` yet.
 
 | Scenario | What must hold |
@@ -210,6 +211,7 @@ has one test for each scenario of a client: `two_tenants_use_one_name`,
 | `late_register_of_a_lost_machine` | A late first call of a lost id does not leave the cell without a stable state |
 | `open_while_the_journal_heals` | The client reads and writes from the configuration that `open` gave |
 | `client_knows_one_dead_machine` | The client reaches the cell through another machine |
+| `journal_goes_on_with_no_controller` | The journals take writes and reads. `create` says "not ready", and works again when a controller leads |
 
 ## The election
 

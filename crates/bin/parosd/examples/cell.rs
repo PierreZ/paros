@@ -9,7 +9,7 @@
 
 use std::net::SocketAddr;
 use std::pin::pin;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -45,17 +45,26 @@ fn records(texts: &[&str]) -> Vec<Value> {
     texts.map(|text| Value::from(text.as_bytes())).collect()
 }
 
-/// The machine that is dead, once there is one.
+/// The machine that has to die, and whether it is dead.
 #[derive(Clone, Default)]
-struct Dead(Arc<Mutex<Option<SocketAddr>>>);
+struct Dead(Arc<Mutex<(Option<SocketAddr>, bool)>>);
 
 impl Dead {
-    fn get(&self) -> Option<SocketAddr> {
-        *self.0.lock().expect("no thread panicked")
+    fn get(&self) -> MutexGuard<'_, (Option<SocketAddr>, bool)> {
+        self.0.lock().expect("no thread panicked")
     }
 
-    fn set(&self, machine: SocketAddr) {
-        *self.0.lock().expect("no thread panicked") = Some(machine);
+    /// Waits until it `is` so.
+    async fn until(
+        &self,
+        ctx: &SimContext,
+        is: impl Fn(&(Option<SocketAddr>, bool)) -> bool,
+    ) -> SimulationResult<()> {
+        while !is(&self.get()) {
+            let slept = ctx.time().sleep(Duration::from_millis(10)).await;
+            slept.map_err(failed)?;
+        }
+        Ok(())
     }
 }
 
@@ -73,18 +82,14 @@ impl Process for Machine {
         let others = (1..=MACHINES).map(socket).filter(|other| *other != me);
         let settings = Settings::new(me, "parosd", others.collect());
         let watch = Reports(|machine, found| println!("{me}: {machine:?} starts, {found:?}"));
-        let death = async {
-            while self.0.get() != Some(me) {
-                ctx.time().sleep(Duration::from_millis(10)).await?;
-            }
-            Ok(())
-        };
+        let death = self.0.until(ctx, |dead| dead.0 == Some(me));
         let runs = parosd::run(ctx.providers().clone(), &settings, &watch);
         match select(pin!(runs), pin!(death)).await {
             Either::Left((ended, _)) => Err(failed(format!("{me}: {ended:?}"))),
             Either::Right((died, _)) => {
+                self.0.get().1 = true;
                 println!("{me}: dead");
-                died.map_err(|error: moonpool_sim::TimeError| failed(error))
+                died
             }
         }
     }
@@ -115,14 +120,18 @@ impl Workload for Program {
             (1..=MACHINES).map(socket).collect(),
             Patience::DEFAULT,
         );
-        match select(pin!(use_cell(&client, &self.0)), pin!(driver.run())).await {
+        match select(pin!(use_cell(ctx, &client, &self.0)), pin!(driver.run())).await {
             Either::Left((done, _)) => done,
             Either::Right((error, _)) => Err(failed(error)),
         }
     }
 }
 
-async fn use_cell(client: &Client<SimProviders>, dead: &Dead) -> SimulationResult<()> {
+async fn use_cell(
+    ctx: &SimContext,
+    client: &Client<SimProviders>,
+    dead: &Dead,
+) -> SimulationResult<()> {
     client.init(WriteLimits::DEFAULT).await.map_err(failed)?;
 
     // Each tenant has its own journal `orders`.
@@ -141,10 +150,11 @@ async fn use_cell(client: &Client<SimProviders>, dead: &Dead) -> SimulationResul
     assert_eq!(read(&acme, &orders).await?, records(&["a1", "a2"]));
     assert_eq!(read(&beta, &orders).await?, records(&["b1", "b2", "b3"]));
 
-    // The first two records of one tenant go. The other tenant keeps its own.
+    // The first records go. Each journal keeps its own place.
+    trim(&acme, &orders, Seq(1)).await?;
     trim(&beta, &orders, Seq(2)).await?;
+    assert_eq!(read(&acme, &orders).await?, records(&["a2"]));
     assert_eq!(read(&beta, &orders).await?, records(&["b3"]));
-    assert_eq!(read(&acme, &orders).await?, records(&["a1", "a2"]));
 
     // A machine with a member of both journals dies.
     let one = acme.describe(&orders).await.map_err(failed)?;
@@ -153,11 +163,13 @@ async fn use_cell(client: &Client<SimProviders>, dead: &Dead) -> SimulationResul
     let others = &other.booking().nodes.members;
     let both = members.find(|on| others.values().any(|other| other == *on));
     // Two groups of three among five machines share one.
-    dead.set(one.machines()[both.expect("a machine with both")]);
+    let machine = one.machines()[both.expect("a machine with both")];
+    dead.get().0 = Some(machine);
+    dead.until(ctx, |dead| dead.1).await?;
 
     append(&acme, &orders, &["a3"]).await?;
     append(&beta, &orders, &["b4"]).await?;
-    assert_eq!(read(&acme, &orders).await?, records(&["a1", "a2", "a3"]));
+    assert_eq!(read(&acme, &orders).await?, records(&["a2", "a3"]));
     assert_eq!(read(&beta, &orders).await?, records(&["b3", "b4"]));
     println!("both journals go on without the dead machine");
     Ok(())

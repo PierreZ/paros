@@ -10,7 +10,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use clap::Parser;
 use futures::future::{Either, select};
-use moonpool_rpc::{RpcConfig, RpcDriver};
+use moonpool_rpc::{RpcConfig, RpcDriver, RpcHandle};
 use moonpool_sim::{
     FaultContext, FaultInjector, Process, SimContext, SimProviders, SimTimeProvider,
     SimulationBuilder, SimulationError, SimulationResult, TimeProvider,
@@ -20,7 +20,7 @@ use paros_client::{
     rpc_config,
 };
 use paros_consensus::WriteOp;
-use paros_consensus::journal::JournalView;
+use paros_consensus::journal::{JournalView, WriterMode};
 use paros_consensus::matchmaker::{MatchmakerWriteOp, RegistryStorage};
 use paros_control::cell::{Cell, Command, Description, MachineId, Step, Task};
 use paros_journal::ports::{Network, Storage};
@@ -40,7 +40,7 @@ pub const POLL: Duration = Duration::from_millis(50);
 /// The time between two looks at the cuts that a test asks for.
 const CUT: Duration = Duration::from_millis(1);
 
-/// How long a machine with `trusts_silence` waits for a read: less than the
+/// How long the machine of `trusts_silence` waits for a read: less than the
 /// time after which it calls a read slow.
 const SILENCE: Duration = Duration::from_millis(500);
 
@@ -72,9 +72,9 @@ pub struct Faults {
     pub dies_after_a_create: bool,
     /// The machine that died so.
     pub died: Option<String>,
-    /// A planted break: a machine takes a control journal that does not answer
-    /// for one with nothing new.
-    pub trusts_silence: bool,
+    /// A planted break: this machine takes a control journal that does not
+    /// answer for one with nothing new.
+    pub trusts_silence: Option<String>,
 }
 
 #[derive(Clone, Default)]
@@ -241,8 +241,10 @@ impl<'a> Watch for Watched<'a> {
         network
     }
 
-    fn journal<J: Journal>(&self, _: &Description, inner: J) -> Watching<'a, J> {
+    fn journal<J: Journal>(&self, journal: &Description, inner: J) -> Watching<'a, J> {
         Watching {
+            // The other journal of the cell, the election, has many writers.
+            control: journal.booking().writers == WriterMode::Single,
             inner,
             time: self.time.clone(),
             machines: self.machines,
@@ -260,6 +262,8 @@ struct Watching<'a, J> {
     time: SimTimeProvider,
     machines: &'a Machines,
     me: String,
+    /// Whether this is the control journal.
+    control: bool,
     /// What the last read that had an answer said of the journal.
     last: Mutex<Option<JournalView>>,
 }
@@ -294,7 +298,8 @@ impl<J: Journal> Journal for Watching<'_, J> {
     async fn read(&self, from: Seq, max: usize) -> Result<Page, CallError> {
         let last = || self.last.lock().expect("no test thread panicked");
         let read = self.inner.read(from, max);
-        let read = if self.machines.lock().trusts_silence {
+        let trusts = self.control && self.machines.lock().trusts_silence.as_ref() == Some(&self.me);
+        let read = if trusts {
             match select(pin!(read), pin!(self.time.sleep(SILENCE))).await {
                 Either::Left((read, _)) => read,
                 Either::Right(_) => Err(CallError::Unknown),
@@ -307,7 +312,7 @@ impl<J: Journal> Journal for Watching<'_, J> {
                 *last() = Some(page.view);
                 Ok(page)
             }
-            Err(CallError::Unknown) if self.machines.lock().trusts_silence => {
+            Err(CallError::Unknown) if trusts => {
                 let view = last().ok_or(CallError::Unknown)?;
                 Ok(Page {
                     from,
@@ -351,6 +356,15 @@ pub async fn with_client<T>(
     patience: Patience,
     work: impl AsyncFnOnce(&Client<SimProviders>) -> SimulationResult<T>,
 ) -> SimulationResult<T> {
+    with_runtime(ctx, patience, async |client, _| work(client).await).await
+}
+
+/// Runs `work` with a client of the cell and its runtime.
+pub async fn with_runtime<T>(
+    ctx: &SimContext,
+    patience: Patience,
+    work: impl AsyncFnOnce(&Client<SimProviders>, &RpcHandle<SimProviders>) -> SimulationResult<T>,
+) -> SimulationResult<T> {
     let config = rpc_config(WriteLimits::DEFAULT, RpcConfig::default());
     let providers = ctx.providers().clone();
     let at = format!("{}:0", ctx.my_ip());
@@ -359,8 +373,8 @@ pub async fn with_client<T>(
     let me = rpc.address().expect("the runtime listens");
     let journals = JournalRpc::register(&rpc, &config).map_err(failed)?;
     let machines = (1..=MACHINES).map(socket).collect();
-    let client = Client::new(providers, rpc, journals, me, machines, patience);
-    match select(pin!(work(&client)), pin!(driver.run())).await {
+    let client = Client::new(providers, rpc.clone(), journals, me, machines, patience);
+    match select(pin!(work(&client, &rpc)), pin!(driver.run())).await {
         Either::Left((done, _)) => done,
         Either::Right((error, _)) => Err(failed(error)),
     }
