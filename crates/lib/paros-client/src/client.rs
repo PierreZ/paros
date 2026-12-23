@@ -68,8 +68,7 @@ pub fn rpc_config(limits: WriteLimits, base: RpcConfig) -> RpcConfig {
 /// Why a call of the client failed.
 #[derive(Debug)]
 pub enum ClientError {
-    /// No machine answered in time. A `create` may have an effect:
-    /// repeat it under the same request id.
+    /// No machine answered in time.
     NoAnswer,
     /// The machines answer, and none can serve the call yet: the cell may
     /// have no controller now. As [`ClientError::NoAnswer`], a `create` may
@@ -197,7 +196,7 @@ impl<P: RpcProviders> Client<P> {
     /// Creates the tenant `name`, and answers its id.
     ///
     /// It draws one request id and repeats the call under it. A program
-    /// that must go on after [`ClientError::NoAnswer`] keeps its own request
+    /// that must go on after [`ClientError::NotReady`] keeps its own request
     /// id and uses [`Client::create_tenant_as`].
     ///
     /// # Errors
