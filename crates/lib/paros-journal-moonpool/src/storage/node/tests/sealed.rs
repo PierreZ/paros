@@ -235,32 +235,99 @@ fn a_damaged_interim_state_loses_the_base_again() {
     });
 }
 
-/// A crash can keep the sealed state that ended the damage and lose the clear
-/// of the interim one. The load takes the newer state, and the next batch
-/// clears the older one.
+/// A crash keeps the interim state and loses the metainfo of its batch. The
+/// chosen index of the older metainfo counts slots that only the lost state
+/// held, so the load cuts it at the first slot with no record, and the node
+/// boots.
 #[test]
-fn a_left_interim_state_is_cleared() {
-    let dir = Dir::new("node-sealed-interim-left");
+fn an_interim_state_that_lost_its_metainfo_boots() {
+    let dir = Dir::new("node-sealed-interim-ahead");
     run(async {
-        let mut store = formatted(&dir, JournalConfig::small()).await;
+        let provider = TokioStorageProvider::new();
+        let member = config().with_peers(NODES);
+        NodeStore::format(provider, dir.path(), ID, JournalConfig::small(), member)
+            .await
+            .expect("format");
+        let mut store = reopened(&dir);
         loaded(&mut store).await;
-        store.persist(&[jump(9)]).await.expect("persist");
+        let mut writes = vec![jump(9)];
+        writes.extend((9..=12).map(|slot| learn(slot, ballot(1, 1), write(slot, b"record"))));
+        writes.push(WriteOp::SetChosenIndex(Slot(12)));
+        store.persist(&writes).await.expect("persist");
         drop(store);
-        let payload = postcard::to_allocvec(&(Slot(0), Slot(4), state(3, 4))).expect("encode");
-        let mut batch = Batch::new();
-        batch.put(INTERIM, 0, ballot_id(ballot(0, 0)), payload);
-        commit(&dir, batch).await;
+        let payload = postcard::to_allocvec(&(Slot(0), Slot(9), state(3, 9))).expect("encode");
+        damage(&dir, &payload);
+        commit(&dir, interim(4)).await;
         let mut store = reopened(&dir);
         let image = loaded(&mut store).await;
-        assert_eq!(image.sealed_state(), state(3, 9));
-        assert_eq!(image.learned_first(), Slot(9));
-        let vote = accept(20, ballot(1, 1), write(20, b"vote"));
-        store.persist(&[vote]).await.expect("persist");
-        let (journal, _) = store.open.as_mut().expect("an open store");
-        let entries = journal.replay(INTERIM..).await.expect("replay");
-        assert_eq!(entries.len(), 1, "the interim state is cleared");
-        assert_eq!(loaded(&mut store).await.sealed_state(), state(3, 9));
+        assert_eq!(image.learned_first(), Slot(4));
+        assert_eq!(image.initial_state().0.chosen_index, Some(Slot(3)));
+        assert_eq!(image.learned_last(), Some(Slot(12)));
+        let node = ColocatedNode::new(&image, Limits::DEFAULT);
+        assert_eq!(node.replica().journal(), state(3, 4));
+        // With each record there, the chosen index stays, over a damaged one
+        // too.
+        let mut writes: Vec<_> = (4..=8)
+            .map(|slot| {
+                learn(
+                    slot,
+                    ballot(1, 1),
+                    write(slot, format!("late-{slot}").as_bytes()),
+                )
+            })
+            .collect();
+        writes.push(WriteOp::SetChosenIndex(Slot(12)));
+        store.persist(&writes).await.expect("persist");
+        drop(store);
+        damage(&dir, b"late-6");
+        let image = loaded(&mut reopened(&dir)).await;
+        assert_eq!(image.learned_faulty(), [Slot(6)]);
+        assert_eq!(image.initial_state().0.chosen_index, Some(Slot(12)));
     });
+}
+
+/// A batch with the interim state at `floor` and nothing else.
+fn interim(floor: u64) -> Batch {
+    let sealed = (Slot(0), Slot(floor), state(3, floor));
+    let payload = postcard::to_allocvec(&sealed).expect("encode");
+    let mut batch = Batch::new();
+    batch.put(INTERIM, 5, ballot_id(ballot(5, 1)), payload);
+    batch
+}
+
+/// An entry at `SEALED` that read damaged at one boot can read well at the
+/// next one, so an interim state can stand beside a good entry. The load
+/// takes the entry at `SEALED`, with the promise that the interim state
+/// proves. The next batch clears the interim state, and the scrub of an idle
+/// store does too.
+#[test]
+fn a_left_interim_state_is_cleared() {
+    for idle in [false, true] {
+        let dir = Dir::new(&format!("node-sealed-interim-left-{idle}"));
+        run(async {
+            let mut store = formatted(&dir, JournalConfig::small()).await;
+            loaded(&mut store).await;
+            store.persist(&[jump(9)]).await.expect("persist");
+            drop(store);
+            commit(&dir, interim(4)).await;
+            let mut store = reopened(&dir);
+            let image = loaded(&mut store).await;
+            assert_eq!(image.sealed_state(), state(3, 9));
+            assert_eq!(image.learned_first(), Slot(9));
+            let promise = image.initial_state().0.max_promised_ballot;
+            assert_eq!(promise, ballot(5, 1));
+            if idle {
+                store.scrub(true).await.expect("scrub");
+            } else {
+                let vote = accept(20, ballot(5, 1), write(20, b"vote"));
+                store.persist(&[vote]).await.expect("persist");
+            }
+            let (journal, _) = store.open.as_mut().expect("an open store");
+            let entries = journal.replay(INTERIM..).await.expect("replay");
+            assert_eq!(entries.len(), 1, "the interim state is cleared");
+            assert_eq!(loaded(&mut store).await.sealed_state(), state(3, 9));
+        });
+    }
 }
 
 /// moonpool writes the metainfo after the entries of a batch, so a crash
