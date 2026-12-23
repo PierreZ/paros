@@ -195,8 +195,8 @@ pub fn is_gone(error: &io::Error) -> bool {
 /// The name of the shard of the simulation whose records the store of
 /// `id` holds (`moonpool_buggify::shard`, `record!`): the store of a node
 /// holds its node's copy of each slot of the shard of the nodes, a record
-/// for each position. The store of a matchmaker declares no record: a
-/// damage of any byte of it loses the whole store ([`families_of`]). The id
+/// for each position. The store of a matchmaker names no shard: its
+/// records count for every shard that it claims ([`families_of`]). The id
 /// is the one [`journal_id`] gives. An id that names no node store names
 /// no shard.
 pub(super) fn shard_of(id: JournalId) -> Option<String> {
@@ -208,7 +208,7 @@ pub(super) fn shard_of(id: JournalId) -> Option<String> {
 }
 
 /// The families of shards of the simulation that the store of `id` is one
-/// whole copy of, with no record: the store of a matchmaker is a copy of
+/// whole copy of, with no record of their own: the store of a matchmaker is a copy of
 /// every shard of the matchmakers of its journal
 /// ([`paros_journal::shard::matchmaker_family`]: its set, the pool, and the
 /// booking of each caller and each owner of a handover), on the machines
@@ -217,8 +217,9 @@ pub(super) fn shard_of(id: JournalId) -> Option<String> {
 /// created and each time it opens. So a wiped matchmaker holds no copy
 /// until its store is created again, which never happens under its id
 /// (#1766 (matchmaker failure: one owner), rule 1): a declaration that
-/// names it again does not count it as a copy. A damage of any byte of the
-/// store costs every copy. The store of a node is a copy of every shard
+/// names it again does not count it as a copy. A damage that the store
+/// cannot repair (an entry, or both copies of the metainfo or of a file
+/// header) costs every copy. The store of a node is a copy of every shard
 /// of the nodes of its journal that holds no record
 /// ([`paros_journal::shard::node_families`]: the registrations, the
 /// bookings and the node pool): a
@@ -480,7 +481,7 @@ mod tests {
         assert_eq!(
             shard_of(journal_id(journal, StoreKind::Matchmaker, 3)),
             None,
-            "a matchmaker store declares no record"
+            "a matchmaker store names no shard"
         );
         assert_eq!(shard_of(JournalId(1)), None);
     }

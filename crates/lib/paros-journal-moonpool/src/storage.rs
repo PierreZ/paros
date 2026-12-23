@@ -77,13 +77,17 @@
 //! `JournalConfig` (`paros_journal::shard`): moonpool-journal then declares
 //! each put as one record of that shard, its slot the identifier
 //! (`moonpool_buggify::record!`), so a simulation may damage one slot of one
-//! node, and the same slot on no majority. The matchmaker store declares
-//! no record: it is one whole copy of every shard of the matchmakers of
+//! node, and the same slot on no majority. The matchmaker store names no
+//! shard: it is one whole copy of every shard of the matchmakers of
 //! its journal (the set, the pool, the bookings of a handover:
 //! `paros_journal::shard`), and claims its meta file for that family
-//! (`JournalConfig::families`). A damage of any of its bytes costs every
-//! copy, and a wiped matchmaker holds no copy until its store is created
-//! again, which never happens under its id. The node store claims its
+//! (`JournalConfig::families`). moonpool-journal declares its records with
+//! no shard: each entry, and the two copies of the metainfo and of each
+//! file header. A damaged entry, or damage on both copies of one of these,
+//! costs every copy; damage that the store repairs from a second copy (a
+//! hint record, one of two copies) costs nothing. A wiped matchmaker holds
+//! no copy until its store is created again, which never happens under its
+//! id. The node store claims its
 //! meta file in the same way for every shard of its journal's nodes that
 //! holds no record (`paros_journal::shard::node_families`): the older
 //! prior configurations, the registrations, the bookings and the node
