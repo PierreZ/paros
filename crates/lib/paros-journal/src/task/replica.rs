@@ -326,7 +326,7 @@ mod tests {
 
     use super::Replica;
     use crate::config::{Address, AddressBook, JournalConfig, endpoint_of, replica_node_id};
-    use crate::ports::{Network, Scrubbed, Storage};
+    use crate::ports::{Network, Scrub, Storage};
     use crate::task::counted::Counted;
     use crate::task::reads::Reads;
     use crate::wire::Packet;
@@ -346,8 +346,8 @@ mod tests {
             std::future::ready(Ok(()))
         }
 
-        fn scrub(&mut self, _soon: bool) -> impl Future<Output = io::Result<Scrubbed>> {
-            std::future::ready(Ok(Scrubbed::Pass))
+        fn scrub(&mut self, _soon: bool) -> impl Future<Output = io::Result<Scrub>> {
+            std::future::ready(Ok(Scrub::UNCHECKED))
         }
     }
 
