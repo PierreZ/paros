@@ -26,8 +26,9 @@ pub enum Break {
     /// The reads of a member that is blind say that the journal holds nothing
     /// new, so it goes on with its renewals. The judge `reads` turns red.
     BlindAndSure,
-    /// The last record of a checkpoint lands as garbage, so none is whole.
-    /// The judge `short` turns red.
+    /// The last record of a checkpoint lands as garbage, so none is whole, and
+    /// its write gets no answer: a member that got one would write the record
+    /// again and again in one call. The judge `short` turns red.
     NoEnd,
     /// A truncate goes one record too far, into the checkpoint. The judge
     /// `contract` turns red: no new candidate can start.

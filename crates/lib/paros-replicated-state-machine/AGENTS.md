@@ -15,17 +15,18 @@ paros-journal.
 - `src/fold.rs` → `Fold` (pure), `Folded`, `FoldError`; the four rules of a
   run are in the module doc. A fold from a floor holds no state until it
   takes the first whole run that covers up to the floor or above.
+- `src/pieces.rs` → `Pieces`, the bytes of a run that landed, in any order.
 - `src/member.rs` → `Member` (`sync`, `lead`, `propose`, `settle`,
   `checkpoint`, `truncate`), `Tunables`, `Applied`, `Settled`, `Error`. One
   writer: `writer` and `tail`, an `Unsettled` write blocks every other
   write, `lead` and `truncate` until `settle`. Many writers: a command never
   goes again. `checkpoint` keeps its `OpenRun` until the run ends.
 - `examples/kv.rs` → the one example, run by the `checks` job.
-- `tests/scenarios.rs` → one test for each rule, on `MemJournal` and four
+- `tests/scenarios.rs` → one test for each rule, on `MemJournal` and its
   wrappers (`Lossy` loses writes, truncates
   and their answers, `Busy` cuts a record in before a
   write, `Then` lets another member act just after a write, `Late` lands
-  each write after the next read).
+  each write after the next read, `Slow` keeps several calls under way).
 - `tests/random_calls.rs` → members make random calls in both writer modes,
   and must agree with a new member.
 

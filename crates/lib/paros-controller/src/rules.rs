@@ -736,6 +736,10 @@ fn retirable(
         leading.prior.is_empty(),
         "an effective floor leaves no prior configuration in force"
     );
+    assert_eq!(
+        leading.prior_cut, 0,
+        "an effective floor cuts no prior configuration"
+    );
     view.nodes()
         .values()
         .filter(|aged| aged.age <= policy.max_age)
