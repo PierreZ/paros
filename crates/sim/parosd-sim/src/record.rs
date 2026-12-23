@@ -22,6 +22,7 @@
 //! judge of votes and the judge of the quiet tail.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -35,7 +36,7 @@ use moonpool_sim::{
 use paros_consensus::Ballot;
 use paros_consensus::journal::JournalId;
 use paros_consensus::matchmaker::{MatchmakerWriteOp, MemRegistry};
-use paros_control::cell::{Booking, Description, MachineId, Plan, Task, TenantId};
+use paros_control::cell::{Booking, Cell, Description, MachineId, Plan, Task, TenantId};
 use paros_journal::config::Role;
 use paros_journal_moonpool::address;
 use parosd::Found;
@@ -45,7 +46,7 @@ use crate::ledger::Ledger;
 use crate::machine::Pace;
 use crate::program::waves;
 use crate::reigns::Reigns;
-use crate::socket;
+use crate::{shape, socket};
 
 const KEY: &str = "parosd-sim record";
 
@@ -76,6 +77,8 @@ struct Inner {
     waves: bool,
     /// The machine that the quiet tail holds down.
     held: Option<String>,
+    /// How many runs of a task began.
+    runs: u64,
     /// The last move of each journal, by the ballot that ends it, with how
     /// many more of its garbage collections the network loses.
     moves: BTreeMap<JournalId, (Ballot, u32)>,
@@ -131,10 +134,32 @@ struct Machine {
     kept: bool,
     /// The tasks that ran from a store of its disk.
     stores: BTreeSet<Task>,
+    /// The tasks that it runs now, each with the number of its [`Run`].
+    running: BTreeMap<Task, u64>,
     /// The cell of the tasks that it runs since its last start.
     cell: Option<TenantId>,
     /// The manifest that a planted break did not finish to write.
     planting: Option<Vec<Vec<u8>>>,
+}
+
+/// One run of a task, from [`Record::runs`] on. The task runs no more once this
+/// drops, except when a later run of it began.
+pub struct Run {
+    record: Record,
+    ip: String,
+    task: Task,
+    number: u64,
+}
+
+impl Drop for Run {
+    fn drop(&mut self) {
+        let mut inner = self.record.lock();
+        if let Some(machine) = inner.machines.get_mut(&self.ip)
+            && machine.running.get(&self.task) == Some(&self.number)
+        {
+            machine.running.remove(&self.task);
+        }
+    }
 }
 
 fn now_ms(ctx: &SimContext) -> u64 {
@@ -164,16 +189,21 @@ fn disk_struck(ctx: &SimContext) -> bool {
     ctx.faults().count(struck) > 0
 }
 
-/// The name of `task` in the event stream of its journal.
+/// The name of `task` in the event stream of its journal. A cell counts its
+/// ids from one, and the tasks with an index count from the top.
 fn task_id(task: Task) -> TaskId {
     match task.role {
         Role::Matchmaker(id) => matchmaker_task(id),
         Role::Node(id) | Role::Controller(id) => node_task(id),
-        Role::Batcher(_) | Role::Unbatcher(_) | Role::ProxyLeader(_) => {
-            unreachable!("a cell books no stateless task")
-        }
+        Role::Batcher(index) => from_the_top(3 * index),
+        Role::Unbatcher(index) => from_the_top(3 * index + 1),
+        Role::ProxyLeader(index) => from_the_top(3 * index + 2),
         Role::Replica(_) => unreachable!("a cell books no replica"),
     }
+}
+
+fn from_the_top(n: usize) -> TaskId {
+    TaskId(u16::MAX - u16::try_from(n).expect("a journal has few tasks of a role"))
 }
 
 impl Record {
@@ -428,6 +458,7 @@ impl Record {
         let machine = inner.machines.entry(ip.to_owned()).or_default();
         machine.starts += 1;
         machine.cell = None;
+        machine.running.clear();
         let disk_gone = wipes > machine.wipes;
         machine.wipes = wipes;
         if disk_gone {
@@ -463,7 +494,11 @@ impl Record {
 
     /// The machine of `ctx` stopped.
     pub fn stops(&self, ip: &str) {
-        self.lock().up.remove(ip);
+        let mut inner = self.lock();
+        inner.up.remove(ip);
+        if let Some(machine) = inner.machines.get_mut(ip) {
+            machine.running.clear();
+        }
     }
 
     /// The machine of `ctx` lost its disk: every task that ran from it is
@@ -489,6 +524,10 @@ impl Record {
     }
 
     /// The store of `task` is lost.
+    ///
+    /// # Panics
+    ///
+    /// When `task` keeps nothing on disk.
     pub fn lose(&self, task: Task, ctx: &SimContext) {
         if !self.lock().lost.insert(task) {
             return;
@@ -497,17 +536,19 @@ impl Record {
         let recorder = self.recorder(task, ctx);
         match task.role {
             Role::Node(_) => recorder.wiped(),
-            _ => recorder.matchmaker_lost(),
+            Role::Matchmaker(_) => recorder.matchmaker_lost(),
+            role => panic!("a {} keeps nothing to lose", role.name()),
         }
     }
 
-    /// The machine of `ctx` runs `task` now.
-    pub fn runs(&self, task: Task, ctx: &SimContext) {
+    /// The machine of `ctx` runs `task` now, until the caller drops the [`Run`].
+    #[must_use]
+    pub fn runs(&self, task: Task, ctx: &SimContext) -> Run {
         self.note(ctx, format_args!("runs {}", task.name()));
         let me = ctx.my_ip();
         let created = self.created(task.journal);
+        let run = self.begin(task, me);
         let mut inner = self.lock();
-        inner.machines.entry(me.to_owned()).or_default().kept = true;
         if let Some(journal) = created {
             let here = address(socket(me), &task.name());
             let booked = journal.config().address(task.role) == Some(&here);
@@ -517,7 +558,7 @@ impl Record {
                 let why = format!("booked: {me} runs {}, which is not its task", task.name());
                 inner.reds.push(why);
             }
-            return;
+            return run;
         }
         inner.machines.entry(me.to_owned()).or_default().cell = Some(task.tenant);
         let other = inner
@@ -526,6 +567,63 @@ impl Record {
             .find(|(_, machine)| machine.cell.is_some_and(|cell| cell != task.tenant));
         let why = other.map(|(ip, _)| format!("one cell: {me} and {ip} hold two plans"));
         inner.reds.extend(why);
+        run
+    }
+
+    /// A new run of `task` on the machine at `ip`.
+    fn begin(&self, task: Task, ip: &str) -> Run {
+        let mut inner = self.lock();
+        inner.runs += 1;
+        let number = inner.runs;
+        let machine = inner.machines.entry(ip.to_owned()).or_default();
+        machine.kept = true;
+        machine.running.insert(task, number);
+        drop(inner);
+        Run {
+            record: self.clone(),
+            ip: ip.to_owned(),
+            task,
+            number,
+        }
+    }
+
+    /// Each journal of `cell` that has one proxy leader on a machine that runs
+    /// as the one it is booked on, and the index of this proxy leader.
+    #[must_use]
+    pub fn with_one_proxy_leader(&self, cell: &Cell) -> Vec<(JournalId, usize)> {
+        let inner = self.lock();
+        let runs = |on: MachineId| {
+            let ip = cell.machines()[&on].socket.ip().to_string();
+            let machine = inner.machines.get(&ip);
+            inner.up.contains(&ip) && machine.is_some_and(|one| one.id == Some(on))
+        };
+        let only = |booking: &Booking| {
+            let mut left = booking.tasks().filter_map(|(role, on)| match role {
+                Role::ProxyLeader(index) if runs(on) => Some(index),
+                _ => None,
+            });
+            let first = left.next()?;
+            left.next().is_none().then_some((booking.journal, first))
+        };
+        cell.bookings().filter_map(only).collect()
+    }
+
+    /// Whether the machine of `ctx` ran a task before on its disk.
+    #[must_use]
+    pub fn ran_before(&self, ctx: &SimContext) -> bool {
+        let inner = self.lock();
+        inner.machines.get(ctx.my_ip()).is_some_and(|one| one.kept)
+    }
+
+    /// Each task of `cell` with no store that must run now and does not.
+    #[must_use]
+    pub fn stopped(&self, cell: &Cell) -> Vec<Task> {
+        let inner = self.lock();
+        let now = |at: SocketAddr, task: &Task| {
+            let machine = inner.machines.get(&at.ip().to_string())?;
+            Some((machine.id?, machine.running.contains_key(task)))
+        };
+        shape::stopped(cell, now).collect()
     }
 
     /// Whether a journal of `plan` lost most of its first nodes or most of
@@ -660,6 +758,18 @@ mod tests {
         journal: JournalId(2),
         role: Role::Matchmaker(MatchmakerId(3)),
     };
+
+    #[test]
+    fn the_end_of_an_old_run_does_not_end_the_new_one() {
+        let record = Record::default();
+        let runs = || record.lock().machines["m"].running.contains_key(&TASK);
+        let old = record.begin(TASK, "m");
+        let new = record.begin(TASK, "m");
+        drop(old);
+        assert!(runs(), "the new run goes on");
+        drop(new);
+        assert!(!runs(), "no run is left");
+    }
 
     fn floor(round: u64) -> [MatchmakerWriteOp; 1] {
         let watermark = Ballot {

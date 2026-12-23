@@ -1755,7 +1755,7 @@ impl ParosJournal {
             let mut lost = false;
             loop {
                 let (inner, again) = disks
-                    .replica(ctx, task.id, index, config.replica_config(index), lost)
+                    .replica(ctx, task.id, index, &config, lost)
                     .await
                     .map_err(disk)?;
                 let store = Relearned { inner, again };

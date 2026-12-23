@@ -32,13 +32,17 @@ Journal `acme/orders':
   Matchmakers            - 10.0.1.1:4500, 10.0.1.2:4500, 10.0.1.3:4500
   Spare matchmakers      - none
   Controllers            - 10.0.1.1:4500, 10.0.1.2:4500, 10.0.1.3:4500
+  Proxy leaders          - 10.0.1.1:4500, 10.0.1.2:4500, 10.0.1.3:4500
+  Batchers               - 10.0.1.1:4500, 10.0.1.2:4500, 10.0.1.3:4500
+  Unbatchers             - 10.0.1.1:4500, 10.0.1.2:4500, 10.0.1.3:4500
 
 By machine:
-  10.0.1.1:4500          - node, matchmaker, controller
-  10.0.1.2:4500          - node, matchmaker, controller
-  10.0.1.3:4500          - node, matchmaker, controller
+  10.0.1.1:4500          - node, matchmaker, controller, proxy leader, batcher, unbatcher
+  10.0.1.2:4500          - node, matchmaker, controller, proxy leader, batcher, unbatcher
+  10.0.1.3:4500          - node, matchmaker, controller, proxy leader, batcher, unbatcher (does not answer)
 
 The cell booked these machines when it created the journal.
+`parosctl status details' prints the nodes that are its members now.
 
 $ parosctl --cell 10.0.1.1:4500 write acme/orders first second
 Committed (positions 0 to 1)
@@ -79,6 +83,13 @@ command can end with the error of the timeout and print no fact.
 Journals with no spare left, or too few machines for a new journal, get a
 sentence at the end. `status details` has no line for a disk that was lost when
 another machine has the address.
+
+`show` asks each machine of the journal who it is. One with no mark answers, and
+is the one that the cell booked. `(new machine, not registered)` has the address
+of a machine that lost its disk, and runs none of these roles. `(unknown)`
+answers and does not say who it is. A machine that does not answer adds 2
+seconds: with a `--timeout` of a few seconds, the command can end with the error
+of the timeout.
 
 `--cell` takes several machines with commas between them. The variable
 `PAROS_CELL` stands for it.
@@ -145,8 +156,9 @@ moonpool-sim.
 
 ## Limits
 
-- `show` prints what the cell booked at the birth of the journal. It does not
-  know which spares replaced a member.
+- `show` prints what the cell booked at the birth of the journal, and which of
+  these machines answer now. It does not know which spares replaced a member,
+  nor whether each role of a machine runs.
 - `write` takes the place of the writer before it looks at the size: records
   that do not fit in one write are refused, and the old writer lost its place.
 - `read` ends with "the records below position N are gone" when the writer

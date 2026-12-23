@@ -5,7 +5,9 @@
 //! engine allows a reboot, a wipe or a storage fault only when each
 //! declared shard still keeps what its rule needs (moonpool-buggify,
 //! `shard`). Each call is the whole truth for its shard: the last call
-//! wins. So each shard has one caller, the party that decides its members.
+//! wins. So each shard has one caller, the party that decides its members,
+//! or several callers that all declare the one state that the run holds of
+//! it (`Ledger`).
 //! The journal declares its shards with the rule of its quorum system
 //! ([`keep_of`]): each set keeps a majority, or all but
 //! `tolerated_failures` stores on an acceptor grid:
@@ -72,6 +74,10 @@
 //!   journal lands on its disk: the journal names its records
 //!   (`JournalConfig::shard` of moonpool-journal), and the fault engine
 //!   counts a copy that a call adds only once its disk holds one.
+//! - its replica tier ([`replicas`]), when it has one: all but the failures
+//!   that the configurations in force tolerate. The leader declares it with
+//!   the nodes. A replica that reported and lost its store leaves it
+//!   ([`lose_replica`]) until it holds again what it reported.
 //! - each matchmaker set ([`matchmakers`]), one shard per generation,
 //!   which keeps a quorum of the set: the owner of the matchmaker set, a
 //!   journal controller, declares it when its handover chose a set: the
@@ -169,7 +175,7 @@ use paros_consensus::journal::JournalId;
 use paros_consensus::membership::{
     MatchmakerGeneration, MatchmakerId, MatchmakerSet, QuorumSystem,
 };
-use paros_consensus::{Ballot, NodeId};
+use paros_consensus::{Ballot, NodeId, Slot};
 
 use crate::config::{Address, AddressBook, JournalConfig, Replication};
 use crate::wire::{ChangeRefusal, ClientAnswer};
@@ -214,15 +220,66 @@ pub(crate) struct Ledger {
     /// Each node whose store is lost: it never runs again under its id
     /// ([`lose_node`]).
     lost: BTreeSet<NodeId>,
-    /// The hosts of the replica tier, in index order: fixed for the life
-    /// of the journal ([`declare_first`]).
-    replicas: Vec<String>,
+    /// The replica tier ([`replicas`]).
+    tier: Tier,
     /// Each matchmaker that joined under a new id, at its address
     /// ([`join_matchmaker`]): it is in no `JournalConfig`.
     joined_matchmakers: BTreeMap<MatchmakerId, Address>,
     /// Each matchmaker whose store is lost: it never runs again under its
     /// id ([`lose_matchmaker`]).
     lost_matchmakers: BTreeSet<MatchmakerId>,
+}
+
+/// What the shard of the replica tier ([`replicas`]) stands on.
+///
+/// The floor point counts a replica for every slot below its highest
+/// report, and the acceptors drop their votes there. So a replica is a
+/// whole copy while its store holds all that it ever reported. A replica
+/// whose store is lost starts again empty under its index: it leaves the
+/// shard before its new store exists ([`lose_replica`]), and comes back
+/// once it durably reported as much as before ([`replica_reported`]). A
+/// store that only exists holds nothing that a lost peer can learn from.
+#[derive(Debug, Default)]
+struct Tier {
+    /// The hosts of the replicas, in index order: fixed for the life of the
+    /// journal ([`declare_first`]).
+    hosts: Vec<String>,
+    /// The highest durable report of each replica that reported, by index.
+    reported: BTreeMap<usize, Slot>,
+    /// Each replica whose store is lost, by index, until it holds again
+    /// what it reported.
+    lost: BTreeSet<usize>,
+    /// The failures that the tier tolerates, and the ballot of the leader
+    /// that declared it, from the last call that the simulation took.
+    declared: Option<(usize, Option<Ballot>)>,
+}
+
+impl Tier {
+    /// The store of replica `index` is lost. Returns whether the replica
+    /// leaves the shard now: a replica that never reported stands behind no
+    /// slot of the floor point, so its empty store is as good as the first.
+    fn lose(&mut self, index: usize) -> bool {
+        self.reported.contains_key(&index) && self.lost.insert(index)
+    }
+
+    /// Replica `index` durably holds every slot below `watermark`. Returns
+    /// whether the replica comes back into the shard now.
+    fn report(&mut self, index: usize, watermark: Slot) -> bool {
+        let highest = self.reported.entry(index).or_insert(watermark);
+        let whole = watermark >= *highest;
+        *highest = watermark.max(*highest);
+        whole && self.lost.remove(&index)
+    }
+
+    /// The hosts of the replicas that are whole copies.
+    fn whole(&self) -> Vec<String> {
+        self.hosts
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| !self.lost.contains(index))
+            .map(|(_, host)| host.clone())
+            .collect()
+    }
 }
 
 /// What the shard of the node pool ([`node_pool`]) stands on, in hosts:
@@ -885,11 +942,6 @@ impl Ledger {
         self.pool.first_spares = spares.iter().cloned().collect();
     }
 
-    /// The hosts of the replica tier of the journal.
-    fn tier(&mut self, replicas: &[String]) {
-        self.replicas = replicas.to_vec();
-    }
-
     /// The journal controller at `by` offers the spares `spares` and
     /// reports the hosts `gone` gone (hosts). A controller that restarts at
     /// the same address replaces what it offered before; what is gone stays
@@ -1001,6 +1053,8 @@ pub fn nodes(journal: JournalId) -> String {
 
 /// The name of the shard of the replica tier of `journal`: the learned
 /// log of each replica (the leader declares it with the shard of the nodes).
+/// A replica that reported and lost its store leaves it until it holds
+/// again what it reported ([`lose_replica`]).
 #[must_use]
 pub fn replicas(journal: JournalId) -> String {
     format!("journal {} replicas", journal.0)
@@ -1399,9 +1453,9 @@ pub(crate) fn report_matchmaker(
 /// acceptors drop their votes, and only the replicas hold the slots. The
 /// floor point counts the `f + 1` replicas that reported highest, so the
 /// tier keeps all but `f` of its stores, `f` the failures that the
-/// configuration of fewest failures among `sets` tolerates. A replica whose
-/// store is lost holds no record of the shard until it learns the slots
-/// again, so the engine counts it as no copy of them.
+/// configuration of fewest failures among `sets` tolerates. A replica that
+/// reported and lost its store is no copy until it holds again what it
+/// reported ([`lose_replica`]).
 pub(crate) fn declare_nodes(
     config: &JournalConfig,
     sets: &[Vec<String>],
@@ -1419,44 +1473,88 @@ pub(crate) fn declare_nodes(
     }
     let admitted = with_ledger(config.journal, |ledger| {
         if ballot.is_some_and(|ballot| !ledger.admit(ballot)) {
-            return None;
+            return false;
         }
         ledger.lead(sets);
-        Some(ledger.replicas.clone())
+        let failures = sets
+            .iter()
+            .map(|set| config.quorum.tolerated_failures(set.len()))
+            .min()
+            .unwrap_or(0);
+        ledger.tier.declared = Some((failures, ballot));
+        true
     });
-    if let Some(Some(tier)) = admitted.as_ref() {
+    if admitted == Some(true) {
         declare_node_pool(config);
-        if !tier.is_empty() {
-            declare_tier(config, sets, tier, ballot);
-        }
+        declare_tier(config);
     }
-    let admitted = admitted.map(|tier| tier.is_some());
     admitted != Some(false)
 }
 
-/// Declares the shard of the replica tier `tier` (hosts) of the journal of
-/// `config` at the epoch of `ballot` ([`declare_nodes`]).
-fn declare_tier(
-    config: &JournalConfig,
-    sets: &[Vec<String>],
-    tier: &[String],
-    ballot: Option<Ballot>,
-) {
-    let failures = sets
-        .iter()
-        .map(|set| config.quorum.tolerated_failures(set.len()))
-        .min()
-        .unwrap_or(0);
+/// Declares the shard of the replica tier of the journal of `config`, when
+/// it has one: the replicas that are whole copies ([`Tier`]), at the epoch
+/// of the leader that declared the nodes last ([`declare_nodes`]). A replica
+/// that is away counts against the failures that the tier tolerates.
+fn declare_tier(config: &JournalConfig) {
+    let Some((all, whole, Some((failures, ballot)))) = with_ledger(config.journal, |ledger| {
+        let tier = &ledger.tier;
+        (tier.hosts.len(), tier.whole(), tier.declared)
+    }) else {
+        return;
+    };
+    if all == 0 {
+        return;
+    }
+    let keep = Keep::AtLeast(all.saturating_sub(failures));
     let name = replicas(config.journal);
     match ballot {
-        None => shard!(name, keep = Keep::AllBut(failures), members = tier),
+        None => shard!(name, keep = keep, members = whole),
         Some(ballot) => shard!(
             name,
-            keep = Keep::AllBut(failures),
-            members = tier,
+            keep = keep,
+            members = whole,
             epoch = leader_epoch(ballot)
         ),
     }
+}
+
+/// The store of replica `index` of the journal of `config` is lost: a wipe
+/// took it, or it refused on damage. The program calls it before it formats
+/// the new store ([`JournalConfig::replica_config`]), since the simulation
+/// counts a listed store as a copy once it holds a record. The replica
+/// leaves the shard of the tier ([`replicas`]) until it durably holds again
+/// every slot that it ever reported to a leader: the acceptors dropped their
+/// votes on that report, so a fault may not take the last replica that holds
+/// the slots. A replica that never reported stays in the shard: no vote was
+/// dropped on its word.
+pub fn lose_replica(config: &JournalConfig, index: usize) {
+    if with_ledger(config.journal, |ledger| ledger.tier.lose(index)) == Some(true) {
+        declare_tier(config);
+    }
+}
+
+/// Replica `index` of the journal of `config` holds every slot below
+/// `watermark` on its disk, and may report it. Returns whether it is a whole
+/// copy again after its store was lost ([`lose_replica`]).
+pub(crate) fn replica_reported(config: &JournalConfig, index: usize, watermark: Slot) -> bool {
+    let back = with_ledger(config.journal, |ledger| {
+        ledger.tier.report(index, watermark)
+    });
+    if back == Some(true) {
+        declare_tier(config);
+    }
+    back == Some(true)
+}
+
+/// Whether the program formatted a new store for replica `index` of the
+/// journal of `config` and did not say that the old one is lost
+/// ([`lose_replica`]): the replica reported, and its store
+/// is `new`.
+pub(crate) fn replica_lost_unsaid(config: &JournalConfig, index: usize, new: bool) -> bool {
+    new && with_ledger(config.journal, |ledger| {
+        let tier = &ledger.tier;
+        tier.reported.contains_key(&index) && !tier.lost.contains(&index)
+    }) == Some(true)
 }
 
 /// Declares the shard of the matchmaker set `set` of the journal of
@@ -1941,7 +2039,7 @@ pub fn declare_first(config: &JournalConfig, host: impl Fn(&Address) -> String) 
     let tier: Vec<String> = config.replicas.iter().map(&host).collect();
     with_ledger(config.journal, |ledger| {
         ledger.first_spares(&spares);
-        ledger.tier(&tier);
+        ledger.tier.hosts = tier;
     });
     declare_nodes(config, &[members], None);
     let first = MatchmakerSet::new(
@@ -3034,7 +3132,7 @@ pub(crate) mod tests {
         assert_eq!(tier(&calls.borrow(), "journal 1 replicas"), vec![]);
         assert_eq!(
             tier(&calls.borrow(), "journal 2 replicas"),
-            vec![(Some(Keep::AllBut(1)), replicas3.clone(), None)]
+            vec![(Some(Keep::AtLeast(2)), replicas3.clone(), None)]
         );
 
         calls.borrow_mut().clear();
@@ -3054,7 +3152,7 @@ pub(crate) mod tests {
         assert_eq!(
             tier(&calls.borrow(), "journal 2 replicas"),
             vec![(
-                Some(Keep::AllBut(1)),
+                Some(Keep::AtLeast(2)),
                 replicas3,
                 Some(leader_epoch(ballot(1, 2)))
             )]
@@ -3064,6 +3162,113 @@ pub(crate) mod tests {
         calls.borrow_mut().clear();
         assert!(!declare_nodes(&config, &sets, Some(ballot(1, 1))));
         assert_eq!(tier(&calls.borrow(), "journal 2 replicas"), vec![]);
+    }
+
+    /// The floor point counts a replica for all that it reported. So a
+    /// replica whose store is lost is no copy of the tier until it holds as
+    /// much again, whoever leads in between, and the tier keeps the other
+    /// two: with `f = 1`, the loss of one more could take the last copy of a
+    /// slot whose votes are gone.
+    #[test]
+    fn a_lost_replica_is_no_copy_until_it_holds_what_it_reported() {
+        let calls = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let _clear = ClearSink::install(Box::new(Whole(std::rc::Rc::clone(&calls))));
+        let nodes = [1, 2, 3].map(|n| (NodeId(n), Address(format!("machine-{n}"))));
+        let matchmakers = [0, 1, 2].map(|m| (MatchmakerId(m), Address(format!("mm-{m}"))));
+        let config = JournalConfig::new(JournalId(1), nodes, matchmakers)
+            .with_replicas((0..3).map(|r| Address(format!("replica-{r}"))));
+        let last = || {
+            let calls = std::mem::take(&mut *calls.borrow_mut());
+            let call = calls
+                .into_iter()
+                .rfind(|call: &shard::Declaration| call.name == "journal 1 replicas")?;
+            let hosts: Vec<String> = call.sets.expect("its members")[0]
+                .iter()
+                .map(|replica| replica.address().to_owned())
+                .collect();
+            Some((call.keep, hosts, call.epoch))
+        };
+        let every = names(&["replica-0", "replica-1", "replica-2"]);
+        let left = names(&["replica-0", "replica-2"]);
+        let keep = Some(Keep::AtLeast(2));
+
+        declare_first(&config, |address| address.0.clone());
+        assert_eq!(last(), Some((keep, every.clone(), None)));
+        // A replica that never reported loses nothing that the floor counts.
+        lose_replica(&config, 1);
+        assert_eq!(last(), None);
+        assert!(!replica_lost_unsaid(&config, 1, true));
+
+        let sets = [names(&["machine-1", "machine-2", "machine-3"])];
+        assert!(declare_nodes(&config, &sets, Some(ballot(1, 2))));
+        assert!(!replica_reported(&config, 1, Slot(8)));
+        assert!(!replica_reported(&config, 0, Slot(6)));
+        let epoch = Some(leader_epoch(ballot(1, 2)));
+        assert_eq!(last(), Some((keep, every.clone(), epoch)));
+        assert!(replica_lost_unsaid(&config, 1, true));
+        assert!(!replica_lost_unsaid(&config, 1, false));
+
+        lose_replica(&config, 1);
+        assert_eq!(last(), Some((keep, left.clone(), epoch)));
+        assert!(
+            !replica_lost_unsaid(&config, 1, true),
+            "the program said it"
+        );
+        // It learns again, and holds less than it reported.
+        assert!(!replica_reported(&config, 1, Slot(7)));
+        assert_eq!(last(), None);
+        assert!(declare_nodes(&config, &sets, Some(ballot(2, 3))));
+        let later = Some(leader_epoch(ballot(2, 3)));
+        assert_eq!(last(), Some((keep, left, later)));
+        // It holds as much as before: a whole copy.
+        assert!(replica_reported(&config, 1, Slot(8)));
+        assert_eq!(last(), Some((keep, every, later)));
+        assert!(!replica_reported(&config, 1, Slot(9)), "it is back once");
+    }
+
+    /// A tier of five replicas under five nodes tolerates two losses. With
+    /// two replicas away it keeps the three others, and one that comes back
+    /// does not bring the other one back.
+    #[test]
+    fn a_tier_with_two_lost_replicas_keeps_all_the_others() {
+        let calls = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let _clear = ClearSink::install(Box::new(Whole(std::rc::Rc::clone(&calls))));
+        let nodes = [1, 2, 3, 4, 5].map(|n| (NodeId(n), Address(format!("machine-{n}"))));
+        let matchmakers = [0, 1, 2].map(|m| (MatchmakerId(m), Address(format!("mm-{m}"))));
+        let config = JournalConfig::new(JournalId(1), nodes, matchmakers)
+            .with_replicas((0..5).map(|r| Address(format!("replica-{r}"))));
+        declare_first(&config, |address| address.0.clone());
+        for index in 0..5 {
+            assert!(!replica_reported(&config, index, Slot(4)));
+        }
+        lose_replica(&config, 0);
+        lose_replica(&config, 3);
+        assert!(replica_reported(&config, 3, Slot(4)));
+        let calls: Vec<(Keep, Vec<String>)> = calls
+            .take()
+            .into_iter()
+            .filter(|call: &shard::Declaration| call.name == "journal 1 replicas")
+            .map(|call| {
+                let hosts = call.sets.expect("its members")[0]
+                    .iter()
+                    .map(|replica| replica.address().to_owned())
+                    .collect();
+                (call.keep.expect("its rule"), hosts)
+            })
+            .collect();
+        let of = |indexes: &[u32]| -> (Keep, Vec<String>) {
+            let hosts = indexes.iter().map(|r| format!("replica-{r}")).collect();
+            (Keep::AtLeast(3), hosts)
+        };
+        assert_eq!(
+            calls,
+            vec![
+                of(&[0, 1, 2, 3, 4]),
+                of(&[1, 2, 3, 4]),
+                of(&[1, 2, 4]),
+                of(&[1, 2, 3, 4]),
+            ]
+        );
     }
 
     /// Node 2 lost its store, and node 9 runs on its machine. Node 9 then

@@ -10,11 +10,11 @@ paros-client and the crates below it, never on parosd.
   exit code, and nothing else.
 - `src/data.rs` → `write` and `read`: the calls and their text.
 - `src/show.rs` → `show`: the machines of each role of a journal, from its
-  booking. It is pure.
+  booking, and which machines answer as the booked ones. It is pure.
 - `src/status.rs` → what `status` says: `Facts`, `report`, `print`,
   `print_details`. It is pure: a call never goes in this file.
-- `src/status/gather.rs` → the calls of `status`, which fill `Facts`. A call with
-  no answer leaves its fact unknown. `crates/sim/parosd-sim` judges it.
+- `src/status/gather.rs` → the calls of `status`, which fill `Facts`, and `who`,
+  which `show` takes too. A call with no answer leaves its fact unknown. `crates/sim/parosd-sim` judges it.
 - `tests/status.rs` → each rule of `status` from facts made by hand, and its
   two texts.
 - `tests/commands.rs` → the grammar and the text of each command.

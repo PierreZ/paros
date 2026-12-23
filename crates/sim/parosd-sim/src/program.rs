@@ -51,7 +51,7 @@ use paros_client::{
 };
 use paros_consensus::Value;
 use paros_consensus::journal::{JournalId, JournalView, LeaderUuid, Seq};
-use paros_control::cell::{Booking, Cell, Description, MachineId, Plan, Shape, Task};
+use paros_control::cell::{Booking, Cell, Description, IndexRole, MachineId, Plan, Shape, Task};
 use paros_journal::config::{JournalConfig, Role};
 use paros_journal::handle::{CallError, Handle};
 use paros_journal_moonpool::address::host;
@@ -66,6 +66,7 @@ use crate::creator::{Created, Creator, JOURNALS, journal_name, journals};
 use crate::ledger::Ledger;
 use crate::planted::Break;
 use crate::record::Record;
+use crate::shape::{self, diskless};
 use crate::status::{self, InForce, Looker};
 use crate::{GROUP, LIMITS, failed, socket};
 
@@ -140,6 +141,7 @@ struct Runtime {
     journals: JournalRpc<SimProviders>,
     client: Client<SimProviders>,
     looker: Looker,
+    planted: Option<Break>,
 }
 
 pub(crate) type SimHandle = JournalHandle<SimProviders>;
@@ -269,7 +271,16 @@ impl Program {
                 }
             }
         }
-        reds.extend(ended.err().map(|error| error.to_string()));
+        reds.extend(ended.err().map(|error| {
+            // Why a journal may have stopped: the reader of a red sees it, and
+            // the control with two proxy leaders asks for it.
+            let cell = record.reigns().cell();
+            let few = cell.map(|cell| record.with_one_proxy_leader(&cell));
+            let few = few.unwrap_or_default().into_iter();
+            let few =
+                few.map(|(id, index)| format!(", only proxy leader {index} of {:x} runs", id.0));
+            format!("{error}{}", few.collect::<String>())
+        }));
         if reds.is_empty() {
             Ok(())
         } else {
@@ -354,6 +365,7 @@ impl Runtime {
             journals,
             client,
             looker: Looker::new(ctx, planted),
+            planted,
         };
         Ok((driver, runtime))
     }
@@ -919,6 +931,12 @@ impl Runtime {
         });
         future::try_join_all(created).await?;
         self.one_state(&cell, end).await?;
+        let configs = cell.bookings().map(|one| cell.describe(one).config());
+        let shared: Vec<_> = configs.filter_map(|one| shape::shared(&one)).collect();
+        if !shared.is_empty() {
+            return Err(failed(shared.join("; ")));
+        }
+        self.whole_again(&cell, end).await?;
         self.one_plan(&plan, end).await?;
         // For `true_health`: the two journals of the cell settled before.
         for booking in [plan.control(), plan.election()] {
@@ -1018,14 +1036,14 @@ impl Runtime {
         }
     }
 
-    /// Records as lost each task of `journal` that is booked on an id whose
-    /// machine lost its disk, maybe before it read the booking.
+    /// Records as lost each task of `journal` with a store that is booked on an
+    /// id whose machine lost its disk, maybe before it read the booking.
     async fn lose_old_ids(&self, journal: &Description, end: Duration) -> SimulationResult<()> {
         let config = journal.config();
         for (role, machine) in journal.booking().tasks() {
             let at = config.address(role).expect("a task of its journal");
             let socket = host(at).parse().map_err(failed)?;
-            if !matches!(role, Role::Controller(_)) && self.id_at(socket, end).await? != machine {
+            if !diskless(role) && self.id_at(socket, end).await? != machine {
                 let booking = journal.booking();
                 let (tenant, journal) = (booking.tenant, booking.journal);
                 let task = Task {
@@ -1089,6 +1107,25 @@ impl Runtime {
             }
         }
         Ok(())
+    }
+
+    /// Every machine runs each task of `cell` that keeps nothing on disk
+    /// and that is booked on its id. A journal also answers without some of
+    /// them, so no other judge sees one that never ran again.
+    async fn whole_again(&self, cell: &Cell, end: Duration) -> SimulationResult<()> {
+        loop {
+            let stopped = self.record.stopped(cell);
+            let Some(task) = stopped.first() else {
+                return Ok(());
+            };
+            if self.over(end) {
+                let (name, count) = (task.name(), stopped.len());
+                return Err(failed(format!(
+                    "whole again: {name} does not run, {count} in all"
+                )));
+            }
+            self.sleep_up_to(Duration::from_secs(1)).await?;
+        }
     }
 
     /// Every machine gives `plan`, and `cell init` says that the cell is
@@ -1160,7 +1197,6 @@ impl Runtime {
         }
         // Before a machine stops, `status` knows the cell as it is.
         self.true_status(cell, &truth).await?;
-        let whole = truth.values().all(|health| *health == Health::Answers);
         let plan = self.record.plan();
         let mut bookings: Vec<Booking> = journals(cell).map(|one| one.entry.booking).collect();
         bookings.extend(
@@ -1168,20 +1204,11 @@ impl Runtime {
                 .flat_map(|plan| [plan.control(), plan.election()])
                 .cloned(),
         );
-        let can_stop: Vec<u64> = (truth.iter())
-            .filter(|(id, health)| {
-                let heals = |booking| self.record.heals_without(booking, MachineId(**id));
-                **health == Health::Answers && bookings.iter().all(heals)
-            })
-            .map(|(id, _)| *id)
-            .collect();
-        let held = !can_stop.is_empty() && (!whole || self.ctx.random().random_bool(0.5));
+        let whole = truth.values().all(|health| *health == Health::Answers);
+        let stopped = self.hold_one(cell, &bookings, &mut truth);
+        let held = stopped.is_some();
         let end = self.ctx.time().now() + HEALTH_FOR;
-        if held {
-            let id = can_stop[self.ctx.random().random_range(0..can_stop.len())];
-            truth.insert(id, Health::Silent);
-            let at = cell.machines()[&MachineId(id)].socket;
-            self.record.hold(&at.ip().to_string());
+        if let Some(at) = stopped {
             self.look_until_silent(at, end).await?;
         }
         let booked = |id: u64, lost: &BTreeSet<String>| -> BTreeMap<String, bool> {
@@ -1244,7 +1271,116 @@ impl Runtime {
             }
             self.sleep_up_to(POLL).await?;
         }
-        self.true_status(cell, &truth).await
+        self.true_status(cell, &truth).await?;
+        let gone = |on: MachineId| truth.get(&on.0) == Some(&Health::Silent);
+        self.go_on_without(cell, &bookings, gone).await
+    }
+
+    /// Stops one machine for the rest of the run, which every journal can heal
+    /// without: on half of the seeds with a whole cell, and always when another
+    /// one is lost. Half of the time it is the machine that leaves some
+    /// journal with the fewest proxy leaders. It gives the address of the machine.
+    fn hold_one(
+        &self,
+        cell: &Cell,
+        bookings: &[Booking],
+        truth: &mut BTreeMap<u64, Health>,
+    ) -> Option<SocketAddr> {
+        let whole = truth.values().all(|health| *health == Health::Answers);
+        let can_stop: Vec<u64> = (truth.iter())
+            .filter(|(id, health)| {
+                let heals = |booking| self.record.heals_without(booking, MachineId(**id));
+                **health == Health::Answers && bookings.iter().all(heals)
+            })
+            .map(|(id, _)| *id)
+            .collect();
+        let held = !can_stop.is_empty() && (!whole || self.ctx.random().random_bool(0.5));
+        if held {
+            let mut id = can_stop[self.ctx.random().random_range(0..can_stop.len())];
+            if self.ctx.random().random_bool(0.5) {
+                // On a tie, a machine that leaves this proxy leader. The control
+                // with two proxy leaders stops the journals that are left with
+                // the first one.
+                let kept = if self.planted == Some(Break::TwoProxyLeaders) {
+                    0
+                } else {
+                    let seats = Shape::CELL.index_seats();
+                    let seats = seats.filter(|seat| seat.role == IndexRole::ProxyLeader);
+                    self.ctx.random().random_range(0..seats.count())
+                };
+                let left = |without: u64, booking: &Booking| {
+                    let runs = |on: MachineId| {
+                        on.0 != without && truth.get(&on.0) == Some(&Health::Answers)
+                    };
+                    let left: Vec<usize> = (booking.tasks())
+                        .filter_map(|(role, on)| match role {
+                            Role::ProxyLeader(index) if runs(on) => Some(index),
+                            _ => None,
+                        })
+                        .collect();
+                    (left.len(), !left.contains(&kept))
+                };
+                let fewest = (can_stop.iter())
+                    .min_by_key(|one| bookings.iter().map(|booking| left(**one, booking)).min());
+                id = *fewest.expect("a machine can stop");
+            }
+            truth.insert(id, Health::Silent);
+            let at = cell.machines()[&MachineId(id)].socket;
+            self.record.hold(&at.ip().to_string());
+            return Some(at);
+        }
+        None
+    }
+
+    /// Each journal of `bookings` settles and takes a write while the machines
+    /// that are `gone` stay away to the end. A machine that comes back with a new
+    /// id runs no task of the old one.
+    async fn go_on_without(
+        &self,
+        cell: &Cell,
+        bookings: &[Booking],
+        gone: impl Fn(MachineId) -> bool,
+    ) -> SimulationResult<()> {
+        let lost = cell.machines().keys().filter(|id| gone(**id)).count();
+        if lost == 0 {
+            return Ok(());
+        }
+        let end = self.ctx.time().now() + QUIET_FOR;
+        let plan = self.record.plan().expect("the cell is formed");
+        let creator = self.creator();
+        let goes_on = bookings.iter().map(|booking| {
+            let stores = booking.tasks().filter(|(role, _)| !diskless(*role));
+            for (role, _) in stores.filter(|(_, on)| gone(*on)) {
+                let task = Task {
+                    tenant: booking.tenant,
+                    journal: booking.journal,
+                    role,
+                };
+                self.record.lose_with_disk(task, &self.ctx);
+            }
+            let config = cell.describe(booking).config();
+            let (creator, plan) = (&creator, &plan);
+            async move {
+                let ledger = self.record.ledger(booking.journal);
+                let pen = if booking.journal == plan.control().journal {
+                    Pen::Controller(creator)
+                } else if booking.journal == plan.election().journal {
+                    Pen::Candidates
+                } else {
+                    Pen::One(&ledger)
+                };
+                self.settles_alone(&config, pen, end).await
+            }
+        });
+        future::try_join_all(goes_on).await?;
+        if !self.record.with_one_proxy_leader(cell).is_empty() {
+            self.record.count("journal went on with one proxy leader");
+        }
+        self.record.count(match lost {
+            1 => "journals went on without one machine",
+            _ => "journals went on without two machines",
+        });
+        Ok(())
     }
 
     /// [`Runtime::settles`], through a handle of its own.
@@ -1326,7 +1462,11 @@ impl Runtime {
             }
             if self.over(end) {
                 let journal = config.journal.0;
-                let open = open.join("; ");
+                let open = if open.is_empty() {
+                    judge.unsteady().unwrap_or_default()
+                } else {
+                    open.join("; ")
+                };
                 return Err(failed(format!(
                     "liveness: journal {journal:x} did not settle: {open}"
                 )));

@@ -56,6 +56,7 @@ docker compose kill parosd2
 
 ```sh
 parosctl status                          # 10.213.45.12:4500 does not answer
+parosctl show acme/orders                # 10.213.45.12 does not answer, and its roles
 parosctl write acme/orders "one machine is dead"
 parosctl read acme/orders
 ```
@@ -151,7 +152,7 @@ starts it again. `parosctl init` forms the cell one time. The README of `parosd`
   ([#1898](https://github.com/PierreZ/paros/issues/1898),
   [#1912](https://github.com/PierreZ/paros/issues/1912)). Do not wipe a
   second machine.
-- The journal has no proxy leaders, grids and separate replicas yet
+- The journal has no grids and separate replicas yet
   ([#1987](https://github.com/PierreZ/paros/issues/1987)).
 
 ## Limits
@@ -163,6 +164,6 @@ starts it again. `parosctl init` forms the cell one time. The README of `parosd`
   `cell clean`.
 - `parosctl write` takes the writer place of the journal: a program that wrote
   it before is refused at its next write.
-- When nobody calls it, a `parosd` holds 35 to 60 open files, uses up to 6 %
+- When nobody calls it, a `parosd` holds 35 to 60 open files, uses up to 8 %
   of one core, and writes 100 to 250 kB/s to its disk
   ([#2086](https://github.com/PierreZ/paros/issues/2086)).
