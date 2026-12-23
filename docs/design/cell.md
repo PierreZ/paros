@@ -154,6 +154,10 @@ test them.
    heals because of it. Only machines that answer are members. A machine that does not answer is a
    spare when no other one is left. With fewer than four that answer, `create`
    says "not ready".
+10. **The leader value of a journal says who writes it.** A new journal has no
+   leader, and everyone appends. A program claims it, and is then the only
+   writer, until somebody releases the journal. The cell holds no mode and
+   takes no part in this: `set_leader` goes to the journal.
 
 ## The placement of a journal
 
@@ -354,8 +358,7 @@ library in its own machine, and the journal of the election is the only server.
   read the last seats yet. Then `status` shows an older cell, and `init` can
   refuse a cell that healed.
 - While the machine of one replica is down, a client waits for its own re-send,
-  0.5 s or more, on about every second write, and on each write when it takes the
-  lead every time, as `parosctl write` does. No write is lost
+  0.5 s or more, on about every second write. No write is lost
   (#2090 (a silent replica slows writes)). `parosctl status` says that some
   writes are slow.
 - A new machine runs the proxy leaders, the batchers and the unbatchers of the

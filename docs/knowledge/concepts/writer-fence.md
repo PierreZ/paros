@@ -161,7 +161,7 @@ sequenceDiagram
   journal, write under their uuid and release it, or release it for another one, while copies of
   their requests arrive late. `LEADS_ONCE` turns red when a uuid takes the journal twice (control
   `Mutant::ReclaimNewId`: a claim sent again under a new request id), and `JOURNAL_FOLD` judges
-  each call across the change. No model and no Specular run checked this rule: the TLA+ model
+  each call across the change. No model checked this rule: the TLA+ model
   above fixes the writer mode, and the older model `multi-writer` at 1c225fd has a fresh tag for each
   release where the core has the client table.
 - **Many writers in the journal** (`paros-journal`): the handle's
