@@ -62,13 +62,11 @@ window.keepFocus = function (root) {
       if (on !== to) to.focus({ preventScroll: true });
       return true;
     }
+    // It runs after the handler of this press drew the widget, and after each
+    // later change: a move that is drawn step by step disables its button only
+    // at the end.
     stop();
-    // After the handlers of this press, and after each later change: a move
-    // that is drawn step by step disables its button only at the end.
-    setTimeout(function () {
-      if (!restore()) return;
-      wait = new MutationObserver(function () { if (!restore()) stop(); });
-      wait.observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ["disabled", "hidden"] });
-    }, 0);
+    wait = new MutationObserver(function () { if (!restore()) stop(); });
+    wait.observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ["disabled", "hidden"] });
   }, true);
 };
