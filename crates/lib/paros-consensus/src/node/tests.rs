@@ -54,10 +54,21 @@ fn grid_node(id: u64) -> ColocatedNode {
 /// addressable pool `pool` (a superset holding the spares), and `matchmakers`
 /// matchmakers.
 fn deployed_node(id: u64, members: &[u64], pool: &[u64], matchmakers: u64) -> ColocatedNode {
+    deployed_node_with(id, members, pool, matchmakers, Limits::DEFAULT)
+}
+
+/// [`deployed_node`] with its own `limits`.
+fn deployed_node_with(
+    id: u64,
+    members: &[u64],
+    pool: &[u64],
+    matchmakers: u64,
+    limits: Limits,
+) -> ColocatedNode {
     let mut storage = MemStorage::for_node(id, members);
     storage.config.nodes = pool.iter().copied().map(NodeId).collect();
     storage.config.matchmakers = (0..matchmakers).map(MatchmakerId).collect();
-    ColocatedNode::new(&storage, Limits::DEFAULT)
+    ColocatedNode::new(&storage, limits)
 }
 
 /// Fire the election clock on `n` once: a campaign opens with the

@@ -647,22 +647,21 @@ where
             self.declared = None;
             return;
         }
-        let Some(leading) = self.core.feedback().leading else {
+        // Every prior configuration, not the page of the feedback.
+        let Some((prior, _)) = self.core.configs_in_force() else {
             return;
         };
         let host = |address: &Address| self.network.host(address);
         // Every configuration in force is a set of the shard of the nodes,
         // oldest first ([`crate::shard`]).
-        let mut view: Declared = leading
-            .prior
+        let mut view: Declared = prior
             .iter()
             .map(|config| shard::hosts(&self.book, config.members(), &host))
             .collect();
         // A grid leader with a prior configuration in force: its Phase 1
         // held a seal of each one (`AcceptorConfig::has_phase1_seal`).
         if matches!(self.config.quorum, QuorumSystem::Grid { .. })
-            && leading
-                .prior
+            && prior
                 .iter()
                 .any(|config| config.members() != self.core.acceptors().members())
         {
@@ -743,8 +742,8 @@ where
         // last as the leader, and each prior configuration that its core
         // still holds in force (the view can be missing or older).
         let mut sets = self.declared.take().unwrap_or_default();
-        if let Some(leading) = self.core.feedback().leading {
-            for prior in &leading.prior {
+        if let Some((prior, _)) = self.core.configs_in_force() {
+            for prior in prior {
                 let prior = shard::hosts(&self.book, prior.members(), &host);
                 if !sets.contains(&prior) {
                     sets.push(prior);
@@ -951,9 +950,8 @@ where
         }
         let moving = self
             .core
-            .feedback()
-            .leading
-            .is_some_and(|leading| !leading.prior.is_empty());
+            .configs_in_force()
+            .is_some_and(|(prior, _)| !prior.is_empty());
         let matchmakers = self
             .core
             .matchmaker_set()
@@ -2500,6 +2498,148 @@ mod tests {
         fn host(&self, address: &Address) -> String {
             address.0.clone()
         }
+    }
+
+    /// The matchmakers of [`journal`] hold two configurations below each
+    /// ballot that node 1 asks at, and nodes 2 and 3 promise at once.
+    #[derive(Default)]
+    struct TwoPriors {
+        inbox: Mutex<VecDeque<Packet>>,
+    }
+
+    impl TwoPriors {
+        /// What the matchmaker or the node at `to` answers to `packet`.
+        fn answer(to: &Address, packet: Packet) -> Option<Packet> {
+            let id = to.0.rsplit('-').next()?.parse().ok()?;
+            let message = match packet {
+                Packet::ToMatchmaker {
+                    request: ToMatchmaker::Match(request),
+                    ..
+                } => {
+                    let prior = |node: u64, members: &[u64]| {
+                        let ballot = Ballot {
+                            round: 0,
+                            node: NodeId(node),
+                            step: 0,
+                        };
+                        let config =
+                            AcceptorConfig::try_new(nodes(members), QuorumSystem::Majority)
+                                .expect("a configuration");
+                        let kind = RegistrationKind::Belief;
+                        (ballot, Registration { config, kind })
+                    };
+                    return Some(Packet::FromMatchmaker(FromMatchmaker::Match(MatchReply {
+                        matchmaker: MatchmakerId(id),
+                        to: request.from,
+                        ballot: request.ballot,
+                        generation: request.generation,
+                        outcome: MatchOutcome::Registered {
+                            from_ballot: request.from_ballot.unwrap_or_default(),
+                            history: BTreeMap::from([prior(2, &[1, 2]), prior(3, &[2, 3])]),
+                            next_from_ballot: None,
+                            gc_watermark: Ballot::default(),
+                        },
+                    })));
+                }
+                Packet::Peer { message, .. } => message,
+                _ => return None,
+            };
+            let Message::Prepare {
+                ballot, from_slot, ..
+            } = message
+            else {
+                return None;
+            };
+            let from = NodeId(id);
+            Some(Packet::Peer {
+                from,
+                message: Message::Promise {
+                    from,
+                    ballot,
+                    from_slot,
+                    accepted: BTreeMap::new(),
+                    faulty: BTreeMap::new(),
+                    next_from_slot: None,
+                    won: None,
+                },
+            })
+        }
+    }
+
+    impl Network for &TwoPriors {
+        fn send(&self, to: &Address, packet: Packet) -> impl Future<Output = io::Result<()>> {
+            let answer = TwoPriors::answer(to, packet);
+            self.inbox.lock().unwrap().extend(answer);
+            std::future::ready(Ok(()))
+        }
+
+        async fn receive(&self) -> io::Result<Packet> {
+            let next = self.inbox.lock().unwrap().pop_front();
+            match next {
+                Some(packet) => Ok(packet),
+                None => std::future::pending().await,
+            }
+        }
+
+        fn host(&self, address: &Address) -> String {
+            address.0.clone()
+        }
+    }
+
+    /// The sets of each declaration of a shard of the nodes, in order.
+    struct NodeViews(Rc<RefCell<Vec<Vec<Vec<String>>>>>);
+
+    impl moonpool_buggify::shard::Sink for NodeViews {
+        fn declare(&self, declaration: moonpool_buggify::shard::Declaration) {
+            if declaration.name != shard::nodes(JournalId(1)) {
+                return;
+            }
+            let sets = declaration.sets.unwrap_or_default();
+            let sets = sets
+                .iter()
+                .map(|set| set.iter().map(ToString::to_string).collect())
+                .collect();
+            self.0.borrow_mut().push(sets);
+        }
+    }
+
+    /// A leader with more prior configurations in force than one page of
+    /// its feedback holds declares each one of them to the simulation: the
+    /// fault engine must keep a quorum of every configuration that a later
+    /// Phase 1 needs, not only of the ones that the feedback names.
+    #[test]
+    fn a_leader_declares_every_prior_configuration_past_its_feedback_page() {
+        let mut config = journal(1);
+        config.limits.registry_page = 1;
+        let views = Rc::new(RefCell::new(Vec::new()));
+        let _clear = shard::tests::ClearSink::install(Box::new(NodeViews(Rc::clone(&views))));
+        let network = TwoPriors::default();
+        let storage = Sink {
+            image: Some(MemStorage::new(config.node_config(NodeId(1)))),
+            persists: &Cell::new(0),
+        };
+        let run = run_node(&config, NodeId(1), storage, &network, NextPoll, Unused);
+        let mut run = pin!(run);
+        let mut cx = Context::from_waker(Waker::noop());
+        let led = |views: &Vec<Vec<Vec<String>>>| views.iter().any(|sets| sets.len() > 1);
+        for _ in 0..1000 {
+            if led(&views.borrow()) {
+                break;
+            }
+            assert!(run.as_mut().poll(&mut cx).is_pending(), "the node runs");
+        }
+        let views = views.borrow();
+        let hosts =
+            |ids: &[u64]| -> Vec<String> { ids.iter().map(|id| format!("node-{id}")).collect() };
+        let view = views
+            .iter()
+            .find(|sets| sets.len() > 1)
+            .expect("node 1 led");
+        assert_eq!(
+            *view,
+            vec![hosts(&[1, 2]), hosts(&[2, 3]), hosts(&[1, 2, 3])],
+            "every configuration in force, oldest first"
+        );
     }
 
     /// A spare wins an election, and the messages of its open slot are lost.
