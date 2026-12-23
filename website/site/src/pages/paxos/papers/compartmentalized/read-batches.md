@@ -37,5 +37,5 @@ asked the row, so the watermark covers all operations that ended before it.
 - One role, the [`Reader`](https://github.com/PierreZ/paros/blob/main/crates/lib/paros-consensus/src/reader.rs), can put the reads for one
   replica and one row in one round of `PreRead`. But the journal uses it
   [in the handle of each client](https://github.com/PierreZ/paros/blob/main/crates/lib/paros-journal/src/handle.rs), with one read in each round.
-- The results of reads do not go through the `Unbatcher`: the driver of the replica answers the
+- D17: the results of reads do not go through the `Unbatcher`: the driver of the replica answers the
   client.
