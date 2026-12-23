@@ -92,12 +92,12 @@ pub async fn gather<P: RpcProviders>(client: &Client<P>, facts_for: Duration) ->
                 .saturating_add(facts_for),
             client: client.reaching(up, TRY),
         };
-        let (machines, (controller, named), journals, tenants) = join4(
+        let (machines, (controller, named), journals, tenants) = Box::pin(join4(
             machines(&near),
             controller(&near),
             of_the_cell(&near),
             tenants(&near),
-        )
+        ))
         .await;
         let more = machines.iter().flat_map(BTreeMap::values);
         let more: BTreeSet<SocketAddr> = more.map(|machine| machine.socket).collect();
