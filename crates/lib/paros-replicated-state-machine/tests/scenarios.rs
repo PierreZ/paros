@@ -1541,10 +1541,14 @@ fn a_checkpoint_with_no_answer_goes_on_after_the_chunks_that_it_sent() {
         assert!(passes < 10, "the checkpoint does not end");
     }
     assert_eq!(one.checkpoint_taken(), Some(Seq(1)));
-    let page = now(journal.read(Seq(0), 1024)).unwrap();
-    let offsets = page.records.iter().filter_map(|r| match Record::decode(r) {
-        Some(Record::Chunk { offset, .. }) => Some(offset),
-        _ => None,
+    let offsets = (0..journal.view().next_seq.0).filter_map(|at| {
+        let page = now(journal.read(Seq(at), 1)).unwrap();
+        match Record::decode(&page.records[0]) {
+            Some(Record::Chunk { offset, .. }) => Some(offset),
+            _ => None,
+        }
     });
-    assert!(offsets.eq((8..24).chain(0..8)));
+    let offsets: Vec<_> = offsets.collect();
+    let expected: Vec<_> = (8..24).chain(0..8).collect();
+    assert_eq!(offsets, expected);
 }
