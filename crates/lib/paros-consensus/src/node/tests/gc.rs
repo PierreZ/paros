@@ -899,9 +899,10 @@ fn a_leader_that_jumps_past_its_floor_campaigns_soon() {
             "node 1 waits for node 0"
         );
         nodes[0].set_election_timeout(timeout);
-        for _ in 0..SOON_TICKS {
-            nodes[0].tick();
-        }
+        // `SOON_TICKS` is two ticks: none after one, a campaign after two.
+        nodes[0].tick();
+        assert_eq!(nodes[0].ballot(), led, "one tick is too soon");
+        nodes[0].tick();
         if timeout == 0 {
             assert_eq!(nodes[0].ballot(), led, "no clock, no campaign");
         } else {
