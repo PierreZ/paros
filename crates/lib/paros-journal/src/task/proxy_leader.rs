@@ -8,6 +8,7 @@
 
 use paros_consensus::contract::Audience;
 use paros_consensus::contract::feedback::ProxyFeedback;
+use paros_consensus::contract::message::Message;
 use paros_consensus::membership::ProxyId;
 use paros_consensus::{NodeId, ProxyLeader};
 
@@ -21,7 +22,8 @@ use crate::wire::{Feedback, Packet};
 ///
 /// A proxy leader learns where a node is from the configuration of each
 /// delegated `Accept`, which carries the address of each member, as a node
-/// does. Its `Commit`s go to every node that it knows. It answers a
+/// does. Its `Commit`s go to every node that it knows. It answers each beat of
+/// the leader, which skips a proxy leader that is behind. It answers a
 /// controller's ask for feedback with the highest ballot that it heard.
 ///
 /// # Errors
@@ -70,10 +72,12 @@ pub async fn run_proxy_leader<N: Network>(
         ready.advance();
         let pool: Vec<_> = book.nodes().keys().copied().collect();
         for (audience, message) in messages {
-            probe!(
-                reachable,
-                "paros-journal: a proxy leader runs the Phase 2 of a slot"
-            );
+            if matches!(message, Message::Accept { .. } | Message::Commit { .. }) {
+                probe!(
+                    reachable,
+                    "paros-journal: a proxy leader runs the Phase 2 of a slot"
+                );
+            }
             // The learners are the nodes of the pool and the replicas of
             // the tier, which no pool names.
             let replicas: Vec<NodeId> = if audience == Audience::Learners {

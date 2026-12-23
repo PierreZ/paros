@@ -177,7 +177,10 @@ pub enum Steer {
     /// each stalled slot by a new round, and the proxies hold the pending
     /// rounds of old ballots until a later ballot or a watermark forgets
     /// them. A proxy round otherwise ends within a few beats by its
-    /// `Commit`, so a watermark seldom meets a pending round.
+    /// `Commit`, so a watermark seldom meets a pending round. The network
+    /// also loses each `Commit` and catch-up page to a node that does not
+    /// lead, and a quarter of the client writes are campaigns of another node
+    /// instead, so a new leader starts below the watermark of its proxies.
     StalledProxyRounds,
     /// Steered toward a handover of the set in force to itself
     /// (`301b57d:specs/tla/handover-heal/`, the control `noself`): at each handover
@@ -219,6 +222,9 @@ pub enum Steer {
     /// writes at it before every tick until it leads no more. In most walks
     /// the network loses the votes for its last rounds.
     RemovedLeader,
+    /// Steered toward a proxy leader that stays down or slow after the
+    /// faults, while a client keeps writing (`cluster/steady.rs`).
+    LostProxy,
 }
 
 /// The seeds of a flavor's walk in `tests/flavors.rs`: a seed takes a few
@@ -239,6 +245,7 @@ macro_rules! for_each_flavor {
             multi_paxos,
             grid,
             proxies,
+            lost_proxy,
             compartments,
             many_writers,
             seated_again,
@@ -365,6 +372,27 @@ impl Flavor {
                 reach::PROXY_IGNORED,
                 reach::PROXY_FORGOTTEN,
                 reach::LOST_UNSYNCED,
+            ],
+            ..Self::multi_paxos()
+        }
+    }
+
+    /// Three proxy leaders over a majority of three, and one of them stays
+    /// down, slow or cut from the acceptors after the faults while a client
+    /// keeps writing
+    /// ([`Steer::LostProxy`]).
+    #[must_use]
+    pub fn lost_proxy() -> Self {
+        Self {
+            name: "lost-proxy",
+            proxies: 3,
+            steer: Steer::LostProxy,
+            reach: &[
+                reach::PROXY_COMMIT,
+                reach::PROXY_SERVES_AGAIN,
+                reach::PROXY_TOO_SLOW,
+                reach::PROXY_CUT,
+                reach::PROXY_FIRST,
             ],
             ..Self::multi_paxos()
         }
@@ -1217,6 +1245,23 @@ pub enum Mutant {
     /// they never decide and it never resigns. Caught by
     /// [`REMOVED_LEADER_ENDS`](crate::cluster::REMOVED_LEADER_ENDS).
     UndrainedLeader,
+    /// The network loses every answer of a proxy leader to a beat, so the
+    /// leader knows none that is behind and the pair rule stands alone.
+    /// Caught by [`STEADY_LEADER`](crate::cluster::STEADY_LEADER).
+    DeafToProxies,
+    /// The network loses every answer to a beat of a proxy leader that came
+    /// back, as a leader that never takes back one that was silent. Caught
+    /// by [`PROXY_SERVES`](crate::cluster::PROXY_SERVES).
+    DeafToReturned,
+    /// The beats to the slow proxy leader are not slow, so its answers do not
+    /// show how long a round through it takes. Caught by
+    /// [`STEADY_LEADER`](crate::cluster::STEADY_LEADER).
+    PromptBeats,
+    /// The network loses each `Phase2a` for a proxy leader that is behind the one
+    /// that is cut from the acceptors, as a leader that skips in every round
+    /// and hands that slot to the cut one. Caught by
+    /// [`WRITES_ADVANCE`](crate::cluster::WRITES_ADVANCE).
+    FirstTakesAll,
     /// The driver hides from a proxy leader each floor that does not move its
     /// watermark, as a proxy that forgets rounds only when the watermark
     /// moves. Caught by

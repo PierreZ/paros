@@ -314,6 +314,15 @@ impl QuorumSystem {
         column
     }
 
+    /// The columns that [`QuorumSystem::column_of`] goes round: one under a
+    /// majority.
+    pub(super) fn columns(self) -> usize {
+        match self {
+            QuorumSystem::Majority => 1,
+            QuorumSystem::Grid { cols, .. } => cols.max(1),
+        }
+    }
+
     /// Whether `voters` form a **majority** of the sorted membership
     /// `members`. The body of [`QuorumSystem::Majority`]'s two predicates and
     /// of every matchmaker-side tally ([`MatchmakerSet::has_quorum`]) — and
