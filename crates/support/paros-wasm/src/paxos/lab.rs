@@ -584,10 +584,12 @@ impl Lab {
     fn apply(&mut self, chosen: &Move) -> Result<(), String> {
         match chosen {
             Move::DeliverAll => {
-                let mut left = MOVES;
-                while let Some(message) = self.wire().into_iter().next() {
-                    assert!(left > 0, "a wire empties within {MOVES} deliveries");
-                    left -= 1;
+                // The rest stays on the wire at the bound: the reader can
+                // press again.
+                for _ in 0..MOVES {
+                    let Some(message) = self.wire().into_iter().next() else {
+                        break;
+                    };
                     self.apply(&Move::Deliver { id: message.id })?;
                 }
                 Ok(())
@@ -819,7 +821,10 @@ impl Lab {
                 .collect(),
             two_values: match &self.engine {
                 Engine::Game(game) => match game.world() {
-                    WorldKind::Decree(decree) => decree.decisions().len() > 1,
+                    WorldKind::Decree(decree) => decree
+                        .decisions()
+                        .windows(2)
+                        .any(|pair| pair[0].1 != pair[1].1),
                     WorldKind::Log(_) => false,
                 },
                 Engine::Compart(_) => false,

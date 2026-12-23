@@ -15,7 +15,7 @@ interface Props {
 }
 const {
   title,
-  description = "paros: the Paxos family in Rust, built from the ground up, one proved flavor at a time.",
+  description = "paros: the Paxos family in Rust, built from the ground up, one flavor at a time.",
   section = "",
   wide = false,
 } = Astro.props;
@@ -57,7 +57,7 @@ const full = title ? `${title} · paros` : "paros";
       <button class="tool" type="button" data-theme-toggle aria-label="Switch light or dark">
         <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><circle cx="7" cy="7" r="6" fill="none" stroke="currentColor"/><path d="M7 1a6 6 0 0 1 0 12Z" fill="currentColor"/></svg>
       </button>
-      <a class="tool" href={REPO}><span class="wide">GitHub&nbsp;</span>→</a>
+      <a class="tool" href={REPO} aria-label="GitHub"><span class="wide">GitHub&nbsp;</span>→</a>
     </div>
   </header>
   <main id="content" class="main">

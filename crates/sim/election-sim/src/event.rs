@@ -133,6 +133,16 @@ pub enum Event {
         /// The position after the last record that the member folded.
         position: u64,
     },
+    /// The candidate of the member sent a renewal of its session.
+    Renews {
+        /// The time.
+        at: u64,
+        /// The member.
+        member: MemberId,
+        /// When a read of the member last got an answer: a read of its
+        /// candidate or of its observer, to the end of the journal or not.
+        read: Option<u64>,
+    },
     /// The digest of the state of a member at a position.
     State {
         /// The member.

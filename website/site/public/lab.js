@@ -102,6 +102,7 @@ function mountLab(mount, engine) {
   controls.append(all, undo, reset);
   panel.append(head, tabs, task, ruleOff, parts, narr, stage, chosen, stuck, done, help, wireHead, wire, extrasHead, extras, said, controls);
   mount.replaceChildren(panel);
+  window.keepFocus(panel);
 
   function solvedBefore(id) {
     return !!(course && course.load().solved && course.load().solved[id]);

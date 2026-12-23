@@ -256,6 +256,40 @@ fn a_refused_move_changes_nothing_and_says_why() {
     );
 }
 
+/// The Commit of an old ballot lands after a newer ballot chose the same value.
+#[test]
+fn a_late_commit_of_an_old_ballot_changes_nothing() {
+    let mut lab = Lab::new("duel").expect("an exercise");
+    lab.extra("Proposer 5 opens a ballot for alpha");
+    lab.settle(|m| m.kind != "Commit");
+    lab.extra("Proposer 8 opens a ballot for bravo");
+    lab.settle(|m| m.from != "n5" && m.kind != "Commit");
+    lab.play(&Move::DeliverAll);
+    let view = lab.view();
+    assert!(view.wire.is_empty(), "the wire is empty: {:?}", view.wire);
+    assert!(!view.two_values, "one value is chosen: {:?}", view.chosen);
+}
+
+/// A reader who got two values chosen with the wipe is told why, on the
+/// Commit that shows it.
+#[test]
+fn two_values_after_a_wipe_name_the_lost_disk() {
+    let mut lab = Lab::new("two-values").expect("an exercise");
+    lab.settle(|m| m.kind != "Commit" && m.to != "n3" && m.from != "n3");
+    lab.drop_all(|m| m.kind != "Commit");
+    lab.extra("Acceptor 2 loses its disk");
+    lab.extra("Proposer 8 opens a ballot for bravo");
+    lab.settle(|m| m.kind != "Commit" && m.to != "n1" && m.from != "n1");
+    let mut said = String::new();
+    while let Some(message) = lab.wire().into_iter().next() {
+        lab.play(&Move::Deliver { id: message.id });
+        said.push_str(&lab.view().said.join("\n"));
+    }
+    assert!(lab.view().two_values, "two values: {:?}", lab.view().chosen);
+    assert!(said.contains("the disk of acceptor 2"), "{said}");
+    assert!(!said.contains("the game is wrong"), "{said}");
+}
+
 /// Play every guide step of `id` on a fresh lab, as "Show me how" does.
 fn demo(id: &str) -> (Lab, Vec<Played>) {
     let mut lab = Lab::new(id).expect("the exercise exists");
@@ -588,51 +622,32 @@ fn assert_dead_ends(id: &str, judged: &[usize], stuck: usize) {
 /// the goal with no dead end on the way. The states come from seeded random
 /// moves (a fixed list of seeds: the run is the same each time), some of
 /// them after the first steps of the guide.
-#[test]
-fn from_any_state_the_hints_reach_the_goal_or_a_dead_end_is_named() {
-    for exercise in exercises().iter().filter(|e| !e.parts.is_empty()) {
-        let mut stuck = 0;
-        // The dead ends judged so far, per part, and the tries from a live
-        // state that reached the goal.
-        let mut judged = vec![0_usize; exercise.parts.len()];
-        let mut reached = 0;
-        for seed in 0..1300_u64 {
-            let mut draw = Draw::new(seed);
-            // A steer: the last seeds first play some steps of the guide, so
-            // the random moves start deep in the exercise and reach the dead
-            // ends that only a long line of moves gets to.
-            let steer = if seed >= 1000 { exercise.guide } else { &[] };
-            let mut lab = draw.start(exercise.id, steer);
-            let start = lab.moves().to_vec();
-            if let Some(dead) = lab.view().stuck {
-                stuck += 1;
-                // A named dead end is one: moves that try to reach the goal
-                // never do from it (the first 10 dead ends of each part, 30
-                // tries of 16 moves).
-                if judged[dead.part] < 10 {
-                    judged[dead.part] += 1;
-                    for _ in 0..30 {
-                        let mut tried = replay(exercise.id, &start);
-                        for _ in 0..16 {
-                            let Some(pick) = draw.goal_move(&tried) else {
-                                break;
-                            };
-                            tried.play(&pick);
-                            assert!(
-                                !tried.view().solved,
-                                "{} after {start:?}: the dead end {:?} is not one: {:?} reach the goal",
-                                exercise.id,
-                                dead.says,
-                                tried.moves()
-                            );
-                        }
-                    }
-                }
-                continue;
-            }
-            // The same tries from a live state sometimes reach the goal, so a
-            // dead end that they never leave says something.
-            if seed < 100 {
+fn hints_reach_the_goal_or_a_dead_end_is_named(id: &str) {
+    let exercises = exercises();
+    let exercise = exercises
+        .iter()
+        .find(|e| e.id == id)
+        .expect("the exercise exists");
+    let mut stuck = 0;
+    // The dead ends judged so far, per part, and the tries from a live
+    // state that reached the goal.
+    let mut judged = vec![0_usize; exercise.parts.len()];
+    let mut reached = 0;
+    for seed in 0..1300_u64 {
+        let mut draw = Draw::new(seed);
+        // A steer: the last seeds first play some steps of the guide, so
+        // the random moves start deep in the exercise and reach the dead
+        // ends that only a long line of moves gets to.
+        let steer = if seed >= 1000 { exercise.guide } else { &[] };
+        let mut lab = draw.start(exercise.id, steer);
+        let start = lab.moves().to_vec();
+        if let Some(dead) = lab.view().stuck {
+            stuck += 1;
+            // A named dead end is one: moves that try to reach the goal
+            // never do from it (the first 10 dead ends of each part, 30
+            // tries of 16 moves).
+            if judged[dead.part] < 10 {
+                judged[dead.part] += 1;
                 for _ in 0..30 {
                     let mut tried = replay(exercise.id, &start);
                     for _ in 0..16 {
@@ -640,52 +655,133 @@ fn from_any_state_the_hints_reach_the_goal_or_a_dead_end_is_named() {
                             break;
                         };
                         tried.play(&pick);
-                    }
-                    if tried.view().solved {
-                        reached += 1;
+                        assert!(
+                            !tried.view().solved,
+                            "{} after {start:?}: the dead end {:?} is not one: {:?} reach the goal",
+                            exercise.id,
+                            dead.says,
+                            tried.moves()
+                        );
                     }
                 }
             }
-            for _ in 0..MOVES {
-                let view = lab.view();
-                if view.solved {
-                    break;
+            continue;
+        }
+        // The same tries from a live state sometimes reach the goal, so a
+        // dead end that they never leave says something.
+        if seed < 100 {
+            for _ in 0..30 {
+                let mut tried = replay(exercise.id, &start);
+                for _ in 0..16 {
+                    let Some(pick) = draw.goal_move(&tried) else {
+                        break;
+                    };
+                    tried.play(&pick);
                 }
-                assert!(
-                    view.stuck.is_none(),
-                    "{} after {start:?}: the hints lead to a dead end: {:?}",
-                    exercise.id,
-                    view.stuck
-                );
-                let hint = view.hint.expect("a goal that does not hold has a hint");
-                let next = hint.next.unwrap_or_else(|| {
-                    panic!(
-                        "{} after {start:?}: the hint of part {} names no move, at {:?}",
-                        exercise.id,
-                        hint.part,
-                        lab.moves()
-                    )
-                });
-                lab.play(&next);
-                assert!(
-                    lab.view().refused.is_none(),
-                    "{} after {start:?}: the hinted move {next:?} is refused: {:?}",
-                    exercise.id,
-                    lab.view().refused
-                );
+                if tried.view().solved {
+                    reached += 1;
+                }
+            }
+        }
+        for _ in 0..MOVES {
+            let view = lab.view();
+            if view.solved {
+                break;
             }
             assert!(
-                lab.view().solved,
-                "{} after {start:?}: the hints reach the goal",
-                exercise.id
+                view.stuck.is_none(),
+                "{} after {start:?}: the hints lead to a dead end: {:?}",
+                exercise.id,
+                view.stuck
+            );
+            let hint = view.hint.expect("a goal that does not hold has a hint");
+            let next = hint.next.unwrap_or_else(|| {
+                panic!(
+                    "{} after {start:?}: the hint of part {} names no move, at {:?}",
+                    exercise.id,
+                    hint.part,
+                    lab.moves()
+                )
+            });
+            lab.play(&next);
+            assert!(
+                lab.view().refused.is_none(),
+                "{} after {start:?}: the hinted move {next:?} is refused: {:?}",
+                exercise.id,
+                lab.view().refused
             );
         }
-        assert_dead_ends(exercise.id, &judged, stuck);
         assert!(
-            reached > 0,
-            "{}: the tries reach the goal from a live state",
+            lab.view().solved,
+            "{} after {start:?}: the hints reach the goal",
             exercise.id
         );
+    }
+    assert_dead_ends(exercise.id, &judged, stuck);
+    assert!(
+        reached > 0,
+        "{}: the tries reach the goal from a live state",
+        exercise.id
+    );
+}
+
+/// One test for each guided exercise, so that they run beside each other.
+macro_rules! hints {
+    ($($name:ident: $id:literal,)*) => {
+        $(#[test]
+        fn $name() {
+            hints_reach_the_goal_or_a_dead_end_is_named($id);
+        })*
+
+        #[test]
+        fn each_guided_exercise_has_its_hints_test() {
+            let guided: Vec<&str> = exercises()
+                .iter()
+                .filter(|e| !e.parts.is_empty())
+                .map(|e| e.id)
+                .collect();
+            let mut tested = vec![$($id),*];
+            tested.sort_unstable();
+            let mut expected = guided;
+            expected.sort_unstable();
+            assert_eq!(tested, expected);
+        }
+    };
+}
+
+hints! {
+    hints_of_vote_not_chosen: "vote-not-chosen",
+    hints_of_two_values: "two-values",
+    hints_of_duel: "duel",
+    hints_of_gap: "gap",
+    hints_of_read: "read",
+    hints_of_majority: "majority",
+    hints_of_grid_column: "grid-column",
+    hints_of_proxy_down: "proxy-down",
+    hints_of_lost_votes: "lost-votes",
+    hints_of_replica_waits: "replica-waits",
+}
+
+/// No line of the reader's moves stops the page, with "Deliver all" among
+/// them: a panic in wasm ends every exercise until a reload.
+#[test]
+fn deliver_all_after_any_moves_never_panics() {
+    for exercise in exercises() {
+        for seed in 0..300_u64 {
+            let mut draw = Draw::new(seed);
+            let mut lab = Lab::new(exercise.id).expect("the exercise exists");
+            for _ in 0..draw.below(50) {
+                let pick = if draw.below(8) == 0 {
+                    Move::DeliverAll
+                } else if let Some(pick) = draw.reader_move(&lab) {
+                    pick
+                } else {
+                    break;
+                };
+                lab.play(&pick);
+            }
+            lab.play(&Move::DeliverAll);
+        }
     }
 }
 

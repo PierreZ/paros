@@ -10,7 +10,7 @@ seed is a finding.
   with its own start and speed, and a judge cannot compare two of them.
 - `src/truth.rs`: who leads after each record, by a second copy of the rules.
   A change of a rule in `election/state.rs` changes this file too, by hand.
-- `src/judge.rs`: the eight judges. A judge is never made less strict to pass a
+- `src/judge.rs`: the nine judges. A judge is never made less strict to pass a
   level.
 - `src/candidate.rs`: the program of a member: `candidate`, `observer` and
   `nemesis`. Every answer of a call has an arm, and one that the contract

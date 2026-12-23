@@ -13,9 +13,9 @@ order, but it checks the model, not the code.
 
 ## The technique
 
-Seeded walks run the code with faults on, and oracles judge each step. Each walk writes its
-steps as a trace, and [Specular](../../engineering/specular/) models each rule in TLA+ and checks
-the model against the traces. The [Engineering](../../engineering/) pages show each technique,
+Seeded walks run the code with faults on, and oracles judge each step. A flavor with a
+trace view also writes some walks as traces, and [Specular](../../engineering/specular/) checks a
+TLA+ model against them on demand. The [Engineering](../../engineering/) pages show each technique,
 and the safety case lists each claim of the core.
 
 ## Each flavor and its judges

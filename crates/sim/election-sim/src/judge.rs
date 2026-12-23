@@ -13,6 +13,8 @@
 //!   journal or frozen.
 //! - **patient**: a candidate ends the session of another one only when no
 //!   record of that session came for the timeout.
+//! - **reads**: a candidate renews its session only while the journal answers
+//!   its reads: no later than one lease after the last answer.
 //! - **contract**: no call ends in a way that its contract excludes.
 //! - **stays**: after the faults stop, one live candidate leads, believes it,
 //!   and keeps its term; every live member and a new candidate name it, and
@@ -44,12 +46,13 @@ pub struct Run<'a> {
 type Judge = fn(Run<'_>) -> Result<(), String>;
 
 /// Every judge, with its name.
-pub const ALL: [(&str, Judge); 8] = [
+pub const ALL: [(&str, Judge); 9] = [
     ("agreement", agreement),
     ("truth", truth),
     ("terms", terms),
     ("learns", learns),
     ("patient", patient),
+    ("reads", reads),
     ("contract", contract),
     ("stays", stays),
     ("short", |run| {
@@ -276,6 +279,21 @@ fn patient(run: Run<'_>) -> Result<(), String> {
             return Err(format!(
                 "a candidate ended session {session} {silent} ms after its last record, before \
                  the timeout of {timeout} ms"
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn reads(run: Run<'_>) -> Result<(), String> {
+    let (lease, ..) = election(run.events)?;
+    for event in run.events {
+        if let Event::Renews { at, member, read } = event
+            && read.is_none_or(|read| *at > read + slowest(lease))
+        {
+            return Err(format!(
+                "member {member} renews at {at} ms, and its last read that got an answer was at \
+                 {read:?} ms, more than a lease of {lease} ms before"
             ));
         }
     }

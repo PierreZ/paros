@@ -221,6 +221,13 @@ library in its own machine, and the journal of the election is the only server.
   renewal that landed, by its own clock. The lease is shorter than the timeout,
   so a leader that is cut stops before the others replace it, while the two
   clocks run at about the same speed.
+  A candidate that waited can have little of its lease left when its turn
+  comes: then it renews once before it leads.
+- **A candidate that cannot read.** Its writes can still land, and they alone
+  would keep its turn for ever. But only a read to the end of the journal gives
+  it a term. So a candidate stops its renewals when no read reached that end
+  for one lease, also when it leads. Its session goes silent, and another
+  candidate ends it.
 - **The term is no lock.** What the controller changes needs a fence: the
   winner takes the control journal with `SetLeader`, and the control journal
   then refuses the writer before it.
@@ -229,8 +236,10 @@ library in its own machine, and the journal of the election is the only server.
   A join carries no session. One that lands after its candidate left opens a
   session that nobody renews, and it can hold the turn for one timeout.
 - **The length of the journal.** Every candidate writes, and only the leader
-  writes a checkpoint and truncates. The records that the others write before
-  it or inside it stay in the journal.
+  writes a checkpoint and truncates. A candidate that waits renews at half of
+  the lease, which is less often than the leader with the default times, so a
+  cell at rest writes less. The records that the others write before a
+  checkpoint or inside it stay in the journal.
 
 `crates/sim/election-sim` judges these rules under the faults of
 `journal-sim`. No Specular run checked them:
