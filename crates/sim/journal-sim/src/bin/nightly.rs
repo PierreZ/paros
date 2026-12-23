@@ -3,8 +3,10 @@
 //! - `nightly run <level> <seeds> <hits>`: runs `seeds` seeds of the journal
 //!   at `level` (a name of [`Level::ALL`], in lower case: `calm`,
 //!   `longdown`...), and writes what they reached to the file `hits`, one
-//!   line each ([`must_reach::hits`]). It prints each red or stalled seed,
-//!   to replay with `Campaign::replay`, and fails when there is one, or when
+//!   line each ([`must_reach::hits`]), after each part of the seeds. After
+//!   the last part it writes the file `<hits>.done`: a level without it did
+//!   not finish. It prints each red or stalled seed, to replay with
+//!   `Campaign::replay`, and fails when there is one, or when
 //!   a seed drew an input outside the contract of the journal
 //!   ([`OUTSIDE_THE_CONTRACT`]). The runner draws the seeds: each night runs
 //!   new ones.
@@ -147,6 +149,14 @@ fn canary(level: &str, seeds: &str) -> ExitCode {
     }
 }
 
+/// How many seeds one part of a level runs ([`run`]): the parts keep each
+/// core busy, and a level that runs out of time loses one part at most.
+const PART: usize = 150;
+
+/// Runs `seeds` seeds at one level, in parts of [`PART`] seeds. Each part
+/// prints its red and stalled seeds and adds what it reached to the file
+/// `hits` when it ends, so a level that the workflow stops keeps every part
+/// before.
 fn run(level: &str, seeds: &str, hits: &str) -> ExitCode {
     let Some(level) = level_named(level) else {
         eprintln!("no level {level:?}: one of {:?}", Level::ALL);
@@ -156,39 +166,55 @@ fn run(level: &str, seeds: &str, hits: &str) -> ExitCode {
         eprintln!("seeds {seeds:?} is not a count");
         return ExitCode::FAILURE;
     };
-    let report = Campaign::new(ParosJournal::default(), level)
-        .seeds(seeds)
-        .run();
-    let lines: Vec<String> = must_reach::hits(&report).into_iter().collect();
-    if let Err(error) = std::fs::write(hits, lines.join("\n") + "\n") {
-        eprintln!("cannot write {hits}: {error}");
+    let done = format!("{hits}.done");
+    if let Err(error) = std::fs::remove_file(&done)
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        eprintln!("cannot remove {done}: {error}");
         return ExitCode::FAILURE;
     }
-    println!(
-        "{level:?}: {} seeds, {} red, {} stalled, {} opens of a whole store that the fault engine \
-         priced lost",
-        report.seeds,
-        report.red.len(),
-        report.stalled.len(),
-        report.recorded("copy priced lost, opened clean"),
-    );
-    for red in &report.red {
-        println!("RED {level:?} seed {}: {}", red.seed, red.cause);
+    let mut reached = BTreeSet::new();
+    let mut green = true;
+    let (mut ran, mut red, mut stalled, mut priced_lost) = (0, 0, 0, 0);
+    while ran < seeds {
+        let report = Campaign::new(ParosJournal::default(), level)
+            .seeds(PART.min(seeds - ran))
+            .run();
+        reached.extend(must_reach::hits(&report));
+        let lines: Vec<&str> = reached.iter().map(String::as_str).collect();
+        if let Err(error) = std::fs::write(hits, lines.join("\n") + "\n") {
+            eprintln!("cannot write {hits}: {error}");
+            return ExitCode::FAILURE;
+        }
+        for red in &report.red {
+            println!("RED {level:?} seed {}: {}", red.seed, red.cause);
+        }
+        for seed in &report.stalled {
+            println!("STALLED {level:?} seed {seed}");
+        }
+        // The inputs outside the contract are never sent: the list names
+        // them, it never excuses them.
+        for class in OUTSIDE_THE_CONTRACT {
+            if report.answered(class) > 0 {
+                println!("OUTSIDE THE CONTRACT {level:?}: {class}");
+                green = false;
+            }
+        }
+        green &= report.is_green();
+        ran += PART.min(seeds - ran);
+        red += report.red.len();
+        stalled += report.stalled.len();
+        priced_lost += report.recorded("copy priced lost, opened clean");
+        println!(
+            "{level:?}: {ran} of {seeds} seeds, {red} red, {stalled} stalled, {priced_lost} opens \
+             of a whole store that the fault engine priced lost"
+        );
     }
-    for seed in &report.stalled {
-        println!("STALLED {level:?} seed {seed}");
+    if let Err(error) = std::fs::write(&done, "") {
+        eprintln!("cannot write {done}: {error}");
+        return ExitCode::FAILURE;
     }
-    // The inputs outside the contract are never sent: the list names
-    // them, it never excuses them.
-    let outside: Vec<&str> = OUTSIDE_THE_CONTRACT
-        .iter()
-        .copied()
-        .filter(|class| report.answered(class) > 0)
-        .collect();
-    for class in &outside {
-        println!("OUTSIDE THE CONTRACT {level:?}: {class}");
-    }
-    if report.is_green() && outside.is_empty() {
+    if green {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE

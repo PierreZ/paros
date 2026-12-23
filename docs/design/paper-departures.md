@@ -114,7 +114,7 @@ paros for a change of members, a disk fault or a compaction is paper-silent.
   beat later than every beat that the lost store answered: this is the one loss that the rule
   covers. The cost: after an election or a move, a report counts only once its replica answers the
   new ballot. So with a tier of f + 1 replicas, one replica that is down holds back the floor point
-  of a new ballot, and GC with it (`gc_covered`), until that replica is seated again; a tier
+  of a new ballot, and GC with it (`gc_covered`), until that replica answers again; a tier
   of 2f + 1 avoids it. Check of this part: the walks `seated_again` and `seated_again_moved` of
   consensus-sim. The oracle `FLOOR_SEATED` turns red when the leader keeps the highest report, and
   when it counts a report to an earlier ballot. No Specular run checked it.

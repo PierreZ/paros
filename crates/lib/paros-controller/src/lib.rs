@@ -97,7 +97,8 @@ pub struct Spares {
     pub waiting: Vec<NodeId>,
     /// The matchmakers that may replace a stuck member of the matchmaker
     /// set in force (the matchmaker rule), in the caller's order. The rule takes the
-    /// first one outside the set that answers. A matchmaker that left an
+    /// first one outside the set that answers and whose store is not lost
+    /// (such a matchmaker refuses every bootstrap). A matchmaker that left an
     /// earlier set may come back: a handover gives it the state of the set
     /// it joins whole, as it gives a fresh one.
     pub matchmakers: Vec<MatchmakerId>,

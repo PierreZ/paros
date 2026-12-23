@@ -31,7 +31,8 @@ paros is a learning project. It is not for production. Releases go to crates.io 
      matchmaker set `set` toward `target` with a `MatchmakerReconfigurer` of the core: it is the
      one owner of the set (#1766). `set` is the set in force, or a set that a stop froze; `target`
      has the same size, with a spare matchmaker of `Spares::matchmakers` in place of each member
-     that does not serve the set, or is the set itself when no spare answers.
+     that does not serve the set, or is the set itself when no spare answers. A matchmaker whose
+     store is lost is no spare.
    - `Order::Publish { set, to }`: the controller itself tells `to` that `set` was chosen: the
      `Chosen` request of the core to a matchmaker, or `ColocatedNode::learn_matchmakers` on a node.
    - `Decision::Hold(reason)` or `Decision::Steady`: do nothing.

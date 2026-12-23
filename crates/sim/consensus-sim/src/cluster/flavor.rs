@@ -87,6 +87,9 @@ pub struct Flavor {
     /// The chaos steps of each seed of the walk of this flavor in
     /// `tests/flavors.rs`.
     pub chaos_steps: u64,
+    /// How many messages one deliver step of the chaos takes: the speed of
+    /// the network against the clocks.
+    pub deliveries: u32,
 }
 
 /// The steer of a walk: the one rare protocol event that the walk moves
@@ -313,6 +316,7 @@ impl Flavor {
             reach: &[reach::LOST_UNSYNCED],
             seeds: SEEDS,
             chaos_steps: CHAOS_STEPS,
+            deliveries: 3,
         }
     }
 
@@ -471,6 +475,7 @@ impl Flavor {
             // A loss, its heal and the next one take longer than the default
             // chaos.
             chaos_steps: 4 * CHAOS_STEPS,
+            deliveries: 12,
             seeds: SEEDS / 2,
             reach: &[
                 reach::REPLICA_APPLIED,
@@ -499,6 +504,7 @@ impl Flavor {
             replica_wipes: true,
             steer: Steer::SeatedAgain,
             chaos_steps: 4 * CHAOS_STEPS,
+            deliveries: 12,
             seeds: SEEDS / 2,
             reach: &[
                 reach::RECONFIGURED,
@@ -506,6 +512,7 @@ impl Flavor {
                 reach::REPLICA_WIPED,
                 reach::SEATED_REPORTS_LESS,
                 reach::SEATED_UNHEARD,
+                reach::GC_PAST_A_LOSS,
             ],
             ..Self::reconfigured_compartments()
         }
@@ -1305,6 +1312,10 @@ pub enum Mutant {
     /// its earlier ballot. Caught by
     /// [`FLOOR_SEATED`](crate::oracle::seats::FLOOR_SEATED).
     EarlierReportCounts,
+    /// The driver asks the matchmakers for GC once `f + 1` replicas passed the
+    /// fence, the ones that lost their store since included. Caught by
+    /// [`GC_HELD`](crate::oracle::ledger::GC_HELD).
+    LostStoreCollects,
     /// The beats of a deposed leader carry the highest slot that `f + 1`
     /// members of its side hold, also past its own prefix: slots that a later
     /// ballot chose. Caught by

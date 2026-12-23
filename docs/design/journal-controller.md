@@ -315,9 +315,9 @@ Steps 1 to 6 of #1564 (journal controller, version 1) built version 1. Each item
     member is stuck when its fresh feedback says that it does not serve the set in force, or
     when it sent no feedback for more than `Policy::install_ticks` ticks; M2 waits until the
     set served for `Policy::install_ticks` ticks, since a member may only wait for its
-    `Chosen`. It runs a handover to the same set with the first spare that answers in place of
-    the lowest stuck member. With no spare and a stuck member that answers, it hands the set
-    over to itself: the first write closes at a majority, so the handover ends, and the member
+    `Chosen`. It runs a handover to the same set with the first spare that answers, and whose
+    store is not lost, in place of the lowest stuck member. With no spare and a stuck member
+    that answers, it hands the set over to itself: the first write closes at a majority, so the handover ends, and the member
     takes the bootstrap of the new generation ([`specs/tla/handover-heal/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/handover-heal/), the control
     `noself`). With no spare and every stuck member silent, the hold is `NoSpareMatchmaker`; the
     simulations never reach it, since the fault engine never takes more matchmakers than the
@@ -334,8 +334,10 @@ Steps 1 to 6 of #1564 (journal controller, version 1) built version 1. Each item
     another node finished)). It tells that party the set (`Publish`: the `Chosen` request to a
     matchmaker, `ClientCall::Publish` to a node). A member that does not hold the bootstrap
     only records the link of the chain, stays inactive, and M2 replaces it. M3 is read last: it
-    takes the place of a `Steady` or of a hold, never of another order, so a member that cannot
-    activate never starves a heal or a retirement (the lesson of #1589). With no leader, M3
+    takes the place of a `Steady` or of a hold, so a member that cannot activate never starves
+    a heal (the lesson of #1589). It takes the place of one order, a `Retire`, and only to tell a
+    member of the set: the check of a retirement needs every member, so it cannot end before
+    that member serves, and M2 replaces a member that never does. With no leader, M3
     tells only matchmakers (a node needs no set to wait): a member of the set before, and a
     member of the set in force, which can be what keeps the set from a majority that serves.
     The feedback does not say which member holds the bootstrap, so M3 tells the matchmakers

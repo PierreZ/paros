@@ -21,13 +21,22 @@ use super::ledger::GC_HELD;
 /// leader hears an answer to a beat later than every beat that it answered.
 pub const FLOOR_SEATED: &str = "a floor point rests on the stores that the replicas have now";
 
+/// What one store answered to one leadership.
+#[derive(Clone, Copy, Debug)]
+struct Answers {
+    /// The last beat that it answered.
+    last: u64,
+    /// Its highest report.
+    report: Slot,
+}
+
 /// What a leadership saw of one replica.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 struct Beats {
-    /// The last beat that the present store answered.
-    answered: Option<u64>,
-    /// The last beat that a lost store answered.
-    lost: Option<u64>,
+    /// The answers of the present store.
+    present: Option<Answers>,
+    /// The answers of each lost store.
+    lost: Vec<Answers>,
     /// The last beat whose answer reached the leader.
     heard: Option<u64>,
     /// The highest report that reached the leader.
@@ -54,10 +63,16 @@ impl Seats {
         *known = (*known).max(watermark);
     }
 
-    /// `replica` answered `beat` of the leadership at `ballot`.
-    pub fn answered(&mut self, replica: NodeId, ballot: Ballot, beat: u64) {
+    /// `replica` answered `beat` of the leadership at `ballot` with a report
+    /// of `watermark`.
+    pub fn answered(&mut self, replica: NodeId, ballot: Ballot, beat: u64, watermark: Slot) {
         let beats = self.beats.entry((replica, ballot)).or_default();
-        beats.answered = beats.answered.max(Some(beat));
+        let present = beats.present.get_or_insert(Answers {
+            last: beat,
+            report: watermark,
+        });
+        present.last = present.last.max(beat);
+        present.report = present.report.max(watermark);
     }
 
     /// The leader at `ballot` got the answer of `replica` to `beat`: a
@@ -82,7 +97,7 @@ impl Seats {
         *known = (*known).max(report);
         for ((of, _), beats) in &mut self.beats {
             if *of == replica {
-                beats.lost = beats.lost.max(beats.answered.take());
+                beats.lost.extend(beats.present.take());
             }
         }
     }
@@ -99,16 +114,32 @@ impl Seats {
         self.lost.get(&replica).copied()
     }
 
-    /// Whether each replica but `replica` that lost a store holds again all
-    /// that any store ever reported: a loss of `replica` is then the only
-    /// one.
+    /// Whether each replica but `replica` that lost a store reported again
+    /// all that its lost stores reported. It is then as if it lost nothing:
+    /// a loss of `replica` is the only one.
     #[must_use]
     pub fn healed_but(&self, replica: NodeId) -> bool {
-        let top = self.reported.values().chain(self.lost.values()).max();
         self.lost
-            .keys()
-            .filter(|other| **other != replica)
-            .all(|other| Some(&self.report_of(*other)) >= top)
+            .iter()
+            .filter(|(other, _)| **other != replica)
+            .all(|(other, report)| self.report_of(*other) >= *report)
+    }
+
+    /// Whether a replica of `tier` that lost a store reported past `fence`
+    /// before the loss, and not yet after it.
+    #[must_use]
+    pub fn lost_past(&self, tier: &[NodeId], fence: Slot) -> bool {
+        tier.iter().any(|replica| {
+            self.report_of(*replica) <= fence
+                && self.lost.get(replica).is_some_and(|report| *report > fence)
+        })
+    }
+
+    /// Whether the first GC request of the leadership at `ballot` was
+    /// judged.
+    #[must_use]
+    pub fn judged_gc_of(&self, ballot: Ballot) -> bool {
+        self.collected.contains(&ballot)
     }
 
     /// Oracle 11: a leader at `ballot` sent a beat with the floor point
@@ -159,18 +190,16 @@ impl Seats {
             .collect()
     }
 
-    /// The most that the leader at `ballot` may count `replica` at.
+    /// The most that the leader at `ballot` may count `replica` at: the
+    /// report of the store it has now, or what a lost store answered to this
+    /// leadership, while no answer to a later beat reached the leader.
     fn counted(&self, replica: NodeId, ballot: Ballot) -> Slot {
-        let present = self.report_of(replica);
         let beats = self.beats.get(&(replica, ballot));
-        // The lost store answered this leadership, and no answer to a later
-        // beat reached the leader.
-        let unknown = beats.is_some_and(|b| b.lost.is_some() && b.heard <= b.lost);
-        if unknown {
-            present.max(self.lost_report_of(replica).unwrap_or_default())
-        } else {
-            present
-        }
+        let unknown = beats.into_iter().flat_map(|beats| {
+            let open = beats.lost.iter().filter(|a| beats.heard <= Some(a.last));
+            open.map(|answers| answers.report)
+        });
+        unknown.fold(self.report_of(replica), Slot::max)
     }
 }
 
@@ -193,7 +222,7 @@ mod tests {
     fn one_lost() -> Seats {
         let mut seats = Seats::default();
         seats.reported(TIER[0], Slot(9));
-        seats.answered(TIER[0], ballot(1), 4);
+        seats.answered(TIER[0], ballot(1), 4, Slot(9));
         seats.heard(TIER[0], ballot(1), 4, Slot(9));
         seats.lose(TIER[0]);
         seats.reported(TIER[1], Slot(9));
@@ -209,7 +238,7 @@ mod tests {
     fn a_lost_store_counts_until_the_new_one_is_heard() {
         assert!(!red(one_lost(), ballot(1)));
         let mut seats = one_lost();
-        seats.answered(TIER[0], ballot(1), 5);
+        seats.answered(TIER[0], ballot(1), 5, Slot(0));
         assert!(!red(seats.clone(), ballot(1)), "the answer is on its way");
         seats.heard(TIER[0], ballot(1), 5, Slot(0));
         assert!(red(seats.clone(), ballot(1)));
@@ -229,6 +258,7 @@ mod tests {
         assert!(seats.healed_but(TIER[0]), "it is the one loss itself");
         seats.reported(TIER[0], Slot(8));
         assert!(!seats.healed_but(TIER[1]));
+        seats.reported(TIER[1], Slot(12));
         seats.reported(TIER[0], Slot(9));
         assert!(seats.healed_but(TIER[1]));
     }
@@ -238,7 +268,7 @@ mod tests {
     #[test]
     fn an_answer_to_an_earlier_beat_does_not_end_the_lost_store() {
         let mut seats = one_lost();
-        seats.answered(TIER[0], ballot(1), 3);
+        seats.answered(TIER[0], ballot(1), 3, Slot(0));
         seats.heard(TIER[0], ballot(1), 3, Slot(0));
         assert!(!red(seats, ballot(1)));
     }
@@ -255,5 +285,34 @@ mod tests {
         assert!(!collects(&seats, 2));
         seats.heard(TIER[0], ballot(1), 5, Slot(0));
         assert!(!collects(&seats, 1));
+    }
+
+    /// Two losses of one replica: the second store answered another ballot,
+    /// and with less.
+    #[test]
+    fn a_leadership_counts_a_lost_store_at_what_it_answered_there() {
+        let mut seats = one_lost();
+        seats.reported(TIER[0], Slot(3));
+        seats.answered(TIER[0], ballot(2), 1, Slot(3));
+        seats.heard(TIER[0], ballot(2), 1, Slot(3));
+        assert!(red(seats.clone(), ballot(2)));
+        seats.lose(TIER[0]);
+        assert!(red(seats, ballot(2)));
+    }
+
+    /// Two losses under one ballot: the leader heard the second store, so it
+    /// knows that the first one is lost.
+    #[test]
+    fn an_answer_of_a_second_store_ends_the_first_one() {
+        let mut seats = one_lost();
+        seats.reported(TIER[0], Slot(3));
+        seats.answered(TIER[0], ballot(1), 6, Slot(3));
+        seats.lose(TIER[0]);
+        assert!(
+            !red(seats.clone(), ballot(1)),
+            "the leader heard neither loss"
+        );
+        seats.heard(TIER[0], ballot(1), 6, Slot(3));
+        assert!(red(seats, ballot(1)));
     }
 }

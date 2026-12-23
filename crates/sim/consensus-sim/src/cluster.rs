@@ -63,7 +63,7 @@ use paros_consensus::{
 };
 
 use crate::cluster::sites::{MatchmakerSite, NodeSite, ProxySite, ReplicaSite};
-use crate::oracle::ledger::Ledger;
+use crate::oracle::ledger::{GC_HELD, Ledger};
 use crate::oracle::quorum::Phase2Rule;
 use crate::oracle::reads::Reads;
 use crate::oracle::seats::Seats;
@@ -217,6 +217,9 @@ pub mod reach {
     /// The answer of a replica seated again was lost on its way to a leader
     /// that heard its lost store at an earlier ballot.
     pub const SEATED_UNHEARD: &str = "cluster: a new ballot missed a seated replica's answer";
+    /// A leader asked for GC while a replica that had passed the fence before
+    /// it lost its disk was behind it again.
+    pub const GC_PAST_A_LOSS: &str = "cluster: a leader asked for GC past a lost replica store";
     /// A result batch named an unbatcher after the first: the turn moved.
     pub const LATER_UNBATCHER: &str = "cluster: a result batch went to a later unbatcher";
     /// A disk lost the value of a chosen record.
@@ -656,7 +659,12 @@ impl Model for Cluster {
         if !self.flavor.allows(action) {
             return;
         }
-        if self.a_loss_runs() && matches!(action, Action::StepDown | Action::Usurp) {
+        if self.a_loss_is_shielded()
+            && matches!(
+                action,
+                Action::StepDown | Action::Usurp | Action::Reconfigure
+            )
+        {
             return;
         }
         match action {
@@ -812,7 +820,7 @@ impl Model for Cluster {
     fn node_weight(&self, party: &Party) -> u32 {
         match *party {
             // One leader hears the lost store and the new one.
-            _ if self.a_loss_runs() && self.is_up(party) => 0,
+            _ if self.a_loss_is_shielded() && self.is_up(party) => 0,
             Party::Node(id) if self.node(id).live.is_some() && self.node(id).unsynced() > 0 => 3,
             Party::Matchmaker(id)
                 if self.flavor.steer == Steer::StarvedMember
@@ -1603,7 +1611,7 @@ impl Cluster {
     fn drain_node(&mut self, id: NodeId, cx: &mut Cx<'_, Self>) {
         let replicas = self.replica_ids();
         for _ in 0..DRAIN_LIMIT {
-            let chaos = cx.phase() == Phase::Chaos && !self.a_loss_runs();
+            let chaos = cx.phase() == Phase::Chaos && !self.a_loss_is_shielded();
             let crash_before = chaos && cx.rng().chance(1, self.crash_odds);
             let crash_between = chaos && cx.rng().chance(1, CRASH_ODDS);
             let mutant = self.flavor.mutant;
@@ -1634,7 +1642,7 @@ impl Cluster {
             let flight = ready.release();
             self.fold_digest(digest);
             let led = self.led(id, seen.leading.is_some());
-            let planted = (mutant == Some(Mutant::EarlyGc)
+            let planted = ((mutant == Some(Mutant::EarlyGc) || self.a_lost_store_collects(id))
                 && self.early_gc(id, &seen, &mut gc, &mut out))
                 || planted;
             if planted {
@@ -1918,6 +1926,12 @@ impl Cluster {
         let config = node.acceptors();
         if self.flavor.replica_wipes && config.has_replicas() {
             // Judged when the request left (`Cluster::gc_sent`).
+            assert!(
+                self.seats.judged_gc_of(node.ballot()),
+                "{GC_HELD}: node {} collected at {:?} with no request of its own",
+                id.0,
+                node.ballot()
+            );
             return;
         }
         let learners: Vec<String> = if config.has_replicas() {

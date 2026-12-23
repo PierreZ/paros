@@ -9,15 +9,22 @@
 //! its floor point to slots that one replica holds
 //! ([`FLOOR_SEATED`](crate::oracle::seats::FLOOR_SEATED)).
 //!
-//! After half of the losses the leader steps down and wins again at a new
-//! ballot, and the network loses the answers of the new store. That leader
-//! heard the lost store at its earlier ballot only.
+//! After half of these losses the leader steps down and campaigns at once,
+//! and the network loses what the new store answers to a later ballot. A
+//! leader that wins again heard the lost store at its earlier ballot only.
+//!
+//! On a walk that moves the members, the journal moves as the steer starts:
+//! GC then waits for `f + 1` replicas past the fence of the move, and one of
+//! them loses its disk
+//! ([`GC_HELD`](crate::oracle::ledger::GC_HELD)).
 
 use moonpool_walk::{Cx, Model, sometimes};
 use paros_consensus::matchmaker::GcRequest;
-use paros_consensus::{ColocatedNode, Message, NodeId, Slot};
+use paros_consensus::{Ballot, ColocatedNode, Message, NodeId, Slot};
 
-use super::{Cluster, ClusterEvent, Envelope, Mutant, Party, Steer, Wire, reach, replica_rank};
+use super::{
+    Action, Cluster, ClusterEvent, Envelope, Mutant, Party, Steer, Wire, reach, replica_rank,
+};
 
 /// One replica learns alone for at most this many ticks.
 const ALONE_TICKS: u64 = 100;
@@ -29,7 +36,7 @@ const EMPTY_TICKS: u64 = 40;
 /// One loss starts in this many ticks, once the last one healed.
 const LOSS_ODDS: u64 = 12;
 /// The ticks between two campaigns of the steer.
-const CAMPAIGN_TICKS: u64 = 8;
+const CAMPAIGN_TICKS: u64 = 12;
 
 /// What the steer does now.
 #[derive(Clone, Copy, Debug, Default)]
@@ -40,6 +47,8 @@ pub(super) struct Losses {
     unheard: Option<Unheard>,
     /// The ticks for which no node led.
     idle: u64,
+    /// Whether the parties crash during this loss as on any walk.
+    crashes: bool,
 }
 
 /// The replica that a walk is about to wipe.
@@ -56,14 +65,16 @@ struct NextLoss {
 #[derive(Clone, Copy, Debug)]
 struct Unheard {
     replica: NodeId,
+    /// The ballot that heard the lost store.
+    ballot: Ballot,
     ticks: u64,
 }
 
 impl Cluster {
     /// Whether replica `id` may lose its disk now: the flavor wipes, the
     /// faults are on, it reported a slot, and each other replica that lost a
-    /// disk holds the log again. So at most one replica misses what it
-    /// reported, the `f` of the walk.
+    /// disk reported again all that it had reported. So at most one replica
+    /// misses what it reported, the `f` of the walk.
     pub(super) fn may_wipe_replica(&self, id: NodeId) -> bool {
         self.flavor.replica_wipes
             && !self.calmed
@@ -80,13 +91,15 @@ impl Cluster {
         self.seats.lose(id);
     }
 
-    /// Whether the steer makes or follows a loss. The walk then crashes no
-    /// party and deposes no leader, so one leader hears the lost store and
-    /// the new one, or leads again by [`Cluster::leads_again`]. Between the
-    /// losses the parties crash as on any walk.
-    pub(super) fn a_loss_runs(&self) -> bool {
+    /// Whether the steer makes or follows a loss that no crash disturbs: the
+    /// walk crashes no party, deposes no leader and moves no member, so one
+    /// leader hears the lost store and the new one, or leads again by
+    /// [`Cluster::leads_again`]. In one loss of three, and between the
+    /// losses, the parties crash as on any walk.
+    pub(super) fn a_loss_is_shielded(&self) -> bool {
         self.flavor.steer == Steer::SeatedAgain
             && !self.calmed
+            && !self.losses.crashes
             && (self.losses.next.is_some() || !self.slow_learners.is_empty())
     }
 
@@ -110,7 +123,8 @@ impl Cluster {
         self.tick_unheard(cx);
         self.elects_a_leader(cx);
         let Some(loss) = self.losses.next.as_mut() else {
-            if self.slow_learners.is_empty() && cx.rng().chance(1, LOSS_ODDS) {
+            let settled = self.slow_learners.is_empty() && !self.leaders().is_empty();
+            if settled && cx.rng().chance(1, LOSS_ODDS) {
                 self.start_a_loss(cx);
             }
             return;
@@ -121,43 +135,44 @@ impl Cluster {
             self.propose(cx);
         }
         // A crash of the walk may have wiped a replica meanwhile.
-        let gives_up = loss.ticks == 0 || !self.seats.healed_but(loss.replica);
-        let led = self.leader_that_heard(loss.replica);
-        let ready = led.is_some() && self.may_wipe_replica(loss.replica);
-        if !gives_up && !ready {
+        let may = self.may_wipe_replica(loss.replica);
+        let led = self.leader_that_heard(loss.replica).filter(|_| may);
+        if led.is_none() && loss.ticks > 0 {
             return;
         }
         self.losses.next = None;
         self.slow_learners.clear();
-        if gives_up {
+        let Some(leader) = led else {
             return;
-        }
+        };
         self.wipe_replica(loss.replica);
         for id in [loss.replica, loss.behind] {
             self.slow_learners.insert(id, Some(EMPTY_TICKS));
         }
         self.restart(&Party::Replica(loss.replica), cx);
-        if let Some(leader) = led.filter(|_| cx.rng().chance(1, 2)) {
+        if cx.rng().chance(1, 2) {
             self.leads_again(leader, loss.replica, cx);
         }
     }
 
     /// `leader`, which heard the lost store of `replica`, steps down and
-    /// campaigns at once. The network loses what the new store answers.
+    /// campaigns at once. The network loses what the new store answers to a
+    /// later ballot; what the lost store answered is still on its way.
     fn leads_again(&mut self, leader: NodeId, replica: NodeId, cx: &mut Cx<'_, Self>) {
-        self.losses.unheard = Some(Unheard {
-            replica,
-            ticks: EMPTY_TICKS,
-        });
         let node = self.node_mut(leader).live.as_mut().expect("a leader is up");
+        let ballot = node.ballot();
         node.step_down();
         node.campaign();
+        self.losses.unheard = Some(Unheard {
+            replica,
+            ballot,
+            ticks: EMPTY_TICKS,
+        });
         self.drain_node(leader, cx);
     }
 
-    /// While no node leads, one member campaigns every [`CAMPAIGN_TICKS`] ticks. The network first loses all
-    /// that is in flight: the re-sends of the chaos fill it, and it then
-    /// loses most campaigns.
+    /// While no node leads, one member campaigns every [`CAMPAIGN_TICKS`]
+    /// ticks: the clocks of the nodes are long on this walk.
     fn elects_a_leader(&mut self, cx: &mut Cx<'_, Self>) {
         self.losses.idle += 1;
         if !self.leaders().is_empty() {
@@ -167,14 +182,14 @@ impl Cluster {
             return;
         }
         self.losses.idle = 0;
-        let member = self.nodes.iter().find(|site| {
+        let members = self.nodes.iter().filter(|site| {
             let config = site.live.as_ref().map(ColocatedNode::acceptors);
             config.is_some_and(|config| config.contains(site.id))
         });
-        let Some(id) = member.map(|site| site.id) else {
+        let members: Vec<NodeId> = members.map(|site| site.id).collect();
+        let Some(&id) = cx.rng().pick(&members) else {
             return;
         };
-        cx.drop_where(|_| true);
         let node = self.node_mut(id).live.as_mut().expect("a live node");
         node.campaign();
         self.drain_node(id, cx);
@@ -188,7 +203,7 @@ impl Cluster {
             return;
         };
         unheard.ticks -= 1;
-        let Unheard { replica, ticks } = *unheard;
+        let Unheard { replica, ticks, .. } = *unheard;
         if ticks == 0 {
             self.losses.unheard = None;
         }
@@ -211,29 +226,40 @@ impl Cluster {
         }
     }
 
-    /// Whether the network loses `envelope`, an answer of the new store of a
-    /// replica ([`Cluster::leads_again`]).
+    /// Whether the network loses `envelope`: an answer of the new store of a
+    /// replica to a ballot later than the one that heard the lost store
+    /// ([`Cluster::leads_again`]).
     pub(super) fn answers_unheard(&self, envelope: &Envelope) -> bool {
         let Some(unheard) = self.losses.unheard else {
             return false;
         };
-        let lost = matches!(
-            envelope.msg,
-            Wire::Paxos(Message::ChosenWatermark { from, .. }) if from == unheard.replica
+        let Wire::Paxos(Message::ChosenWatermark { from, ballot, .. }) = &envelope.msg else {
+            return false;
+        };
+        if *from != unheard.replica || *ballot <= unheard.ballot {
+            return false;
+        }
+        let leads = |id: NodeId| {
+            let node = self.node(id).live.as_ref();
+            node.is_some_and(|node| node.is_leader() && node.ballot() == *ballot)
+        };
+        sometimes!(
+            matches!(envelope.to, Party::Node(id) if leads(id)),
+            reach::SEATED_UNHEARD
         );
-        sometimes!(lost, reach::SEATED_UNHEARD);
-        lost
+        true
     }
 
     /// The leader that heard replica `id` report [`AHEAD`] slots past what
-    /// each other one reported.
+    /// each other one reported, and past the fence of its GC.
     fn leader_that_heard(&self, id: NodeId) -> Option<NodeId> {
         let others = self.replica_ids().into_iter().filter(|other| *other != id);
         let top = others.map(|other| self.seats.report_of(other).0).max();
         let ahead = top.unwrap_or_default() + AHEAD;
         self.leaders().into_iter().find(|leader| {
             let node = self.node(*leader).live.as_ref().expect("a leader is up");
-            self.seats.heard_report_of(id, node.ballot()).0 >= ahead
+            let heard = self.seats.heard_report_of(id, node.ballot());
+            heard.0 >= ahead && node.gc_fence().is_none_or(|fence| heard > fence)
         })
     }
 
@@ -249,6 +275,7 @@ impl Cluster {
         if !self.seats.healed_but(replica) {
             return;
         }
+        self.losses.crashes = cx.rng().chance(1, 3);
         self.losses.next = Some(NextLoss {
             replica,
             behind,
@@ -256,6 +283,9 @@ impl Cluster {
         });
         for id in self.replica_ids().into_iter().filter(|id| *id != replica) {
             self.slow_learners.insert(id, Some(ALONE_TICKS));
+        }
+        if self.flavor.allows(Action::Reconfigure) {
+            self.reconfigure(cx);
         }
     }
 
@@ -292,10 +322,39 @@ impl Cluster {
         }
     }
 
+    /// The planted [`Mutant::LostStoreCollects`]: whether the GC of the
+    /// leader `id` may go once a lost store counts, and not without it.
+    pub(super) fn a_lost_store_collects(&self, id: NodeId) -> bool {
+        if self.flavor.mutant != Some(Mutant::LostStoreCollects) {
+            return false;
+        }
+        let Some(node) = self.node(id).live.as_ref().filter(|node| node.is_leader()) else {
+            return false;
+        };
+        let Some(fence) = node.gc_fence() else {
+            return false;
+        };
+        let past = |replica: &NodeId| {
+            let present = self.seats.report_of(*replica) > fence;
+            let lost = self.seats.lost_report_of(*replica);
+            (present, present || lost.is_some_and(|lost| lost > fence))
+        };
+        let tier: Vec<(bool, bool)> = self.replica_ids().iter().map(past).collect();
+        let f = self.tier_failures();
+        tier.iter().filter(|(present, _)| *present).count() <= f
+            && tier.iter().filter(|(_, counted)| *counted).count() > f
+    }
+
     /// A message of replica `id` leaves it.
     pub(super) fn replica_sent(&mut self, id: NodeId, envelope: &Envelope) {
-        if let Wire::Paxos(Message::ChosenWatermark { ballot, beat, .. }) = &envelope.msg {
-            self.seats.answered(id, *ballot, *beat);
+        if let Wire::Paxos(Message::ChosenWatermark {
+            ballot,
+            beat,
+            watermark,
+            ..
+        }) = &envelope.msg
+        {
+            self.seats.answered(id, *ballot, *beat, *watermark);
         }
     }
 
@@ -327,6 +386,11 @@ impl Cluster {
         }
         let (ballot, fence) = (node.ballot(), node.gc_fence());
         let (tier, f) = (self.replica_ids(), self.tier_failures());
+        let first = !self.seats.judged_gc_of(ballot);
+        sometimes!(
+            first && fence.is_some_and(|fence| self.seats.lost_past(&tier, fence)),
+            reach::GC_PAST_A_LOSS
+        );
         self.seats.collects(&tier, ballot, fence, f);
     }
 

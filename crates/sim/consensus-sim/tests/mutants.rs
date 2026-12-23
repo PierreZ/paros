@@ -33,6 +33,7 @@ fn caught(flavor: Flavor, mutant: Mutant, oracle: &str) {
         .seeds(SEEDS)
         .env_prefix(None)
         .chaos_steps(flavor.chaos_steps)
+        .deliveries_per_step(flavor.deliveries, 8)
         .model(move |cx| Cluster::build(flavor.clone(), cx));
     match try_campaign(&walk, &[]) {
         Ok(coverage) => panic!(
@@ -257,6 +258,15 @@ fn a_report_to_an_earlier_ballot_is_caught_by_the_seats_oracle() {
 #[test]
 fn a_gc_that_waits_for_no_replica_is_caught_by_the_gc_oracle() {
     caught(Flavor::seated_again_moved(), Mutant::EarlyGc, GC_HELD);
+}
+
+#[test]
+fn a_gc_that_counts_a_lost_store_is_caught_by_the_gc_oracle() {
+    caught(
+        Flavor::seated_again_moved(),
+        Mutant::LostStoreCollects,
+        GC_HELD,
+    );
 }
 
 #[test]
