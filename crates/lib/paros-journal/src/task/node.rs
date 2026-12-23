@@ -708,7 +708,7 @@ where
     /// above the highest ballot that registered it is effective
     /// ([`Self::end_passed_registrations`]), or until every matchmaker
     /// refuses its stale campaigns as released and a floor passed each
-    /// order that registered it. Until then each later campaign
+    /// order that registered it ([`shard::report_matchmaker`]). Until then each later campaign
     /// that meets the registration at one matchmaker needs a majority of
     /// `members` (MMP §3.2), whoever leads: the shard of the nodes names
     /// only what the leader knows is in force. A stale campaign (a node
