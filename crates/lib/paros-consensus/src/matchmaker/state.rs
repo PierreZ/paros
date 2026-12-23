@@ -7,6 +7,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::contract::limits::REGISTRY_PAGE;
 use crate::membership::{
     AcceptorConfig, Endpoint, MatchmakerGeneration, MatchmakerId, MatchmakerSet,
 };
@@ -206,8 +207,8 @@ pub struct PagedRegistry {
 /// What [`PagedRegistry::take`] made of a page.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PageTaken {
-    /// The page is not the one asked for, or names another registry:
-    /// nothing changed.
+    /// The page is not the one asked for, names another registry, or
+    /// holds more than [`REGISTRY_PAGE`] registrations: nothing changed.
     Ignored,
     /// The page is taken; the next one starts at this ballot.
     More(Ballot),
@@ -225,6 +226,7 @@ impl PagedRegistry {
     pub fn take(held: Option<&Self>, page: RegistryPage) -> (PageTaken, Option<Self>) {
         let cursor = held.and_then(|h| h.next);
         if page.from_ballot != cursor
+            || page.history.len() > REGISTRY_PAGE
             || held.is_some_and(|h| {
                 h.digest != page.digest
                     || h.registry.gc_watermark != page.gc_watermark

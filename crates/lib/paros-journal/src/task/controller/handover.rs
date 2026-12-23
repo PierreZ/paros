@@ -982,8 +982,8 @@ fn mark_step(step: &ReconfigurerStep) {
                 "paros-journal: handover: a target takes the bootstrap"
             );
         }
-        // A bootstrap page beyond the first: the journal pages a registry
-        // above `Limits::registry_page` registrations only.
+        // A target asked the next page of the bootstrap, or the first again
+        // after a restart: the reconfigurer sent it already.
         ReconfigurerStep::BootstrapPaged => {}
         ReconfigurerStep::Promised { .. } => {
             probe!(

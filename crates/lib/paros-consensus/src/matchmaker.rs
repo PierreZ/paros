@@ -427,6 +427,13 @@ impl Matchmaker {
         &self.hard_state
     }
 
+    /// The sets of the bootstraps that come in pages here, in memory only
+    /// (departure M16).
+    #[must_use]
+    pub fn transfer_sets(&self) -> Vec<&MatchmakerSet> {
+        self.transfers.iter().map(|t| &t.set).collect()
+    }
+
     /// The registry as it stands, in ballot order (same caveat as
     /// [`Self::hard_state`]).
     #[must_use]

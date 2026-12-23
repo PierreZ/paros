@@ -2016,8 +2016,30 @@ fn a_repeated_ask_of_a_bootstrap_page_sends_nothing() {
         r.on_reply(paged(0, &registrations(2), Some(ballot(2, 1)))),
         ReconfigurerStep::Ignored
     ));
-    // A re-send gives each member the page at the cursor it asked.
+}
+
+/// M16: a re-send gives each member the page at the cursor it asked, so a
+/// lost page is sent again.
+#[test]
+fn a_resend_gives_each_member_the_page_it_asked() {
+    let registry = registrations(3);
+    let mut r = bootstrapping(&registry, 1);
+    let _ = bootstrap_pages(&mut r);
+    assert!(matches!(
+        r.on_reply(paged(0, &registry, Some(ballot(2, 1)))),
+        ReconfigurerStep::BootstrapPaged
+    ));
+    // The page at the cursor of mm0 is lost on the way.
+    assert_eq!(bootstrap_pages(&mut r).len(), 1);
     r.resend();
     let resent = bootstrap_pages(&mut r);
-    assert!(resent.iter().all(|(_, p)| p.from_ballot.is_none()));
+    let to = |m: u64| {
+        resent
+            .iter()
+            .find(|(to, _)| *to == MatchmakerId(m))
+            .map(|(_, p)| p.from_ballot)
+    };
+    assert_eq!(to(0), Some(Some(ballot(2, 1))), "mm0 gets the lost page");
+    assert_eq!(to(1), Some(None), "mm1 asked nothing yet");
+    assert_eq!(to(3), Some(None), "mm3 asked nothing yet");
 }

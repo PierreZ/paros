@@ -691,8 +691,14 @@ impl Matchmaker {
         self.hard_state.endpoints = successor.endpoints().map(|(_, e)| e.clone()).collect();
         self.hard_state.phase = MatchmakerPhase::Active;
         self.hard_state.successor = None;
-        self.transfers
-            .retain(|t| t.set.generation > successor.generation);
+        // The prune dropped every other set of this generation, and the
+        // successor's own transfers went when its bootstrap was held.
+        assert!(
+            self.transfers
+                .iter()
+                .all(|t| t.set.generation > successor.generation),
+            "an activation finds no transfer at or below its generation"
+        );
         self.hard_state.decree = DecreeRecord::default();
         // Every caller pruned the settled bootstraps first, and the
         // successor's own was taken above: what stays is for later sets.

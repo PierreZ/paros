@@ -449,17 +449,24 @@ impl MatchmakerReconfigurer {
     ///
     /// # Panics
     ///
-    /// If `registry_page` is zero.
+    /// If `registry_page` is zero or above [`REGISTRY_PAGE`], the largest
+    /// page a matchmaker takes.
     #[must_use]
     pub fn with_registry_page(mut self, registry_page: usize) -> Self {
         assert!(registry_page > 0, "a bootstrap page carries a registration");
+        assert!(
+            registry_page <= REGISTRY_PAGE,
+            "a matchmaker takes no page above REGISTRY_PAGE"
+        );
         self.registry_page = registry_page;
         self
     }
 
     /// The bootstrap of the running phase and the members that hold it, if
     /// the phase hands one out.
-    fn bootstrap_in_flight(&self) -> Option<(&PendingBootstrap, &BTreeSet<MatchmakerId>)> {
+    pub(crate) fn bootstrap_in_flight(
+        &self,
+    ) -> Option<(&PendingBootstrap, &BTreeSet<MatchmakerId>)> {
         match &self.phase {
             ReconfigurerPhase::Bootstrapping {
                 bootstrap, acks, ..

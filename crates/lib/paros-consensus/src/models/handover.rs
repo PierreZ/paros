@@ -70,9 +70,9 @@ use crate::contract::limits::Limits;
 use crate::matchmaker::{
     Bound, JournalRegistry, MatchOutcome, MatchRefusal, MatchReply, MatchRequest, Matchmaker,
     MatchmakerConfig, MatchmakerHardState, MatchmakerPhase, MatchmakerReconfigurer,
-    MatchmakerWriteOp, MemRegistry, PagedRegistry, ReconfigureOutcome, ReconfigurePurpose,
-    ReconfigureReply, ReconfigureRequest, ReconfigurerPhase, ReconfigurerStep, Reconstruction,
-    Registration, RegistrationKind,
+    MatchmakerWriteOp, MemRegistry, PagedRegistry, PendingBootstrap, ReconfigureOutcome,
+    ReconfigurePurpose, ReconfigureReply, ReconfigureRequest, ReconfigurerPhase, ReconfigurerStep,
+    Reconstruction, Registration, RegistrationKind,
 };
 use crate::matchmaking::{MatchFold, Matchmaking, RegisteredPage};
 use crate::membership::{AcceptorConfig, Endpoint, QuorumSystem};
@@ -590,9 +590,9 @@ struct World {
     forged_last: bool,
     /// The page size of every matchmaker and reconfigurer of this seed.
     page: usize,
-    /// The digest of each registry that an owner handed out as a bootstrap
-    /// (claim 10, M16).
-    handed: BTreeSet<u64>,
+    /// Each bootstrap, set and folded registry, that an owner handed out in
+    /// pages (claim 10, M16). Compared whole, not by digest.
+    handed: Vec<PendingBootstrap>,
 }
 
 impl World {
@@ -644,7 +644,7 @@ impl World {
             finish_target: None,
             forged_last: false,
             page,
-            handed: BTreeSet::new(),
+            handed: Vec::new(),
         }
     }
 
@@ -698,9 +698,20 @@ impl World {
     }
 
     fn queue_requests(&mut self, from: NodeId) {
+        let folded = self
+            .node(from)
+            .reconfigurer
+            .bootstrap_in_flight()
+            .map(|(b, _)| b.clone());
         for (to, request) in self.node(from).drain() {
             if let ReconfigurePurpose::Bootstrap { page, .. } = &request.purpose {
-                self.handed.insert(page.digest);
+                let folded = folded
+                    .clone()
+                    .expect("an owner sends a bootstrap page only while it hands one out");
+                assert_eq!(page.digest, folded.registry.digest());
+                if !self.handed.contains(&folded) {
+                    self.handed.push(folded);
+                }
                 if page.next_from_ballot.is_some() {
                     self.reach.boot_paged += 1;
                 }
@@ -2157,7 +2168,7 @@ impl World {
         for (i, site) in self.sites.iter().enumerate() {
             for pending in &site.disk.hard_state().pending {
                 assert!(
-                    self.handed.contains(&pending.registry.digest()),
+                    self.handed.contains(pending),
                     "mm{i} holds a bootstrap of {:?} that no owner handed out: {:?}",
                     pending.set,
                     pending.registry

@@ -1905,8 +1905,8 @@ fn the_fifth_transfer_takes_the_place_of_the_one_fed_least_recently() {
             Some(ballot(2, 1))
         );
     }
-    // Feed the first again (a repeat changes no cursor and is not a page
-    // taken), then the second: the first is the one fed least recently.
+    // A new transfer takes the place of the first, the one fed least
+    // recently.
     let last = |b: &PendingBootstrap| b.registry.page(Some(ballot(2, 1)), 1);
     let newest = &transfers[BOOTSTRAP_TRANSFERS];
     assert_eq!(
@@ -1938,5 +1938,80 @@ fn a_bootstrap_whose_pages_do_not_match_their_digest_starts_again() {
     let mut last = bootstrap.registry.page(Some(ballot(2, 1)), 1);
     last.history = BTreeMap::from([(ballot(2, 1), Registration::belief(config(&[0, 1, 3])))]);
     assert_eq!(asks(&feed(&mut mm, &bootstrap, last)), None);
+    assert_eq!(mm.hard_state().pending, Vec::new());
+}
+
+/// M16: a transfer of a set that can no longer be chosen is dropped when the
+/// successor is learned, at a spare that never activates.
+#[test]
+fn a_transfer_of_a_losing_set_is_dropped_when_the_successor_is_learned() {
+    let mut mm = Matchmaker::new(
+        &mmconfig(3, &[0, 1, 2]),
+        &MemRegistry::formatted(),
+        Limits::DEFAULT,
+    );
+    let mut losing = paged_bootstrap(2);
+    losing.set = set(1, &[0, 1, 3]);
+    assert_eq!(
+        asks(&feed(&mut mm, &losing, losing.registry.page(None, 1))),
+        Some(ballot(2, 1))
+    );
+    assert_eq!(mm.transfer_sets(), vec![&losing.set]);
+    let _ = chosen(&mut mm, 5, &set(1, &[0, 1, 2]));
+    assert_eq!(mm.transfer_sets(), Vec::<&MatchmakerSet>::new());
+}
+
+/// M16: a member that holds a bootstrap drops the other transfers of its
+/// set, so an activation keeps only the transfers of later sets.
+#[test]
+fn a_held_bootstrap_drops_the_other_transfers_of_its_set() {
+    let whole = paged_bootstrap(1);
+    let mut other = paged_bootstrap(2);
+    other.set = whole.set.clone();
+    let mut later = paged_bootstrap(2);
+    later.set = set(2, &[0, 1, 2]);
+    let mut mm = fresh(0);
+    for b in [&other, &later] {
+        assert_eq!(
+            asks(&feed(&mut mm, b, b.registry.page(None, 1))),
+            Some(ballot(2, 1))
+        );
+    }
+    let held = feed(&mut mm, &whole, whole.registry.page(None, usize::MAX));
+    assert!(matches!(held, ReconfigureOutcome::Bootstrapped { .. }));
+    let _ = chosen(&mut mm, 5, &whole.set);
+    assert_eq!(*mm.set(), whole.set, "mm0 activated the successor");
+    assert_eq!(mm.transfer_sets(), vec![&later.set]);
+}
+
+/// M16: two transfers of one set, interleaved, each rebuild their own
+/// registry: a transfer is named by its set and its digest.
+#[test]
+fn two_transfers_of_one_set_do_not_mix_their_pages() {
+    let a = paged_bootstrap(2);
+    let mut b = paged_bootstrap(2);
+    b.registry.retired.insert(NodeId(100));
+    let mut mm = fresh(0);
+    for x in [&a, &b] {
+        assert_eq!(
+            asks(&feed(&mut mm, x, x.registry.page(None, 1))),
+            Some(ballot(2, 1))
+        );
+    }
+    let held = feed(&mut mm, &b, b.registry.page(Some(ballot(2, 1)), 1));
+    assert!(matches!(held, ReconfigureOutcome::Bootstrapped { .. }));
+    assert_eq!(mm.hard_state().pending, vec![b]);
+}
+
+/// M16: a page above `REGISTRY_PAGE` registrations is not taken.
+#[test]
+fn a_bootstrap_page_above_the_page_ceiling_is_not_taken() {
+    use crate::contract::limits::REGISTRY_PAGE;
+    let rounds = u64::try_from(REGISTRY_PAGE).expect("small") + 1;
+    let big = paged_bootstrap(rounds);
+    let mut mm = fresh(0);
+    let page = big.registry.page(None, usize::MAX);
+    assert_eq!(page.history.len(), REGISTRY_PAGE + 1);
+    assert_eq!(asks(&feed(&mut mm, &big, page)), None);
     assert_eq!(mm.hard_state().pending, Vec::new());
 }
