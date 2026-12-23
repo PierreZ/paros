@@ -673,11 +673,7 @@ impl Model for Cluster {
                         if tamper(mutant, &mut msg, false) {
                             cx.record(ClusterEvent::Planted);
                         }
-                        if mutant == Some(Mutant::FloorOfALaterBallot)
-                            && let Some(point) = self.floor_of_the_old_side(&msg)
-                            && let Message::Heartbeat { floor, .. } = &mut msg
-                        {
-                            *floor = point.max(*floor);
+                        if self.plant_floor(&mut msg) {
                             cx.record(ClusterEvent::Planted);
                         }
                         self.judge_jump(id, &msg);
@@ -1845,15 +1841,39 @@ impl Cluster {
             let members = config.members().iter();
             members.map(|id| format!("node {}", id.0)).collect()
         };
-        let f = config.failures();
+        let f = self.flavor.failures_of(config.members().len());
         self.ledger
             .collected(&format!("node {}", id.0), &learners, fence, f);
+    }
+
+    /// The bugs that raise the floor of a beat. Returns whether one did.
+    fn plant_floor(&self, msg: &mut Message) -> bool {
+        let point = match self.flavor.mutant {
+            Some(Mutant::FloorOfALaterBallot) => self.floor_of_the_old_side(msg),
+            Some(Mutant::FloorOfTwo) => self.second_report(),
+            _ => None,
+        };
+        let (Some(point), Message::Heartbeat { floor, .. }) = (point, msg) else {
+            return false;
+        };
+        *floor = point.max(*floor);
+        true
+    }
+
+    /// The second highest report of the members ([`Mutant::FloorOfTwo`]).
+    fn second_report(&self) -> Option<Slot> {
+        let members = self.config.members().iter();
+        let mut held: Vec<Slot> = members
+            .filter_map(|id| self.ledger.report_of(&format!("node {}", id.0)))
+            .collect();
+        held.sort_unstable();
+        held.len().checked_sub(2).map(|i| held[i])
     }
 
     /// Persist `writes` on node `id`'s disk and feed the ledger.
     fn persist_node(&mut self, id: NodeId, writes: &[WriteOp]) {
         let name = format!("node {}", id.0);
-        let f = self.config.failures();
+        let f = self.flavor.failures_of(self.config.members().len());
         // The batch is atomic, so a report counts for a floor beside it.
         for op in writes {
             if let WriteOp::Report(watermark) = op {
@@ -2739,10 +2759,13 @@ impl Cluster {
                 members.remove(out);
             }
         }
-        let config = AcceptorConfig::new(members, self.flavor.quorum).with_counts(
+        let mut config = AcceptorConfig::new(members, self.flavor.quorum).with_counts(
             Self::index(self.flavor.proxies),
             Self::index(self.flavor.replicas),
         );
+        if let Some(f) = self.flavor.failures {
+            config = config.with_failures(f);
+        }
         let node = self.node_mut(leader).live.as_mut().expect("a leader is up");
         let result = node.reconfigure(&config);
         sometimes!(

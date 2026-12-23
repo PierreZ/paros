@@ -116,7 +116,7 @@ mod list;
 mod matchmaker;
 mod node;
 
-pub use files::{StoreKind, clear, is_damage, journal_id, refuses};
+pub use files::{StoreKind, clear, is_damage, is_gone, journal_id, refuses};
 pub use list::EntryList;
 pub use matchmaker::{MatchmakerStore, SCALARS};
 pub use node::{NodeImage, NodeRecord, NodeStore};

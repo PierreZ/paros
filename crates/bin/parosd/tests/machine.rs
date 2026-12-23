@@ -38,6 +38,10 @@ const OTHER: WriteLimits = WriteLimits {
 /// More time than a machine needs to learn the plan, or to stop.
 const LONG: Duration = Duration::from_secs(20);
 
+/// The time for an answer of a machine that can read the control journal: a
+/// few calls that the network loses or that meet a slow read.
+const READS_AGAIN: Duration = Duration::from_secs(10);
+
 /// The time between two looks at [`Machines`].
 const POLL: Duration = Duration::from_millis(50);
 
@@ -66,6 +70,9 @@ enum Fault {
     /// A file of its manifest is gone, and the machine stops as soon as it
     /// says so.
     Damaged,
+    /// A stop cut the deletion of each matchmaker store just before its last
+    /// file.
+    Cut,
     /// The machine does not run.
     Down,
 }
@@ -170,6 +177,27 @@ async fn damage(ctx: &SimContext, dir: &str) -> SimulationResult<()> {
     ctx.storage().delete(&hint).await.map_err(failed)
 }
 
+/// Deletes each file but the last one of each matchmaker store in `dir`, in
+/// the order of a machine that clears a lost store.
+async fn cut(ctx: &SimContext, dir: &str) -> SimulationResult<()> {
+    let (storage, tasks) = (ctx.storage(), format!("{dir}/tasks"));
+    for store in storage.list_dir(&tasks).await.map_err(failed)? {
+        if !store.contains("-matchmaker-") {
+            continue;
+        }
+        let store = format!("{tasks}/{store}");
+        let mut files = storage.list_dir(&store).await.map_err(failed)?;
+        files.sort_by_key(|file| file != "meta");
+        assert!(files.len() > 1, "a whole store");
+        files.pop();
+        for file in files {
+            let file = format!("{store}/{file}");
+            storage.delete(&file).await.map_err(failed)?;
+        }
+    }
+    Ok(())
+}
+
 /// How many stores in `dir` hold files.
 async fn stores(ctx: &SimContext, dir: &str) -> SimulationResult<usize> {
     let (storage, tasks) = (ctx.storage(), format!("{dir}/tasks"));
@@ -211,6 +239,9 @@ impl Process for Machine {
                 };
                 if life.fault == Some(Fault::Damaged) {
                     damage(ctx, life.dir).await?;
+                }
+                if life.fault == Some(Fault::Cut) {
+                    cut(ctx, life.dir).await?;
                 }
                 let held = stores(ctx, life.dir).await?;
                 machines.with(me, |started| started.stores = held);
@@ -276,6 +307,8 @@ enum Case {
     OtherLimits,
     /// A machine starts after its manifest lost a file.
     DamagedManifest,
+    /// A machine starts after a stop cut the deletion of a store.
+    CutDeletion,
     /// The control journal has no majority.
     NoMajority,
 }
@@ -314,6 +347,7 @@ impl Workload for Operator {
                 Case::LostDisks => lost_disks(ctx, &self.0, &client, &plan).await,
                 Case::OtherLimits => other_limits(ctx, &self.0).await,
                 Case::DamagedManifest => damaged_manifest(ctx, &self.0, &calls, &plan).await,
+                Case::CutDeletion => cut_deletion(ctx, &self.0, &plan).await,
                 Case::NoMajority => no_majority(ctx, &self.0, &providers, &rpc, &plan).await,
             }
         };
@@ -442,6 +476,26 @@ async fn damaged_manifest(
     ctx.time().sleep(LONG).await.map_err(failed)
 }
 
+async fn cut_deletion(ctx: &SimContext, machines: &Machines, plan: &Plan) -> SimulationResult<()> {
+    let member = plan.control().matchmakers.members.values().next();
+    let machine = plan.machines()[member.expect("a first matchmaker")];
+    let held = || machines.with(&machine.ip().to_string(), |started| started.stores);
+    machines.start(ctx, machine, FIRST).await?;
+    let whole = held();
+    let left = Life {
+        fault: Some(Fault::Cut),
+        ..FIRST
+    };
+    machines.start(ctx, machine, left).await?;
+    assert_eq!(held(), whole, "a part of each store is left");
+    assert_eq!(machines.end(ctx, machine).await?, None, "the machine runs");
+    // It deleted the rest of each lost store, and starts again without it.
+    machines.start(ctx, machine, FIRST).await?;
+    assert!(held() < whole, "the lost stores are gone");
+    assert_eq!(machines.end(ctx, machine).await?, None, "the machine runs");
+    Ok(())
+}
+
 /// A machine that cannot read the control journal says "not ready" before
 /// the call of the client ends.
 async fn no_majority(
@@ -501,7 +555,10 @@ async fn no_majority(
         machines.start(ctx, *node, FIRST).await?;
     }
     ctx.time().sleep(LONG).await.map_err(failed)?;
+    let asked = ctx.time().now();
     assert!(list(&calls).await.is_ok(), "the machine reads again");
+    let took = ctx.time().now().saturating_sub(asked);
+    assert!(took < READS_AGAIN, "the machine reads again after {took:?}");
     Ok(())
 }
 
@@ -536,6 +593,11 @@ fn a_machine_refuses_a_cell_with_other_write_limits() {
 #[test]
 fn a_machine_says_that_its_manifest_is_damaged_before_it_deletes_its_stores() {
     run(Case::DamagedManifest);
+}
+
+#[test]
+fn a_machine_runs_after_a_stop_cut_the_deletion_of_a_store() {
+    run(Case::CutDeletion);
 }
 
 #[test]
