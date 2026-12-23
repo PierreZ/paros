@@ -159,7 +159,8 @@ stops at its first fault, and an `n × 1` grid is a write-all.
   lets the fault engine take one store of each grid configuration more than the grid tolerates
   (the node pool keeps its rule, and each seed has two spares or more) and turns red, and its
   twin without the break, `a_grid_journal_heals_its_wipes`, is green. In both, a nemesis asks
-  for wipes of a whole column at one instant (`under_test/column_wipe.rs`). The seal of
+  for wipes of a whole column at one instant (`under_test/column_wipe.rs`), beside the
+  wipes of single nodes that come several times a second (`under_fast_wipes`). The seal of
   a row is judged by consensus-sim (`lagging_grid_reads`), not by journal-sim.
 
 **Divergences from the sources:**

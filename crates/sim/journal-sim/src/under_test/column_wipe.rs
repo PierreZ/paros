@@ -39,8 +39,8 @@ impl FaultInjector for ColumnWipe {
     }
 
     async fn inject(&mut self, ctx: &FaultContext) -> SimulationResult<()> {
-        // The first strikes come early: the node pool still holds its spares
-        // then, and it refuses a wipe that no spare can heal.
+        // The waits are short, so that strikes land while the node pool still
+        // holds spares: it refuses a wipe that no spare can heal.
         let mut strikes = ctx.random().random_range(4..9usize);
         while strikes > 0 {
             let wait = ctx.random().random_range(500..5_000u64);
