@@ -20,9 +20,10 @@ export const KINDS = {
 export const STATES = { idle: "", chosen: "✓", voted: "●", down: "✕", retired: "–", new: "+", quorum: "■", hot: "!", wrong: "✗" };
 /** The glyphs of the lit sets of a scene, in the order of their first `lit`. */
 export const SET_GLYPHS = ["◆", "▲", "▼", "◇"];
-export const CELL_STATES = ["chosen", "pending", "empty", "hole", "executed"];
-/** The glyph after the text of a cell: `executed` has the green of `chosen`. */
-export const CELL_GLYPHS = { executed: "»" };
+export const CELL_STATES = ["chosen", "pending", "empty", "hole", "executed", "faulty"];
+/** The glyph after the text of a cell: `executed` has the green of `chosen`, and
+ * `faulty` (a damaged entry: its checksum does not agree) the colour of a fault. */
+export const CELL_GLYPHS = { executed: "»", faulty: "≠" };
 
 /** The limits of a scene: what stays legible on a phone. */
 export const MAX_COLS = 6;
@@ -428,7 +429,7 @@ function checkState(o, wrong) {
 // ---- the course: the parts in order ----
 
 /** The count of parts of the course. A branch can hold fewer of them. */
-export const COURSE = 4;
+export const COURSE = 5;
 
 /** The papers that a part reads: its `sources`, or its own top-level fields. */
 export const sourcesOf = (p) => p.sources ?? [{ title: p.title, authors: p.authors, year: p.year, link: p.link }];

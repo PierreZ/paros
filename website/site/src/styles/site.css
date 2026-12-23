@@ -756,7 +756,7 @@ button.story-answer:hover, button.story-answer:focus-visible { border-color: var
 .paper-mark.voted, .paper-mark.chosen, .paper-mark.executed { color: var(--pass); }
 .paper-mark.down, .paper-mark.wrong { color: var(--fail); }
 .paper-name.corner .paper-signs { position: absolute; right: 3px; top: -11px; padding: 0 2px; background: var(--bg); line-height: 14px; }
-.paper-mark.lost { color: var(--fault); }
+.paper-mark.lost, .paper-mark.faulty { color: var(--fault); }
 .paper-mark.retired { color: var(--muted); }
 .paper-slots { display: flex; flex-wrap: wrap; justify-content: center; gap: 2px; margin: 2px 0 1px; }
 .paper-slot { min-width: 15px; padding: 0 2px; border: 1px solid var(--rule-strong); line-height: 14px; }
@@ -764,6 +764,7 @@ button.story-answer:hover, button.story-answer:focus-visible { border-color: var
 .paper-word { display: inline-block; max-width: 100%; }
 .paper-slot.chosen, .paper-slot.executed { border-color: var(--pass); background: var(--pass-tint); }
 .paper-slot.pending { border-style: dashed; }
+.paper-slot.faulty { border: 3px double var(--fault); background: var(--fault-tint); }
 .paper-slot.empty { border-color: var(--rule); color: var(--muted); }
 .paper-slot.hole { border-style: dotted; color: var(--muted); }
 .paper-group { position: absolute; border: 1px dashed var(--rule-strong); }
