@@ -48,7 +48,7 @@ use moonpool_core::{LocalStorageProvider, LocalTimeProvider, RandomProvider};
 use moonpool_rpc::{AccessClass, IncomingRequest, RpcConfig, RpcDriver, RpcError, RpcProviders};
 use paros_client::election::{self, Leader};
 use paros_client::{CallError, Calls, Patience, forming, rpc_config};
-use paros_control::cell::health::TaskHealth;
+use paros_control::cell::health::{SILENT_AFTER, TaskHealth};
 use paros_control::cell::reign::Rules;
 use paros_control::cell::{Cell, Description, Plan, Start, Task, WriteLimits, lost, work};
 use paros_journal::task::{Policy, TaskError};
@@ -63,6 +63,7 @@ use prost::Message;
 
 use crate::controller::{Machinery, run_cell_controller};
 use crate::disk::Disk;
+use crate::events::{self, Ended};
 use crate::follow::follow;
 use crate::tasks::{Job, Runner};
 use crate::watch::Watch;
@@ -104,9 +105,13 @@ pub struct Settings {
     pub election: election::Config,
     /// The times of a reign of the controller.
     pub reign: Rules,
-    /// How long a machine has to answer the controller. Floor: above two round
-    /// trips to a machine.
+    /// The time between two rounds of the health check of the controller, and
+    /// how long a machine has to answer one. Floor: above two round trips to a
+    /// machine.
     pub health: Duration,
+    /// A machine is silent after this many rounds with no answer. Floor:
+    /// above zero.
+    pub silent_after: u32,
 }
 
 impl Settings {
@@ -133,6 +138,7 @@ impl Settings {
             election: election::Config::DEFAULT,
             reign: Rules::DEFAULT,
             health: Duration::from_secs(1),
+            silent_after: SILENT_AFTER,
         }
     }
 }
@@ -212,7 +218,7 @@ async fn life<P: RpcProviders, W: Watch>(
     let at = settings.socket.to_string();
     let (driver, rpc) = RpcDriver::listen(providers.clone(), &at, config.clone()).await?;
     let journals = JournalRpc::register(&rpc, &config)?;
-    let (tell_lost, lost_tasks) = unbounded();
+    let (tell_ended, ended_tasks) = unbounded();
     let runner = Runner {
         providers: providers.clone(),
         journals: journals.clone(),
@@ -221,7 +227,7 @@ async fn life<P: RpcProviders, W: Watch>(
         store: settings.store.clone(),
         policy: settings.policy,
         watch,
-        lost: tell_lost,
+        ended: tell_ended,
     };
     let (jobs, started) = unbounded();
     let calls = Calls::new(
@@ -236,6 +242,7 @@ async fn life<P: RpcProviders, W: Watch>(
         cell: None,
         jobs,
         running: BTreeMap::new(),
+        unnamed: Vec::new(),
         ticket: None,
     };
     let (driver, tasks) = (pin!(driver.run().fuse()), pin!(runner.run(started).fuse()));
@@ -247,7 +254,7 @@ async fn life<P: RpcProviders, W: Watch>(
         settings,
         watch,
     };
-    let served = pin!(machine.serve(&on, lost_tasks).fuse());
+    let served = pin!(machine.serve(&on, ended_tasks).fuse());
     let (mut driver, mut tasks, mut served) = (driver, tasks, served);
     futures::select_biased! {
         error = driver => Err(MachineError::Failed(error)),
@@ -265,6 +272,9 @@ struct Machine<'a, S: LocalStorageProvider> {
     jobs: UnboundedSender<Job>,
     /// The tasks that run, and the lost nodes that this machine answers for.
     running: BTreeMap<Task, TaskHealth>,
+    /// The tasks that run for a journal whose name the machine did not read
+    /// yet: the log does not have them.
+    unnamed: Vec<Task>,
     /// The ticket of the last answer to `identify`.
     ticket: Option<u64>,
 }
@@ -273,7 +283,7 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
     async fn serve<P: RpcProviders, W: Watch>(
         mut self,
         on: &Machinery<'_, P, W>,
-        mut lost_tasks: UnboundedReceiver<Task>,
+        mut ended_tasks: UnboundedReceiver<(Task, Ended)>,
     ) -> Result<Infallible, MachineError> {
         let (providers, rpc, calls) = (on.providers, on.rpc, on.calls);
         self.start().await?;
@@ -357,8 +367,11 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
                 leader = leaders.select_next_some() => {
                     here.controller = leader.as_ref().and_then(controller);
                 }
-                task = lost_tasks.select_next_some() => {
-                    self.running.insert(task, TaskHealth::Lost);
+                (task, why) = ended_tasks.select_next_some() => {
+                    events::ended(self.disk.manifest(), self.cell.as_ref(), task, why);
+                    if why != Ended::Retired {
+                        self.running.insert(task, TaskHealth::Lost);
+                    }
                 }
                 error = following => return Err(error),
                 error = controlling => return Err(error),
@@ -390,6 +403,7 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
             return Ok(Status::NotReady);
         }
         self.disk.take(plan).await?;
+        tracing::info!("took the plan of a new cell from `parosctl init`");
         Ok(Status::Done)
     }
 
@@ -404,6 +418,7 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
         if !held && ticket == self.ticket && !self.is_named(&plan) {
             self.fits(&plan)?;
             self.disk.take(plan).await?;
+            tracing::info!("took the plan of the cell from another machine");
             self.start().await?;
         }
         Ok(())
@@ -431,6 +446,7 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
             self.fits(plan)?;
             forming::took(plan, manifest.socket());
         }
+        let mut started = std::mem::take(&mut self.unnamed);
         for (task, work) in work(self.disk.manifest(), self.cell.as_ref()) {
             if self.running.contains_key(&task) {
                 continue;
@@ -439,16 +455,21 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
                 self.disk.format(task, work.journal.clone()).await?;
             }
             self.run(task, work.journal, false);
+            started.push(task);
         }
+        self.unnamed = events::starts(self.disk.manifest(), self.cell.as_ref(), started, false);
         let manifest = self.disk.manifest();
         for journal in manifest.whole_journals() {
             forming::formatted(journal, manifest.socket());
         }
+        let mut answered = Vec::new();
         for (task, journal) in lost(self.disk.manifest(), self.cell.as_ref()) {
             if !self.running.contains_key(&task) {
                 self.run(task, journal, true);
+                answered.push(task);
             }
         }
+        events::starts(self.disk.manifest(), self.cell.as_ref(), answered, true);
         Ok(())
     }
 

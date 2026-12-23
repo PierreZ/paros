@@ -18,6 +18,14 @@ pub const NO_STATE: &[u8] = b"no state";
 /// The kinds of foreign writes.
 const KINDS: u8 = 10;
 
+/// A foreign chunk that does not stand at the start of a run stands below
+/// this offset. The state of a member can be shorter or longer.
+const GAP: u64 = 4_000;
+
+/// A foreign program looks for an open run in this many records before the
+/// end.
+const NEAR: u64 = 32;
+
 /// The `Begin`s of runs from `at` on, one more than a fold keeps open: each
 /// open run below `at` is dropped.
 fn crowd(at: Seq) -> Vec<Record> {
@@ -27,6 +35,32 @@ fn crowd(at: Seq) -> Vec<Record> {
             covers_up_to: Seq(covers),
         })
         .collect()
+}
+
+/// A chunk of no state for the run that covers up to `covers`, after a gap or
+/// past the end.
+fn piece(random: &impl RandomProvider, covers: Seq) -> Vec<Value> {
+    let chunk = Record::Chunk {
+        covers_up_to: covers,
+        offset: random.random_range(1..GAP),
+        bytes: NO_STATE.to_vec(),
+    };
+    vec![chunk.encode()]
+}
+
+/// The last run that began in the records before `end` and did not end there.
+async fn open_run(journal: &impl Journal, end: Seq) -> Option<Seq> {
+    let from = Seq(end.0.saturating_sub(NEAR));
+    let page = journal.read(from, usize::try_from(NEAR).ok()?).await.ok()?;
+    let mut open = None;
+    for record in &page.records {
+        match Record::decode(record) {
+            Some(Record::Begin { covers_up_to }) => open = Some(covers_up_to),
+            Some(Record::End { covers_up_to, .. }) if open == Some(covers_up_to) => open = None,
+            _ => {}
+        }
+    }
+    open
 }
 
 /// Records that change no state, when the first one lands at `at`. Each one
@@ -97,7 +131,12 @@ pub async fn write(
         }
         Writers::Many => (LeaderUuid::UNSET, view.next_seq),
     };
-    for write in records(ctx.random(), at).chunks(per_write) {
+    // Half of the time, the bytes go into a run that a member did not end.
+    let records = match open_run(journal, at).await {
+        Some(covers) if ctx.random().random_bool(0.5) => piece(ctx.random(), covers),
+        _ => records(ctx.random(), at),
+    };
+    for write in records.chunks(per_write) {
         let written = journal.write(me, at, write.to_vec()).await?;
         at = Seq(written.seq.0 + written.count);
     }

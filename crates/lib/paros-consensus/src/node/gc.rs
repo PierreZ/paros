@@ -693,7 +693,8 @@ impl ColocatedNode {
 
     /// The configurations a leader's chosen values may still need (#760
     /// (moonpool owns fault placement)): the configuration in force, and
-    /// every other configuration of `H_b` until the GC floor is effective.
+    /// every other configuration of `H_b` until the GC floor is effective,
+    /// in the order of their first registration.
     /// Read-only, for a driver that declares the journal's replication.
     /// `None` off a leader. A plain deployment, or a matchmaker leader
     /// whose campaign holds no other configuration, has no prior one.
@@ -702,7 +703,7 @@ impl ColocatedNode {
     ///
     /// If an assertion on its own invariants fails: a programmer error.
     #[must_use]
-    pub(crate) fn configs_in_force(&self) -> Option<(Vec<&AcceptorConfig>, &AcceptorConfig)> {
+    pub fn configs_in_force(&self) -> Option<(Vec<&AcceptorConfig>, &AcceptorConfig)> {
         if self.role != NodeRole::Leader {
             return None;
         }

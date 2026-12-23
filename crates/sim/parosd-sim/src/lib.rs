@@ -19,6 +19,7 @@
 //! - [`line`]: stands between a machine and these two journals.
 //! - [`ledger`]: what somebody wrote to a journal, and its judge.
 //! - [`planted`]: the breaks that a judge must turn red.
+//! - `status`: the judge of `parosctl status`.
 //! - [`rot`]: ruins one store, where the fault engine allows it.
 //! - [`campaign`]: many seeds at one level.
 
@@ -32,6 +33,7 @@ pub mod program;
 pub mod record;
 pub mod reigns;
 pub mod rot;
+mod status;
 pub mod watch;
 
 use std::net::SocketAddr;

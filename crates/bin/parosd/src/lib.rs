@@ -17,6 +17,7 @@
 pub mod answer;
 pub mod controller;
 mod disk;
+mod events;
 pub mod flags;
 mod follow;
 pub mod join;

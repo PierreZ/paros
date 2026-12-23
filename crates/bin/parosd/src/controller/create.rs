@@ -2,24 +2,21 @@
 //!
 //! 1. The controller reads the journal to its end, and looks for the request
 //!    in the state. A request that was served before gets the same answer.
-//! 2. For a new journal it asks each machine for its report. The journal goes
-//!    to machines that answer.
+//! 2. A new journal goes to machines that answer, as the health check saw it.
 //! 3. It declares the journal to a simulation (`forming`), then asks the
-//!    machines of the booking again. When one of them changed, it writes
+//!    machines again. When one of them changed, it writes
 //!    nothing.
 //! 4. It writes the record, and answers once its own copy of the state took
 //!    it. When the write has no answer, the request waits: the rules of the
 //!    reign settle the write, and step 1 finds what became of it.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
-use futures::future;
 use moonpool_buggify::{buggify_named, hint};
 use moonpool_core::RandomProvider;
 use moonpool_rpc::{IncomingRequest, ReplyHandle, RpcMethod, RpcProviders};
 use paros_client::forming;
 use paros_consensus::journal::JournalId;
-use paros_control::cell::health::SILENT_AFTER;
 use paros_control::cell::{
     Answer, Cell, Command, Creation, Done, JournalName, MachineId, Refusal, Report, RequestId,
     Step, TenantId, TenantName, View,
@@ -28,6 +25,7 @@ use paros_protocol::{CreateReply, CreateRequest, CreateTenantRequest, Status};
 use paros_replicated_state_machine::journal::Journal;
 
 use super::Reigning;
+use super::health::ask;
 use crate::answer;
 use crate::machine::MachineError;
 use crate::watch::Watch;
@@ -209,7 +207,7 @@ impl<P: RpcProviders, W: Watch, J: Journal> Reigning<'_, P, W, J> {
                     declared.sent = outcome.is_ok();
                 }
                 // The answer can be lost on its way.
-                if !buggify_named!("parosd: the answer of the cell controller is lost", 0.2) {
+                if !buggify_named!("parosd: the answer of the cell controller is lost", 0.4) {
                     asked.answer(&answer::created(outcome));
                 }
             }
@@ -265,10 +263,10 @@ impl<P: RpcProviders, W: Watch, J: Journal> Reigning<'_, P, W, J> {
                     Err(refusal) => return Ok(Next::Answer(answer::created(Err(refusal)))),
                     Ok(Creation::Write(_)) => unreachable!("no machine answers"),
                 }
-                let view = self.look(cell).await;
-                if !view.ready() {
+                let view = self.checks.view().filter(View::ready);
+                let Some(view) = view else {
                     return Ok(Next::not_ready());
-                }
+                };
                 match place(&|machine| view.answers(machine)) {
                     Ok(Creation::Write(command)) => self.book(command, &view).await,
                     Ok(Creation::Done(_)) => unreachable!("the state did not change"),
@@ -293,35 +291,24 @@ impl<P: RpcProviders, W: Watch, J: Journal> Reigning<'_, P, W, J> {
         forming::book(&cell.describe(booking).config(), |host| {
             with_id.contains(host)
         });
+        let machines = booking.tasks().map(|(_, machine)| machine);
+        let machines = machines.filter(|machine| view.answers(*machine));
+        let machines = machines
+            .map(|machine| (machine, cell.machines()[&machine].socket))
+            .collect();
         self.declared = Some(Declared {
             journal,
             sent: false,
         });
         hint!("parosd: the cell controller declared a journal and did not write it").await;
-        let now = match self.cell() {
-            Some(cell) => self.look(cell).await,
-            None => return Ok(Next::not_ready()),
+        let now = ask(self.on, machines).await;
+        let is_there = |(id, report): (&MachineId, &Option<Report>)| {
+            report.as_ref().is_some_and(|report| report.machine == *id)
         };
-        let changed = |machine| view.answers(machine) && !now.answers(machine);
-        if booking.tasks().any(|(_, machine)| changed(machine)) {
+        if !now.iter().all(is_there) {
             self.declared = None;
             return Ok(Next::not_ready());
         }
         Ok(Next::Write(Box::new(command)))
-    }
-
-    /// Asks every machine in service for its report, one time.
-    async fn look(&self, cell: &Cell) -> View {
-        let machines = cell.machines().iter();
-        let machines = machines.filter(|(_, machine)| machine.in_service);
-        let asked = machines.map(|(id, machine)| async move {
-            let within = self.on.settings.health;
-            (*id, self.on.calls.report(machine.socket, within).await)
-        });
-        let round: BTreeMap<MachineId, Option<Report>> =
-            future::join_all(asked).await.into_iter().collect();
-        let mut view = View::new(cell, SILENT_AFTER);
-        view.round(round);
-        view
     }
 }

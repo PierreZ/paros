@@ -201,7 +201,7 @@ where
                     .iter()
                     .map(|slot| NodeRecord::Learned(*slot).id()),
             )
-            .chain(image.sealed_damaged().then(|| NodeRecord::Sealed.id()))
+            .chain(image.sealed_unread().iter().map(|record| record.id()))
             .collect();
         if lost.is_empty() {
             self.agreement.opened_clean();

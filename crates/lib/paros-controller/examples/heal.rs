@@ -89,6 +89,7 @@ fn leader(config: &AcceptorConfig, missed: &[(u64, u64)], floor: Option<Ballot>)
         leading: Some(LeaderFeedback {
             settled: true,
             prior: Vec::new(),
+            prior_cut: 0,
             gc_effective: floor,
             missed: missed.iter().map(|(id, w)| (NodeId(*id), *w)).collect(),
         }),

@@ -29,8 +29,8 @@ test them.
   cell books this journal, and the journal of the election, on the first
   machines.
 - **One controller at a time.** The writer of the control journal is the
-  controller. It answers `create_tenant` and `create`. Every machine that has
-  the plan is a candidate of the election ("The election" below). The
+  controller. It answers `create_tenant`, `create` and `health`. Every machine
+  that has the plan is a candidate of the election ("The election" below). The
   machine that has the turn takes the control journal, reads it to its end, and
   only then serves (the rules are in `cell/reign.rs` of `paros-control`). When
   its lease runs out, it changes nothing more. It goes on when the election
@@ -89,7 +89,7 @@ test them.
    when another one is there by then.
 5. **Journals share copysets.** See the next section.
 6. **Two services and one fixed call.** Every machine serves `open`, `list`,
-   `list_tenants` and `plan`. Only the controller serves `create_tenant`,
+   `list_tenants`, `plan`, `report` and `machines`. Only the controller serves `create_tenant`,
    `create`, `register` and `health`. The fixed call `WhereIs` gives a
    reference to both. The reference of the controller dies when its machine
    stops being the controller, or restarts.
@@ -104,8 +104,12 @@ test them.
    read of the control journal that began after the call. When that journal does
    not answer, it says "not ready" soon enough for the client to ask another
    machine.
-9. **A new journal goes to machines that answer.** The controller says which
-   ones do, and only they are members. A machine that does not answer is a
+9. **A new journal goes to machines that answer.** The controller asks every
+   machine in service for its id, once a second. A machine that misses two
+   rounds, one after the other, is silent, and so is an address that gives
+   another id. A new controller knows nothing: it creates no journal before one
+   whole round. `health` gives what it knows, for a person to see. Nothing
+   heals because of it. Only machines that answer are members. A machine that does not answer is a
    spare when no other one is left. With fewer than three that answer, `create`
    says "not ready".
 
@@ -247,9 +251,8 @@ library in its own machine, and the journal of the election is the only server.
 
 ## Limits
 
-- The controller asks the machines for their health only when it creates a
-  journal, and it does not answer `health` or `register` yet. The next parts of
-  #1898 (the cell controller) do that. It also writes no checkpoint of the
+- The controller does not answer `register` yet. The next parts of #1898 (the
+  cell controller) do that. It also writes no checkpoint of the
   control journal yet.
 - After the controller dies, `create` says "not ready" until the election ends
   the silent session and the next controller read the control journal: about 12

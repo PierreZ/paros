@@ -48,6 +48,8 @@ pub struct Reigns(Arc<Mutex<Inner>>);
 #[derive(Default)]
 struct Inner {
     lives: Life,
+    /// The ip of the machine of each start.
+    ips: BTreeMap<Life, String>,
     /// The records of the control journal, by their position.
     control: BTreeMap<u64, Vec<u8>>,
     /// The records of the journal of the election, by their position.
@@ -160,12 +162,22 @@ impl Reigns {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The number of a start of a machine.
+    /// The number of a start of the machine at `ip`.
     #[must_use]
-    pub fn new_life(&self) -> Life {
+    pub fn new_life(&self, ip: &str) -> Life {
         let mut inner = self.lock();
         inner.lives += 1;
-        inner.lives
+        let life = inner.lives;
+        inner.ips.insert(life, ip.to_owned());
+        life
+    }
+
+    /// The ip of the machine that has the turn.
+    #[must_use]
+    pub fn holder(&self) -> Option<String> {
+        let mut inner = self.lock();
+        let (_, life) = inner.turn().ok().flatten()?;
+        inner.ips.get(&life).cloned()
     }
 
     /// The cell is formed with `plan`.
@@ -242,9 +254,21 @@ impl Reigns {
     /// Does a controller serve now?
     #[must_use]
     pub fn serves(&self) -> bool {
+        self.serving().is_some()
+    }
+
+    /// The start whose controller serves now.
+    #[must_use]
+    pub fn serving(&self) -> Option<Life> {
         let mut inner = self.lock();
         let holder = inner.turn().ok().flatten().map(|(_, life)| life);
-        holder.is_some_and(|life| inner.steps.get(&life) == Some(&Step::Serve))
+        holder.filter(|life| inner.steps.get(life) == Some(&Step::Serve))
+    }
+
+    /// Did the controller of `life` give its turn up itself?
+    #[must_use]
+    pub fn resigned(&self, life: Life) -> bool {
+        self.lock().steps.get(&life) == Some(&Step::Resign)
     }
 
     /// Does the start `life` have the turn?

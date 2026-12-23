@@ -2,7 +2,6 @@
 //! its network and its clock, and what the node does with the matchmaker
 //! set, which a journal controller owns ([`handover`]).
 
-mod counted;
 mod handover;
 mod passes;
 mod patience;
@@ -11,14 +10,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use moonpool_buggify::{buggify_with_prob, hint};
-use paros_consensus::contract::limits::{READ_BATCH, READ_TTL_TICKS};
+use paros_consensus::contract::limits::READ_TTL_TICKS;
 use paros_consensus::contract::message::Audience;
-use paros_consensus::contract::reply::ResultBatch;
 use paros_consensus::contract::write::Bound;
 use paros_consensus::journal::{ClientId, Command, Op, Request, RequestId};
 use paros_consensus::membership::{AcceptorConfig, QuorumSystem, ReaderId};
 use paros_consensus::node::{OrderResult, ProposeResult, ReconfigureRefusal};
-use paros_consensus::replica::LogRead;
 use paros_consensus::{Ballot, ColocatedNode, Message, NodeId, Slot, WriteOp};
 
 use self::patience::Patience;
@@ -26,11 +23,12 @@ use crate::config::{Address, AddressBook, JournalConfig, Replication, Role};
 use crate::ports::{Clock, Network, Random, Storage};
 use crate::race::{First, first};
 use crate::shard;
-use crate::task::{TaskError, announce_to, next_beat_after, send_reply};
+use crate::task::counted::Counted;
+use crate::task::reads::{Reads, Taken, page};
+use crate::task::{TAKE_AT_ONCE, TaskError, announce_to, next_beat_after, send_results};
 use crate::wire::{
     ChangeRefusal, ClientAnswer, ClientCall, Feedback, Members, Packet, PageAsk, RetireWait,
 };
-use counted::Counted;
 use passes::Passes;
 
 /// What a leader declared ([`Node::declare`]): the hosts of each
@@ -86,16 +84,6 @@ fn not_in_flight(
             request.client == ClientId::UNSET || !in_flight.contains(&(request.client, request.id))
         })
         .collect()
-}
-
-/// A read of a handle's reader that this node holds until its replica
-/// executed the read's index, with the page it asks for.
-struct Reading {
-    /// Where the page goes: the handle.
-    reply_to: Address,
-    page: PageAsk,
-    /// The tick of the node when the `Read` came.
-    since: u64,
 }
 
 /// A move that this leader started for an operator: its answer waits
@@ -164,13 +152,11 @@ struct Node<'a, S, N> {
     /// The client calls that this node took, by sender and call id, with
     /// the tick when each came ([`Node::take_once`]).
     taken: BTreeMap<(Address, u64), u64>,
-    /// The address of each reader (Compartmentalized Paxos §3.4) that
-    /// sent this node a `PreRead` or a `Read`, with the tick of the last
-    /// one: the core answers a reader by its name, and the node sends the
-    /// answer to this address.
-    readers: BTreeMap<ReaderId, (Address, u64)>,
-    /// The reads that the core holds, by reader and token.
-    reading: BTreeMap<(ReaderId, u64), Reading>,
+    /// The readers (Compartmentalized Paxos §3.4) that sent this node a
+    /// `PreRead` or a `Read`, and the reads that the core holds: the core
+    /// answers a reader by its name, and the node sends the answer to the
+    /// address the reader last sent from.
+    reads: Reads,
     /// The moves whose answer waits on their registration.
     moving: Vec<Moving>,
     /// The configurations that this node last declared to a simulation as
@@ -230,11 +216,6 @@ enum Flow {
     /// The node retired: the task ends.
     Retired,
 }
-
-/// The most packets that a node takes between two persists: the packet
-/// that wakes it, and the packets that already wait behind it
-/// ([`Node::take_waiting`]).
-const TAKE_AT_ONCE: usize = 64;
 
 /// Runs node `id` of the journal until it retires, or its storage or its
 /// network fails.
@@ -317,6 +298,7 @@ where
     let counted = Counted {
         image: &image,
         proxy_count: config.proxy_leaders.len(),
+        replica_count: config.replicas.len(),
     };
     let core = ColocatedNode::new(&counted, config.core_limits())
         .with_unbatcher_count(config.unbatchers.len());
@@ -337,8 +319,7 @@ where
         network,
         proposed: BTreeMap::new(),
         taken: BTreeMap::new(),
-        readers: BTreeMap::new(),
-        reading: BTreeMap::new(),
+        reads: Reads::default(),
         moving: Vec::new(),
         declared: None,
         grid_columns: BTreeSet::new(),
@@ -665,22 +646,21 @@ where
             self.declared = None;
             return;
         }
-        let Some(leading) = self.core.feedback().leading else {
+        // Every prior configuration, not the page of the feedback.
+        let Some((prior, _)) = self.core.configs_in_force() else {
             return;
         };
         let host = |address: &Address| self.network.host(address);
         // Every configuration in force is a set of the shard of the nodes,
         // oldest first ([`crate::shard`]).
-        let mut view: Declared = leading
-            .prior
+        let mut view: Declared = prior
             .iter()
             .map(|config| shard::hosts(&self.book, config.members(), &host))
             .collect();
         // A grid leader with a prior configuration in force: its Phase 1
         // held a seal of each one (`AcceptorConfig::has_phase1_seal`).
         if matches!(self.config.quorum, QuorumSystem::Grid { .. })
-            && leading
-                .prior
+            && prior
                 .iter()
                 .any(|config| config.members() != self.core.acceptors().members())
         {
@@ -761,8 +741,8 @@ where
         // last as the leader, and each prior configuration that its core
         // still holds in force (the view can be missing or older).
         let mut sets = self.declared.take().unwrap_or_default();
-        if let Some(leading) = self.core.feedback().leading {
-            for prior in &leading.prior {
+        if let Some((prior, _)) = self.core.configs_in_force() {
+            for prior in prior {
                 let prior = shard::hosts(&self.book, prior.members(), &host);
                 if !sets.contains(&prior) {
                     sets.push(prior);
@@ -969,9 +949,8 @@ where
         }
         let moving = self
             .core
-            .feedback()
-            .leading
-            .is_some_and(|leading| !leading.prior.is_empty());
+            .configs_in_force()
+            .is_some_and(|(prior, _)| !prior.is_empty());
         let matchmakers = self
             .core
             .matchmaker_set()
@@ -1114,9 +1093,7 @@ where
         // The core holds a read for one read window: its page and its
         // reader's address stay as long, whatever `pending_ticks` is.
         let read_window = keep.max(READ_TTL_TICKS);
-        let held = |since: u64| now.saturating_sub(since) <= read_window;
-        self.reading.retain(|_, reading| held(reading.since));
-        self.readers.retain(|_, (_, since)| held(*since));
+        self.reads.expire(now, read_window);
         self.taken
             .retain(|_, since| now.saturating_sub(*since) <= keep);
         // An announcement or an ask older than the announce period is the
@@ -1352,50 +1329,26 @@ where
     /// message, or more pages than a `Read` holds, is not a reader's: a
     /// correct handle never sends it, and the node drops it.
     ///
-    /// A node holds at most [`Tunables::held_calls`](crate::config::Tunables::held_calls)
-    /// reads and as many readers, but takes one `Read` whole when it holds
-    /// no read (a `Read` has up to `READ_BATCH` pages). Past either bound,
-    /// it answers each page
-    /// of a `Read` [`ClientAnswer::Busy`] and does not step the core; a
-    /// `PreRead` has no page to answer, so it goes as a lost packet does,
-    /// and its reader reads again at the next node.
+    /// Past the read bound of the node ([`Reads::take`]), it answers each
+    /// page of a `Read` [`ClientAnswer::Busy`] and does not step the core.
     async fn take_read(&mut self, reply_to: Address, message: Message, pages: Vec<PageAsk>) {
-        let reader = match &message {
-            Message::PreRead { reply_to, .. } | Message::Read { reply_to, .. } => *reply_to,
-            _ => return,
-        };
-        if pages.len() > READ_BATCH {
-            return;
-        }
         let held = self.config.tunables.held_calls;
-        let new_reader = !self.readers.contains_key(&reader);
-        // A node that holds no read takes any one `Read`, whatever its
-        // count of pages: a reader sends up to `READ_BATCH` pages in one,
-        // so a smaller bound refuses nothing else.
-        let full = !self.reading.is_empty() && self.reading.len() + pages.len() > held;
-        if full || (new_reader && self.readers.len() >= held) {
-            probe!(
-                reachable,
-                "paros-journal: a node at its read bound refuses a read"
-            );
-            for page in pages {
-                self.answer(&reply_to, page.ctx, ClientAnswer::Busy).await;
+        match self
+            .reads
+            .take(reply_to.clone(), message, pages, self.core.ticks(), held)
+        {
+            Taken::Step(message) => self.core.step(message),
+            Taken::Busy(pages) => {
+                probe!(
+                    reachable,
+                    "paros-journal: a node at its read bound refuses a read"
+                );
+                for page in pages {
+                    self.answer(&reply_to, page.ctx, ClientAnswer::Busy).await;
+                }
             }
-            return;
+            Taken::Drop => {}
         }
-        let now = self.core.ticks();
-        if let Message::Read { ctxs, .. } = &message {
-            for page in pages.into_iter().filter(|page| ctxs.contains(&page.ctx)) {
-                let reading = Reading {
-                    reply_to: reply_to.clone(),
-                    page,
-                    since: now,
-                };
-                self.reading.insert((reader, page.ctx), reading);
-            }
-        }
-        self.readers.insert(reader, (reply_to, now));
-        self.core.step(message);
     }
 
     /// A batch of a batcher or of a handle: the leader proposes it as one
@@ -1461,7 +1414,7 @@ where
     async fn send(&self, pool: &[NodeId], audience: &Audience, message: Message) {
         // An answer to a reader goes to the address it last sent from.
         if let Some(reader) = audience.reader() {
-            if let Some((address, _)) = self.readers.get(&reader) {
+            if let Some(address) = self.reads.address(reader) {
                 let packet = Packet::Peer {
                     from: self.id,
                     message,
@@ -1485,7 +1438,14 @@ where
             }
             return;
         }
-        for to in audience.resolve(pool, self.id) {
+        // The learners are the nodes of the pool and the replicas of the
+        // tier, which no pool names.
+        let replicas: Vec<NodeId> = if *audience == Audience::Learners {
+            self.book.replicas().map(|(replica, _)| replica).collect()
+        } else {
+            Vec::new()
+        };
+        for to in audience.resolve(pool, self.id).into_iter().chain(replicas) {
             if let Some(address) = self.book.get(to) {
                 let packet = Packet::Peer {
                     from: self.id,
@@ -1672,13 +1632,15 @@ where
                 }
             }
             for batch in results {
-                self.send_results(batch).await;
+                send_results(&self.network, self.config, batch).await;
             }
             let mut answers = Vec::new();
             for read in served {
-                if let Some(reading) = self.reading.remove(&read) {
-                    let answer = self.page(reading.page);
-                    answers.push((reading.reply_to, read.1, answer));
+                if let Some((reply_to, ask)) = self.reads.served(read) {
+                    let answer = page(&self.config.tunables, ask, |max, bytes| {
+                        self.core.read_log(ask.from, max, bytes)
+                    });
+                    answers.push((reply_to, read.1, answer));
                 }
             }
             for (reply_to, ctx, answer) in answers {
@@ -1719,42 +1681,6 @@ where
             );
             self.answer(&reply_to, id, ClientAnswer::Reconfiguring(ballot))
                 .await;
-        }
-    }
-
-    /// The results of one slot: to the unbatcher that the core named, or,
-    /// with no unbatcher, each to its client.
-    async fn send_results(&self, batch: ResultBatch) {
-        match batch.unbatcher {
-            Some(unbatcher) => {
-                let index = usize::try_from(unbatcher.0).unwrap_or(usize::MAX);
-                if let Some(address) = self.config.unbatchers.get(index) {
-                    let _ = self.network.send(address, Packet::Results(batch)).await;
-                }
-            }
-            None => {
-                for reply in batch.replies {
-                    send_reply(&self.network, reply).await;
-                }
-            }
-        }
-    }
-
-    /// The page of a read whose linearizable point this node reached. It
-    /// carries at most the write limits, so it fits the frame that a write
-    /// fits. A lone record above the byte limit cannot exist: every record
-    /// came in a write inside the limits.
-    fn page(&self, ask: PageAsk) -> ClientAnswer {
-        let tunables = &self.config.tunables;
-        let max = ask.max.min(tunables.write_records);
-        match self.core.read_log(ask.from, max, tunables.write_bytes) {
-            LogRead::Page(page) => ClientAnswer::Records {
-                from: ask.from,
-                records: page.records,
-                view: page.state,
-            },
-            LogRead::Truncated(view) => ClientAnswer::Truncated(view),
-            LogRead::NotHeld => ClientAnswer::NotServed,
         }
     }
 
@@ -2570,6 +2496,148 @@ mod tests {
         fn host(&self, address: &Address) -> String {
             address.0.clone()
         }
+    }
+
+    /// The matchmakers of [`journal`] hold two configurations below each
+    /// ballot that node 1 asks at, and nodes 2 and 3 promise at once.
+    #[derive(Default)]
+    struct TwoPriors {
+        inbox: Mutex<VecDeque<Packet>>,
+    }
+
+    impl TwoPriors {
+        /// What the matchmaker or the node at `to` answers to `packet`.
+        fn answer(to: &Address, packet: Packet) -> Option<Packet> {
+            let id = to.0.rsplit('-').next()?.parse().ok()?;
+            let message = match packet {
+                Packet::ToMatchmaker {
+                    request: ToMatchmaker::Match(request),
+                    ..
+                } => {
+                    let prior = |node: u64, members: &[u64]| {
+                        let ballot = Ballot {
+                            round: 0,
+                            node: NodeId(node),
+                            step: 0,
+                        };
+                        let config =
+                            AcceptorConfig::try_new(nodes(members), QuorumSystem::Majority)
+                                .expect("a configuration");
+                        let kind = RegistrationKind::Belief;
+                        (ballot, Registration { config, kind })
+                    };
+                    return Some(Packet::FromMatchmaker(FromMatchmaker::Match(MatchReply {
+                        matchmaker: MatchmakerId(id),
+                        to: request.from,
+                        ballot: request.ballot,
+                        generation: request.generation,
+                        outcome: MatchOutcome::Registered {
+                            from_ballot: request.from_ballot.unwrap_or_default(),
+                            history: BTreeMap::from([prior(2, &[1, 2]), prior(3, &[2, 3])]),
+                            next_from_ballot: None,
+                            gc_watermark: Ballot::default(),
+                        },
+                    })));
+                }
+                Packet::Peer { message, .. } => message,
+                _ => return None,
+            };
+            let Message::Prepare {
+                ballot, from_slot, ..
+            } = message
+            else {
+                return None;
+            };
+            let from = NodeId(id);
+            Some(Packet::Peer {
+                from,
+                message: Message::Promise {
+                    from,
+                    ballot,
+                    from_slot,
+                    accepted: BTreeMap::new(),
+                    faulty: BTreeMap::new(),
+                    next_from_slot: None,
+                    won: None,
+                },
+            })
+        }
+    }
+
+    impl Network for &TwoPriors {
+        fn send(&self, to: &Address, packet: Packet) -> impl Future<Output = io::Result<()>> {
+            let answer = TwoPriors::answer(to, packet);
+            self.inbox.lock().unwrap().extend(answer);
+            std::future::ready(Ok(()))
+        }
+
+        async fn receive(&self) -> io::Result<Packet> {
+            let next = self.inbox.lock().unwrap().pop_front();
+            match next {
+                Some(packet) => Ok(packet),
+                None => std::future::pending().await,
+            }
+        }
+
+        fn host(&self, address: &Address) -> String {
+            address.0.clone()
+        }
+    }
+
+    /// The sets of each declaration of a shard of the nodes, in order.
+    struct NodeViews(Rc<RefCell<Vec<Vec<Vec<String>>>>>);
+
+    impl moonpool_buggify::shard::Sink for NodeViews {
+        fn declare(&self, declaration: moonpool_buggify::shard::Declaration) {
+            if declaration.name != shard::nodes(JournalId(1)) {
+                return;
+            }
+            let sets = declaration.sets.unwrap_or_default();
+            let sets = sets
+                .iter()
+                .map(|set| set.iter().map(ToString::to_string).collect())
+                .collect();
+            self.0.borrow_mut().push(sets);
+        }
+    }
+
+    /// A leader with more prior configurations in force than one page of
+    /// its feedback holds declares each one of them to the simulation: the
+    /// fault engine must keep a quorum of every configuration that a later
+    /// Phase 1 needs, not only of the ones that the feedback names.
+    #[test]
+    fn a_leader_declares_every_prior_configuration_past_its_feedback_page() {
+        let mut config = journal(1);
+        config.limits.registry_page = 1;
+        let views = Rc::new(RefCell::new(Vec::new()));
+        let _clear = shard::tests::ClearSink::install(Box::new(NodeViews(Rc::clone(&views))));
+        let network = TwoPriors::default();
+        let storage = Sink {
+            image: Some(MemStorage::new(config.node_config(NodeId(1)))),
+            persists: &Cell::new(0),
+        };
+        let run = run_node(&config, NodeId(1), storage, &network, NextPoll, Unused);
+        let mut run = pin!(run);
+        let mut cx = Context::from_waker(Waker::noop());
+        let led = |views: &Vec<Vec<Vec<String>>>| views.iter().any(|sets| sets.len() > 1);
+        for _ in 0..1000 {
+            if led(&views.borrow()) {
+                break;
+            }
+            assert!(run.as_mut().poll(&mut cx).is_pending(), "the node runs");
+        }
+        let views = views.borrow();
+        let hosts =
+            |ids: &[u64]| -> Vec<String> { ids.iter().map(|id| format!("node-{id}")).collect() };
+        let view = views
+            .iter()
+            .find(|sets| sets.len() > 1)
+            .expect("node 1 led");
+        assert_eq!(
+            *view,
+            vec![hosts(&[1, 2]), hosts(&[2, 3]), hosts(&[1, 2, 3])],
+            "every configuration in force, oldest first"
+        );
     }
 
     /// A spare wins an election, and the messages of its open slot are lost.

@@ -201,6 +201,10 @@ pub const MUST_REACH: &[Must] = &[
         "a node steps the packets that wait behind its input, and persists them once (group commit)",
     ),
     mark(
+        "paros-journal: a replica persists the packets that wait at once",
+        "a replica steps the packets that wait behind its input, and persists them once (group commit)",
+    ),
+    mark(
         "paros-journal: a proxy leader runs the Phase 2 of a slot",
         "a proxy leader sends the `Accept`s of a slot that a leader delegated, or its `Commit` (§3.1)",
     ),
@@ -253,6 +257,19 @@ pub const MUST_REACH: &[Must] = &[
     mark(
         "journal: a client's last request is answered from the table",
         "a copy of a request that ran is answered from the client table, and runs no second time",
+    ),
+    // The replica tier (#1868 (roles in the journal), step 3).
+    mark(
+        "reply: the replica of a slot answers its clients",
+        "the replica `slot % replicas` answers the clients of the slot (Compartmentalized Paxos §3.3)",
+    ),
+    mark(
+        "reply: a replica answers a copy in a slot of another one",
+        "every replica answers a copy of a request that ran, also in a slot that another replica answers (#1990 (every replica answers a copy))",
+    ),
+    mark(
+        "journal-sim: a replica with a lost store learned again",
+        "a replica whose store a wipe or damage took starts empty under its index and learns the log from the nodes",
     ),
     mark(
         "batcher: a held batch goes to a new leader",
@@ -728,6 +745,29 @@ pub const MUST_REACH: &[Must] = &[
     mark(
         "paros-journal: a matchmaker tells a task where a member is",
         "a client or a batcher learns a member that joined later from a matchmaker",
+    ),
+    mark(
+        "journal-sim: a lost matchmaker's machine joins under a new id",
+        "the machine of a lost matchmaker joins the journal again as a new matchmaker under a \
+         new id",
+    ),
+    count(
+        "matchmaker joined",
+        "a new matchmaker joins the matchmaker pool of the journal",
+    ),
+    mark(
+        "paros-journal: a controller learns a new matchmaker",
+        "a matchmaker that joined under a new id announces itself, and a controller learns where \
+         it is",
+    ),
+    mark(
+        "paros-journal: a matchmaker tells a task where a matchmaker is",
+        "a task learns where a matchmaker that joined later is from the set that names it",
+    ),
+    mark(
+        "paros-journal: a node admits a matchmaker that joined later",
+        "a node told of a set that names a matchmaker that joined under a new id admits it to \
+         the matchmaker pool of its core",
     ),
     mark(
         "journal-sim: the operator names no lost matchmaker",

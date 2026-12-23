@@ -112,7 +112,7 @@ impl Cluster {
     }
 
     /// The nodes and the replicas that run.
-    fn live_hosts(&self) -> Vec<NodeId> {
+    pub(super) fn live_hosts(&self) -> Vec<NodeId> {
         let nodes = self.pool.iter().copied();
         let nodes = nodes.filter(|id| self.node(*id).live.is_some());
         let replicas = self.replica_ids().into_iter();
@@ -136,7 +136,13 @@ impl Cluster {
 
     /// A linearizable read with the fresh token `ctx` at the reader of the
     /// live host `host`, served by `target`.
-    fn linearizable_read(&mut self, host: NodeId, target: NodeId, ctx: u64, cx: &mut Cx<'_, Self>) {
+    pub(super) fn linearizable_read(
+        &mut self,
+        host: NodeId,
+        target: NodeId,
+        ctx: u64,
+        cx: &mut Cx<'_, Self>,
+    ) {
         // The reader keeps its own basis when it is newer than the host's:
         // judge the row on the basis the read opens on.
         let opens_on = self.reader(host).basis().cloned();
@@ -274,7 +280,7 @@ impl Cluster {
             cx.record(ClusterEvent::Planted);
             return;
         }
-        if self.stopped_by_a_refusal(host, &msg) {
+        if self.stopped_by_a_refusal(host, &msg) || self.hides_the_returned(&msg) {
             cx.record(ClusterEvent::Planted);
             return;
         }
@@ -290,15 +296,20 @@ impl Cluster {
             }
             cx.record(event);
         }
+        let of_the_returned = self.round_of_the_returned(host, &msg);
         let reader = self.readers.get_mut(&host).expect("checked above");
         let superseded = reader.counters().superseded;
         let refused = reader.counters().refused;
         reader.step(msg);
+        let ended = reader.counters().superseded > superseded;
         sometimes!(
             reader.counters().superseded > superseded,
             reach::READ_SUPERSEDED
         );
         sometimes!(reader.counters().refused > refused, reach::READ_REFUSED);
+        if let (Some(round), false) = (of_the_returned, ended) {
+            self.served_by_the_returned(host, round);
+        }
         self.pump_reader(host, cx);
     }
 
@@ -354,13 +365,16 @@ impl Cluster {
     /// The client of the settle rounds, on a walk that reads: the reader of
     /// each live host asks a linearizable read, and asks again when its
     /// read window passed with no answer, until one is answered
-    /// ([`READ_ANSWERED`]). While a node is cut off, the other readers ask
-    /// on after each answer, and `Cluster::tick_cut_off` judges them.
+    /// ([`READ_ANSWERED`]). While a node is cut off, the other readers ask on
+    /// after each answer, and `Cluster::tick_cut_off` judges them. While a node is
+    /// silent, `Cluster::tick_silence` asks the reads; once it is back, every
+    /// reader asks on until its row served.
     pub(super) fn settle_reads(&mut self, cx: &mut Cx<'_, Self>) {
-        if !self.flavor.allows(Action::Read) {
+        let cut_off = self.cut_off_node();
+        let silence = self.flavor.steer == Steer::SilentNode && cut_off.is_some();
+        if !self.flavor.allows(Action::Read) || silence {
             return;
         }
-        let cut_off = self.cut_off_node();
         for host in self.live_hosts() {
             if cut_off == Some(host) {
                 continue;
@@ -376,7 +390,7 @@ impl Cluster {
             }
             let asks = match asked.ctx {
                 None => true,
-                Some(_) if answered => cut_off.is_some(),
+                Some(_) if answered => self.reads_go_on(),
                 Some(_) => asked.waited > READ_TTL_TICKS,
             };
             if asks {
@@ -414,6 +428,7 @@ impl Cluster {
         for host in hosts {
             self.readers.get_mut(&host).expect("a reader").tick();
             self.pump_reader(host, cx);
+            self.answer_no_round(host, cx);
         }
     }
 
