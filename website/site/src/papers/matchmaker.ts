@@ -1,5 +1,6 @@
-// Matchmaker Paxos (docs/references/papers/matchmaker-paxos/). Only the
-// sections with a page are in the list for now.
+// Matchmaker Paxos (docs/references/papers/matchmaker-paxos/): every section of
+// the paper. "3" and "7" are the texts before their first subsection; "2" and
+// "4" have no such text.
 import type { Paper } from "../papers";
 
 const paper: Paper = {
@@ -9,9 +10,59 @@ const paper: Paper = {
   authors: "Michael Whittaker, Neil Giridharan, Adriana Szekeres, Joseph M. Hellerstein, Heidi Howard, Faisal Nawab, Ion Stoica",
   year: 2021,
   link: "https://mwhittaker.github.io/publications/matchmaker_paxos.pdf",
-  sections: ["3.1"],
+  sections: [
+    "1", "2.1", "2.2", "2.3", "3", "3.1", "3.2", "3.3", "3.4", "3.5", "3.6", "4.1", "4.2", "4.3", "4.4", "4.5",
+    "5", "6", "7", "7.1", "7.2", "7.3", "8", "9", "A", "B", "C", "D",
+  ],
   topics: [
-    { slug: "overview", title: "A configuration for each round", sections: ["3.1"] },
+    { slug: "why-reconfigure", title: "Why must the machines of a journal change?", sections: ["1"], part: "Introduction" },
+    { slug: "two-ideas", title: "Which two ideas make the change cheap?", sections: ["1"], part: "Introduction" },
+    { slug: "paxos-recap", title: "What do we take as known?", sections: ["2.1", "2.2"], part: "Background" },
+    { slug: "flexible-paxos", title: "What exactly is a configuration?", sections: ["2.3"], part: "Background" },
+    { slug: "whom-to-ask", title: "Whom must Phase 1 ask when the acceptors change?", sections: ["3.1"], part: "Matchmaker Paxos" },
+    { slug: "one-round", title: "How does one round of Matchmaker Paxos run?", sections: ["3", "3.1"], part: "Matchmaker Paxos" },
+    { slug: "matchmaker-log", title: "What does a matchmaker store?", sections: ["3.2"], part: "Matchmaker Paxos" },
+    { slug: "matchmaker-quorum", title: "What if a matchmaker fails?", sections: ["3.2"], part: "Matchmaker Paxos" },
+    { slug: "phase-1-every-configuration", title: "When is Phase 1 complete?", sections: ["3.2"], part: "Matchmaker Paxos" },
+    { slug: "proof-invariant", title: "What must the proof show?", sections: ["3.3"], part: "Why it is safe" },
+    { slug: "proof-known-configuration", title: "Why is an old round closed when its configuration is known?", sections: ["3.3"], part: "Why it is safe" },
+    { slug: "proof-unknown-configuration", title: "Why is an old round closed when nobody reported it?", sections: ["3.3"], part: "Why it is safe" },
+    { slug: "gc-how", title: "How does a matchmaker forget an old configuration?", sections: ["3.4"], part: "Garbage collection" },
+    { slug: "gc-too-early", title: "What breaks if we forget too early?", sections: ["3.5"], part: "Garbage collection" },
+    { slug: "gc-value-chosen", title: "Scenario 1: is a chosen value in round i sufficient?", sections: ["3.5"], part: "Garbage collection" },
+    { slug: "gc-nothing-chosen", title: "Scenario 2: is an empty Phase 1 sufficient?", sections: ["3.5"], part: "Garbage collection" },
+    { slug: "gc-value-stored", title: "Scenario 3: what if the value is already chosen and stored?", sections: ["3.5"], part: "Garbage collection" },
+    { slug: "proactive-matchmaking", title: "Must a client wait for the matchmaking?", sections: ["3.6", "4.2"], part: "Optimizations" },
+    { slug: "phase-1-bypass", title: "When can a leader skip Phase 1?", sections: ["3.6"], part: "Optimizations" },
+    { slug: "log-regions", title: "What does a new leader know about the log?", sections: ["4.1"], part: "Matchmaker MultiPaxos" },
+    { slug: "matchmaker-multipaxos", title: "How does a new leader start with matchmakers?", sections: ["4.2"], part: "Matchmaker MultiPaxos" },
+    { slug: "reconfigure-a-leader", title: "What does a live leader do to change its acceptors?", sections: ["4.3"], part: "Matchmaker MultiPaxos" },
+    { slug: "who-decides", title: "Is a lost acceptor always replaced?", sections: ["2.3", "4.2", "4.3", "7.1", "8"], part: "Matchmaker MultiPaxos" },
+    { slug: "the-stall", title: "Why would writes stop during a reconfiguration?", sections: ["4.4"], part: "Matchmaker MultiPaxos" },
+    { slug: "no-stall", title: "How do writes continue during the change?", sections: ["4.4"], part: "Matchmaker MultiPaxos" },
+    { slug: "what-phase-1-reads", title: "Must a reconfiguration read the whole log?", sections: ["4.1", "4.3", "4.4", "4.5"], part: "Matchmaker MultiPaxos" },
+    { slug: "when-to-shut-down", title: "When may the old machines stop?", sections: ["4.5"], part: "Matchmaker MultiPaxos" },
+    { slug: "proposers-and-replicas", title: "How do the other roles change?", sections: ["5"], part: "Reconfiguring the other roles and the matchmakers" },
+    { slug: "stop-matchmakers", title: "How do new matchmakers get the old state?", sections: ["5"], part: "Reconfiguring the other roles and the matchmakers" },
+    { slug: "choose-matchmakers", title: "What if two proposers replace the matchmakers at the same time?", sections: ["5"], part: "Reconfiguring the other roles and the matchmakers" },
+    { slug: "find-matchmakers", title: "How does a proposer find the matchmakers in use?", sections: ["5"], part: "Reconfiguring the other roles and the matchmakers" },
+    { slug: "horizontal", title: "How does Multi-Paxos change its acceptors with the log?", sections: ["6"], part: "Insights" },
+    { slug: "alpha", title: "What does the distance α cost?", sections: ["6"], part: "Insights" },
+    { slug: "vertical-paxos", title: "What does it add to Vertical Paxos?", sections: ["6"], part: "Insights" },
+    { slug: "fast-paxos", title: "How do matchmakers make Fast Paxos quorums smaller?", sections: ["6", "C"], part: "Insights" },
+    { slug: "dpaxos-bug", title: "Which error did the authors find in DPaxos?", sections: ["6", "D"], part: "Insights" },
+    { slug: "experiment-acceptors", title: "What happens to the writes when the acceptors change each second?", sections: ["7", "7.1"], part: "Evaluation" },
+    { slug: "experiment-baseline", title: "How does Horizontal MultiPaxos do in the same test?", sections: ["7.1"], part: "Evaluation" },
+    { slug: "experiment-leader", title: "Does matchmaking make a leader change slower?", sections: ["7.2"], part: "Evaluation" },
+    { slug: "experiment-matchmakers", title: "Do the writes notice a change of matchmakers?", sections: ["7.3"], part: "Evaluation" },
+    { slug: "smart", title: "How is SMART different?", sections: ["8"], part: "Related work" },
+    { slug: "cheap-paxos", title: "Are f+1 acceptors sufficient?", sections: ["8"], part: "Related work" },
+    { slug: "stop-the-world", title: "How do Raft, Viewstamped Replication and Stoppable Paxos do it?", sections: ["8"], part: "Related work" },
+    { slug: "close-relatives", title: "Which other protocols have a similar idea?", sections: ["8"], part: "Related work" },
+    { slug: "conclusion", title: "What should you remember?", sections: ["9"], part: "Conclusion" },
+    { slug: "proof-gc", title: "Why is garbage collection safe?", sections: ["A"], part: "Proofs of the appendices" },
+    { slug: "proof-matchmakers", title: "Why is it safe to change the matchmakers?", sections: ["B"], part: "Proofs of the appendices" },
+    { slug: "proof-fast-paxos", title: "Why is Fast Paxos safe with f+1 acceptors?", sections: ["C"], part: "Proofs of the appendices" },
   ],
 };
 export default paper;

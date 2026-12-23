@@ -688,6 +688,7 @@ button.story-answer:hover, button.story-answer:focus-visible { border-color: var
 .paper-topics ol { margin: 0; padding-left: 2.6em; font-size: 14px; line-height: 1.45; }
 .paper-topics li { padding: 2px 0; }
 .paper-topics li::marker { color: var(--muted); font-family: var(--font-mono); font-size: 12px; }
+.see-also { margin-top: 1.6em; }
 .paper-scene { margin: 1.8em 0; font-family: var(--font-mono); }
 .paper-scene .panel-head .title { padding: 4px 0; }
 .paper-scene .panel-head .meta { white-space: nowrap; }

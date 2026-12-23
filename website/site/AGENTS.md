@@ -233,6 +233,8 @@ Rules:
 - **No protocol logic in `public/paper.js`.** The drawing of each step is made at build time
   (`frames` in `src/lib/papers.mjs`); the script only shows it.
 - The page keeps the word budget of every reading page. The captions are not prose.
+- **Link the other topics.** A few words of the prose are the link. A link with no place in the prose goes in
+  one last line, `<nav class="see-also aside" aria-label="Related pages">See also: …</nav>`, with the titles of the pages.
 - A new op or kind gets its place in `tests/paper-scenes.mjs`: scenes for the tests only, which
   the unit tests fold and the smoke test puts in a page.
 
