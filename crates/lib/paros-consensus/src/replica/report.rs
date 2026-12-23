@@ -21,6 +21,7 @@
 //!   never counts the lost store again, whatever the network delays or
 //!   repeats.
 
+use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
 use crate::membership::ReplicaId;
@@ -77,13 +78,18 @@ impl Reports {
     pub(crate) fn hear_replica(&mut self, replica: ReplicaId, report: TierReport) {
         let kept = self.tier.entry(replica).or_insert(report);
         let (heard, known) = ((report.ballot, report.beat), (kept.ballot, kept.beat));
-        if heard > known || (heard == known && report.watermark < kept.watermark) {
-            probe!(
-                sometimes,
-                report.watermark < kept.watermark && report.ballot == kept.ballot,
-                "watermark: a place of the tier reports less than before"
-            );
-            *kept = report;
+        let less = report.watermark < kept.watermark;
+        match heard.cmp(&known) {
+            Ordering::Greater => {
+                probe!(
+                    sometimes,
+                    less && report.ballot == kept.ballot,
+                    "watermark: a place of the tier reports less than before"
+                );
+                *kept = report;
+            }
+            Ordering::Equal => kept.watermark = kept.watermark.min(report.watermark),
+            Ordering::Less => {}
         }
         assert!(
             (kept.ballot, kept.beat) >= heard,
