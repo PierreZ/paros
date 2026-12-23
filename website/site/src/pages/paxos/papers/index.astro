@@ -1,23 +1,41 @@
 ---
-// The index of the paper walkthroughs, from the registry of src/papers.ts.
+// The index of the paper walkthroughs, from the registry of src/papers.ts: one
+// course, its parts in order, and the pages of each part under their group
+// titles. public/paper.js fills the link to the page that the reader opened last.
 import Doc from "../../../layouts/Doc.astro";
 import { url } from "../../../nav";
-import { check, PAPERS, pathOf, sectionsOf } from "../../../papers";
+import { byPart, check, PARTS, pathOf, sectionsOf, sourcesOf } from "../../../papers";
 check();
 ---
 <Doc title="The papers" kicker="Paxos" section="paxos/"
-  description="Papers behind the flavors, told page by page with drawings. You need to know Multi-Paxos first.">
-  {PAPERS.map((paper) => (
+  description="The papers behind the flavors, as one course: each part tells its paper page by page, with drawings.">
+  <nav class="paper-parts" aria-label="The parts of the course">
+    <ol>
+      {PARTS.map(({ paper, n }) => (
+        <li value={n}><a href={`#${paper.slug}`}>{paper.title}</a> <span>{paper.topics.length} {paper.topics.length > 1 ? "pages" : "page"}</span></li>
+      ))}
+    </ol>
+    <p data-paper-continue hidden>Continue: <a></a></p>
+  </nav>
+  {PARTS.map(({ paper, n }) => (
     <section class="paper-entry">
-      <h2 id={paper.slug}>{paper.title}</h2>
-      <p class="aside">{paper.authors}, {paper.year}. <a href={paper.link}>The paper</a></p>
-      <nav aria-label={`The pages of ${paper.title}`}>
-        <ol class="index-list">
-          {paper.topics.map((t) => (
-            <li><a href={url(pathOf(paper, t))}>{t.title}</a><span class="desc">{sectionsOf(t)}</span></li>
-          ))}
-        </ol>
+      <h2 id={paper.slug}>Part {n}: {paper.title}</h2>
+      <dl class="paper-sources">
+        {sourcesOf(paper).map((s) => (<><dt><a href={s.link}>{s.title}</a> ({s.year})</dt><dd>{s.authors}</dd></>))}
+      </dl>
+      <nav class="paper-topics" aria-label={`The pages of part ${n}, ${paper.title}`}>
+        {byPart(paper.topics).map(({ part, topics }) => (
+          <>
+            {part && <h3>{part}</h3>}
+            <ol>
+              {topics.map(([t, k]) => (
+                <li value={k}><a href={url(pathOf(paper, t))}>{t.title}</a> <span>{sectionsOf(t)}</span></li>
+              ))}
+            </ol>
+          </>
+        ))}
       </nav>
     </section>
   ))}
+  <script is:inline src={url("paper.js")} />
 </Doc>

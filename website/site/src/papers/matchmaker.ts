@@ -5,6 +5,7 @@ import type { Paper } from "../papers";
 const paper: Paper = {
   slug: "matchmaker",
   title: "Matchmaker Paxos",
+  order: 3,
   authors: "Michael Whittaker, Neil Giridharan, Adriana Szekeres, Joseph M. Hellerstein, Heidi Howard, Faisal Nawab, Ion Stoica",
   year: 2021,
   link: "https://mwhittaker.github.io/publications/matchmaker_paxos.pdf",

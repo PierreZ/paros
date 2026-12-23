@@ -18,7 +18,7 @@ in the repository; the old service is named only as "at the tag". No long book p
 | `/` | `src/pages/index.astro` | what paros is now: the flavors to learn, the core, the journal to come |
 | `/paxos/` | `src/pages/paxos/*.md`, `index.astro` | the course map (`src/course.ts`), the map of the flavors and the words; one page per flavor: the problem, a story and a step-through diagram, the rule, where in paros |
 | `/paxos/concepts/` | `src/pages/paxos/concepts.astro` | one entry per verified card of `docs/knowledge/concepts/`, built from the card at build time: a new card needs its page in `SHOWN`, or the build fails |
-| `/paxos/papers/` | `src/papers.ts`, `src/papers/`, `src/pages/paxos/papers/` + `public/paper.js` | the papers behind the flavors, each a walkthrough: one page per topic, in paper order, with prose and one or two scripted drawings (see "The paper walkthroughs") |
+| `/paxos/papers/` | `src/papers.ts`, `src/papers/`, `src/pages/paxos/papers/` + `public/paper.js` | the papers behind the flavors, as one course of four parts: one page per topic, in paper order, with prose and one or two scripted drawings (see "The paper walkthroughs") |
 | `/consensus/` | `src/pages/consensus/*` | the `paros-consensus` library: what the crate is and each flavor with its type and example (`index.astro`), the driver loop with the `Ready` widget (`driver.md`), the three deployments and the matchmaker (`deployments.md`), how it is checked (`proof.md`). Each Paxos page's "In paros" section links its Consensus page, and back |
 | `/engineering/` | `src/pages/engineering/*` + `public/engineering.js` | how paros is made safe: the safety case (`index.astro`: one row per safety claim of `paros-consensus` and of the layered parosd (each model adds its row in the pull request that merges it), with its model and invariant, trace spec, walk and oracle, the controls and mutants that must die, and its state: checked, model only or open, with the issue; the open rows stay), one page each for Specular (`specular.md`), simulation (`simulation.md`) and mutants and assertions (`mutants.md`), and grid quorums with its live widget. A figure on these pages comes from a dated run, with its date |
 | `/parosd/` | `src/pages/parosd/index.astro` | the service that paros is for: what it will be, the goals of paros (read at build time from the table of `docs/design/goals.md`, "The goals"), the limits (nothing of it is built), and how to run the version before the rewrite at the tag. One page: the design is in [`docs/architecture/` at 7c5f3ab](https://github.com/PierreZ/paros/tree/7c5f3ab/docs/architecture), and the page links it and copies no rule. A design page comes back when its code is built |
@@ -172,22 +172,43 @@ new names its own day (`date` of its `tlc`).
 
 ## The paper walkthroughs
 
-`/paxos/papers/<paper>/<topic>/` tells a paper like a presentation, for a reader who knows
-Multi-Paxos. `src/papers.ts` finds the files, so a new paper or topic changes no shared list, no
-layout and no test:
+`/paxos/papers/<paper>/<topic>/` tells a paper like a presentation. The walkthroughs are one course
+of four parts, in the order of `order` of their descriptors:
 
-- `src/papers/<paper>.ts`: the descriptor (`Paper`): **every** section of the paper, and the
-  topics in order with the sections that each one tells.
+| `order` | `slug` | The part |
+|---|---|---|
+| 1 | `paxos` | single-decree Paxos, from several papers (`sources`) |
+| 2 | `multi-paxos` | Multi-Paxos, from the same papers |
+| 3 | `matchmaker` | Matchmaker Paxos |
+| 4 | `compartmentalized` | Compartmentalized Paxos |
+
+The pager goes through all parts in one line. The last page that the reader opened stays in the
+browser only, and the index shows "Continue". `src/papers.ts` finds the files, so a new part or
+topic changes no shared list, no layout and no test. An author adds only:
+
+- `src/papers/<paper>.ts`: the descriptor (`Paper`): **every** section of the paper (a free label,
+  unique in the part, as "PMS 2.2"), and the topics in order with the sections that each one tells.
+  `part` of a topic is its group title on the index.
 - `src/papers/<paper>/<scene>.ts`: one drawing (`Scene`). The types in `src/papers.ts` are the
   contract of the format.
 - `src/pages/paxos/papers/<paper>/<topic>.md`: the page. Its front matter has `layout`, `paper`,
   `topic`, `scenes` ("a b") and `description`; the title comes from the descriptor. A scene goes at
   `<div data-scene="a"><p class="aside">The animation needs JavaScript.</p></div>`.
 
+A scene has one of three kinds:
+
+| `kind` | It shows | Ops |
+|---|---|---|
+| `"stage"` (the default) | actors on a grid, and their messages | `msg` a message to one or more; `set` the text lines of an actor; `mark` a state of an actor or a group; `show` and `hide`; `slots` the log of an actor; `title` a new title of a group; `lit` a named quorum on or off; `meter` the load bar of an actor |
+| `"chart"` | the figures of an evaluation: bars, or lines on axes | `show` and `hide` a bar or a line (hidden until its `show`); `point` a marker on a line |
+| `"timeline"` | operations that overlap or not, and the order of events | `show` and `hide` a span; `mark` a state of a span; `pin` a labelled time on a span |
+
 Rules:
 
 - **A scene is a drawing, not a run.** The player says so on each one. It shows what the paper
   says, with the message names of the paper. A real run is on the page of the flavor.
+- **Where paros departs from the paper**, one box says it:
+  `<aside class="callout" data-tag="In paros">`.
 - **The whole paper.** The build fails when a section of the descriptor is in no topic, and when
   a topic has no page, a page no topic, or a scene no page or two (`check()`).
 - **A step has one idea**: a caption of at most 2 sentences and 40 words. In a step the messages
@@ -195,9 +216,19 @@ Rules:
   actor in an earlier step.
 - **Small.** At most 6 columns and 5 rows. Prefer 3 or 4 columns: with 6, a box is 7 characters
   wide on a phone. The stage is at most 660 px high at 390 px (the smoke test measures it).
+- **Put actors that talk in adjacent rows.** A message that crosses a row goes through a lane
+  between the columns, and many of them share one lane. Keep a message label under about 20
+  characters, and a group title shorter than one column plus a half.
+- **Two quorums that meet are two `lit` sets**: the actors in both get a double outline, "∩" and
+  the glyph of each set. `quorum` marks one group only.
+- **`hot` is the bottleneck.** It is ink with "!", not red: red is a failure.
+- **Every value has its number in print.** A chart also has a table of every value. Name the
+  section or the figure of the paper on the page.
 - **No protocol logic in `public/paper.js`.** The drawing of each step is made at build time
   (`frames` in `src/lib/papers.mjs`); the script only shows it.
 - The page keeps the word budget of every reading page. The captions are not prose.
+- A new op or kind gets its place in `tests/paper-scenes.mjs`: scenes for the tests only, which
+  the unit tests fold and the smoke test puts in a page.
 
 ## Tests
 
@@ -229,6 +260,7 @@ Both run on the built site, so build the wasm and the site first.
   plays each of its runs in order to its end with motion at speed 8, and every
   exercise with a guide plays "Show me how" to its end, with every line of its goal marked, and
   is not solved. Each page of a paper walkthrough plays every
-  scene to its last step at 390 px. The quorum picker,
+  scene to its last step at 390 px, and so do the scenes of `tests/paper-scenes.mjs`, which use
+  every op. With `SMOKE_PORT=<port>`, two checkouts can run the test at the same time. The quorum picker,
   the `quorums` widget and the `Ready` widget must answer. A new live part gets its test in
   the same pull request. No test is skipped, and a red run is not run again (`AGENTS.md`).

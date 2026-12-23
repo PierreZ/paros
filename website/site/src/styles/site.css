@@ -678,13 +678,25 @@ button.story-answer:hover, button.story-answer:focus-visible { border-color: var
    mark has a glyph. */
 .titleblock .meta.label { margin-bottom: 0; }
 .paper-entry { margin-bottom: 2.4em; }
+.paper-parts { font-family: var(--font-mono); font-size: 14px; }
+.paper-parts ol { margin: 0; padding-left: 2em; }
+.paper-parts li { padding: 2px 0; }
+.paper-parts span, .paper-topics span { color: var(--muted); font-size: 12px; }
+.paper-sources { margin: 0 0 14px; font-size: 13px; line-height: 1.5; color: var(--muted); }
+.paper-sources dd { margin: 0 0 6px; }
+.prose .paper-topics h3 { margin: 1.2em 0 0.3em; font-size: 14px; }
+.paper-topics ol { margin: 0; padding-left: 2.6em; font-size: 14px; line-height: 1.45; }
+.paper-topics li { padding: 2px 0; }
+.paper-topics li::marker { color: var(--muted); font-family: var(--font-mono); font-size: 12px; }
 .paper-scene { margin: 1.8em 0; font-family: var(--font-mono); }
 .paper-scene .panel-head .title { padding: 4px 0; }
 .paper-scene .panel-head .meta { white-space: nowrap; }
 .prose .paper-note { margin: 0; padding: 4px 12px 0; font-size: 11px; line-height: 16px; color: var(--muted); }
 .paper-stage { position: relative; padding: 24px 10px; }
+.paper-stage.chart { padding: 14px 12px 8px; }
+.paper-stage.timeline { padding: 0; }
 .paper-layer { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
-.paper-grid { position: static; display: grid; gap: 38px 12px; }
+.paper-grid { position: static; display: grid; gap: 40px 12px; }
 .paper-actor {
   position: relative; min-width: 0; padding: 3px; border: 1px solid var(--rule-strong); background: var(--bg);
   font-size: 11px; line-height: 15px; text-align: center; overflow-wrap: anywhere;
@@ -700,6 +712,12 @@ button.story-answer:hover, button.story-answer:focus-visible { border-color: var
 .paper-actor.down { border-color: var(--fail); border-style: dashed; color: var(--muted); }
 .paper-actor.down .paper-label { text-decoration: line-through; }
 .paper-actor.retired { border-style: dotted; color: var(--muted); }
+/* The bottleneck, and the quorums of a proof: ink, with a glyph. */
+.paper-actor.hot { border: 2px solid var(--fg); padding: 2px; }
+.paper-actor.lit { outline: 2px solid var(--fg); }
+.paper-actor.both { outline: 5px double var(--fg); }
+.paper-meter { height: 7px; margin: 3px 2px 1px; border: 1px solid var(--rule-strong); }
+.paper-meter span { display: block; height: 100%; background: var(--fg); }
 .paper-mark { font-weight: 600; color: var(--fg); }
 .paper-mark.voted, .paper-mark.chosen { color: var(--pass); }
 .paper-mark.down { color: var(--fail); }
@@ -715,6 +733,7 @@ button.story-answer:hover, button.story-answer:focus-visible { border-color: var
 .paper-group.quorum { border: 2px solid var(--fg); }
 .paper-group.chosen, .paper-group.voted { border: 1px solid var(--pass); }
 .paper-group.new { border-style: solid; border-color: var(--fg); }
+.paper-group.hot { border: 3px solid var(--fg); }
 .paper-group.down { border-color: var(--fail); }
 .paper-group.retired { border-style: dotted; }
 .paper-group-title {
@@ -734,8 +753,56 @@ button.story-answer:hover, button.story-answer:focus-visible { border-color: var
   position: absolute; padding: 0 3px; border: 1px solid var(--rule); background: var(--bg); color: var(--fg);
   font-size: 11px; line-height: 14px; white-space: nowrap;
 }
+.paper-value { font-weight: 600; }
+.paper-text { font-size: 11px; line-height: 14px; }
+.paper-bar + .paper-bar { margin-top: 10px; }
+.paper-bar-top { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 12px; }
+.paper-bar-top .paper-text { font-size: 12px; line-height: 16px; }
+.paper-track { height: 12px; border-left: 1px solid var(--rule-strong); background: var(--panel); }
+.paper-track span { display: block; height: 100%; background: var(--rule-strong); }
+.paper-bar.changed .paper-track span { background: var(--fg); }
+.paper-axis { color: var(--muted); }
+.paper-axis.x { text-align: right; }
+.paper-bars + .paper-axis { margin-top: 18px; }
+.paper-plot { position: relative; height: 240px; }
+.paper-plot .paper-text, .paper-stage.timeline .paper-text { position: absolute; white-space: nowrap; }
+.paper-tick { color: var(--muted); }
+.paper-plot .paper-point { max-width: 150px; padding: 0 3px; background: var(--bg); white-space: normal; }
+.paper-rule { stroke: var(--rule); }
+.paper-rule.base { stroke: var(--rule-strong); }
+.paper-curve { fill: none; stroke: var(--fg); stroke-width: 2; }
+.paper-curve.c1 { stroke-dasharray: 7 4; }
+.paper-curve.c2 { stroke-dasharray: 2 4; }
+.paper-curve.c3 { stroke-dasharray: 10 3 2 3; }
+.paper-dot { fill: var(--fg); stroke: var(--bg); stroke-width: 1; }
+.paper-ring { fill: none; stroke: var(--fg); }
+.paper-sample { vertical-align: middle; }
+.paper-data { padding: 0 12px 8px; font-size: 12px; color: var(--muted); }
+.paper-data summary { padding: 4px 0; cursor: pointer; }
+.paper-data > div { overflow-x: auto; }
+.prose .paper-data table { margin: 4px 0; font-size: 12px; }
+.paper-lane { font-weight: 600; }
+.paper-tick-line { position: absolute; border-left: 1px dashed var(--rule-strong); }
+.paper-stage.timeline .paper-tick, .paper-span-label, .paper-pin-label { background: var(--bg); }
+.paper-span { position: absolute; height: 16px; border: 1px solid var(--rule-strong); background: var(--panel); }
+.paper-span.changed { border-color: var(--fg); }
+.paper-span.voted, .paper-span.chosen { border-color: var(--pass); background: var(--pass-tint); }
+.paper-span.quorum, .paper-span.new { border-color: var(--fg); }
+.paper-span.hot { border: 2px solid var(--fg); }
+.paper-span.down { border: 1px dashed var(--fail); }
+.paper-span.retired { border-style: dotted; }
+.paper-span-label { text-align: center; }
+.paper-pin { position: absolute; width: 2px; background: var(--fg); }
 .prose .paper-key { display: flex; flex-wrap: wrap; gap: 2px 12px; margin: 0; padding: 0 12px 8px; font-size: 11px; line-height: 16px; color: var(--muted); }
 .prose .paper-says { margin: 0; padding: 8px 12px; border-top: 1px solid var(--rule); font-family: var(--font-sans); font-size: 15px; line-height: 1.45; }
+/* A code span moves whole to the next line; only one wider than the caption breaks. */
+.prose .paper-says code { display: inline-block; max-width: 100%; }
+.paper-steps { display: flex; gap: 3px; padding: 0 12px; }
+.paper-step { flex: 1 1 0; min-width: 0; height: 24px; padding: 0; border: 0; background: none; cursor: pointer; }
+.paper-step::before { content: ""; display: block; height: 4px; background: var(--rule); }
+.paper-step.done::before { background: var(--rule-strong); }
+.paper-step.now::before { height: 10px; background: var(--fg); }
+.paper-step:hover::before { background: var(--accent); }
 .paper-controls { display: flex; flex-wrap: wrap; gap: 8px; padding: 8px 12px 12px; border-top: 1px solid var(--rule); }
 .paper-controls .paper-play { min-width: 7em; }
 @media (max-width: 600px) {

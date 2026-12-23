@@ -44,7 +44,8 @@
       });
       return out;
     },
-    forget: function () { try { window.localStorage.removeItem(KEY); } catch (e) { /* storage blocked */ } },
+    // Also the last page of the papers (public/paper.js).
+    forget: function () { try { window.localStorage.removeItem(KEY); window.localStorage.removeItem("paros-paper"); } catch (e) { /* storage blocked */ } },
   };
 
   document.addEventListener("paxos:answer", function (e) {
