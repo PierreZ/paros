@@ -134,6 +134,10 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23, L24 and L
     12 that replaces several is #1868 (roles in the journal), step 2. The hold of rule 11 (a
     spare outside a pool) never fires: every node has the one pool of the journal. Each
     matchmaker set uses majority quorums.
+  - **Replicas: a fixed tier, not run in journal-sim yet.** A journal may run a replica tier
+    (`JournalConfig::replicas`, `run_replica`, D15 of `paper-departures.md`); the example
+    `replicas` runs one. journal-sim runs no replica until step 3 of #1868 (roles in the
+    journal), PR 2, and a cell of parosd books none (#1987).
   - **A lost matchmaker store is not healed under its id.** A wiped node never runs again
     under its id, and the controller moves the journal onto a spare. A matchmaker store with
     no identity mark refuses every bootstrap, so it never serves again under its id, and item
