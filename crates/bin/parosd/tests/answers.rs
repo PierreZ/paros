@@ -1,5 +1,4 @@
-//! The answers of a machine. The calls themselves run in the example
-//! `cell_sim`.
+//! The answers of a machine. The calls themselves run in `tests/client/`.
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;

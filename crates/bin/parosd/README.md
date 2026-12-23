@@ -92,9 +92,9 @@ again: a late write of the old process can still land.
 
 ## Examples
 
-`examples/cell_sim.rs` runs `parosctl` against a cell of three played machines
-under moonpool-sim. The controller dies after it wrote a journal and before it
-answers. Run it with `cargo run -p parosd --example cell_sim`.
+`examples/cell.rs` runs a program against a cell of five real machines under
+moonpool-sim. Two tenants use one journal name. Then one machine dies, and both
+journals go on. Run it with `cargo run -p parosd --example cell`.
 
 `examples/cell_journals.rs` asks the two journals of a running cell for their
 leader and for a read, on real sockets. `scripts/demo-cell.sh` runs it.
@@ -104,8 +104,6 @@ leader and for a read, on real sockets. `scripts/demo-cell.sh` runs it.
 - No credential and no encryption: use `127.0.0.1`, or a network that you trust.
 - Linux is the tested system. On macOS, a flush does not reach the drive, so a
   power cut can lose an acknowledged write.
-- The program says what it found on its disk when it starts, and logs nothing
-  more until its end.
 - The controller answers `register` with "not ready" (the next
   parts of #1898, the cell controller).
 - A machine that formats or checks its stores does nothing else meanwhile. When
