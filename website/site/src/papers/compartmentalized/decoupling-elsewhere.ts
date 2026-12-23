@@ -22,6 +22,7 @@ const scene: Scene = {
     { id: "M1", title: "modules", members: ["recv", "seq", "send"], hidden: true },
     { id: "M2", title: "threads", members: ["t1", "t2", "t3"], hidden: true },
   ],
+  marks: { hot: "bottleneck" },
   steps: [
     { say: "A leader on one machine receives, orders and sends. Here, one thread does it all, and it is the bottleneck.",
       do: [

@@ -20,6 +20,7 @@ const scene: Scene = {
     { id: "P", title: "one partition", members: ["s1", "s2", "s3"] },
     { id: "P2", title: "partition 2", members: ["t1", "t2", "t3"], hidden: true },
   ],
+  marks: { hot: "full" },
   steps: [
     { say: "A database keeps one partition of its data on three machines. The leader takes every command." },
     { say: "One command arrives. The leader is the batcher: it puts the command in a batch.",

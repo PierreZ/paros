@@ -25,6 +25,7 @@ const scene: Scene = {
     { id: "a3", kind: "acceptor", label: "a3", at: [2, 4] },
     { id: "a4", kind: "acceptor", label: "a4", at: [3, 4] },
   ],
+  marks: { hot: "bottleneck" },
   steps: [
     { say: "Each client selects a batcher at random. Here, three clients select `b1`.",
       do: [

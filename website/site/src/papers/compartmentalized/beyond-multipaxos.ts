@@ -19,6 +19,7 @@ const scene: Scene = {
     { id: "mp", title: "MultiPaxos", members: ["p1", "l2", "l1", "l3"] },
     { id: "next", title: "in progress", members: ["raft", "ep"], hidden: true },
   ],
+  marks: { hot: "bottleneck" },
   steps: [
     { say: "The leader of MultiPaxos does many jobs on one machine.",
       do: [

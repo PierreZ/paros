@@ -20,6 +20,7 @@ const scene: Scene = {
     { id: "R", title: "replicas: then?", members: ["r1", "r2"], hidden: true },
     { id: "A", title: "acceptors: next bottleneck?", members: ["a1", "a2", "a3"], hidden: true },
   ],
+  marks: { hot: "bottleneck" },
   steps: [
     { say: "The leader has two jobs. It sequences the commands, and it broadcasts them.",
       do: [{ op: "set", id: "p1", lines: ["sequence", "broadcast"] }] },

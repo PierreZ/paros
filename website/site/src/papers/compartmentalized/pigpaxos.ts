@@ -21,6 +21,7 @@ const scene: Scene = {
     { id: "G1", title: "relay group 1", members: ["g1a", "g1b", "g1c"] },
     { id: "G2", title: "relay group 2", members: ["g2a", "g2b", "g2c"] },
   ],
+  marks: { chosen: "knows that x is chosen" },
   steps: [
     { say: "The leader of PigPaxos picks one or more relays at random. Here it picks one relay in each group.",
       do: [

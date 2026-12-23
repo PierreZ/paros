@@ -22,6 +22,7 @@ const scene: Scene = {
     { id: "a2", kind: "acceptor", label: "a2", at: [1, 3] },
     { id: "a3", kind: "acceptor", label: "a3", at: [2, 3] },
   ],
+  marks: { hot: "bottleneck" },
   steps: [
     { say: "Six commands arrive at the leader, for the log entries 0 to 5. A bar counts the messages of a machine.",
       do: [
@@ -119,7 +120,7 @@ const scene: Scene = {
         { op: "hide", id: "p2" },
         { op: "mark", id: "l4", state: "down" },
         { op: "set", id: "l4", lines: [] },
-        { op: "meter", id: "l4", value: 0, label: "0" },
+        { op: "meter", id: "l4", value: null },
       ] },
     { do: [{ op: "msg", from: "p1", to: "l3", label: "6:a" }] },
     { do: [{ op: "msg", from: "l3", to: ["a2", "a3"], label: "Phase2a" }] },

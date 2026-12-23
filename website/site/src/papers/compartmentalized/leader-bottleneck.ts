@@ -14,6 +14,7 @@ const scene: Scene = {
     { id: "a2", kind: "acceptor", label: "a2", at: [1, 2] },
     { id: "a3", kind: "acceptor", label: "a3", at: [2, 2] },
   ],
+  marks: { hot: "bottleneck" },
   steps: [
     { say: "One command, with `f = 1`. All the counters are at 0.",
       do: [

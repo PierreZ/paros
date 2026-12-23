@@ -16,6 +16,7 @@ const scene: Scene = {
     { id: "U", kind: "unbatcher", label: "unbatchers", at: [1, 2], hidden: true },
     { id: "R", kind: "replica", label: "replicas", at: [2, 2] },
   ],
+  marks: { hot: "bottleneck" },
   steps: [
     { say: "Find the bottleneck. In MultiPaxos it is the leader, and the paper measures about 25,000 writes per second (section 8.4).",
       do: [

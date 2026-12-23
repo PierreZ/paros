@@ -24,6 +24,7 @@ const scene: Scene = {
     { id: "SH", title: "Shard", members: ["v1", "v2"] },
     { id: "CM", title: "Compartmentalized", members: ["B", "L", "P", "A", "R", "U"], hidden: true },
   ],
+  marks: { hot: "bottleneck" },
   steps: [
     { say: "In Scalog, clients send values to many servers, not to one leader.",
       do: [

@@ -27,6 +27,7 @@ const scene: Scene = {
     { id: "P", title: "≥ f + 1 leaders", members: ["p1", "p2", "p3"], hidden: true },
     { id: "R", title: "f + 1 replicas", members: ["r1", "r2"], hidden: true },
   ],
+  marks: { hot: "bottleneck" },
   steps: [
     { say: "One Mencius server has three roles. It handles about `3f + 5` messages for each command that it leads: 8 when `f` is 1.",
       do: [

@@ -30,6 +30,8 @@ const scene: Scene = {
   groups: [
     { id: "G", title: "acceptor grid", members: ["a1", "a2", "a3", "a4", "a5", "a6"], hidden: true },
   ],
+  paths: ["write path", "read path"],
+  marks: { hot: "bottleneck" },
   steps: [
     { say: "MultiPaxos. The leader sends each command to the acceptors, gets their votes and tells the replicas: it is the bottleneck.",
       do: [
@@ -106,17 +108,17 @@ const scene: Scene = {
         { op: "set", id: "c4", lines: ["reads"] },
       ] },
     { do: [
-        { op: "msg", from: "c4", to: ["a1", "a2", "a3"], label: "PreRead⟨⟩" },
+        { op: "msg", from: "c4", to: ["a1", "a2", "a3"], label: "PreRead⟨⟩", dashed: true },
         { op: "lit", set: "R", ids: ["a1", "a2", "a3"], title: "one row" },
       ] },
     { say: "The acceptors answer. From their answers, the client computes the log entry `i` that the replica must run first.",
       do: [
-        { op: "msg", from: "a1", to: "c4", label: "PreReadAck" },
-        { op: "msg", from: "a2", to: "c4", label: "PreReadAck" },
-        { op: "msg", from: "a3", to: "c4", label: "PreReadAck" },
+        { op: "msg", from: "a1", to: "c4", label: "PreReadAck", dashed: true },
+        { op: "msg", from: "a2", to: "c4", label: "PreReadAck", dashed: true },
+        { op: "msg", from: "a3", to: "c4", label: "PreReadAck", dashed: true },
       ] },
     { say: "Only then the client sends its read to one replica.",
-      do: [{ op: "msg", from: "c4", to: "r3", label: "Read⟨x, i⟩" }] },
+      do: [{ op: "msg", from: "c4", to: "r3", label: "Read⟨x, i⟩", dashed: true }] },
     { say: "Fifth, for a system with batches, the leader is the bottleneck again. Batchers make the batches in its place.",
       do: [
         { op: "show", id: ["b1", "b2"] },

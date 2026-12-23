@@ -1,6 +1,6 @@
 // Figure 7 of the paper (f = 1, a 2 x 2 grid): the write path, then the read
 // path. The register `v` and the two "what if" steps are our examples.
-import type { Op, Scene } from "../../papers";
+import type { Scene } from "../../papers";
 
 const scene: Scene = {
   title: "The write path and the read path",
@@ -18,6 +18,7 @@ const scene: Scene = {
     { id: "a4", kind: "acceptor", label: "a4", at: [2, 3] },
     { id: "c3", kind: "client", label: "c3", at: [1, 4] },
   ],
+  paths: ["write path", "read path"],
   steps: [
     { say: "All replicas hold the same state, `v = 0` (our example). Client `c1` sends a write to the leader.",
       do: [
@@ -70,26 +71,36 @@ const scene: Scene = {
       do: [
         { op: "lit", set: "row", ids: ["a3", "a4"], title: "row 2: read quorum" },
         { op: "set", id: "r3", lines: ["v = 1"] },
-        { op: "msg", from: "c3", to: ["a3", "a4"], label: "PreRead⟨⟩" },
+        { op: "msg", from: "c3", to: ["a3", "a4"], label: "PreRead⟨⟩", dashed: true },
       ] },
     { say: "Both acceptors of the row answer. The next page shows what the answers say.",
       do: [
-        { op: "msg", from: "a3", to: "c3", label: "PreReadAck" },
-        { op: "msg", from: "a4", to: "c3", label: "PreReadAck" },
+        { op: "msg", from: "a3", to: "c3", label: "PreReadAck", dashed: true },
+        { op: "msg", from: "a4", to: "c3", label: "PreReadAck", dashed: true },
       ] },
     { say: "Then the client sends the read to one replica.",
       do: [
-        { op: "msg", from: "c3", to: "r3", label: "Read" },
+        { op: "msg", from: "c3", to: "r3", label: "Read", dashed: true },
       ] },
     { say: "That replica executes the read alone and sends the result.",
       do: [
-        { op: "msg", from: "r3", to: "c3", label: "result" },
+        { op: "msg", from: "r3", to: "c3", label: "result", dashed: true },
       ] },
-    { say: "The two paths are separate. The leader, the proxy leaders, `r1` and `r2` did no work for the read.",
+    { say: "The two paths again, as in Figure 7: the numbers are the order in each path. The leader, the proxy leaders, `r1` and `r2` did no work for the read.",
       do: [
         { op: "lit", set: "column", ids: ["a1", "a3"], title: "column 1: write quorum" },
-        ...["p1", "l2", "r1", "r2"].map((id): Op => ({ op: "meter", id, value: 0, label: "0 reads" })),
-        { op: "meter", id: "r3", value: 1, label: "1 read" },
+        { op: "msg", from: "c1", to: "p1", label: "1" },
+        { op: "msg", from: "p1", to: "l2", label: "2" },
+        { op: "msg", from: "l2", to: ["a1", "a3"], label: "3" },
+        { op: "msg", from: "a1", to: "l2", label: "4" },
+        { op: "msg", from: "a3", to: "l2", label: "4" },
+        { op: "msg", from: "l2", to: ["r1", "r2", "r3"], label: "5" },
+        { op: "msg", from: "r1", to: "c1", label: "6" },
+        { op: "msg", from: "c3", to: ["a3", "a4"], label: "1", dashed: true },
+        { op: "msg", from: "a3", to: "c3", label: "2", dashed: true },
+        { op: "msg", from: "a4", to: "c3", label: "2", dashed: true },
+        { op: "msg", from: "c3", to: "r3", label: "3", dashed: true },
+        { op: "msg", from: "r3", to: "c3", label: "4", dashed: true },
       ] },
   ],
 };

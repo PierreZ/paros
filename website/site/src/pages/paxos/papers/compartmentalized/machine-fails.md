@@ -47,5 +47,7 @@ Two different roles can share one machine (8.1).
   D14 (the leader skips a [proxy leader](https://github.com/PierreZ/paros/blob/main/crates/lib/paros-consensus/src/node/proxies.rs) that is behind), D9 (a new leader, and the second
   send of a request) and D2 (a late replica learns from a peer).
 - A stalled log entry gets [a new round](https://github.com/PierreZ/paros/blob/main/crates/lib/paros-consensus/src/node/recover.rs).
-- Still open: with a dead column, the leader campaigns again and again (L32 of
+- [The failure contract](https://github.com/PierreZ/paros/blob/main/docs/design/failure-contract.md) says
+  what a journal owes when one of its roles stops answering. `main` does not keep all of it yet: with
+  a dead column, the leader campaigns repeatedly (L32 of
   [the known limits](https://github.com/PierreZ/paros/blob/main/docs/design/known-limits.md#the-consensus-core)).

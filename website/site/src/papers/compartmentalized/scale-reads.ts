@@ -36,6 +36,7 @@ const scene: Scene = {
     { id: "col2", title: "write", members: ["a2", "a4"], hidden: true },
     { id: "col3", title: "write", members: ["c5", "c6"], hidden: true },
   ],
+  paths: ["write path", "read path"],
   steps: [
     { say: "A grid of two rows and two columns. The clients `c` have six reads, and the proxy leader `l1` has six writes.",
       do: [
@@ -46,8 +47,8 @@ const scene: Scene = {
     { say: "Each read goes to every acceptor of one row. Each acceptor gets half of the reads: 3 of 6.",
       do: [
         { op: "show", id: ["row1", "row2"] },
-        { op: "msg", from: "r", to: ["a1", "a2"], label: "3 PreRead⟨⟩" },
-        { op: "msg", from: "r", to: ["a3", "a4"], label: "3 PreRead⟨⟩" },
+        { op: "msg", from: "r", to: ["a1", "a2"], label: "3 PreRead⟨⟩", dashed: true },
+        { op: "msg", from: "r", to: ["a3", "a4"], label: "3 PreRead⟨⟩", dashed: true },
         ...load(FOUR, 3, 0),
       ] },
     { say: "Each write goes to every acceptor of one column. Each acceptor gets half of the writes: 3 of 6.",
@@ -99,7 +100,7 @@ const scene: Scene = {
         { op: "lit", set: "one", ids: ["a1", "a2", "c5"], title: "row 1: read quorum of 3" },
         { op: "mark", id: "c5", state: "idle" },
         { op: "mark", id: "c6", state: "idle" },
-        { op: "msg", from: "r", to: ["a1", "a2", "c5"], label: "PreRead⟨⟩" },
+        { op: "msg", from: "r", to: ["a1", "a2", "c5"], label: "PreRead⟨⟩", dashed: true },
       ] },
     { say: "Now the replicas. Three replicas share the six reads, but each replica executes all six writes.",
       do: [

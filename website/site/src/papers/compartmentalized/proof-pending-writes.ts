@@ -17,6 +17,7 @@ const scene: TimelineScene = {
     { id: "rq", lane: "c5", from: 8, to: 28, label: "r?" },
   ],
   ticks: [{ at: 28, label: "G ends here" }],
+  marks: { new: "response added" },
   steps: [
     { say: "The history `G` of Figure 15 of the paper. A bar that reaches the end of `G` has no response: the operation is pending." },
     { say: "The number is a log index: `w1` is the write that is chosen in log entry 1. A read `r2` reads from entry 2." },

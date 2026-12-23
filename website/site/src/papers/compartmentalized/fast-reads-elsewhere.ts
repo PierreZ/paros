@@ -16,6 +16,7 @@ const scene: Scene = {
     { id: "n4", kind: "log", label: "n4", at: [0, 2] },
     { id: "n5", kind: "log", label: "n5", at: [1, 2] },
   ],
+  marks: { hot: "bottleneck" },
   steps: [
     { say: "The leader `n1` takes a lease. Until the lease ends, no other node can become leader.",
       do: [

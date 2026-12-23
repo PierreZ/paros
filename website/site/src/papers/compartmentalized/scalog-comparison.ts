@@ -24,6 +24,7 @@ const scene: Scene = {
     { id: "R2", title: "2 replicas", members: ["r1", "r2"], hidden: true },
     { id: "PX", title: "4 proxy replicas", members: ["x1", "x2", "x3", "x4"], hidden: true },
   ],
+  marks: { hot: "bottleneck" },
   steps: [
     { say: "In the paper, Scalog has 3 shards of 2 servers, and one aggregator, `aggr.` (section 8.7). Clients send commands to the servers.",
       do: [

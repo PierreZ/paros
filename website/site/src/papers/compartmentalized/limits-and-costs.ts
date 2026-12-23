@@ -20,6 +20,7 @@ const scene: Scene = {
     { id: "MP", title: "MultiPaxos", members: ["c", "L", "A"] },
     { id: "CP", title: "Compartmentalized", members: ["c_", "L_", "P_", "A_", "R_"] },
   ],
+  marks: { chosen: "knows that x is chosen" },
   steps: [
     { say: "The same write goes through both protocols, and each message is one network delay. The paper gives the totals, 4 and 6; this path is our count.",
       do: [

@@ -14,6 +14,7 @@ const scene: Scene = {
     { id: "r2", kind: "replica", label: "r2", at: [1, 2] },
     { id: "r3", kind: "replica", label: "r3", at: [2, 2], hidden: true },
   ],
+  marks: { hot: "bottleneck" },
   steps: [
     { say: "After the split, the 2 proxy leaders are the bottleneck (section 8.4). The acceptors are not drawn: they are never the bottleneck in this test.",
       do: [

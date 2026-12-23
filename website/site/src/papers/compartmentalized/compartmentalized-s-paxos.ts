@@ -1,5 +1,5 @@
-// Figure 27 of the paper (f = 1). The title of a group names the
-// role of its neutral boxes. One proposer and one proxy leader are drawn.
+// Figure 27 of the paper (f = 1). The dashed messages are the thin ones
+// of the figure. One proposer and one proxy leader are drawn.
 import type { Scene } from "../../papers";
 
 const scene: Scene = {
@@ -10,13 +10,13 @@ const scene: Scene = {
     { id: "r1", kind: "replica", label: "r1", at: [1, 0] },
     { id: "r2", kind: "replica", label: "r2", at: [2, 0] },
     { id: "r3", kind: "replica", label: "r3", at: [3, 0], hidden: true },
-    { id: "d1", kind: "log", label: "d1", at: [0, 1] },
-    { id: "d2", kind: "log", label: "d2", at: [1, 1] },
-    { id: "d3", kind: "log", label: "d3", at: [0, 2], hidden: true },
-    { id: "s1", kind: "log", label: "s1", at: [2, 1] },
-    { id: "s2", kind: "log", label: "s2", at: [3, 1] },
-    { id: "s3", kind: "log", label: "s3", at: [2, 2] },
-    { id: "s4", kind: "log", label: "s4", at: [3, 2], hidden: true },
+    { id: "d1", kind: "disseminator", label: "d1", at: [0, 1] },
+    { id: "d2", kind: "disseminator", label: "d2", at: [1, 1] },
+    { id: "d3", kind: "disseminator", label: "d3", at: [0, 2], hidden: true },
+    { id: "s1", kind: "stabilizer", label: "s1", at: [2, 1] },
+    { id: "s2", kind: "stabilizer", label: "s2", at: [3, 1] },
+    { id: "s3", kind: "stabilizer", label: "s3", at: [2, 2] },
+    { id: "s4", kind: "stabilizer", label: "s4", at: [3, 2], hidden: true },
     { id: "p1", kind: "leader", label: "p1", at: [0, 3] },
     { id: "l2", kind: "proxy-leader", label: "l2", at: [1, 3], hidden: true },
     { id: "a1", kind: "acceptor", label: "a1", at: [2, 3] },
@@ -29,6 +29,8 @@ const scene: Scene = {
     { id: "S", title: "stabilizers", members: ["s1", "s2", "s3", "s4"] },
     { id: "A", title: "acceptors", members: ["a1", "a2", "a3", "a4"] },
   ],
+  paths: ["with the command", "no command: an id or a result"],
+  marks: { hot: "bottleneck" },
   steps: [
     { say: "The leader of decoupled S-Paxos still broadcasts ids, so it is a bottleneck on the control path.",
       do: [
@@ -74,34 +76,34 @@ const scene: Scene = {
       ] },
     { say: "The column acknowledges the id.",
       do: [
-        { op: "msg", from: "s1", to: "d2", label: "ack(id)" },
-        { op: "msg", from: "s3", to: "d2", label: "ack(id)" },
+        { op: "msg", from: "s1", to: "d2", label: "ack(id)", dashed: true },
+        { op: "msg", from: "s3", to: "d2", label: "ack(id)", dashed: true },
         { op: "set", id: "d2", lines: ["id → x", "stable"] },
       ] },
     { say: "Disseminator `d2` sends the id to the leader.",
       do: [
-        { op: "msg", from: "d2", to: "p1", label: "id" },
+        { op: "msg", from: "d2", to: "p1", label: "id", dashed: true },
         { op: "set", id: "p1", lines: ["i: id"] },
         { op: "lit", set: "stabilizers", ids: null },
       ] },
     { say: "The leader gives the id a log entry, and hands it to a proxy leader.",
-      do: [{ op: "msg", from: "p1", to: "l2", label: "Phase2a⟨i, id⟩" }] },
+      do: [{ op: "msg", from: "p1", to: "l2", label: "Phase2a⟨i, id⟩", dashed: true }] },
     { say: "The proxy leader sends Phase 2a to one column of acceptors.",
       do: [
-        { op: "msg", from: "l2", to: ["a1", "a3"], label: "Phase2a⟨i, id⟩" },
+        { op: "msg", from: "l2", to: ["a1", "a3"], label: "Phase2a⟨i, id⟩", dashed: true },
         { op: "lit", set: "acceptors", ids: ["a1", "a3"], title: "column 1 of the acceptors" },
       ] },
     { say: "The column votes, so the id is chosen.",
       do: [
-        { op: "msg", from: "a1", to: "l2", label: "Phase2b⟨i, id⟩" },
-        { op: "msg", from: "a3", to: "l2", label: "Phase2b⟨i, id⟩" },
+        { op: "msg", from: "a1", to: "l2", label: "Phase2b⟨i, id⟩", dashed: true },
+        { op: "msg", from: "a3", to: "l2", label: "Phase2b⟨i, id⟩", dashed: true },
         { op: "mark", id: "a1", state: "voted" },
         { op: "mark", id: "a3", state: "voted" },
         { op: "mark", id: "l2", state: "chosen" },
       ] },
     { say: "The proxy leader tells one stabilizer. Here it is `s1`, which has `x`.",
       do: [
-        { op: "msg", from: "l2", to: "s1", label: "chosen⟨i, id⟩" },
+        { op: "msg", from: "l2", to: "s1", label: "chosen⟨i, id⟩", dashed: true },
         { op: "set", id: "s1", lines: ["id → x", "i: id"] },
       ] },
     { say: "The stabilizer sends `x` to all the replicas.",
@@ -112,7 +114,7 @@ const scene: Scene = {
         { op: "set", id: "r3", lines: ["did x"] },
       ] },
     { say: "One replica answers the client. As before, the leader saw only the id.",
-      do: [{ op: "msg", from: "r3", to: "c3", label: "result of x" }] },
+      do: [{ op: "msg", from: "r3", to: "c3", label: "result of x", dashed: true }] },
   ],
 };
 export default scene;

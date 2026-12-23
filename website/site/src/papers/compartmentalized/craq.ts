@@ -14,6 +14,7 @@ const scene: Scene = {
     { id: "n4", kind: "log", label: "tail", at: [2, 2] },
     { id: "q2", kind: "client", label: "c2", at: [1, 2] },
   ],
+  marks: { hot: "bottleneck" },
   steps: [
     { say: "A CRAQ chain goes from the head to the tail. The paper deploys six nodes (section 8.6); four nodes and the key `k` are our example.",
       do: ["n1", "n2", "n3", "n4"].map((id) => ({ op: "set" as const, id, lines: ["k = 1"] })) },

@@ -24,6 +24,7 @@ const scene: Scene = {
     { id: "CM", title: "Compartmentalized MultiPaxos", members: ["P", "L", "A", "R"], hidden: true },
     { id: "XM", title: "Between the two", members: ["x1", "x2", "x3", "xp"], hidden: true },
   ],
+  marks: { hot: "bottleneck" },
   steps: [
     { say: "MultiPaxos runs on three machines in the paper. The leader is the bottleneck (section 8.1); the load bars are our drawing, not a measurement.",
       do: [

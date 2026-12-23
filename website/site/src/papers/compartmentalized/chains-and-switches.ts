@@ -21,6 +21,7 @@ const scene: Scene = {
     { id: "CH", title: "Chain", members: ["h", "m", "t"] },
     { id: "RP", title: "Ring Paxos", members: ["n1", "n2", "n3"], hidden: true },
   ],
+  marks: { hot: "bottleneck" },
   steps: [
     { say: "Chain Replication: the replicas stand in a chain. A client sends a write to the head.",
       do: [

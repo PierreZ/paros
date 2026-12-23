@@ -20,6 +20,7 @@ const scene: Scene = {
     { id: "a4", kind: "acceptor", label: "a4", at: [3, 2], hidden: true },
     { id: "a5", kind: "acceptor", label: "a5", at: [4, 2], hidden: true },
   ],
+  marks: { hot: "bottleneck" },
   steps: [
     { say: "The base, with `f = 1`. We count each message that the leader receives or sends for one command.",
       do: [

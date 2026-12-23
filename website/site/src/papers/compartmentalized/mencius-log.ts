@@ -17,6 +17,7 @@ const scene: Scene = {
     { id: "l3", kind: "leader", label: "l3", at: [2, 0] },
     { id: "r", kind: "replica", label: "r1", at: [1, 2] },
   ],
+  marks: { chosen: "executes the full log" },
   steps: [
     { say: "One log, three leaders. The leaders own the log entries in turn.",
       do: [

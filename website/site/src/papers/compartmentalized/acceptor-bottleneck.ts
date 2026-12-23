@@ -24,6 +24,7 @@ const scene: Scene = {
     { id: "a6", kind: "acceptor", label: "a6", at: [1, 3], hidden: true },
     { id: "a7", kind: "acceptor", label: "a7", at: [2, 3], hidden: true },
   ],
+  marks: { hot: "bottleneck" },
   steps: [
     { say: "The leader sends command `x` to one proxy leader. There are three acceptors.",
       do: [

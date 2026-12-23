@@ -1,7 +1,7 @@
 // Figure 17 of the paper (f = 1), with one batch of three commands. Only the
 // proxy leader of this batch is drawn. The meters count the messages that a
 // machine handles, against the 11 of the busiest one; the counts are ours.
-import type { Scene } from "../../papers";
+import type { Op, Scene } from "../../papers";
 
 const scene: Scene = {
   title: "One batch of three commands",
@@ -20,6 +20,7 @@ const scene: Scene = {
     { id: "a3", kind: "acceptor", label: "a3", at: [2, 3] },
     { id: "a4", kind: "acceptor", label: "a4", at: [3, 3] },
   ],
+  marks: { hot: "bottleneck" },
   steps: [
     { say: "Three clients each send one command to the leader. The leader receives three messages.",
       do: [
@@ -72,7 +73,17 @@ const scene: Scene = {
         { op: "msg", from: "r2", to: "c3", label: "z'" },
         { op: "meter", id: "r2", value: 4 / 11, label: "4 msgs" },
       ] },
-    { say: "Now make the batch larger, with 10 commands. The leader handles 11 messages, and replica `r2` also handles 11.",
+    { say: "Now make the batch larger, with 10 commands. An acceptor still handles 2 messages for the batch, and the proxy leader 8: their work grows with the number of batches.",
+      do: [
+        { op: "set", id: "p1", lines: ["10 in"] },
+        { op: "meter", id: "p1", value: null },
+        { op: "meter", id: "r2", value: null },
+        { op: "set", id: "a1", lines: ["still"] },
+        { op: "set", id: "a3", lines: ["still"] },
+        { op: "set", id: "l2", lines: ["still"] },
+        ...["r1", "r2", "r3"].map((id): Op => ({ op: "set", id, lines: ["did 10"] })),
+      ] },
+    { say: "But the leader handles 11 messages, and replica `r2` also handles 11. Their work grows with the number of commands.",
       do: [
         { op: "set", id: "p1", lines: ["10 in", "1 out"] },
         { op: "set", id: "r2", lines: ["1 in", "10 out"] },
@@ -80,12 +91,6 @@ const scene: Scene = {
         { op: "meter", id: "r2", value: 1, label: "11 msgs" },
         { op: "mark", id: "p1", state: "hot" },
         { op: "mark", id: "r2", state: "hot" },
-      ] },
-    { say: "An acceptor still handles 2 messages for the batch, and the proxy leader 8. Their work grows with the number of batches, not of commands.",
-      do: [
-        { op: "set", id: "a1", lines: ["still"] },
-        { op: "set", id: "a3", lines: ["still"] },
-        { op: "set", id: "l2", lines: ["still"] },
       ] },
   ],
 };
