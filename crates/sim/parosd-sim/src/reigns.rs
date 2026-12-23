@@ -378,11 +378,14 @@ impl Reigns {
     }
 
     /// The start `life` hears nothing until `past` the start of its lease.
-    /// Does nothing when it is so already.
+    /// Does nothing when it is so already. Each machine has its own clock, so
+    /// this compares times of one start only.
     pub fn stall(&self, life: Life, past: Duration) {
         let mut inner = self.lock();
         if let Some(sent) = inner.joined.get(&life).copied()
-            && inner.stall.is_none_or(|(_, until)| until < sent)
+            && inner
+                .stall
+                .is_none_or(|(one, until)| one != life || until < sent)
         {
             inner.stall = Some((life, sent + past));
         }
