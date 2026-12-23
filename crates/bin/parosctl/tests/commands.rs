@@ -41,6 +41,13 @@ fn cell(count: u8) -> Cell {
     Cell::formed(&plan.expect("a plan"))
 }
 
+/// Each machine of `cell` answers, and says its id.
+fn all_answer(cell: &Cell) -> BTreeMap<SocketAddr, Asked> {
+    let machines = cell.machines().iter();
+    let asked = machines.map(|(id, machine)| (machine.socket, Asked::Is(*id)));
+    asked.collect()
+}
+
 /// What `show acme/orders` prints for the first journal of a cell of
 /// `count` machines.
 fn shown(count: u8) -> String {
@@ -48,7 +55,7 @@ fn shown(count: u8) -> String {
     show(
         &path("acme/orders"),
         &cell.describe(cell.control()),
-        &BTreeMap::new(),
+        &all_answer(&cell),
     )
 }
 
@@ -250,14 +257,14 @@ The cell booked these machines when it created the journal.
         show(
             &path("acme/orders"),
             &cell.describe(&booking),
-            &BTreeMap::new()
+            &all_answer(&cell)
         ),
         expected
     );
 }
 
 #[test]
-fn show_marks_the_machines_that_do_not_run_their_roles() {
+fn show_marks_each_machine_that_does_not_answer_as_itself() {
     let cell = cell(5);
     let asked = [
         (socket(1), Asked::Silent),
@@ -272,12 +279,13 @@ fn show_marks_the_machines_that_do_not_run_their_roles() {
         let line = text.lines().find_map(|line| line.strip_prefix(&start));
         line.expect("a line for each machine").to_owned()
     };
-    assert!(says(1).starts_with("does not answer: node, "), "{text}");
-    assert!(says(2).starts_with("node, "), "{text}");
-    let new = "a new machine, runs none of: node, ";
-    assert!(says(3).starts_with(new), "{text}");
-    assert!(says(4).starts_with("spare node, "), "{text}");
-    assert!(says(5).starts_with("spare node, "), "{text}");
+    assert!(says(1).ends_with(" (does not answer)"), "{text}");
+    assert!(!says(2).contains('('), "{text}");
+    let new = " (new machine, not registered)";
+    assert!(says(3).ends_with(new), "{text}");
+    // A machine that said no id can be a new one, and nobody asked machine 5.
+    assert!(says(4).ends_with(" (unknown)"), "{text}");
+    assert!(says(5).ends_with(" (unknown)"), "{text}");
 }
 
 #[test]

@@ -304,7 +304,7 @@ leads=$(controller)
 other=$((leads % 5 + 1))
 stop KILL "$other"
 says "$(socket_of "$other") does not answer" parosctl status
-says "$(socket_of "$other")  *- does not answer: " parosctl show acme/orders
+says "$(socket_of "$other")  *- .* (does not answer)$" parosctl show acme/orders
 wrote parosctl write acme/orders "one machine is dead"
 read_all
 start "$other"
@@ -373,6 +373,7 @@ rm cell/1/manifest/*.hint
 start 1
 wait_until "cat 1.log" "the manifest is damaged.* that it deletes: [1-9]" "$LIMIT"
 wait_until "parosctl init" "$(socket_of 1) .*lost its disk" "$LIMIT"
+says "$(socket_of 1)  *- .* (new machine, not registered)$" parosctl show acme/orders
 journals_work
 read_all
 

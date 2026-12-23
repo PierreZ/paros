@@ -73,7 +73,7 @@ Take one that is not the controller. Here it is 4502:
 ```sh
 pkill -9 -f 'parosd --listen 127.0.0.1:4502'
 parosctl status                          # 127.0.0.1:4502 does not answer
-parosctl show acme/orders                # and the roles that it had
+parosctl show acme/orders                # 4502 does not answer, and its roles
 parosctl write acme/orders "one machine is dead"
 parosctl read acme/orders
 ```

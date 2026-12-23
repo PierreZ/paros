@@ -1,4 +1,4 @@
-//! The calls of `status`: they fill [`Facts`].
+//! The calls of `status`: they fill [`Facts`]. `show` takes [`who`] from here.
 //!
 //! ```text
 //! who answers -> machines, plan, controller, tenants -> journals -> members

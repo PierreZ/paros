@@ -428,7 +428,7 @@ impl Facts {
 }
 
 /// The text of [`MachineState::New`].
-const NEW: &str = "new machine, not registered";
+pub(crate) const NEW: &str = "new machine, not registered";
 
 /// What `parosctl status` prints.
 #[must_use]

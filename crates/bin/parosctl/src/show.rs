@@ -1,5 +1,5 @@
 //! What `show` prints: the machines of each role of a journal, then the roles
-//! of each machine, and whether that machine runs them.
+//! of each machine, and whether the booked machine answers.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -10,7 +10,7 @@ use paros_consensus::membership::QuorumSystem;
 use paros_control::cell::{Booking, IndexRole};
 
 use crate::JournalPath;
-use crate::status::Asked;
+use crate::status::{Asked, NEW};
 
 /// One role of a journal, with its machines.
 struct Row {
@@ -59,15 +59,15 @@ pub fn show(
     }
     for (socket, roles) in roles {
         let trouble = match asked.get(&socket) {
-            Some(Asked::Silent) => "does not answer: ",
-            // The machine that the cell booked lost its disk.
-            Some(Asked::Is(id)) if !journal.machines().contains_key(id) => {
-                "a new machine, runs none of: "
-            }
-            Some(Asked::Is(_) | Asked::Answers) | None => "",
+            Some(Asked::Is(id)) if journal.machines().contains_key(id) => String::new(),
+            // The machine that the cell booked lost its disk, so nothing
+            // there runs these roles.
+            Some(Asked::Is(_)) => format!(" ({NEW})"),
+            Some(Asked::Silent) => " (does not answer)".to_owned(),
+            Some(Asked::Answers) | None => " (unknown)".to_owned(),
         };
         let (socket, roles) = (socket.to_string(), roles.join(", "));
-        writeln!(text, "  {socket:<22} - {trouble}{roles}").expect("a String takes every text");
+        writeln!(text, "  {socket:<22} - {roles}{trouble}").expect("a String takes every text");
     }
     text.push_str(
         "\nThe cell booked these machines when it created the journal.
