@@ -44,12 +44,21 @@ const ALWAYS: [&str; 23] = [
     "status showed a machine that is down",
     "status showed a whole cell",
     "status with no controller",
-    "status of a healing journal",
+    "status of a healing journal after the faults",
 ];
 
+/// Counts that a level with faults must reach while the faults run.
+const UNDER_FAULTS: &[&str] = &["status of a healing journal"];
+
 /// Runs green rounds at `level` until each of [`ALWAYS`] and of `wanted`
-/// happened.
+/// happened, and of [`UNDER_FAULTS`] when the level has faults.
 fn holds(level: Level, wanted: &[&'static str]) {
+    let faults = if level == Level::Calm {
+        &[]
+    } else {
+        UNDER_FAULTS
+    };
+    let must = [&ALWAYS[..], wanted, faults].concat();
     let mut seen = BTreeMap::new();
     for _ in 0..ROUNDS {
         let report = Campaign::new(level, ROUND).run();
@@ -58,11 +67,11 @@ fn holds(level: Level, wanted: &[&'static str]) {
         for (what, count) in report.counts {
             *seen.entry(what).or_insert(0) += count;
         }
-        if ALWAYS.iter().chain(wanted).all(|w| seen.contains_key(w)) {
+        if must.iter().all(|w| seen.contains_key(w)) {
             return;
         }
     }
-    panic!("{level:?}: the runs did not do all of {ALWAYS:?} and {wanted:?}: {seen:?}");
+    panic!("{level:?}: the runs did not do all of {must:?}: {seen:?}");
 }
 
 /// Runs rounds at `level` with machines that break a rule, until a

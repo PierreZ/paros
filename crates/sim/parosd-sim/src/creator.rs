@@ -139,8 +139,8 @@ impl Creator {
                 created(journal);
             }
         };
-        journals(&self.cell()).for_each(&mut give);
         while !self.over(end) {
+            journals(&self.cell()).for_each(&mut give);
             let few = journals(&self.cell()).count() < JOURNALS;
             if few && self.ctx.random().random_bool(0.6) {
                 let some = self.ctx.time().now() + JOURNAL_FOR;
