@@ -29,7 +29,8 @@ use journal_sim::topology::TaskId;
 use journal_sim::under_test::{matchmaker_task, node_task};
 use moonpool_sim::{SimContext, SimFaultEvent, SimFaultRecord, TimeProvider};
 use paros_consensus::journal::JournalId;
-use paros_control::cell::{Description, MachineId, Plan, Task, TenantId};
+use paros_control::cell::placement::MEMBERS;
+use paros_control::cell::{Booking, Description, MachineId, Plan, Task, TenantId};
 use paros_journal::config::Role;
 use paros_journal_moonpool::address;
 use parosd::Found;
@@ -419,6 +420,28 @@ impl Record {
             let most = |lost: Vec<bool>| 2 * lost.iter().filter(|lost| **lost).count() > lost.len();
             most(nodes.collect()) || most(matchmakers.collect())
         })
+    }
+
+    /// Whether the journal of `booking` can heal while `machine` is down: the
+    /// other machines still have the stores of [`MEMBERS`] nodes and of as
+    /// many matchmakers. A lost store never comes back, and a journal gets no
+    /// spare after its birth.
+    #[must_use]
+    pub fn heals_without(&self, booking: &Booking, machine: MachineId) -> bool {
+        let inner = self.lock();
+        let stays = |on: MachineId, role: Role| {
+            on != machine
+                && !inner.lost.contains(&Task {
+                    tenant: booking.tenant,
+                    journal: booking.journal,
+                    role,
+                })
+        };
+        let nodes = booking.nodes.all();
+        let nodes = nodes.filter(|(id, on)| stays(*on, Role::Node(*id)));
+        let matchmakers = booking.matchmakers.all();
+        let matchmakers = matchmakers.filter(|(id, on)| stays(*on, Role::Matchmaker(*id)));
+        nodes.count() >= MEMBERS && matchmakers.count() >= MEMBERS
     }
 
     /// The store of `task` is on the disk of the machine of `ctx`, and the

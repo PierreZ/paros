@@ -59,7 +59,8 @@ end.
   no controller stays.
 - **Health**: after the faults stop, the controller says of a machine that it
   answers when it does not, or the reverse. On some seeds the harness holds
-  one machine down for this judge.
+  one machine down for this judge. It takes only a machine that every journal
+  can heal without: a journal has two spares, and a lost store uses one.
 - A machine stops with no fault of its disk, or an assert fails.
 
 At the levels with rot, `src/rot.rs` also damages every copy of one record of
