@@ -14,7 +14,7 @@ The crates of a cell have the shape of those of FoundationDB:
 |---|---|---|
 | `paros-control` | the rules of a cell, pure | the rules of data distribution |
 | `paros-protocol` | the calls of a cell and their messages | the interfaces in `fdbclient` |
-| `paros-client` | the client: tenants, create, list, open | `fdbclient` |
+| `paros-client` | the client: tenants, create, list, open, the writer of a journal | `fdbclient` |
 | `parosd` | the machine | `fdbserver` |
 | `parosctl` | the commands and what they print | `fdbcli` |
 
@@ -55,6 +55,11 @@ test them.
   machine, reads the control journal itself, finds its old id at its own
   address, and answers that the nodes of that id are lost. The journals
   replace them with no controller.
+- **A booking carries its shape.** The shape is the quorum system of the
+  journal and the count of each role. Every new journal has the shape
+  `Shape::CELL`: three nodes on a majority, three matchmakers, up to two spares
+  of each, and three controllers. A later default never changes a journal
+  that exists.
 - **A journal heals itself.** Each journal has its own controllers and up to
   two spare nodes and two spare matchmakers. The cell controller does not
   take part.
@@ -72,7 +77,9 @@ test them.
    it gives no right.
 4. **A new machine at a known address replaces the old one.** A machine that
    lost its disk comes back with a new id. The cell gives the old id no new
-   journal. The old bookings stay, and the spares of each journal heal them.
+   journal. The old bookings stay, and the new machine takes the seats of the
+   old one: a new spare node, a new spare matchmaker and a new controller, with
+   new ids. So a journal stays on the addresses of its birth.
    The record names the machine that it replaces, and the state refuses it
    when another one is there by then.
 5. **Journals share copysets.** See the next section.
@@ -97,6 +104,30 @@ test them.
    spare when no other one is left. With fewer than three that answer, `create`
    says "not ready".
 
+## The placement of a journal
+
+`paros-control` places any shape by the same rules
+(`crates/lib/paros-control/src/cell/placement.rs`):
+
+- Two nodes of one journal are never on one machine, spares included. So the
+  loss of one machine takes one acceptor at most, also after a heal.
+- The same holds for each other role. Tasks of different roles share machines.
+- Every task is on a machine of the team of the journal.
+- The matchmakers are on the first three members. The spare matchmakers are on
+  the other machines of the team, the spares of the team last.
+- The controllers, the batchers and the unbatchers hold no data. Role by role,
+  each goes to the machine of the team that answers and has the fewest tasks.
+- A shape survives the loss of one machine, or the cell refuses it.
+
+A batcher and an unbatcher have an index in place of an id. When its machine
+loses its disk, the new machine at that address runs the same index, at the
+same address. So the configuration of the journal does not change.
+
+No journal has a batcher, an unbatcher or an acceptor grid yet: #1987 (the
+Compartmentalized roles in a cell) changes `Shape::CELL`. The configuration of a
+journal carries no grid before #1868 (the Compartmentalized roles in the
+journal).
+
 ## Copysets
 
 A journal is lost when two of its three members lose their disks. With a free
@@ -118,13 +149,14 @@ et al., USENIX ATC 2013).
 - A new team starts from the machine that is in the fewest teams, then takes
   the pair that overlaps the least with the other teams. FoundationDB tries
   random teams and keeps the best one. `paros-control` has no random value, so it
-  looks at every pair.
+  looks at every pair. For a grid of four it looks at every group of three.
 - When the cell has its teams, a new journal takes the team with the least
   load. A machine that is in fewer than two teams gets a new team first.
-- A team gets no new journal while it has a lost machine, a silent member, a
-  silent spare that another machine can replace, or too few spares. The cell
-  builds another team, so it can have more teams after some machines were
-  silent.
+- A team is a set of addresses: the replacement of a lost machine is in the
+  same teams.
+- A team gets no new journal while it has a silent member, a silent spare that
+  another machine can replace, or too few spares. The cell builds another team,
+  so it can have more teams after some machines were silent.
 - No record names a team: the bookings show them. So the number of teams can
   change later.
 
@@ -176,8 +208,17 @@ covers the first three of this list, and `machine_reads_an_old_state`,
   The journals can still run, if they moved to their spares in time. Else the
   operator empties the machines and starts again.
 - No code uses the journal of the election yet: #1909 (the election) does.
-- A journal heals only on the spares that it got at its birth, two at most.
-  #1912 (new spares) lifts it, inside the MVP.
+- A journal heals only on the spares that it got at its birth, two at most. The
+  rule that gives it new ones exists, pure (`Cell::missing` in
+  `paros-control`). The controller that writes them comes with #1912 (new
+  spares), inside the MVP.
+- A machine that is gone and never comes back gets no replacement: its journals
+  heal on the spares that are left.
+- A booking grows by two or three ids each time that one of its machines loses
+  its disk, with no bound.
+- A journal that healed on a spare stays there when the replacement comes. So
+  its members in force can differ from the ones of its team, and the journals
+  of one team can be on more than one copyset.
 - The address of a machine never changes.
 - A machine that joins and loses its disk before its first call lands can
   put its replacement out of service: the controller takes the late call for
@@ -188,4 +229,4 @@ covers the first three of this list, and `machine_reads_an_old_state`,
 - A tenant is a name space, not a wall: there is no access token, so any
   client reads every tenant. There is no quota either.
 - The cell deletes and moves no journal and no tenant.
-- The format of the bytes is version 0.
+- The format of the bytes is version 1. It is not frozen.

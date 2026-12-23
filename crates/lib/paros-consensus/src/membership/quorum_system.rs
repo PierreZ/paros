@@ -493,7 +493,7 @@ impl QuorumSystem {
     /// unaware of the new ballot, so a reader of such a row misses what a
     /// column of the new configuration chooses (`301b57d:specs/tla/reads/`, check
     /// `grid_full`). With one promise in each row, each row holds an acceptor
-    /// whose `PreReadAck` names the new ballot and ends the read (check
+    /// whose `PreReadAck` names the new ballot, so the row is never whole (check
     /// `grid_full_seal_others`). A majority reads over the whole membership,
     /// which meets every Phase-1 quorum: there the seal is the Phase-1
     /// quorum.

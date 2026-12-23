@@ -13,12 +13,15 @@
 //! | [`fence::Fence`] | a write or a truncate is accepted under a leader after the stream proved that every lead of that leader ended |
 //! | [`inputs::Inputs`] | an input that the journal must refuse (the unset leader uuid, an empty write, a change with no member or outside the pool, and more) gets another answer than its refusal |
 //! | [`votes::Votes`] | an acceptor takes back a promise across a boot, votes below its promise, votes two values at one slot and ballot, or sends a promise or a vote before it is durable |
+//! | [`stores::Stores`] | a store reads back at a boot something else than what its writes left there: a durable record or scalar is gone, and the boot reports no damage of it |
 //! | [`once::Once`] | two results of one request of the client table name two outcomes: the request ran two times |
 //! | [`writers::Writers`] | with many writers, a write lands twice, in pieces, after its refusal, or before a write acknowledged ahead of it; in every mode, a client of the table has two requests in flight |
 //! | [`settle::Settle`] | after the faults stop, a change of members that started never ends (a move, a retirement, a handover of the matchmakers, the heal of a wiped node), the journal does not settle in one leader and one configuration, or no write is acknowledged any more |
+//! | [`agreement::Agreement`] | two tasks hold two things where the protocol allows one: the value of a slot and ballot, the chosen value of a slot, the configuration of a ballot, the matchmaker set of a generation |
+//! | [`views::Views`] | an answer does not agree with the view that it carries: a truncate that trimmed nothing, a refusal with no reason, a refused write that lands, a journal that forgot that it has a leader |
 //! | [`answered::Answered`] | a write sent while the journal is settled in one leadership gets no answer within the call timeout |
 //!
-//! Each judge has tests on hand-written histories (`tests/judges.rs`): a
+//! Each judge has tests on hand-written histories (`tests/judges.rs`, `tests/stores.rs`): a
 //! correct history stays green, and each planted break turns its judge red
 //! at the event that breaks the rule.
 //!
@@ -34,13 +37,13 @@
 //! apply again.
 //!
 //! **Each journal is judged alone.** A run with several journals has one
-//! stream for each, and [`reds_of_run`] gives every one of them nine fresh
-//! judges. Two journals use the same numbers for their calls, acceptors,
+//! stream for each, and [`reds_of_run`] gives every one of them fresh judges. Two journals use the same numbers for their calls, acceptors,
 //! slots and ballots, so one judge over both streams would compare events
 //! that have nothing in common.
 //!
 //! A later step adds a judge, and never makes one less strict.
 
+pub mod agreement;
 pub mod answered;
 pub mod chain;
 pub mod fence;
@@ -48,6 +51,8 @@ pub mod fresh_reads;
 pub mod inputs;
 pub mod once;
 pub mod settle;
+pub mod stores;
+pub mod views;
 pub mod votes;
 pub mod writers;
 
@@ -91,7 +96,7 @@ pub trait Judge: Send {
     fn finish(&mut self) -> Verdict;
 }
 
-/// The nine judges, fresh, in the order of the table above.
+/// Every judge, fresh, in the order of the table above.
 #[must_use]
 pub fn all() -> Vec<Box<dyn Judge>> {
     vec![
@@ -100,9 +105,12 @@ pub fn all() -> Vec<Box<dyn Judge>> {
         Box::new(fence::Fence::default()),
         Box::new(inputs::Inputs::default()),
         Box::new(votes::Votes::default()),
+        Box::new(stores::Stores::default()),
         Box::new(once::Once::default()),
         Box::new(writers::Writers::default()),
         Box::new(settle::Settle::default()),
+        Box::new(agreement::Agreement::default()),
+        Box::new(views::Views::default()),
         Box::new(answered::Answered::default()),
     ]
 }

@@ -27,7 +27,10 @@ these rules updates this page.
   heard or that the operator ordered (`WriteOp::StoredConfig`, `Storage::stored_config`,
   `ColocatedNode::order_configuration`), and a boot campaigns with it: no probe, and its
   members join the pool again. Any node of the pool campaigns with its stored configuration,
-  a member or not; a node outside it waits two election timeouts, so a member wins first. A
+  a member or not; a node outside it waits two election timeouts, so a member wins first, and
+  a `Prepare` of its campaign does not restart a member's election clock (only a member of the
+  campaign configuration that the `Prepare` carries does), so several
+  such nodes in turn cannot keep every member from campaigning. A
   node whose retirement was checked never campaigns. An order is bound to no ballot until a
   campaign or a move registers it, and the next configuration the node hears (a beat) replaces it, as does the configuration a
   matchmaker quorum names when it refuses the order for a retired node, so the owner sends it
@@ -67,8 +70,9 @@ these rules updates this page.
   (departure M13). The leader keeps sending the request after the floor is effective, until every matchmaker of
   the set in force acked it (frankenpaxos; #1853 (stale registrations)).
   The GC request waits for a Phase-2 quorum of `C_b` whose acceptor floor is above the election
-  fence `F` (MMP §3.5 scenario 3, #1781): below an acceptor floor `f + 1` learners hold every
-  slot. A learn writes no vote and raises no promise; a slot learned chosen above a campaign's or
+  fence `F`, so that each later Phase 1 is sent to the learners, and for `f + 1` learners of
+  `C_b` that reported every slot up to `F`, because the learners of an old configuration retire
+  with it (MMP §3.5 scenario 3, #1781, #1962 (GC lets the last copies go)). A learn writes no vote and raises no promise; a slot learned chosen above a campaign's or
   a leader's ballot ends it.
 - **Retire carries the evidence**: the operator sends the effective watermark and
   `ColocatedNode::may_retire` checks six legs (matchmakers, not a member, not the leader,
@@ -173,7 +177,9 @@ Depth: module docs of `matchmaking.rs`, `node/matchmaking.rs`, `node/reconfigure
   `Write` and `Truncate` carry the uuid, and the core's term counter never reaches a data-plane
   reply (a client sees `JournalView`; an operator's `Inspect` shows the term). The journal trusts its clients to draw fresh uuids: a reinstated uuid wins.
 - **A trim-point jump** (`Message::TrimmedTo`) recovers a below-floor node: it carries a floor
-  and the journal state, no bytes and **no ballot**; the promise never moves.
+  and the journal state, no bytes and **no ballot**; the promise never moves. On a matchmaker
+  deployment, a leader or candidate that jumps past its chosen prefix and past its acceptor floor
+  becomes a follower (`end_past_floor`).
 - **One ballot, one leader**: only the node that a ballot names leads at it, so a leader moves
   only by an election.
 - **Election gap fill**: a new leader re-proposes every reported slot *and* fills every
@@ -187,7 +193,8 @@ Depth: module docs of `matchmaking.rs`, `node/matchmaking.rs`, `node/reconfigure
 - **The acceptor floor follows the floor point** (Compartmentalized Paxos §3.3): each learner
   reports a watermark that an fsync covers (`WriteOp::Report`), the leader takes the `f + 1`-th
   highest report (`AcceptorConfig::floor_point`) and carries it on its beats, and an acceptor drops
-  its votes below it. Nothing else raises an acceptor floor: a compaction or a trim-point jump
+  its votes below it. On a matchmaker deployment the floor point stops at the leader's own chosen
+  prefix. Nothing else raises an acceptor floor: a compaction or a trim-point jump
   moves the floor of one learner, and one learner is not `f + 1`. Phase 1 asks from the acceptor
   floor; the learners serve the slots below it.
   A `Nack` carries the sender's acceptor floor, and the receiver raises its own to it: a candidate

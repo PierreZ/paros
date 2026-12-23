@@ -11,9 +11,9 @@ use paros_control::cell::placement::Fault;
 use paros_control::cell::plan::PlanError;
 use paros_control::cell::team::TEAMS_PER_MACHINE;
 use paros_control::cell::{
-    Booking, Cell, CellIds, Command, Created, Creation, Description, Done, Entry, JournalEntry,
-    JournalName, MachineId, Manifest, Plan, Refusal, RequestId, Start, Task, TenantId, TenantName,
-    WriteLimits, lost, work,
+    Booking, Cell, CellIds, Command, Created, Creation, Description, Done, Entry, IndexRole,
+    IndexSeat, JournalEntry, JournalName, MachineId, Manifest, Plan, Refusal, RequestId, Start,
+    Task, TenantId, TenantName, WriteLimits, lost, work,
 };
 use paros_journal::config::Role;
 use paros_replicated_state_machine::StateMachine;
@@ -700,7 +700,7 @@ fn spares_and_controllers_go_to_quiet_machines() {
 }
 
 #[test]
-fn a_team_with_a_lost_machine_gets_no_new_journal() {
+fn a_new_journal_goes_to_the_replacement_of_a_lost_machine() {
     let mut cell = formed(&plan(9));
     create_many(&mut cell, "before", 50);
     let before = teams(&cell).len();
@@ -1043,6 +1043,9 @@ fn full() -> Cell {
     let mut cell = formed(&plan(5));
     create(&mut cell, "orders");
     assert!(register(&mut cell, 50, 5).is_ok());
+    let missing = cell.missing();
+    let seat = cell.seat(missing.first().expect("the control journal"));
+    assert_eq!(apply(&mut cell, seat), Ok(Done::Seated));
     create(&mut cell, "bills");
     cell
 }
@@ -1061,6 +1064,17 @@ fn a_command_reads_back_from_its_bytes() {
             machine: MachineId(8),
             socket: socket(8),
             replaces: None,
+        },
+        Command::Seat {
+            tenant: ACME,
+            journal: JournalId(5),
+            on: MachineId(50),
+            node: Some(NodeId(90)),
+            matchmaker: None,
+            controller: Some(NodeId(91)),
+            places: BTreeSet::from(
+                [IndexRole::Batcher, IndexRole::Unbatcher].map(|role| IndexSeat { role, index: 1 }),
+            ),
         },
         Command::CreateTenant {
             name: tenant("zeta"),

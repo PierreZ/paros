@@ -18,6 +18,8 @@
 //! - [`command`]: what the controller writes, and the answers.
 //! - [`state`]: the fold, [`Cell`].
 //! - [`placement`]: which machines carry a new journal, [`Booking`].
+//! - [`shape`]: the quorum system of a journal and the count of each role,
+//!   [`Shape`].
 //! - [`team`]: the copysets that the journals share.
 //! - [`machine`]: what one machine keeps on its disk and what it must run,
 //!   [`work`] and [`lost`].
@@ -39,8 +41,11 @@ pub mod machine;
 pub mod placement;
 pub mod plan;
 pub mod reign;
+pub mod shape;
 pub mod state;
 pub mod team;
+#[cfg(test)]
+mod tests;
 
 pub use command::{Command, Created, Done, Refusal};
 pub use description::Description;
@@ -50,4 +55,5 @@ pub use machine::{Entry, Manifest, Start, Task, Work, lost, work};
 pub use placement::{Booking, Seats};
 pub use plan::{CellIds, Plan, WriteLimits};
 pub use reign::{Answer, Reign, Step, Turn};
-pub use state::{Cell, Creation, JournalEntry, Machine, Tenant};
+pub use shape::{IndexRole, IndexSeat, Shape};
+pub use state::{Cell, Creation, JournalEntry, Machine, Missing, Tenant};

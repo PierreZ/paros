@@ -45,11 +45,10 @@ pub(super) struct Seen {
 impl Tracer {
     /// `promise` (paged): the page `message` is, when it is a `Promise`
     /// that the tracer did not record before.
-    pub(super) fn page(&mut self, message: &Message) -> Option<ClusterEvent> {
+    pub(super) fn page(&mut self, message: &Message, from_slot: Slot) -> Option<ClusterEvent> {
         let Message::Promise {
             from,
             ballot,
-            from_slot,
             accepted,
             faulty,
             next_from_slot,
@@ -61,7 +60,7 @@ impl Tracer {
         let seen = Seen {
             acceptor: *from,
             ballot: *ballot,
-            from: *from_slot,
+            from: from_slot,
             next: *next_from_slot,
             votes: accepted
                 .iter()

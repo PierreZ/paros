@@ -3,10 +3,10 @@
 //! The core leaves the election timeout to its driver
 //! (`ColocatedNode::needs_election_timeout`). A campaign that reads a long
 //! log takes many round trips (`docs/knowledge/concepts/paging-a-campaign.md`),
-//! and only the acceptors that it asks hear of it. Every other node of the
-//! pool hears no leader, campaigns at a higher ballot, and the first
-//! campaign starts over. With one fixed range of timeouts, a few such nodes
-//! can keep the journal without a leader for ever. So a node doubles its
+//! and a node of the pool may miss it: its messages are lost, or it promised
+//! a higher ballot. That node hears no leader, campaigns at a higher ballot,
+//! and the first campaign starts over. With one fixed range of timeouts, a few
+//! such nodes can keep the journal without a leader for ever. So a node doubles its
 //! range for each campaign that brought no leader, up to
 //! [`Tunables::election_doublings`](crate::config::Tunables::election_doublings)
 //! times, and takes the first range again once a leader lasts.

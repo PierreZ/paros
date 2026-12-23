@@ -2,14 +2,14 @@
 
 The simulation of one paros journal under moonpool-sim: clients make the
 four calls, an operator and journal controllers change the nodes and the
-matchmakers, faults stay on while they run, and nine judges read one event
+matchmakers, faults stay on while they run, and judges read one event
 stream. A seed in three of eight runs a journal with many writers. `AGENTS.md` is the map of the code.
 
 ## The judges
 
 Each judge is a pure state machine over the event stream. It shares no code
 and no type with the journal, so it cannot agree with a bug. Each one has
-hand-written histories in `tests/judges.rs`, and each red test names its
+hand-written histories in `tests/judges.rs` and `tests/stores.rs`, and each red test names its
 rule.
 
 - **chain**: the writers write one hash chain. Every acknowledged block is
@@ -30,6 +30,12 @@ rule.
 - **votes**: an acceptor never takes back what it promised or voted, and
   never writes a vote below its promise, except a rewrite of the vote that
   it holds (a scrub). A stale accept is red at its write, sent or not.
+- **stores**: what the store of a node or a matchmaker reads back at a
+  boot is what its writes left there: every batch that the store returned
+  for, and the last batch whole, not at all, or its records without its
+  scalars when a crash came before the store returned. A record that is
+  gone is red, unless the boot reports it damaged; the fault engine must
+  then see that damage (`src/under_test/agreement.rs`).
 - **writers**: on a journal with many writers, each write lands once and
   whole, at the position that its answer names, and after every write that
   was acknowledged before it was sent; a refused write never shows; no
@@ -39,6 +45,13 @@ rule.
   tail, three writers write at once, and each one must see its writes
   acknowledged, sending each unknown write again under its ticket (the same
   request of the client table), which must land once.
+- **agreement**: the tasks hold one thing where the protocol allows one. All
+  the votes at one slot and ballot name one value, all the learned records
+  of a slot too, a ballot binds one configuration, and a generation has one
+  matchmaker set.
+- **views**: an answer agrees with the view that it carries. A truncate that
+  applied trimmed what it asked for, a refusal names a reason, a refused
+  write never shows, and a journal that had a leader always names one.
 - **settle**, the judge of the quiet tail: after the faults stop, the
   journal converges to one stable state. Each move, retirement, handover
   of the matchmakers and heal of a wiped node that started ends; one live
@@ -351,14 +364,20 @@ every node, and only majorities).
 | mark | `learn: a learn heals a faulty learned record` | a faulty learned record is written again by a later learn (catch-up, a Chosen or a Phase 1 heal) |
 | mark | `journal-sim: a sealed state outgrows the metainfo` | the client table of a journal has no bound: a truncation seals a table larger than a metainfo block, and the node store keeps it |
 | mark | `journal-sim: a node boots with a damaged sealed state` | rot of the sealed state loses the base of a replica and no vote: the node boots with no floor |
+| mark | `journal-sim: a sealed state is ahead of its metainfo` | the sealed state holds a floor that the metainfo does not, as after a crash that kept the entry of a batch and lost its metainfo: the node takes the floors that the entry proves |
+| mark | `journal-sim: a node boots with a vote above its stored promise` | a crash keeps a vote of the last batch and loses its metainfo: the vote proves its promise |
 | mark | `journal-sim: a peer heals a damaged sealed state` | a node that lost its sealed state takes it again from the trim point of a peer |
 | mark | `journal-sim: the journal healed after a damage` | the journal settles after rot lost the state of a node |
 | count | `damaged` | a node that lost its state to rot never runs again under its id |
 
-### The recording wrappers: the judge of votes reads them
+### The recording wrappers: the judges of the votes, of the stores and of the quiet tail read them
 
 | Kind | Name | Proves |
 |---|---|---|
+| count | `store batch durable` | the store of a node returns for a batch |
+| count | `store read` | a node reads its store back at a boot |
+| count | `matchmaker store batch durable` | the store of a matchmaker returns for a batch |
+| count | `matchmaker store read` | a matchmaker reads its store back at a boot |
 | count | `boot` | a node boots from its disk |
 | count | `promise` | a node makes a promise durable |
 | count | `vote` | a node makes a vote durable |

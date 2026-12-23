@@ -82,11 +82,13 @@ pub mod aimed_rot;
 pub mod disks;
 pub mod full_disk;
 pub mod journals;
+pub mod lossy;
 pub mod owners;
 pub mod planted;
 pub mod record_rot;
 pub mod recorded;
 pub mod stale;
+mod translate;
 pub mod writers;
 
 use std::collections::BTreeSet;
@@ -133,7 +135,8 @@ use crate::topology::{Group, MOST_JOURNALS, Shape, Task, TaskId, Topology};
 use crate::workload::{controller_restarts_on, moves_on, wipes_on};
 use crate::writes::WriteLimits;
 use agreement::Agreement;
-use disks::Disks;
+use disks::{Disks, MatchmakerDisk, NodeDisk};
+use lossy::{Loss, Lossy};
 use planted::{Break, Planted};
 use recorded::{Framed, Ordered, RecordedMatchmakerStorage, RecordedNetwork, RecordedStorage};
 use stale::{SharedStorage, StaleAccepts};
@@ -263,6 +266,29 @@ fn held_calls(ctx: &SimContext, default: usize) -> usize {
     held
 }
 
+/// The key of the batch delay of a seed in its state.
+const BATCH_DELAY: &str = "journal-sim batch delay";
+
+/// How long the batchers of this seed hold a request, drawn on the first
+/// call: half of the seeds keep the delay of the tunables, and the others
+/// draw one up to a beat of the nodes. A short delay sends most requests
+/// alone, and a long one fills the batches and holds a request while the
+/// leader changes.
+fn batch_delay(ctx: &SimContext, default: Duration, beat: Duration) -> Duration {
+    if let Some(delay) = ctx.state().get::<Duration>(BATCH_DELAY) {
+        return delay;
+    }
+    let random = ctx.random();
+    let delay = if random.random_bool(0.5) {
+        default
+    } else {
+        let beat_ms = u64::try_from(beat.as_millis()).expect("a beat of some milliseconds");
+        Duration::from_millis(random.random_range(0..beat_ms + 1))
+    };
+    ctx.state().publish(BATCH_DELAY, delay);
+    delay
+}
+
 /// The key of the pace of the controllers of a seed in its state.
 const PACE: &str = "journal-sim controller pace";
 
@@ -347,6 +373,8 @@ pub struct ParosJournal {
     past_the_edge: bool,
     /// The planted break of a change of members ([`planted`]), if any.
     planted: Option<Break>,
+    /// The planted break of the stores ([`lossy`]), if any.
+    loss: Option<Loss>,
     /// The planted break of a writer rule ([`writers`]), if any. Such a
     /// journal has many writers on every seed.
     writer_break: Option<WriterBreak>,
@@ -582,6 +610,17 @@ impl ParosJournal {
         })
     }
 
+    /// The journal with the planted break `loss` of the stores: a store
+    /// loses one kind of write in silence. The judge of the stores must turn
+    /// red on it.
+    #[must_use]
+    pub fn losing(loss: Loss) -> Self {
+        Self {
+            loss: Some(loss),
+            ..Self::default()
+        }
+    }
+
     /// The journal with the planted break of a stale accept: a node writes
     /// and answers an accept below its durable promise. The judge of votes
     /// must turn red on it.
@@ -680,31 +719,23 @@ impl Retired {
 
 /// Runs matchmaker `task` on its store, beside the driver of its runtime,
 /// until it stops.
-///
-/// # Errors
-///
-/// The simulated disk failed when the store opened.
 async fn serve_matchmaker(
     ctx: &SimContext,
     config: &JournalConfig,
     task: &Task,
-    disks: &Disks,
+    store: Lossy<MatchmakerDisk>,
     driver: RpcDriver<SimProviders>,
     network: SimNetwork,
     recorder: &Recorder,
-) -> Result<Result<Result<(), TaskError>, io::Error>, Stop> {
-    let inner = disks.matchmaker(ctx, task.id);
-    let storage = RecordedMatchmakerStorage::new(
-        inner.await.map_err(disk)?,
-        recorder,
-        Agreement::matchmaker(ctx, recorder),
-    );
+) -> Result<Result<(), TaskError>, io::Error> {
+    let storage =
+        RecordedMatchmakerStorage::new(store, recorder, Agreement::matchmaker(ctx, recorder));
     let network = RecordedNetwork::new(network, recorder.clone(), Arc::new(|| {}));
     // A large future: it lives on the heap.
     let id = matchmaker_id(task.id);
     let clock = MoonpoolClock(ctx.time().clone());
     let matchmaker = Box::pin(run_matchmaker(config, id, storage, network, clock));
-    Ok(beside(driver, matchmaker).await)
+    beside(driver, matchmaker).await
 }
 
 /// How often a machine checks whether the journal still names its lost
@@ -1028,6 +1059,8 @@ fn journal_config(
     config.tunables.handover_stall_ticks =
         handover_stall(ctx, config.tunables.handover_stall_ticks);
     config.tunables.held_calls = held_calls(ctx, config.tunables.held_calls);
+    config.tunables.batch_delay =
+        batch_delay(ctx, config.tunables.batch_delay, config.tunables.tick);
     config.limits = core_pages(ctx);
     config.writer_mode = match writers {
         Writers::One => WriterMode::Single,
@@ -1472,8 +1505,11 @@ impl ParosJournal {
             beside(driver, stateless).await
         } else if matchmaker {
             let lost = disks.blank(task.id);
-            let ran =
-                serve_matchmaker(ctx, &config, task, &disks, driver, network, &recorder).await?;
+            let store = Lossy {
+                inner: disks.matchmaker(ctx, task.id).await.map_err(disk)?,
+                loss: self.loss,
+            };
+            let ran = serve_matchmaker(ctx, &config, task, store, driver, network, &recorder).await;
             if lost {
                 // A matchmaker must refuse its blank disk, and nothing else:
                 // then it never runs again in this iteration.
@@ -1483,16 +1519,9 @@ impl ParosJournal {
             ran
         } else {
             let id = node_id(task.id);
-            let inner = disks
-                .node(ctx, task.id, config.node_config(id))
-                .await
-                .map_err(disk)?;
-            let storage = RecordedStorage {
-                inner,
-                recorder: recorder.clone(),
-                agreement: Agreement::node(ctx, &recorder),
-                sealed_damaged: false,
-            };
+            let storage = self
+                .node_store(ctx, &disks, task, &config, &recorder)
+                .await?;
             // The node is retired once its answer `Retired` leaves: a crash
             // of the process right after it boots the node no more (the
             // early exit above), so the event is recorded here, once.
@@ -1558,6 +1587,29 @@ impl ParosJournal {
             return ran.map_err(task_stopped).map(|()| Ended::Rests);
         }
         Ok(if node { Ended::Lost } else { Ended::Rests })
+    }
+
+    /// The store of node `task`, recorded, with the planted break of the
+    /// stores, if any.
+    async fn node_store(
+        &self,
+        ctx: &SimContext,
+        disks: &Disks,
+        task: &Task,
+        config: &JournalConfig,
+        recorder: &Recorder,
+    ) -> Result<RecordedStorage<Lossy<NodeDisk>>, Stop> {
+        let node = config.node_config(node_id(task.id));
+        let inner = disks.node(ctx, task.id, node).await.map_err(disk)?;
+        Ok(RecordedStorage {
+            inner: Lossy {
+                inner,
+                loss: self.loss,
+            },
+            recorder: recorder.clone(),
+            agreement: Agreement::node(ctx, recorder),
+            sealed_damaged: false,
+        })
     }
 
     /// Runs the machine of node `task`: its node, and after each loss of
@@ -2430,7 +2482,7 @@ fn change_refusal(error: CallError) -> ChangeAnswer {
 impl JournalClient for ParosClient {
     async fn call(&self, op: &Operation, timeout: Duration) -> Answer {
         self.time
-            .timeout(timeout, self.answer(op))
+            .timeout(timeout, Box::pin(self.answer(op)))
             .await
             .unwrap_or(Answer::Unknown)
     }

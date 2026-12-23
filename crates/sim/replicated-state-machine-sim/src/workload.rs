@@ -284,10 +284,11 @@ impl Workload for MembersWorkload {
             "member restarted",
             boots.saturating_sub(count + ends) as u64,
         );
-        // The promises, the votes and the client table of the journal
-        // below: a break there explains a red judge above it.
+        // The promises, the votes, the stores and the client table of the
+        // journal below: a break there explains a red judge above it.
         let journal: Vec<Box<dyn judge::Judge>> = vec![
             Box::new(judge::votes::Votes::default()),
+            Box::new(judge::stores::Stores::default()),
             Box::new(judge::once::Once::default()),
         ];
         let mut red = judges::reds(&events);

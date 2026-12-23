@@ -61,9 +61,9 @@ pub struct AcceptorConfig<Id = NodeId> {
     /// (Compartmentalized Paxos §2.3, §3.1, §3.2): a grid has
     /// `rows, cols >= f + 1`, a majority `2f + 1` members or more, and a
     /// proxy or replica tier `f + 1` members or more (or none). Bound to the
-    /// ballot like the counts. By default the smaller of one and what the
-    /// quorum system tolerates ([`AcceptorConfig::try_with_failures`] sets
-    /// another).
+    /// ballot like the counts. By default what the quorum system tolerates
+    /// at this size, so `f + 1` learners outlive every loss that a quorum
+    /// outlives ([`AcceptorConfig::try_with_failures`] sets a lower one).
     failures: usize,
     /// The **endpoint** of each member, in the order of `members`, or none
     /// (#1869 (pool refills)): where the deployment above the core reaches
@@ -197,7 +197,7 @@ impl<Id: Copy + Ord> AcceptorConfig<Id> {
             quorum_system,
             proxies: 0,
             replicas: 0,
-            failures: tolerated.min(1),
+            failures: tolerated,
             endpoints: Vec::new(),
         };
         if !config.is_well_formed() {
@@ -327,15 +327,49 @@ impl<Id: Copy + Ord> AcceptorConfig<Id> {
     }
 
     /// The row a quorum read with token `ctx` goes to when its reader names
-    /// `chosen` — [`QuorumSystem::read_row`].
+    /// `chosen` ([`QuorumSystem::read_row`]) and the acceptors of `refused`
+    /// answer no read on the reader's basis. A named row stands, and so does
+    /// the default row while its other members hold a Phase-1 quorum. Else
+    /// `ctx` picks one of the rows where they do, so that the reads of a
+    /// stopped row spread over the others; the default row when there is
+    /// none.
     ///
     /// # Panics
     ///
     /// If an assertion of [`QuorumSystem::read_row`] fails: a programmer
     /// error, never an operating condition.
     #[must_use]
-    pub(crate) fn read_row(&self, ctx: u64, chosen: Option<usize>) -> Option<usize> {
-        self.quorum_system.read_row(ctx, chosen)
+    pub(crate) fn read_row(
+        &self,
+        ctx: u64,
+        chosen: Option<usize>,
+        refused: &BTreeSet<Id>,
+    ) -> Option<usize> {
+        let first = self.quorum_system.read_row(ctx, chosen);
+        let QuorumSystem::Grid { rows, .. } = self.quorum_system else {
+            return first;
+        };
+        if first == chosen || refused.is_empty() {
+            return first;
+        }
+        let answers: BTreeSet<Id> = self
+            .members
+            .iter()
+            .copied()
+            .filter(|id| !refused.contains(id))
+            .collect();
+        let whole = |row: &Option<usize>| self.has_phase1_quorum_in(&answers, *row);
+        if whole(&first) {
+            return first;
+        }
+        let open: Vec<Option<usize>> = (0..rows).map(Some).filter(whole).collect();
+        if open.is_empty() {
+            return first;
+        }
+        // The tokens of one stopped row are equal modulo `rows`: the
+        // quotient tells them apart.
+        let pick = usize::try_from(ctx / rows as u64 % open.len() as u64);
+        open[pick.expect("a row index fits")]
     }
 
     /// Whether `node` is an acceptor a Phase-1 message in `row` is addressed

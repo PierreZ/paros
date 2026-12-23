@@ -977,8 +977,12 @@ where
             OrderResult::Refused(refusal) => ClientAnswer::ChangeRefused(match refusal {
                 ReconfigureRefusal::Unchanged => ChangeRefusal::Unchanged,
                 ReconfigureRefusal::Retired => ChangeRefusal::Retired,
+                // The journal builds every configuration with no replica
+                // tier, so a tier change is as unknown to it as a
+                // malformed configuration.
                 ReconfigureRefusal::UnknownMember
                 | ReconfigureRefusal::Malformed
+                | ReconfigureRefusal::TierChange
                 | ReconfigureRefusal::NoMatchmakers => ChangeRefusal::UnknownMember,
                 ReconfigureRefusal::RoundExhausted => ChangeRefusal::RoundExhausted,
                 ReconfigureRefusal::Moving => ChangeRefusal::Moving,

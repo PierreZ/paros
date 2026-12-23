@@ -100,7 +100,7 @@
 //! its `first_seq`, sending each call again until it has an answer. Then
 //! it waits until the journal settled again, so the judge reads a state
 //! that stays. A system that never settles or never answers there fails the seed: the
-//! quiet tail is where liveness is judged. Last, the nine judges read the
+//! quiet tail is where liveness is judged. Last, the judges read the
 //! stream, and a red verdict fails the seed.
 //!
 //! **Several journals.** A workload may drive several journals of one run

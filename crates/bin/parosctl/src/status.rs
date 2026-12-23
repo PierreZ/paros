@@ -26,7 +26,7 @@ use std::net::SocketAddr;
 
 use paros_client::{Description, JournalName, MachineId, TenantName};
 use paros_consensus::membership::{AcceptorConfig, QuorumSystem};
-use paros_control::cell::placement::{MEMBERS, SPARES};
+use paros_control::cell::Shape;
 use paros_journal::wire::Members;
 use paros_protocol::Health;
 
@@ -432,8 +432,8 @@ fn summary(report: &Report) -> String {
         (
             "Configuration",
             vec![
-                ("Members per journal", MEMBERS.to_string()),
-                ("Spares per journal", SPARES.to_string()),
+                ("Members per journal", Shape::CELL.members().to_string()),
+                ("Spares per journal", Shape::SPARES.to_string()),
             ],
         ),
         (

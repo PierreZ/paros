@@ -1,10 +1,10 @@
 # The coverage gate of consensus-sim (`tests/coverage.rs`) every night, on
-# new seeds. The `coverage` job of `rust.yml` runs the same root seeds on
-# every push. Here the first seed moves with the date, and each walk runs
-# three times as many root seeds, so the gate also says whether a probe is
-# reached on seeds it was never steered for. A red night is a finding: a
-# probe that only the CI seeds reach needs a better steer, and a failed walk
-# prints the seed or the timeline that replays it.
+# new seeds. The `coverage` job of `rust.yml` runs the same root seeds once
+# for each state of its inputs. Here the first seed moves with the date, and
+# each walk runs three times as many root seeds, so the gate also says whether
+# a probe is reached on seeds it was never steered for. A red night is a
+# finding: a probe that only the CI seeds reach needs a better steer, and a
+# failed walk prints the seed or the timeline that replays it.
 name: Coverage nightly
 
 on:

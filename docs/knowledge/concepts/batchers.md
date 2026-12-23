@@ -47,7 +47,8 @@ executed a batch of `n` sends `n` replies.
 2. `Batcher::push` queues the request in its journal's lane. A lane never mixes journals.
 3. The lane **flushes** when it holds `BatchLimits::flush_requests` requests, when the next
    request would pass the leader's limits, or at the driver's `Batcher::tick` (the core has no
-   timer).
+   timer). A batcher of paros-journal calls it once the first request of the lane waited
+   `Tunables::batch_delay` (1 ms by default), and at each beat.
 4. The batcher sends the lane to the journal's leader as one batch; the leader proposes it in
    one slot (`ColocatedNode::propose`).
 5. Each replica applies the slot and runs each request alone. The replica `slot % replicas`
@@ -98,14 +99,15 @@ control `table_none`, a replica without the table runs a write two times) and th
 ## 7. Liveness
 
 - Batchers are embarrassingly parallel ([SRSM §4.1]).
-- A lane flushes at the latest one tick after its first request.
+- A lane flushes at the latest one `Tunables::batch_delay` after its first request. A batch that
+  a node refused goes out again at the next beat.
 - A dead batcher loses only its queued and held batches, which its clients send again.
 
 ## 8. Costs
 
 - One extra hop: client → batcher → leader, and replica → unbatcher → client.
 - The leader receives one message per batch ([SRSM §4.1]).
-- A request waits up to one tick in a lane that does not fill.
+- A request waits up to one `Tunables::batch_delay` in a lane that does not fill.
 - [SRSM §8.4]: batching with 2 batchers and 2 unbatchers took the batched deployment to about
   300,000 commands/s, and larger batches to about 500,000.
 
