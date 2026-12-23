@@ -30,10 +30,10 @@ use paros_client::{
     RequestId, Seq, TenantId, TenantName, Value, WriteLimits, rpc_config,
 };
 use paros_consensus::journal::{JournalId, WriterMode};
-use paros_control::cell::{Cell, Creation, Plan};
+use paros_control::cell::{Cell, Command, Creation, Plan};
 use paros_journal::handle::{CallError, Handle};
 use paros_journal_moonpool::{JournalRpc, MoonpoolClock, MoonpoolRandom, address};
-use paros_replicated_state_machine::{Error, Member, Tunables};
+use paros_replicated_state_machine::{Error, Member, Tunables, journal as control};
 use parosctl::{Cli, CommandError, data, program};
 use parosd::{Reports, Settings, join as joins};
 
@@ -177,6 +177,8 @@ struct Shared {
     down: BTreeSet<String>,
     /// The journal exists: the second client starts.
     created: bool,
+    /// The first client ended, also with an error.
+    over: bool,
     /// How many clients have no more commands to run.
     ended: usize,
     typed: Typed,
@@ -522,12 +524,16 @@ async fn type_commands(ctx: &SimContext, run: &Run, pen: Pen, who: &str) -> Simu
 enum Case {
     TwoClients(Pen),
     ManyPages,
-    Deposed { again: bool },
+    Deposed {
+        again: bool,
+    },
     OneMachineDies,
     NoAnswer,
     CommandWithoutAnswer,
     DeposedCommand,
     TimeLimit,
+    /// The first client fails before the journal exists.
+    NoJournal,
 }
 
 /// The first client. It forms the cell, and judges at the end.
@@ -540,7 +546,19 @@ impl Workload for First {
     }
 
     async fn run(&mut self, ctx: &SimContext) -> SimulationResult<()> {
+        let done = self.commands(ctx).await;
+        // Also after a failure: the second client waits for the journal.
+        self.0.lock().over = true;
+        done
+    }
+}
+
+impl First {
+    async fn commands(&self, ctx: &SimContext) -> SimulationResult<()> {
         let Self(run, case) = self;
+        if let Case::NoJournal = case {
+            return Err(failed("setup: no journal"));
+        }
         parosctl(ctx, &["init"]).await?.map_err(failed)?;
         create(ctx).await?;
         let empty = format!("The journal `{ORDERS}' has no records\n");
@@ -560,11 +578,13 @@ impl Workload for First {
             Case::CommandWithoutAnswer => command_without_answer(ctx, run).await,
             Case::DeposedCommand => deposed_command(ctx).await,
             Case::TimeLimit => time_limit(ctx, run).await,
+            Case::NoJournal => unreachable!("it ended before the journal"),
         }
     }
 }
 
-/// The second client of [`Case::TwoClients`], with an address of its own.
+/// The second client of [`Case::TwoClients`], with an address of its own. In
+/// every case it waits for the journal, or for the end of the first one.
 struct Second(Run, Case);
 
 #[async_trait]
@@ -575,8 +595,11 @@ impl Workload for Second {
 
     async fn run(&mut self, ctx: &SimContext) -> SimulationResult<()> {
         let Self(run, case) = self;
-        if let Case::TwoClients(pen) = *case {
-            run.until(ctx, |run| run.created).await?;
+        run.until(ctx, |run| run.created || run.over).await?;
+        let created = run.lock().created;
+        if let Case::TwoClients(pen) = *case
+            && created
+        {
             type_all(ctx, run, pen, "second").await?;
         }
         Ok(())
@@ -606,41 +629,65 @@ async fn create(ctx: &SimContext) -> SimulationResult<()> {
     }
 }
 
-async fn write_creation<J: paros_replicated_state_machine::journal::Journal>(
+async fn write_creation<J: control::Journal>(
     ctx: &SimContext,
     plan: &Plan,
     control: &J,
 ) -> SimulationResult<()> {
-    let refused = |error: Error| failed(format!("the control journal: {error:?}"));
     let mut member = Member::new(
         control,
         WriterMode::Single,
         Cell::formed(plan),
         Tunables::DEFAULT,
     );
-    // The first leader of a new journal can need more than one call.
+    let end = ctx.time().now() + Patience::DEFAULT.total;
     let me = LeaderUuid(1);
-    while let Err(error) = member.lead(me).await {
-        if !matches!(
-            error,
-            Error::Journal(paros_replicated_state_machine::journal::CallError::Unknown)
-        ) {
-            return Err(refused(error));
-        }
-    }
+    while !answered(ctx, end, member.lead(me).await)? {}
     let cell = |member: &Member<&J, Cell>| member.state().expect("a state").clone();
     let id = TenantId(ctx.random().random());
     let tenant = cell(&member).create_tenant(&acme(), RequestId(1), id);
     let Ok(Creation::Write(tenant)) = tenant else {
         return Err(failed(format!("create a tenant: {tenant:?}")));
     };
-    member.propose(&tenant).await.map_err(refused)?;
+    write_record(ctx, end, &mut member, &tenant).await?;
     let id = JournalId(ctx.random().random());
     let journal = cell(&member).create(&acme(), &orders(), RequestId(2), id, |_| true);
     let Ok(Creation::Write(journal)) = journal else {
         return Err(failed(format!("create a journal: {journal:?}")));
     };
-    member.propose(&journal).await.map_err(refused)?;
+    write_record(ctx, end, &mut member, &journal).await
+}
+
+/// Whether a call of the control journal has its answer. The network can lose
+/// one, and the caller then goes on, until `end`.
+fn answered<T>(
+    ctx: &SimContext,
+    end: Duration,
+    called: Result<T, Error>,
+) -> SimulationResult<bool> {
+    match called {
+        Ok(_) => Ok(true),
+        Err(Error::Unsettled { .. } | Error::Journal(control::CallError::Unknown))
+            if ctx.time().now() < end =>
+        {
+            Ok(false)
+        }
+        Err(error) => Err(failed(format!("the control journal: {error:?}"))),
+    }
+}
+
+/// Writes `command`, and returns once `member` holds its record.
+async fn write_record<J: control::Journal>(
+    ctx: &SimContext,
+    end: Duration,
+    member: &mut Member<J, Cell>,
+    command: &Command,
+) -> SimulationResult<()> {
+    if answered(ctx, end, member.propose(command).await)? {
+        return Ok(());
+    }
+    while !answered(ctx, end, member.settle().await)? {}
+    while !answered(ctx, end, member.sync().await)? {}
     Ok(())
 }
 
@@ -1131,4 +1178,12 @@ fn a_command_ends_in_its_time_limit() {
 #[test]
 fn a_command_that_loses_its_place_says_that_it_was_deposed() {
     holds(Case::DeposedCommand, 4);
+}
+
+/// A first client that fails also ends the second one, so the run names the
+/// cause and does not stall.
+#[test]
+fn a_run_whose_first_client_fails_names_the_cause() {
+    let (seed, cause) = red(Case::NoJournal).expect("the first client fails");
+    assert!(cause.contains("setup: no journal"), "{seed}: {cause}");
 }
