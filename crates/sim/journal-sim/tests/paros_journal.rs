@@ -256,9 +256,14 @@ fn the_journal_heals_a_wiped_node() {
 /// the reds come from the rule.
 #[test]
 fn a_wipe_past_the_edge_turns_red() {
-    let report = Campaign::new(ParosJournal::past_the_edge(), Level::Wipe)
-        .seeds(WIPE_SEEDS)
-        .run();
+    assert_past_the_edge_turns_red(ParosJournal::past_the_edge());
+}
+
+/// Runs [`WIPE_SEEDS`] seeds of `journal`, a journal with the planted break
+/// past the edge, and asserts that a seed turns red, each one in a judge
+/// of the chain or of liveness.
+fn assert_past_the_edge_turns_red(journal: ParosJournal) {
+    let report = Campaign::new(journal, Level::Wipe).seeds(WIPE_SEEDS).run();
     assert!(
         !report.red.is_empty(),
         "no seed turned red: {:?}",
@@ -272,6 +277,30 @@ fn a_wipe_past_the_edge_turns_red() {
             red.cause
         );
     }
+}
+
+/// The planted break one store past the edge, on acceptor grids only: the
+/// shards of each configuration need one copy fewer than the grid keeps
+/// (`Keep::AllBut(f + 1)`), the node pool keeps its rule, and every seed
+/// runs a grid with a spare. The fault engine may then take more stores of
+/// a configuration than the grid heals, and a judge of the chain or of
+/// liveness turns red (#1868 (roles in the journal), step 2). Its twin
+/// without the break, [`a_grid_journal_heals_its_wipes`], is green.
+#[test]
+fn a_wipe_past_the_edge_turns_red_on_a_grid() {
+    assert_past_the_edge_turns_red(ParosJournal::one_past_the_edge().on_a_grid());
+}
+
+/// As many seeds of grid journals as
+/// [`a_wipe_past_the_edge_turns_red_on_a_grid`], without the break: every
+/// seed is green, so the red of the control comes from the rule of the
+/// grid configurations.
+#[test]
+fn a_grid_journal_heals_its_wipes() {
+    let report = Campaign::new(ParosJournal::default().on_a_grid(), Level::Wipe)
+        .seeds(WIPE_SEEDS)
+        .run();
+    assert!(report.red.is_empty(), "{:?}", report.red);
 }
 
 /// The planted break: a node whose disk was wiped runs again under its old

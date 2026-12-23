@@ -65,7 +65,7 @@ sequenceDiagram
     C->>C: evaluate(view, spares, policy)
     C-->>D: Order::Configure { leader, ballot, since, config }
     D->>R: ask the target for feedback (paros-journal)
-    R->>D: feedback() of a Phase-1 quorum of the target
+    R->>D: feedback() of all but f members of the target (a Phase-1 quorum)
     D->>L: order_configuration(config), if leader, ballot and since match
     L->>L: matchmaking and Phase 1 over every configuration of H_b
     R->>D: feedback() (the leader reports the GC floor effective)
@@ -216,7 +216,9 @@ owns each matchmaker handover).
   its ballot and `since`, and the driver drops it on a mismatch.
 - **A stale view of the leadership** (PR #1575 (proven leadership)). A leader that lost its quorum
   can still believe it leads for one window. The controller orders a move only on fresh feedback
-  of a Phase-1 quorum of the configuration in force, and of the target.
+  of a Phase-1 quorum of the configuration in force. A move leaves only once all but the
+  failures that its target tolerates answered after its booking, a Phase-1 quorum among them
+  (`AcceptorConfig::tolerates_silence_of_the_rest`).
 - **A round open at a chosen slot** (PR #1575 (proven leadership)). The coverage gate found a leader that kept a round
   open at a slot that it learned chosen at an older ballot, and so never settled. A learn now
   closes the round open at its slot (`close_chosen_round`, `node/learn.rs`).

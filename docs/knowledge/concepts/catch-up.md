@@ -74,7 +74,10 @@ leadership (the `on_heartbeat` comment).
   everything below chosen, takes the state if its own fold is behind. The walk and the next
   catch-up continue from `point`. **The promise does not move** (#180): a trim point says nothing about a ballot.
   For the same reason a leader or candidate of a matchmaker deployment that jumps past its chosen
-  prefix and past its acceptor floor becomes a follower (`end_past_floor`, `node/learn.rs`).
+  prefix and past its acceptor floor becomes a follower (`end_past_floor`, `node/learn.rs`). A member
+  then campaigns after two ticks with no leader (`SOON_TICKS`), not after its election timeout: its
+  followers may still wait for its beats. A live leader of a later ballot beats within that time and
+  stops its clock.
 - **A client table larger than one page.** The journal state carries the client table, which
   grows with the clients that ever sent a request. A `TrimmedTo` carries at most
   `Limits::table_page` rows of it, from the cursor `start` up to the first client of the next

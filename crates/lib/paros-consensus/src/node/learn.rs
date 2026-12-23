@@ -163,6 +163,12 @@ impl ColocatedNode {
     /// floor point covers the slots already. The next campaign of this node
     /// registers above every ballot that chose one of them. On plain
     /// Multi-Paxos no configuration retires, so a leader jumps and leads on.
+    ///
+    /// The node then campaigns after `SOON_TICKS` with no leader
+    /// (`campaign_soon`), not after its election window: its followers may
+    /// still believe in it, and wait their whole timeout. A live leader at a
+    /// later ballot, if one exists, beats within that time, and its beat
+    /// stops the clock of this node as it does for any follower.
     pub(super) fn end_past_floor(&mut self, point: Slot) {
         let active = self.role != NodeRole::Follower || self.matchmaking.is_some();
         if active
@@ -175,6 +181,7 @@ impl ColocatedNode {
                 "catch-up: a jump past the acceptor floor closes a campaign"
             );
             self.become_follower(None);
+            self.campaign_soon = true;
         }
     }
 

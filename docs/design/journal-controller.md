@@ -206,7 +206,8 @@ Steps 1 to 6 of #1564 (journal controller, version 1) built version 1. Each item
   §4.3 gives it: it asks no proof that the configurations in force still answer the leader
   ([`specs/tla/reconfig-guards/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/reconfig-guards/), `paper`). The controller proves its side: rules 3 and 4 need
   fresh feedback from a Phase-1 quorum of the configuration in force, and a `Configure` leaves
-  only once a Phase-1 quorum of its target answered an ask sent after the booking. A move that
+  only once all but the failures that its target tolerates answered an ask sent after the
+  booking, a Phase-1 quorum among them (`AcceptorConfig::tolerates_silence_of_the_rest`). A move that
   stalls anyway ends the leadership at the move timer (`tick_move`).
 - **The walk (step 6, PR #1578 (healing walk)).** The `healing` flavor of `consensus-sim`: when
   the faults stop, one member of the configuration in force stops for good, and two controllers,
