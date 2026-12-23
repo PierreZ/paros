@@ -395,7 +395,7 @@ impl Nodes<'_> {
             })
             .filter_map(|copy| match NodeRecord::of(copy.id) {
                 NodeRecord::Learned(slot) => Some(slot.0),
-                NodeRecord::Vote(_) | NodeRecord::Sealed => None,
+                NodeRecord::Vote(_) | NodeRecord::Sealed | NodeRecord::Interim => None,
             })
             .collect())
     }
