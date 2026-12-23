@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
 
 use paros_consensus::NodeId;
-use paros_consensus::journal::{JournalId, Seq, WriterMode};
+use paros_consensus::journal::{JournalId, Seq};
 use paros_consensus::membership::MatchmakerId;
 use paros_replicated_state_machine::StateMachine;
 
@@ -287,7 +287,6 @@ impl Cell {
         let wanted = Wanted {
             tenant: tenant.id,
             journal: drawn,
-            writers: WriterMode::Single,
             shape: Shape::CELL,
         };
         let now = self.now();
@@ -616,10 +615,6 @@ impl Cell {
         let mut machines = self.machines.iter();
         if let Some((lost, _)) = machines.find(|(_, one)| !sockets.contains(&one.socket)) {
             return Err(Fault::NotInService(*lost));
-        }
-        let writers = (self.control.writers, self.election.writers);
-        if writers != (WriterMode::Single, WriterMode::Multi) {
-            return Err(Fault::WrongWriters);
         }
         let entries = self.tenants.values().flat_map(|one| one.journals.values());
         let written = self.tenants.values().map(|one| one.at);

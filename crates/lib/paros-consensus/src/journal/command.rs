@@ -6,7 +6,8 @@ use super::ids::{ClientAddress, ClientId, LeaderUuid, RequestId, Seq};
 
 /// A journal **`Write`**, one request of a slot's batch (#204): the
 /// `records`, to be accepted at position `seq` iff `leader` is the
-/// journal's current leader uuid and `seq` its next position — judged at
+/// journal's current leader uuid and `seq` its next position, or at the next
+/// position under the unset uuid while nobody leads — judged at
 /// apply, in slot order, by the journal state machine
 /// (`crate::journal::state::JournalState::apply`). That apply-time
 /// judgement is the safety rule: a propose-time refusal from the leader's
@@ -17,9 +18,11 @@ use super::ids::{ClientAddress, ClientId, LeaderUuid, RequestId, Seq};
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Entry {
-    /// The leader uuid the client wrote under.
+    /// The leader uuid the client wrote under, or [`LeaderUuid::UNSET`] for a
+    /// write that needs no leader.
     pub leader: LeaderUuid,
-    /// The position the batch's first record asks for.
+    /// The position the batch's first record asks for. A write under the
+    /// unset uuid asks for none: the journal does not read it.
     pub seq: Seq,
     /// The records, in order. Accepted or refused whole.
     pub records: Vec<Value>,
@@ -46,7 +49,8 @@ impl Entry {
 pub enum Control {
     /// Truncate the journal (#228, `Truncate(leader_uuid, up_to_seq, seen)`): drop
     /// every record below `up_to`. Fenced like a `Write`: it applies iff
-    /// `leader` is the journal's current leader uuid, judged at apply
+    /// `leader` is the journal's current leader uuid (the unset uuid while
+    /// nobody leads), judged at apply
     /// in slot order, and is otherwise refused in place. Monotone, clamped to
     /// the end the caller saw (`seen`) and to the journal's next position.
     /// The clamp to `seen` makes a copy harmless: a transport can deliver
@@ -68,15 +72,17 @@ pub enum Control {
     },
     /// Change the journal's leader (#241, `SetLeader(new_uuid, old_uuid)`):
     /// a pure compare-and-set, judged at apply — it succeeds iff `old` is the
-    /// current leader uuid (`None` on a journal that never had one) and `new`
-    /// is set and not the current leader, and then `new` leads from the next
-    /// term. A uuid that led before wins again: the journal trusts its
+    /// leader in force and `new` is not, and then `new` leads from the next
+    /// term. `None` is a leader value like a uuid: while it is in force,
+    /// anyone writes. So `new: None` releases the journal, and `old: None`
+    /// claims it. A uuid that led before wins again: the journal trusts its
     /// clients to draw fresh ones (`docs/knowledge/concepts/writer-fence.md`). No lease and
     /// no clock.
     SetLeader {
-        /// The leader uuid that should lead from the next term.
-        new: LeaderUuid,
-        /// The leader uuid the caller believes current, `None` for none.
+        /// The leader uuid that should lead from the next term, `None` to let
+        /// anyone write. The unset uuid never leads.
+        new: Option<LeaderUuid>,
+        /// The leader the caller believes in force, `None` for nobody.
         old: Option<LeaderUuid>,
     },
 }
@@ -263,9 +269,10 @@ fn op_fingerprint(hash: u64, op: &Op) -> u64 {
         }
         Op::Control(Control::SetLeader { new, old }) => {
             let hash = fnv1a(hash, &[3]);
-            let hash = fnv1a(hash, &new.0.to_le_bytes());
-            // `None` folds as the unset uuid, which no `new` can be.
-            fnv1a(hash, &old.map_or(0, |old| old.0).to_le_bytes())
+            [new, old].into_iter().fold(hash, |hash, leader| {
+                let hash = fnv1a(hash, &[u8::from(leader.is_some())]);
+                fnv1a(hash, &leader.map_or(0, |leader| leader.0).to_le_bytes())
+            })
         }
     }
 }

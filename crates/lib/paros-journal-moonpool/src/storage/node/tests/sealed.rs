@@ -968,7 +968,7 @@ impl Cell {
     async fn crowded(&mut self, clients: u64) {
         self.lead(0).await;
         let set = Control::SetLeader {
-            new: LEADER,
+            new: Some(LEADER),
             old: None,
         };
         self.ask(0, 0, Op::Control(set)).await;

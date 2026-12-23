@@ -10,7 +10,7 @@ simulated disk and network, under each fault level of `journal-sim`. Each
 member runs in a process of its own and keeps nothing on a disk, so a crash
 loses it and the next boot starts from the journal.
 
-A campaign runs in one of the two writer modes of the journal:
+A campaign runs in one of the two writer modes of a member:
 
 - **One writer.** A member writes only after it took the writer. It sends a
   write with no answer again at the same position, and the journal takes it

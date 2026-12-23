@@ -49,21 +49,20 @@ use moonpool_core::{LocalTimeProvider, RandomProvider, TimeError};
 use moonpool_rpc::{AccessClass, RpcHandle, RpcProviders};
 use paros_client::election::{Error as ElectionError, Leader, Lost};
 use paros_client::{Calls, Election, forming};
-use paros_consensus::journal::Seq;
-use paros_consensus::journal::{JournalId, LeaderUuid, WriterMode};
+use paros_consensus::journal::{JournalId, LeaderUuid, Seq};
 use paros_control::cell::{Answer, Cell, Description, Reign, Step};
 use paros_journal_moonpool::JournalRpc;
 use paros_protocol::{
     CellControllerRequest, CellControllerServer, CreateReply, HealthReply, RegisterReply,
 };
 use paros_replicated_state_machine::journal::Journal;
-use paros_replicated_state_machine::{Error, Member, Tunables};
+use paros_replicated_state_machine::{Error, Member, Tunables, WriterMode};
 use prost::Message;
 
 use crate::events::Office;
 use crate::journal;
 use crate::machine::{MachineError, Settings};
-use crate::watch::Watch;
+use crate::watch::{CellJournal, Watch};
 use create::{Asked, Declared};
 use health::Checks;
 use held::{Held, Holding};
@@ -107,9 +106,13 @@ pub async fn run_cell_controller<P: RpcProviders, W: Watch>(
         "a checkpoint comes after a record"
     );
     let [control, election] = &journals;
-    let opened = |journal| journal::open(on, journal, "controller");
+    let opened = |journal, description| journal::open(on, journal, description, "controller");
     let server = CellControllerServer::register(on.rpc, AccessClass::Public);
-    let (server, control, election) = match (server, opened(control), opened(election)) {
+    let (server, control, election) = match (
+        server,
+        opened(CellJournal::Control, control),
+        opened(CellJournal::Election, election),
+    ) {
         (Ok(server), Ok(control), Ok(election)) => (server, control, election),
         (Err(error), ..) => return error.into(),
         (_, Err(error), _) | (.., Err(error)) => return MachineError::Failed(error),

@@ -364,7 +364,7 @@ impl<J: Journal> Journal for Line<J> {
 
     async fn set_leader(
         &self,
-        new: LeaderUuid,
+        new: Option<LeaderUuid>,
         old: Option<LeaderUuid>,
     ) -> Result<JournalView, CallError> {
         self.pass().await?;

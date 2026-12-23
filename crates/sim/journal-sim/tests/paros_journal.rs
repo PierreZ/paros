@@ -186,7 +186,7 @@ fn the_journal_is_green_when_messages_fail() {
         report.answers
     );
     for kind in [
-        "wrong mode",
+        "truncate refused",
         "truncated",
         "leader refused",
         "change refused: stale",
@@ -860,9 +860,24 @@ fn a_move_waits_for_members_that_lag() {
 /// writers.
 const WRITER_SEEDS: usize = 40;
 
+/// The cause of the red seed `seed` names the chain only for blocks missing
+/// from the last reads of a seed that stalled.
+fn assert_chain_red_only_by_a_stall(seed: u64, cause: &str) {
+    let stalled = cause.contains("liveness:");
+    for line in cause
+        .split("; journal ")
+        .filter(|line| line.contains("chain:"))
+    {
+        assert!(
+            stalled && line.contains("is missing from the last reads"),
+            "red in the judge chain, seed {seed}: {cause}"
+        );
+    }
+}
+
 /// The planted break of a re-send under a new id: the handle's network
-/// sends each copy of a request after the first under a new client of the
-/// table, so the journal runs it again (`301b57d:specs/tla/many-writers/`, control
+/// sends each copy of a write or a truncate after the first under a new
+/// client of the table, so the journal runs it again (`301b57d:specs/tla/many-writers/`, control
 /// `retry_new`). The message level makes the handle send copies. The judge
 /// of the writers turns red. The break also costs liveness: a batcher moves
 /// on from a node that does not answer only when a client sends the same
@@ -887,20 +902,47 @@ fn a_write_sent_again_under_a_new_id_turns_red() {
         report.red
     );
     for red in &report.red {
-        let stalled = red.cause.contains("liveness:");
-        for line in red
-            .cause
-            .split("; journal ")
-            .filter(|line| line.contains("chain:"))
-        {
+        assert_chain_red_only_by_a_stall(red.seed, &red.cause);
+        for judge in ["fence", "fresh reads", "inputs", "votes", "once"] {
             assert!(
-                stalled && line.contains("is missing from the last reads"),
-                "red in the judge chain, seed {}: {}",
+                !red.cause.contains(&format!("judge {judge}:")),
+                "red in the judge {judge}, seed {}: {}",
                 red.seed,
                 red.cause
             );
         }
-        for judge in ["fence", "fresh reads", "inputs", "votes", "once"] {
+    }
+}
+
+/// The planted break of a claim sent again under a new id: the handle's
+/// network sends each copy of a `SetLeader` after the first under a new
+/// client of the table, so a late copy of a claim wins again after a
+/// release. The judges of the leader turn red: a leader that ended leads
+/// again. Every red seed names that, or stalled as in
+/// [`a_write_sent_again_under_a_new_id_turns_red`], and no write lands twice.
+#[test]
+fn a_claim_sent_again_under_a_new_id_turns_red() {
+    let report = Campaign::new(
+        ParosJournal::writer_break(WriterBreak::ReclaimNewId),
+        Level::Messages,
+    )
+    .seeds(WRITER_SEEDS)
+    .run();
+    let rule = "was replaced";
+    assert!(
+        report.red.iter().any(|red| red.cause.contains(rule)),
+        "no seed turned red on a leader that leads again: {:?}",
+        report.red
+    );
+    for red in &report.red {
+        assert!(
+            red.cause.contains(rule) || red.cause.contains("liveness:"),
+            "red for another reason, seed {}: {}",
+            red.seed,
+            red.cause
+        );
+        assert_chain_red_only_by_a_stall(red.seed, &red.cause);
+        for judge in ["writers", "votes", "once"] {
             assert!(
                 !red.cause.contains(&format!("judge {judge}:")),
                 "red in the judge {judge}, seed {}: {}",

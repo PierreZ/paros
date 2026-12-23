@@ -252,13 +252,8 @@ impl ReplicaNode {
         let LearnedBoot { log, above } =
             LearnedLog::boot(storage, format_args!("replica {}", id.0), first_unchosen);
         let floor = log.floor();
-        let mut replica = Replica::from_boot(
-            config.writer_mode,
-            chosen_index,
-            floor,
-            storage.sealed_state(),
-            log.records(),
-        );
+        let mut replica =
+            Replica::from_boot(chosen_index, floor, storage.sealed_state(), log.records());
         replica.set_apply_page(limits.apply_page);
         let belief = Belief::new(config.bootstrap(), config.has_matchmakers());
         let mut node = Self {

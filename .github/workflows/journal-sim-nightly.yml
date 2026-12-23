@@ -118,7 +118,7 @@ jobs:
             # A cell where a journal has two spare nodes.
             of_size 6
             # The members of a replicated state machine on the same journal,
-            # at the same level: a twelfth of the seeds in each writer mode, at
+            # at the same level: a twelfth of the seeds with one writer and with many, at
             # about three times the time of a seed.
             for writers in one many; do
               record "-members-$writers" target/campaigns/campaign run "$LEVEL" "$writers" "$((SEEDS / 12 + 1))"

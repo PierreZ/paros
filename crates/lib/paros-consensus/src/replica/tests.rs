@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use super::LogRead;
 
 mod held;
-use crate::journal::state::{JournalState, Outcome, WriterMode};
+use crate::journal::state::{JournalState, Outcome};
 use crate::journal::{Command, Control, Entry, LeaderUuid, Seq};
 use crate::types::{Ballot, NodeId, Slot, Value};
 use held::Held;
@@ -18,7 +18,7 @@ fn write(seq: u64, records: &[&[u8]]) -> Command {
 
 fn claim() -> Command {
     crate::test_support::control_command(Control::SetLeader {
-        new: LeaderUuid(1),
+        new: Some(LeaderUuid(1)),
         old: None,
     })
 }
@@ -39,13 +39,7 @@ fn records(commands: &[Command]) -> BTreeMap<Slot, (Ballot, Command)> {
 /// A replica whose chosen prefix is `commands` from slot 0.
 fn replica(commands: &[Command]) -> Held {
     let ci = commands.len().checked_sub(1).map(|i| Slot(i as u64));
-    Held::boot(
-        WriterMode::Single,
-        ci,
-        Slot(0),
-        JournalState::default(),
-        &records(commands),
-    )
+    Held::boot(ci, Slot(0), JournalState::default(), &records(commands))
 }
 
 fn page(read: LogRead) -> super::LogPage {
@@ -126,7 +120,7 @@ fn a_floor_keeps_every_record_a_retained_slot_compares_against() {
     let sealed = r.truncate(first);
     let mut recs = records(&commands);
     recs.retain(|slot, _| *slot >= first);
-    let rebooted = Held::boot(WriterMode::Single, Some(Slot(4)), first, sealed, &recs);
+    let rebooted = Held::boot(Some(Slot(4)), first, sealed, &recs);
     assert!(matches!(
         rebooted.only_outcome_at(Slot(3)),
         Some(Outcome::Duplicate { .. })
@@ -169,7 +163,7 @@ fn a_truncation_below_the_target_keeps_the_record_a_retry_above_it_reads() {
     let sealed = r.truncate(first);
     let mut recs = records(&commands);
     recs.retain(|slot, _| *slot >= first);
-    let rebooted = Held::boot(WriterMode::Single, Some(Slot(5)), first, sealed, &recs);
+    let rebooted = Held::boot(Some(Slot(5)), first, sealed, &recs);
     assert!(matches!(
         rebooted.only_outcome_at(Slot(2)),
         Some(Outcome::Duplicate { .. })
@@ -209,7 +203,7 @@ fn a_truncation_below_a_jumped_floor_keeps_the_floor() {
     ];
     let mut recs = records(&commands);
     recs.retain(|slot, _| *slot >= Slot(2));
-    let r = Held::boot(WriterMode::Single, Some(Slot(3)), Slot(2), base, &recs);
+    let r = Held::boot(Some(Slot(3)), Slot(2), base, &recs);
     assert_eq!(r.journal().first_seq, Seq(1));
     assert_eq!(r.compaction_target(), Some(Slot(1)), "the floor stays");
 }
@@ -306,7 +300,7 @@ fn truncation_keeps_the_write_holding_the_first_record_and_seals_its_base() {
             ),
         );
     }
-    let rebooted = Held::boot(WriterMode::Single, Some(Slot(3)), Slot(2), base, &recs);
+    let rebooted = Held::boot(Some(Slot(3)), Slot(2), base, &recs);
     assert_eq!(rebooted.journal(), r.journal());
 }
 
@@ -407,13 +401,7 @@ fn the_client_table_crosses_a_truncation_a_reboot_and_a_trim_jump() {
             ),
         );
     }
-    let mut rebooted = Held::boot(
-        WriterMode::Single,
-        Some(Slot(3)),
-        Slot(2),
-        base.clone(),
-        &kept,
-    );
+    let mut rebooted = Held::boot(Some(Slot(3)), Slot(2), base.clone(), &kept);
     let mut jumped = replica(&commands[..1]);
     assert_eq!(jumped.trim_to(Slot(2), base.clone()), base);
     jumped.learn(Slot(2), &commands[2]);
@@ -472,13 +460,7 @@ fn result_batches_take_the_unbatchers_in_turn() {
 fn a_hole_below_the_prefix_stops_the_fold_until_it_heals() {
     let mut recs = records(&[claim(), write(0, &[b"a"]), write(1, &[b"b"])]);
     let lost = recs.remove(&Slot(1)).expect("slot 1").1;
-    let mut r = Held::boot(
-        WriterMode::Single,
-        Some(Slot(2)),
-        Slot(0),
-        JournalState::default(),
-        &recs,
-    );
+    let mut r = Held::boot(Some(Slot(2)), Slot(0), JournalState::default(), &recs);
     assert_eq!(r.fold_hole(), Some(Slot(1)));
     assert!(!r.covers(Some(Slot(1))));
     r.learn(Slot(1), &lost);
@@ -494,7 +476,7 @@ fn truncate_to(up_to: u64, leader: u128) -> Command {
     })
 }
 
-/// A multi-writer `Write`: no leader, and the journal picks its position.
+/// An unfenced `Write`: no leader, and the journal picks its position.
 fn append(records: &[&[u8]]) -> Command {
     crate::test_support::write_command(Entry {
         leader: LeaderUuid(0),
@@ -503,17 +485,11 @@ fn append(records: &[&[u8]]) -> Command {
     })
 }
 
-/// An empty replica under `mode` that learns `commands` from slot 0 and
+/// An empty replica that learns `commands` from slot 0 and
 /// walks them, as a live node does. Returns the replica and the walk's
 /// compaction target.
-fn walked(mode: WriterMode, commands: &[Command]) -> (Held, Option<Slot>) {
-    let mut r = Held::boot(
-        mode,
-        None,
-        Slot(0),
-        JournalState::default(),
-        &BTreeMap::new(),
-    );
+fn walked(commands: &[Command]) -> (Held, Option<Slot>) {
+    let mut r = Held::boot(None, Slot(0), JournalState::default(), &BTreeMap::new());
     for (i, c) in commands.iter().enumerate() {
         r.learn(Slot(i as u64), c);
     }
@@ -534,7 +510,7 @@ fn a_compaction_to_the_walk_target_passes_the_check() {
         write(0, &[b"a"]),
         truncate_to(1, 1),
     ];
-    let (mut r, target) = walked(WriterMode::Single, &commands);
+    let (mut r, target) = walked(&commands);
     assert!(matches!(
         r.only_outcome_at(Slot(3)),
         Some(Outcome::Duplicate { .. })
@@ -559,7 +535,7 @@ fn a_skipped_compaction_fails_the_check() {
         write(0, &[b"a"]),
         truncate_to(1, 1),
     ];
-    let (mut r, target) = walked(WriterMode::Single, &commands);
+    let (mut r, target) = walked(&commands);
     assert_eq!(target, Some(Slot(0)));
     r.assert_compacted();
 }
@@ -567,28 +543,25 @@ fn a_skipped_compaction_fails_the_check() {
 /// A walk that folded no `Truncate` is not judged, whatever the floor.
 #[test]
 fn a_walk_without_a_truncate_is_not_judged() {
-    let (mut r, target) = walked(
-        WriterMode::Single,
-        &[claim(), write(0, &[b"a"]), write(1, &[b"b"])],
-    );
+    let (mut r, target) = walked(&[claim(), write(0, &[b"a"]), write(1, &[b"b"])]);
     assert_eq!(target, None, "no truncation: nothing to compact");
     assert_eq!(r.compaction_target(), Some(Slot(0)));
     r.assert_compacted();
 }
 
-/// A multi-writer journal has no retry. A write that names a position
-/// already in the journal never holds the floor down. The floor goes up to
+/// A write under the unset uuid is no retry. When it names a position
+/// already in the journal, it never holds the floor down. The floor goes up to
 /// the write that holds the first record. A write is found by the position
 /// the journal gave it, not by the position it names.
 #[test]
-fn a_multi_writer_floor_follows_the_first_record_only() {
+fn a_floor_under_appends_follows_the_first_record_only() {
     let commands = [
         append(&[b"a"]),
         append(&[b"b"]),
         append(&[b"c"]),
         truncate_to(2, 0),
     ];
-    let (mut r, target) = walked(WriterMode::Multi, &commands);
+    let (mut r, target) = walked(&commands);
     assert_eq!(
         r.accepted_at(Seq(1)).map(|e| e.records.clone()),
         Some(vec![Value::from(b"b".to_vec())])
@@ -598,6 +571,33 @@ fn a_multi_writer_floor_follows_the_first_record_only() {
     r.assert_compacted();
     assert_eq!(bytes(&page(r.read(Seq(2), 8, 64))), vec![b"c".to_vec()]);
     assert!(matches!(r.read(Seq(1), 8, 64), LogRead::Truncated(s) if s.first_seq == Seq(2)));
+}
+
+/// A journal that was released holds writes of both kinds. A retry under a
+/// uuid keeps the record it read, and an append never does.
+#[test]
+fn a_retry_keeps_its_record_across_a_release() {
+    let release = crate::test_support::control_command(Control::SetLeader {
+        new: None,
+        old: Some(LeaderUuid(1)),
+    });
+    let commands = [
+        claim(),
+        write(0, &[b"a"]),
+        write(1, &[b"b"]),
+        release,
+        append(&[b"c"]),
+        write(1, &[b"b"]),
+        truncate_to(2, 0),
+    ];
+    let (mut r, target) = walked(&commands);
+    assert!(matches!(
+        r.only_outcome_at(Slot(5)),
+        Some(Outcome::Duplicate { .. })
+    ));
+    assert_eq!(target, Some(Slot(1)), "slot 5 read the record of slot 2");
+    r.truncate(Slot(2));
+    r.assert_compacted();
 }
 
 /// A trim-point jump below a fold that already passed the point keeps the
@@ -672,7 +672,7 @@ fn a_floor_on_a_slot_without_records_fails_the_check() {
         append(&[b"b"]),
         truncate_to(1, 0),
     ];
-    let (mut r, target) = walked(WriterMode::Multi, &commands);
+    let (mut r, target) = walked(&commands);
     assert_eq!(target, Some(Slot(1)), "slot 2 holds the first record");
     r.truncate(Slot(1));
     r.assert_compacted();
@@ -694,7 +694,7 @@ fn a_refused_write_at_the_next_position_holds_no_floor() {
         foreign,
         truncate_to(1, 1),
     ];
-    let (r, target) = walked(WriterMode::Single, &commands);
+    let (r, target) = walked(&commands);
     assert!(
         !matches!(r.only_outcome_at(Slot(3)), Some(Outcome::Accepted { .. })),
         "{:?}",

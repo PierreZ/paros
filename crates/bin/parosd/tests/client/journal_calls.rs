@@ -50,6 +50,10 @@ const COMMANDS: usize = 8;
 /// first one that a cut hits after its write left.
 const CUT_COMMANDS: usize = 300;
 
+/// The most take overs that [`Case::ReleasedClaim`] cuts. It stops at the
+/// first one whose claim won and lost its answer.
+const CUT_CLAIMS: usize = 300;
+
 /// The most commands that [`Case::DeposedCommand`] runs.
 const DEPOSED_COMMANDS: usize = 1000;
 
@@ -159,6 +163,9 @@ struct Shared {
     /// How many clients have no more commands to run.
     ended: usize,
     typed: Typed,
+    /// The last writer that the second client of [`Case::ReleasedClaim`]
+    /// released.
+    released: Option<LeaderUuid>,
 }
 
 #[derive(Clone, Default)]
@@ -378,6 +385,7 @@ enum Case {
     TimeLimit,
     /// The first client fails before the journal exists.
     NoJournal,
+    ReleasedClaim,
 }
 
 /// The first client. It forms the cell, and judges at the end.
@@ -422,12 +430,14 @@ impl First {
             Case::SilentMachine => silent_machine(ctx, run).await,
             Case::TimeLimit => time_limit(ctx, run).await,
             Case::NoJournal => unreachable!("it ended before the journal"),
+            Case::ReleasedClaim => released_claim(ctx, run).await,
         }
     }
 }
 
-/// The second client of [`Case::TwoClients`], with an address of its own. In
-/// every case it waits for the journal, or for the end of the first one.
+/// The second client of [`Case::TwoClients`] and [`Case::ReleasedClaim`],
+/// with an address of its own. In every case it waits for the journal, or for
+/// the end of the first one.
 struct Second(Run, Case);
 
 #[async_trait]
@@ -444,6 +454,9 @@ impl Workload for Second {
             && created
         {
             type_all(ctx, run, pen, "second").await?;
+        }
+        if matches!(case, Case::ReleasedClaim) && created {
+            release_all(ctx, run).await?;
         }
         Ok(())
     }
@@ -895,6 +908,89 @@ async fn command_without_answer(ctx: &SimContext, run: &Run) -> SimulationResult
     Err(failed(format!("no cut hit a write: {typed:?}")))
 }
 
+/// A take over whose claim won and lost its answer, and that another program
+/// released: the take over goes on under a new id. A claim of the old id can
+/// still be on its way, and it must not name the writer.
+async fn released_claim(ctx: &SimContext, run: &Run) -> SimulationResult<()> {
+    let once = Patience {
+        call: Duration::from_secs(1),
+        total: Duration::ZERO,
+        ..Patience::DEFAULT
+    };
+    let handle_waits = WriteLimits::DEFAULT.tunables().call_timeout;
+    with_client(ctx, once, async |client| {
+        on_journal(&client.tenant(acme()), &orders(), async |journal| {
+            for _ in 0..CUT_CLAIMS {
+                let before = match journal.view().await {
+                    Ok(view) => view.leader,
+                    Err(JournalError::NoAnswer) => continue,
+                    Err(error) => return Err(failed(error)),
+                };
+                run.lock().released = None;
+                let began = ctx.time().now();
+                let cuts = async {
+                    let wait = Duration::from_micros(ctx.random().random_range(0..100_000));
+                    ctx.time().sleep(wait).await.map_err(failed)?;
+                    cut(ctx, &run.machines, handle_waits + once.pause * 3).await
+                };
+                let (taken, cuts) = join(journal.take_over(), cuts).await;
+                cuts?;
+                let took = ctx.time().now().saturating_sub(began);
+                let released = run.lock().released;
+                heal(ctx, &run.machines).await?;
+                let end = match taken {
+                    Ok(view) => view.next_seq,
+                    Err(JournalError::NoAnswer | JournalError::Busy) => continue,
+                    Err(error) => return Err(failed(error)),
+                };
+                // A take over that ended in time had its answer. A release
+                // of the writer from before says nothing of the claim.
+                if took < handle_waits || released.is_none() || released == before {
+                    continue;
+                }
+                match journal.write(vec![value("one")]).await {
+                    Ok(at) => assert_eq!(at, end),
+                    // The other program released this claim too.
+                    Err(JournalError::Deposed) => continue,
+                    Err(error) => return Err(failed(error)),
+                }
+                if journal.writer() == released {
+                    return Err(failed("leads again: a released writer"));
+                }
+                return Ok(());
+            }
+            Err(failed("no cut hit the answer of a claim"))
+        })
+        .await
+    })
+    .await
+}
+
+/// Releases each writer that it sees while the first client is cut, until
+/// that client ended.
+async fn release_all(ctx: &SimContext, run: &Run) -> SimulationResult<()> {
+    with_client(ctx, Patience::DEFAULT, async |client| {
+        on_journal(&client.tenant(acme()), &orders(), async |journal| {
+            while !run.lock().over {
+                ctx.time().sleep(POLL).await.map_err(failed)?;
+                if !run.machines.is_cut() {
+                    continue;
+                }
+                let Some(leader) = journal.view().await.map_err(failed)?.leader else {
+                    continue;
+                };
+                let ended = journal.handle().set_leader(None, Some(leader)).await;
+                if ended.is_ok() {
+                    run.lock().released = Some(leader);
+                }
+            }
+            Ok(())
+        })
+        .await
+    })
+    .await
+}
+
 /// `parosctl write`, again and again, while another program takes the journal
 /// over without a pause, until a command loses its place before its write.
 async fn deposed_command(ctx: &SimContext) -> SimulationResult<()> {
@@ -1135,4 +1231,9 @@ fn a_command_that_loses_its_place_says_that_it_was_deposed() {
 fn a_run_whose_first_client_fails_names_the_cause() {
     let (seed, cause) = red(Case::NoJournal).expect("the first client fails");
     assert!(cause.contains("setup: no journal"), "{seed}: {cause}");
+}
+
+#[test]
+fn a_claim_that_lost_its_answer_and_its_place_never_leads_again() {
+    holds(Case::ReleasedClaim, 2);
 }

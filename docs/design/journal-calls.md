@@ -65,15 +65,14 @@ chosen and applied.
 | Answer | What it means |
 |---|---|
 | `Ok(Written { duplicate: false })` | The records are at `[seq, seq + count)`. |
-| `Ok(Written { duplicate: true })` | The journal took this write at `seq` before: the same writer uuid and the same records. Nothing moved. This is the answer to a write sent again after `Unknown`, also after another writer took over. |
+| `Ok(Written { duplicate: true })` | The journal took this write at `seq` before: the same writer uuid and the same records. Nothing moved. This is the answer to a write sent again after `Unknown`, also after another writer took over or the writer released the journal. |
 | `Refused(view)` | Below `next_seq`: the write taken at `seq` has another writer uuid or other records. At or above `next_seq`: `leader` is not the writer, `seq` is not `next_seq`, or the write is empty. Nothing moved. |
 | `Truncated(view)` | `seq` is below `first_seq`. Those records are gone, so the journal cannot tell if it took this write. Read the tail to decide. |
-| `WrongMode(view)` | `leader` is the unset uuid, the shape of a call of many writers, and the journal has one writer (`JournalConfig::writer_mode`). |
 | `TooLarge` | The write has more records than `Tunables::write_records` or more bytes than `Tunables::write_bytes`. The handle refuses it before it sends, and every node refuses it too. Split the write. |
 | `Unknown` | See above. To find out, send the same write again at the same `seq`. `duplicate: true` says that the first copy was taken. `duplicate: false` says that it was not, and this copy is taken now. `Refused` with `next_seq` above `seq` says that another write took the position; with `next_seq` equal to `seq`, that `leader` is not the writer any more. `Truncated` says that the position is gone: the journal cannot tell. |
 
-**`append(records)`** appends `records` to a journal of many writers, at its next position. The
-answer names the position. The log does not deduplicate: only the client table runs a request
+**`append(records)`** appends `records` at the next position of a journal that has no writer
+(`view.leader` is `None`): anyone may append then. The answer names the position. The log does not deduplicate: only the client table runs a request
 once. So a caller that sends the same records again in a new call after `Unknown` can write them
 two times.
 
@@ -89,8 +88,7 @@ after `Unknown`, until it gets an answer.
 | Answer | What it means |
 |---|---|
 | `Ok(Written { duplicate: false })` | The records are at `[seq, seq + count)`. |
-| `Refused(view)` | The write has no record. |
-| `WrongMode(view)` | The journal has one writer. |
+| `Refused(view)` | A writer leads the journal (`view.leader` names it), or the write has no record. |
 | `TooLarge` | As for `write`: nothing was sent. |
 | `Unknown` | No reply in time. The write may land later, or never. Wait on the ticket again. |
 
@@ -113,25 +111,30 @@ the bytes that one write may hold, so a short page is not the end of the journal
 | `Truncated(view)` | `from` is below `first_seq`. |
 | `Unknown` | No node served the read in time. A read changes nothing: ask again. |
 
-**`set_leader(new, old)`** makes `new` the writer if `old` is the writer now (`None` for a
-journal with no writer yet). It is a compare-and-set.
+**`set_leader(new, old)`** makes `new` the writer if `old` is the writer now. It is a
+compare-and-set, and `None` is a value of both. A journal starts with no writer, and anyone
+appends to it. `set_leader(Some(uuid), None)` claims it, `set_leader(Some(uuid), Some(other))`
+takes it over, and `set_leader(None, Some(uuid))` releases it: anyone appends again. So a journal
+changes between one writer and many at any time.
+
+Draw a new uuid for each claim. `None` comes back with each release, so a claim sent again in a
+new call can win after a release that the caller did not see.
 
 | Answer | What it means |
 |---|---|
-| `Ok(view)` | `new` is the writer; `view.next_seq` is where it continues. |
+| `Ok(view)` | `new` is the writer, or nobody is when `new` is `None`; `view.next_seq` is where the journal continues. |
 | `LeaderRefused(view)` | `old` is not the writer, `new` already is, or `new` is the unset uuid. `view.leader` names the writer. |
-| `WrongMode(view)` | A set leader on a journal of many writers. |
-| `Unknown` | Send the same call again. `LeaderRefused` with `view.leader == Some(new)` says that the first one won. |
+| `Unknown` | The call may still win, now or later. Send the same call again only through the same handle, with no other call in flight: both then use one client of the client table, so once the second one ran, the first never does. Through another handle, read the view and draw a new uuid. For a claim, `LeaderRefused` with `view.leader == new` says that the first one won. For a release, `LeaderRefused` says that `old` does not lead any more: the release won, or another writer took over. |
 
 **`truncate(leader, up_to, seen)`** lets every record below `up_to` go, under the writer
-`leader`, but none at or above `seen`, the `next_seq` of the latest view that the caller saw.
+`leader` (the unset uuid while the journal has no writer: anyone truncates it then), but none at
+or above `seen`, the `next_seq` of the latest view that the caller saw.
 At apply, `first_seq` rises to `min(up_to, seen, next_seq)` and never falls.
 
 | Answer | What it means |
 |---|---|
 | `Ok(view)` | The truncate applied. `view.first_seq` can be higher than asked, when an earlier truncate went further. |
 | `TruncateRefused(view)` | `leader` is not the writer. Nothing moved. |
-| `WrongMode(view)` | `leader` is the unset uuid. |
 | `Unknown` | Read the view: `first_seq` tells how far the journal is trimmed. A copy that applies later trims nothing written after `seen`. |
 
 ## The calls of an operator

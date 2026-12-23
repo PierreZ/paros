@@ -1,4 +1,4 @@
-use super::{JournalState, Outcome, WriterMode};
+use super::{JournalState, Outcome};
 use crate::journal::{ClientId, Control, Entry, LeaderUuid, Op, Request, RequestId, Seq};
 use crate::types::Value;
 
@@ -23,9 +23,10 @@ fn truncate_seen(leader: u128, up_to: u64, seen: u64) -> Request {
     }))
 }
 
-fn set_leader(new: u128, old: Option<u128>) -> Request {
+/// `set_leader(1, ..)` claims for the uuid 1, `set_leader(None, ..)` releases.
+fn set_leader(new: impl Into<Option<u128>>, old: Option<u128>) -> Request {
     Request::anonymous(Op::Control(Control::SetLeader {
-        new: LeaderUuid(new),
+        new: new.into().map(LeaderUuid),
         old: old.map(LeaderUuid),
     }))
 }
@@ -33,15 +34,11 @@ fn set_leader(new: u128, old: Option<u128>) -> Request {
 /// Apply `commands` in order against a log that remembers each accepted
 /// write, as the replica's positions index does.
 fn fold(commands: &[Request]) -> (JournalState, Vec<Outcome>) {
-    fold_in(WriterMode::Single, commands)
-}
-
-fn fold_in(mode: WriterMode, commands: &[Request]) -> (JournalState, Vec<Outcome>) {
     let mut state = JournalState::default();
     let mut accepted: Vec<Entry> = Vec::new();
     let mut outcomes = Vec::new();
     for command in commands {
-        let outcome = state.apply(mode, command, |seq| accepted.iter().find(|e| e.seq == seq));
+        let outcome = state.apply(command, |seq| accepted.iter().find(|e| e.seq == seq));
         if let (Outcome::Accepted { .. }, Some(entry)) = (&outcome, command.write()) {
             accepted.push(entry.clone());
         }
@@ -184,15 +181,12 @@ fn truncate_is_fenced_like_a_write() {
 }
 
 #[test]
-fn a_multi_writer_journal_takes_any_write_at_the_next_position() {
-    let (state, outcomes) = fold_in(
-        WriterMode::Multi,
-        &[
-            write(0, 7, &[b"a", b"b"]),
-            write(0, 0, &[b"a", b"b"]),
-            write(0, 0, &[]),
-        ],
-    );
+fn a_journal_with_no_leader_takes_any_write_at_the_next_position() {
+    let (state, outcomes) = fold(&[
+        write(0, 7, &[b"a", b"b"]),
+        write(0, 0, &[b"a", b"b"]),
+        write(0, 0, &[]),
+    ]);
     assert_eq!(
         outcomes[0],
         Outcome::Accepted {
@@ -214,34 +208,135 @@ fn a_multi_writer_journal_takes_any_write_at_the_next_position() {
 }
 
 #[test]
-fn a_multi_writer_journal_lets_anyone_truncate_and_refuses_a_leader() {
-    let (state, outcomes) = fold_in(
-        WriterMode::Multi,
-        &[
-            write(0, 0, &[b"a", b"b", b"c"]),
-            truncate(0, 2),
-            truncate(0, 1),
-            set_leader(1, None),
-            write(1, 3, &[b"d"]),
-            truncate(1, 3),
-        ],
-    );
+fn a_journal_with_no_leader_lets_anyone_truncate_and_refuses_a_uuid() {
+    let (state, outcomes) = fold(&[
+        write(0, 0, &[b"a", b"b", b"c"]),
+        truncate(0, 2),
+        truncate(0, 1),
+        write(1, 3, &[b"d"]),
+        truncate(1, 3),
+    ]);
     assert!(matches!(outcomes[1], Outcome::Trimmed(v) if v.first_seq == Seq(2)));
     assert!(matches!(outcomes[2], Outcome::Trimmed(v) if v.first_seq == Seq(2)));
-    assert!(matches!(outcomes[3], Outcome::WrongMode(v) if v.leader.is_none()));
-    assert!(matches!(outcomes[4], Outcome::WrongMode(_)));
-    assert!(matches!(outcomes[5], Outcome::WrongMode(_)));
+    assert!(matches!(outcomes[3], Outcome::Refused(v) if v.leader.is_none()));
+    assert!(matches!(outcomes[4], Outcome::TruncateRefused(v) if v.leader.is_none()));
     assert_eq!(state.first_seq, Seq(2));
     assert_eq!(state.next_seq, Seq(3));
     assert_eq!(state.term, 0);
 }
 
 #[test]
-fn a_single_writer_journal_refuses_a_multi_writer_call() {
+fn a_leader_shuts_out_the_calls_that_name_none() {
     let (state, outcomes) = fold(&[set_leader(1, None), write(0, 0, &[b"a"]), truncate(0, 0)]);
-    assert!(matches!(outcomes[1], Outcome::WrongMode(v) if v.leader == Some(LeaderUuid(1))));
-    assert!(matches!(outcomes[2], Outcome::WrongMode(_)));
+    assert!(matches!(outcomes[1], Outcome::Refused(v) if v.leader == Some(LeaderUuid(1))));
+    assert!(matches!(outcomes[2], Outcome::TruncateRefused(_)));
     assert_eq!(state.next_seq, Seq(0));
+}
+
+/// `SetLeader(None, uuid)` releases the journal and `SetLeader(uuid, None)`
+/// claims it again: each one is a won compare-and-set, and only the calls of
+/// the leader in force land.
+#[test]
+fn a_released_journal_takes_any_writer_until_a_claim() {
+    let (state, outcomes) = fold(&[
+        write(0, 0, &[b"open"]),
+        set_leader(1, None),
+        write(1, 1, &[b"fenced"]),
+        set_leader(None, Some(2)),
+        set_leader(None, Some(1)),
+        write(1, 2, &[b"late"]),
+        truncate(1, 1),
+        write(0, 0, &[b"open"]),
+        set_leader(None, None),
+        set_leader(2, None),
+        write(0, 0, &[b"open"]),
+        truncate(0, 1),
+        write(2, 3, &[b"fenced"]),
+    ]);
+    assert!(matches!(outcomes[0], Outcome::Accepted { seq: Seq(0), .. }));
+    assert!(matches!(outcomes[2], Outcome::Accepted { seq: Seq(1), .. }));
+    assert!(
+        matches!(outcomes[3], Outcome::LeaderRefused(_)),
+        "not its uuid"
+    );
+    assert!(matches!(outcomes[4], Outcome::Leader(v) if v.leader.is_none()));
+    assert!(matches!(outcomes[5], Outcome::Refused(_)));
+    assert!(matches!(outcomes[6], Outcome::TruncateRefused(_)));
+    assert!(matches!(outcomes[7], Outcome::Accepted { seq: Seq(2), .. }));
+    assert!(
+        matches!(outcomes[8], Outcome::LeaderRefused(_)),
+        "nothing to release"
+    );
+    assert!(matches!(outcomes[9], Outcome::Leader(v) if v.next_seq == Seq(3)));
+    assert!(matches!(outcomes[10], Outcome::Refused(_)));
+    assert!(matches!(outcomes[11], Outcome::TruncateRefused(_)));
+    assert!(matches!(
+        outcomes[12],
+        Outcome::Accepted { seq: Seq(3), .. }
+    ));
+    assert_eq!(state.term, 3);
+    assert_eq!(state.first_seq, Seq(0));
+}
+
+/// The position of a write is judged before its fence: its writer sends it
+/// again after a release, and learns that it landed, so it does not write it
+/// again under the unset uuid.
+#[test]
+fn a_retry_across_a_release_is_answered_from_the_log() {
+    let (state, outcomes) = fold(&[
+        set_leader(1, None),
+        write(1, 0, &[b"a"]),
+        set_leader(None, Some(1)),
+        write(1, 0, &[b"a"]),
+        write(1, 0, &[b"other"]),
+        write(1, 1, &[b"lost"]),
+    ]);
+    assert!(matches!(
+        outcomes[3],
+        Outcome::Duplicate { seq: Seq(0), .. }
+    ));
+    assert!(matches!(outcomes[4], Outcome::Refused(_)));
+    assert!(matches!(outcomes[5], Outcome::Refused(_)));
+    assert_eq!(state.next_seq, Seq(1));
+}
+
+/// A release brings `None` back, so a late copy of a claim finds its `old`
+/// in force again. The client table answers the copy, also after a later
+/// request of its client: the uuid does not lead again.
+#[test]
+fn a_late_copy_of_a_claim_does_not_take_a_released_journal() {
+    let claim = from_client(7, 1, set_leader(1, None));
+    let (state, outcomes) = fold(&[
+        claim.clone(),
+        set_leader(None, Some(1)),
+        claim.clone(),
+        from_client(7, 2, write(1, 0, &[b"a"])),
+        claim,
+    ]);
+    assert!(matches!(outcomes[2], Outcome::Repeat(_)));
+    assert!(matches!(outcomes[3], Outcome::Refused(_)));
+    assert_eq!(outcomes[4], Outcome::Stale);
+    assert_eq!(state.leader, None);
+}
+
+/// A write under the unset uuid runs once across a claim and a release: its
+/// copy gets the first outcome, a refusal too.
+#[test]
+fn the_client_table_answers_an_append_across_a_claim() {
+    let landed = from_client(7, 1, write(0, 0, &[b"a"]));
+    let refused = from_client(8, 1, write(0, 0, &[b"b"]));
+    let (state, outcomes) = fold(&[
+        landed.clone(),
+        set_leader(1, None),
+        landed,
+        refused.clone(),
+        set_leader(None, Some(1)),
+        refused,
+    ]);
+    assert_eq!(outcomes[2], Outcome::Repeat(Box::new(outcomes[0].clone())));
+    assert!(matches!(outcomes[3], Outcome::Refused(_)));
+    assert_eq!(outcomes[5], Outcome::Repeat(Box::new(outcomes[3].clone())));
+    assert_eq!(state.next_seq, Seq(1));
 }
 
 #[test]
@@ -256,14 +351,13 @@ fn a_first_position_past_the_next_fails_the_invariants() {
 }
 
 #[test]
-#[should_panic(expected = "a multi-writer journal never gains a leader")]
-fn a_multi_writer_journal_with_a_leader_fails_its_mode() {
+#[should_panic(expected = "only a won SetLeader gives a journal a leader")]
+fn a_leader_with_no_term_fails_the_invariants() {
     let state = JournalState {
         leader: Some(LeaderUuid(1)),
-        term: 1,
         ..JournalState::default()
     };
-    state.assert_mode(WriterMode::Multi, &Outcome::Refused(state.view()));
+    state.assert_invariants();
 }
 
 /// The postconditions of `apply` hold against a state they did not come
@@ -305,13 +399,10 @@ fn a_copy_of_a_truncate_past_the_end_trims_no_later_record() {
     assert_eq!(state.view().next_seq, Seq(4));
 }
 
-/// The clamp to `seen` also holds on a multi-writer journal.
+/// The clamp to `seen` also holds while nobody leads.
 #[test]
-fn a_multi_writer_truncate_stops_at_the_end_its_caller_saw() {
-    let (state, _) = fold_in(
-        WriterMode::Multi,
-        &[write(0, 0, &[b"a", b"b", b"c"]), truncate_seen(0, 3, 1)],
-    );
+fn an_open_truncate_stops_at_the_end_its_caller_saw() {
+    let (state, _) = fold(&[write(0, 0, &[b"a", b"b", b"c"]), truncate_seen(0, 3, 1)]);
     assert_eq!(state.view().first_seq, Seq(1));
 }
 
@@ -340,6 +431,17 @@ fn the_fingerprint_of_a_truncate_folds_its_seen_end() {
     );
 }
 
+/// A release and a claim of the unset uuid are two values for Paxos: only the
+/// first one can win.
+#[test]
+fn the_fingerprint_of_a_release_is_not_the_one_of_the_unset_uuid() {
+    use crate::journal::{Command, command_fingerprint};
+    assert_ne!(
+        command_fingerprint(&Command::single(set_leader(None, Some(1)))),
+        command_fingerprint(&Command::single(set_leader(0, Some(1)))),
+    );
+}
+
 /// A request of client `client` with id `id`.
 fn from_client(client: u64, id: u64, request: Request) -> Request {
     Request {
@@ -353,15 +455,12 @@ fn from_client(client: u64, id: u64, request: Request) -> Request {
 /// the table, an older request is dropped, and a later one runs.
 #[test]
 fn the_client_table_runs_a_request_once() {
-    let (state, outcomes) = fold_in(
-        WriterMode::Multi,
-        &[
-            from_client(7, 1, write(0, 0, &[b"a"])),
-            from_client(7, 1, write(0, 0, &[b"a"])),
-            from_client(7, 0, write(0, 0, &[b"z"])),
-            from_client(7, 2, write(0, 0, &[b"b"])),
-        ],
-    );
+    let (state, outcomes) = fold(&[
+        from_client(7, 1, write(0, 0, &[b"a"])),
+        from_client(7, 1, write(0, 0, &[b"a"])),
+        from_client(7, 0, write(0, 0, &[b"z"])),
+        from_client(7, 2, write(0, 0, &[b"b"])),
+    ]);
     let first = Outcome::Accepted {
         seq: Seq(0),
         count: 1,
@@ -401,10 +500,7 @@ fn a_copy_of_a_refused_request_gets_the_same_refusal() {
 /// A request of no client skips the table: two copies both run.
 #[test]
 fn a_request_of_no_client_skips_the_table() {
-    let (state, outcomes) = fold_in(
-        WriterMode::Multi,
-        &[write(0, 0, &[b"a"]), write(0, 0, &[b"a"])],
-    );
+    let (state, outcomes) = fold(&[write(0, 0, &[b"a"]), write(0, 0, &[b"a"])]);
     assert!(matches!(outcomes[1], Outcome::Accepted { seq: Seq(1), .. }));
     assert!(state.clients.is_empty());
     assert_eq!(state.next_seq, Seq(2));

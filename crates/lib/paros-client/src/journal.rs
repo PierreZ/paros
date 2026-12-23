@@ -60,8 +60,8 @@ pub enum JournalError {
     Busy,
     /// Only the writer writes: call [`Journal::take_over`] first.
     NotWriter,
-    /// Another program took the journal. The write is not in it, and never
-    /// will be.
+    /// Another program took the journal, or released it to everyone. The
+    /// write is not in it, and never will be.
     Deposed,
     /// The records below this position are gone. Of a write, it says that
     /// another program took the journal and trimmed it: whether the write
@@ -183,17 +183,31 @@ impl<'a, P: RpcProviders> Journal<'a, P> {
     /// [`JournalError::Open`].
     pub async fn take_over(&mut self) -> Result<JournalView, JournalError> {
         self.writer = None;
-        for _ in 0..TAKE_OVERS {
+        let mut opened_again = false;
+        let mut refused = 0;
+        while refused < TAKE_OVERS {
             let old = self.view().await?.leader;
-            // A new id at each try: no late call of an earlier try names it.
+            // A new id at each try and at each handle. A claim that an old
+            // handle sent can land late, and win when `old` is nobody again
+            // after a release: so no later claim uses its id.
             let new = self.draw();
-            let set = |journal: JournalHandle<P>| async move { journal.set_leader(new, old).await };
-            let view = match self.call(set).await? {
-                Ok(view) => view,
+            let set =
+                |journal: JournalHandle<P>| async move { journal.set_leader(Some(new), old).await };
+            let view = match self.ask(set).await {
+                Some(Ok(view)) => view,
                 // A copy whose answer was lost did it.
-                Err(CallError::LeaderRefused(view)) if view.leader == Some(new) => view,
-                Err(CallError::LeaderRefused(_)) => continue,
-                Err(error) => return Err(JournalError::Unexpected(error)),
+                Some(Err(CallError::LeaderRefused(view))) if view.leader == Some(new) => view,
+                Some(Err(CallError::LeaderRefused(_))) => {
+                    refused += 1;
+                    continue;
+                }
+                Some(Err(error)) => return Err(JournalError::Unexpected(error)),
+                None if opened_again => return Err(JournalError::NoAnswer),
+                None => {
+                    self.open_again().await?;
+                    opened_again = true;
+                    continue;
+                }
             };
             self.writer = Some(Writer {
                 uuid: new,

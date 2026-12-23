@@ -5,10 +5,10 @@
 //! slot order (`paros_consensus::journal::state`), and every party runs that
 //! same code. An oracle that only checks that the parties agree passes a
 //! wrong rule. [`JournalSpec`] shares no code with the core's fold: it is
-//! the single-writer contract of `docs/knowledge/concepts/writer-fence.md`
-//! (positions, writes and fencing, leadership, truncation), folded over the commands that a durable quorum chose (the
-//! [`Ledger`](super::ledger::Ledger) knows them from the votes, never from
-//! the core). It uses the core's types only as data.
+//! the contract of `docs/knowledge/concepts/writer-fence.md` (positions,
+//! writes and fencing, leadership, truncation), folded over the commands
+//! that a durable quorum chose (the [`Ledger`](super::ledger::Ledger) knows
+//! them from the votes, never from the core). It uses the core's types only as data.
 //!
 //! The rules, in the order the contract states them:
 //!
@@ -19,34 +19,29 @@
 //!   that ran is `Stale`; the same id is a `Repeat` of the outcome it got;
 //!   a higher id runs, and becomes the client's last request. A request of
 //!   no client (`ClientId::UNSET`) always runs.
-//! - A call under the unset uuid is of the other writer mode: `WrongMode`.
+//! - A journal has one leader value: a uuid, or `None` while anyone writes.
+//!   A call names the leader it writes under, the unset uuid for `None`.
 //! - `Write(uuid, seq, batch)`: below `first_seq` it is `Truncated`. Below
 //!   `next_seq` it is a `Duplicate` when it is exactly the write accepted
 //!   with its first record at `seq` (same uuid, same records), else
 //!   `Refused`. At `next_seq` under the current uuid with records it is
 //!   `Accepted` and takes `[seq, seq + n)`. Anything else is `Refused`.
+//! - `Write(unset, _, batch)` with records, while the leader is `None`, is
+//!   `Accepted` at `next_seq`, whatever position it names. Anything else is
+//!   `Refused`.
 //! - `SetLeader(new, old)` wins when `old` is the current leader, `new` is
-//!   set and `new` is not the current leader. It answers the view after it.
-//! - `Truncate(uuid, up_to)` from the current uuid raises `first_seq` to
-//!   `up_to`, clamped to `next_seq`, never lowered. From anyone else it is
+//!   not, and `new` is not the unset uuid. A `new` of `None` releases the
+//!   journal. It answers the view after it.
+//! - `Truncate(uuid, up_to, seen)` from the current leader (from the unset
+//!   uuid while it is `None`) raises `first_seq` to `up_to`, clamped to
+//!   `seen` and `next_seq`, never lowered. From anyone else it is
 //!   `TruncateRefused`.
 //! - Every refusal names the view it was judged against.
-//!
-//! A **multi-writer** journal (`WriterMode::Multi`) has no leader and no
-//! expected position (the same contract, §2.4):
-//!
-//! - `Write(unset, _, batch)` with records is `Accepted` at `next_seq`,
-//!   whatever position it names, and takes `[next_seq, next_seq + n)`. An
-//!   empty one is `Refused`.
-//! - `Truncate(unset, up_to, seen)` raises `first_seq` as above, from
-//!   anyone.
-//! - A call under a set uuid, and every `SetLeader`, is `WrongMode`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use paros_consensus::journal::{
     ClientId, Command, Control, Entry, JournalView, LeaderUuid, Op, Outcome, RequestId, Seq,
-    WriterMode,
 };
 use paros_consensus::{Slot, Value};
 
@@ -54,25 +49,31 @@ use paros_consensus::{Slot, Value};
 /// give, whatever the core computes.
 pub const JOURNAL_FOLD: &str = "a party folds a slot to the outcome the journal rules give";
 
-/// The oracle of many writers: a write of a multi-writer journal lands in
-/// the journal once, whatever copies of it the log chose. The walk's
-/// writers give each write records of their own (the bytes name the writer
-/// and its operation), so a record that the journal accepts twice is a
-/// write that ran twice (`301b57d:specs/tla/many-writers/`, `OnceInJournal`).
-pub const ONCE_IN_JOURNAL: &str = "a multi-writer write lands in the journal once";
+/// The oracle of many writers: a write lands in the journal once, whatever
+/// copies of it the log chose. The walk's writers give each write records of
+/// their own (the bytes name the writer and its operation), so a record that
+/// the journal accepts twice is a write that ran twice
+/// (`301b57d:specs/tla/many-writers/`, `OnceInJournal`).
+pub const ONCE_IN_JOURNAL: &str = "a write lands in the journal once";
+
+/// The oracle of a claim: a uuid takes the journal once, whatever copies of
+/// its claim the log chose. `None` comes back with each release, so a copy
+/// of `SetLeader(uuid, None)` that ran again would fence the journal for a
+/// writer that let it go. Every claim of the walk draws a new uuid.
+pub const LEADS_ONCE: &str = "a uuid takes the journal once";
 
 /// The journal as the contract defines it, folded in slot order.
 #[derive(Debug, Default)]
 pub struct JournalSpec {
-    /// Who may write: fixed when the journal is created.
-    mode: WriterMode,
     leader: Option<LeaderUuid>,
     next: u64,
     first: u64,
     /// Every accepted write, by the position of its first record.
     accepted: BTreeMap<u64, Entry>,
-    /// Each record a multi-writer journal accepted, and its position.
+    /// Each accepted record, and its position.
     landed: BTreeMap<Value, u64>,
+    /// Every uuid that led.
+    led: BTreeSet<LeaderUuid>,
     /// The client table: per client, its last request that ran and the
     /// outcome it got.
     clients: BTreeMap<ClientId, (RequestId, Outcome)>,
@@ -85,15 +86,6 @@ pub struct JournalSpec {
 }
 
 impl JournalSpec {
-    /// The empty journal of writer mode `mode`.
-    #[must_use]
-    pub fn new(mode: WriterMode) -> Self {
-        Self {
-            mode,
-            ..Self::default()
-        }
-    }
-
     /// The view before `slot` and the outcome of `slot`, once the spec
     /// folded every slot up to it. `chosen(s)` is the command a durable
     /// quorum chose at `s`.
@@ -208,10 +200,8 @@ impl JournalSpec {
     }
 
     fn run(&mut self, op: &Op) -> Outcome {
-        if self.mode == WriterMode::Multi {
-            return self.run_multi(op);
-        }
         match op {
+            Op::Write(entry) if entry.leader == LeaderUuid::UNSET => self.append(entry),
             Op::Write(entry) => self.write(entry),
             Op::Control(Control::SetLeader { new, old }) => self.set_leader(*new, *old),
             Op::Control(Control::Truncate {
@@ -222,52 +212,34 @@ impl JournalSpec {
         }
     }
 
-    /// The rules of a multi-writer journal: no leader, no expected
-    /// position, an open truncate.
-    fn run_multi(&mut self, op: &Op) -> Outcome {
-        match op {
-            Op::Write(entry) if entry.leader == LeaderUuid::UNSET => {
-                let count = entry.records.len() as u64;
-                if count == 0 {
-                    return Outcome::Refused(self.view());
-                }
-                let seq = self.next;
-                for (i, record) in (0..).zip(&entry.records) {
-                    let before = self.landed.insert(record.clone(), seq + i);
-                    assert!(
-                        before.is_none(),
-                        "{ONCE_IN_JOURNAL}: a record landed at position {} and again at {}",
-                        before.unwrap_or_default(),
-                        seq + i
-                    );
-                }
-                self.accepted.insert(seq, entry.clone());
-                self.next = seq + count;
-                Outcome::Accepted {
-                    seq: Seq(seq),
-                    count,
-                }
+    /// A write under the unset uuid: it takes the next position while nobody
+    /// leads.
+    fn append(&mut self, entry: &Entry) -> Outcome {
+        if self.leader.is_some() || entry.records.is_empty() {
+            return Outcome::Refused(self.view());
+        }
+        self.land(entry)
+    }
+
+    /// `entry` takes the next positions.
+    fn land(&mut self, entry: &Entry) -> Outcome {
+        let seq = self.next;
+        for (at, record) in (seq..).zip(&entry.records) {
+            if let Some(before) = self.landed.insert(record.clone(), at) {
+                panic!("{ONCE_IN_JOURNAL}: a record landed at position {before} and again at {at}");
             }
-            Op::Control(Control::Truncate {
-                leader: LeaderUuid::UNSET,
-                up_to,
-                seen,
-            }) => {
-                self.first = self.first.max(up_to.0.min(seen.0).min(self.next));
-                Outcome::Trimmed(self.view())
-            }
-            Op::Write(_) | Op::Control(Control::Truncate { .. } | Control::SetLeader { .. }) => {
-                Outcome::WrongMode(self.view())
-            }
+        }
+        let count = entry.records.len() as u64;
+        self.accepted.insert(seq, entry.clone());
+        self.next = seq + count;
+        Outcome::Accepted {
+            seq: Seq(seq),
+            count,
         }
     }
 
     fn write(&mut self, entry: &Entry) -> Outcome {
         let seq = entry.seq.0;
-        let count = entry.records.len() as u64;
-        if entry.leader == LeaderUuid::UNSET {
-            return Outcome::WrongMode(self.view());
-        }
         if seq < self.first {
             return Outcome::Truncated(self.view());
         }
@@ -275,36 +247,35 @@ impl JournalSpec {
             return if self.accepted.get(&seq) == Some(entry) {
                 Outcome::Duplicate {
                     seq: entry.seq,
-                    count,
+                    count: entry.records.len() as u64,
                 }
             } else {
                 Outcome::Refused(self.view())
             };
         }
-        if self.leader != Some(entry.leader) || seq != self.next || count == 0 {
+        if self.leader != Some(entry.leader) || seq != self.next || entry.records.is_empty() {
             return Outcome::Refused(self.view());
         }
-        self.accepted.insert(seq, entry.clone());
-        self.next = seq + count;
-        Outcome::Accepted {
-            seq: entry.seq,
-            count,
-        }
+        self.land(entry)
     }
 
-    fn set_leader(&mut self, new: LeaderUuid, old: Option<LeaderUuid>) -> Outcome {
-        if old != self.leader || new == LeaderUuid::UNSET || Some(new) == self.leader {
+    fn set_leader(&mut self, new: Option<LeaderUuid>, old: Option<LeaderUuid>) -> Outcome {
+        if old != self.leader || new == self.leader || new == Some(LeaderUuid::UNSET) {
             return Outcome::LeaderRefused(self.view());
         }
-        self.leader = Some(new);
+        if let Some(uuid) = new {
+            assert!(
+                self.led.insert(uuid),
+                "{LEADS_ONCE}: {uuid:?} takes the journal again, from {old:?}"
+            );
+        }
+        self.leader = new;
         Outcome::Leader(self.view())
     }
 
     fn truncate(&mut self, leader: LeaderUuid, up_to: Seq, seen: Seq) -> Outcome {
-        if leader == LeaderUuid::UNSET {
-            return Outcome::WrongMode(self.view());
-        }
-        if self.leader != Some(leader) {
+        let named = (leader != LeaderUuid::UNSET).then_some(leader);
+        if self.leader != named {
             return Outcome::TruncateRefused(self.view());
         }
         self.first = self.first.max(up_to.0.min(seen.0).min(self.next));
@@ -337,8 +308,15 @@ mod tests {
 
     fn claim(new: u128, old: Option<u128>) -> Command {
         one(Op::Control(Control::SetLeader {
-            new: LeaderUuid(new),
+            new: Some(LeaderUuid(new)),
             old: old.map(LeaderUuid),
+        }))
+    }
+
+    fn release(old: u128) -> Command {
+        one(Op::Control(Control::SetLeader {
+            new: None,
+            old: Some(LeaderUuid(old)),
         }))
     }
 
@@ -475,18 +453,46 @@ mod tests {
             claim(1, Some(1)),
             claim(0, Some(1)),
             claim(2, Some(1)),
-            claim(1, Some(2)),
+            release(1),
+            release(2),
+            claim(3, None),
         ]);
         assert_eq!(outcomes[0], Outcome::LeaderRefused(view(None, 0, 0)));
         assert_eq!(outcomes[1], Outcome::Leader(view(Some(1), 0, 0)));
         assert_eq!(outcomes[2], Outcome::LeaderRefused(view(Some(1), 0, 0)));
         assert_eq!(outcomes[3], Outcome::LeaderRefused(view(Some(1), 0, 0)));
         assert_eq!(outcomes[4], Outcome::Leader(view(Some(2), 0, 0)));
+        assert_eq!(outcomes[5], Outcome::LeaderRefused(view(Some(2), 0, 0)));
+        assert_eq!(outcomes[6], Outcome::Leader(view(None, 0, 0)), "released");
+        assert_eq!(outcomes[7], Outcome::Leader(view(Some(3), 0, 0)));
+    }
+
+    /// The message of the oracle that `log` turns red.
+    fn red(log: &[Command]) -> String {
+        let error = std::panic::catch_unwind(|| fold(log)).expect_err("an oracle is red");
+        error.downcast_ref::<String>().cloned().unwrap_or_default()
+    }
+
+    #[test]
+    fn a_copy_of_a_claim_after_the_release_is_red_under_a_new_id() {
+        let claim = |id| {
+            Command::Batch(vec![request(
+                1,
+                id,
+                Op::Control(Control::SetLeader {
+                    new: Some(LeaderUuid(1)),
+                    old: None,
+                }),
+            )])
+        };
+        let outcomes = fold(&[claim(1), release(1), claim(1)]);
         assert_eq!(
-            outcomes[5],
-            Outcome::Leader(view(Some(1), 0, 0)),
-            "reinstated"
+            outcomes[2],
+            Outcome::Repeat(Box::new(Outcome::Leader(view(Some(1), 0, 0)))),
+            "the table answers the copy"
         );
+        let message = red(&[claim(1), release(1), claim(2)]);
+        assert!(message.contains(LEADS_ONCE), "{message}");
     }
 
     #[test]
@@ -513,8 +519,12 @@ mod tests {
             "never lowered"
         );
         assert_eq!(outcomes[5], Outcome::Truncated(view(Some(1), 3, 3)));
-        assert_eq!(outcomes[6], Outcome::WrongMode(view(Some(1), 3, 3)));
-        assert_eq!(outcomes[7], Outcome::WrongMode(view(Some(1), 3, 3)));
+        assert_eq!(
+            outcomes[6],
+            Outcome::Refused(view(Some(1), 3, 3)),
+            "unfenced"
+        );
+        assert_eq!(outcomes[7], Outcome::TruncateRefused(view(Some(1), 3, 3)));
     }
 
     #[test]
@@ -534,17 +544,9 @@ mod tests {
         );
     }
 
-    /// The outcomes of `log` on a multi-writer journal.
-    fn fold_multi(log: &[Command]) -> Vec<Outcome> {
-        let mut spec = JournalSpec::new(WriterMode::Multi);
-        let last = Slot(log.len() as u64 - 1);
-        spec.judge(last, |s| log.get(usize::try_from(s.0).ok()?));
-        spec.folded.into_iter().flat_map(|(_, o)| o).collect()
-    }
-
     #[test]
-    fn a_multi_writer_write_takes_the_next_position_whatever_it_names() {
-        let outcomes = fold_multi(&[
+    fn a_write_with_no_leader_takes_the_next_position_whatever_it_names() {
+        let outcomes = fold(&[
             write(0, 7, b"a"),
             write(0, 0, b"bc"),
             write(0, 1, b""),
@@ -567,14 +569,43 @@ mod tests {
             }
         );
         assert_eq!(outcomes[2], Outcome::Refused(view(None, 3, 0)), "empty");
-        assert_eq!(outcomes[3], Outcome::WrongMode(view(None, 3, 0)), "a uuid");
-        assert_eq!(outcomes[4], Outcome::WrongMode(view(None, 3, 0)), "a claim");
-        assert_eq!(outcomes[5], Outcome::WrongMode(view(None, 3, 0)), "fenced");
+        assert_eq!(outcomes[3], Outcome::Refused(view(None, 3, 0)), "a uuid");
+        assert_eq!(outcomes[4], Outcome::Leader(view(Some(1), 3, 0)));
+        assert_eq!(outcomes[5], Outcome::Trimmed(view(Some(1), 3, 1)));
     }
 
     #[test]
-    fn anyone_truncates_a_multi_writer_journal_up_to_what_it_saw() {
-        let outcomes = fold_multi(&[
+    fn a_retry_learns_its_fate_across_a_release() {
+        let outcomes = fold(&[
+            claim(1, None),
+            write(1, 0, b"a"),
+            release(1),
+            write(1, 0, b"a"),
+            write(1, 1, b"b"),
+            write(0, 0, b"b"),
+            truncate(1, 1),
+        ]);
+        assert_eq!(
+            outcomes[3],
+            Outcome::Duplicate {
+                seq: Seq(0),
+                count: 1
+            }
+        );
+        assert_eq!(outcomes[4], Outcome::Refused(view(None, 1, 0)), "fenced");
+        assert_eq!(
+            outcomes[5],
+            Outcome::Accepted {
+                seq: Seq(1),
+                count: 1
+            }
+        );
+        assert_eq!(outcomes[6], Outcome::TruncateRefused(view(None, 2, 0)));
+    }
+
+    #[test]
+    fn anyone_truncates_a_journal_with_no_leader_up_to_what_it_saw() {
+        let outcomes = fold(&[
             write(0, 0, b"abc"),
             truncate_seen(0, 3, 1),
             truncate_seen(0, 9, 9),
@@ -588,7 +619,7 @@ mod tests {
     #[test]
     fn a_copy_under_its_own_id_runs_once_and_under_a_new_id_is_red() {
         let write = |id, bytes: &[u8]| request(1, id, Op::Write(entry(0, 0, bytes)));
-        let outcomes = fold_multi(&[
+        let outcomes = fold(&[
             Command::Batch(vec![write(1, b"a")]),
             Command::Batch(vec![write(1, b"a")]),
         ]);
@@ -603,8 +634,7 @@ mod tests {
             Command::Batch(vec![write(1, b"a")]),
             Command::Batch(vec![write(2, b"a")]),
         ];
-        let error = std::panic::catch_unwind(|| fold_multi(&log)).expect_err("a write twice");
-        let message = error.downcast_ref::<String>().cloned().unwrap_or_default();
+        let message = red(&log);
         assert!(message.contains(ONCE_IN_JOURNAL), "{message}");
     }
 

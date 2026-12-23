@@ -192,7 +192,7 @@ fn main() {
 
     println!("== 2. a client becomes the writer");
     let batch = cluster.request(Op::Control(Control::SetLeader {
-        new: WRITER,
+        new: Some(WRITER),
         old: None,
     }));
     let id = batch[0].id;

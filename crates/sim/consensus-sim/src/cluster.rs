@@ -49,8 +49,8 @@ use paros_consensus::contract::ResultBatch;
 use paros_consensus::contract::message::Audience;
 use paros_consensus::contract::write::{AcceptorWrite, MustSync};
 use paros_consensus::journal::{
-    ClientId, Command, Control, Entry, LeaderUuid, Op, Outcome, Request, RequestId, Seq,
-    WriterMode, command_fingerprint,
+    ClientId, Command, Control, Entry, JournalView, LeaderUuid, Op, Outcome, Request, RequestId,
+    Seq, command_fingerprint,
 };
 use paros_consensus::matchmaker::{
     GcAck, GcRequest, MatchReply, MatchRequest, ReconfigureReply, ReconfigureRequest, ToMatchmaker,
@@ -72,7 +72,7 @@ use crate::oracle::reads::Reads;
 use crate::oracle::seats::Seats;
 
 pub use cut_off::READ_PAST_REFUSAL;
-pub use flavor::{Flavor, Mutant, SEEDS, Steer};
+pub use flavor::{Clients, Flavor, Mutant, SEEDS, Steer};
 pub use lost_member::{COLUMN_SERVES, GRID_ADVANCES, NO_LOST_COLUMN, STEADY_GRID};
 pub use readers::READ_ANSWERED;
 pub use removed::REMOVED_LEADER_ENDS;
@@ -332,22 +332,36 @@ pub mod reach {
     pub const OWNER_CRASH_DECIDING: &str = "cluster: an owner crashed while its decree ran";
     /// An owner crashed while it published a chosen set.
     pub const OWNER_CRASH_PUBLISHING: &str = "cluster: an owner crashed while it published";
-    /// A writer of a multi-writer journal sent its request again to a
+    /// One of many writers sent its request again to a
     /// leader it had not sent it to.
     pub const MULTI_RESENT_ELSEWHERE: &str =
         "cluster: a writer sent a request again to another leader";
-    /// A writer of a multi-writer journal got the answer of a request it
+    /// One of many writers got the answer of a request it
     /// sent more than once.
     pub const MULTI_ANSWERED_AFTER_RESEND: &str =
         "cluster: a writer got the answer of a re-sent request";
-    /// The client table answered a copy of a multi-writer write that ran.
+    /// The client table answered a copy of an accepted write of many writers.
     pub const MULTI_COPY_ANSWERED: &str =
-        "cluster: the table answered a copy of a multi-writer write";
+        "cluster: the table answered a copy of one of many writers";
     /// A truncate of one writer cut records of another writer.
     pub const MULTI_CUT_OTHER: &str = "cluster: a writer's truncate cut another writer's records";
-    /// A call of the other writer mode was refused.
-    pub const MULTI_WRONG_MODE: &str = "cluster: a call of the other writer mode was refused";
-    /// One slot accepted the writes of two writers of a multi-writer journal.
+    /// A write under no leader was refused, because a writer led.
+    pub const MULTI_SHUT_OUT: &str = "cluster: a write under no leader was refused by a claim";
+    /// A write under a uuid that led was refused, because its writer released
+    /// the journal or lost it, and nobody leads.
+    pub const MULTI_LATE_WRITE_REFUSED: &str =
+        "cluster: a late fenced write was refused with no leader";
+    /// A writer released the journal, so anyone may write.
+    pub const MULTI_RELEASED: &str = "cluster: a writer released the journal";
+    /// A claim of a journal with no leader won, above the slot of a release.
+    pub const MULTI_CLAIMED_AGAIN: &str = "cluster: a claim won after a release";
+    /// A writer that led sent its accepted write again after the release,
+    /// and the log answered it.
+    pub const MULTI_FOUND_AFTER_RELEASE: &str = "cluster: a retry found its write after a release";
+    /// The table stopped a copy of a claim that would win again: its uuid led
+    /// before, and its `old` was in force.
+    pub const MULTI_OLD_CLAIM_STOPPED: &str = "cluster: the table stopped a copy of an old claim";
+    /// One slot accepted the writes of two of many writers.
     pub const MULTI_TWO_WRITERS: &str = "cluster: one slot accepted the writes of two writers";
     /// An owner starved one member of the bootstrap, then crashed at the
     /// chosen set (in a `StarvedMember` walk, once the other members serve
@@ -606,7 +620,7 @@ pub struct Cluster {
     stepped_after_compaction: bool,
     /// The writing client of the journal.
     client: Client,
-    /// The writers of a multi-writer journal (`cluster/writers.rs`).
+    /// The many writers of the journal (`cluster/writers.rs`).
     writers: writers::Writers,
     /// The faults stopped (`Model::calm`): no steer drops a message, except the cut
     /// of [`Steer::CutOffNode`] (`cluster/cut_off.rs`) or
@@ -772,7 +786,7 @@ impl Model for Cluster {
             {
                 self.usurp(cx);
             }
-            Action::Propose if self.flavor.writers == WriterMode::Multi => self.write_many(cx),
+            Action::Propose if self.flavor.clients == Clients::ManyWriters => self.write_many(cx),
             Action::Propose => self.propose(cx),
             Action::Claim => self.claim(cx),
             Action::StepDown => self.step_down(cx),
@@ -1285,7 +1299,7 @@ impl Cluster {
             proxies: Vec::new(),
             replicas: Vec::new(),
             matchmakers: Vec::new(),
-            ledger: Ledger::new(rule, flavor.writers),
+            ledger: Ledger::new(rule),
             seats: Seats::default(),
             losses: seats::Losses::default(),
             reads: Reads::default(),
@@ -1545,7 +1559,6 @@ impl Cluster {
             proxy_count: usize::try_from(self.flavor.proxies).expect("a few proxies"),
             replica_count: usize::try_from(self.flavor.replicas).expect("a few replicas"),
             unbatcher_count: usize::try_from(self.flavor.unbatchers).expect("a few unbatchers"),
-            writer_mode: self.flavor.writers,
             ..Config::new(id, paros_consensus::journal::JournalId::UNSET)
         }
     }
@@ -2184,7 +2197,7 @@ impl Cluster {
             cx.record(event);
         }
         sometimes!(command.requests().len() > 1, reach::BATCH);
-        if self.flavor.writers == WriterMode::Multi {
+        if self.flavor.clients == Clients::ManyWriters {
             let writers: BTreeSet<ClientId> = command
                 .requests()
                 .iter()
@@ -2196,20 +2209,28 @@ impl Cluster {
                 .collect();
             sometimes!(writers.len() > 1, reach::MULTI_TWO_WRITERS);
         }
-        let mut first = before.first_seq;
+        let mut view = before;
         for (request, outcome) in command.requests().iter().zip(outcomes) {
-            self.applied_request(slot, request, outcome, first);
-            if let Outcome::Trimmed(after) = outcome {
-                first = after.first_seq;
+            self.applied_request(slot, request, outcome, &view);
+            match outcome {
+                Outcome::Trimmed(after) | Outcome::Leader(after) => view = *after,
+                Outcome::Accepted { seq, count } => view.next_seq = Seq(seq.0 + count),
+                _ => {}
             }
         }
     }
 
     /// The reach of one request that a party applied at `slot`, over the
-    /// journal's `first` position just before the request.
-    fn applied_request(&mut self, slot: Slot, request: &Request, outcome: &Outcome, first: Seq) {
-        if self.flavor.writers == WriterMode::Multi {
-            self.writers.applied(request, outcome, first);
+    /// journal as it stood just `before` the request.
+    fn applied_request(
+        &mut self,
+        slot: Slot,
+        request: &Request,
+        outcome: &Outcome,
+        before: &JournalView,
+    ) {
+        if self.flavor.clients == Clients::ManyWriters {
+            self.writers.applied(slot, request, outcome, before);
         }
         sometimes!(matches!(outcome, Outcome::Repeat(_)), reach::REPEAT);
         sometimes!(matches!(outcome, Outcome::Stale), reach::STALE);
@@ -2234,7 +2255,7 @@ impl Cluster {
             );
         }
         sometimes!(
-            matches!(outcome, Outcome::Trimmed(after) if after.first_seq > first),
+            matches!(outcome, Outcome::Trimmed(after) if after.first_seq > before.first_seq),
             reach::TRUNCATE_MOVED
         );
         sometimes!(matches!(outcome, Outcome::Leader(_)), reach::SET_LEADER);
@@ -2754,7 +2775,7 @@ impl Cluster {
         self.propose_batch(leader, batch, cx);
     }
 
-    /// The writers of a multi-writer journal write at a leader: a few send
+    /// The many writers write at a leader: a few send
     /// their pending request again, or start a new one.
     fn write_many(&mut self, cx: &mut Cx<'_, Self>) {
         let Some(leader) = self.pick_leader(cx) else {
@@ -2769,7 +2790,7 @@ impl Cluster {
     /// The writers' clocks: each request whose timeout ran out goes again
     /// to a leader, in every phase of the walk.
     fn tick_writers(&mut self, cx: &mut Cx<'_, Self>) {
-        if self.flavor.writers != WriterMode::Multi {
+        if self.flavor.clients != Clients::ManyWriters {
             return;
         }
         let Some(leader) = self.pick_leader(cx) else {
@@ -2818,14 +2839,17 @@ impl Cluster {
             .replica()
             .journal()
             .leader;
-        self.next_uuid = self.next_uuid.max(old.map_or(0, |u| u.0)) + 1;
+        self.next_uuid += 1;
         let new = LeaderUuid(self.next_uuid);
         self.next_claim += 1;
         let request = Request {
             client: CLAIMER,
             id: RequestId(self.next_claim),
             reply_to: paros_consensus::journal::ClientAddress::default(),
-            op: Op::Control(Control::SetLeader { new, old }),
+            op: Op::Control(Control::SetLeader {
+                new: Some(new),
+                old,
+            }),
         };
         let node = self.node_mut(leader).live.as_mut().expect("a leader is up");
         let _ = node.propose(vec![request]);

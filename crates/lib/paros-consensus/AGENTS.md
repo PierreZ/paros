@@ -80,7 +80,7 @@ before you change the module. The table gives only the entry points.
 |---|---|
 | ids, ballots, slots, the bytes a value holds | `types.rs` |
 | every quorum question, the shape of a grid, the column and the proxy of a slot | `membership/` |
-| what the log carries, and the journal rules judged at apply (writer fence, client table, writer modes) | `journal/` |
+| what the log carries, and the journal rules judged at apply (writer fence, client table) | `journal/` |
 | what a driver must honor: messages, writes, the storage port, page sizes, feedback | `contract/` |
 | a map with a floor under it | `retained.rs` |
 | promise, votes, acceptor floor, faulty entries (CTRL) | `acceptor.rs`, `acceptor/` |
