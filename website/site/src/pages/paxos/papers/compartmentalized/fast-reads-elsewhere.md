@@ -1,0 +1,35 @@
+---
+layout: ../../../../layouts/Paper.astro
+paper: compartmentalized
+topic: fast-reads-elsewhere
+scenes: "fast-reads-elsewhere"
+description: Leases need clocks that agree, and Harmonia needs a special switch. The reads of the paper need neither.
+---
+
+A read changes nothing, so it should not need the full protocol. What do other protocols need for a
+fast read?
+
+<div data-scene="fast-reads-elsewhere"><p class="aside">The animation needs JavaScript.</p></div>
+
+**Leases need synchronized clocks, and Harmonia needs a special switch; Compartmentalized MultiPaxos
+needs neither, and it has no read bottleneck.**
+
+- **A lease for the leader** is a common way. While the leader holds the lease, no other node can
+  become leader, so the leader can read from its own state. But the clocks must agree to some degree,
+  which is not possible everywhere, and the leader is still a bottleneck for reads.
+- **Raft** has a similar method that needs no clocks. The leader is still a bottleneck for reads.
+- **Paxos Quorum Leases** can give a lease for a set of objects to any set of nodes, not only to the
+  leader. Each of these nodes can read the objects locally. The clocks must agree here also.
+- **Harmonia** is a family of protocols that use a special network switch for high throughput and low
+  latency. It is very fast when few clients use the same data, and slower when more do, as
+  [CRAQ](../craq/) is. It also needs clocks that agree.
+- **FLAIR** is similar and uses special hardware too.
+
+The paper calls Paxos Quorum Leases a special case of Paxos Quorum Reads. There, a read quorum is any
+one node that holds the lease. A write quorum is any majority that includes all the nodes with a
+lease.
+
+## In paros
+
+- paros builds the [leaderless read](../leaderless-read/) of the paper, with no lease and no clock:
+  [`quorum_read.rs`](https://github.com/PierreZ/paros/blob/main/crates/lib/paros-consensus/src/quorum_read.rs).
