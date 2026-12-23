@@ -129,6 +129,7 @@ fn a_cell_holds_on_a_calm_network() {
             "init stopped in the middle",
             "reign goes on in the same term",
             "takeover that outlives its lease",
+            "late register refused while faults ran",
         ],
     );
 }

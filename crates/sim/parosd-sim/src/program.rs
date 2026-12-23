@@ -71,9 +71,18 @@ use crate::record::{LATE_REGISTER, Record};
 use crate::status::{self, InForce, Looker};
 use crate::{GROUP, LIMITS, failed, socket};
 
-/// How long the program tries to form the cell while the faults run, and
-/// how long it writes to a cell that is formed.
-pub const RUN_FOR: Duration = Duration::from_secs(30);
+/// The longest time that one late call of `register` goes on: a cell gives
+/// itself a new controller in that time on most seeds.
+const REGISTER_FOR: Duration = Duration::from_secs(15);
+
+/// How long the program tries to form the cell while the faults run.
+pub const FORM_FOR: Duration = Duration::from_secs(30);
+
+/// How long the program uses a cell that is formed while the faults run. The
+/// first controller of a cell serves after about 25 seconds, because the lease
+/// of the election is above two call timeouts of a journal. So a shorter time
+/// shows the controller almost only after the faults stopped.
+pub const USE_FOR: Duration = Duration::from_secs(60);
 
 /// The windows of faults of a run in waves. The cell forms in the first one.
 /// Then it heals with no fault, and a controller serves: it needs a lease of
@@ -178,7 +187,7 @@ impl Workload for Program {
             return Ok(());
         }
         let (driver, runtime) = Runtime::listen(ctx, 6000, self.planted).await?;
-        let end = ctx.time().now() + RUN_FOR;
+        let end = ctx.time().now() + FORM_FOR;
         let work = async {
             runtime.form(Some(end)).await?;
             if runtime.record.plan().is_none() {
@@ -187,7 +196,7 @@ impl Workload for Program {
             runtime.record.count("cell formed before the reboots");
             // A journal to use from the first reboot on.
             let creator = runtime.creator();
-            let end = ctx.time().now() + RUN_FOR;
+            let end = ctx.time().now() + FORM_FOR;
             if creator.create_tenant(end).await? && creator.create_journal(end).await?.is_some() {
                 runtime.record.count("journal created before the reboots");
             }
@@ -206,12 +215,12 @@ impl Workload for Program {
             // heals a cell that a fault stopped in the middle. So the program
             // goes on with it between two windows.
             let start = ctx.time().now();
-            let form_for = if self.waves { waves::most() } else { RUN_FOR };
+            let form_for = if self.waves { waves::most() } else { FORM_FOR };
             runtime.form(Some(start + form_for)).await?;
             let plan = runtime.record.plan();
             if !self.waves {
                 return match plan {
-                    Some(plan) => runtime.write_all(&plan, ctx.time().now() + RUN_FOR).await,
+                    Some(plan) => runtime.write_all(&plan, ctx.time().now() + USE_FOR).await,
                     None => Ok(()),
                 };
             }
@@ -474,8 +483,7 @@ impl Runtime {
     }
 
     fn calls(&self, machines: Vec<SocketAddr>) -> Calls<SimProviders> {
-        let providers = self.ctx.providers().clone();
-        Calls::new(providers, self.rpc.clone(), machines, Patience::DEFAULT)
+        self.calls_for(machines, Patience::DEFAULT.total)
     }
 
     fn open(
@@ -491,12 +499,17 @@ impl Runtime {
 
     /// The calls that ask the controller through `machine` alone, one time.
     fn calls_once(&self, machine: SocketAddr) -> Calls<SimProviders> {
+        self.calls_for(vec![machine], Duration::ZERO)
+    }
+
+    /// The calls to `machines` that go on for `total`.
+    fn calls_for(&self, machines: Vec<SocketAddr>, total: Duration) -> Calls<SimProviders> {
         let patience = Patience {
-            total: Duration::ZERO,
+            total,
             ..Patience::DEFAULT
         };
         let providers = self.ctx.providers().clone();
-        Calls::new(providers, self.rpc.clone(), vec![machine], patience)
+        Calls::new(providers, self.rpc.clone(), machines, patience)
     }
 
     /// The client of the controller.
@@ -1042,11 +1055,15 @@ impl Runtime {
                     let why = format!("service: register of the old {:x}: {answer:?}", id.0);
                     return Err(failed(why));
                 }
-                self.record.count("register of a replaced machine");
+                self.record
+                    .count("register of a replaced machine in the quiet tail");
             }
         }
         let refused = || self.record.counts().get(LATE_REGISTER).copied();
         let before = refused();
+        if before.is_some() {
+            self.record.count("late register refused while faults ran");
+        }
         for via in machines.iter().cycle() {
             let late = MachineId(self.ctx.random().random());
             let answer = join::register(&self.calls_once(*via), late, machines[0]).await;
@@ -1070,7 +1087,7 @@ impl Runtime {
     async fn register_late(&self, end: Duration) -> SimulationResult<()> {
         let random = self.ctx.random();
         while !self.over(end) {
-            self.sleep_up_to(Duration::from_secs(4)).await?;
+            self.sleep_up_to(Duration::from_secs(1)).await?;
             let machines = self.machines();
             let at = machines[random.random_range(0..machines.len())];
             // One that the cell may know, or one whose first call is late.
@@ -1078,7 +1095,15 @@ impl Runtime {
             let known = gone.last().filter(|_| random.random_bool(0.5));
             let id = known.map_or_else(|| MachineId(random.random()), |id| *id);
             let via = machines[random.random_range(0..machines.len())];
-            match join::register(&self.calls_once(via), id, at).await {
+            // A machine that is no controller answers "not ready". So half of
+            // the calls ask every machine again, until a controller looks.
+            let calls = if random.random_bool(0.5) {
+                self.calls_once(via)
+            } else {
+                let left = end.saturating_sub(self.ctx.time().now());
+                self.calls_for(machines, left.min(REGISTER_FOR))
+            };
+            match join::register(&calls, id, at).await {
                 Err(JoinError::Replaced) => self.record.count("register of a replaced machine"),
                 answer if is_unserved(answer) => {}
                 // The machine did not register its new id yet.

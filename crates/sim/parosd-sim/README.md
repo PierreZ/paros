@@ -63,8 +63,8 @@ end.
 - **One id**: a machine has another id than at its last start, and no fault took
   its manifest.
 - **Service**: the cell replaces a machine that still has its disk, or takes the
-  `register` of an id that no machine has. The program sends such calls at every
-  moment of a run.
+  `register` of an id that no machine has. The program sends such calls from the
+  time that the cell is formed, and again in the quiet tail.
 - **Votes** (the judge of journal-sim): a node forgets a vote.
 - **Ledger**: a journal gives a record more times than it was sent, gives one
   that nobody sent, or loses an acknowledged one.

@@ -11,7 +11,7 @@
 //!   `cell replay-waves <level> <seed>` when the report says `waves`.
 //! - `cell <break> <level> <seeds>`: machines that break a rule. A red seed is
 //!   expected. The breaks: `format-again`, `older-manifest`, `loses-manifest`,
-//!   `loses-store`, `stops-reading`, `leads-without-term`, `stops-on-refusal`,
+//!   `loses-store`, `stops-reading`, `leads-without-term`, `leads-late`, `stops-on-refusal`,
 //!   `new-id-on-repeat`, `never-silent`, `health-hides-task`,
 //!   `status-trusts-silence`, `status-trusts-address`,
 //!   `status-keeps-controller`, `status-keeps-members`,
@@ -33,7 +33,7 @@ fn main() -> ExitCode {
     let Some(campaign) = campaign else {
         eprintln!(
             "usage: cell run|waves|canary|canary-waves|format-again|older-manifest|loses-manifest|loses-store\
-             |stops-reading|leads-without-term|stops-on-refusal|new-id-on-repeat|never-silent\
+             |stops-reading|leads-without-term|leads-late|stops-on-refusal|new-id-on-repeat|never-silent\
              |health-hides-task\
              |status-trusts-silence|status-trusts-address|status-keeps-controller\
              |status-keeps-members|status-has-no-limit|registers-unasked \

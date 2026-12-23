@@ -63,7 +63,8 @@ pub enum Break {
     /// `parosctl status` has no time limit for its facts.
     StatusHasNoLimit,
     /// The controller registers an id that no machine has, at the address of
-    /// a machine.
+    /// a machine. It shows that the judge sees such a record; the check at the
+    /// address itself has the test `old_disk` of parosd.
     RegistersUnasked,
 }
 
