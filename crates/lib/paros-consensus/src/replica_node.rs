@@ -728,17 +728,21 @@ impl ReplicaNode {
         }
         // A client table larger than one page crosses in several pages of
         // one point: the replica gathers them, as a node does.
-        let state = match self.catch_up.take_page(point, state, start, next) {
-            Page::Whole(state) => state,
-            Page::More(_) | Page::Restart => {
-                self.request_catch_up(from, self.catch_up_need());
-                return;
-            }
-            Page::Ignore => {
-                self.counters.ignored += 1;
-                return;
-            }
-        };
+        let state =
+            match self
+                .catch_up
+                .take_page(point, state, start, next, self.limits.table_patience)
+            {
+                Page::Whole(state) => state,
+                Page::More(_) | Page::Restart => {
+                    self.request_catch_up(from, self.catch_up_need());
+                    return;
+                }
+                Page::Ignore => {
+                    self.counters.ignored += 1;
+                    return;
+                }
+            };
         self.trim_to(point, state);
         self.catch_up.answered();
         // The walk after the jump may apply a `Truncate` above the point.

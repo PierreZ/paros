@@ -516,6 +516,75 @@ fn a_trim_point_is_served_in_pages_of_the_client_table() {
     assert_eq!(table_from, None, "the last page names no next one");
 }
 
+/// The node holds the first page of the trim point 9 of node 0, and follows
+/// node 2, whose trim point is 7. While node 0 answers, the node jumps to 9.
+/// Once node 0 is lost, no peer serves the point 9: the node gives it up and
+/// jumps to 7, at the default limits.
+#[test]
+fn a_node_leaves_a_trim_point_whose_only_peer_is_lost() {
+    use crate::journal::state::{Executed, JournalState, Outcome};
+    use crate::journal::{ClientId, RequestId};
+    use crate::replica::catch_up::serve::page_of_table;
+    let mut table = JournalState::default();
+    for c in 1..=5 {
+        table.clients.insert(
+            ClientId(c),
+            Executed {
+                id: RequestId(c),
+                outcome: Outcome::Accepted {
+                    seq: Seq(c),
+                    count: 1,
+                },
+            },
+        );
+    }
+    let trimmed = |from: u64, point: u64, start: Option<ClientId>| {
+        let (state, next) = page_of_table(table.clone(), start, 2);
+        Message::TrimmedTo {
+            from: NodeId(from),
+            point: Slot(point),
+            state,
+            start,
+            next,
+        }
+    };
+    for lost in [false, true] {
+        let mut n = node(1, &[0, 1, 2]);
+        let _ = n.catch_up_request(Slot(0));
+        n.step(trimmed(0, 9, None));
+        let mut beats = 0;
+        while n.hard_state().chosen_index.is_none() {
+            beats += 1;
+            assert!(beats <= 2 * Limits::DEFAULT.table_patience, "lost: {lost}");
+            n.step(Message::Heartbeat {
+                from: NodeId(2),
+                ballot: ballot(1, 2),
+                commit: Some(Slot(8)),
+                config: None,
+                fence: None,
+                gc_floor: None,
+                floor: Slot(0),
+                beat: 0,
+            });
+            let mut asked = drain(&mut n);
+            while let Some((to, message)) = asked.pop() {
+                let Message::CatchUpRequest { table_from, .. } = message else {
+                    continue;
+                };
+                match to.0 {
+                    0 if !lost => n.step(trimmed(0, 9, table_from)),
+                    2 => n.step(trimmed(2, 7, table_from)),
+                    _ => {}
+                }
+                asked.extend(drain(&mut n));
+            }
+        }
+        let point = if lost { 7 } else { 9 };
+        assert_eq!(n.hard_state().chosen_index, Some(Slot(point - 1)));
+        assert_eq!(n.replica().journal().clients, table.clients, "lost: {lost}");
+    }
+}
+
 /// A trim point whose page holds more than `TABLE_PAGE` rows comes from no
 /// correct peer: the node ignores it whole.
 #[test]

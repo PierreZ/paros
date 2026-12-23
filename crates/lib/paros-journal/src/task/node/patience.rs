@@ -21,10 +21,12 @@
 //! without that node, and only a new campaign brings the node back.
 //!
 //! Each timeout that a node outside the configuration of its next campaign
-//! draws is in the widest range, whatever its own campaigns were, and the
-//! node draws again when it goes into or out of that configuration. A
-//! member that lost campaigns waits no longer than that, and campaigns
-//! before it. With its own doublings, a node outside the configuration
+//! draws while it does not lead is in the widest range, whatever its own
+//! campaigns were, and the node draws again when it goes into or out of that
+//! configuration. While it leads, it draws in the range of a member: a leader
+//! waits for its own stalled slot, not for a campaign. A member that lost
+//! campaigns waits no longer than the widest range, and campaigns before the
+//! node outside. With its own doublings, a node outside the configuration
 //! that lost fewer campaigns than the members would win each election and
 //! resign each time, and the members would wait longer and longer.
 
@@ -98,14 +100,10 @@ impl Patience {
     }
 
     /// The range of the next timeout, in ticks. The first campaign waits
-    /// the first range for its own answers. A node `outside` the
-    /// configuration it knows waits the widest range.
-    pub(super) fn range(&self, outside: bool) -> (u64, u64) {
-        let doublings = if outside {
-            self.limit
-        } else {
-            self.doublings()
-        };
+    /// the first range for its own answers. A `spare`, a node outside the
+    /// configuration it knows that does not lead, waits the widest range.
+    pub(super) fn range(&self, spare: bool) -> (u64, u64) {
+        let doublings = if spare { self.limit } else { self.doublings() };
         let factor = 1_u64.checked_shl(doublings).unwrap_or(u64::MAX);
         let (low, high) = self.first;
         (low.saturating_mul(factor), high.saturating_mul(factor))
