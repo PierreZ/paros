@@ -113,8 +113,8 @@ that they can call. The default is a free port of `127.0.0.1`.
 
 The library holds everything but the process: `program::run` takes the
 providers of moonpool from its caller, so a simulation runs the same program.
-The example `cell_sim` of `crates/bin/parosd` runs the commands
-under moonpool-sim.
+The tests of `crates/bin/parosd/tests/client/` run the commands under
+moonpool-sim.
 
 ## Limits
 

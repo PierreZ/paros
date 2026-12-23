@@ -1,0 +1,240 @@
+//! A program that uses a cell of five machines, on the simulated network and
+//! disks of moonpool-sim.
+//!
+//! The machines are the real ones ([`parosd::run`]): they elect a controller,
+//! and each journal runs on them. Two tenants use one journal name for two
+//! journals. Then one machine dies, and both journals go on.
+//!
+//! Run it with `cargo run -p parosd --example cell`.
+
+use std::net::SocketAddr;
+use std::pin::pin;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use async_trait::async_trait;
+use futures::future::{Either, select};
+use moonpool_rpc::{RpcConfig, RpcDriver};
+use moonpool_sim::{
+    Process, SimContext, SimProviders, SimulationBuilder, SimulationError, SimulationResult,
+    TimeProvider, Workload,
+};
+use paros_client::{
+    Client, JournalName, Patience, Seq, Tenant, TenantName, Value, WriteLimits, rpc_config,
+};
+use paros_journal_moonpool::JournalRpc;
+use parosd::{Reports, Settings};
+
+/// The machines of the cell: the processes `10.0.1.1` to `10.0.1.5`.
+const MACHINES: u8 = 5;
+
+/// The end of a journal, wherever it is.
+const END: Seq = Seq(u64::MAX);
+
+/// The address of machine `n`, from 1.
+fn socket(n: u8) -> SocketAddr {
+    SocketAddr::from(([10, 0, 1, n], 4500))
+}
+
+fn failed(error: impl std::fmt::Display) -> SimulationError {
+    SimulationError::InvalidState(error.to_string())
+}
+
+fn records(texts: &[&str]) -> Vec<Value> {
+    let texts = texts.iter();
+    texts.map(|text| Value::from(text.as_bytes())).collect()
+}
+
+/// The machine that is dead, once there is one.
+#[derive(Clone, Default)]
+struct Dead(Arc<Mutex<Option<SocketAddr>>>);
+
+impl Dead {
+    fn get(&self) -> Option<SocketAddr> {
+        *self.0.lock().expect("no thread panicked")
+    }
+
+    fn set(&self, machine: SocketAddr) {
+        *self.0.lock().expect("no thread panicked") = Some(machine);
+    }
+}
+
+/// One machine of the cell, until it dies.
+struct Machine(Dead);
+
+#[async_trait]
+impl Process for Machine {
+    fn name(&self) -> &'static str {
+        "machine"
+    }
+
+    async fn run(&mut self, ctx: &SimContext) -> SimulationResult<()> {
+        let me: SocketAddr = format!("{}:4500", ctx.my_ip()).parse().map_err(failed)?;
+        let others = (1..=MACHINES).map(socket).filter(|other| *other != me);
+        let settings = Settings::new(me, "parosd", others.collect());
+        let watch = Reports(|machine, found| println!("{me}: {machine:?} starts, {found:?}"));
+        let death = async {
+            while self.0.get() != Some(me) {
+                ctx.time().sleep(Duration::from_millis(10)).await?;
+            }
+            Ok(())
+        };
+        let runs = parosd::run(ctx.providers().clone(), &settings, &watch);
+        match select(pin!(runs), pin!(death)).await {
+            Either::Left((ended, _)) => Err(failed(format!("{me}: {ended:?}"))),
+            Either::Right((died, _)) => {
+                println!("{me}: dead");
+                died.map_err(|error: moonpool_sim::TimeError| failed(error))
+            }
+        }
+    }
+}
+
+/// The program that uses the cell.
+struct Program(Dead);
+
+#[async_trait]
+impl Workload for Program {
+    fn name(&self) -> &'static str {
+        "program"
+    }
+
+    async fn run(&mut self, ctx: &SimContext) -> SimulationResult<()> {
+        // A client listens, because a journal sends its answers to it.
+        let config = rpc_config(WriteLimits::DEFAULT, RpcConfig::default());
+        let at = format!("{}:0", ctx.my_ip());
+        let listening = RpcDriver::listen(ctx.providers().clone(), &at, config.clone());
+        let (driver, rpc) = listening.await.map_err(failed)?;
+        let me = rpc.address().expect("the runtime listens");
+        let journals = JournalRpc::register(&rpc, &config).map_err(failed)?;
+        let client = Client::new(
+            ctx.providers().clone(),
+            rpc,
+            journals,
+            me,
+            (1..=MACHINES).map(socket).collect(),
+            Patience::DEFAULT,
+        );
+        match select(pin!(use_cell(&client, &self.0)), pin!(driver.run())).await {
+            Either::Left((done, _)) => done,
+            Either::Right((error, _)) => Err(failed(error)),
+        }
+    }
+}
+
+async fn use_cell(client: &Client<SimProviders>, dead: &Dead) -> SimulationResult<()> {
+    client.init(WriteLimits::DEFAULT).await.map_err(failed)?;
+
+    // Each tenant has its own journal `orders`.
+    let orders = JournalName::new("orders").expect("a name");
+    let [acme, beta] = ["acme", "beta"].map(|name| TenantName::new(name).expect("a name"));
+    for name in [&acme, &beta] {
+        client.create_tenant(name).await.map_err(failed)?;
+        let tenant = client.tenant(name.clone());
+        let id = tenant.create(&orders).await.map_err(failed)?;
+        println!("{name}/orders is {id:?}");
+    }
+    let (acme, beta) = (client.tenant(acme), client.tenant(beta));
+
+    append(&acme, &orders, &["a1", "a2"]).await?;
+    append(&beta, &orders, &["b1", "b2", "b3"]).await?;
+    assert_eq!(read(&acme, &orders).await?, records(&["a1", "a2"]));
+    assert_eq!(read(&beta, &orders).await?, records(&["b1", "b2", "b3"]));
+
+    // The first two records of one tenant go. The other tenant keeps its own.
+    trim(&beta, &orders, Seq(2)).await?;
+    assert_eq!(read(&beta, &orders).await?, records(&["b3"]));
+    assert_eq!(read(&acme, &orders).await?, records(&["a1", "a2"]));
+
+    // A machine with a member of both journals dies.
+    let one = acme.describe(&orders).await.map_err(failed)?;
+    let other = beta.describe(&orders).await.map_err(failed)?;
+    let mut members = one.booking().nodes.members.values();
+    let others = &other.booking().nodes.members;
+    let both = members.find(|on| others.values().any(|other| other == *on));
+    // Two groups of three among five machines share one.
+    dead.set(one.machines()[both.expect("a machine with both")]);
+
+    append(&acme, &orders, &["a3"]).await?;
+    append(&beta, &orders, &["b4"]).await?;
+    assert_eq!(read(&acme, &orders).await?, records(&["a1", "a2", "a3"]));
+    assert_eq!(read(&beta, &orders).await?, records(&["b3", "b4"]));
+    println!("both journals go on without the dead machine");
+    Ok(())
+}
+
+/// Writes `texts` at the end of the journal, as its one writer.
+async fn append(
+    tenant: &Tenant<'_, SimProviders>,
+    name: &JournalName,
+    texts: &[&str],
+) -> SimulationResult<()> {
+    let (mut journal, receiving) = tenant.journal(name).await.map_err(failed)?;
+    let work = async {
+        // It replaces the writer before it, which can write nothing more.
+        journal.take_over().await.map_err(failed)?;
+        journal.write(records(texts)).await.map_err(failed)
+    };
+    // The answers of the journal arrive only while `receiving` runs.
+    let at = match select(pin!(work), pin!(receiving.run())).await {
+        Either::Left((done, _)) => done?,
+        Either::Right((error, _)) => return Err(failed(error)),
+    };
+    println!("{texts:?} are at {at:?}");
+    Ok(())
+}
+
+/// Every record that the journal still has.
+async fn read(
+    tenant: &Tenant<'_, SimProviders>,
+    name: &JournalName,
+) -> SimulationResult<Vec<Value>> {
+    let (mut journal, receiving) = tenant.journal(name).await.map_err(failed)?;
+    let work = async {
+        let first = journal.view().await.map_err(failed)?.first_seq;
+        journal.read(first, END).await.map_err(failed)
+    };
+    match select(pin!(work), pin!(receiving.run())).await {
+        Either::Left((done, _)) => done,
+        Either::Right((error, _)) => Err(failed(error)),
+    }
+}
+
+/// Lets every record before `up_to` go.
+async fn trim(
+    tenant: &Tenant<'_, SimProviders>,
+    name: &JournalName,
+    up_to: Seq,
+) -> SimulationResult<()> {
+    let (mut journal, receiving) = tenant.journal(name).await.map_err(failed)?;
+    let work = async {
+        let seen = journal.take_over().await.map_err(failed)?.next_seq;
+        let writer = journal.writer().expect("it took over");
+        let trimmed = journal.handle().truncate(writer, up_to, seen).await;
+        trimmed.map_err(|error| failed(format!("{error:?}")))
+    };
+    let view = match select(pin!(work), pin!(receiving.run())).await {
+        Either::Left((done, _)) => done?,
+        Either::Right((error, _)) => return Err(failed(error)),
+    };
+    assert_eq!(view.first_seq, up_to);
+    Ok(())
+}
+
+fn main() {
+    let dead = Dead::default();
+    let program = Program(dead.clone());
+    let report = SimulationBuilder::new()
+        .processes(usize::from(MACHINES), move || {
+            Box::new(Machine(dead.clone()))
+        })
+        .workload(program)
+        .set_iterations(1)
+        .run()
+        .expect("the simulation is configured");
+    assert!(
+        report.seeds_failing.is_empty(),
+        "a seed failed: {:?}",
+        report.failure_causes
+    );
+}

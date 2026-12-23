@@ -1,0 +1,460 @@
+//! Five real machines, the faults that a test asks for, and the clients.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::future::pending;
+use std::net::SocketAddr;
+use std::pin::pin;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
+
+use async_trait::async_trait;
+use clap::Parser;
+use futures::future::{Either, select};
+use moonpool_rpc::{RpcConfig, RpcDriver};
+use moonpool_sim::{
+    FaultContext, FaultInjector, Process, SimContext, SimProviders, SimTimeProvider,
+    SimulationBuilder, SimulationError, SimulationResult, TimeProvider,
+};
+use paros_client::{
+    Client, JournalError, JournalName, LeaderUuid, Patience, Seq, Tenant, Value, WriteLimits,
+    rpc_config,
+};
+use paros_consensus::WriteOp;
+use paros_consensus::journal::JournalView;
+use paros_consensus::matchmaker::{MatchmakerWriteOp, RegistryStorage};
+use paros_control::cell::{Cell, Command, Description, MachineId, Step, Task};
+use paros_journal::ports::{Network, Storage};
+use paros_journal_moonpool::JournalRpc;
+use paros_journal_moonpool::storage::NodeImage;
+use paros_replicated_state_machine::journal::{CallError, Journal, Page, Written};
+use paros_replicated_state_machine::{StateMachine, record::Record};
+use parosctl::{Cli, CommandError, program};
+use parosd::{Found, Settings, Watch};
+
+/// The machines of the cell: the processes `10.0.1.1` to `10.0.1.5`.
+pub const MACHINES: u8 = 5;
+
+/// The time between two looks at what a test shares with its machines.
+pub const POLL: Duration = Duration::from_millis(50);
+
+/// The time between two looks at the cuts that a test asks for.
+const CUT: Duration = Duration::from_millis(1);
+
+/// How long a machine with `trusts_silence` waits for a read: less than the
+/// time after which it calls a read slow.
+const SILENCE: Duration = Duration::from_millis(500);
+
+/// The seeds of one round of a control.
+const ROUND: usize = 4;
+
+/// The most rounds of a control. At least one seed in four is red, so 40
+/// seeds miss it about one run in a hundred thousand.
+const ROUNDS: usize = 10;
+
+/// The address of machine `n`, from 1.
+pub fn socket(n: u8) -> SocketAddr {
+    SocketAddr::from(([10, 0, 1, n], 4500))
+}
+
+pub fn failed(error: impl std::fmt::Display) -> SimulationError {
+    SimulationError::InvalidState(error.to_string())
+}
+
+/// What a test does to its machines.
+#[derive(Default)]
+pub struct Faults {
+    /// The machines that the test holds down.
+    pub down: BTreeSet<String>,
+    /// The pairs of addresses with no network between them, and until when.
+    cuts: BTreeMap<(String, String), Duration>,
+    /// The next controller that writes the creation of a journal dies before
+    /// it answers.
+    pub dies_after_a_create: bool,
+    /// The machine that died so.
+    pub died: Option<String>,
+    /// A planted break: a machine takes a control journal that does not answer
+    /// for one with nothing new.
+    pub trusts_silence: bool,
+}
+
+#[derive(Clone, Default)]
+pub struct Machines(Arc<Mutex<Faults>>);
+
+impl Machines {
+    pub fn lock(&self) -> MutexGuard<'_, Faults> {
+        self.0.lock().expect("no test thread panicked")
+    }
+
+    /// Waits until `holds`.
+    pub async fn until(
+        &self,
+        ctx: &SimContext,
+        holds: impl Fn(&Faults) -> bool,
+    ) -> SimulationResult<()> {
+        while !holds(&self.lock()) {
+            ctx.time().sleep(POLL).await.map_err(failed)?;
+        }
+        Ok(())
+    }
+
+    /// Cuts each pair of `pairs` for `long`, and returns once the cuts are in
+    /// force.
+    pub async fn cut(
+        &self,
+        ctx: &SimContext,
+        pairs: impl IntoIterator<Item = (String, String)>,
+        long: Duration,
+    ) -> SimulationResult<()> {
+        let until = ctx.time().now() + long;
+        let pairs = pairs.into_iter().map(|pair| (pair, until));
+        self.lock().cuts.extend(pairs);
+        ctx.time().sleep(2 * CUT).await.map_err(failed)
+    }
+}
+
+/// This client and each machine.
+fn to_all(ctx: &SimContext) -> impl Iterator<Item = (String, String)> {
+    let me = ctx.my_ip().to_owned();
+    (1..=MACHINES).map(move |n| (me.clone(), socket(n).ip().to_string()))
+}
+
+/// Cuts this client from every machine for `long`, and returns once the cut
+/// is in force.
+pub async fn cut(ctx: &SimContext, machines: &Machines, long: Duration) -> SimulationResult<()> {
+    machines.cut(ctx, to_all(ctx), long).await
+}
+
+/// Ends the cut of this client.
+pub async fn heal(ctx: &SimContext, machines: &Machines) -> SimulationResult<()> {
+    cut(ctx, machines, Duration::ZERO).await
+}
+
+/// Makes the cuts that a test asks for.
+struct Cuts(Machines);
+
+#[async_trait]
+impl FaultInjector for Cuts {
+    fn name(&self) -> &'static str {
+        "cuts"
+    }
+
+    async fn inject(&mut self, ctx: &FaultContext) -> SimulationResult<()> {
+        let mut in_force = BTreeSet::new();
+        while !ctx.chaos_shutdown().is_cancelled() {
+            let cuts = self.0.lock().cuts.clone();
+            for (pair, until) in cuts {
+                let (one, other) = &pair;
+                if ctx.time().now() >= until {
+                    ctx.heal_partition(one, other)?;
+                    in_force.remove(&pair);
+                    self.0.lock().cuts.remove(&pair);
+                } else if !in_force.contains(&pair) {
+                    ctx.partition(one, other)?;
+                    in_force.insert(pair);
+                }
+            }
+            ctx.sleep(CUT).await?;
+        }
+        Ok(())
+    }
+}
+
+/// One machine: [`parosd::run`], while the test does not hold it down.
+struct Machine(Machines);
+
+#[async_trait]
+impl Process for Machine {
+    fn name(&self) -> &'static str {
+        "machine"
+    }
+
+    async fn run(&mut self, ctx: &SimContext) -> SimulationResult<()> {
+        let me = ctx.my_ip();
+        let at: SocketAddr = format!("{me}:4500").parse().map_err(failed)?;
+        let others = (1..=MACHINES).map(socket).filter(|other| *other != at);
+        let settings = Settings::new(at, "parosd", others.collect());
+        let watched = Watched {
+            time: ctx.time().clone(),
+            machines: &self.0,
+            me,
+        };
+        let lives = async {
+            loop {
+                self.0.until(ctx, |run| !run.down.contains(me)).await?;
+                let life = parosd::run(ctx.providers().clone(), &settings, &watched);
+                let killed = self.0.until(ctx, |run| run.down.contains(me));
+                match select(pin!(life), pin!(killed)).await {
+                    Either::Left((error, _)) => return Err(failed(error)),
+                    Either::Right((killed, _)) => killed?,
+                }
+            }
+        };
+        match select(pin!(lives), pin!(ctx.shutdown().cancelled())).await {
+            Either::Left((ended, _)) => ended,
+            Either::Right(((), _)) => Ok(()),
+        }
+    }
+}
+
+/// Stands between a machine and the journals of its cell, for the faults that
+/// a test asks for there.
+struct Watched<'a> {
+    time: SimTimeProvider,
+    machines: &'a Machines,
+    me: &'a str,
+}
+
+impl<'a> Watch for Watched<'a> {
+    type Node<S>
+        = S
+    where
+        S: Storage<Image = Option<NodeImage>, Write = WriteOp>;
+
+    type Matchmaker<S>
+        = S
+    where
+        S: Storage<Write = MatchmakerWriteOp>,
+        S::Image: RegistryStorage;
+
+    type Network<N: Network> = N;
+
+    type Journal<J: Journal> = Watching<'a, J>;
+
+    fn opened(&self, _: MachineId, _: Found) {}
+
+    fn node<S>(&self, _: Task, store: S) -> S
+    where
+        S: Storage<Image = Option<NodeImage>, Write = WriteOp>,
+    {
+        store
+    }
+
+    fn matchmaker<S>(&self, _: Task, store: S) -> S
+    where
+        S: Storage<Write = MatchmakerWriteOp>,
+        S::Image: RegistryStorage,
+    {
+        store
+    }
+
+    fn network<N: Network>(&self, _: Task, network: N) -> N {
+        network
+    }
+
+    fn journal<J: Journal>(&self, _: &Description, inner: J) -> Watching<'a, J> {
+        Watching {
+            inner,
+            time: self.time.clone(),
+            machines: self.machines,
+            me: self.me.to_owned(),
+            last: Mutex::default(),
+        }
+    }
+
+    fn step(&self, _: Step) {}
+}
+
+/// A journal of the cell, as one machine calls it.
+struct Watching<'a, J> {
+    inner: J,
+    time: SimTimeProvider,
+    machines: &'a Machines,
+    me: String,
+    /// What the last read that had an answer said of the journal.
+    last: Mutex<Option<JournalView>>,
+}
+
+impl<J: Journal> Journal for Watching<'_, J> {
+    async fn write(
+        &self,
+        leader: LeaderUuid,
+        seq: Seq,
+        records: Vec<Value>,
+    ) -> Result<Written, CallError> {
+        let creates = records.iter().any(is_create);
+        let written = self.inner.write(leader, seq, records).await?;
+        if creates {
+            let dies = {
+                let mut faults = self.machines.lock();
+                let dies = std::mem::take(&mut faults.dies_after_a_create);
+                if dies {
+                    faults.down.insert(self.me.clone());
+                    faults.died = Some(self.me.clone());
+                }
+                dies
+            };
+            if dies {
+                // The process is gone at the next look of its supervisor.
+                pending::<()>().await;
+            }
+        }
+        Ok(written)
+    }
+
+    async fn read(&self, from: Seq, max: usize) -> Result<Page, CallError> {
+        let last = || self.last.lock().expect("no test thread panicked");
+        let read = self.inner.read(from, max);
+        let read = if self.machines.lock().trusts_silence {
+            match select(pin!(read), pin!(self.time.sleep(SILENCE))).await {
+                Either::Left((read, _)) => read,
+                Either::Right(_) => Err(CallError::Unknown),
+            }
+        } else {
+            read.await
+        };
+        match read {
+            Ok(page) => {
+                *last() = Some(page.view);
+                Ok(page)
+            }
+            Err(CallError::Unknown) if self.machines.lock().trusts_silence => {
+                let view = last().ok_or(CallError::Unknown)?;
+                Ok(Page {
+                    from,
+                    records: Vec::new(),
+                    view,
+                })
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    async fn set_leader(
+        &self,
+        new: LeaderUuid,
+        old: Option<LeaderUuid>,
+    ) -> Result<JournalView, CallError> {
+        self.inner.set_leader(new, old).await
+    }
+
+    async fn truncate(
+        &self,
+        leader: LeaderUuid,
+        up_to: Seq,
+        seen: Seq,
+    ) -> Result<JournalView, CallError> {
+        self.inner.truncate(leader, up_to, seen).await
+    }
+}
+
+/// Whether `record` of a control journal creates a journal.
+fn is_create(record: &Value) -> bool {
+    let Some(Record::Command(command)) = Record::decode(record.as_bytes()) else {
+        return false;
+    };
+    matches!(Cell::decode(&command), Some(Command::Create { .. }))
+}
+
+/// Runs `work` with a client of the cell on a runtime of its own.
+pub async fn with_client<T>(
+    ctx: &SimContext,
+    patience: Patience,
+    work: impl AsyncFnOnce(&Client<SimProviders>) -> SimulationResult<T>,
+) -> SimulationResult<T> {
+    let config = rpc_config(WriteLimits::DEFAULT, RpcConfig::default());
+    let providers = ctx.providers().clone();
+    let at = format!("{}:0", ctx.my_ip());
+    let listening = RpcDriver::listen(providers.clone(), &at, config.clone());
+    let (driver, rpc) = listening.await.map_err(failed)?;
+    let me = rpc.address().expect("the runtime listens");
+    let journals = JournalRpc::register(&rpc, &config).map_err(failed)?;
+    let machines = (1..=MACHINES).map(socket).collect();
+    let client = Client::new(providers, rpc, journals, me, machines, patience);
+    match select(pin!(work(&client)), pin!(driver.run())).await {
+        Either::Left((done, _)) => done,
+        Either::Right((error, _)) => Err(failed(error)),
+    }
+}
+
+/// Runs `work` on the journal `name` of `tenant`.
+pub async fn on_journal<T>(
+    tenant: &Tenant<'_, SimProviders>,
+    name: &JournalName,
+    work: impl AsyncFnOnce(&mut paros_client::Journal<'_, SimProviders>) -> SimulationResult<T>,
+) -> SimulationResult<T> {
+    let (mut journal, receiving) = tenant.journal(name).await.map_err(failed)?;
+    match select(pin!(work(&mut journal)), pin!(receiving.run())).await {
+        Either::Left((done, _)) => done,
+        Either::Right((error, _)) => Err(failed(error)),
+    }
+}
+
+/// Runs the program `parosctl` with `words`, as a person types them.
+pub async fn parosctl(
+    ctx: &SimContext,
+    words: &[&str],
+) -> SimulationResult<Result<String, String>> {
+    let cell: Vec<String> = (1..=MACHINES).map(|n| socket(n).to_string()).collect();
+    let (cell, listen) = (cell.join(","), format!("{}:0", ctx.my_ip()));
+    let line = ["parosctl", "--cell", &cell, "--listen", &listen];
+    let line = line.iter().chain(words);
+    let cli = Cli::try_parse_from(line).map_err(failed)?;
+    let ended = program::run(ctx.providers().clone(), &cli).await;
+    if let Err(program::Error::Command(CommandError::Journal(JournalError::Unexpected(error)))) =
+        &ended
+    {
+        return Err(failed(format!("parosctl {words:?}: {error:?}")));
+    }
+    Ok(ended.map_err(|error| error.to_string()))
+}
+
+/// Runs one new seed of `machines` with the workloads that `clients` adds.
+/// When it is red, it gives the seed and the cause.
+pub fn red(
+    machines: &Machines,
+    clients: impl FnOnce(SimulationBuilder) -> SimulationBuilder,
+) -> Option<(u64, String)> {
+    let (processes, cuts) = (machines.clone(), machines.clone());
+    let simulation = SimulationBuilder::new().processes(usize::from(MACHINES), move || {
+        Box::new(Machine(processes.clone()))
+    });
+    let report = clients(simulation)
+        .fault_factory(move || Box::new(Cuts(cuts.clone())))
+        .chaos_duration(Duration::from_hours(1))
+        .chaos_until_run_ends()
+        .set_iterations(1)
+        .run()
+        .expect("the simulation is configured");
+    let stalled = &report.seeds_stalled;
+    assert!(stalled.is_empty(), "stalled: {stalled:?}");
+    let seed = *report.seeds_failing.first()?;
+    let why = report.failure_causes.get(&seed).cloned();
+    Some((seed, why.unwrap_or_default()))
+}
+
+/// Runs `one` for `seeds` new seeds at the same time, and gives the red ones.
+fn reds(one: impl Fn() -> Option<(u64, String)> + Sync, seeds: usize) -> Vec<(u64, String)> {
+    std::thread::scope(|scope| {
+        let runs: Vec<_> = (0..seeds).map(|_| scope.spawn(&one)).collect();
+        let ended = runs.into_iter().map(|run| run.join().expect("a run ends"));
+        ended.flatten().collect()
+    })
+}
+
+/// Runs `seeds` new seeds of `one`, the case `what`: each one is green.
+pub fn holds(what: &str, one: impl Fn() -> Option<(u64, String)> + Sync, seeds: usize) {
+    let red = reds(one, seeds);
+    assert!(red.is_empty(), "{what}: {red:?}");
+}
+
+/// Runs seeds of `one`, the case `what`, until one is red by `rule`. A seed can
+/// also be red by a rule of `others`, which the same break breaks.
+pub fn turns_red(
+    what: &str,
+    one: impl Fn() -> Option<(u64, String)> + Sync,
+    rule: &str,
+    others: &[&str],
+) {
+    for _ in 0..ROUNDS {
+        let red = reds(&one, ROUND);
+        println!("{what}: {red:?}");
+        for (seed, cause) in &red {
+            let named = |rule: &&str| cause.contains(rule);
+            assert!(named(&rule) || others.iter().any(named), "{seed}: {cause}");
+        }
+        if red.iter().any(|(_, cause)| cause.contains(rule)) {
+            return;
+        }
+    }
+    panic!("{what}: no seed of {ROUNDS} times {ROUND} is red by {rule}");
+}

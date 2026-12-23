@@ -1,0 +1,621 @@
+//! The scenarios of `docs/design/cell.md` that belong to the client.
+//!
+//! Each control breaks one rule, and the scenario must name it.
+
+use std::collections::BTreeSet;
+use std::net::SocketAddr;
+use std::time::Duration;
+
+use async_trait::async_trait;
+use futures::future::join;
+use moonpool_sim::{
+    RandomProvider, SimContext, SimProviders, SimulationResult, TimeProvider, Workload,
+};
+use paros_client::{
+    Client, ClientError, JournalId, JournalName, Patience, RequestId, Seq, Tenant, TenantName,
+    Value, WriteLimits,
+};
+use paros_control::cell::{Description, MachineId, Task};
+
+use crate::cell::{
+    self, MACHINES, Machines, POLL, failed, on_journal, parosctl, socket, with_client,
+};
+
+/// Longer than a scenario.
+const LONG: Duration = Duration::from_hours(1);
+
+/// More time than a cell or a journal needs to heal.
+const HEALS: Duration = Duration::from_mins(2);
+
+/// More time than a task needs to write its first image.
+const QUIET: Duration = Duration::from_secs(5);
+
+/// Each call asks each machine one time.
+const ONCE: Patience = Patience {
+    total: Duration::ZERO,
+    ..Patience::DEFAULT
+};
+
+fn tenant(name: &str) -> TenantName {
+    TenantName::new(name).expect("a name")
+}
+
+fn journal(name: &str) -> JournalName {
+    JournalName::new(name).expect("a name")
+}
+
+fn acme() -> TenantName {
+    tenant("acme")
+}
+
+fn orders() -> JournalName {
+    journal("orders")
+}
+
+fn value(record: &str) -> Value {
+    Value::from(record.as_bytes())
+}
+
+fn ip(socket: SocketAddr) -> String {
+    socket.ip().to_string()
+}
+
+fn sockets() -> impl Iterator<Item = SocketAddr> {
+    (1..=MACHINES).map(socket)
+}
+
+/// The scenarios. A field is a control: with `true`, the rule is broken.
+#[derive(Clone, Copy, Debug)]
+enum Case {
+    /// `two_tenants_use_one_name`
+    TwoTenants {
+        /// A journal is found by its name alone.
+        by_name_alone: bool,
+    },
+    /// `create_answer_is_lost`, `controller_dies_after_its_write`
+    LostAnswer {
+        /// The client draws a new request id for each try.
+        new_request: bool,
+    },
+    /// `two_clients_create_one_name`
+    TwoClients,
+    /// `client_knows_one_dead_machine`
+    DeadMachine {
+        /// The client asks only its first machine.
+        asks_the_first: bool,
+    },
+    /// `machine_reads_an_old_state`
+    OldState {
+        /// The machine takes a control journal that does not answer for one
+        /// with nothing new.
+        trusts_silence: bool,
+    },
+    /// `open_while_the_journal_heals`
+    Heals,
+    /// A journal goes on with no controller of the cell.
+    NoController,
+}
+
+/// The one client process of a run.
+struct Program(Machines, Case);
+
+#[async_trait]
+impl Workload for Program {
+    fn name(&self) -> &'static str {
+        "program"
+    }
+
+    async fn run(&mut self, ctx: &SimContext) -> SimulationResult<()> {
+        let Self(machines, case) = self;
+        with_client(ctx, Patience::DEFAULT, async |client| {
+            client.init(WriteLimits::DEFAULT).await.map_err(failed)?;
+            create_tenant(ctx, client, &acme()).await?;
+            let done = match *case {
+                Case::TwoTenants { by_name_alone } => two_tenants(ctx, client, by_name_alone).await,
+                Case::LostAnswer { new_request } => {
+                    lost_answer(ctx, machines, client, new_request).await
+                }
+                Case::TwoClients => two_clients(ctx, client).await,
+                Case::DeadMachine { asks_the_first } => {
+                    dead_machine(ctx, machines, client, asks_the_first).await
+                }
+                Case::OldState { trusts_silence } => {
+                    old_state(ctx, machines, client, trusts_silence).await
+                }
+                Case::Heals => heals(ctx, machines, client).await,
+                Case::NoController => no_controller(ctx, machines, client).await,
+            };
+            done?;
+            quiet(ctx, machines, client).await
+        })
+        .await
+    }
+}
+
+fn request(ctx: &SimContext) -> RequestId {
+    RequestId(ctx.random().random())
+}
+
+/// Makes `call` until it says more than "ask again", for [`HEALS`] at most.
+async fn settled<T, F: Future<Output = Result<T, ClientError>>>(
+    ctx: &SimContext,
+    call: impl Fn() -> F,
+) -> SimulationResult<Result<T, ClientError>> {
+    let end = ctx.time().now() + HEALS;
+    loop {
+        match call().await {
+            Err(ClientError::NoAnswer | ClientError::NotReady) if ctx.time().now() < end => {}
+            answer => return Ok(answer),
+        }
+        ctx.time().sleep(POLL).await.map_err(failed)?;
+    }
+}
+
+async fn create_tenant(
+    ctx: &SimContext,
+    client: &Client<SimProviders>,
+    name: &TenantName,
+) -> SimulationResult<()> {
+    let id = request(ctx);
+    let created = settled(ctx, || client.create_tenant_as(name, id));
+    created.await?.map(|_| ()).map_err(failed)
+}
+
+/// Creates `name` in `of`, under one request id.
+async fn create(
+    ctx: &SimContext,
+    of: &Tenant<'_, SimProviders>,
+    name: &JournalName,
+) -> SimulationResult<JournalId> {
+    let id = request(ctx);
+    let created = settled(ctx, || of.create_as(name, id));
+    created.await?.map_err(failed)
+}
+
+/// Waits until each machine that is up runs every task that `journals` book
+/// on it.
+async fn started(
+    ctx: &SimContext,
+    machines: &Machines,
+    client: &Client<SimProviders>,
+    journals: &[Description],
+) -> SimulationResult<()> {
+    let end = ctx.time().now() + HEALS;
+    for journal in journals {
+        let booking = journal.booking();
+        for (role, on) in booking.tasks() {
+            let at = journal.machines()[&on];
+            let task = Task {
+                tenant: booking.tenant,
+                journal: booking.journal,
+                role,
+            };
+            let task = task.name();
+            while !machines.lock().down.contains(&ip(at)) {
+                let report = client.calls().report(at, Patience::DEFAULT.call).await;
+                if report.is_some_and(|report| report.tasks.contains_key(&task)) {
+                    break;
+                }
+                if ctx.time().now() >= end {
+                    return Err(failed(format!("{at} does not run {task}")));
+                }
+                ctx.time().sleep(POLL).await.map_err(failed)?;
+            }
+        }
+    }
+    // A task writes its first image after it starts.
+    ctx.time().sleep(QUIET).await.map_err(failed)
+}
+
+/// The end of a run: every journal of the cell runs on its machines.
+async fn quiet(
+    ctx: &SimContext,
+    machines: &Machines,
+    client: &Client<SimProviders>,
+) -> SimulationResult<()> {
+    let mut journals = Vec::new();
+    let tenants = settled(ctx, || client.tenants()).await?.map_err(failed)?;
+    for (tenant, _) in tenants {
+        let of = client.tenant(tenant);
+        let named = settled(ctx, || of.list()).await?.map_err(failed)?;
+        for (name, _) in named {
+            let described = settled(ctx, || of.describe(&name)).await?;
+            journals.push(described.map_err(failed)?);
+        }
+    }
+    started(ctx, machines, client, &journals).await
+}
+
+/// Writes `record` to `name` as its one writer, and gives the whole journal.
+async fn write(
+    of: &Tenant<'_, SimProviders>,
+    name: &JournalName,
+    record: &str,
+) -> SimulationResult<Vec<Value>> {
+    on_journal(of, name, async |journal| {
+        journal.take_over().await.map_err(failed)?;
+        journal.write(vec![value(record)]).await.map_err(failed)?;
+        journal.read(Seq(0), Seq(u64::MAX)).await.map_err(failed)
+    })
+    .await
+}
+
+/// The journal of `name` in `of`. With `by_name_alone`, the one of the first
+/// tenant that has the name.
+async fn find<'a>(
+    client: &'a Client<SimProviders>,
+    of: &TenantName,
+    name: &JournalName,
+    by_name_alone: bool,
+) -> SimulationResult<(Tenant<'a, SimProviders>, Description)> {
+    let mut tenants = vec![of.clone()];
+    if by_name_alone {
+        let all = client.tenants().await.map_err(failed)?;
+        tenants = all.into_iter().map(|(tenant, _)| tenant).collect();
+    }
+    for tenant in tenants {
+        let tenant = client.tenant(tenant);
+        match tenant.describe(name).await {
+            Ok(found) => return Ok((tenant, found)),
+            Err(ClientError::NotFound) => {}
+            Err(error) => return Err(failed(error)),
+        }
+    }
+    Err(failed(format!("tenants: no journal {name}")))
+}
+
+/// Two tenants use one name for two journals.
+async fn two_tenants(
+    ctx: &SimContext,
+    client: &Client<SimProviders>,
+    by_name_alone: bool,
+) -> SimulationResult<()> {
+    let tenants = [acme(), tenant("beta")];
+    create_tenant(ctx, client, &tenants[1]).await?;
+    let mut created = Vec::new();
+    for of in &tenants {
+        created.push(create(ctx, &client.tenant(of.clone()), &orders()).await?);
+    }
+    create(ctx, &client.tenant(acme()), &journal("bills")).await?;
+    for (of, id) in tenants.iter().zip(&created) {
+        let (found, opened) = find(client, of, &orders(), by_name_alone).await?;
+        if opened.booking().journal != *id {
+            return Err(failed(format!("tenants: {of} opens a journal of another")));
+        }
+        let read = write(&found, &orders(), of.as_str()).await?;
+        if read != [value(of.as_str())] {
+            return Err(failed(format!("tenants: {of}/orders holds {read:?}")));
+        }
+    }
+    // What a person sees.
+    for (words, text) in [
+        (&["tenant", "list"][..], "  1. acme\n  2. beta\n"),
+        (&["list", "acme"], "  1. acme/bills\n  2. acme/orders\n"),
+        (&["list", "beta"], "  1. beta/orders\n"),
+        (&["read", "beta/orders"], "beta\n"),
+    ] {
+        assert_eq!(parosctl(ctx, words).await?, Ok(text.to_owned()));
+    }
+    for (words, error) in [
+        (&["create", "acme/orders"][..], ClientError::NameTaken),
+        (&["show", "beta/bills"], ClientError::NotFound),
+        (&["list", "nobody"], ClientError::UnknownTenant),
+    ] {
+        assert_eq!(parosctl(ctx, words).await?, Err(error.to_string()));
+    }
+    Ok(())
+}
+
+/// The controller dies after it wrote a journal and before it answers. The
+/// client asks again.
+async fn lost_answer(
+    ctx: &SimContext,
+    machines: &Machines,
+    client: &Client<SimProviders>,
+    new_request: bool,
+) -> SimulationResult<()> {
+    let client = client.reaching(sockets().collect(), ONCE);
+    let of = client.tenant(acme());
+    machines.lock().dies_after_a_create = true;
+    let first = request(ctx);
+    let name = orders();
+    let ask = || {
+        let id = if new_request { request(ctx) } else { first };
+        of.create_as(&name, id)
+    };
+    let id = settled(ctx, ask)
+        .await?
+        .map_err(|error| failed(format!("repeat: {error}")))?;
+    let died = machines.lock().died.clone();
+    let died = died.ok_or_else(|| failed("no controller died"))?;
+    assert!(machines.lock().down.remove(&died), "{died} is down");
+
+    // Another call under the same id, and the list, name the same journal.
+    let again = settled(ctx, ask).await?.map_err(failed)?;
+    let listed = settled(ctx, || of.list()).await?;
+    let listed = listed.map_err(failed)?;
+    if again != id || listed != [(orders(), id)] {
+        return Err(failed(format!("repeat: {id:?}, {again:?}, {listed:?}")));
+    }
+    Ok(())
+}
+
+/// Two clients create one name at the same time. One of them gets it.
+async fn two_clients(ctx: &SimContext, client: &Client<SimProviders>) -> SimulationResult<()> {
+    let ask = async |client: &Client<SimProviders>| {
+        let (of, name, id) = (client.tenant(acme()), orders(), request(ctx));
+        settled(ctx, || of.create_as(&name, id)).await
+    };
+    let other = with_client(ctx, Patience::DEFAULT, ask);
+    let (one, other) = join(ask(client), other).await;
+    let id = match (one?, other?) {
+        (Ok(id), Err(ClientError::NameTaken)) | (Err(ClientError::NameTaken), Ok(id)) => id,
+        both => return Err(failed(format!("one name: {both:?}"))),
+    };
+    let listed = client.tenant(acme()).list().await.map_err(failed)?;
+    assert_eq!(listed, [(orders(), id)]);
+    Ok(())
+}
+
+/// The first machine that the client knows is dead.
+async fn dead_machine(
+    ctx: &SimContext,
+    machines: &Machines,
+    client: &Client<SimProviders>,
+    asks_the_first: bool,
+) -> SimulationResult<()> {
+    let dead = ctx.random().random_range(1..MACHINES + 1);
+    machines.lock().down.insert(ip(socket(dead)));
+    ctx.time().sleep(2 * POLL).await.map_err(failed)?;
+    let mut known = vec![socket(dead)];
+    if !asks_the_first {
+        known.extend(sockets().filter(|other| *other != socket(dead)));
+    }
+    let client = client.reaching(known, Patience::DEFAULT);
+    let of = client.tenant(acme());
+    let created = create(ctx, &of, &orders()).await;
+    created.map_err(|error| failed(format!("dead machine: {error}")))?;
+    let read = write(&of, &orders(), "one").await?;
+    assert_eq!(read, [value("one")]);
+    Ok(())
+}
+
+/// A machine that no other machine reaches never says that a new journal is
+/// not there.
+async fn old_state(
+    ctx: &SimContext,
+    machines: &Machines,
+    client: &Client<SimProviders>,
+    trusts_silence: bool,
+) -> SimulationResult<()> {
+    machines.lock().trusts_silence = trusts_silence;
+    let cut = socket(ctx.random().random_range(1..MACHINES + 1));
+    let others: Vec<_> = sockets().filter(|other| *other != cut).collect();
+    // The machine knows the tenant.
+    let alone = client.reaching(vec![cut], ONCE);
+    let listed = settled(ctx, || alone.tenants()).await?;
+    assert_eq!(listed.map_err(failed)?.len(), 1);
+
+    let pairs = |others: &[SocketAddr]| -> Vec<_> {
+        others.iter().map(|other| (ip(cut), ip(*other))).collect()
+    };
+    machines.cut(ctx, pairs(&others), LONG).await?;
+    let creator = client.reaching(others.clone(), Patience::DEFAULT);
+    let id = create(ctx, &creator.tenant(acme()), &orders()).await?;
+
+    // The client that created the journal, and one that knows nothing.
+    let creator = creator.reaching(vec![cut], ONCE);
+    for (who, asks) in [("the creator", &creator), ("a new client", &alone)] {
+        for _ in 0..3 {
+            match asks.tenant(acme()).describe(&orders()).await {
+                Err(ClientError::NotReady | ClientError::NoAnswer) => {}
+                other => return Err(failed(format!("old state: {who} gets {other:?}"))),
+            }
+        }
+    }
+    // The next machine answers.
+    let mut all = vec![cut];
+    all.extend(&others);
+    let all = client.reaching(all, Patience::DEFAULT);
+    let found = all.tenant(acme()).describe(&orders()).await;
+    assert_eq!(found.map_err(failed)?.booking().journal, id);
+
+    machines.cut(ctx, pairs(&others), Duration::ZERO).await?;
+    let (of, name) = (alone.tenant(acme()), orders());
+    let found = settled(ctx, || of.describe(&name));
+    assert_eq!(found.await?.map_err(failed)?.booking().journal, id);
+    Ok(())
+}
+
+/// A program that opened a journal goes on after the journal replaced a dead
+/// member.
+async fn heals(
+    ctx: &SimContext,
+    machines: &Machines,
+    client: &Client<SimProviders>,
+) -> SimulationResult<()> {
+    let of = client.tenant(acme());
+    create(ctx, &of, &orders()).await?;
+    let described = of.describe(&orders()).await.map_err(failed)?;
+    let members = &described.booking().nodes.members;
+    let nth = ctx.random().random_range(0..members.len());
+    let (dead, machine) = members.iter().nth(nth).expect("a member");
+    on_journal(&of, &orders(), async |journal| {
+        journal.take_over().await.map_err(failed)?;
+        journal.write(vec![value("one")]).await.map_err(failed)?;
+        let opened = journal.handle().clone();
+        let machine = ip(described.machines()[machine]);
+        machines.lock().down.insert(machine);
+        let end = ctx.time().now() + HEALS;
+        loop {
+            if let Ok(now) = opened.members().await
+                && !now.moving
+                && !now.members.contains(dead)
+            {
+                assert_eq!(now.members.len(), members.len());
+                break;
+            }
+            if ctx.time().now() >= end {
+                return Err(failed("heals: the dead member is still in force"));
+            }
+            ctx.time().sleep(POLL).await.map_err(failed)?;
+        }
+        journal.write(vec![value("two")]).await.map_err(failed)?;
+        // The handle of the start still gets answers, so the program did not
+        // open the journal again.
+        let page = opened.read(Seq(0), 10).await;
+        let page = page.map_err(|error| failed(format!("heals: {error:?}")))?;
+        assert_eq!(page.records, [value("one"), value("two")]);
+        Ok(())
+    })
+    .await
+}
+
+/// Two members of the control journal are cut from the cell. A journal that
+/// keeps two members goes on, and no journal can be created.
+async fn no_controller(
+    ctx: &SimContext,
+    machines: &Machines,
+    client: &Client<SimProviders>,
+) -> SimulationResult<()> {
+    let plan = parosd::join::plan(client.calls()).await.map_err(failed)?;
+    let control = plan.control().nodes.members.values();
+    let control: Vec<String> = control.map(|id| ip(plan.machines()[id])).collect();
+    let of = client.tenant(acme());
+    // The member that stays, and a journal that keeps two nodes and two
+    // matchmakers without the other members.
+    let mut found = None;
+    for n in 0..10 {
+        let name = journal(&format!("orders-{n}"));
+        create(ctx, &of, &name).await?;
+        let described = of.describe(&name).await.map_err(failed)?;
+        let on = |members: Vec<&MachineId>| -> BTreeSet<_> {
+            let members = members.into_iter();
+            members.map(|id| ip(described.machines()[id])).collect()
+        };
+        let booking = described.booking();
+        let roles = [
+            on(booking.nodes.members.values().collect()),
+            on(booking.matchmakers.members.values().collect()),
+        ];
+        let goes_on = |kept: &&String| {
+            roles.iter().all(|members| {
+                let cut = control.iter().filter(|one| one != kept);
+                cut.filter(|one| members.contains(*one)).count() < 2
+            })
+        };
+        if let Some(kept) = control.iter().find(goes_on) {
+            found = Some((name, kept.clone(), described));
+            break;
+        }
+    }
+    let (name, kept, described) = found.expect("five machines have such a journal");
+    started(ctx, machines, client, &[described]).await?;
+    let cut = control.iter().filter(|one| **one != kept);
+    let pairs: Vec<_> = cut
+        .flat_map(|one| sockets().map(move |other| (one.clone(), ip(other))))
+        .filter(|(one, other)| one != other)
+        .collect();
+    machines.cut(ctx, pairs.clone(), LONG).await?;
+
+    let request = request(ctx);
+    let late = journal("late");
+    let created = of.create_as(&late, request).await;
+    if !matches!(created, Err(ClientError::NotReady)) {
+        return Err(failed(format!("no controller: create gives {created:?}")));
+    }
+    for n in 1..4 {
+        let read = write(&of, &name, &format!("{n}")).await;
+        let read = read.map_err(|error| failed(format!("no controller: {error}")))?;
+        assert_eq!(read.len(), n);
+    }
+
+    machines.cut(ctx, pairs, Duration::ZERO).await?;
+    let created = settled(ctx, || of.create_as(&late, request));
+    created.await?.map(|_| ()).map_err(failed)
+}
+
+fn red(case: Case) -> Option<(u64, String)> {
+    let machines = Machines::default();
+    let program = Program(machines.clone(), case);
+    cell::red(&machines, |simulation| simulation.workload(program))
+}
+
+fn holds(case: Case) {
+    cell::holds(&format!("{case:?}"), || red(case), 4);
+}
+
+fn turns_red(case: Case, rule: &str) {
+    cell::turns_red(&format!("{case:?}"), || red(case), rule, &[]);
+}
+
+#[test]
+fn two_tenants_use_one_name() {
+    holds(Case::TwoTenants {
+        by_name_alone: false,
+    });
+}
+
+#[test]
+fn a_journal_that_is_found_by_its_name_alone_turns_red() {
+    let case = Case::TwoTenants {
+        by_name_alone: true,
+    };
+    turns_red(case, "tenants:");
+}
+
+#[test]
+fn create_answer_is_lost() {
+    holds(Case::LostAnswer { new_request: false });
+}
+
+#[test]
+fn a_repeat_under_a_new_request_id_turns_red() {
+    let taken = format!("repeat: {}", ClientError::NameTaken);
+    turns_red(Case::LostAnswer { new_request: true }, &taken);
+}
+
+#[test]
+fn two_clients_create_one_name() {
+    holds(Case::TwoClients);
+}
+
+#[test]
+fn client_knows_one_dead_machine() {
+    holds(Case::DeadMachine {
+        asks_the_first: false,
+    });
+}
+
+#[test]
+fn a_client_that_asks_only_its_first_machine_turns_red() {
+    let case = Case::DeadMachine {
+        asks_the_first: true,
+    };
+    turns_red(case, "dead machine:");
+}
+
+#[test]
+fn machine_reads_an_old_state() {
+    holds(Case::OldState {
+        trusts_silence: false,
+    });
+}
+
+#[test]
+fn a_machine_that_trusts_a_silent_control_journal_turns_red() {
+    let case = Case::OldState {
+        trusts_silence: true,
+    };
+    turns_red(case, "old state: a new client gets Err(NotFound)");
+}
+
+#[test]
+fn open_while_the_journal_heals() {
+    holds(Case::Heals);
+}
+
+#[test]
+fn a_journal_goes_on_with_no_controller() {
+    holds(Case::NoController);
+}

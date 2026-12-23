@@ -182,7 +182,11 @@ covers the first three of this list, and `machine_reads_an_old_state`,
 `open_while_the_journal_heals`. The machines run the real controller, so it
 also covers `create_answer_is_lost`, `controller_dies_after_its_write`,
 `controller_is_slow_not_dead`, `controllers_race_for_the_takeover` and
-`reference_of_a_dead_process`. No judge covers `too_few_machines_answer` and
+`reference_of_a_dead_process`. `crates/bin/parosd/tests/client/scenarios.rs`
+has one test for each scenario of a client: `two_tenants_use_one_name`,
+`create_answer_is_lost`, `two_clients_create_one_name`,
+`machine_reads_an_old_state`, `open_while_the_journal_heals` and
+`client_knows_one_dead_machine`. No judge covers `too_few_machines_answer` and
 `create_right_after_a_takeover` yet.
 
 | Scenario | What must hold |
