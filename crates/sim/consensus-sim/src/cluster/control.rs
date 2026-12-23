@@ -29,7 +29,7 @@ use moonpool_walk::{Cx, Phase, sometimes};
 use paros_consensus::contract::feedback::{MatchmakerFeedback, NodeFeedback, ProxyFeedback};
 use paros_consensus::contract::write::Bound;
 use paros_consensus::membership::{AcceptorConfig, MatchmakerId, MatchmakerSet};
-use paros_consensus::node::OrderResult;
+use paros_consensus::node::{AdoptResult, OrderResult};
 use paros_consensus::{Ballot, NodeId};
 use paros_controller::{Decision, Learner, Order, Policy, Spares, View, evaluate};
 
@@ -212,10 +212,14 @@ impl Cluster {
     }
 
     /// The spare nodes that the driver offers: each node of the pool that
-    /// no configuration in force named, that is not retired, that did not
-    /// stop for good and that does not leave the cell, in the order of the
-    /// pool. A node that was a member is no spare: rule 6 retires it once a
-    /// floor is effective, as it retires the node that leaves.
+    /// no configuration in force named, that is not retired, that no
+    /// matchmaker of the fresh view holds retired, that did not stop for
+    /// good and that does not leave the cell, in the order of the pool. A
+    /// node that was a member is no spare: rule 6 retires it once a floor is
+    /// effective, as it retires the node that leaves. A node that one
+    /// matchmaker holds retired is no spare, whatever the node itself
+    /// remembers (`MatchmakerFeedback::retired`), as the journal's
+    /// controller offers none either.
     fn spare_nodes(&self) -> Vec<NodeId> {
         let spares: Vec<NodeId> = self
             .pool
@@ -224,6 +228,7 @@ impl Cluster {
             .filter(|id| Some(*id) != self.leaving())
             .filter(|id| !self.control.members.contains(id))
             .filter(|id| !self.retired.contains(id) && !self.control.dead.contains(id))
+            .filter(|id| !self.held_retired(*id))
             .collect();
         assert!(
             spares.iter().all(|s| self.pool.contains(s)),
@@ -381,7 +386,34 @@ impl Cluster {
                 set,
                 to: Learner::Node(node),
             } => self.publish_to_node(&set, node, cx),
+            Order::Adopt {
+                node,
+                bound,
+                at,
+                config,
+            } => self.carry_adopt(node, bound, at, &config, cx),
         }
+    }
+
+    /// Carry an [`Order::Adopt`] (rule 1b): the node takes the registered
+    /// configuration for its next campaign
+    /// (`ColocatedNode::adopt_registered`), unless it left the view.
+    fn carry_adopt(
+        &mut self,
+        id: NodeId,
+        bound: Bound,
+        at: Ballot,
+        config: &AcceptorConfig,
+        cx: &mut Cx<'_, Self>,
+    ) {
+        let Some(node) = self.node_mut(id).live.as_mut() else {
+            return;
+        };
+        let before = node.stored_config().cloned();
+        let result = node.adopt_registered(bound, at, config);
+        let replaced = result == AdoptResult::Stored && node.stored_config() != before.as_ref();
+        sometimes!(replaced, reach::CONTROL_ADOPTED);
+        self.drain_node(id, cx);
     }
 
     /// The driver of each node that it started to retire: once the
@@ -408,6 +440,10 @@ impl Cluster {
                 self.retire_for_good(id, cx);
             }
         }
+        // A node that an operator's check (not a controller's) left checked
+        // retires the same way, at its own driver, as a journal node does at
+        // its next beat: once the faults stop no operator comes back for it.
+        self.finish_checked_retirements(cx);
     }
 
     /// Retire the node `id`: it leaves the journal for good.
@@ -422,8 +458,9 @@ impl Cluster {
         cx.crashed(&super::Party::Node(id));
     }
 
-    /// When the faults stop, `f` members of the configuration in force stop
-    /// for good: the machines that the controller must replace.
+    /// When the faults stop, `f` members of the configuration in force are
+    /// down for good, the retired ones included: the machines that the
+    /// controller must replace.
     pub(super) fn stop_for_good(&mut self, cx: &mut Cx<'_, Self>) {
         if !self.flavor.controllers {
             return;
@@ -436,11 +473,20 @@ impl Cluster {
                 || (0..self.flavor.acceptors).map(NodeId).collect(),
                 |node| node.acceptors().members().to_vec(),
             );
-        for _ in 0..self.flavor.failures_of(members.len()) {
+        // A member that retired is already down for good (a
+        // `Steer::Retiring` walk retires a node that a move names): it
+        // counts against `f`, and it is not stopped twice.
+        let budget = self.flavor.failures_of(members.len()).saturating_sub(
+            members
+                .iter()
+                .filter(|id| self.retired.contains(id))
+                .count(),
+        );
+        members.retain(|id| !self.retired.contains(id));
+        for _ in 0..budget {
             let Some(&id) = cx.rng().pick(&members) else {
                 return;
             };
-            assert!(!self.retired.contains(&id), "a member is not retired");
             members.retain(|member| *member != id);
             self.stop_node(id, cx);
         }
@@ -502,9 +548,21 @@ impl Cluster {
         }
     }
 
+    /// Whether a matchmaker of the fresh view holds the node `id` retired:
+    /// it refuses every registration that names the node, so the node is
+    /// no spare.
+    fn held_retired(&self, id: NodeId) -> bool {
+        self.control
+            .fresh
+            .matchmakers()
+            .values()
+            .any(|aged| aged.feedback.retired.contains(&id))
+    }
+
     /// The driver's own count: whether a node of the pool runs outside
-    /// `members`, is not retired, was never a member and does not leave the
-    /// cell, so that it could replace a member.
+    /// `members`, is not retired, no matchmaker holds it retired, was never
+    /// a member and does not leave the cell, so that it could replace a
+    /// member.
     fn spare_runs(&self, members: &[NodeId]) -> bool {
         self.pool.iter().any(|id| {
             !members.contains(id)
@@ -512,6 +570,7 @@ impl Cluster {
                 && self.node(*id).live.is_some()
                 && !self.retired.contains(id)
                 && !self.control.members.contains(id)
+                && !self.held_retired(*id)
         })
     }
 

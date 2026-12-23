@@ -83,6 +83,36 @@ configuration (`ReconfigureRefusal::Retired`). The registration stays in the his
 1 covers it. [`specs/tla/retire-takeover/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/retire-takeover/) and [`specs/tla/retire-fence/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/retire-fence/) hold the earlier rules
 (`Fix = "skip"`, `"report"`), which a membership probe carried.
 
+**Rule 1b (#1875 (the owner orders a node directly)).** MMP §4.2 gives the choice of each
+configuration to the owner, and frankenpaxos gives a leader its configuration from outside; no
+node takes one from a refusal. With no leader, the controller now heals the state of #1692
+itself. A configuration is **blocked** when the members of the matchmaker set in force that do
+not report a node of it retired (`MatchmakerFeedback::retired`) are not a quorum of the set; a
+member with no fresh feedback counts as one that does not refuse. The rule takes the lowest
+fresh node that does not lead, whose retire mark is not checked, and whose campaign
+configuration (`NodeFeedback::campaign`) is blocked. It gives that node the registration
+`(at, c)` with the highest `at` among the registrations that the fresh, active members of the
+set in force keep and that name no node they hold retired (`MatchmakerFeedback::unretired`),
+where `c` is not blocked, is drawn from the node's pool, is not its campaign configuration, and
+the fresh nodes hold a Phase-1 quorum of `c` and a Phase-2 quorum of each column
+(`Order::Adopt`). One order for each evaluation; the next one takes the next blocked node.
+
+An **adoption** is not an **order**. An order is a new configuration of the owner, bound to no
+ballot (`Bound::Order`), and its first campaign is exempt from the GC floor. An adoption points
+a node to a registration that the matchmakers keep, bound to its ballot (`Bound::Heard(at)`):
+the node raises its round floor to `at`, so its campaign opens above the registration, and a
+matchmaker whose floor passed `at` refuses it as released unless it keeps a registration of the
+same configuration. #1930 (a dead order after a restart) shows what an exempt stale
+configuration does. The node answers stale when what binds its next campaign is no longer what
+the controller saw (`campaign_bound`), when it leads, or when its retirement was checked.
+
+The journal's controller carries an adoption with the steps of a move: it books the target, asks
+its members for feedback, and sends `ClientCall::Adopt` with the configuration whole (its
+endpoints too: the matchmakers compare configurations for equality) only once the members that
+answered leave silent no more than the target tolerates. The booking is fenced by `at`, so the
+fence of the next leader, bound to a higher ballot, ends it. The node's own rule (M11 of
+`paper-departures.md`) stays until a simulation judge shows that rule 1b heals the state alone.
+
 ## Zones: none in version 1
 
 Open point 3 of #1564. Decided on 2026-11-26 (step 0): a spare carried an optional failure

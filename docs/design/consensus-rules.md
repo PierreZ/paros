@@ -130,9 +130,12 @@ these rules updates this page.
   it retired, while that matchmaker reports the reconfiguration as effective. So a node records
   which matchmaker holds which node retired, from each `Retired` refusal (`RetiredHeard`). A
   campaign on a configuration that those matchmakers leave with no quorum ends on their
-  refusals, and the node stores the configuration that a refusal names (the owner orders
-  only through a leader, so with no leader it cannot order another; `paper-departures.md`,
-  M11); a leader refuses a
+  refusals, and the node stores the configuration that a refusal names
+  (`paper-departures.md`, M11). With no leader, the owner can now give such a node a
+  registration that a matchmaker keeps (`ColocatedNode::adopt_registered`, rule 1b of
+  `paros-controller`). An **order** is a new configuration of the owner, bound to no ballot; an
+  **adoption** points a node to a registration that the matchmakers keep, bound to its ballot,
+  so the matchmakers judge it by M4 as any belief; a leader refuses a
   reconfiguration onto such a configuration (`ReconfigureRefusal::Retired`), and a node refuses
   such an order. One refusal proves nothing: the others may still take the configuration
   (#1692 (no leader after a check of a named node), `retire-takeover/`).

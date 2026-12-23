@@ -260,6 +260,7 @@ macro_rules! for_each_flavor {
             reconfiguring,
             retirement,
             retiring,
+            retiring_owner,
             slow_learners,
             old_leader,
             behind_replicas,
@@ -743,6 +744,27 @@ impl Flavor {
                 reach::SECOND_CONTROLLER,
             ],
             ..Self::retirement()
+        }
+    }
+
+    /// [`Flavor::retiring`] with the two journal controllers of
+    /// [`Flavor::healing`]: the state of #1692 (no leader after a check of
+    /// a named node), where every live node campaigns with a configuration
+    /// that no matchmaker quorum takes, now also meets the owner's rule 1b,
+    /// which gives such a node a configuration that a matchmaker keeps
+    /// registered (`paros_controller::Order::Adopt`).
+    #[must_use]
+    pub fn retiring_owner() -> Self {
+        Self {
+            name: "retiring-owner",
+            controllers: true,
+            reach: &[
+                reach::RECONFIGURED,
+                reach::RETIRED,
+                reach::SECOND_CONTROLLER,
+                reach::CONTROL_ADOPTED,
+            ],
+            ..Self::retiring()
         }
     }
 

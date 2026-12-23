@@ -447,6 +447,9 @@ configuration"). A node also takes a configuration from a matchmaker's refusal: 
   owner that orders only through a leader. A removal of this rule needs a simulation
   judge with a red control first. The liveness check of `owner-config/` with per-node stored
   configurations, beats and `Released` refusals is a question for a later Specular run (#1949).
+  The owner can now do the same (rule 1b of the journal controller, `Order::Adopt`,
+  `ColocatedNode::adopt_registered`; #1875 (the owner orders a node directly)), so that a later
+  pull request can remove this rule.
 - **M12. A node is a spare only once a scrub read its whole store.** Neither paper says anything on
   it: both take stable storage that keeps what it wrote. MMP reuses a node that left (M3). paros: a
   node reports in its feedback that its store is whole (`Feedback::Node::whole`) once a scrub read

@@ -125,7 +125,8 @@ impl Kind {
                 | ClientCall::Retire
                 | ClientCall::HandOver { .. }
                 | ClientCall::StepDown { .. }
-                | ClientCall::Publish { .. } => Self::Operate,
+                | ClientCall::Publish { .. }
+                | ClientCall::Adopt { .. } => Self::Operate,
             },
             Packet::Answer { .. } => Self::CallAnswer,
             Packet::AskFeedback { .. } => Self::AskFeedback,
@@ -455,10 +456,10 @@ mod tests {
         use paros_journal::wire::Feedback;
         [
             Feedback::Node {
-                node: node_feedback(),
+                node: Box::new(node_feedback()),
                 whole: true,
             },
-            Feedback::Matchmaker(matchmaker_feedback()),
+            Feedback::Matchmaker(Box::new(matchmaker_feedback())),
             Feedback::Lost(paros_consensus::NodeId(4)),
             Feedback::Proxy(paros_consensus::contract::ProxyFeedback {
                 id: paros_consensus::membership::ProxyId(1),
@@ -526,6 +527,7 @@ mod tests {
             retired: Vec::new(),
             reconfigured: Some(registration(3)),
             registered: Some(registration(4)),
+            unretired: Some(registration(2)),
         }
     }
 
@@ -549,6 +551,8 @@ mod tests {
             since: ballot,
             next_member: true,
             pool: [1, 2, 3, 4, 5].map(NodeId).to_vec(),
+            campaign: config([1, 2, 5]),
+            campaign_bound: paros_consensus::contract::Bound::Heard(ballot),
             retire_mark: RetireMark { checked: false },
             retirement_unchecked: Some(paros_consensus::Ballot::zero()),
             matchmakers: Some(paros_consensus::membership::MatchmakerGeneration(2)),

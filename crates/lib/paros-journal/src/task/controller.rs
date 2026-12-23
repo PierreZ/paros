@@ -31,6 +31,7 @@ mod owners;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
+use paros_consensus::contract::write::Bound;
 use paros_consensus::matchmaker::{FromMatchmaker, MatchmakerReconfigurer};
 use paros_consensus::membership::{AcceptorConfig, MatchmakerGeneration, MatchmakerId};
 use paros_consensus::{Ballot, NodeId};
@@ -407,7 +408,7 @@ impl<'a, N: Network> Controller<'a, N> {
                 } else {
                     self.whole.remove(&node);
                 }
-                self.view.observe_node(feedback);
+                self.view.observe_node(*feedback);
                 self.send_proven().await;
             }
             Packet::Feedback {
@@ -444,7 +445,7 @@ impl<'a, N: Network> Controller<'a, N> {
                 ask,
                 feedback: Feedback::Matchmaker(feedback),
             } if self.addresses.matchmaker(feedback.id).is_some() => {
-                self.take_matchmaker_feedback(ask, feedback);
+                self.take_matchmaker_feedback(ask, *feedback);
             }
             // A feedback of a task that the journal does not have, or a
             // packet that is not a feedback.
@@ -755,7 +756,28 @@ impl<'a, N: Network> Controller<'a, N> {
                 config,
                 ..
             } => {
-                self.configure(leader, since, config).await;
+                self.configure(Move {
+                    carrier: leader,
+                    since,
+                    config,
+                    adopt: None,
+                })
+                .await;
+                return;
+            }
+            Order::Adopt {
+                node,
+                bound,
+                at,
+                config,
+            } => {
+                self.configure(Move {
+                    carrier: node,
+                    since: at,
+                    config,
+                    adopt: Some(bound),
+                })
+                .await;
                 return;
             }
             Order::Retire { node, .. } => (node, ClientCall::Retire),
@@ -833,7 +855,8 @@ impl<'a, N: Network> Controller<'a, N> {
     /// (the node refuses it when the configuration in force moved). So the
     /// order must ask for that quorum system with those proxy leaders and
     /// no replica: the journal of this version has none.
-    async fn configure(&mut self, leader: NodeId, since: Ballot, config: AcceptorConfig) {
+    async fn configure(&mut self, order: Move) {
+        let config = &order.config;
         assert_eq!(
             config.quorum_system(),
             self.config.quorum,
@@ -845,9 +868,10 @@ impl<'a, N: Network> Controller<'a, N> {
             "every configuration of the journal names its proxy leaders"
         );
         assert!(!config.has_replicas(), "the journal has no replica");
+        let since = order.since;
         let target = (since, config.members().to_vec());
         if let Some(proven) = self.called.get(&target).cloned() {
-            self.send_move(leader, since, config, &proven).await;
+            self.send_move(order, &proven).await;
             return;
         }
         let members = target.1.clone();
@@ -867,11 +891,7 @@ impl<'a, N: Network> Controller<'a, N> {
             }
             self.booked.insert(target, self.asked);
         }
-        self.ordered = Some(Move {
-            leader,
-            since,
-            config,
-        });
+        self.ordered = Some(order);
         self.send_proven().await;
     }
 
@@ -980,8 +1000,7 @@ impl<'a, N: Network> Controller<'a, N> {
         let target = (ordered.since, ordered.config.members().to_vec());
         self.booked.remove(&target);
         self.called.insert(target, proven.clone());
-        self.send_move(ordered.leader, ordered.since, ordered.config, &proven)
-            .await;
+        self.send_move(ordered, &proven).await;
     }
 
     /// Sends the call of a move onto `config`, fenced by `since`, to the
@@ -989,16 +1008,29 @@ impl<'a, N: Network> Controller<'a, N> {
     /// the booking again first, and sends nothing when `since` is below a
     /// fence that this controller read since: the call never leaves
     /// without its booking.
-    async fn send_move(
-        &mut self,
-        leader: NodeId,
-        since: Ballot,
-        config: AcceptorConfig,
-        proven: &BTreeSet<NodeId>,
-    ) {
+    async fn send_move(&mut self, order: Move, proven: &BTreeSet<NodeId>) {
         let id = self.next_call;
+        let Move {
+            carrier: leader,
+            since,
+            config,
+            adopt,
+        } = order;
         let members = config.members().to_vec();
         if !self.book(since, &members, Some(proven)) {
+            return;
+        }
+        // An adoption goes to the node whose campaign it replaces, with the
+        // configuration whole, endpoints too: the matchmakers compare the
+        // configuration that a campaign registers with the one they keep,
+        // so the node must not build it again from a list of members.
+        if let Some(bound) = adopt {
+            let call = ClientCall::Adopt {
+                bound,
+                at: since,
+                config: Box::new(config),
+            };
+            self.call(leader, id, call).await;
             return;
         }
         // The nodes that the move adds: the members of the target outside
@@ -1033,15 +1065,24 @@ impl<'a, N: Network> Controller<'a, N> {
     }
 }
 
-/// A move that the rules order ([`Controller::configure`]).
+/// A move that the rules order ([`Controller::configure`]): a
+/// reconfiguration of a leader, or the adoption of a registered
+/// configuration by a node with no leader (rule 1b).
 #[derive(Debug)]
 struct Move {
-    /// The leader that carries the move.
-    leader: NodeId,
-    /// The fence of the move.
+    /// The node that carries the move: the leader of a reconfiguration, the
+    /// node of an adoption.
+    carrier: NodeId,
+    /// The fence of the move: the ballot that the configuration in force is
+    /// bound to, or the ballot of the registration that an adoption names.
+    /// Every later leader is bound to a higher ballot, so its fence ends
+    /// the booking of either ([`Controller::pass_leader_fence`]).
     since: Ballot,
     /// The target.
     config: AcceptorConfig,
+    /// What bound the node's next campaign, for an adoption; `None` for a
+    /// reconfiguration.
+    adopt: Option<Bound>,
 }
 
 /// The task that sent a feedback ([`Controller::in_order`]). A node and the
@@ -1144,9 +1185,12 @@ fn mark_decision(decision: &Decision) {
         // member that answers gets the set back from a handover of the set
         // to itself. The journal-sim seeds keep a spare matchmaker, so they
         // never hold there. The tests of paros-controller reach the hold.
+        // consensus-sim judges an adoption (`retiring_owner`): no journal
+        // walk builds a matchmaker that holds a named node retired.
         Decision::Hold(
             HoldReason::SpareNotAdmitted { .. } | HoldReason::NoSpareMatchmaker { .. },
-        ) => {}
+        )
+        | Decision::Order(Order::Adopt { .. }) => {}
     }
 }
 
@@ -1263,7 +1307,7 @@ mod tests {
         Packet::Feedback {
             ask: FIRST_ASK,
             feedback: Feedback::Node {
-                node: feedback,
+                node: Box::new(feedback),
                 whole: true,
             },
         }
@@ -1512,7 +1556,7 @@ mod tests {
             Packet::Feedback {
                 ask: FIRST_ASK,
                 feedback: Feedback::Node {
-                    node: feedback(&config, 4),
+                    node: Box::new(feedback(&config, 4)),
                     whole: false,
                 },
             },
@@ -1729,7 +1773,7 @@ mod tests {
             &mut controller,
             Packet::Feedback {
                 ask: FIRST_ASK,
-                feedback: Feedback::Matchmaker(
+                feedback: Feedback::Matchmaker(Box::new(
                     paros_consensus::contract::feedback::MatchmakerFeedback {
                         id: MatchmakerId(0),
                         set,
@@ -1738,10 +1782,11 @@ mod tests {
                         lost: false,
                         reconfigured: None,
                         registered: None,
+                        unretired: None,
                         retired: vec![NodeId(4)],
                         successor: None,
                     },
-                ),
+                )),
             },
         );
         assert_eq!(controller.spare_nodes(), [NodeId(5)]);
@@ -1824,7 +1869,7 @@ mod tests {
             Packet::Feedback {
                 ask,
                 feedback: Feedback::Node {
-                    node: feedback(config, id),
+                    node: Box::new(feedback(config, id)),
                     whole: true,
                 },
             },
@@ -2046,7 +2091,10 @@ mod tests {
                     &mut controller,
                     Packet::Feedback {
                         ask,
-                        feedback: Feedback::Node { node, whole: true },
+                        feedback: Feedback::Node {
+                            node: Box::new(node),
+                            whole: true,
+                        },
                     },
                 );
             }
@@ -2132,7 +2180,7 @@ mod tests {
                 &mut controller,
                 Packet::Feedback {
                     ask,
-                    feedback: Feedback::Matchmaker(feedback),
+                    feedback: Feedback::Matchmaker(Box::new(feedback)),
                 },
             );
         }

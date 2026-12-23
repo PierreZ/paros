@@ -99,7 +99,7 @@ where
                 if config.controllers.values().any(|at| *at == reply_to) {
                     asked.insert(reply_to.clone(), ticks);
                 }
-                let feedback = Feedback::Matchmaker(matchmaker.feedback());
+                let feedback = Feedback::Matchmaker(Box::new(matchmaker.feedback()));
                 let _ = network
                     .send(&reply_to, Packet::Feedback { ask, feedback })
                     .await;

@@ -188,6 +188,38 @@ impl Cluster {
         self.retire_checked(id, cx);
     }
 
+    /// The driver of each node whose retirement an operator's check marked:
+    /// once the node may retire at the floor it heard or at a leader's
+    /// effective floor, it retires at its own driver, as a journal node does
+    /// at its next beat, with no further call. Only a walk with controllers
+    /// judges that a node outside the configuration in force retires
+    /// (`HEALED`).
+    pub(super) fn finish_checked_retirements(&mut self, cx: &mut Cx<'_, Self>) {
+        let effective: Vec<Ballot> = self
+            .leaders()
+            .iter()
+            .filter_map(|&leader| self.node(leader).live.as_ref()?.gc_effective())
+            .map(|(floor, _)| floor)
+            .collect();
+        let ready: Vec<NodeId> = self
+            .pool
+            .iter()
+            .copied()
+            .filter(|id| !self.retired.contains(id))
+            .filter(|id| {
+                self.node(*id).live.as_ref().is_some_and(|node| {
+                    node.retire_mark().checked
+                        && !node.is_leader()
+                        && (node.gc_floor_heard().is_some() && node.may_retire_heard()
+                            || effective.iter().any(|floor| node.may_retire(*floor)))
+                })
+            })
+            .collect();
+        for id in ready {
+            self.retire_checked(id, cx);
+        }
+    }
+
     /// Node `id` retires on a check that passed: a matchmaker that agreed
     /// holds it retired for good, so the operator never names it again.
     fn retire_checked(&mut self, id: NodeId, cx: &mut Cx<'_, Self>) {

@@ -486,6 +486,7 @@ impl Matchmaker {
                 .registry()
                 .last_key_value()
                 .map(|(ballot, kept)| (*ballot, kept.config.clone())),
+            unretired: self.newest_registration(),
             retired: self.hard_state.journal.retired.iter().copied().collect(),
         };
         if feedback.active {

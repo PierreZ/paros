@@ -8,8 +8,8 @@ use super::reconfigure::deployed_cluster;
 use super::*;
 use crate::contract::write::{Bound, StoredConfig};
 use crate::matchmaker::{MatchPurpose, RegistrationKind};
-use crate::node::OrderResult;
 use crate::node::ReconfigureRefusal;
+use crate::node::{AdoptResult, OrderResult};
 
 /// The writes of one `Ready`, persisted into `storage`.
 fn persist(n: &mut ColocatedNode, storage: &mut MemStorage) -> Vec<WriteOp> {
@@ -565,4 +565,126 @@ fn a_restart_after_a_started_move_registers_no_released_order() {
         }
     }
     panic!("no leader commits");
+}
+
+/// The ballot of a registration that an owner's adoption names.
+const REGISTERED: Ballot = Ballot {
+    round: 7,
+    node: NodeId(3),
+    step: 0,
+};
+
+/// The owner's adoption (rule 1b of `paros-controller`): a node with no
+/// leader stores the registered configuration bound to the ballot of its
+/// registration, durably, and its next campaign registers it above that
+/// ballot, bound to it, so a matchmaker whose floor passed it judges it as
+/// released.
+#[test]
+fn an_adoption_stores_the_registration_and_campaigns_above_it() {
+    let mut storage = MemStorage::for_node(0, &[0, 1, 2]);
+    storage.config.nodes = (0..6).map(NodeId).collect();
+    storage.config.matchmakers = (0..3).map(MatchmakerId).collect();
+    let mut n = ColocatedNode::new(&storage, Limits::DEFAULT);
+    let adopted = cfg(&[0, 4, 5]);
+    let seen = n.feedback().campaign_bound;
+    assert_eq!(seen, Bound::Heard(Ballot::zero()));
+    assert_eq!(
+        n.adopt_registered(seen, REGISTERED, &adopted),
+        AdoptResult::Stored
+    );
+    assert_eq!(
+        persist(&mut n, &mut storage),
+        vec![WriteOp::StoredConfig(StoredConfig {
+            bound: Bound::Heard(REGISTERED),
+            config: adopted.clone(),
+        })],
+        "an adoption writes the stored configuration, bound to its registration"
+    );
+    let feedback = n.feedback();
+    assert_eq!(feedback.campaign, adopted);
+    assert_eq!(feedback.campaign_bound, Bound::Heard(REGISTERED));
+    fire_election(&mut n);
+    assert_eq!(n.role(), NodeRole::Candidate);
+    let requests = drain_match_requests(&mut n);
+    assert!(!requests.is_empty(), "the campaign asks the matchmakers");
+    assert!(
+        requests.iter().all(|(_, q)| q.config == adopted
+            && q.bound == Bound::Heard(REGISTERED)
+            && q.ballot.round > REGISTERED.round),
+        "the campaign registers the adoption above its registration, bound to it"
+    );
+}
+
+/// An adoption from a view that the node left changes nothing: what binds
+/// its next campaign moved, it leads, or its retirement was checked.
+#[test]
+fn a_stale_adoption_changes_nothing() {
+    use crate::contract::write::RetireMark;
+    let mut storage = MemStorage::for_node(0, &[0, 1, 2]);
+    storage.config.nodes = (0..6).map(NodeId).collect();
+    storage.config.matchmakers = (0..3).map(MatchmakerId).collect();
+    let mut n = ColocatedNode::new(&storage, Limits::DEFAULT);
+    assert_eq!(
+        n.adopt_registered(Bound::Order, REGISTERED, &cfg(&[0, 4, 5])),
+        AdoptResult::Stale,
+        "the owner saw another binding"
+    );
+    assert_eq!(n.stored_config(), None);
+    assert!(
+        persist(&mut n, &mut storage).is_empty(),
+        "nothing is written"
+    );
+
+    storage.retire_mark = RetireMark { checked: true };
+    let mut retired = ColocatedNode::new(&storage, Limits::DEFAULT);
+    let seen = retired.feedback().campaign_bound;
+    assert_eq!(
+        retired.adopt_registered(seen, REGISTERED, &cfg(&[0, 4, 5])),
+        AdoptResult::Stale,
+        "a node whose retirement was checked never campaigns again"
+    );
+    assert_eq!(retired.stored_config(), None);
+
+    let (mut nodes, _) = deployed_cluster();
+    let leader = nodes
+        .iter()
+        .position(|node| node.role() == NodeRole::Leader)
+        .expect("the cluster has a leader");
+    let seen = nodes[leader].feedback().campaign_bound;
+    let before = nodes[leader].stored_config().cloned();
+    assert_eq!(
+        nodes[leader].adopt_registered(seen, REGISTERED, &cfg(&[0, 1, 3])),
+        AdoptResult::Stale,
+        "a leader replaces every campaign configuration with its beat"
+    );
+    assert_eq!(nodes[leader].stored_config().cloned(), before);
+}
+
+/// An adoption is refused on a plain deployment, outside the pool, and when
+/// the refusals the node heard leave the configuration no matchmaker quorum.
+#[test]
+fn an_adoption_the_node_cannot_run_is_refused() {
+    let mut plain = node(0, &[0, 1, 2]);
+    let seen = plain.feedback().campaign_bound;
+    assert_eq!(
+        plain.adopt_registered(seen, REGISTERED, &cfg(&[0, 1])),
+        AdoptResult::Refused(ReconfigureRefusal::NoMatchmakers)
+    );
+    let mut n = deployed_node(1, &[0, 1, 2], &[0, 1, 2, 3], 3);
+    let seen = n.feedback().campaign_bound;
+    assert_eq!(
+        n.adopt_registered(seen, REGISTERED, &cfg(&[0, 1, 7])),
+        AdoptResult::Refused(ReconfigureRefusal::UnknownMember)
+    );
+    let (mut nodes, _) = deployed_cluster();
+    for m in 0..2 {
+        nodes[1].retired_heard.hear(MatchmakerId(m), NodeId(4));
+    }
+    let seen = nodes[1].feedback().campaign_bound;
+    let before = nodes[1].stored_config().cloned();
+    assert_eq!(
+        nodes[1].adopt_registered(seen, REGISTERED, &cfg(&[0, 1, 4])),
+        AdoptResult::Refused(ReconfigureRefusal::Retired)
+    );
+    assert_eq!(nodes[1].stored_config().cloned(), before);
 }

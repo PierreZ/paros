@@ -189,8 +189,11 @@ so.
 | `ChangeRefused(UnknownMember)` | `node` is not a node of the pool. The handle refuses the call before it leaves. |
 | `Unknown` | The node may have retired. A retired node runs no more, so it answers nothing, and each later call is `Unknown` too. This is the usual end after `Checking`. |
 
-The journal controller (`task::run_controller`) sends the same changes, and two calls that the
-handle does not offer: `StepDown` to the leader (rule 2), and `Publish` to a node that believes
-an older matchmaker set (item M3). It runs each matchmaker handover itself (items M1 and M2)
+The journal controller (`task::run_controller`) sends the same changes, and three calls that the
+handle does not offer: `StepDown` to the leader (rule 2), `Publish` to a node that believes
+an older matchmaker set (item M3), and `Adopt` to a node whose campaign configuration no
+matchmaker quorum takes while no leader stands (rule 1b): the node takes the registered
+configuration of the call, bound to its ballot, and answers `Adopted`, or `ChangeRefused` with
+`Stale` (it left the controller's view), `Retired` or `UnknownMember`. It runs each matchmaker handover itself (items M1 and M2)
 (`journal-controller.md`). A controller persists nothing, so a restart costs only time: its next run draws a new
 run id for its decree ballots.

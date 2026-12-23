@@ -76,7 +76,12 @@ sequenceDiagram
 The rules are one ordered table (`rules.rs` of `paros-controller`, rules 1 to 14); the first rule that
 applies gives the decision. Rules 1 to 4 hold when the view cannot judge: no fresh leader, a
 higher ballot, no majority of matchmakers (or a matchmaker reports a configuration in force
-above the leader's), no Phase-1 quorum of fresh members. Two holds become orders, because
+above the leader's), no Phase-1 quorum of fresh members. With no leader, rule 1b gives an
+order first (#1875 (the owner chooses)): when the matchmakers of the set in force refuse a
+node's campaign configuration for a retired node, so no quorum takes it, the controller gives the
+lowest such node the newest registration that a voter keeps and that no quorum refuses
+(`Order::Adopt`, `ColocatedNode::adopt_registered`), bound to the ballot of that registration.
+Two holds become orders, because
 nothing else ends them (#1711 (a retire stuck after a matchmaker handover)). Rule 2 orders the
 leader to step down (`StepDown`) when each fresh node and proxy above it is **stranded**: it does
 not lead, and the configuration of its next campaign leaves it outside, so it campaigns only
@@ -197,7 +202,9 @@ judges:
   `CONTROL_RECONFIGURE` of the walk (an order of rule 6 and of rule 14); the `healing` flavor of `consensus-sim` (`cluster/control.rs`), where a
   member stops for good when the faults stop (in the `healing_grid` flavor two members of a grid,
   with the reach point `CONTROL_HEAL_SEVERAL`; in `healing_grid_handover` the matchmaker set moves
-  during the heal) and two controllers (one with a view 8 rounds late)
+  during the heal; in `retiring_owner` the operator retires nodes that a move names, so the
+  matchmakers block a campaign, and the reach point `CONTROL_ADOPTED` marks rule 1b) and two
+  controllers (one with a view 8 rounds late)
   heal the journal; the oracles `HEALED` and `NO_FALSE_SILENCE` (`oracle/healed.rs`) with the
   mutants `DropOrders`, `DropRetires` and `LateView`; the trace check of the walk against
   `node/MatchmakerTrace`.

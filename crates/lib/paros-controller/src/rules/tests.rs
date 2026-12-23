@@ -5,7 +5,7 @@ use super::*;
 use paros_consensus::contract::feedback::{
     LeaderFeedback, MatchmakerFeedback, NodeFeedback, ProxyFeedback,
 };
-use paros_consensus::contract::write::RetireMark;
+use paros_consensus::contract::write::{Bound, RetireMark};
 use paros_consensus::membership::{
     AcceptorConfig, MatchmakerGeneration, MatchmakerId, MatchmakerSet, ProxyId, QuorumSystem,
 };
@@ -69,6 +69,8 @@ fn follower(id: u64, config: &AcceptorConfig) -> NodeFeedback {
         since: SINCE,
         next_member: config.contains(NodeId(id)),
         pool: ids(&[1, 2, 3, 4, 5, 6, 7]),
+        campaign: config.clone(),
+        campaign_bound: Bound::Heard(SINCE),
         retire_mark: RetireMark::default(),
         retirement_unchecked: None,
         // No belief: item M3 tells a node only in the tests that name one.
@@ -104,6 +106,7 @@ fn matchmaker(id: u64, config: &AcceptorConfig) -> MatchmakerFeedback {
         retired: Vec::new(),
         reconfigured: Some((SINCE, config.clone())),
         registered: Some((SINCE, config.clone())),
+        unretired: Some((SINCE, config.clone())),
     }
 }
 
@@ -2650,4 +2653,143 @@ fn a_member_that_missed_its_publication_is_told_before_a_retirement() {
         ..quiet
     };
     assert!(retire(&decide_with(true, frozen)));
+}
+
+// ---- rule 1b --------------------------------------------------------------
+
+/// The registration `(at, config)` that matchmaker `id` keeps and that names
+/// no node it holds retired; it holds `retired` retired.
+fn keeps_unretired(
+    id: u64,
+    retired: &[u64],
+    unretired: Option<(Ballot, AcceptorConfig)>,
+) -> MatchmakerFeedback {
+    MatchmakerFeedback {
+        retired: ids(retired),
+        unretired,
+        ..matchmaker(id, &majority(&[1, 2, 3]))
+    }
+}
+
+/// A view with no leader: nodes 2, 3 and 4 report, each with the campaign
+/// configuration `{1, 2, 3}`; matchmakers 0 and 1 hold node 1 retired, and
+/// each matchmaker keeps `unretired`.
+fn blocked_view(unretired: &[Option<(Ballot, AcceptorConfig)>; 3]) -> View {
+    let mut view = View::new();
+    for id in [2, 3, 4] {
+        view.observe_node(follower(id, &majority(&[1, 2, 3])));
+    }
+    for (id, kept) in unretired.iter().enumerate() {
+        let retired: &[u64] = if id < 2 { &[1] } else { &[] };
+        view.observe_matchmaker(keeps_unretired(id as u64, retired, kept.clone()));
+    }
+    view
+}
+
+fn adopt(node: u64, at: Ballot, config: AcceptorConfig) -> Decision {
+    Decision::Order(Order::Adopt {
+        node: NodeId(node),
+        bound: Bound::Heard(SINCE),
+        at,
+        config,
+    })
+}
+
+#[test]
+fn rule_1b_gives_the_lowest_blocked_node_a_registered_configuration() {
+    let kept = Some((ballot(3, 2), majority(&[2, 3, 4])));
+    let view = blocked_view(&[kept.clone(), kept, None]);
+    assert_eq!(decide(&view), adopt(2, ballot(3, 2), majority(&[2, 3, 4])));
+}
+
+#[test]
+fn rule_1b_takes_the_registration_with_the_highest_ballot() {
+    let low = Some((ballot(3, 2), majority(&[2, 3, 4])));
+    let high = Some((ballot(4, 3), majority(&[2, 3, 5])));
+    let mut view = blocked_view(&[low, high, None]);
+    view.observe_node(follower(5, &majority(&[1, 2, 3])));
+    assert_eq!(decide(&view), adopt(2, ballot(4, 3), majority(&[2, 3, 5])));
+}
+
+#[test]
+fn rule_1b_gives_nothing_while_a_leader_stands() {
+    let kept = Some((ballot(3, 2), majority(&[2, 3, 4])));
+    let mut view = blocked_view(&[kept.clone(), kept, None]);
+    view.observe_node(leader(&majority(&[2, 3, 4]), &[]));
+    assert!(
+        !matches!(decide(&view), Decision::Order(Order::Adopt { .. })),
+        "a fresh leader replaces each campaign configuration itself"
+    );
+}
+
+#[test]
+fn rule_1b_gives_nothing_when_one_matchmaker_refuses_alone() {
+    let kept = Some((ballot(3, 2), majority(&[2, 3, 4])));
+    let mut view = blocked_view(&[kept.clone(), kept, None]);
+    view.observe_matchmaker(keeps_unretired(
+        1,
+        &[],
+        Some((ballot(3, 2), majority(&[2, 3, 4]))),
+    ));
+    assert_eq!(
+        decide(&view),
+        Decision::Hold(HoldReason::NoLeader),
+        "a configuration that a matchmaker quorum still takes is not blocked"
+    );
+}
+
+#[test]
+fn rule_1b_skips_a_blocked_candidate() {
+    let named = Some((ballot(3, 2), majority(&[1, 2, 4])));
+    let view = blocked_view(&[named.clone(), named, None]);
+    assert_eq!(decide(&view), Decision::Hold(HoldReason::NoLeader));
+}
+
+#[test]
+fn rule_1b_skips_a_candidate_with_no_live_quorum() {
+    let gone = Some((ballot(3, 2), majority(&[5, 6, 7])));
+    let view = blocked_view(&[gone.clone(), gone, None]);
+    assert_eq!(decide(&view), Decision::Hold(HoldReason::NoLeader));
+}
+
+#[test]
+fn rule_1b_skips_a_candidate_outside_the_pool_of_the_node() {
+    let kept = Some((ballot(3, 2), majority(&[2, 3, 4])));
+    let mut view = blocked_view(&[kept.clone(), kept, None]);
+    view.observe_node(NodeFeedback {
+        pool: ids(&[1, 2, 3]),
+        ..follower(2, &majority(&[1, 2, 3]))
+    });
+    assert_eq!(
+        decide(&view),
+        Decision::Hold(HoldReason::NoLeader),
+        "node 2, the lowest blocked node, cannot address node 4"
+    );
+}
+
+#[test]
+fn rule_1b_skips_a_node_whose_retirement_was_checked() {
+    let kept = Some((ballot(3, 2), majority(&[2, 3, 4])));
+    let mut view = blocked_view(&[kept.clone(), kept, None]);
+    view.observe_node(NodeFeedback {
+        retire_mark: RetireMark { checked: true },
+        ..follower(2, &majority(&[1, 2, 3]))
+    });
+    assert_eq!(decide(&view), adopt(3, ballot(3, 2), majority(&[2, 3, 4])));
+}
+
+#[test]
+fn rule_1b_gives_nothing_with_no_set_in_force() {
+    let kept = Some((ballot(3, 2), majority(&[2, 3, 4])));
+    let mut view = blocked_view(&[kept.clone(), kept.clone(), None]);
+    for id in 0..2 {
+        view.observe_matchmaker(MatchmakerFeedback {
+            active: false,
+            ..keeps_unretired(id, &[1], kept.clone())
+        });
+    }
+    assert!(
+        !matches!(decide(&view), Decision::Order(Order::Adopt { .. })),
+        "with no set in force no registration is judged"
+    );
 }

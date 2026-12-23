@@ -17,7 +17,7 @@ use paros_consensus::contract::reply::ResultBatch;
 use paros_consensus::contract::write::Bound;
 use paros_consensus::journal::{ClientId, Command, Op, Request, RequestId};
 use paros_consensus::membership::{AcceptorConfig, QuorumSystem, ReaderId};
-use paros_consensus::node::{OrderResult, ProposeResult, ReconfigureRefusal};
+use paros_consensus::node::{AdoptResult, OrderResult, ProposeResult, ReconfigureRefusal};
 use paros_consensus::replica::LogRead;
 use paros_consensus::{Ballot, ColocatedNode, Message, NodeId, Slot, WriteOp};
 
@@ -504,7 +504,7 @@ where
                 let feedback = Packet::Feedback {
                     ask,
                     feedback: Feedback::Node {
-                        node: self.core.feedback(),
+                        node: Box::new(self.core.feedback()),
                         whole: self.whole(),
                     },
                 };
@@ -1079,6 +1079,28 @@ where
         }
     }
 
+    /// Takes `config`, which a matchmaker keeps registered at `at`, for the
+    /// next campaign ([`ClientCall::Adopt`], rule 1b of the controller).
+    fn adopt(&mut self, bound: Bound, at: Ballot, config: &AcceptorConfig) -> ClientAnswer {
+        // The call carries where each member is: a member that this node
+        // did not know joins its pool first, as in a reconfiguration.
+        let joined = self.book.learn(config);
+        if !joined.is_empty() {
+            self.core.extend_pool(&joined);
+        }
+        match self.core.adopt_registered(bound, at, config) {
+            AdoptResult::Stored => ClientAnswer::Adopted,
+            AdoptResult::Stale => ClientAnswer::ChangeRefused(ChangeRefusal::Stale),
+            AdoptResult::Refused(ReconfigureRefusal::Retired) => {
+                ClientAnswer::ChangeRefused(ChangeRefusal::Retired)
+            }
+            // A journal names matchmakers, and every configuration that a
+            // matchmaker keeps has the journal's shape: anything else is a
+            // configuration this node cannot run.
+            AdoptResult::Refused(_) => ClientAnswer::ChangeRefused(ChangeRefusal::UnknownMember),
+        }
+    }
+
     /// Stop leading, if this node leads at `ballot`. A step-down writes and
     /// sends nothing: the core keeps every durable promise and record.
     fn step_down(&mut self, ballot: Ballot, above: Option<Ballot>) -> ClientAnswer {
@@ -1297,6 +1319,7 @@ where
             }
             ClientCall::Publish { set } => self.learn(&set),
             ClientCall::StepDown { ballot, above } => self.step_down(ballot, above),
+            ClientCall::Adopt { bound, at, config } => self.adopt(bound, at, &config),
             call => return Ok(Err(call)),
         };
         Ok(Ok(answer))
@@ -1341,6 +1364,7 @@ where
             | ClientCall::Reconfigure { .. }
             | ClientCall::Publish { .. }
             | ClientCall::StepDown { .. }
+            | ClientCall::Adopt { .. }
             | ClientCall::HandOver { .. } => {}
         }
         Ok(())
@@ -1794,8 +1818,10 @@ fn mark_answer(answer: &ClientAnswer) {
         // chosen after the `PreRead` sits unfolded above the jump point: a
         // race inside one read window that no steer of the walk aims at. It
         // has no mark. The two places that refuse a call or a read past
-        // the bound of a node mark `Busy` themselves.
-        ClientAnswer::NotServed | ClientAnswer::Busy => {}
+        // the bound of a node mark `Busy` themselves. consensus-sim judges
+        // an adoption (`retiring_owner`): no journal walk builds a
+        // matchmaker that holds a named node retired.
+        ClientAnswer::NotServed | ClientAnswer::Busy | ClientAnswer::Adopted => {}
         ClientAnswer::Members(_) => {
             probe!(reachable, "paros-journal: a node answers the members");
         }
