@@ -217,7 +217,7 @@ pub enum Steer {
     /// still gets its answers. Then the cut heals.
     CutOffNode,
     /// Steered toward a member that is silent for a time, as one that is down
-    /// (`cluster/cut_off.rs`): in the settle rounds the network loses every
+    /// (`cluster/silent.rs`): in the settle rounds the network loses every
     /// message to it and from it, and every other reader still gets its answers
     /// without delay. Then the cut heals, and the row of the member serves reads
     /// again.

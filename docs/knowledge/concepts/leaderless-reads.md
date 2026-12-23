@@ -102,7 +102,8 @@ A **sequential** read asks a replica for at least the highest index its client s
   `READ_SILENT_TICKS` (3 ticks), and sends the next reads to a row with no such acceptor while there
   is one. The first round stays open, so a slow answer still counts. Once a tick the reader
   also sends the `PreRead` of a new round to the silent acceptors that it leaves out. Any answer ends
-  the note, and the round does not count it, since the acceptor is not in its row.
+  the note and excuses the acceptor for the rounds before it, so one lost message is no silence. A
+  round never counts an acceptor outside its row.
 - **A replica on a newer basis** refuses a linearizable read whose basis is older than its own
   (`ReadRefused`, with its basis). The reader learns the basis and reads again. This is how a
   reader catches up, not a safety rule: a read on an old basis is safe
@@ -203,7 +204,7 @@ and does not read the segment table at a matchmaker quorum on each read (decided
 - `READ_PAST_REFUSAL` (`cluster/cut_off.rs`), in the flavors `Flavor::cut_off_reads` and
   `Flavor::cut_off_grid_reads`: a member that refuses every read stops no other reader. Its
   control is `Mutant::RefusalStopsReads`.
-- `READ_PAST_SILENCE` and `ROW_SERVES` (`cluster/cut_off.rs`), in the flavor
+- `READ_PAST_SILENCE` and `ROW_SERVES` (`cluster/silent.rs`), in the flavor
   `Flavor::silent_grid_reads`: while one node of a grid is silent, no reader that knows it waits
   for it, and once the node is back its row serves reads again. The controls are
   `Mutant::AnswersNoRound` and `Mutant::DeafToTheReturned`.

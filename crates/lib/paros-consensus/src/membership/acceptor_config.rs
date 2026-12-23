@@ -4,8 +4,26 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::MatchmakerSet;
 use super::quorum_system::counted;
 use super::{Endpoint, MAX_ROLE_COUNT, ProxyId, QuorumSystem, ShapeError};
-use crate::quorum_read::Avoided;
 use crate::types::{NodeId, Slot};
+
+/// The acceptors that a read which names no row goes past
+/// ([`AcceptorConfig::read_row`]).
+#[derive(Clone, Debug)]
+pub(crate) struct Avoided<Id> {
+    /// Refused on the basis of the reader: they count in no round on it.
+    pub(crate) refused: BTreeSet<Id>,
+    /// Gave no answer lately, and can still answer.
+    pub(crate) silent: BTreeSet<Id>,
+}
+
+impl<Id> Default for Avoided<Id> {
+    fn default() -> Self {
+        Self {
+            refused: BTreeSet::new(),
+            silent: BTreeSet::new(),
+        }
+    }
+}
 
 /// An acceptor configuration as registered with a matchmaker: a membership
 /// plus the quorum system in force over it — [`crate::Config`] minus the
@@ -355,14 +373,14 @@ impl<Id: Copy + Ord> AcceptorConfig<Id> {
     }
 
     /// The row a quorum read with token `ctx` goes to when its reader names
-    /// `chosen` ([`QuorumSystem::read_row`]) and the acceptors of `refused`
-    /// answer no read on the reader's basis. A named row stands, and so does
+    /// `chosen` ([`QuorumSystem::read_row`]) and it goes past the acceptors of
+    /// `avoided`. A named row stands, and so does
     /// the default row while its other members hold a Phase-1 quorum. Else
     /// `ctx` picks one of the rows where they do, so that the reads of a
     /// stopped row spread over the others; the default row when there is
-    /// none. The acceptors of `silent` gave no answer lately, and one of them
-    /// can still answer: a row with one is taken only when every row that
-    /// `refused` leaves has one.
+    /// none. A silent acceptor can still answer, and one that refused cannot
+    /// count: a row with a silent one is taken only when every row that the
+    /// refusals leave has one.
     ///
     /// # Panics
     ///

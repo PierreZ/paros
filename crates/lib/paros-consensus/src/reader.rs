@@ -37,8 +37,9 @@
 //! round with no answer for `READ_SILENT_TICKS`, and a read that names no row
 //! goes to a row with no such acceptor, while there is one. The round that
 //! waits stays open. Once a tick the reader also asks the silent
-//! acceptors that a new round leaves out: any answer ends the note, and none is
-//! counted for that round. Any row is a read quorum (§3.4), so the note only
+//! acceptors that a new round leaves out: any answer ends the note, and excuses
+//! the acceptor for each round opened before it. No round counts the answer of an
+//! acceptor outside its row. Any row is a read quorum (§3.4), so the note only
 //! chooses among right answers.
 //!
 //! A replica whose basis is newer than
@@ -59,8 +60,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::contract::limits::{READ_BATCH, READ_SILENT_TICKS, READ_TTL_TICKS};
 use crate::contract::message::{Message, ReadAt};
-use crate::membership::ReaderId;
-use crate::quorum_read::{Avoided, PreReadFold, QuorumReads, ReadBasis, ReadOpen};
+use crate::membership::{Avoided, ReaderId};
+use crate::quorum_read::{PreReadFold, QuorumReads, ReadBasis, ReadOpen};
 use crate::types::{Ballot, NodeId, Slot};
 
 /// A lane of the reader: the replica the reads go to, and the row the
@@ -109,6 +110,9 @@ pub struct Reader {
     /// that left a round with no answer for `READ_SILENT_TICKS`, and gave none
     /// since.
     avoided: Avoided<NodeId>,
+    /// The tick of the last answer of each acceptor of the basis that gave
+    /// one.
+    answered: BTreeMap<NodeId, u64>,
     /// Whether the silent acceptors got a question since the last tick.
     probed: bool,
     /// The linearizable reads that wait for a round, in arrival order.
@@ -145,6 +149,7 @@ impl Reader {
             flush_reads,
             basis: None,
             avoided: Avoided::default(),
+            answered: BTreeMap::new(),
             probed: false,
             queued: Vec::new(),
             born: BTreeMap::new(),
@@ -213,6 +218,7 @@ impl Reader {
         let members = self.basis.as_ref().map(ReadBasis::config);
         let member = |id: &NodeId| members.is_some_and(|config| config.contains(*id));
         self.avoided.silent.retain(member);
+        self.answered.retain(|id, _| member(id));
         assert!(
             self.basis.as_ref().is_some_and(|b| b.since == since),
             "a newer basis replaces the older"
@@ -376,7 +382,9 @@ impl Reader {
         let Some(basis) = &self.basis else {
             return;
         };
-        let silent = self.tally.unanswered(now, READ_SILENT_TICKS);
+        let silent = self
+            .tally
+            .unanswered(now, READ_SILENT_TICKS, &self.answered);
         let silent = silent.into_iter();
         let silent = silent.filter(|id| basis.config().contains(*id));
         self.avoided.silent.extend(silent);
@@ -478,13 +486,16 @@ impl Reader {
         watermark: Option<Slot>,
         fence: Option<Ballot>,
     ) {
-        self.avoided.silent.remove(&from);
-        let fold = self.tally.fold(round, from, watermark, fence);
-        if matches!(fold, PreReadFold::Refused | PreReadFold::Superseded)
-            && self.basis.as_ref().is_some_and(|b| fence > Some(b.since))
+        if let Some(basis) = &self.basis
+            && basis.config().contains(from)
         {
-            self.avoided.refused.insert(from);
+            self.avoided.silent.remove(&from);
+            self.answered.insert(from, self.tick_count);
+            if fence > Some(basis.since) {
+                self.avoided.refused.insert(from);
+            }
         }
+        let fold = self.tally.fold(round, from, watermark, fence);
         match fold {
             PreReadFold::Ignored => {}
             PreReadFold::Refused => {

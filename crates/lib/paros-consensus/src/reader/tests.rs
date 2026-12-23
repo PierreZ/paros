@@ -486,6 +486,65 @@ fn a_silent_acceptor_stops_no_read_of_a_grid_and_serves_once_it_answers() {
     assert_eq!(asked, (1..=6).collect(), "both rows serve");
 }
 
+/// Node 1 loses one `PreRead` and answers all others: its answer ends the note
+/// for good, also while the round of the lost message is open.
+#[test]
+fn an_answer_excuses_an_acceptor_for_the_rounds_before_it() {
+    let mut reader = Reader::new(ME, 1);
+    reader.learn_basis(ReadBasis::new(grid(), ballot(1), None));
+    let _ = reader.read(0, REPLICA, None);
+    let _ = exchange(&mut reader, Some(1));
+    for _ in 0..READ_SILENT_TICKS {
+        reader.tick();
+    }
+    assert_eq!(reader.avoided.silent, [NodeId(1)].into());
+    let _ = reader.read(1, REPLICA, None);
+    assert_eq!(exchange(&mut reader, None).0, [1]);
+    for _ in READ_SILENT_TICKS..READ_TTL_TICKS {
+        reader.tick();
+        assert!(reader.rounds().is_open(0), "the first round waits");
+        assert!(reader.avoided.silent.is_empty(), "node 1 answered since");
+    }
+}
+
+/// Row 0 is up and lost one message, and node 4 of row 1 is down. Once the
+/// reader knows node 4, every read goes to row 0 and is served at once.
+#[test]
+fn one_lost_message_does_not_hide_the_row_that_is_up() {
+    let mut reader = Reader::new(ME, 1);
+    reader.learn_basis(ReadBasis::new(grid(), ballot(1), None));
+    let _ = reader.read(0, REPLICA, None);
+    let _ = exchange(&mut reader, Some(1));
+    let mut stalled = Vec::new();
+    for read in 1..READ_TTL_TICKS {
+        reader.tick();
+        let _ = reader.read(read, REPLICA, None);
+        if exchange(&mut reader, Some(4)).0 != [read] {
+            stalled.push(read);
+        }
+    }
+    assert!(
+        stalled.iter().all(|read| *read <= READ_SILENT_TICKS + 1),
+        "the reads {stalled:?} waited"
+    );
+}
+
+/// An acceptor outside the row of a round answers above the basis: no read
+/// goes to its row, and the round goes on without it.
+#[test]
+fn a_silent_acceptor_that_refuses_stops_its_row() {
+    let mut reader = Reader::new(ME, 1);
+    reader.learn_basis(ReadBasis::new(grid(), ballot(1), None));
+    reader.avoided.silent.insert(NodeId(1));
+    let _ = reader.read(0, REPLICA, None);
+    let _ = reader.take_messages();
+    reader.step(ack(1, 0, None, Some(ballot(2))));
+    assert!(reader.avoided.silent.is_empty());
+    assert_eq!(reader.avoided.refused, [NodeId(1)].into());
+    assert!(reader.rounds().is_open(0));
+    assert_eq!(reader.counters().superseded, 0);
+}
+
 /// A silent node gets one question a tick, however many rounds open.
 #[test]
 fn a_silent_acceptor_is_asked_once_a_tick() {

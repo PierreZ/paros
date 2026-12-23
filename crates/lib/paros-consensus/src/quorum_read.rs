@@ -89,27 +89,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::membership::{AcceptorConfig, QuorumSystem, ReaderId};
+use crate::membership::{AcceptorConfig, Avoided, QuorumSystem, ReaderId};
 use crate::types::{Ballot, Slot};
-
-/// The acceptors that a read which names no row goes past
-/// ([`AcceptorConfig::read_row`]).
-#[derive(Clone, Debug)]
-pub(crate) struct Avoided<Id> {
-    /// Refused on the basis of the reader: they count in no round on it.
-    pub(crate) refused: BTreeSet<Id>,
-    /// Gave no answer lately, and can still answer.
-    pub(crate) silent: BTreeSet<Id>,
-}
-
-impl<Id> Default for Avoided<Id> {
-    fn default() -> Self {
-        Self {
-            refused: BTreeSet::new(),
-            silent: BTreeSet::new(),
-        }
-    }
-}
 
 /// The **read basis** (#260): the configuration a quorum read is judged
 /// over, the ballot it is bound to, and the fence of the leadership that
@@ -400,14 +381,21 @@ impl<Id: Copy + Ord> QuorumReads<Id> {
         Some(addressees)
     }
 
-    /// The acceptors that did not answer a round open for `ticks` ticks or
-    /// more at `now`.
-    pub(crate) fn unanswered(&self, now: u64, ticks: u64) -> BTreeSet<Id> {
+    /// The acceptors that left a round with no answer for `ticks` ticks or
+    /// more at `now`. An acceptor that answered some round at a tick
+    /// (`answered`) is excused for each round opened up to that tick: one lost
+    /// message is no silence.
+    pub(crate) fn unanswered(
+        &self,
+        now: u64,
+        ticks: u64,
+        answered: &BTreeMap<Id, u64>,
+    ) -> BTreeSet<Id> {
         let late = self.reads.iter();
         let late = late.filter(|read| now.saturating_sub(read.opened_tick) >= ticks);
         late.flat_map(|read| {
             let asked = read.config.phase1_addressees(read.row).into_iter();
-            asked.filter(|id| !read.watermarks.contains_key(id) && !read.refused.contains(id))
+            asked.filter(|id| answered.get(id).is_none_or(|tick| *tick < read.opened_tick))
         })
         .collect()
     }

@@ -53,7 +53,10 @@ pub const READ_TTL_TICKS: u64 = 20;
 /// The ticks after which a reader takes an acceptor that did not answer a round
 /// of pre-reads for a silent one, and sends its next reads to a row without it
 /// (`crate::reader::Reader`). The round itself stays open for
-/// [`READ_TTL_TICKS`], so a slow answer still counts.
+/// [`READ_TTL_TICKS`], so a slow answer still counts. The floor is one normal
+/// round trip: below it, an acceptor that answers in time counts as silent. An
+/// answer arrives within one tick on a healthy link, and the round can open just
+/// before a tick, so 3 leaves one tick to spare.
 pub const READ_SILENT_TICKS: u64 = 3;
 
 /// The most reads one `Read` carries (`crate::reader::Reader`'s batch):
