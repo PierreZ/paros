@@ -16,7 +16,6 @@ const scene: TimelineScene = {
     { id: "wq", lane: "c4", from: 24, open: true, label: "w?" },
     { id: "rq", lane: "c5", from: 8, open: true, label: "r?" },
   ],
-  marks: { new: "response added" },
   ticks: [{ at: 28, label: "G ends here" }],
   marks: { new: "response added" },
   steps: [

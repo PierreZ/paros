@@ -6,7 +6,7 @@ scenes: "fast-reads-elsewhere read-without-clock"
 description: Leases need clocks that agree, and Harmonia needs a special switch. The reads of the paper need neither.
 ---
 
-What do other protocols need for a fast read?
+How do other protocols read fast, and what do they need for it?
 
 <div data-scene="fast-reads-elsewhere"><p class="aside">The animation needs JavaScript.</p></div>
 

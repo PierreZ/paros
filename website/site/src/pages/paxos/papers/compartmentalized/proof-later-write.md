@@ -6,6 +6,8 @@ scenes: "proof-later-write proof-later-write-read"
 description: When an operation ends, all log entries up to its index are chosen, so a later write gets a larger index.
 ---
 
+We prove that the reads without a leader are linearizable. Can a later write get a smaller log index?
+
 The [proof](../proof-order/) needs one claim. The operation `x` writes to or reads from log index `i`,
 and `y` does this at index `j`. If `x` ends before `y` begins, then `i ≤ j`.
 

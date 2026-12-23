@@ -6,11 +6,11 @@ scenes: "proof-pending-writes proof-pending-writes-log"
 description: The proof adds a response to each pending write up to the largest log index that a complete operation used.
 ---
 
-The proof starts with any [history](../histories/) `H` that the protocol permits: the list of the
-requests and responses of all clients. It must add responses at the end, which gives `H'`, and then find
+Which pending writes does the proof complete? It starts with any [history](../histories/) `H` that the
+protocol permits: the list of the requests and responses of all clients. It must add responses at the end, which gives `H'`, and then find
 [a linearization](../linearizable-history/).
 
-A request with no response is **pending**. Which pending requests get a response?
+A request with no response is **pending**. The **log index** is the number of a log entry.
 
 <div data-scene="proof-pending-writes"><p class="aside">The animation needs JavaScript.</p></div>
 

@@ -6,8 +6,8 @@ scenes: "machine-fails"
 description: How many machines of each role survive f failures, and what the paper does not say about a machine that fails.
 ---
 
-In the paper, at most `f` machines crash, and none acts maliciously. The network can lose, delay
-and reorder messages.
+What happens when a machine fails? In the paper, at most `f` machines crash, and none acts
+maliciously. The network can lose, delay and reorder messages.
 
 <div data-scene="machine-fails"><p class="aside">The animation needs JavaScript.</p></div>
 
@@ -17,11 +17,13 @@ not answer.**
 Who must answer:
 
 - **A majority**: MultiPaxos with `2f + 1` acceptors and no grid.
-- **A full row** of the grid: Phase 1 of a new leader, and a linearizable read.
+- **A full row** of the grid: Phase 1 of a new leader, and a [linearizable read](../linearizable/).
 - **A full column** of the grid: Phase 2 of each write.
 
 The grid has `r` rows and `w` columns, with `r, w ≥ f + 1`. Our reading: one acceptor that is down
 stops its row and its column, and `f` failures always leave one full row and one full column.
+
+A lost command leaves a hole in the log, and the [replicas stop there](../replicated-log/).
 
 | Role | The paper says | It is silent on |
 |---|---|---|
@@ -32,22 +34,21 @@ stops its row and its column, and `f` failures always leave one full row and one
 | Batcher, `≥ f + 1` | If it fails, all its unsent commands are lost (9). | If the client sends them again. |
 | Unbatcher, `≥ f + 1` | Only the number (4.2). | The results that it held. |
 
-Section 3.1 has the general answer. The system survives `f` failures with any number of
-machines, but more machines reach `f` failures sooner. New machines can replace the failed ones, with
-a reconfiguration protocol.
+The system survives `f` failures. If you add machines, `f` stays the same, but `f` failures come
+sooner (3.1). New machines can replace the failed ones, with a reconfiguration protocol.
 
-This takes many orders of magnitude less time than the mean time between failures. The paper cites
-two papers and describes no protocol.
+The change of machines is very short. The time between two failures is many orders of magnitude
+longer.
 
 Two different roles can share one machine (8.1).
 
 ## In paros
 
-- paros adds rules: [the departures](https://github.com/PierreZ/paros/blob/main/docs/design/paper-departures.md#compartmentalized-paxos)
-  D14 (the leader skips a [proxy leader](https://github.com/PierreZ/paros/blob/main/crates/lib/paros-consensus/src/node/proxies.rs) that is behind), D9 (a new leader, and the second
-  send of a request) and D2 (a late replica learns from a peer).
+paros adds rules ([the departures](https://github.com/PierreZ/paros/blob/main/docs/design/paper-departures.md#compartmentalized-paxos)):
+
+- D14: the leader skips a [proxy leader](https://github.com/PierreZ/paros/blob/main/crates/lib/paros-consensus/src/node/proxies.rs) that is behind.
+- D9: a batcher follows a hint to the new leader, and sends a repeated request to every node.
+- D2: a late replica learns from a peer.
 - A stalled log entry gets [a new round](https://github.com/PierreZ/paros/blob/main/crates/lib/paros-consensus/src/node/recover.rs).
-- [The failure contract](https://github.com/PierreZ/paros/blob/main/docs/design/failure-contract.md) says
-  what a journal owes when one of its roles stops answering. `main` does not keep all of it yet: with
-  a dead column, the leader campaigns repeatedly (L32 of
-  [the known limits](https://github.com/PierreZ/paros/blob/main/docs/design/known-limits.md#the-consensus-core)).
+- `main` does not keep all of [the failure contract](https://github.com/PierreZ/paros/blob/main/docs/design/failure-contract.md) yet: with a dead column, the leader
+  campaigns repeatedly ([L32](https://github.com/PierreZ/paros/blob/main/docs/design/known-limits.md#the-consensus-core)).

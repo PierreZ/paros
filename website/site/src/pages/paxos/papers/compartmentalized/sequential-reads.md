@@ -6,9 +6,8 @@ scenes: "sequential-reads"
 description: A client remembers the largest log entry that it saw, and one replica answers its read. No acceptor has work.
 ---
 
-A [linearizable](../linearizable/) system looks like one machine that does all requests one at a
-time. This is the strongest consistency without transactions, but a read must
-[ask every acceptor of one row](../leaderless-read/).
+Can a read ask no acceptor? A [linearizable](../linearizable/) read is the strongest without
+transactions, but it must [ask every acceptor of one row](../leaderless-read/).
 
 The protocol can also give weaker, faster reads. Writes stay linearizable, and the application
 chooses.

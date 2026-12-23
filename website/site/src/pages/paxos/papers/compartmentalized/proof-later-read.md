@@ -6,10 +6,12 @@ scenes: "proof-later-read proof-later-read-write"
 description: The row that a read asks shares an acceptor with the column that chose the earlier command, so the read cannot miss it.
 ---
 
+We prove that the reads without a leader are linearizable. Can a later read miss an earlier operation?
+
 The [proof](../proof-order/) needs one claim. The operation `x` writes to or reads from log index `i`,
 and `y` does this at index `j`. If `x` ends before `y` begins, then `i ≤ j`.
 
-In the last two cases, `y` is a read, and the [grid](../acceptor-grid/) has a job.
+In the last two cases, `y` is a read, and the [grid](../acceptor-grid/) helps.
 
 **The read `y` asks every acceptor of one row, and every acceptor of one column voted for entry `i`: they
 share an acceptor, so `y` reads from index `i` or later.**
@@ -28,7 +30,7 @@ share an acceptor, so `y` reads from index `i` or later.**
 
 <div data-scene="proof-later-read-write"><p class="aside">The animation needs JavaScript.</p></div>
 
-When `x` completes, command `i` is chosen. The rest is as for two reads.
+When `x` completes, command `i` is chosen. The rest is the same.
 
 Here `j = i` is possible: `S` puts a read after the write of its index (our reading).
 

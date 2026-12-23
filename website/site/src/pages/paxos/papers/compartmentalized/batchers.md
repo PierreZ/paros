@@ -6,9 +6,10 @@ scenes: "batchers"
 description: Batchers group the commands into batches, so the leader receives one message for each batch.
 ---
 
-With batching, the leader still receives one message for each command. It has two jobs: it
-**forms** batches, and it **sequences** them (it gives each batch a log entry). Only the second
-job needs one leader.
+With batching, the leader still receives one message for each command. Who else can make the batches?
+
+The leader has two jobs: it **forms** batches, and it **sequences** them (it gives each batch a log
+entry). Only the second job needs one leader.
 
 <div data-scene="batchers"><p class="aside">The animation needs JavaScript.</p></div>
 
@@ -23,8 +24,8 @@ The paper adds a set of at least `f + 1` **batchers** between the clients and th
 
 The rest of the protocol does not change.
 
-For a batch of `n` commands, the leader received `n` messages. Now it receives one. This decreases
-the load on the leader, or it removes the leader as a bottleneck.
+For a batch of `n` commands, the leader received `n` messages. Now it receives one. So the leader
+has less work, and maybe it is no longer the bottleneck.
 
 Batchers work independently, so you can add more of them until they are not a bottleneck.
 

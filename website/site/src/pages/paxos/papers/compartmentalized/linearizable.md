@@ -6,8 +6,10 @@ scenes: "linearizable linearizable-none"
 description: The clients see no difference between the system and one machine that does all requests one at a time.
 ---
 
-The paper proves that its [leaderless reads](../leaderless-read/) are **linearizable**. This is a
-correctness condition for distributed systems: the clients cannot see a difference between the system
+The paper proves that its [leaderless reads](../leaderless-read/) are **linearizable**. What does this
+mean?
+
+It is a correctness condition for distributed systems: the clients cannot see a difference between the system
 and one machine that does all requests one at a time. That makes such a system easy to think about.
 
 The example is a system that holds one register. `w(0)` writes 0, `w(1)` writes 1, and `r()` reads.
@@ -15,11 +17,10 @@ A client waits for its response before it sends a new request, so it has at most
 
 <div data-scene="linearizable"><p class="aside">The animation needs JavaScript.</p></div>
 
-**An execution is linearizable if you can give each request one point in real time, between its
-request and its response, such that the requests done at these points give the same responses.**
+**Give each request one point in time, between its start and its response. The execution is
+linearizable if the requests, done at these points, give the same responses.**
 
-Such a choice of points is an execution that we imagine: the system does each request at once, at its
-point. If the responses are the same as in the real execution, it is a **linearization**.
+Imagine that the system does each request at its point, in one instant. If the responses are the same as in the real execution, it is a **linearization**.
 
 One choice that fits is enough. Maybe the system really worked at these points: the clients cannot
 prove that it did not.

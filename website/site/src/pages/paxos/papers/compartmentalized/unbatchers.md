@@ -6,9 +6,8 @@ scenes: "unbatchers"
 description: A replica sends one message with all the results of a batch, and an unbatcher sends each result to its client.
 ---
 
-After a replica executes a batch of `n` commands, it sends `n` results to `n` clients. So its
-communication cost follows the number of commands, not the number of batches. The leader had the
-same problem before the batchers.
+After a replica executes a batch of `n` commands, it sends `n` results to `n` clients. So it still
+works once for each command, as the leader did before the batchers. Who else can send the results?
 
 <div data-scene="unbatchers"><p class="aside">The animation needs JavaScript.</p></div>
 
