@@ -100,9 +100,9 @@ pub trait Storage {
     /// Checks and repairs a part of what the storage holds, between two
     /// batches: a node calls it at each beat, so damage on its disk is
     /// found and repaired with no write to drive it, also in a quiet
-    /// journal. After a call that read, the node does not call it for a
-    /// while ([`Tunables::scrub_rest`]), so a slow disk keeps time for the
-    /// journal. A storage that checks nothing returns at once. The method
+    /// journal. After a call that read, a node that owes no pass (see `soon`)
+    /// does not call it for a while ([`Tunables::scrub_rest`]), so a slow
+    /// disk keeps time for the journal. A storage that checks nothing returns at once. The method
     /// has no default on purpose: a wrapper around a storage must forward
     /// it, or the scrub of the storage it wraps never runs.
     ///

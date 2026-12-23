@@ -2496,9 +2496,14 @@ mod tests {
                 self.elapsed.pass(self.idle);
                 return std::future::ready(Ok(Scrubbed::Nothing));
             }
-            self.began.lock().unwrap().push(self.elapsed.now());
+            let start = self.elapsed.now();
             self.elapsed.pass(self.takes);
-            std::future::ready(Ok(Scrubbed::Part))
+            // Each second scrub of a member ends a pass, and the spare
+            // owes its pass for the whole test.
+            let mut began = self.began.lock().unwrap();
+            began.push(start);
+            let ends = !soon && began.len().is_multiple_of(2);
+            std::future::ready(Ok(if ends { Scrubbed::Pass } else { Scrubbed::Part }))
         }
     }
 
