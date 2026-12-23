@@ -78,12 +78,11 @@ impl Reports {
     pub(crate) fn hear_replica(&mut self, replica: ReplicaId, report: TierReport) {
         let kept = self.tier.entry(replica).or_insert(report);
         let (heard, known) = ((report.ballot, report.beat), (kept.ballot, kept.beat));
-        let less = report.watermark < kept.watermark;
         match heard.cmp(&known) {
             Ordering::Greater => {
                 probe!(
                     sometimes,
-                    less && report.ballot == kept.ballot,
+                    report.watermark < kept.watermark && report.ballot == kept.ballot,
                     "watermark: a place of the tier reports less than before"
                 );
                 *kept = report;
