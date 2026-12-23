@@ -29,7 +29,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use journal_sim::event::{Event, JournalRef, Registry};
-use journal_sim::runner::Recorder;
+use journal_sim::runner::{Recorder, disk_failed};
 use journal_sim::topology::TaskId;
 use journal_sim::under_test::{matchmaker_task, node_task};
 use moonpool_sim::{
@@ -202,6 +202,40 @@ fn disk_struck(ctx: &SimContext) -> bool {
         _ => false,
     };
     ctx.faults().count(struck) > 0
+}
+
+/// How many faults struck a call of the machine of `ctx` to its disk, in the
+/// whole run.
+pub(crate) fn disk_faults(ctx: &SimContext) -> usize {
+    let me = ctx.my_ip();
+    ctx.faults()
+        .count(|fault: &SimFaultRecord| match &fault.event {
+            SimFaultEvent::StorageReadFault { ip, .. }
+            | SimFaultEvent::StorageWriteFault { ip, .. }
+            | SimFaultEvent::StorageSyncFault { ip, .. }
+            | SimFaultEvent::StorageMutationDiscarded { ip, .. } => ip == me,
+            _ => false,
+        })
+}
+
+/// Whether a fault of its disk explains that the machine of `ctx` asks for a
+/// restart: a fault struck a call to the disk since the start, when there were
+/// `before` of them ([`disk_faults`]), or the disk shows damage now. It counts
+/// the faults, because the clock of a machine is not the one of the faults.
+///
+/// It does not compare the error of the stop with the fault. So a stop for
+/// another cause is explained too when the disk also had a fault in this life,
+/// or keeps damage of an earlier one.
+pub(crate) fn disk_explains_restart(ctx: &SimContext, before: usize) -> bool {
+    if disk_failed(ctx, ctx.my_ip()) || disk_faults(ctx) > before {
+        return true;
+    }
+    let damage = ctx.storage().record_damage();
+    let damage = damage.expect("moonpool reads the disk of a machine that runs");
+    // Damage on bytes with no key is in `whole` alone, and the program may
+    // refuse the copy for it.
+    let shards = [&damage.whole, &damage.ruined];
+    damage.machine || !damage.damaged.is_empty() || shards.iter().any(|shards| !shards.is_empty())
 }
 
 /// The name of `task` in the event stream of its journal. A cell counts its
