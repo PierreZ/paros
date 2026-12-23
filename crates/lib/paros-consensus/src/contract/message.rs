@@ -687,6 +687,19 @@ pub enum Message {
         /// The learner's first unchosen slot.
         slot: Slot,
     },
+
+    /// Proxy leader → the leader whose beat it heard: it runs, and `beat` is
+    /// how far it heard. In half of the rounds the leader hands no slot to
+    /// a proxy leader that is behind the others (`node/proxies.rs`). No durable obligation: a proxy
+    /// leader holds nothing durable.
+    ProxyHeartbeatAck {
+        /// The proxy leader.
+        from: ProxyId,
+        /// The heartbeat's ballot, echoed.
+        ballot: Ballot,
+        /// The heartbeat's number, echoed.
+        beat: u64,
+    },
 }
 
 impl Message {
@@ -713,6 +726,7 @@ impl Message {
             }
             Message::Accept { reply_to, .. } => *reply_to,
             Message::Commit { from, .. } => *from,
+            Message::ProxyHeartbeatAck { from, .. } => Party::Proxy(*from),
             Message::Promise { from, .. }
             | Message::Accepted { from, .. }
             | Message::Nack { from, .. }
@@ -761,6 +775,7 @@ impl Message {
             | Message::PreReadAck { .. }
             | Message::Read { .. }
             | Message::HeartbeatAck { .. }
+            | Message::ProxyHeartbeatAck { .. }
             | Message::ChosenWatermark { .. } => None,
         }
     }
@@ -795,6 +810,7 @@ impl Message {
             Message::Read { .. } => "Read",
             Message::ReadRefused { .. } => "ReadRefused",
             Message::HeartbeatAck { .. } => "HeartbeatAck",
+            Message::ProxyHeartbeatAck { .. } => "ProxyHeartbeatAck",
             Message::ChosenWatermark { .. } => "ChosenWatermark",
         }
     }

@@ -30,11 +30,12 @@ paros for a change of members, a disk fault or a compaction is paper-silent.
   proxy `k % proxies` and column `(k / proxies) % cols` (`AcceptorConfig::column_of`,
   `proxy_of`). A driver may name another proxy, no proxy (`Delegation`, D10) or another column
   (`ColocatedNode::propose_in`). Why: the core has no random source, and each new round moves a
-  stalled slot to the next pair, so the slot meets every pair. Check: [`specs/tla/grid-recover/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/grid-recover/)
+  stalled slot to the next pair, so the slot meets every pair, in the rounds in which the leader
+  skips no proxy leader (D14). Check: [`specs/tla/grid-recover/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/grid-recover/)
   (`live`, `live_three`, `live_wide` pass; the controls `live_counter`, a counter that moves one
   step for each `Phase2a`, `live_lockstep` and `live_fixed` fail). Decided in #1787
-  (Compartmentalized C1). The rule does not avoid a pair it knows is dead: `known-limits.md`
-  L32.
+  (Compartmentalized C1). The leader skips a proxy leader that is behind (D14). It
+  does not avoid a column it knows is dead: `known-limits.md` L32.
 - **D2. Below the leader's chosen watermark, a replica learns from a peer.** Paper-silent. As in
   frankenpaxos, a new round proposes nothing below the leader's chosen watermark. paros adds two
   rules: the leader ignores a `Recover` below that watermark (frankenpaxos does not read the
@@ -228,6 +229,27 @@ paros for a change of members, a disk fault or a compaction is paper-silent.
   pass; the controls `grid_majority`, `plus_one`, `tally_none`, `two_current`, `damage_drop`,
   `repair_peer` and `drop_first` fail), [`specs/tla/ctrl-grid-majority/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/ctrl-grid-majority/) (`majority`) and
   [`specs/tla/ctrl-grid-restart/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/ctrl-grid-restart/) (`grid4_restart`).
+- **D14. A leader skips a proxy leader that is behind.** SRSM §3.1 sends each `Phase2a` to "a
+  randomly selected proxy leader" and says nothing of one that is down; frankenpaxos counts them
+  round robin and skips none. paros: a proxy leader answers each beat of the leader
+  (`ProxyHeartbeatAck`) with the number of the beat, and a leader hands no round to one while
+  another one answered a newer beat. The slots of the one it skips go round the others, and it gets
+  them again once it answers the newest beat too. With none ahead of the others, the pair rule (D1)
+  stands (`node/proxies.rs`). Why: with one proxy leader of `p` down or slow, one slot in `p`
+  waits for a new round, so the leader campaigns again for as long as the clients write. The
+  rounds alternate: for `proxies * cols` rounds the leader skips, and for as many it does not, so
+  that a stalled slot still meets every pair. Without that, a proxy leader that answers first and
+  reaches no acceptor takes every slot of every round. No timeout
+  is part of the rule: a round ends too late when it outlasts the shortest patience of any
+  learner, which the leader does not know. The cost: in the rounds that skip, a proxy
+  leader whose answers always come a beat after the first ones gets no slot, also when it is fast
+  enough for a round, so the nearest ones carry the load alone. A smaller difference has the same
+  effect in the part of a beat before the others answer. A leader that starts in the
+  other rounds campaigns up to `proxies * cols` times before it skips. A proxy leader contributes nothing to a
+  decision, so the choice changes no safety rule. Check: the walk `lost-proxy` of `consensus-sim`,
+  with the controls `DeafToProxies` (the leader hears no answer), `PromptBeats` (an answer hides
+  that the proxy leader is slow), `DeafToReturned` (a proxy leader that comes back gets no
+  slot) and `FirstTakesAll` (the leader skips in every round). No Specular run checked it yet (#1949 (questions for Specular)).
 
 ## Matchmaker Paxos
 
