@@ -356,6 +356,8 @@ node).
 | mark | `journal-sim: a wipe is seen during a move` | the fault engine wipes a node while the journal declares a move |
 | mark | `journal-sim: every learner of a slot loses its disk` | each node that learned a slot loses its disk, and the journal keeps the slot from its votes |
 | mark | `journal-sim: the only two learners of a slot lose their disks` | a configuration that outlives two failures keeps a slot that two lost nodes alone learned (#1968 (the floor point uses f = 1)) |
+| mark | `journal-sim: a move waits for members that lag` | a move does not end while too few of its members learned the log (#1962 (GC forgets the learners of the prefix)) |
+| mark | `journal-sim: the nodes that did not lag lose their disks` | after a move onto nodes that lagged, the nodes that did not lag lose their disks, and the journal keeps every slot |
 | mark | `journal-sim: a call is sent again` | a client sends a call again |
 | mark | `journal-sim: a many-writer write waits on its ticket again` | a many-writer write sent again after Unknown under its ticket lands once |
 | mark | `journal-sim: every writer of the quiet tail is answered` | many writers write at once after the faults stop, and each one sees its writes acknowledged |
@@ -402,6 +404,8 @@ node).
 | mark | `journal-sim: a sealed state is ahead of its metainfo` | the sealed state holds a floor that the metainfo does not, as after a crash that kept the entry of a batch and lost its metainfo: the node takes the floors that the entry proves |
 | mark | `journal-sim: a node boots with a vote above its stored promise` | a crash keeps a vote of the last batch and loses its metainfo: the vote proves its promise |
 | mark | `journal-sim: a peer heals a damaged sealed state` | a node that lost its sealed state takes it again from the trim point of a peer |
+| mark | `journal-sim: an older sealed state ends no damage` | a node that lost its sealed state took an older one from a peer that lags: the state goes beside the damaged entry, and the node does not report its store whole (#2068 (an older state ends the damage)) |
+| mark | `journal-sim: learned slots end the loss of a state` | a node that lost its sealed state holds an older one, and learned every slot from there up to the lost floor: its store is whole again with no new truncate |
 | mark | `journal-sim: the journal healed after a damage` | the journal settles after rot lost the state of a node |
 | count | `damaged` | a node that lost its state to rot never runs again under its id |
 
