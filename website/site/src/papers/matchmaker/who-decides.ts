@@ -19,7 +19,7 @@ const scene: Scene = {
     { id: "C2", title: "C2, round 2", members: ["a2", "a3", "a4"], hidden: true },
   ],
   steps: [
-    { say: "The leader uses three acceptors, and `f = 1`. Two votes are a Phase 2 quorum.",
+    { say: "Our example: the leader uses three acceptors, and `f = 1`. Two votes are a Phase 2 quorum.",
       do: [
         { op: "set", id: "p", lines: ["round 1"] },
         { op: "set", id: "m", lines: ["1: C1"] },
@@ -48,7 +48,7 @@ const scene: Scene = {
         { op: "msg", from: "p", to: "m", label: "MatchA(2, C2)" },
         { op: "set", id: "m", lines: ["1: C1", "2: C2"] },
       ] },
-    { do: [
+    { say: "`C2` is active. But the matchmakers keep `C1`, and it stays necessary until the garbage collection.", do: [
       { op: "msg", from: "m", to: "p", label: "MatchB(2, {(1, C1)})" },
       { op: "hide", id: "C1" },
       { op: "show", id: "C2" },

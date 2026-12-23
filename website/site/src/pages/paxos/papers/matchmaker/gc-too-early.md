@@ -31,7 +31,7 @@ The paper gives three situations. One of them is sufficient for a proposer in ro
 | [3](../gc-value-stored/) | A value is already chosen and stored on `f+1` machines that are not acceptors, and a Phase 2 quorum of `Ci` knows this. |
 
 "The new configuration is registered" is not in the list, and "some time has passed" is not in it.
-In a log, each slot must be in one of the three situations.
+In a log, each slot must be in one of the three situations, also each empty slot.
 
 The paper gives the error in one sentence. The steps of the drawing are our example of it.
 

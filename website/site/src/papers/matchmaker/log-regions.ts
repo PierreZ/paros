@@ -21,7 +21,7 @@ const scene: Scene = {
     { id: "C", title: "configuration C", members: ["a1", "a2", "a3"] },
   ],
   steps: [
-    { say: "The new leader `p1` starts round `i`. At first it knows nothing about the slots.",
+    { say: "The slots are those of Figure 5 of the paper. The new leader `p1` starts round `i`, and at first it knows nothing about them.",
       do: [
         { op: "set", id: "p", lines: ["round i"] },
         { op: "slots", id: "R1", cells: [{ label: "?" }, { label: "?" }, { label: "?" }] },

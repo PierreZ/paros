@@ -15,9 +15,9 @@ const scene: Scene = {
   ],
   groups: [{ id: "C1", title: "configuration C1", members: ["b1", "b2", "b3"] }],
   steps: [
-    { say: "An acceptor of `C0` voted for `x` in round 0. Phase 1 of round 1 found this vote, so `p1` must propose `x`.",
+    { say: "Our example: an acceptor of `C0` voted for `x` in round 0. Phase 1 of round 1 found this vote, so `p1` must propose `x`.",
       do: [
-        { op: "set", id: "C0", lines: ["x in 0"] },
+        { op: "set", id: "C0", lines: ["one vote:", "x in 0"] },
         { op: "set", id: "m", lines: ["w = 0", "0: C0", "1: C1"] },
         { op: "set", id: "p1", lines: ["round 1", "k = 0"] },
       ] },
@@ -57,9 +57,10 @@ const scene: Scene = {
       { op: "msg", from: "m", to: "p2", label: "MatchB(2, 1, {(1, C1)})" },
       { op: "set", id: "p2", lines: ["round 2", "H2 = {C1}"] },
     ] },
-    { say: "Phase 1 asks `b2` and `b3`. The acceptor `b3` never voted.",
+    { say: "Phase 1 asks all of `C1`, and the message to `b1` is lost. The acceptor `b3` never voted.",
       do: [
         { op: "msg", from: "p2", to: ["b2", "b3"], label: "Phase1A(2)" },
+        { op: "msg", from: "p2", to: "b1", label: "Phase1A(2)", lost: true },
         { op: "lit", set: "q", ids: ["b2", "b3"], title: "Phase 1 quorum of round 2" },
       ] },
     { do: [{ op: "msg", from: "b3", to: "p2", label: "Phase1B(2, -1, null)" }] },

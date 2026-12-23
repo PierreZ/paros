@@ -18,7 +18,7 @@ const scene: Scene = {
     { id: "C2", title: "C2", members: ["d2", "d3"], hidden: true },
   ],
   steps: [
-    { say: "Now the leader uses only two acceptors. Phase 2 needs both votes, and Phase 1 needs one answer.",
+    { say: "Our example: now the leader uses only two acceptors. Phase 2 needs both votes, and Phase 1 needs one answer.",
       do: [
         { op: "set", id: "p", lines: ["round 1"] },
         { op: "set", id: "m", lines: ["1: C1"] },

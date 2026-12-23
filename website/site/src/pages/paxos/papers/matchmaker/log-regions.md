@@ -11,7 +11,7 @@ and what does the leader know after it?
 
 <div data-scene="log-regions"><p class="aside">The animation needs JavaScript.</p></div>
 
-**After Phase 1 the log has three regions, chosen, maybe chosen and not chosen, and the leader has old
+**After Phase 1 the log has three regions: chosen, maybe chosen, and not chosen. The leader has old
 work only in the middle one.**
 
 | Region | Slots | What the leader knows |

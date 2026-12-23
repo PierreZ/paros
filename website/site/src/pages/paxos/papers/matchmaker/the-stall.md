@@ -29,11 +29,11 @@ No. Three things keep the pause short:
 - The wait is for the **answer** of a quorum, normally one round trip (our reading).
 
 But the paper wants no pause at all, and the leader does not need this answer for new slots. It knows that the slots after its last command
-are empty, because only it proposes in round `i`.
+are empty: its own Phase 1 of round `i` found nothing there, and only it proposes in round `i`.
 So it can [skip Phase 1](../phase-1-bypass/) for them, and then [no write waits](../no-stall/).
 
 <aside class="callout" data-tag="In paros">
-<p>A leader of paros that may not skip Phase 1 has this pause: it campaigns at a new ballot, and it
-takes no proposal until it leads again
+<p>A leader of paros that may not skip Phase 1 has a longer pause. It campaigns at a new ballot,
+and it takes no proposal during the matchmaking and Phase 1
 (<a href="https://github.com/PierreZ/paros/blob/main/crates/lib/paros-consensus/src/node/reconfigure.rs"><code>node/reconfigure.rs</code></a>).</p>
 </aside>

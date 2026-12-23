@@ -13,7 +13,7 @@ const scene: Scene = {
     { id: "C2", kind: "acceptor", label: "all of C2", at: [2, 2] },
   ],
   steps: [
-    { say: "Round 0 chose `x` in `C0`. Here one box shows all acceptors of a configuration.",
+    { say: "Our example: round 0 chose `x` in `C0`. Here one box shows all acceptors of a configuration.",
       do: [
         { op: "set", id: "C0", lines: ["x in 0"] },
         { op: "mark", id: "C0", state: "chosen" },
@@ -54,9 +54,9 @@ const scene: Scene = {
       { op: "msg", from: "m", to: "p2", label: "MatchB(2, 1, {(1, C1)})" },
       { op: "set", id: "p2", lines: ["round 2", "H2 = {C1}"] },
     ] },
-    { say: "Phase 1 of round 2 asks `C1` and finds no vote.",
+    { say: "Phase 1 of round 2 asks `C1`.",
       do: [{ op: "msg", from: "p2", to: "C1", label: "Phase1A(2)" }] },
-    { do: [
+    { say: "No acceptor of `C1` has a vote, so `k = -1`.", do: [
       { op: "msg", from: "C1", to: "p2", label: "Phase1B(2, -1, null)" },
       { op: "set", id: "p2", lines: ["round 2", "k = -1"] },
     ] },
