@@ -13,9 +13,11 @@
 //! Each tenant has at most one journal, always with the same name: so two
 //! tenants use one name for two journals.
 
+use std::pin::pin;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use futures::future::{self, Either};
 use moonpool_sim::{RandomProvider, SimContext, SimProviders, SimulationResult, TimeProvider};
 use paros_client::{CallError, Calls};
 use paros_control::cell::{Cell, JournalEntry, JournalName, RequestId, TenantName};
@@ -33,6 +35,14 @@ const JOURNAL_FOR: Duration = Duration::from_secs(20);
 
 /// The odds that the program sends a request again after its answer.
 const AGAIN: f64 = 0.3;
+
+/// The odds that the program stops just before it gets the answer of a
+/// creation, as a client that dies, and sends the request again. A cell with
+/// no fault must hold this too.
+const STOPS: f64 = 0.2;
+
+/// How often the program looks whether the creation is written.
+const LOOK: Duration = Duration::from_millis(1);
 
 /// The name of each created journal.
 pub(crate) fn journal_name() -> JournalName {
@@ -242,9 +252,17 @@ impl Creator {
         let mut lost = false;
         for calls in self.calls.iter().cycle() {
             let held = self.record.reigns().holds(request);
-            let answer = match ask {
-                Ask::Tenant(ask) => calls.controller(|at| at.create_tenant(), ask).await,
-                Ask::Journal(ask) => calls.controller(|at| at.create(), ask).await,
+            let answer = async {
+                match ask {
+                    Ask::Tenant(ask) => calls.controller(|at| at.create_tenant(), ask).await,
+                    Ask::Journal(ask) => calls.controller(|at| at.create(), ask).await,
+                }
+            };
+            let stops = !held && self.ctx.random().random_bool(STOPS);
+            let written = self.is_written(request, stops);
+            let answer = match future::select(pin!(answer), pin!(written)).await {
+                Either::Left((answer, _)) => answer,
+                Either::Right(((), _)) => Err(CallError::NoAnswer),
             };
             match answer {
                 Ok(reply) => {
@@ -261,5 +279,16 @@ impl Creator {
             }
         }
         unreachable!("the cell has machines")
+    }
+
+    /// Ends when the control journal holds the record of `request`: its answer
+    /// is on the way then. Never ends when the client does not stop.
+    async fn is_written(&self, request: RequestId, stops: bool) {
+        let reigns = self.record.reigns();
+        while !stops || !reigns.holds(request) {
+            if !stops || self.ctx.time().sleep(LOOK).await.is_err() {
+                future::pending::<()>().await;
+            }
+        }
     }
 }
