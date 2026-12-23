@@ -750,6 +750,15 @@ pub fn node_task(id: NodeId) -> TaskId {
 /// of the topology.
 const STRIDE: u16 = 1024;
 
+/// The task of the topology whose machine runs task `id`: `id` itself, or the
+/// task that `id` is a later incarnation of ([`incarnation`]).
+fn machine_task(topology: &Topology, id: TaskId) -> Option<&Task> {
+    topology
+        .tasks
+        .iter()
+        .find(|task| task.id.0 == id.0 % STRIDE)
+}
+
 /// How many nodes, or matchmakers, one machine runs at most in one
 /// iteration: the port of
 /// each one (`PORT + id` of the topology) must fit a `u16`.
