@@ -1,11 +1,12 @@
 //! A journal with a replica tier (Compartmentalized Paxos §3.3): three
 //! nodes, three matchmakers, a controller and two replicas.
 //!
-//! A replica learns each chosen slot on a store of its own, serves the
-//! reads, and answers the clients of its slots: replica `slot % 2` answers
-//! the writes of a slot. It votes in no configuration and never leads, so
-//! the nodes only order and vote. Each slot below the floor point is held
-//! by more replicas than the failures that a configuration tolerates.
+//! A replica learns each chosen slot on a store of its own, reports how far
+//! it learned to the leader, and answers the clients of its slots: replica
+//! `slot % 2` answers the writes of a slot. It votes in no configuration and
+//! never leads. A node with a tier answers no client, so each write that
+//! the handle sees answered was answered by a replica. The handle still
+//! reads from the nodes.
 //!
 //! The module `common` is the one of the example `journal`: disks and a
 //! network in memory, a clock that the program moves, and a small executor.
@@ -59,14 +60,14 @@ fn main() {
         read_all(&handle).await;
     });
 
-    println!("== the replicas answered the writes and the reads");
+    println!("== the replicas ran: they answered the writes of their slots");
     let mailboxes = machines.mailboxes.borrow();
     for replica in &replicas {
         let sent = mailboxes.sent_by.get(replica).copied().unwrap_or(0);
         println!("   {replica} sent {sent} packets");
         assert!(
             sent > 0,
-            "each replica learns the slots and answers the writes of its own"
+            "each replica reports to the leader and answers the writes of its slots"
         );
     }
 }

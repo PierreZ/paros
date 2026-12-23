@@ -78,10 +78,12 @@ pub enum TaskError {
     Network(io::Error),
     /// The journal has no such task.
     NotInJournal(Role),
-    /// The storage of the node holds no identity mark: it was wiped, or
-    /// never formatted. The node does not run under this id again: it
-    /// forgot what it promised and voted. The program gives the machine a
-    /// new id.
+    /// The storage of the task holds no identity mark: it was wiped, or
+    /// never formatted. A node does not run under this id again: it forgot
+    /// what it promised and voted, and the program gives the machine a new
+    /// id. A replica holds no promise and no vote: the program formats its
+    /// store again under the same index
+    /// ([`JournalConfig::replica_config`](crate::config::JournalConfig::replica_config)).
     Blank(NodeId),
     /// The storage of node `id` of journal `journal` holds the identity
     /// mark of node `holds` of journal `of`: the program gave a node the
@@ -106,7 +108,8 @@ impl std::fmt::Display for TaskError {
             TaskError::NotInJournal(role) => write!(f, "{role:?} is not a task of the journal"),
             TaskError::Blank(id) => write!(
                 f,
-                "the storage of node {id} holds no identity mark: it was wiped or never formatted"
+                "the storage of {} holds no identity mark: it was wiped or never formatted",
+                task_name(*id)
             ),
             TaskError::NotItsStorage {
                 id,
@@ -115,17 +118,25 @@ impl std::fmt::Display for TaskError {
                 of,
             } => write!(
                 f,
-                "node {id} of journal {journal:?} was given the storage of node {holds} of journal {of:?}"
+                "{} of journal {journal:?} was given the storage of {} of journal {of:?}",
+                task_name(*id),
+                task_name(*holds)
             ),
         }
     }
 }
 
+/// The name of the task whose id in the messages of the core is `id`: a
+/// node, or a replica by its index.
+fn task_name(id: NodeId) -> String {
+    match crate::config::replica_index(id) {
+        Some(index) => format!("replica {index}"),
+        None => format!("node {id}"),
+    }
+}
+
 impl std::error::Error for TaskError {}
 
-/// Sends `reply` to the address that its request named. A request whose
-/// address is no address of this network gets no reply: a correct client
-/// never sends one.
 /// The results of one slot: to the unbatcher that the core named, or, with
 /// no unbatcher, each to its client.
 pub(crate) async fn send_results<N: Network>(
@@ -148,6 +159,9 @@ pub(crate) async fn send_results<N: Network>(
     }
 }
 
+/// Sends `reply` to the address that its request named. A request whose
+/// address is no address of this network gets no reply: a correct client
+/// never sends one.
 pub(crate) async fn send_reply<N: Network>(network: &N, reply: Reply) {
     if let Some(address) = Address::from_client(&reply.reply_to) {
         let _ = network.send(&address, Packet::Reply(reply)).await;

@@ -2,16 +2,18 @@
 //! §3.3): a `ReplicaNode` of paros-consensus, its store and its network.
 //! It learns the chosen log from the `Commit`s of the leader or of a proxy
 //! leader and from catch-up, keeps it on a store of its own, reports its
-//! watermark to the leader, serves the reads of the handles, and answers
+//! watermark to the leader, serves the `Read`s that reach it, and answers
 //! the clients of its slots. It votes in no configuration and never leads.
+//! No handle sends a read to a replica yet: a handle reads from the nodes.
 //!
 //! A replica whose store is lost starts again empty under the same index:
 //! the program formats a new store with
 //! [`JournalConfig::replica_config`], and the replica catches up from the
-//! other replicas and the nodes. It holds no promise and no vote, so a new
-//! store breaks no rule of the protocol; its first report is its true
-//! watermark.
+//! nodes of its pool. It holds no promise and no vote. The leader keeps the
+//! highest report of each replica, so its old watermark still counts in the
+//! floor point after the loss: step 3 of #1868, PR 2, judges that case.
 
+use moonpool_buggify::hint;
 use paros_consensus::membership::{ReaderId, ReplicaId};
 use paros_consensus::{Message, ReplicaNode, WriteOp};
 
@@ -21,7 +23,7 @@ use crate::race::{First, first};
 use crate::task::counted::Counted;
 use crate::task::reads::{Reads, page};
 use crate::task::{TaskError, next_beat_after, send_results};
-use crate::wire::{ClientAnswer, Packet};
+use crate::wire::Packet;
 
 /// Runs replica `index` of the journal ([`JournalConfig::replicas`]) on
 /// `storage` until its network or its storage fails.
@@ -89,6 +91,7 @@ where
         network,
         reads: Reads::default(),
         ticks: 0,
+        id,
     };
     replica.run(clock).await
 }
@@ -106,6 +109,9 @@ struct Replica<'a, S, N> {
     reads: Reads,
     /// The beats since the task started.
     ticks: u64,
+    /// The id of this replica in the messages of the core
+    /// ([`replica_node_id`]).
+    id: paros_consensus::NodeId,
 }
 
 impl<S, N> Replica<'_, S, N>
@@ -175,7 +181,7 @@ where
         match packet {
             Packet::Peer { message, .. } | Packet::FromProxy { message, .. } => {
                 if let Some(config) = message.config() {
-                    self.book.learn(config);
+                    self.learn_members(config);
                 }
                 self.core.step(message);
             }
@@ -190,6 +196,17 @@ where
                 }
             }
             _ => {}
+        }
+    }
+
+    /// Learns where the members of `config` are. A node that joined the
+    /// journal under a new id is in no `JournalConfig`: the replica adds it
+    /// to its pool, and takes its `Commit`s and its catch-up from now on
+    /// (#1869 (pool refills)).
+    fn learn_members(&mut self, config: &paros_consensus::membership::AcceptorConfig) {
+        let joined = self.book.learn(config);
+        if !joined.is_empty() {
+            self.core.extend_pool(&joined);
         }
     }
 
@@ -218,15 +235,13 @@ where
                 .persist(&writes)
                 .await
                 .map_err(TaskError::Storage)?;
+            hint!("paros-journal: a replica batch is durable, not sent").await;
         }
         // 2. Send.
         for (audience, message) in messages {
             self.send(&audience, message).await;
         }
         // 3. Answer the clients of its slots, and the reads it served.
-        if !results.is_empty() {
-            probe!(reachable, "paros-journal: a replica answers a write");
-        }
         for batch in results {
             send_results(&self.network, self.config, batch).await;
         }
@@ -235,9 +250,6 @@ where
                 let answer = page(&self.config.tunables, ask, |max, bytes| {
                     self.core.read_log(ask.from, max, bytes)
                 });
-                if matches!(answer, ClientAnswer::Records { .. }) {
-                    probe!(reachable, "paros-journal: a replica serves a read");
-                }
                 let packet = Packet::Answer { id: read.1, answer };
                 let _ = self.network.send(&reply_to, packet).await;
             }
@@ -258,7 +270,7 @@ where
         };
         if let Some(address) = address {
             let packet = Packet::Peer {
-                from: replica_node_id_of(&self.core),
+                from: self.id,
                 message,
             };
             let _ = self.network.send(address, packet).await;
@@ -266,7 +278,102 @@ where
     }
 }
 
-/// The id of `core` in the messages of the core.
-fn replica_node_id_of(core: &ReplicaNode) -> paros_consensus::NodeId {
-    core.config().id
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::future::Future;
+    use std::io;
+
+    use paros_consensus::contract::MemStorage;
+    use paros_consensus::journal::JournalId;
+    use paros_consensus::membership::MatchmakerId;
+    use paros_consensus::{NodeId, ReplicaNode, WriteOp};
+
+    use super::Replica;
+    use crate::config::{Address, AddressBook, JournalConfig, endpoint_of, replica_node_id};
+    use crate::ports::{Network, Storage};
+    use crate::task::counted::Counted;
+    use crate::task::reads::Reads;
+    use crate::wire::Packet;
+
+    /// A store that takes every batch and holds nothing.
+    struct Taken;
+
+    impl Storage for Taken {
+        type Image = ();
+        type Write = WriteOp;
+
+        fn load(&mut self) -> impl Future<Output = io::Result<()>> {
+            std::future::ready(Ok(()))
+        }
+
+        fn persist(&mut self, _writes: &[WriteOp]) -> impl Future<Output = io::Result<()>> {
+            std::future::ready(Ok(()))
+        }
+
+        fn scrub(&mut self, _soon: bool) -> impl Future<Output = io::Result<bool>> {
+            std::future::ready(Ok(false))
+        }
+    }
+
+    /// A network that sends nothing and receives nothing.
+    struct Idle;
+
+    impl Network for Idle {
+        fn send(&self, _to: &Address, _packet: Packet) -> impl Future<Output = io::Result<()>> {
+            std::future::ready(Ok(()))
+        }
+
+        fn receive(&self) -> impl Future<Output = io::Result<Packet>> {
+            std::future::pending()
+        }
+
+        fn host(&self, address: &Address) -> String {
+            address.0.clone()
+        }
+    }
+
+    /// A configuration that names node 9, which joined the journal under a
+    /// new id, teaches the replica where it is and adds it to its pool.
+    #[test]
+    fn a_replica_takes_a_node_that_joined_into_its_pool() {
+        let nodes = [1, 2, 3].map(|n| (NodeId(n), Address(format!("node-{n}"))));
+        let matchmakers = [0, 1, 2].map(|m| (MatchmakerId(m), Address(format!("mm-{m}"))));
+        let config = JournalConfig::new(JournalId(1), nodes, matchmakers)
+            .with_replicas([Address::from("replica-0"), Address::from("replica-1")]);
+        let storage = MemStorage::new(config.replica_config(0));
+        let counted = Counted {
+            image: &storage,
+            proxy_count: 0,
+            replica_count: 2,
+        };
+        let core = ReplicaNode::new(
+            paros_consensus::membership::ReplicaId(0),
+            &counted,
+            config.core_limits(),
+        );
+        let mut replica = Replica {
+            config: &config,
+            book: AddressBook::new(&config),
+            core,
+            storage: Taken,
+            network: Idle,
+            reads: Reads::default(),
+            ticks: 0,
+            id: replica_node_id(0),
+        };
+        assert!(!replica.core.config().pool().contains(&NodeId(9)));
+        let members = [1, 2, 9].map(NodeId);
+        let endpoints: BTreeMap<NodeId, _> = members
+            .iter()
+            .map(|n| (*n, endpoint_of(&Address(format!("node-{}", n.0)))))
+            .collect();
+        let moved = config
+            .configuration(members.to_vec())
+            .expect("three nodes carry two replicas")
+            .with_endpoints(endpoints);
+        replica.learn_members(&moved);
+        assert!(replica.core.config().pool().contains(&NodeId(9)));
+        assert_eq!(replica.book.get(NodeId(9)), Some(&Address::from("node-9")));
+    }
 }
