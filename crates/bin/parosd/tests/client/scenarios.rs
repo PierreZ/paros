@@ -538,8 +538,10 @@ async fn heals(
     .await
 }
 
-/// Two members of the control journal are cut from the cell. A journal that
-/// keeps two members goes on, and no journal can be created.
+/// Two members of the grid of the control journal are cut from the cell: no
+/// column or no row is whole, and one spare node replaces only one of them. A
+/// journal that loses one member of each set goes on, and no journal can be
+/// created.
 async fn no_controller(
     ctx: &SimContext,
     machines: &Machines,
@@ -549,8 +551,11 @@ async fn no_controller(
     let control = plan.control().nodes.members.values();
     let control: Vec<String> = control.map(|id| ip(plan.machines()[id])).collect();
     let of = client.tenant(acme());
-    // The member that stays, and a journal that keeps two nodes and two
-    // matchmakers without the other members.
+    let two = |one: usize| (0..one).map(move |other| [one, other]);
+    let pairs = (0..control.len()).flat_map(two);
+    let pairs: Vec<_> = pairs.map(|pair| pair.map(|at| &control[at])).collect();
+    // The two members to cut, and a journal that loses at most one node and one
+    // matchmaker with them.
     let mut found = None;
     for n in 0..10 {
         let name = journal(&format!("orders-{n}"));
@@ -565,23 +570,19 @@ async fn no_controller(
             on(booking.nodes.members.values().collect()),
             on(booking.matchmakers.members.values().collect()),
         ];
-        let goes_on = |kept: &&String| {
-            roles.iter().all(|members| {
-                let cut = control.iter().filter(|one| one != kept);
-                cut.filter(|one| members.contains(*one)).count() < 2
-            })
+        let goes_on = |cut: &&[&String; 2]| {
+            (roles.iter()).all(|members| !cut.iter().all(|one| members.contains(*one)))
         };
-        if let Some(kept) = control.iter().find(goes_on) {
-            found = Some((name, kept.clone(), described));
+        if let Some(cut) = pairs.iter().find(goes_on) {
+            found = Some((name, cut.map(String::clone), described));
             break;
         }
     }
-    let (name, kept, described) = found.expect("five machines have such a journal");
+    let (name, cut, described) = found.expect("five machines have such a journal");
     // A machine learns of a new journal from the control journal, which does
     // not answer in the cut.
     started(ctx, machines, client, &[described]).await?;
-    let cut = control.iter().filter(|one| **one != kept);
-    let pairs: Vec<_> = cut
+    let pairs: Vec<_> = (cut.iter())
         .flat_map(|one| sockets().map(move |other| (one.clone(), ip(other))))
         .filter(|(one, other)| one != other)
         .collect();
