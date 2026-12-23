@@ -165,8 +165,8 @@ pub enum Packet {
     /// The result of one request, to its client.
     Reply(Reply),
     /// A message from proxy leader `from` to a node (Compartmentalized
-    /// Paxos §3.1): an `Accept` it fans out, or the `Commit` of a round it
-    /// decided. A node steps it as it steps [`Packet::Peer`].
+    /// Paxos §3.1): an `Accept` it fans out, the `Commit` of a round it
+    /// decided, or its answer to a beat of the leader. A node steps it as it steps [`Packet::Peer`].
     FromProxy {
         /// The sender.
         from: ProxyId,

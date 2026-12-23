@@ -160,6 +160,7 @@ impl ColocatedNode {
             move_elapsed: 0,
             pull_index: None,
             pull_beats: 0,
+            answered: super::proxies::Answered::default(),
             recover: RecoverClock::default(),
             catch_up: CatchUp::default(),
             reported: Slot(0),

@@ -74,9 +74,11 @@ node.tick();                          // the heartbeat, the election clock, Chec
 A leader never sends an `Accept` again (Compartmentalized Paxos). When the log stalls for one
 election timeout at the same first unchosen slot, `tick` heals it by a **new round**: a leader
 opens one, and a follower sends `Message::Recover` to its leader. The new ballot gives each slot
-the next proxy leader, and the next column of a grid after one round for each proxy leader. So a
-dead proxy costs one round, and a dead acceptor of a grid at most as many rounds as there are proxy
-leaders (one with none). A proxy leader has no timer and sends nothing again: it fans out what it is handed,
+the next proxy leader, and the next column of a grid after one round for each proxy leader. A dead
+proxy costs a round or two, for the slots it held, once the leader skips it: the leader skips a proxy
+that is behind in answering its beats, in every second run of one round for each pair of proxy
+and column. In the other runs each round can stall. A dead acceptor of a grid costs at most as many rounds as there are
+proxy leaders (one with none). A proxy leader has no timer and sends nothing again: it fans out what it is handed,
 folds the votes, and forgets every round below the leader's chosen watermark (which each
 delegation and each beat of the leader carries) and every round of a lower ballot.
 

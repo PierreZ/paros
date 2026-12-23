@@ -140,7 +140,7 @@ impl Cluster {
     }
 
     /// The client writes at `leader`: whether it refused.
-    fn write_at(&mut self, leader: NodeId, cx: &mut Cx<'_, Self>) -> bool {
+    pub(super) fn write_at(&mut self, leader: NodeId, cx: &mut Cx<'_, Self>) -> bool {
         let node = self.node(leader).live.as_ref().expect("a leader runs");
         let journal = node.replica().journal();
         let request = self.client.write(&journal, cx);

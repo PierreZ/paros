@@ -20,6 +20,7 @@ mod learn;
 mod matchmaking;
 mod phase2;
 mod policy;
+mod proxies;
 mod query;
 mod quorum_reads;
 pub mod ready;
@@ -160,8 +161,8 @@ pub enum ProposeResult {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Delegation {
     /// The core's own rule: the proxy of the pair rule for the slot and the
-    /// leader's round ([`AcceptorConfig::proxy_of`]), colocated on a
-    /// deployment without proxies.
+    /// leader's round ([`AcceptorConfig::proxy_of`]), or another one when that
+    /// one is behind; colocated on a deployment without proxies.
     #[default]
     Auto,
     /// Run this round on the leader whatever the deployment's proxy count
@@ -432,6 +433,9 @@ pub struct ColocatedNode {
     /// last one. A node that restarts leads again only at a new ballot, so
     /// `(ballot, number)` names one beat. Volatile.
     beats: u64,
+    /// The newest beat that each proxy leader answered (`node/proxies.rs`). It
+    /// outlives a leadership. Volatile.
+    answered: proxies::Answered,
     /// Driver-supplied randomized election timeout, in ticks. `0` disables the
     /// election clock (the sentinel until the driver seeds one).
     election_timeout: u64,
@@ -599,6 +603,9 @@ impl ColocatedNode {
             } => {
                 self.on_heartbeat_ack(from, ballot, floor, watermark, chosen_watermark);
             }
+            Message::ProxyHeartbeatAck { from, ballot, beat } => {
+                self.on_proxy_heartbeat_ack(from, ballot, beat);
+            }
             Message::ChosenWatermark {
                 from,
                 replica,
@@ -649,7 +656,7 @@ impl ColocatedNode {
     /// proposal's Phase 2 is addressed to (#141) and the **proxy** it is
     /// delegated to (#142): `Some(c)` overrides the core's own column of the
     /// pair rule ([`AcceptorConfig::column_of`]) for this one round, and
-    /// `delegation` overrides its proxy ([`AcceptorConfig::proxy_of`]); `None` and
+    /// `delegation` overrides its proxy (`node/proxies.rs`); `None` and
     /// [`Delegation::Auto`] are exactly [`ColocatedNode::propose`].
     ///
     /// **Always safe, which is why these are methods and not faults.** Every
@@ -1203,8 +1210,10 @@ impl ColocatedNode {
                 Message::Commit { from, .. } => *from == Party::Node(me),
                 Message::Accept { leader, .. } => *leader == me,
                 // Only a replica of the tier sends its report alone, and
-                // only a reader asks for a read.
+                // only a reader asks for a read. A proxy leader answers a
+                // beat in its own name.
                 Message::ChosenWatermark { .. }
+                | Message::ProxyHeartbeatAck { .. }
                 | Message::PreRead { .. }
                 | Message::Read { .. } => false,
             }),

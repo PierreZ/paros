@@ -1249,13 +1249,11 @@ impl Run {
         self.drain(Who::Node(0));
     }
 
-    /// The proxy leader that node 0's current ballot gives `slot`.
+    /// The proxy leader to which node 0 handed the open round of `slot`.
     fn proxy_of(&self, slot: Slot) -> ProxyId {
-        let leader = &self.nodes[0];
-        leader
-            .acceptors()
-            .proxy_of(slot, leader.ballot().round)
-            .expect("proxies")
+        let rounds = self.nodes[0].delegated_rounds();
+        let round = rounds.into_iter().find(|(at, _)| *at == slot);
+        round.expect("node 0 handed the slot to a proxy leader").1
     }
 
     fn finish(mut self, id: &str, label: &str) -> Scenario {
@@ -1414,7 +1412,9 @@ fn says(from: Who, to: Who, message: &Message) -> String {
         Message::Heartbeat { .. } => {
             format!("{sender} tells {receiver} that it leads and how far the log is chosen.")
         }
-        Message::HeartbeatAck { .. } => format!("{sender} answers the beat."),
+        Message::HeartbeatAck { .. } | Message::ProxyHeartbeatAck { .. } => {
+            format!("{sender} answers the beat.")
+        }
         Message::ChosenWatermark { watermark, .. } => format!(
             "{sender} tells {receiver} that it holds every slot below slot {}.",
             watermark.0

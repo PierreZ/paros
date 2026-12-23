@@ -84,7 +84,9 @@ sequenceDiagram
   next pair of proxy leader and column: at round `n`, slot `s` goes to the pair `k = s + n`,
   proxy `k mod p` and column `(k / p) mod cols` (`AcceptorConfig::proxy_of`, `column_of`). In
   `p * cols` rounds a slot meets every pair, so it meets the pair that is up
-  ([`specs/tla/grid-recover/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/grid-recover/)).
+  ([`specs/tla/grid-recover/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/grid-recover/)). The
+  leader hands no slot to a proxy leader that is behind, for `p * cols` rounds at a time; in the `p * cols` rounds after them
+  the pairs above stand (`node/proxies.rs`).
 - **A leader crash with a pipeline open.** Slots below the frontier can be undecided while a
   higher slot is decided. That is the #54 hole: the next leader's Phase 1 re-proposes what a
   quorum reports and fills the rest with `Noop` (election card).

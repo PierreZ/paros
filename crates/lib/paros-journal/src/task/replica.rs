@@ -11,7 +11,7 @@
 //! [`JournalConfig::replica_config`], and the replica catches up from the
 //! nodes of its pool. It holds no promise and no vote. The leader keeps the
 //! highest report of each replica, so its old watermark still counts in the
-//! floor point after the loss, until the replica reports past it again (D14
+//! floor point after the loss, until the replica reports past it again (D15
 //! of `docs/design/paper-departures.md`, open). The shard of the tier
 //! ([`crate::shard::replicas`]) keeps all the replicas but `f`.
 
