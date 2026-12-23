@@ -179,7 +179,7 @@ struct Node<'a, S, N> {
     /// The passes of the scrub that must still end before the node reports
     /// its store whole.
     passes: Passes,
-    /// The scrub of a member rests until this time
+    /// The scrub rests until this time
     /// ([`Tunables::scrub_rest`](crate::config::Tunables::scrub_rest)).
     rests_until: Duration,
     /// The storage read nothing at the last scrub, although a pass was due

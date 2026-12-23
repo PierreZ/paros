@@ -250,7 +250,8 @@ pub struct Tunables {
     /// waits for its disk a sixteenth of the time at most, while the rest is
     /// below [`Tunables::scrub_rest_most`]. A spare that owes a pass does not
     /// rest, because a move waits for it, unless its store waits for the write
-    /// of a damaged record: no pass can count before that write. Floor: none; with zero a node never rests.
+    /// of a damaged record: no pass can count before that write. Floor: none;
+    /// with zero a node never rests.
     ///
     /// [`Storage::scrub`]: crate::ports::Storage::scrub
     pub scrub_rest: u32,

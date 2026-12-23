@@ -271,6 +271,7 @@ where
     }
 
     async fn scrub(&mut self, soon: bool) -> io::Result<Scrub> {
+        self.whole.scrubs();
         let scrubbed = self.inner.scrub(soon).await;
         let scrubbed = self.agreement.judge(scrubbed)?;
         self.whole.scrubbed(scrubbed.found);
