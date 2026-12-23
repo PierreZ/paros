@@ -6,7 +6,9 @@
 //! write to the storage of the node, and follows the durable promise, the
 //! floor and the ballot of each record. [`StaleAccepts`] holds back one
 //! accept in [`HELD_BACK`] from the core, as a lost packet, and keeps the
-//! last [`KEPT`] of them. At each send of the node, a kept accept whose
+//! last [`KEPT`] of them. It holds back one accept of a slot at most: a slot
+//! whose accepts never reached the core would stop the journal for good, and
+//! that is not the rule that this break plants. At each send of the node, a kept accept whose
 //! ballot is now below the durable promise, at a slot that holds no record
 //! at its ballot or above, is taken late: the wrapper writes its vote
 //! through the storage (so the recorder sees a `Vote`), sends the answer
@@ -18,7 +20,7 @@
 //! would poison the storage.
 //! The judge of votes must turn red at the write of the vote.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -150,6 +152,8 @@ pub struct StaleAccepts<N, S> {
     pub config: JournalConfig,
     /// The last accepts held back from the core, at most [`KEPT`].
     pub kept: Mutex<Vec<Message>>,
+    /// The slots of every accept held back.
+    pub held_back: Mutex<BTreeSet<Slot>>,
     /// How many accepts reached the node.
     pub accepts: AtomicU64,
 }
@@ -250,14 +254,19 @@ where
         loop {
             let packet = self.inner.receive().await?;
             if let Packet::Peer {
-                message: message @ Message::Accept { .. },
+                message: message @ Message::Accept { slot, .. },
                 ..
             }
             | Packet::FromProxy {
-                message: message @ Message::Accept { .. },
+                message: message @ Message::Accept { slot, .. },
                 ..
             } = &packet
                 && (self.accepts.fetch_add(1, Ordering::Relaxed) + 1).is_multiple_of(HELD_BACK)
+                && self
+                    .held_back
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .insert(*slot)
             {
                 // Held back: the core never sees it, as a lost packet. A
                 // cancel of the next receive keeps it.

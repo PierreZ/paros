@@ -23,12 +23,15 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use journal_sim::event::{Event, JournalRef, Registry};
 use journal_sim::runner::Recorder;
 use journal_sim::topology::TaskId;
 use journal_sim::under_test::{matchmaker_task, node_task};
-use moonpool_sim::{RandomProvider, SimContext, SimFaultEvent, SimFaultRecord, TimeProvider};
+use moonpool_sim::{
+    RandomProvider, SimContext, SimFaultEvent, SimFaultRecord, TimeProvider, in_chaos,
+};
 use paros_consensus::Ballot;
 use paros_consensus::journal::JournalId;
 use paros_consensus::matchmaker::{MatchmakerWriteOp, MemRegistry};
@@ -40,6 +43,7 @@ use parosd::Found;
 use crate::creator::{Asks, journals};
 use crate::ledger::Ledger;
 use crate::machine::Pace;
+use crate::program::waves;
 use crate::reigns::Reigns;
 use crate::socket;
 
@@ -68,6 +72,8 @@ struct Inner {
     asks: Asks,
     pace: Option<Pace>,
     quiet: bool,
+    /// Do the faults come in waves?
+    waves: bool,
     /// The machine that the quiet tail holds down.
     held: Option<String>,
     /// The last move of each journal, by the ballot that ends it, with how
@@ -291,14 +297,24 @@ impl Record {
         known.unwrap_or_else(|| *self.lock().pace.insert(Pace::draw(ctx)))
     }
 
+    /// The faults of this run come in waves.
+    pub fn comes_in_waves(&self) {
+        self.lock().waves = true;
+    }
+
+    /// Does the run wait between two waves of faults, or after the last one?
+    fn in_a_gap(&self) -> bool {
+        self.lock().waves && !in_chaos()
+    }
+
     /// Whether the network loses this garbage collection of `journal`, which
     /// ends a move. It loses the first ones of some moves, so that a `status`
     /// can run in the middle.
     pub(crate) fn loses_gc(&self, journal: JournalId, ends: Ballot, ctx: &SimContext) -> bool {
-        let mut inner = self.lock();
-        if inner.quiet {
+        if self.is_quiet() {
             return false;
         }
+        let mut inner = self.lock();
         if inner
             .moves
             .get(&journal)
@@ -351,10 +367,30 @@ impl Record {
         self.lock().held = Some(ip.to_owned());
     }
 
-    /// Did the faults stop?
+    /// Did the last fault of the run end? Between two waves it is `false`, and
+    /// [`Self::is_quiet`] is `true`.
+    #[must_use]
+    pub fn is_over(&self) -> bool {
+        self.lock().quiet || (self.in_a_gap() && waves::is_last())
+    }
+
+    /// Did the faults stop, for good or until the next wave? The faults that
+    /// this crate makes itself stop with the ones of moonpool.
     #[must_use]
     pub fn is_quiet(&self) -> bool {
-        self.lock().quiet
+        self.lock().quiet || self.in_a_gap()
+    }
+
+    /// The most time between two writes to a created journal. With no fault a
+    /// write tests little, and each record makes the fault engine slower for
+    /// the rest of the run, so the writer is slow in a gap.
+    #[must_use]
+    pub fn between_writes(&self) -> Duration {
+        if self.in_a_gap() {
+            Duration::from_secs(3)
+        } else {
+            Duration::from_millis(300)
+        }
     }
 
     /// The journal of a tenant with this id, as the control journal books it.

@@ -51,7 +51,10 @@ const ALWAYS: [&str; 23] = [
 const UNDER_FAULTS: &[&str] = &["status of a healing journal"];
 
 /// Runs green rounds at `level` until each of [`ALWAYS`] and of `wanted`
-/// happened, and of [`UNDER_FAULTS`] when the level has faults.
+/// happened, and of [`UNDER_FAULTS`] when the level has faults. Where machines
+/// restart, a controller seldom serves under faults that never pause, so few
+/// journals are created before the quiet tail. There, two more seeds of each
+/// round have their faults in waves.
 fn holds(level: Level, wanted: &[&'static str]) {
     let faults = if level == Level::Calm {
         &[]
@@ -61,17 +64,44 @@ fn holds(level: Level, wanted: &[&'static str]) {
     let must = [&ALWAYS[..], wanted, faults].concat();
     let mut seen = BTreeMap::new();
     for _ in 0..ROUNDS {
-        let report = Campaign::new(level, ROUND).run();
-        println!("{}", report.text());
-        assert!(report.is_green(), "{}", report.text());
-        for (what, count) in report.counts {
-            *seen.entry(what).or_insert(0) += count;
+        let waves = (level != Level::Calm).then(|| Campaign::new(level, 2).in_waves());
+        for round in [Campaign::new(level, ROUND)].into_iter().chain(waves) {
+            let report = round.run();
+            println!("{}", report.text());
+            assert!(report.is_green(), "{}", report.text());
+            for (what, count) in report.counts {
+                *seen.entry(what).or_insert(0) += count;
+            }
         }
         if must.iter().all(|w| seen.contains_key(w)) {
             return;
         }
     }
     panic!("{level:?}: the runs did not do all of {must:?}: {seen:?}");
+}
+
+/// Runs green rounds at `level` with the faults in waves, until a wave took the
+/// turn from a controller that served when it began, and a cell, maybe of
+/// another seed, answered a creation in a later wave.
+fn holds_in_waves(level: Level) {
+    let wanted = [
+        "faults take the turn from a controller that served",
+        "creation answered in a later wave",
+    ];
+    let mut seen = BTreeMap::new();
+    for _ in 0..ROUNDS {
+        // One seed for each core: such a seed is long.
+        let report = Campaign::new(level, 4).in_waves().run();
+        println!("{}", report.text());
+        assert!(report.is_green(), "{}", report.text());
+        for (what, count) in report.counts {
+            *seen.entry(what).or_insert(0) += count;
+        }
+        if wanted.iter().all(|what| seen.contains_key(what)) {
+            return;
+        }
+    }
+    panic!("{level:?}: no wave did all of {wanted:?}: {seen:?}");
 }
 
 /// Runs rounds at `level` with machines that break a rule, until a
@@ -171,6 +201,25 @@ fn a_cell_holds_under_every_fault() {
         Level::Top,
         &["machine asked for a restart", "status with no answer"],
     );
+}
+
+#[test]
+fn restarts_strike_a_controller_that_serves() {
+    holds_in_waves(Level::Reboot);
+}
+
+#[test]
+fn every_fault_strikes_a_controller_that_serves() {
+    holds_in_waves(Level::Top);
+}
+
+#[test]
+fn a_seed_in_waves_replays() {
+    let report = Campaign::new(Level::Top, 2)
+        .in_waves()
+        .check_determinism()
+        .run();
+    assert!(report.is_green(), "{}", report.text());
 }
 
 #[test]

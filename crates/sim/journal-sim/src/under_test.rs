@@ -1854,6 +1854,7 @@ impl ParosJournal {
                         me: id,
                         config: config.clone(),
                         kept: Mutex::new(Vec::new()),
+                        held_back: Mutex::default(),
                         accepts: AtomicU64::new(0),
                     };
                     Box::pin(run_node(&config, id, storage, network, clock, random)).await

@@ -20,7 +20,10 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use futures::future::{self, Either};
-use moonpool_sim::{RandomProvider, SimContext, SimProviders, SimulationResult, TimeProvider};
+use moonpool_sim::{
+    RandomProvider, SimContext, SimProviders, SimulationResult, TimeProvider, chaos_window,
+    in_chaos,
+};
 use paros_client::{CallError, Calls};
 use paros_control::cell::{Cell, JournalEntry, JournalName, RequestId, TenantName};
 use paros_protocol::{CreateReply, CreateRequest, CreateTenantRequest};
@@ -237,6 +240,9 @@ impl Creator {
             return Ok(None);
         };
         reigns.answered(request);
+        if in_chaos() && chaos_window() > 0 {
+            self.record.count("creation answered in a later wave");
+        }
         if waited {
             self.record.count("create during a takeover");
         }
