@@ -21,6 +21,11 @@ the next controller. So a machine that has the turn is refused. A controller
 stops just after a write that it owes an answer for. And a controller hears
 nothing from the two journals until just after its lease ran out.
 
+The faults come in one long window, or in waves: two windows with a pause
+between them. A machine restarts every few seconds in most windows, and a
+controller needs about 25 seconds to serve. So in a long window few controllers
+serve, and only a seed in waves surely strikes one that does.
+
 moonpool's fault engine chooses the faults. It takes down and wipes as many
 machines as the journals can lose, never more. After the faults stop, the cell
 must form if it did not (or `cell init` must say that the cell lost a
@@ -110,6 +115,8 @@ limit (`StatusHasNoLimit`). A judge must turn each one red.
 cargo build --profile campaigns -p parosd-sim --bin cell
 target/campaigns/cell run wipe 12
 target/campaigns/cell replay wipe <seed>
+target/campaigns/cell waves wipe 4
+target/campaigns/cell replay-waves wipe <seed>
 target/campaigns/cell older-manifest reboot 8
 ```
 
