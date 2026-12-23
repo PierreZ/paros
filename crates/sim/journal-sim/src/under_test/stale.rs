@@ -28,7 +28,7 @@ use paros_consensus::contract::{AcceptorWrite, Party};
 use paros_consensus::journal::command_fingerprint;
 use paros_consensus::{Ballot, Message, NodeId, Slot, WriteOp};
 use paros_journal::config::{Address, JournalConfig, Role};
-use paros_journal::ports::{Network, Storage};
+use paros_journal::ports::{Network, Scrubbed, Storage};
 use paros_journal::wire::Packet;
 
 /// How many accepts [`StaleAccepts`] keeps: the oldest goes first.
@@ -132,7 +132,7 @@ where
         Ok(())
     }
 
-    async fn scrub(&mut self, soon: bool) -> io::Result<bool> {
+    async fn scrub(&mut self, soon: bool) -> io::Result<Scrubbed> {
         self.store.lock().await.scrub(soon).await
     }
 }

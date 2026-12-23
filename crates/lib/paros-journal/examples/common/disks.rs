@@ -9,7 +9,7 @@ use std::rc::Rc;
 use paros_consensus::WriteOp;
 use paros_consensus::contract::MemStorage;
 use paros_consensus::matchmaker::{MatchmakerWriteOp, MemRegistry};
-use paros_journal::ports::Storage;
+use paros_journal::ports::{Scrubbed, Storage};
 
 /// The disk of a node: the reference store of paros-consensus, formatted
 /// with the node's identity (its `Config`) when the program creates the
@@ -72,8 +72,8 @@ impl Storage for NodeDisk {
         };
         std::future::ready(written)
     }
-    fn scrub(&mut self, _soon: bool) -> impl Future<Output = io::Result<bool>> {
-        std::future::ready(Ok(true))
+    fn scrub(&mut self, _soon: bool) -> impl Future<Output = io::Result<Scrubbed>> {
+        std::future::ready(Ok(Scrubbed::Pass))
     }
 }
 
@@ -95,7 +95,7 @@ impl Storage for MatchmakerDisk {
         }
         std::future::ready(Ok(()))
     }
-    fn scrub(&mut self, _soon: bool) -> impl Future<Output = io::Result<bool>> {
-        std::future::ready(Ok(true))
+    fn scrub(&mut self, _soon: bool) -> impl Future<Output = io::Result<Scrubbed>> {
+        std::future::ready(Ok(Scrubbed::Pass))
     }
 }
