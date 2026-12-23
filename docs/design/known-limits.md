@@ -185,7 +185,9 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23, L24 and L
     configuration; a node then opens no new one. An order and the campaigns of one
     configuration end apart, and the shard ends with the last of them. A registration that the
     ledger knows only from the report of a matchmaker also ends once every member of a later
-    set reported and none keeps it. An order, or a stale campaign (a node outside
+    set reported and none keeps it; a campaign that got an answer of the old set before it
+    stopped can still hear one there, loses its Phase 1 and asks the new set the next time. An
+    order, or a stale campaign (a node outside
     the configuration in force) while one matchmaker has not taken the floor, keeps its shard
     until then: that matchmaker would register a late copy of the request (#1853 (stale
     registration and booking shards)).

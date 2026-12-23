@@ -392,26 +392,18 @@ type RegistrationKey = (NodeId, Vec<NodeId>);
 /// ([`Ledger::release`]), and a registration that only a matchmaker
 /// reported once every member of a later matchmaker set serves without it
 /// ([`Ledger::end_replaced`]).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Registered {
     /// The highest ballot of a campaign that ran an order.
     order: Option<Ballot>,
     /// The highest ballot of a campaign of a stored configuration, and the
     /// highest belief bound of those campaigns.
     heard: Option<Heard>,
-    /// The highest registration that a matchmaker reported kept while no
-    /// other part covered it.
-    landed: Option<Landed>,
-}
-
-/// A registration that a matchmaker reported kept, of a [`Registered`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Landed {
-    /// Its ballot.
-    ballot: Ballot,
-    /// The latest generation of a matchmaker set with a member that
-    /// reported it.
-    generation: u64,
+    /// The registrations that a matchmaker reported kept while no other
+    /// part covered them: the highest ballot for each generation of a
+    /// matchmaker set with a member that reported one. A later set can
+    /// start with a lower ballot than the one before it kept.
+    landed: BTreeMap<u64, Ballot>,
 }
 
 /// The campaigns of a stored configuration of a [`Registered`].
@@ -452,13 +444,8 @@ impl Registered {
             heard.ballot = heard.ballot.max(ballot);
             return;
         }
-        self.landed = Some(
-            self.landed
-                .map_or(Landed { ballot, generation }, |landed| Landed {
-                    ballot: landed.ballot.max(ballot),
-                    generation: landed.generation.max(generation),
-                }),
-        );
+        let landed = self.landed.entry(generation).or_insert(ballot);
+        *landed = (*landed).max(ballot);
     }
 
     /// Ends each part that the effective floor `floor` passed; returns
@@ -466,7 +453,7 @@ impl Registered {
     fn pass(&mut self, floor: Ballot) -> bool {
         self.order = self.order.filter(|ballot| *ballot >= floor);
         self.heard = self.heard.filter(|heard| heard.ballot >= floor);
-        self.landed = self.landed.filter(|landed| landed.ballot >= floor);
+        self.landed.retain(|_, ballot| *ballot >= floor);
         self.ended()
     }
 
@@ -481,13 +468,13 @@ impl Registered {
     /// Ends the part of a reported registration that no member of the set
     /// `generation` reported; returns whether no part stands.
     fn replace(&mut self, generation: u64) -> bool {
-        self.landed = self.landed.filter(|landed| landed.generation >= generation);
+        self.landed.retain(|reported, _| *reported >= generation);
         self.ended()
     }
 
     /// Whether no part stands.
     fn ended(&self) -> bool {
-        self.order.is_none() && self.heard.is_none() && self.landed.is_none()
+        self.order.is_none() && self.heard.is_none() && self.landed.is_empty()
     }
 }
 
@@ -591,7 +578,7 @@ impl Ledger {
     ) -> (Vec<RegistrationKey>, Vec<RegistrationKey>) {
         let mut landed = Vec::new();
         let generation = reported.set.0;
-        let replaced = self.whole().is_some_and(|latest| generation < latest);
+        let replaced = self.whole().is_some_and(|(latest, _)| generation < latest);
         for (ballot, members) in &reported.kept {
             if replaced || self.floor.is_some_and(|floor| *ballot < floor) {
                 continue;
@@ -652,7 +639,7 @@ impl Ledger {
     /// ([`Self::whole`]), and returns each registration with no part left,
     /// to end.
     fn end_replaced(&mut self) -> Vec<RegistrationKey> {
-        let Some(latest) = self.whole() else {
+        let Some((latest, _)) = self.whole() else {
             return Vec::new();
         };
         let mut ended = Vec::new();
@@ -666,43 +653,46 @@ impl Ledger {
         ended
     }
 
-    /// The generation of the latest served set, once every member of it
-    /// reported from it. Then the sets before it are replaced: no later
-    /// campaign hears a registration that only a matchmaker outside the set
-    /// keeps. A set serves only once a quorum of the set before it stopped,
-    /// so no campaign can complete on the old set any more. But the first
-    /// member that serves proves nothing about the others. Two owners can
-    /// rebuild one set from two quorums, and a member drops what is below
-    /// its own floor, so two members can start with different registries. A
+    /// The generation of the latest served set and the last report of each
+    /// member, once every member of it reported from it. Then the sets
+    /// before it are replaced: what only a matchmaker outside the set keeps
+    /// decides nothing. A set serves only once a quorum of the set before it
+    /// stopped, so a campaign that completed on the old set registered at a
+    /// member of that quorum before its stop, and the new set starts with
+    /// its registration. A campaign with an answer from before the stop can
+    /// still complete at a matchmaker that never heard the stop, and hear
+    /// such a registration there: no value was chosen under it, and a
+    /// campaign that loses its Phase 1 asks the new set the next time.
+    ///
+    /// The first member that serves is not enough. Two owners can rebuild
+    /// one set from two quorums, and a member drops what is below its own
+    /// floor, so two members can start with different registries. A
     /// registration that one of them does not have, also one that lands at
     /// the old set after the first member serves, can still come in the
     /// bootstrap of another one.
-    fn whole(&self) -> Option<u64> {
+    ///
+    /// A spare matchmaker reports the first generation and is no member of
+    /// it, so its report decides nothing either.
+    fn whole(&self) -> Option<(u64, Vec<&Reported>)> {
         let (generation, set) = self.served.as_ref()?;
-        set.iter()
-            .all(|id| {
-                self.matchmakers
-                    .get(id)
-                    .is_some_and(|reported| reported.set.0 == *generation)
+        let members = set
+            .iter()
+            .map(|id| {
+                let reported = self.matchmakers.get(id)?;
+                (reported.set.0 == *generation).then_some(reported)
             })
-            .then_some(*generation)
+            .collect::<Option<Vec<&Reported>>>()?;
+        Some((*generation, members))
     }
 
     /// What every matchmaker refuses now, by the last report of each member
     /// of the latest set that one of them served. `None` when a member of
     /// that set did not report yet.
     fn refusal(&self) -> Option<Refusal<'_>> {
-        let generation = self.whole()?;
-        let floor = self
-            .matchmakers
-            .values()
-            .filter(|reported| reported.set.0 == generation)
-            .map(|reported| reported.watermark)
-            .min()?;
-        let kept = self
-            .matchmakers
-            .values()
-            .filter(|reported| reported.set.0 == generation)
+        let (_, members) = self.whole()?;
+        let floor = members.iter().map(|reported| reported.watermark).min()?;
+        let kept = members
+            .iter()
             .flat_map(|reported| reported.kept.values())
             .collect();
         Some(Refusal { floor, kept })
@@ -2260,6 +2250,42 @@ mod tests {
             ledger.report(MatchmakerId(id), reported(3, floor, &[]));
         }
         assert_eq!(ledger.end_replaced(), Vec::new());
+    }
+
+    /// Two registrations of one configuration land at the old set, and the
+    /// next set starts with the lower one only. The higher one ends with
+    /// the old set, so a floor above the lower one ends the shard.
+    #[test]
+    fn each_matchmaker_set_has_its_own_reported_ballot() {
+        let mut ledger = Ledger::default();
+        let key = (NodeId(5), vec![NodeId(2), NodeId(3), NodeId(5)]);
+        let low: (Ballot, &[u64]) = (ballot(8, 5), &[2, 3, 5]);
+        let high: (Ballot, &[u64]) = (ballot(9, 5), &[2, 3, 5]);
+        let floor = ballot(4, 3);
+        ledger.report(MatchmakerId(0), reported(0, floor, &[low, high]));
+        for id in 0..3 {
+            ledger.report(MatchmakerId(id), reported(1, floor, &[low]));
+        }
+        assert_eq!(ledger.end_replaced(), Vec::new(), "the new set keeps one");
+        assert_eq!(ledger.pass(ballot(9, 1)), vec![key]);
+    }
+
+    /// A spare matchmaker that never joined a set reports the first
+    /// generation with no floor. It is no member, so it does not hold back
+    /// the release of a campaign that every member refuses.
+    #[test]
+    fn a_spare_matchmaker_holds_no_release_back() {
+        let mut ledger = Ledger::default();
+        let mut spare = reported(0, Ballot::zero(), &[]);
+        spare.active = false;
+        ledger.report(MatchmakerId(3), spare);
+        let old = [NodeId(1), NodeId(2), NodeId(4)];
+        assert!(ledger.register(NodeId(2), ballot(5, 2), Some(ballot(3, 2)), &old));
+        let floor = ballot(5, 1);
+        ledger.report(MatchmakerId(0), reported(0, floor, &[]));
+        ledger.report(MatchmakerId(1), reported(0, floor, &[]));
+        let (_, released) = ledger.report(MatchmakerId(2), reported(0, floor, &[]));
+        assert_eq!(released, vec![(NodeId(2), old.to_vec())]);
     }
 
     /// The latest set stops for the next one while a member of the set
