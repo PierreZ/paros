@@ -18,9 +18,9 @@ const PLANTED_SEEDS: usize = 12;
 /// second.
 const STUCK_SEEDS: usize = 4;
 
-/// The seeds of the member with one call at a time: about one seed in five
+/// The seeds of the member that waits for each part: about one seed in five
 /// turns red.
-const ONE_CALL_SEEDS: usize = 32;
+const EACH_PART_SEEDS: usize = 32;
 
 /// Runs [`SEEDS`] seeds at `level` in the writer mode `writers`: every seed
 /// is green, and the members did each move on some seed.
@@ -40,7 +40,7 @@ fn green_at(level: Level, writers: Writers) {
 fn red_with(planted: Break, writers: Writers, judge: &str) {
     let seeds = match planted {
         Break::Deaf | Break::ForgetsRun => STUCK_SEEDS,
-        Break::OneCallAtATime => ONE_CALL_SEEDS,
+        Break::WaitsForEachPart => EACH_PART_SEEDS,
         _ => PLANTED_SEEDS,
     };
     let report = campaign(Level::Calm, writers, Some(planted))
@@ -203,8 +203,8 @@ fn a_member_that_forgets_its_checkpoint_run_turns_converge_red() {
 }
 
 #[test]
-fn a_member_with_one_call_at_a_time_turns_converge_red() {
-    red_with(Break::OneCallAtATime, Writers::Many, "converge");
+fn a_member_that_waits_for_each_part_turns_converge_red() {
+    red_with(Break::WaitsForEachPart, Writers::Many, "converge");
 }
 
 #[test]

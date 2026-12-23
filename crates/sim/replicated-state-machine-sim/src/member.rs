@@ -97,7 +97,7 @@ impl Pace {
         let random = ctx.random();
         // The break shows only where a run is many writes.
         let slowest_runs =
-            random.random_bool(SLOWEST_RUNS) || planted == Some(Break::OneCallAtATime);
+            random.random_bool(SLOWEST_RUNS) || planted == Some(Break::WaitsForEachPart);
         let chunk_max = write_bytes.min(8 * 1024 + CHUNK_HEADER) - CHUNK_HEADER;
         let odds = |id: u8, most: f64| {
             if swarm_op_enabled(id) {

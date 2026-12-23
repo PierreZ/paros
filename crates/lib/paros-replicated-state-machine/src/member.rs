@@ -38,6 +38,7 @@ use paros_journal_port::{CallError, Journal, Page, Written};
 
 use crate::fold::{Fold, FoldError, Folded};
 use crate::machine::StateMachine;
+use crate::pieces::Pieces;
 use crate::record::{self, Record};
 
 /// The tunables of a member.
@@ -170,6 +171,37 @@ struct OpenRun {
     /// The most records that one write of the run may hold: less than the
     /// journal refused as too large. The next pass starts with it.
     batch: usize,
+    /// Where the last chunk that got no answer ends. It can still land, so the
+    /// next pass sends the chunks after it first.
+    sent: usize,
+}
+
+impl OpenRun {
+    /// The records that are left, when the journal holds the bytes of `landed`
+    /// (`None`: no `Begin`).
+    fn left(&self, landed: Option<&Pieces>, chunk_bytes: usize) -> Vec<Record> {
+        let Some(landed) = landed else {
+            return record::run(self.covers_up_to, &self.state, chunk_bytes);
+        };
+        let gaps = landed.gaps(self.state.len());
+        let after = gaps.iter().map(|gap| gap.start.max(self.sent)..gap.end);
+        let before = gaps.iter().map(|gap| gap.start..gap.end.min(self.sent));
+        let gaps = after.chain(before).filter(|gap| !gap.is_empty());
+        record::rest(self.covers_up_to, &self.state, gaps, chunk_bytes)
+    }
+}
+
+/// The bytes of `records`.
+fn encoded(records: &[Record]) -> Vec<Value> {
+    records.iter().map(Record::encode).collect()
+}
+
+/// Where the bytes of a chunk end in the state.
+fn end_of_chunk(record: &Record) -> Option<usize> {
+    match record {
+        Record::Chunk { offset, bytes, .. } => Some(usize::try_from(*offset).ok()? + bytes.len()),
+        _ => None,
+    }
 }
 
 /// Runs `calls` at once, and returns the answer of each one, in their order.
@@ -515,24 +547,15 @@ impl<J: Journal, S: StateMachine> Member<J, S> {
                 covers_up_to,
                 state,
                 batch: usize::MAX,
+                sent: 0,
             });
         }
         // Each pass ends the run, or fills gaps of it: a chunk that lands
         // before the `Begin`, and an `End` before the last chunk, are void.
-        while let Some(OpenRun {
-            covers_up_to,
-            state,
-            batch,
-        }) = &self.run
-        {
-            let (covers_up_to, batch) = (*covers_up_to, *batch);
-            let chunk_bytes = self.tunables.chunk_bytes;
-            let records = match self.fold.landed(covers_up_to) {
-                Some(landed) => {
-                    record::rest(covers_up_to, state, landed.gaps(state.len()), chunk_bytes)
-                }
-                None => record::run(covers_up_to, state, chunk_bytes),
-            };
+        while let Some(run) = &self.run {
+            let (covers_up_to, batch) = (run.covers_up_to, run.batch);
+            let landed = self.fold.landed(covers_up_to);
+            let records = run.left(landed, self.tunables.chunk_bytes);
             self.write_run(&records, batch).await?;
             match self.mode {
                 WriterMode::Single => {
@@ -576,22 +599,23 @@ impl<J: Journal, S: StateMachine> Member<J, S> {
     /// a run of many writes then does not wait for each answer in turn. They
     /// land in any order, and the fold keeps each chunk. Only the write of the
     /// `Begin` goes alone, because a chunk that lands before it is void.
-    async fn write_run(&mut self, records: &[Record], mut batch: usize) -> Result<(), Error> {
-        let mut at_once = match records.first() {
+    async fn write_run(&mut self, mut left: &[Record], mut batch: usize) -> Result<(), Error> {
+        let mut at_once = match left.first() {
             Some(Record::Begin { .. }) => 1,
             _ => CALLS_AT_ONCE,
         };
-        let mut records: Vec<Value> = records.iter().map(Record::encode).collect();
-        while !records.is_empty() {
+        while !left.is_empty() {
+            batch = batch.min(left.len());
+            let mut parts = left.chunks(batch).take(at_once);
             let answers = match self.mode {
                 WriterMode::Single => {
-                    let first = records[..batch.min(records.len())].to_vec();
-                    vec![self.write(first).await.map(|_| ())]
+                    let first = parts.next().unwrap_or_default();
+                    vec![self.write(encoded(first)).await.map(|_| ())]
                 }
                 WriterMode::Multi => {
-                    let writes = records.chunks(batch).take(at_once).map(|part| {
-                        self.journal
-                            .write(LeaderUuid::UNSET, self.fold.next(), part.to_vec())
+                    let writes = parts.map(|part| {
+                        let seq = self.fold.next();
+                        self.journal.write(LeaderUuid::UNSET, seq, encoded(part))
                     });
                     let answers = all(writes).await;
                     answers
@@ -600,21 +624,27 @@ impl<J: Journal, S: StateMachine> Member<J, S> {
                         .collect()
                 }
             };
+            let sent = left.len().min(batch * answers.len());
             let taken = answers.iter().take_while(|answer| answer.is_ok()).count();
-            let failed = answers.into_iter().nth(taken);
-            records.drain(..taken.saturating_mul(batch).min(records.len()));
+            let last = left[..sent].iter().rev().find_map(end_of_chunk);
+            left = &left[left.len().min(taken * batch)..];
             if taken > 0 {
                 at_once = CALLS_AT_ONCE;
             }
-            match failed {
+            match answers.into_iter().nth(taken) {
                 None | Some(Ok(())) => {}
-                Some(Err(Error::Journal(CallError::TooLarge))) if batch.min(records.len()) > 1 => {
-                    batch = batch.min(records.len()) / 2;
+                Some(Err(Error::Journal(CallError::TooLarge))) if batch > 1 => {
+                    batch /= 2;
                     if let Some(run) = &mut self.run {
                         run.batch = batch;
                     }
                 }
-                Some(Err(error)) => return Err(error),
+                Some(Err(error)) => {
+                    if let Some(run) = &mut self.run {
+                        run.sent = last.unwrap_or(run.sent);
+                    }
+                    return Err(error);
+                }
             }
         }
         Ok(())

@@ -1481,3 +1481,70 @@ fn an_older_view_does_not_replace_a_newer_one() {
     assert_eq!(journal.view().first_seq, floor);
     assert_eq!(two.view(), Some(journal.view()));
 }
+
+/// A sum whose checkpoint holds it three times: more chunks than a member
+/// sends at once.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Wide(Sum);
+
+impl StateMachine for Wide {
+    type Command = u8;
+    type Outcome = u64;
+
+    fn encode(command: &u8) -> Vec<u8> {
+        Sum::encode(command)
+    }
+
+    fn decode(bytes: &[u8]) -> Option<u8> {
+        Sum::decode(bytes)
+    }
+
+    fn apply(&mut self, at: Seq, command: u8) -> u64 {
+        self.0.apply(at, command)
+    }
+
+    fn checkpoint(&self) -> Vec<u8> {
+        self.0.checkpoint().repeat(3)
+    }
+
+    fn restore(bytes: &[u8]) -> Option<Self> {
+        Sum::restore(bytes.get(..8)?).map(Self)
+    }
+}
+
+/// The chunks that got no answer can still land. So the next pass sends the
+/// chunks after them first, and these again only at the end.
+#[test]
+fn a_checkpoint_with_no_answer_goes_on_after_the_chunks_that_it_sent() {
+    let limits = Limits {
+        write_records: 1,
+        ..Limits::DEFAULT
+    };
+    let journal = MemJournal::with_limits(WriterMode::Multi, limits);
+    let lossy = Lossy::new(&journal);
+    let tunables = Tunables {
+        read_max: 1024,
+        chunk_bytes: 1,
+    };
+    let mut one = Member::new(&lossy, WriterMode::Multi, Wide::default(), tunables);
+    now(one.propose(&5)).unwrap();
+    // The `Begin` lands, and the first eight chunks do not.
+    lossy.lose.set(u32::MAX);
+    lossy.applied.set(1);
+    let unknown = Err(Error::Journal(CallError::Unknown));
+    assert_eq!(now(one.checkpoint()), unknown);
+    assert_eq!(now(one.checkpoint()), unknown);
+    lossy.lose_every_answer();
+    let mut passes = 0;
+    while now(one.checkpoint()) == unknown {
+        passes += 1;
+        assert!(passes < 10, "the checkpoint does not end");
+    }
+    assert_eq!(one.checkpoint_taken(), Some(Seq(1)));
+    let page = now(journal.read(Seq(0), 1024)).unwrap();
+    let offsets = page.records.iter().filter_map(|r| match Record::decode(r) {
+        Some(Record::Chunk { offset, .. }) => Some(offset),
+        _ => None,
+    });
+    assert!(offsets.eq((8..24).chain(0..8)));
+}

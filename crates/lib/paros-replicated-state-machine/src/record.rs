@@ -8,7 +8,8 @@
 //! - [`Record::Begin`], at position `covers_up_to` or later: the state
 //!   covers every position below `covers_up_to`.
 //! - [`Record::Chunk`]s: the state, cut into pieces. Each one names the
-//!   offset of its first byte, so a copy of a chunk changes nothing.
+//!   offset of its first byte, so chunks count in any order, and a copy of
+//!   one changes nothing.
 //! - [`Record::End`], the commit point: the length of the state and its
 //!   CRC-32C.
 //!
