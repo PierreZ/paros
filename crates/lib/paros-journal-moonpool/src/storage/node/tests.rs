@@ -859,7 +859,7 @@ fn a_store_that_waits_for_a_write_scrubs_at_the_pace_of_a_member() {
         store.persist(&[vote(0, b"whole")]).await.expect("persist");
         // The beats of a member read at each multiple of `SCRUB_EVERY`: the
         // store read at beat 1 only.
-        store.scrubs = 1;
+        store.scrubbing.calls = 1;
         store
             .scrub(true)
             .await
@@ -1031,11 +1031,12 @@ fn a_record_id_names_its_record() {
         NodeRecord::Learned(Slot(42))
     );
     assert_eq!(NodeRecord::of(u64::MAX), NodeRecord::Sealed);
-    let last = learned_key(Slot((1 << 63) - 2));
+    assert_eq!(NodeRecord::of(u64::MAX - 1), NodeRecord::Interim);
+    let last = learned_key(Slot((1 << 63) - 3));
     assert_eq!(
         last,
-        u64::MAX - 1,
-        "the last slot is below the sealed state"
+        u64::MAX - 2,
+        "the last slot is below the two sealed states"
     );
     for id in [
         0,
@@ -1043,6 +1044,7 @@ fn a_record_id_names_its_record() {
         learned_key(Slot(0)),
         learned_key(Slot(42)),
         last,
+        u64::MAX - 1,
         u64::MAX,
     ] {
         assert_eq!(NodeRecord::of(id).id(), id, "id is the inverse of of");

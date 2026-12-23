@@ -161,7 +161,7 @@ impl Node<'_> {
     fn votes(&self) -> Vec<Entry<'_>> {
         self.of_kind(|record| match record {
             NodeRecord::Vote(slot) => Some(slot.0),
-            NodeRecord::Learned(_) | NodeRecord::Sealed => None,
+            NodeRecord::Learned(_) | NodeRecord::Sealed | NodeRecord::Interim => None,
         })
     }
 
@@ -169,7 +169,7 @@ impl Node<'_> {
     fn learned(&self) -> Vec<Entry<'_>> {
         self.of_kind(|record| match record {
             NodeRecord::Learned(slot) => Some(slot.0),
-            NodeRecord::Vote(_) | NodeRecord::Sealed => None,
+            NodeRecord::Vote(_) | NodeRecord::Sealed | NodeRecord::Interim => None,
         })
     }
 
