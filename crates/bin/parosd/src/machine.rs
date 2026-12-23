@@ -450,11 +450,12 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
     /// The control journal says `cell`. A machine that was replaced starts
     /// nothing more.
     async fn take(&mut self, cell: Cell) -> Result<(), MachineError> {
-        for journal in self.disk.manifest().news(&cell) {
-            self.disk.grew(journal).await?;
-        }
+        let news = self.disk.manifest().news(&cell);
         self.cell = Some(cell);
         self.is_new()?;
+        for journal in news {
+            self.disk.grew(journal).await?;
+        }
         self.start().await
     }
 

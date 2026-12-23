@@ -326,6 +326,10 @@ where
     // each boot (`ColocatedNode::restore_stored`), and the book learns
     // where they are.
     node.learn_from_core();
+    // The caller can give a configuration that is newer than the store: its new
+    // nodes are in the book already, so no announcement admits them.
+    let given: Vec<NodeId> = config.nodes.keys().copied().collect();
+    node.core.extend_pool(&given);
     node.run(clock, random).await
 }
 

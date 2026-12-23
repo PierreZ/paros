@@ -585,8 +585,15 @@ fn a_machine_answers_for_a_lost_node_that_the_configuration_leaves_out() {
         left_out += usize::from(journal.config().address(task.role).is_none());
     }
     assert!(left_out > 0, "no lost node is left out");
-    let control = cell.describe(cell.control());
-    assert_eq!(control.config_of(Role::Node(NodeId(u64::MAX))), None);
+    for booking in cell.bookings() {
+        let journal = cell.describe(booking);
+        for (role, on) in booking.tasks() {
+            let config = journal.config_of(role).expect("a task of the journal");
+            let at = config.address(role).expect("its own address");
+            assert!(at.0.starts_with(&journal.machines()[&on].to_string()));
+        }
+        assert_eq!(journal.config_of(Role::Node(NodeId(u64::MAX))), None);
+    }
 }
 
 /// Machine 5 knows only its disk after each other machine was replaced, and

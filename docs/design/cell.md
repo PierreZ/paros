@@ -64,7 +64,8 @@ test them.
 - **A configuration does not grow with each loss.** It names the first members,
   and each other task on a machine that is in service. So the frame of the
   network, which is fixed at the start of a machine, has room for each journal
-  for its whole life (`Shape::most_nodes`).
+  for its whole life (`Shape::most_nodes`). A node that starts with a newer
+  configuration than its store takes the new nodes in its pool.
 - **A store is formatted once.** The machine formats the store, writes that in
   its manifest, and then runs the task. The manifest is whole or lost, never
   older. A machine that lost it is a new machine: it deletes its stores and

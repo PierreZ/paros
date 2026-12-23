@@ -128,7 +128,8 @@ impl Description {
 
     /// The configuration that the task `role` runs with: [`Self::config`], and
     /// the task itself when that leaves it out. A machine answers for the nodes
-    /// that an earlier life of it lost.
+    /// that an earlier life of it lost, and a machine that was replaced runs its
+    /// tasks until it knows.
     ///
     /// `None` when the journal has no such task.
     #[must_use]
@@ -136,10 +137,14 @@ impl Description {
         let mut config = self.config();
         if config.address(role).is_none() {
             let (_, on) = self.booking.tasks().find(|(one, _)| *one == role)?;
-            let Role::Node(id) = role else {
-                return None;
-            };
-            config.nodes.insert(id, self.address(role, on));
+            let at = self.address(role, on);
+            match role {
+                Role::Node(id) => drop(config.nodes.insert(id, at)),
+                Role::Matchmaker(id) => drop(config.matchmakers.insert(id, at)),
+                Role::Controller(id) => drop(config.controllers.insert(id, at)),
+                // `config` names each task with an index.
+                Role::Batcher(_) | Role::Unbatcher(_) => return None,
+            }
         }
         Some(config)
     }
