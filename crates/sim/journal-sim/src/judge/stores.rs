@@ -414,7 +414,8 @@ impl NodeStore {
             let next = ran.live.after(&writes);
             // The store writes its scalars with each record, and with a
             // floor of the acceptor that the boot raised. A batch with none
-            // of these that changes nothing writes nothing.
+            // of these that changes nothing writes nothing, or restates the
+            // scalars that its load concluded.
             let records = writes.iter().any(|write| {
                 matches!(
                     write,

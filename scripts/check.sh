@@ -63,6 +63,8 @@ run "plans of the CI jobs" python3 scripts/ci-plan.py self-test
 # The docs workflow runs these two on every change, also one that starts no Rust job.
 run "dead paths in Markdown" bash -c 'python3 scripts/check-doc-paths.py --self-test && python3 scripts/check-doc-paths.py'
 run "limit numbers" bash -c 'python3 scripts/check-limit-numbers.py --self-test && python3 scripts/check-limit-numbers.py'
+# CI runs the commands that the demo page shows (scripts/demo-cell.sh).
+run "commands of the demo page" bash -c 'scripts/check-demo.sh --self-test && scripts/check-demo.sh'
 # postcard does not describe itself: no field may be skipped when it serializes.
 run "serde shape of stores and wire" bash -c 'scripts/check-serde-shape.sh --self-test && scripts/check-serde-shape.sh'
 # Every configuration of a journal has the quorum system of the journal.

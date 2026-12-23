@@ -66,7 +66,7 @@ impl Standing {
         match record {
             NodeRecord::Vote(slot) => slot >= self.floors.0,
             NodeRecord::Learned(slot) => slot >= self.floors.1,
-            NodeRecord::Sealed => true,
+            NodeRecord::Sealed | NodeRecord::Interim => true,
         }
     }
 

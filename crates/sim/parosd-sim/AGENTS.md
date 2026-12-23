@@ -9,7 +9,9 @@ recorders and the judges of journal-sim, and the truth of election-sim.
   task does. `src/record.rs` → `Record`, outside the machines: the judges of
   the format rule, of one plan, of a lost task and of one id for one disk.
 - `src/program.rs` → the workload and the quiet tail. A wait while the faults
-  run has a time limit; only the quiet tail asks for progress.
+  run has a time limit; only the quiet tail asks for progress. In waves
+  (`Campaign::in_waves`) the faults come in two windows with a gap, so that the
+  second one strikes a controller that serves.
 - `src/creator.rs` → the part of the program that asks the controller, and the
   judge "create".
 - `src/line.rs` → `Line`, between a machine and the two journals of the cell: it
