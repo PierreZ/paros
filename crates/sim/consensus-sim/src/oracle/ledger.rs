@@ -396,6 +396,25 @@ impl Ledger {
         );
     }
 
+    /// Whether the slot of `reply` holds a copy of its request: one that ran
+    /// before, in an earlier slot or earlier in the batch.
+    ///
+    /// # Panics
+    ///
+    /// As [`JournalSpec::judge`](super::journal::JournalSpec::judge).
+    pub fn holds_a_copy(&mut self, reply: &Reply) -> bool {
+        let (chosen, commands) = (&self.chosen, &self.commands);
+        let command = |s: Slot| chosen.get(&s).and_then(|(_, print)| commands.get(print));
+        let (_, outcomes) = self.journal.judge(reply.slot, command);
+        command(reply.slot)
+            .map_or(&[][..], Command::requests)
+            .iter()
+            .zip(outcomes)
+            .any(|(r, o)| {
+                r.client == reply.client && r.id == reply.id && matches!(o, Outcome::Repeat(_))
+            })
+    }
+
     /// Oracle 5 at a trim-point jump: `who` wrote `state` as the journal
     /// state before `point`. Its view and its client table are the ones
     /// that the rules give the chosen log below `point`, so a jump never

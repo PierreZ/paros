@@ -2,7 +2,7 @@
 //! one one-way method for each kind of packet.
 //!
 //! The packets of [`paros_journal::wire`] are fifteen methods: a message
-//! between nodes, the three requests to a matchmaker (match, clean up,
+//! between nodes (from a node or from a proxy leader), the three requests to a matchmaker (match, clean up,
 //! reconfigure), the read of a handle, one for the calls of an operator
 //! or a controller (read the members, reconfigure, retire, hand over the
 //! matchmakers, step down, publish a matchmaker set), the
@@ -102,7 +102,7 @@ impl Kind {
     #[must_use]
     pub fn of(packet: &Packet) -> Self {
         match packet {
-            Packet::Peer { .. } => Self::Peer,
+            Packet::Peer { .. } | Packet::FromProxy { .. } => Self::Peer,
             Packet::ToMatchmaker {
                 request: ToMatchmaker::Match(_),
                 ..
@@ -307,9 +307,20 @@ mod tests {
     use paros_journal::wire::ClientAnswer;
 
     /// The packets of a reader: a `PreRead`, a `Read` with its page, and
-    /// an answer of a node.
+    /// an answer of a node; and the `Commit` of a proxy leader to a node.
     fn reads() -> Vec<Packet> {
         vec![
+            Packet::FromProxy {
+                from: paros_consensus::membership::ProxyId(1),
+                message: Message::Commit {
+                    from: paros_consensus::contract::Party::Proxy(
+                        paros_consensus::membership::ProxyId(1),
+                    ),
+                    ballot: paros_consensus::Ballot::zero(),
+                    slot: Slot(4),
+                    command: paros_consensus::journal::Command::Noop,
+                },
+            },
             Packet::Read {
                 reply_to: Address::from("10.0.0.1:6000/client"),
                 message: Message::PreRead {
@@ -449,6 +460,14 @@ mod tests {
             },
             Feedback::Matchmaker(matchmaker_feedback()),
             Feedback::Lost(paros_consensus::NodeId(4)),
+            Feedback::Proxy(paros_consensus::contract::ProxyFeedback {
+                id: paros_consensus::membership::ProxyId(1),
+                ballot: paros_consensus::Ballot {
+                    round: 3,
+                    node: paros_consensus::NodeId(2),
+                    step: 0,
+                },
+            }),
         ]
         .into_iter()
         .zip(4..)
@@ -528,6 +547,7 @@ mod tests {
             ballot,
             acceptors: config([1, 4, 5]),
             since: ballot,
+            next_member: true,
             pool: [1, 2, 3, 4, 5].map(NodeId).to_vec(),
             retire_mark: RetireMark { checked: false },
             retirement_unchecked: Some(paros_consensus::Ballot::zero()),

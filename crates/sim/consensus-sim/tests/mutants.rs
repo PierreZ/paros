@@ -108,6 +108,11 @@ fn a_replier_that_answers_no_client_is_caught_by_the_replier_oracle() {
 }
 
 #[test]
+fn a_copy_that_only_its_replier_answers_is_caught_by_the_replier_oracle() {
+    caught(Flavor::many_writers(), Mutant::SilentCopies, REPLIER);
+}
+
+#[test]
 fn a_leader_that_answers_no_client_is_caught_by_the_replier_oracle() {
     caught(Flavor::multi_paxos(), Mutant::DropReplies, REPLIER);
 }
@@ -261,6 +266,16 @@ fn a_torn_fanout_is_caught_by_one_proposal_per_ballot() {
 #[test]
 fn dropped_controller_orders_are_caught_by_goal_2() {
     caught(Flavor::healing(), Mutant::DropOrders, HEALED);
+}
+
+#[test]
+fn dropped_controller_orders_of_a_grid_are_caught_by_goal_2() {
+    caught(Flavor::healing_grid(), Mutant::DropOrders, HEALED);
+}
+
+#[test]
+fn dropped_controller_orders_are_caught_while_the_matchmakers_move() {
+    caught(Flavor::healing_grid_handover(), Mutant::DropOrders, HEALED);
 }
 
 #[test]

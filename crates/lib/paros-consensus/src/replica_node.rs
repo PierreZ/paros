@@ -54,8 +54,11 @@
 //!   each request alone, through the client table. One replica, `slot %
 //!   replica_count` ([`crate::membership::ReplicaId::replier_of`]), sends
 //!   the results of the slot to an unbatcher ([`ReplicaReady::results`]);
-//!   the proposer holds no waiter for a request of a client: only the
-//!   replier answers it. A `ReplicaNode` also serves leaderless reads
+//!   the proposer holds no waiter for a request of a client. Every replica
+//!   of the tier answers a **copy** of a client's last request, whatever
+//!   its slot (frankenpaxos `Replica.executeCommand`): while a replica is
+//!   down, the clients of its slots get their answers with a re-send, from
+//!   each other replica that applies its slot. A `ReplicaNode` also serves leaderless reads
 //!   on the chosen log (§3.4).
 //!
 //! # The couplings: what still ties an acceptor to a chosen index?
@@ -134,7 +137,7 @@ use crate::quorum_read::{HeldReads, ReadBasis};
 use crate::replica::catch_up::serve::{Served, serve};
 use crate::replica::catch_up::{CatchUp, Page};
 use crate::replica::learned::{LearnedBoot, LearnedLog};
-use crate::replica::{Replica, UnbatcherTurn};
+use crate::replica::{Answers, Replica, UnbatcherTurn};
 use crate::types::{Ballot, NodeId, Slot};
 
 /// Monotone counters this incarnation, for the driver's audit report and
@@ -171,7 +174,8 @@ pub struct ReplicaCounters {
 #[derive(Clone, Debug)]
 pub struct ReplicaNode {
     /// Its place in the replica tier: it answers the clients of each slot
-    /// `s` with `s % replica_count == id` ([`ReplicaId::replier_of`]).
+    /// `s` with `s % replica_count == id` ([`ReplicaId::replier_of`]), and
+    /// a copy of a request in any slot.
     id: ReplicaId,
     /// Who this replica is (outside the pool), the acceptors it pulls from
     /// before it has heard a leader, and the deployment's replica count.
@@ -885,27 +889,45 @@ impl ReplicaNode {
     }
 
     /// Answer the clients of the slots the walk applied past `walked`
-    /// (Compartmentalized Paxos §3.3): this replica answers a slot `s` when
+    /// (Compartmentalized Paxos §3.3, frankenpaxos `Replica.executeCommand`):
+    /// this replica answers every request of a slot `s` when
     /// `s % replica_count` names it, under the count of the configuration
-    /// it believes in force. Two replicas that disagree on the count can
-    /// both answer a slot, or neither: the client table makes a duplicate
-    /// safe, and the client's re-send heals a missing reply.
+    /// it believes in force, and the copies ([`Answers::Copies`]) of every
+    /// other slot. Two replicas that disagree on the count can both answer a
+    /// slot, or neither, and a copy gets one answer from each replica: the
+    /// client keeps the first one. The client's re-send heals a missing
+    /// reply, also while a replica is down. A replica of an id outside the
+    /// tier answers nothing.
     fn answer_clients(&mut self, walked: usize) {
         let count = self.belief.config().replica_count();
         let unbatchers = self.config.unbatcher_count;
-        let before = self.pending_results.len();
+        if !usize::try_from(self.id.0).is_ok_and(|id| id < count) {
+            return;
+        }
+        let mut answered = (false, false);
         for committed in &self.replica.committed()[walked..] {
-            if ReplicaId::replier_of(committed.slot, count) != Some(self.id) {
-                continue;
-            }
-            if let Some(batch) = self.unbatcher_turn.batch(committed, unbatchers) {
+            let answers = if ReplicaId::replier_of(committed.slot, count) == Some(self.id) {
+                Answers::Every
+            } else {
+                Answers::Copies
+            };
+            if let Some(batch) = self.unbatcher_turn.batch(committed, answers, unbatchers) {
                 self.pending_results.push(batch);
+                match answers {
+                    Answers::Every => answered.0 = true,
+                    Answers::Copies => answered.1 = true,
+                }
             }
         }
         probe!(
             sometimes,
-            self.pending_results.len() > before,
+            answered.0,
             "reply: the replica of a slot answers its clients"
+        );
+        probe!(
+            sometimes,
+            answered.1,
+            "reply: a replica answers a copy in a slot of another one"
         );
     }
 

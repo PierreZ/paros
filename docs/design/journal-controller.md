@@ -149,8 +149,8 @@ forgets its view and its memory of named and refused nodes. It sends no order un
 arrives: the rules need a member silent for `silent_windows` windows of a fresh leader feedback,
 so a restart delays a heal by those windows at most, and a beat of feedback rebuilds the rest.
 The nodes report `named` and the matchmakers report the nodes they hold retired, so a restarted
-controller offers no node that left. What it can lose: one reconfiguration that the leader
-refuses as retired, sent again once (the refused spare is forgotten); that costs one lost order
+controller offers no node that left. What it can lose: the reconfigurations that the leader
+refused as retired, sent again (the refused spares are forgotten); that costs a few lost orders
 for each restart, never safety. Each run of a controller draws the id of its first call
 (`first_call` in `task/controller.rs`): an answer to an order of an earlier run at the same
 address can still arrive, and with ids that count from zero again a late `Retired` refusal
@@ -198,7 +198,10 @@ Steps 1 to 6 of #1564 (journal controller, version 1) built version 1. Each item
   no fresh feedback. Each order needs fresh feedback from a matchmaker majority and from a
   Phase-1 quorum of the configuration in force (rules 3, 4). A `Configure` also needs the
   fresh nodes to be a Phase-1 quorum of the new configuration that holds a Phase-2 quorum of
-  each of its columns (rule 13).
+  each of its columns (rule 13). When no swap of one silent member passes rules 10 to 13, the
+  `Configure` replaces every silent member at once (rule 12, #1868 (grids in the journal)): each
+  column of a grid needs all its members, so a grid with two dead members would hold for ever
+  with spares at hand.
 - **No proof of the leadership in the core.** `ColocatedNode::reconfigure` takes a move as MMP
   §4.3 gives it: it asks no proof that the configurations in force still answer the leader
   ([`specs/tla/reconfig-guards/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/reconfig-guards/), `paper`). The controller proves its side: rules 3 and 4 need
@@ -214,28 +217,33 @@ Steps 1 to 6 of #1564 (journal controller, version 1) built version 1. Each item
   ends hides a silent member), option 1 of the issue): a `Retire` never takes the place of a
   `Configure`. A check needs each matchmaker of the set in force, so a matchmaker that does
   not answer kept rule 6 true in each round and starved rules 10 to 14. The walk holds a
-  matchmaker down from the calm until the member is replaced, in half its seeds. The oracle of goal 2
+  matchmaker down from the calm until the member is replaced, in half its seeds. The
+  `healing_grid` flavor stops two members of a grid of three by three, which only one move
+  that replaces both can heal. The oracle of goal 2
   (`HEALED`) judges each seed at the end of the settle rounds: each member of the configuration in
   force runs and the controller is `Steady`, or it holds `NoSpare` while no spare runs, and each
   node that left every configuration retired once a floor is effective.
 
 - **A stranded node (decided by Pierre on 2026-12-12, #1711 (a retire stuck after a matchmaker
   handover)).** A node that a reconfiguration removed can open a campaign before it hears of
-  the removal, at a ballot above the leader's, and abandon it. It then believes a configuration
-  that leaves it outside. It campaigns again only after two election timeouts with no leader
+  the removal, at a ballot above the leader's, and abandon it. The configuration of its next
+  campaign then leaves it outside: it heard the new one, or a matchmaker refused its campaign and
+  named the one in use. It campaigns again only after two election timeouts with no leader
   (#1777 (campaign with the stored configuration)), and a leader stands. Its ballot and its `last_member_ballot`
   stay above the leader, so it may retire only at a GC floor above that ballot, and only a
   leadership at a higher round makes one effective. The members follow the leader, so none
   opens that round. Rule 2 of `paros-controller` names such a node **stranded**: it reports a
-  ballot above the leader's, does not lead, and its own belief leaves it outside. The leader's
+  ballot above the leader's, does not lead, and its next campaign leaves it outside (`NodeFeedback::next_member`). Its
+  belief may still name it, since a refused campaign changes only what the node stores. The leader's
   configuration may still name it (2026-12-12, #1711, found by a journal-sim seed of
   PR #1741 (steer the rare entries)). Its belief can be a reconfiguration that no matchmaker
   quorum takes, because it names a node that the matchmakers hold retired, while the leader
   leads on the configuration below. Or it promised the `Prepare` of a candidate whose
   configuration leaves it outside, and that campaign ended. Its promise is above the leader, so
   it refuses what the leader sends and never learns that configuration. [`specs/tla/stranded/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/stranded/)
-  checks the rule, with the control `outside` that also asks the node to be outside the
-  leader's configuration. When each fresh node and proxy above the leader is stranded, rule 2
+  checks the rule on the belief of the node, with the control `outside` that also asks the node
+  to be outside the leader's configuration. No model checked the rule on the next campaign yet
+  (#1949 (questions for Specular)). When each fresh node and proxy above the leader is stranded, rule 2
   orders `StepDown` of the leader in place of the hold `LeadershipMoves`, but only while an
   election can follow: a matchmaker set is in force and the fresh nodes hold a Phase 1 quorum of
   the configurations that a campaign must cover. Else the leader stays and the journal goes on
@@ -315,9 +323,9 @@ Steps 1 to 6 of #1564 (journal controller, version 1) built version 1. Each item
     member is stuck when its fresh feedback says that it does not serve the set in force, or
     when it sent no feedback for more than `Policy::install_ticks` ticks; M2 waits until the
     set served for `Policy::install_ticks` ticks, since a member may only wait for its
-    `Chosen`. It runs a handover to the same set with the first spare that answers in place of
-    the lowest stuck member. With no spare and a stuck member that answers, it hands the set
-    over to itself: the first write closes at a majority, so the handover ends, and the member
+    `Chosen`. It runs a handover to the same set with the first spare that answers, and whose
+    store is not lost, in place of the lowest stuck member. With no spare and a stuck member
+    that answers, it hands the set over to itself: the first write closes at a majority, so the handover ends, and the member
     takes the bootstrap of the new generation ([`specs/tla/handover-heal/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/handover-heal/), the control
     `noself`). With no spare and every stuck member silent, the hold is `NoSpareMatchmaker`; the
     simulations never reach it, since the fault engine never takes more matchmakers than the
@@ -334,8 +342,10 @@ Steps 1 to 6 of #1564 (journal controller, version 1) built version 1. Each item
     another node finished)). It tells that party the set (`Publish`: the `Chosen` request to a
     matchmaker, `ClientCall::Publish` to a node). A member that does not hold the bootstrap
     only records the link of the chain, stays inactive, and M2 replaces it. M3 is read last: it
-    takes the place of a `Steady` or of a hold, never of another order, so a member that cannot
-    activate never starves a heal or a retirement (the lesson of #1589). With no leader, M3
+    takes the place of a `Steady` or of a hold, so a member that cannot activate never starves
+    a heal (the lesson of #1589). It takes the place of one order, a `Retire`, and only to tell a
+    member of the set: the check of a retirement needs every member, so it cannot end before
+    that member serves, and M2 replaces a member that never does. With no leader, M3
     tells only matchmakers (a node needs no set to wait): a member of the set before, and a
     member of the set in force, which can be what keeps the set from a majority that serves.
     The feedback does not say which member holds the bootstrap, so M3 tells the matchmakers
@@ -381,8 +391,9 @@ Steps 1 to 6 of #1564 (journal controller, version 1) built version 1. Each item
   ballot and bound no lower than the leader's configuration), that no
   matchmaker holds
   retired or checked, whose store is not lost, whose last feedback says that its store is whole
-  (a scrub read all of it, departure M12; Pierre's option C on 2026-12-20), and that no
-  reconfiguration refused as retired added. A node below the leader's ballot believes a configuration that no campaign of its
+  (a scrub read all of it, departure M12; Pierre's option C on 2026-12-20), and that is no
+  suspect of a reconfiguration refused as retired: the refusal does not name the retired node, so
+  the suspects are a smallest set of nodes that explains every refusal. A node below the leader's ballot believes a configuration that no campaign of its
   ballot can put in force; a node that left names itself in the configuration it left until it
   hears a newer one, so that belief does not keep it out. The one memory it keeps is the nodes that a matchmaker reported it holds retired
   (`MatchmakerFeedback::retired`): such a node is no spare, whatever it remembers, because the

@@ -103,7 +103,9 @@ impl ReplicaReady<'_> {
 
     /// The result batches this replica answers clients with
     /// (Compartmentalized Paxos §3.3, [`crate::contract::reply`]): one for
-    /// each applied slot whose replier it is, after the writes are durable.
+    /// each applied slot whose replier it is, and one with the answers of
+    /// the copies for each other slot that holds a copy of a request, after
+    /// the writes are durable.
     /// Each goes to its unbatcher, or each reply to its client when the
     /// batch names no unbatcher.
     ///
