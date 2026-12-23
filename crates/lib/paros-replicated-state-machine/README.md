@@ -52,7 +52,8 @@ memory of the tests, and a client of parosd later all fit.
   (`Error::Fold`).
 - The fold keeps at most four open runs (`OPEN_RUNS`), and puts no bound on
   the bytes of one. A run whose writer stopped keeps its chunks in the memory
-  of each member until a run for a higher position is taken.
+  of each member until a run for a higher position is taken, or one run too
+  many begins.
 - A new member keeps every command from the floor on until the run for the
   floor ends.
 - A checkpoint in several writes starts again when the answer of one is lost:

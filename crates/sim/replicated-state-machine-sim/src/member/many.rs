@@ -5,7 +5,8 @@
 //! goes again as a new write of the same transfer, and the ledger applies
 //! the transfer once by its id ([`Ledger::by_id`]). The records of the others
 //! land before a checkpoint, inside it and across it, and it counts all the
-//! same.
+//! same. Only another run for the same position, or too many open runs, makes
+//! the fold drop it: the member then writes a later one.
 
 use moonpool_sim::RandomProvider;
 use paros_consensus::journal::LeaderUuid;
@@ -21,6 +22,8 @@ use crate::ledger::Ledger;
 pub(super) struct Many {
     /// The transfer whose proposal got no answer: it goes again.
     again: Option<<Ledger as StateMachine>::Command>,
+    /// The fold dropped the last checkpoint that the member wrote.
+    dropped: bool,
 }
 
 impl Program<'_> {
@@ -144,5 +147,18 @@ impl Program<'_> {
             },
         );
         true
+    }
+
+    /// The fold took a checkpoint of the member.
+    pub(super) fn many_taken(&mut self) {
+        if std::mem::take(&mut self.many.dropped) {
+            self.count("checkpoint taken after a dropped one");
+        }
+    }
+
+    /// The fold dropped a checkpoint of the member.
+    pub(super) fn many_dropped(&mut self) {
+        self.count("checkpoint dropped");
+        self.many.dropped = true;
     }
 }

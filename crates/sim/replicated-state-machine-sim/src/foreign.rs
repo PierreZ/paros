@@ -8,6 +8,7 @@ use journal_sim::operation::Writers;
 use moonpool_sim::{RandomProvider, SimContext};
 use paros_consensus::Value;
 use paros_consensus::journal::{LeaderUuid, Seq};
+use paros_replicated_state_machine::fold::OPEN_RUNS;
 use paros_replicated_state_machine::journal::{CallError, Journal};
 use paros_replicated_state_machine::record::{self, Record};
 
@@ -15,7 +16,7 @@ use paros_replicated_state_machine::record::{self, Record};
 pub const NO_STATE: &[u8] = b"no state";
 
 /// The kinds of foreign writes.
-const KINDS: u8 = 8;
+const KINDS: u8 = 10;
 
 /// Records that change no state, when the first one lands at `at`. Each one
 /// is at most 40 bytes.
@@ -50,6 +51,15 @@ fn records(random: &impl RandomProvider, at: Seq) -> Vec<Value> {
         5 => vec![chunk, end(1, 0)],
         // A run with another count of chunks.
         6 => vec![begin, end(1, 0)],
+        // Runs that never end, one more than a fold keeps open.
+        7 => (at.0..)
+            .take(OPEN_RUNS + 1)
+            .map(|covers| Record::Begin {
+                covers_up_to: Seq(covers),
+            })
+            .collect(),
+        // A run that lands below the position it covers.
+        8 => record::run(Seq(at.0 + 100), NO_STATE, 8),
         // A run with another checksum.
         _ => vec![begin, chunk, end(1, 0)],
     };

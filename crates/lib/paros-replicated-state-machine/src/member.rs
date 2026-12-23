@@ -111,8 +111,9 @@ pub enum Error {
     NoCheckpoint,
     /// The run that [`Member::checkpoint`] wrote was not taken by the fold:
     /// in the mode with many writers, another member wrote a run for the same
-    /// position at the same time, and the two mixed, or [`OPEN_RUNS`](crate::fold::OPEN_RUNS) runs for
-    /// higher positions began before it ended.
+    /// position at the same time, and the two mixed, or
+    /// [`OPEN_RUNS`](crate::fold::OPEN_RUNS) runs for higher positions began
+    /// before it ended.
     NotTaken,
     /// [`Member::lead`] on a journal with many writers.
     ManyWriters,
@@ -353,9 +354,9 @@ impl<J: Journal, S: StateMachine> Member<J, S> {
     /// returns its `covers_up_to` once the fold took it, or the one of a later
     /// run of another member that the fold took first. With many writers,
     /// other records can land before the run and inside it: they stay in the
-    /// journal after a truncate. A run that does not
-    /// fit one write goes in several writes, each half the size of the one
-    /// the journal refused as too large.
+    /// journal after a truncate. A run that does not fit one write goes in
+    /// several writes, each half the size of the one the journal refused as
+    /// too large.
     ///
     /// # Errors
     ///
@@ -393,11 +394,15 @@ impl<J: Journal, S: StateMachine> Member<J, S> {
                 Err(error) => return Err(error),
             }
         }
-        let end = match self.mode {
-            WriterMode::Single => self.tail,
-            WriterMode::Multi => self.read_page().await?,
-        };
-        self.fold_until(end, None).await?;
+        match self.mode {
+            WriterMode::Single => {
+                self.fold_until(self.tail, None).await?;
+            }
+            // Another member can truncate while this one reads.
+            WriterMode::Multi => {
+                self.sync().await?;
+            }
+        }
         match self.fold.checkpoint() {
             Some(taken) if taken >= covers_up_to => Ok(taken),
             // With one writer, a run that landed is missing from the fold
@@ -570,7 +575,7 @@ impl<J: Journal, S: StateMachine> Member<J, S> {
 
     /// Starts the fold again from the floor of `view`, which a read below
     /// it got: the records below the floor are gone, and a checkpoint run
-    /// begins at the floor.
+    /// covers up to the floor.
     fn restart_from_floor(&mut self, view: JournalView) -> Result<(), Error> {
         self.learn(view);
         if view.first_seq <= self.fold.next() {

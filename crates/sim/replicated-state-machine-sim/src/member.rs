@@ -35,7 +35,8 @@ use crate::event::{Event, MemberId, Outcome, Registry, Transfer};
 use crate::foreign;
 use crate::ledger::{ACCOUNTS, Command, Ledger, START};
 use crate::line::Line;
-use crate::planted::{BEHIND, Break, Planted};
+use crate::planted::{Break, Planted};
+use crate::reading::BEHIND;
 
 mod many;
 
@@ -751,6 +752,7 @@ impl<'a> Program<'a> {
         match self.member.checkpoint().await {
             Ok(_) => {
                 self.count("checkpoint");
+                self.many_taken();
                 return true;
             }
             Err(Error::Unsettled { seq }) => {
@@ -762,10 +764,7 @@ impl<'a> Program<'a> {
                 self.count("checkpoint cut by another writer");
                 self.deposed(held, &view);
             }
-            // Another run for the same position mixed with this one.
-            Err(Error::NotTaken) if self.writers == Writers::Many => {
-                self.count("checkpoint dropped");
-            }
+            Err(Error::NotTaken) if self.writers == Writers::Many => self.many_dropped(),
             Err(Error::Journal(CallError::Unknown)) => {
                 self.count("checkpoint with no answer");
                 self.wrote = Some(self.member.position());

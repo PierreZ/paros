@@ -131,6 +131,8 @@ struct Then<'a> {
     inner: &'a MemJournal,
     after_write: Hook<'a>,
     after_read: Hook<'a>,
+    /// How many reads go before the one of `after_read`.
+    reads_before: Cell<u32>,
 }
 
 impl<'a> Then<'a> {
@@ -139,6 +141,7 @@ impl<'a> Then<'a> {
             inner,
             after_write: RefCell::new(None),
             after_read: RefCell::new(None),
+            reads_before: Cell::new(0),
         }
     }
 }
@@ -159,7 +162,9 @@ impl Journal for Then<'_> {
 
     async fn read(&self, from: Seq, max: usize) -> Result<Page, CallError> {
         let page = self.inner.read(from, max).await;
-        if let Some(then) = self.after_read.take() {
+        if self.reads_before.get() > 0 {
+            self.reads_before.set(self.reads_before.get() - 1);
+        } else if let Some(then) = self.after_read.take() {
             then();
         }
         page
@@ -564,11 +569,11 @@ fn a_checkpoint_goes_on_when_another_member_truncates_while_it_reads() {
     assert_eq!(one.state(), Some(&Sum(6)));
 }
 
-/// A journal with many writers where another writer appends one command
-/// just before each write of the member, while `cut_in` is set.
+/// A journal with many writers where another writer appends `cut_in` just
+/// before each write of the member.
 struct Busy<'a> {
     inner: &'a MemJournal,
-    cut_in: Cell<bool>,
+    cut_in: RefCell<Option<Record>>,
 }
 
 impl Journal for Busy<'_> {
@@ -578,8 +583,8 @@ impl Journal for Busy<'_> {
         seq: Seq,
         records: Vec<Value>,
     ) -> Result<Written, CallError> {
-        if self.cut_in.get() {
-            let other = Record::Command(Sum::encode(&1)).encode();
+        let other = self.cut_in.borrow().as_ref().map(Record::encode);
+        if let Some(other) = other {
             self.inner
                 .write(LeaderUuid::UNSET, seq, vec![other])
                 .await?;
@@ -619,13 +624,13 @@ fn a_checkpoint_counts_while_others_write_before_each_of_its_records() {
     let journal = MemJournal::with_limits(WriterMode::Multi, limits);
     let busy = Busy {
         inner: &journal,
-        cut_in: Cell::new(false),
+        cut_in: RefCell::new(None),
     };
     let mut one = member(&busy, WriterMode::Multi);
     now(one.propose(&5)).unwrap();
-    busy.cut_in.set(true);
+    busy.cut_in.replace(Some(Record::Command(Sum::encode(&1))));
     assert_eq!(now(one.checkpoint()), Ok(Seq(1)));
-    busy.cut_in.set(false);
+    busy.cut_in.replace(None);
     // Four commands that add one: before the write of the whole run, which
     // the journal refuses as too large, and before each of its records.
     assert_eq!(one.state(), Some(&Sum(9)));
@@ -638,6 +643,69 @@ fn a_checkpoint_counts_while_others_write_before_each_of_its_records() {
         (late.state(), late.position()),
         (one.state(), one.position())
     );
+}
+
+#[test]
+fn a_checkpoint_that_another_run_spoils_is_not_taken() {
+    let limits = Limits {
+        write_records: 1,
+        ..Limits::DEFAULT
+    };
+    let journal = MemJournal::with_limits(WriterMode::Multi, limits);
+    let busy = Busy {
+        inner: &journal,
+        cut_in: RefCell::new(None),
+    };
+    let mut one = member(&busy, WriterMode::Multi);
+    now(one.propose(&5)).unwrap();
+    let older = now(one.checkpoint()).unwrap();
+    now(one.propose(&5)).unwrap();
+    // A run for the same position begins before each record of this one.
+    busy.cut_in.replace(Some(Record::Begin {
+        covers_up_to: one.position(),
+    }));
+    assert_eq!(now(one.checkpoint()), Err(Error::NotTaken));
+    assert_eq!(one.checkpoint_taken(), Some(older));
+}
+
+#[test]
+fn a_checkpoint_answers_the_later_run_that_the_fold_took_first() {
+    let journal = MemJournal::new(WriterMode::Multi);
+    let mut two = member(&journal, WriterMode::Multi);
+    let then = Then::new(&journal);
+    let mut one = member(&then, WriterMode::Multi);
+    now(one.propose(&5)).unwrap();
+    // Member one reads up to position 1, and the run for position 2 lands
+    // before its own.
+    then.after_read.replace(Some(Box::new(|| {
+        now(two.propose(&6)).unwrap();
+        now(two.checkpoint()).unwrap();
+    })));
+    assert_eq!(now(one.checkpoint()), Ok(Seq(2)));
+    assert_eq!(one.state(), Some(&Sum(11)));
+}
+
+#[test]
+fn a_checkpoint_reads_on_when_the_floor_passes_its_run() {
+    let journal = MemJournal::new(WriterMode::Multi);
+    let mut two = member(&journal, WriterMode::Multi);
+    let then = Then::new(&journal);
+    let tunables = Tunables {
+        read_max: 1,
+        ..Tunables::DEFAULT
+    };
+    let mut one = Member::new(&then, WriterMode::Multi, Sum::default(), tunables);
+    now(one.propose(&5)).unwrap();
+    // The run of member one lands after one read, and the next read names the
+    // end of the journal. The floor then goes to that end.
+    then.reads_before.set(1);
+    then.after_read.replace(Some(Box::new(|| {
+        now(two.checkpoint()).unwrap();
+        now(two.truncate()).unwrap();
+    })));
+    let taken = now(one.checkpoint()).unwrap();
+    assert!(taken > Seq(1));
+    assert_eq!(one.state(), Some(&Sum(5)));
 }
 
 /// A write of the writer landed and has no answer, and another member takes

@@ -28,6 +28,7 @@ pub mod ledger;
 pub mod line;
 pub mod member;
 pub mod planted;
+pub mod reading;
 pub mod system;
 pub mod workload;
 
@@ -60,11 +61,14 @@ const ONE_MOVES: [&str; 5] = [
 ];
 
 /// The same, on a journal with many writers.
-const MANY_MOVES: [&str; 7] = [
+const MANY_MOVES: [&str; 10] = [
     "command inside a checkpoint",
     "checkpoint behind another record",
     "checkpoint across another one",
     "end of an older checkpoint",
+    "run dropped by one too many",
+    "checkpoint dropped",
+    "checkpoint taken after a dropped one",
     "truncate to a checkpoint behind another record",
     "new member from a checkpoint behind a command",
     "lead with many writers",

@@ -14,7 +14,7 @@ paros-journal.
   `crc32c`. A record that does not decode is data, never a panic.
 - `src/fold.rs` → `Fold` (pure), `Folded`, `FoldError`; the four rules of a
   run are in the module doc. A fold from a floor holds no state until it
-  takes the run at the floor.
+  takes the first whole run that covers up to the floor or above.
 - `src/member.rs` → `Member` (`sync`, `lead`, `propose`, `settle`,
   `checkpoint`, `truncate`), `Tunables`, `Applied`, `Settled`, `Error`. One
   writer: `writer` and `tail`, an `Unsettled` write blocks every other

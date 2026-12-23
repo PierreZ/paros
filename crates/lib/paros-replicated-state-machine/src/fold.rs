@@ -69,7 +69,8 @@ pub enum FoldError {
 }
 
 /// The most runs that a fold keeps open. A run whose writer stopped never
-/// ends, and its bytes stay until a run for a higher position is taken. It is
+/// ends, and its bytes stay until a run for a higher position is taken, or one run
+/// too many begins. It is
 /// a part of the format: with another number, two folds of one journal can
 /// take different runs.
 pub const OPEN_RUNS: usize = 4;
