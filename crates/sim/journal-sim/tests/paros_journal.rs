@@ -282,12 +282,13 @@ fn assert_past_the_edge_turns_red(journal: ParosJournal) {
 /// The planted break one store past the edge, on acceptor grids only: the
 /// shards of each configuration need one copy fewer than the grid keeps
 /// (`Keep::AllBut(f + 1)`), the node pool keeps its rule, and every seed
-/// runs a grid with a spare. The wipes follow each other fast, so a second
-/// one often comes before the grid healed the first. The fault engine may
-/// then take more stores of a configuration than the grid heals, and a judge
-/// of the chain or of liveness turns red (#1868 (roles in the journal), step
-/// 2). Its twin
-/// without the break, [`a_grid_journal_heals_its_wipes`], is green.
+/// runs a grid with two spares or more. The wipes follow each other fast, so a
+/// second one often comes before the grid healed the first, and a nemesis asks
+/// for wipes of a whole column of the grid at one instant
+/// (`under_test::column_wipe`). The fault engine may then take more stores of a
+/// configuration than the grid heals, and a judge of the chain or of liveness
+/// turns red (#1868 (roles in the journal), step 2). Its twin without the
+/// break, [`a_grid_journal_heals_its_wipes`], is green.
 #[test]
 fn a_wipe_past_the_edge_turns_red_on_a_grid() {
     assert_past_the_edge_turns_red(
@@ -298,8 +299,8 @@ fn a_wipe_past_the_edge_turns_red_on_a_grid() {
 }
 
 /// As many seeds of grid journals as
-/// [`a_wipe_past_the_edge_turns_red_on_a_grid`], without the break: every
-/// seed is green, so the red of the control comes from the rule of the
+/// [`a_wipe_past_the_edge_turns_red_on_a_grid`], with the same nemesis and
+/// without the break: every seed is green, so the red of the control comes from the rule of the
 /// grid configurations.
 #[test]
 fn a_grid_journal_heals_its_wipes() {

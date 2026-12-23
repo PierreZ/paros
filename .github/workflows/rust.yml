@@ -239,8 +239,8 @@ jobs:
   # minutes of the `test` job. Its inputs are those of `test` (every crate
   # the journal builds on, the consensus core included), so it runs when
   # `test` runs. A campaign runs its seeds on every core, and the campaigns
-  # split over four shards (`--partition count`): their sum fills four cores
-  # for 40 to 60 minutes, and one shard can take twice as long as
+  # split over six shards (`--partition count`): their sum fills four cores
+  # for 80 to 100 minutes, and one shard can take twice as long as
   # another. A runner so holds up to cores x cores
   # simulations at once (about 260 MB for one campaign).
   journal-sim:
@@ -251,8 +251,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
-    name: journal-sim (${{ matrix.shard }}/4)
+        shard: [1, 2, 3, 4, 5, 6]
+    name: journal-sim (${{ matrix.shard }}/6)
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/nix
@@ -261,7 +261,7 @@ jobs:
           key: journal-sim
           cache-on-failure: true
       - name: Run the campaigns
-        run: nix develop --command cargo nextest run --profile ci --cargo-profile campaigns -p election-sim -p journal-sim -p parosd -p parosd-sim -p replicated-state-machine-sim -E "$CAMPAIGNS" --partition count:${{ matrix.shard }}/4
+        run: nix develop --command cargo nextest run --profile ci --cargo-profile campaigns -p election-sim -p journal-sim -p parosd -p parosd-sim -p replicated-state-machine-sim -E "$CAMPAIGNS" --partition count:${{ matrix.shard }}/6
 
   # Mutation testing of the pull request's diff (Pierre, 2026-12-10: the only
   # mutation testing; no nightly, no full run). cargo-mutants mutates the
@@ -322,9 +322,9 @@ jobs:
   # inputs (`coverage` of the `scope` job names them).
   #
   # Each job has 30 minutes (Pierre, 2026-11-20), so the walks are split over
-  # two shards (a shard took 6 to 7 minutes when there were four). A shard
-  # walks every second walk and saves what each reached (`COVERAGE_SHARD`,
-  # `COVERAGE_SAVE`). The `coverage` job judges the union of the two shards
+  # three shards (with two, a shard took 14 to 30 minutes). A shard
+  # walks every third walk and saves what each reached (`COVERAGE_SHARD`,
+  # `COVERAGE_SAVE`). The `coverage` job judges the union of the three shards
   # (`COVERAGE_FROM`): every probe reached, every allowed move made, no walk
   # missing.
   coverage-shard:
@@ -335,7 +335,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1]
+        shard: [0, 1, 2]
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/nix
@@ -347,7 +347,7 @@ jobs:
       - name: Walk one shard of the coverage gate on instrumented code
         env:
           SANCOV_CRATES: paros_consensus
-          COVERAGE_SHARD: ${{ matrix.shard }}/2
+          COVERAGE_SHARD: ${{ matrix.shard }}/3
           COVERAGE_SAVE: ${{ github.workspace }}/coverage-walks
         run: >-
           RUSTC_WRAPPER="$PWD/scripts/sancov-rustc.sh"
